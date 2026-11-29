@@ -973,8 +973,20 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-immersive-container { padding: 0 !important; }
 .modal.tangrow-immersive-modal { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: none; border-radius: 0; padding: 0; background: var(--background-primary); }
 .tangrow-immersive-modal .modal-header,
-.tangrow-immersive-modal .modal-close-button { display: none; }
-.tangrow-immersive-modal .modal-content { height: 100%; margin: 0; padding: 20px clamp(16px, 5vw, 80px); display: flex; flex-direction: column; overflow-y: auto; }
+.tangrow-immersive-modal .modal-close-button,
+.tangrow-immersive-modal > .modal-header-button { display: none; }
+.tangrow-immersive-modal .modal-content {
+  box-sizing: border-box;
+  height: 100%;
+  margin: 0;
+  padding: calc(20px + var(--safe-area-inset-top, 0px))
+    max(clamp(16px, 5vw, 80px), var(--safe-area-inset-right, 0px))
+    calc(20px + var(--safe-area-inset-bottom, 0px))
+    max(clamp(16px, 5vw, 80px), var(--safe-area-inset-left, 0px));
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
 .tangrow-immersive-toolbar { flex-shrink: 0; display: flex; gap: 8px; justify-content: flex-end; margin-bottom: 16px; }
 .tangrow-immersive-toolbar .tangrow-button { font-size: 11px; min-height: 32px; }
 .tangrow-immersive-toolbar .tangrow-icon svg { width: 15px; height: 15px; }
