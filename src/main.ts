@@ -103,7 +103,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private submissions: DraftSubmissions = { capture: null, writing: null };
   private recoveryDrafts = new Map<string, StoredRecoveryDraft>();
   private recoveryListeners = new Set<() => void>();
-  private quickAddSaves = new Set<string>();
+  private sourceDraftSaves = new Set<string>();
   private recoverySaves = new Map<StoredRecoveryDraft, Promise<void>>();
   private recentOpened: string[] = [];
   private listeners = new Set<() => void>();
@@ -983,25 +983,26 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   loadComposer(): ComposerState { return { ...this.composer }; }
   loadRecoveryDrafts(): ReturnType<SidebarHost['loadRecoveryDrafts']> {
     return Array.from(this.recoveryDrafts.values(), draft => ({
-      id: draft.id, label: draft.label, text: draft.text, saving: this.quickAddSaves.has(draft.id) || this.recoverySaves.has(draft)
+      id: draft.id, label: draft.label, text: draft.text, saving: this.sourceDraftSaves.has(draft.id) || this.recoverySaves.has(draft)
     }));
   }
-  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving = false): void | Promise<void> {
+  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving = false, submission: DraftSubmission | null = null): void | Promise<void> {
     if (!this.alive) return;
     const previous = this.recoveryDrafts.get(id);
     const changed = (previous?.text ?? '') !== text;
-    const wasSaving = this.quickAddSaves.has(id);
+    const wasSaving = this.sourceDraftSaves.has(id);
     if (!changed && saving === wasSaving) return;
-    if (saving) this.quickAddSaves.add(id);
-    else this.quickAddSaves.delete(id);
+    if (saving) this.sourceDraftSaves.add(id);
+    else this.sourceDraftSaves.delete(id);
+    const persistNow = saving || wasSaving || (submission !== null && (!previous || !text));
     if (changed) {
-      if (text) this.recoveryDrafts.set(id, { id, label, text, submission: null });
+      if (text) this.recoveryDrafts.set(id, { id, label, text, submission });
       else this.recoveryDrafts.delete(id);
-      if (!saving && !wasSaving) this.scheduleComposerSave();
+      if (!persistNow) this.scheduleComposerSave();
     }
     for (const listener of this.recoveryListeners) listener();
-    // Commit partial task progress and completed saves before the original submission returns.
-    if (changed && (saving || wasSaving)) return this.persist().catch(error => {
+    // A source can close before the expiry timer runs. Also commit partial task progress and completed saves.
+    if (changed && persistNow) return this.persist().catch(error => {
       new Notice(this.error(error));
       this.scheduleComposerSave();
     });
@@ -1194,13 +1195,22 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const target = newNoteCollisionWikiTarget(file, newNotePath);
     return target === null ? this.propertyLink(file, newNotePath, anchor) : `[[${target}${anchor}]]`;
   }
+  private reservedCapturePaths(): Set<string> {
+    const paths = new Set<string>();
+    if (this.submissions.capture?.path) paths.add(this.submissions.capture.path);
+    for (const draft of this.recoveryDrafts.values()) {
+      if (draft.submission?.path) paths.add(draft.submission.path);
+    }
+    return paths;
+  }
   private async createUnique(folder: string, title: string, body: string, fields: Record<string, unknown>, source?: CardSource): Promise<TFile> {
     folder = safeFolder(folder);
     title = safeTitle(title);
     await this.ensureFolder(folder);
     let path = `${folder}/${title}.md`;
     let suffix = 2;
-    while (this.app.vault.getAbstractFileByPath(path)) path = `${folder}/${title} (${suffix++}).md`;
+    const reserved = fields.tangrow_kind === 'capture' ? this.reservedCapturePaths() : undefined;
+    while (reserved?.has(path) || this.app.vault.getAbstractFileByPath(path)) path = `${folder}/${title} (${suffix++}).md`;
     if (source) {
       if (source.captureFile || source.includeLink !== false) {
         const file = source.captureFile ? this.captureFile(source.path) : this.app.vault.getAbstractFileByPath(source.path);
@@ -1261,8 +1271,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       title = safeTitle(title);
       let path = `${folder}/${title}.md`;
       let suffix = 2;
-      const reservedCapture = kind === 'capture' && submission !== this.submissions.capture ? this.submissions.capture?.path : null;
-      while (path === reservedCapture || this.app.vault.getAbstractFileByPath(path)) path = `${folder}/${title} (${suffix++}).md`;
+      const reserved = kind === 'capture' ? this.reservedCapturePaths() : undefined;
+      while (reserved?.has(path) || this.app.vault.getAbstractFileByPath(path)) path = `${folder}/${title} (${suffix++}).md`;
       if (kind === 'draft' && projectPath) {
         const project = this.workbenchProjectNote(projectPath);
         submission.project = { path: safeFolder(projectPath), notePath: safeFolder(project.path) };
@@ -1790,7 +1800,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   submitRecoveryDraft(id: string): Promise<void> {
     const draft = this.recoveryDrafts.get(id);
-    if (!draft || this.quickAddSaves.has(id)) return Promise.resolve();
+    if (!draft || this.sourceDraftSaves.has(id)) return Promise.resolve();
     const pending = this.recoverySaves.get(draft);
     if (pending) return pending;
     const receipt = draft.submission ??= { id: uid(), path: null };
@@ -1810,11 +1820,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     for (const listener of this.recoveryListeners) listener();
     return saving;
   }
-  discardRecoveryDraft(id: string): void {
+  discardRecoveryDraft(id: string): void | Promise<void> {
     const draft = this.recoveryDrafts.get(id);
     // A draft that is being saved may already have become a note; let that save finish instead.
-    if (!draft || this.quickAddSaves.has(id) || this.recoverySaves.has(draft)) return;
-    this.preserveRecoveryDraft(id, draft.label, '');
+    if (!draft || this.sourceDraftSaves.has(id) || this.recoverySaves.has(draft)) return;
+    return this.preserveRecoveryDraft(id, draft.label, '', false, draft.submission);
   }
   private captureFile(path: string): TFile {
     const file = this.app.vault.getAbstractFileByPath(path);
