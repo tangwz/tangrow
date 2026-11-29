@@ -179,7 +179,7 @@ export function setupReadme(settings: Settings): string {
     '',
     t('## Working locally'),
     '',
-    t('Tangrow has no login, analytics, remote requests, or bundled third-party artwork. Obsidian Sync or your configured vault sync may still synchronize vault files.'),
+    t('Tangrow needs no account, collects no analytics, and bundles no third-party artwork. The official build contacts the license service only to activate, renew, or release this device, and never sends note content. Note text goes to the Claude API only when you turn on instant suggestions and click an AI button. Obsidian Sync or your configured vault sync may still synchronize vault files.'),
     ''
   ].join('\n');
 }

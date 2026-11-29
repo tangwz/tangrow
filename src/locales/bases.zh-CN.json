@@ -50,5 +50,5 @@
   "Setup only creates missing Tangrow files. Existing files and customized Bases are never overwritten.": "初始化只补充缺少的 Tangrow 文件，不覆盖已有文件或自定义 Bases 视图。",
   "Disable Tangrow to remove its sidebar. Existing notes and these plain-text files remain readable without the plugin.": "禁用 Tangrow 即可关闭侧边栏。原有笔记和这些纯文本文件在没有插件时仍可阅读。",
   "## Working locally": "## 本地使用",
-  "Tangrow has no login, analytics, remote requests, or bundled third-party artwork. Obsidian Sync or your configured vault sync may still synchronize vault files.": "Tangrow 不需要登录，不含数据分析上报、远程请求或第三方美术素材。Obsidian Sync 或你配置的同步工具仍可能同步笔记库文件。"
+  "Tangrow needs no account, collects no analytics, and bundles no third-party artwork. The official build contacts the license service only to activate, renew, or release this device, and never sends note content. Note text goes to the Claude API only when you turn on instant suggestions and click an AI button. Obsidian Sync or your configured vault sync may still synchronize vault files.": "Tangrow 不需要账户，不做数据分析上报，也不含第三方美术素材。官方安装包只在激活、续期或解除本机绑定时联系授权服务，不发送笔记内容。只有开启即时建议并点击 AI 按钮时，正在整理的内容才会发到 Claude API。Obsidian Sync 或你配置的同步工具仍可能同步笔记库文件。"
 }

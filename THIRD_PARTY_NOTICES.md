@@ -18,14 +18,14 @@ AI 助手通过 Anthropic 官方 SDK 调用 Claude API。构建时 SDK 及其被
 
 | 依赖 | 版本 | 许可 | 版权与来源 |
 | --- | --- | --- | --- |
-| @anthropic-ai/sdk | 1.8.0 | Apache-2.0 | Copyright 2023 Anthropic, PBC. · [anthropic-sdk-typescript](https://github.com/anthropics/anthropic-sdk-typescript) |
+| @anthropic-ai/sdk | 1.8.0 | Apache-2.0；许可切换前的代码仍适用 MIT | Copyright 2023 Anthropic, PBC. · [anthropic-sdk-typescript](https://github.com/anthropics/anthropic-sdk-typescript) |
 | @opentelemetry/api | 1.10.0 | Apache-2.0 | Copyright The OpenTelemetry Authors · [opentelemetry-js](https://github.com/open-telemetry/opentelemetry-js) |
 | standardwebhooks | 1.1.1 | MIT | Copyright Standard Webhooks contributors · [standard-webhooks](https://github.com/standard-webhooks/standard-webhooks) |
 | @stablelib/base64 | 1.0.1 | MIT | Copyright (C) 2016 Dmitry Chestnykh · [stablelib](https://github.com/StableLib/stablelib) |
 | fast-sha256 | 1.3.0 | Unlicense（公有领域） | [fast-sha256-js](https://github.com/dchest/fast-sha256-js) |
 | tweetnacl | 1.0.3 | Unlicense（公有领域） | [TweetNaCl.js](https://github.com/dchest/tweetnacl-js)；授权租约使用纯 JavaScript Ed25519，SHA-256 使用上行实现。 |
 
-MIT 许可的两个组件适用下文 Obsidian API 一节中相同的 MIT 许可文本，版权人以上表为准。Apache-2.0 全文见本文件末尾。
+`standardwebhooks` 和 `@stablelib/base64` 适用下文 Obsidian API 一节中相同的 MIT 许可文本，版权人以上表为准。`@anthropic-ai/sdk` 随包附带的 MIT 声明见下文单独一节。Apache-2.0 全文见本文件末尾。
 
 Obsidian API 类型定义许可如下，源自其 [LICENSE.md](https://github.com/obsidianmd/obsidian-api/blob/master/LICENSE.md)：
 
@@ -49,6 +49,22 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+`@anthropic-ai/sdk` 自 1.0.0 起改用 Apache-2.0，但其 npm 包另附 `LICENSE-MIT`：MIT 许可仍适用于许可切换前发布的版本，以及切换前合入的第三方贡献。原文如下，源自 [sdk-v1.8.0 的 LICENSE-MIT](https://github.com/anthropics/anthropic-sdk-typescript/blob/sdk-v1.8.0/LICENSE-MIT)：
+
+```text
+This repository changed its license from the MIT License to the Apache License, Version 2.0 (see LICENSE) in version 1.0.0 of the @anthropic-ai/sdk package. The MIT License below still applies to every version published under it, and to third-party contributions merged into this repository before the change.
+
+--------------------------------------------------------------------------------
+
+Copyright 2023 Anthropic, PBC.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 若未来新增字体、图片、独立图标包或运行时依赖，应同步更新本文件并保留其要求的版权和许可文本。
