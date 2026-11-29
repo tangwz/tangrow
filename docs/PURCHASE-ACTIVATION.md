@@ -1,6 +1,6 @@
 # Tangrow 首版买断、试用与设备激活方案
 
-本文记录待实现的首版设计。官方安装包公开放在 GitHub Releases，用户可以免激活试用 **24 小时**。买家在店铺购买后收到一个兑换码，**一个兑换码最多同时激活 3 台设备**，例如一台 macOS、一台 Windows 和一部手机。一次买断覆盖当前及以后所有本地功能，包括跨大版本更新，产品标识固定为 `tangrow-local-lifetime`。
+本文记录首版设计，插件端已在 [#8](https://github.com/tangwz/tangrow/pull/8) 实现；授权服务在私有仓库。发布前仍待完成的生产配置与真机验收见 [#26](https://github.com/tangwz/tangrow/issues/26)、[#28](https://github.com/tangwz/tangrow/issues/28)。官方安装包公开放在 GitHub Releases，用户可以免激活试用 **24 小时**。买家在店铺购买后收到一个兑换码，**一个兑换码最多同时激活 3 台设备**，例如一台 macOS、一台 Windows 和一部手机。一次买断覆盖当前及以后所有本地功能，包括跨大版本更新，产品标识固定为 `tangrow-local-lifetime`。
 
 首版仅支持**小红书**与**抖音**店铺，继续发布单一官方 ZIP。源码、自行编译和再分发继续遵循[项目许可](LICENSING.md)（`GPL-3.0-or-later`）。
 
