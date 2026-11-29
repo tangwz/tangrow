@@ -59,6 +59,12 @@ export class DraftComposition {
     const outside = this.outsidePointer;
     if (outside && outside.id === event.pointerId) outside.at = event.timeStamp;
   };
+  private readonly onOutsideClick = (event: MouseEvent) => {
+    // An iOS tap can dispatch click after blur and then briefly refocus the control, even without pointerup.
+    const outside = this.outsidePointer;
+    if (outside && !event.composedPath().includes(this.control) &&
+        (!('pointerId' in event) || event.pointerId === outside.id)) outside.at = event.timeStamp;
+  };
   private readonly onBlur = () => {
     this.focusState = 'blurred';
     this.confirmationKey = undefined;
@@ -113,6 +119,7 @@ export class DraftComposition {
       this.pointerDocument = control.ownerDocument;
       this.pointerDocument.addEventListener('pointerdown', this.onPointerDown, true);
       this.pointerDocument.addEventListener('pointerup', this.onPointerUp, true);
+      this.pointerDocument.addEventListener('click', this.onOutsideClick, true);
     }
   }
 
@@ -218,5 +225,6 @@ export class DraftComposition {
     this.control.removeEventListener('input', this.onInput);
     this.pointerDocument?.removeEventListener('pointerdown', this.onPointerDown, true);
     this.pointerDocument?.removeEventListener('pointerup', this.onPointerUp, true);
+    this.pointerDocument?.removeEventListener('click', this.onOutsideClick, true);
   }
 }

@@ -357,12 +357,15 @@ for (const platform of ['ios', 'android'] as const) test(`on ${platform}, first 
 
     let expected: string;
     if (platform === 'ios') {
+      const at = (type: string, timeStamp: number) =>
+        Object.defineProperty(new Event(type), 'timeStamp', { value: timeStamp });
       capture.dispatchEvent(new Event('compositionstart'));
       input('raw', 'insertCompositionText', true);
       assert.equal(save.disabled, true);
-      document.dispatchEvent(new Event('pointerdown'));
-      capture.dispatchEvent(new Event('blur'));
-      capture.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(at('pointerdown', 100));
+      capture.dispatchEvent(at('blur', 256));
+      document.dispatchEvent(at('click', 258));
+      capture.dispatchEvent(at('focus', 279));
       input('raw', 'insertFromComposition');
       capture.dispatchEvent(new Event('compositionend'));
       capture.dispatchEvent(new Event('blur'));

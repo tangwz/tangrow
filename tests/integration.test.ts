@@ -3166,9 +3166,9 @@ test('iOS drops preedit after an outside tap and keeps candidates selected after
         await t.test(field, () => {
           const at = (type: string, timeStamp: number) =>
             Object.defineProperty(new Event(type), 'timeStamp', { value: timeStamp });
-          const pointer = (type: 'pointerdown' | 'pointerup', target: EventTarget, timeStamp: number) => {
+          const pointer = (type: 'pointerdown' | 'pointerup' | 'click', target: EventTarget, timeStamp: number, pointerId = 1) => {
             control.ownerDocument.dispatchEvent(Object.assign(at(type, timeStamp), {
-              pointerId: 1,
+              pointerId,
               composedPath: () => [target, control.ownerDocument]
             }));
           };
@@ -3179,12 +3179,15 @@ test('iOS drops preedit after an outside tap and keeps candidates selected after
             control.dispatchEvent(Object.assign(new Event('input'), event));
           };
 
-          for (const [confirmation, releasedAt, focusedAt] of [
-            ['outside tap', 105, 110],
-            ['outside touch release', 220, 225],
-            ['inside tap', 105, 110],
-            ['keyboard', 105, 110],
-            ['non-pointer return', 105, 500]
+          for (const [confirmation, releasedAt, blurredAt, clickedAt, focusedAt, abandoned] of [
+            ['outside tap', 105, 104, undefined, 110, true],
+            ['outside touch release', 220, 215, undefined, 225, true],
+            ['outside click without pointerup', undefined, 256, 258, 279, true],
+            ['outside click after delayed touch release', 210, 246, 248, 294, true],
+            ['inside tap', 105, 256, 258, 279, false],
+            ['keyboard', 105, 104, undefined, 110, false],
+            ['non-pointer return', 105, 256, 258, 500, false],
+            ['unrelated click', 105, 256, 258, 279, false]
           ] as const) {
             control.value = 'Original';
             control.dispatchEvent(new Event('input'));
@@ -3193,14 +3196,15 @@ test('iOS drops preedit after an outside tap and keeps candidates selected after
             control.value += 'n';
             control.dispatchEvent(Object.assign(new Event('input'), { inputType: 'insertCompositionText', isComposing: true }));
             pointer('pointerdown', outside, 100);
-            control.dispatchEvent(new Event('blur'));
-            pointer('pointerup', outside, releasedAt);
+            if (releasedAt !== undefined && releasedAt < blurredAt) pointer('pointerup', outside, releasedAt);
+            control.dispatchEvent(at('blur', blurredAt));
+            if (releasedAt !== undefined && releasedAt >= blurredAt) pointer('pointerup', outside, releasedAt);
+            if (clickedAt !== undefined) pointer('click', outside, clickedAt, confirmation === 'unrelated click' ? 2 : 1);
             if (confirmation === 'inside tap') pointer('pointerdown', control, focusedAt);
             control.dispatchEvent(at('focus', focusedAt));
             if (confirmation === 'keyboard') {
               control.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Process', code: 'Space', isComposing: true }));
             }
-            const abandoned = confirmation === 'outside tap' || confirmation === 'outside touch release';
             const text = abandoned ? 'n' : '\u4f60';
             replaceComposition('deleteCompositionText', null);
             replaceComposition('insertFromComposition', text);
