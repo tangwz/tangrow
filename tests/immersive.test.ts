@@ -52,6 +52,10 @@ interface Panel {
   renderPeriodControls(): void;
 }
 interface Immersion { close(): void }
+interface CaptureImmersion {
+  open(): void;
+  panel?: { focusComposer(): void };
+}
 interface Host {
   settings: ReturnType<typeof readSettings>;
   subscribe(listener: () => void): () => void;
@@ -59,13 +63,14 @@ interface Host {
 }
 interface Harness {
   CapturePanel: new (host: Host) => Panel;
+  ImmersiveCapture: new (host: Host, closed: () => void) => CaptureImmersion;
   NoteImmersion: new (view: unknown, host: Host, closed: () => void) => Immersion;
 }
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bundled = await build({
   absWorkingDir: repository,
   stdin: {
-    contents: "export { CapturePanel } from './src/capture-panel'; export { NoteImmersion } from './src/immersive';",
+    contents: "export { CapturePanel } from './src/capture-panel'; export { ImmersiveCapture, NoteImmersion } from './src/immersive';",
     resolveDir: repository, sourcefile: 'immersive-test-entry.ts', loader: 'ts'
   },
   bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22',
@@ -89,6 +94,25 @@ function createHost(): { host: Host; listeners: Set<() => void>; opened: unknown
     }
   };
 }
+
+test('immersive capture focuses its composer after Obsidian focuses the toolbar', () => {
+  const { host } = createHost();
+  const focusOrder: string[] = [];
+  const modalPrototype = Object.getPrototypeOf(harness.ImmersiveCapture.prototype);
+  Object.defineProperty(modalPrototype, 'open', {
+    configurable: true,
+    value(this: CaptureImmersion) {
+      this.panel = { focusComposer: () => { focusOrder.push('composer'); } };
+      focusOrder.push('toolbar');
+    }
+  });
+  try {
+    new harness.ImmersiveCapture(host, () => {}).open();
+    assert.deepEqual(focusOrder, ['toolbar', 'composer']);
+  } finally {
+    Reflect.deleteProperty(modalPrototype, 'open');
+  }
+});
 
 test('period controls open notes for the selected date, including an ISO year boundary', async () => {
   const { host, opened } = createHost();

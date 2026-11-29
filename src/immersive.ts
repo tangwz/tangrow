@@ -27,6 +27,12 @@ export class ImmersiveCapture extends Modal {
 
   constructor(private readonly host: SidebarHost, private readonly closed: () => void) { super(host.app); }
 
+  override open(): void {
+    super.open();
+    // Obsidian focuses the first control after onOpen returns.
+    this.panel?.focusComposer();
+  }
+
   onOpen(): void {
     this.containerEl.addClass('tangrow-immersive-container');
     this.modalEl.addClass('tangrow-immersive-modal');
@@ -38,7 +44,6 @@ export class ImmersiveCapture extends Modal {
     this.panel.mount(this.contentEl);
     this.unsubscribe = this.host.subscribe(() => this.refreshLanguage());
     this.refreshLanguage();
-    this.contentEl.querySelector('textarea')?.focus();
   }
 
   refreshLanguage(): void {
