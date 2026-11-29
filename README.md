@@ -135,9 +135,9 @@ Bases 是查询视图，不是另一份笔记存储。笔记、近期修改、�
 **桌面端（macOS、Windows、Linux）**
 
 1. 下载 ZIP 并解压。
-2. 把 `tangrow` 文件夹放进笔记库的 `.obsidian/plugins/` 目录，得到 `.obsidian/plugins/tangrow/manifest.json`。`.obsidian` 是隐藏目录：macOS 访达中按 `⌘ + Shift + .` 显示，Windows 资源管理器中勾选「查看 → 隐藏的项目」。`plugins` 目录不存在时新建一个。
+2. 把 `tangrow` 文件夹放进笔记库的 `.obsidian/plugins/` 目录，得到 `.obsidian/plugins/tangrow/manifest.json`。`.obsidian` 是隐藏目录：macOS 访达中按 `⌘ + Shift + .` 显示，Windows 在资源管理器中显示隐藏的项目。`plugins` 目录不存在时新建一个。
 3. 打开 Obsidian 的「设置 → 第三方插件」，关闭受限模式，在已安装插件列表中刷新并启用 Tangrow。
-4. 首次启用会先打开引导，之后打开 Tangrow 侧栏。未开始试用或未激活时，侧栏显示激活页：点「开始 24 小时试用」，或输入兑换码后点「激活本机」。之后也可以在「设置 → Tangrow → 激活与更新」中激活或查看状态。
+4. 首次启用会先打开引导，之后打开 Tangrow 侧栏。还没开始试用、也没有激活时，侧栏显示激活页：点「开始 24 小时试用」，或输入兑换码后点「激活本机」。试用到期或需要联网时也会显示这一页。之后也可以在「设置 → Tangrow → 激活与更新」中激活或查看状态。
 
 **移动端（iOS、Android）**
 

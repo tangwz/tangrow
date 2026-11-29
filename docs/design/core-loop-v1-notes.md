@@ -1,6 +1,6 @@
 # Tangrow 手动闭环设计说明 v1
 
-2026-11-27 · 设计稿。已在 [#24](https://github.com/tangwz/tangrow/pull/24)（2026-11-28 合并）实现，本文保留为设计记录；下文的 PR 拆分和「需要真机确认」是当时的计划，实际进度以 #24 和后续 issue 为准。
+2026-11-27 · 设计稿。已在 [#24](https://github.com/tangwz/tangrow/pull/24)（2026-11-28 合并）实现，本文保留为设计记录；下文的 PR 拆分和「需要真机确认」是当时的计划，实际进度以 #24 和后续 [issue](https://github.com/tangwz/tangrow/issues) 为准。
 
 - 可交互原型：[core-loop-v1.html](core-loop-v1.html)（浅色 / 深色、窄 300 / 宽 400、中文 / English、日常 / 刚开始 / 全新三种笔记库）
 - 修改前截图：[core-loop-v1-before/](core-loop-v1-before/) 01–08（Obsidian 1.15.1，`main` bb62f9d 的 owner build，隔离测试库，浅色，右侧栏约 300px；未截深色）
