@@ -196,7 +196,8 @@ export class OnboardingModal extends Modal {
         if (!isCurrent()) return;
         const composition = this.captureComposition;
         if (!composition) {
-          if (track) this.cancelledCaptureComposition?.revertLateEnd(this.captureText);
+          const cancelled = this.cancelledCaptureComposition;
+          if (cancelled) cancelled.revertLateEnd(this.captureText);
           else if (canEdit()) remember();
           return;
         }

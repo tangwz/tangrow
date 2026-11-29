@@ -439,7 +439,7 @@ test('dismissing the startup guide on mobile prepares the companion without reve
 });
 
 test('a new onboarding composition started while read-only keeps its candidate', async () => {
-  const { access, navigate, dispose } = fixture();
+  const { access, app, navigate, dispose } = fixture();
   navigate('Welcome guide');
   const wizard = Modal.current!;
   try {
@@ -467,6 +467,10 @@ test('a new onboarding composition started while read-only keeps its candidate',
     capture.value = 'First 你';
     capture.dispatchEvent(new Event('compositionend'));
     assert.equal(capture.value, 'First 你');
+    await click('Save');
+    const notes = app.vault.getMarkdownFiles();
+    assert.equal(notes.length, 1);
+    assert.ok(notes[0]?.content.endsWith('First 你\n'));
   } finally {
     wizard.close();
     dispose();
