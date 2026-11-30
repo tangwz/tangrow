@@ -313,7 +313,13 @@ test('a late release never clears a lease for another license stored by another 
 });
 
 test('a renewal from another vault still makes an outstanding renewal and its errors stale', async () => {
-  for (const reply of [response(active(vector.payload.iat + 120)), { status: 503, text: '{"error":"upstream_unavailable"}' }]) {
+  for (const reply of [
+    response(active(vector.payload.iat + 120)),
+    { status: 503, text: '{"error":"upstream_unavailable"}' },
+    { status: 200, text: '<html>' },
+    { status: 200, text: '{"lease":null}' },
+    response(vector.lease + 'x')
+  ]) {
     const { access, state, records } = fixture(); await access.activate(vector.code);
     let deliver!: (reply: { status: number; text: string }) => void;
     state.request = () => new Promise(resolve => { deliver = resolve; });
@@ -322,6 +328,26 @@ test('a renewal from another vault still makes an outstanding renewal and its er
     records.set(leaseKey, JSON.stringify(renewed));
     deliver(reply);
     assert.deepEqual(await pending, { ok: false, error: 'stale' }); assert.equal(records.get(leaseKey), JSON.stringify(renewed));
+  }
+});
+
+test('a newer shared lease makes an outstanding renewal timeout or network failure stale', async () => {
+  for (const failBy of ['timeout', 'offline']) {
+    const { access, state, records, timers } = fixture();
+    assert.ok((await access.activate(vector.code)).ok);
+    let rejectRequest!: (error: Error) => void;
+    state.request = () => new Promise((_, reject) => { rejectRequest = reject; });
+    const pending = access.renew();
+    const renewed = active(vector.payload.iat + 60);
+    records.set(leaseKey, JSON.stringify(renewed));
+    if (failBy === 'offline') rejectRequest(new Error('offline'));
+    else {
+      const timeout = [...timers.values()].find(timer => timer.delay === INTERACTIVE_TIMEOUT_MS);
+      assert.ok(timeout);
+      timeout.callback();
+    }
+    assert.deepEqual(await pending, { ok: false, error: 'stale' });
+    assert.equal(records.get(leaseKey), JSON.stringify(renewed));
   }
 });
 
