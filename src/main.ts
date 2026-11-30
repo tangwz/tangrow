@@ -34,6 +34,7 @@ import { matchesGeneratedContent } from './managed-files';
 import { hasValidSupportFolder, SupportFolderConflictError, validateFolderSettings, type FolderSettingKey } from './folders';
 import { moveSupportFolder } from './support-migration';
 import { addEditingActivity, createActivityState, normalizeActivityState, summarizeActivity, type EditingActivityState } from './activity';
+import { isActivityNote } from './activity-data';
 import { ReportSource } from './report-source';
 import { captureWritingNavigation } from './writing-navigation';
 import { aggregateReport } from './report-data';
@@ -57,6 +58,8 @@ interface SavedData { version: number; settings: Settings; onboardingCompleted: 
 interface PersistenceCoordinator { owner?: symbol; tail: Promise<void> }
 type WorkbenchCards = Awaited<ReturnType<SidebarHost['loadWorkbenchCards']>>;
 const PERSISTENCE_COORDINATOR = Symbol.for('tangrow.persistence-coordinator');
+
+interface TaskLabelRead { file: TFile; path: string; mtime: number; size: number }
 
 class PromptModal extends Modal {
   private opened = false;
@@ -129,9 +132,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private widePages = new Set<string>();
   private finishing = false;
   private cachedDay = dayKey();
-  private taskLabels = new Map<string, { mtime: number; lines: Map<number, string> }>();
-  private taskReads = new Set<TFile>();
-  private queuedTaskFiles: TFile[] = [];
+  private taskLabels = new Map<string, TaskLabelRead & { lines: Map<number, string> }>();
+  private taskReads = new Map<string, TaskLabelRead>();
+  private queuedTaskFiles: TaskLabelRead[] = [];
   private taskReadWorkers = 0;
   private taskLabelRefresh?: ReturnType<typeof setTimeout>;
   private alive = true;
@@ -277,16 +280,25 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       .on(CLAUDIAN_TURN_ENDED, (event) => { void this.finishWorkflow(event?.sessionId); }));
     this.registerEvent(this.app.workspace.on('window-open', (_workspaceWindow, win) => this.watchWindow(win)));
     if (typeof window !== 'undefined' && window.document) this.watchWindow(window);
-    this.registerEvent(this.app.metadataCache.on('changed', () => { this.reportSource.markLinksDirty(); refresh(); }));
+    this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
     this.registerEvent(this.app.metadataCache.on('resolved', () => { this.reportSource.markLinksResolved(); refresh(); }));
-    this.registerEvent(this.app.vault.on('create', (file) => { if (file instanceof TFile && file.extension === 'md') this.reportSource.markLinksDirty(); refresh(); }));
+    this.registerEvent(this.app.vault.on('modify', (file) => {
+      if (file instanceof TFile && file.extension === 'md') { this.invalidateNoteData(file.path); refresh(); }
+    }));
+    this.registerEvent(this.app.vault.on('create', (file) => {
+      if (file instanceof TFile && file.extension === 'md') { this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); }
+      refresh();
+    }));
     this.registerEvent(this.app.vault.on('delete', (file) => {
+      this.invalidateNoteData(file instanceof TFolder ? undefined : file.path);
       if (file instanceof TFile && file.extension === 'md') this.reportSource.markLinksDirty();
       this.updateRecentOpened(removeRecentOpened(this.recentOpened, file.path));
       refresh();
     }));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
-      if ((file instanceof TFile && file.extension === 'md') || (file instanceof TFolder && this.app.vault.getMarkdownFiles().some((note) => inFolder(note.path, file.path)))) this.reportSource.markLinksDirty();
+      this.invalidateNoteData(file instanceof TFolder ? undefined : oldPath);
+      if (file instanceof TFile) this.invalidateNoteData(file.path);
+      if ((file instanceof TFile && (file.extension === 'md' || oldPath.endsWith('.md'))) || (file instanceof TFolder && this.app.vault.getMarkdownFiles().some((note) => inFolder(note.path, file.path)))) this.reportSource.markLinksDirty();
       if (this.widePages.delete(oldPath)) this.widePages.add(file.path);
       this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
       refresh();
@@ -756,7 +768,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.notify();
     });
   }
-  async loadReport(range: ReportRange): Promise<ReportSnapshot> {
+  async loadReport(range: ReportRange, forceRead = false): Promise<ReportSnapshot> {
+    if (forceRead) { this.invalidateNoteData(); this.notify(); }
     const settings = structuredClone(this.settings);
     const source = await this.reportSource.collect(settings);
     const now = Date.now();
@@ -947,9 +960,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.alive || !this.settings.trackEditingActivity || !this.access.canUse() || !(info instanceof MarkdownView) || !info.file) { this.lastActivityEvent = null; return; }
     const doc = info.containerEl.ownerDocument;
     const path = info.file.path;
-    const excluded = (hasValidSupportFolder(this.settings) && inFolder(path, this.settings.supportFolder))
-      || this.settings.reportExcludedFolders.some((folder) => inFolder(path, folder));
-    if (!doc || doc.hidden || !doc.hasFocus() || this.activeFile()?.path !== path || excluded) { this.lastActivityEvent = null; return; }
+    if (!doc || doc.hidden || !doc.hasFocus() || this.activeFile()?.path !== path || !isActivityNote(path, this.settings)) { this.lastActivityEvent = null; return; }
     this.watchWindow(doc.defaultView ?? window);
     const now = Date.now();
     if (this.lastActivityEvent !== null && now >= this.lastActivityEvent && now - this.lastActivityEvent < 1000) return;
@@ -1164,28 +1175,46 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
     return { path: file.path, name: file.basename, folder: file.parent?.path ?? '', modified: file.stat.mtime, kind: String(frontmatter?.tangrow_kind ?? ''), status: String(frontmatter?.tangrow_status ?? '') };
   }
+  private invalidateNoteData(path?: string): void {
+    this.reportSource.invalidate(path);
+    this.cachedSnapshot = null;
+    if (path === undefined) {
+      this.taskReads.clear();
+      this.queuedTaskFiles.length = 0;
+      this.taskLabels.clear();
+    } else {
+      this.taskReads.delete(path);
+      this.taskLabels.delete(path);
+    }
+  }
+  private currentTaskRead(read: TaskLabelRead | undefined, file: TFile): boolean {
+    return read?.file === file && read.mtime === file.stat.mtime && read.size === file.stat.size;
+  }
   private indexTaskLabels(file: TFile): void {
-    if (!this.alive || this.taskReads.has(file) || this.taskLabels.get(file.path)?.mtime === file.stat.mtime) return;
-    this.taskReads.add(file);
-    this.queuedTaskFiles.push(file);
+    if (!this.alive || this.currentTaskRead(this.taskReads.get(file.path), file) || this.currentTaskRead(this.taskLabels.get(file.path), file)) return;
+    const read = { file, path: file.path, mtime: file.stat.mtime, size: file.stat.size };
+    this.taskReads.set(file.path, read);
+    this.queuedTaskFiles.push(read);
     if (this.taskReadWorkers < 4) void this.readQueuedTaskLabels();
   }
   private async readQueuedTaskLabels(): Promise<void> {
     this.taskReadWorkers++;
-    let file: TFile | undefined;
-    while ((file = this.queuedTaskFiles.pop())) {
-      const { path, stat: { mtime } } = file;
+    let read: TaskLabelRead | undefined;
+    while ((read = this.queuedTaskFiles.pop())) {
+      const { file, path } = read;
+      if (this.taskReads.get(path) !== read) continue;
       const lines = new Map<number, string>();
       try {
-        const content = await this.app.vault.cachedRead(file);
+        const content = await this.app.vault.read(file);
         content.split(/\r?\n/).forEach((line, index) => {
           const label = indexedTaskLabel(line);
           if (label !== null) lines.set(index, label);
         });
       } catch { /* Keep the location label when the source cannot be read. */ }
       if (!this.alive) break;
-      if (this.app.vault.getAbstractFileByPath(path) === file) this.taskLabels.set(path, { mtime, lines });
-      this.taskReads.delete(file);
+      if (this.taskReads.get(path) !== read) continue;
+      this.taskReads.delete(path);
+      if (this.app.vault.getAbstractFileByPath(path) === file && this.currentTaskRead(read, file)) this.taskLabels.set(path, { ...read, lines });
       // Show partial results on slow storage without rebuilding the vault snapshot after each read.
       this.taskLabelRefresh ??= setTimeout(() => {
         this.taskLabelRefresh = undefined;
@@ -1200,7 +1229,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   private indexedTaskText(file: TFile, line: number): string | undefined {
     const index = this.taskLabels.get(file.path);
-    return index?.mtime === file.stat.mtime ? index.lines.get(line) : undefined;
+    return index && this.currentTaskRead(index, file) ? index.lines.get(line) : undefined;
   }
   snapshot(origin?: WorkspaceLeaf): Snapshot {
     const active = this.activeFile(origin);
@@ -1672,7 +1701,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         await writeReportStatus(this.app, { ...this.settings, reportExcludedFolders: [] }, change);
       });
     } finally {
-      for (const path of affected) { this.reportSource.invalidate(path); this.taskLabels.delete(path); }
+      for (const path of affected) this.invalidateNoteData(path);
       if (affected.length) this.notify();
     }
   }
@@ -1698,7 +1727,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
       if (options.areaPath !== undefined) entry += ` ${propertyWikiLink(this.app.metadataCache, this.workbenchAreaNote(options.areaPath), note.path)}`;
       await this.app.vault.process(note, (content) => appendTaskLine(content, entry));
-      this.taskLabels.delete(path);
+      this.invalidateNoteData(path);
     });
     if (!this.alive) return path;
     this.notify();
@@ -1718,7 +1747,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       // The indexed label, when known, proves the line is still the task the user saw.
       const label = expectedLabel ?? this.taskLabels.get(path)?.lines.get(line);
       await this.app.vault.process(note, (content) => completeTaskLine(content, line, label));
-      this.taskLabels.delete(path);
+      this.invalidateNoteData(path);
     });
     if (this.alive) this.notify();
   }
@@ -1728,7 +1757,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       : [...change.sources.map((source) => source.path), `${change.path}/README.md`];
     try { await this.exclusive(() => writeReportStatus(this.app, this.settings, change)); }
     finally {
-      for (const path of paths) { this.reportSource.invalidate(path); this.taskLabels.delete(path); }
+      for (const path of paths) this.invalidateNoteData(path);
       this.notify();
     }
   }
@@ -2138,7 +2167,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         this.notify(); break;
       }
       case 'all-width': await this.saveSettings((settings) => ({ wideByDefault: !settings.wideByDefault })); break;
-      case 'refresh': this.taskLabels.clear(); this.notify(); new Notice(this.t('Tangrow index refreshed.')); break;
+      case 'refresh': this.invalidateNoteData(); this.notify(); new Notice(this.t('Tangrow index refreshed.')); break;
       case 'cover': {
         if (!this.alive || !this.requireAccess()) return;
         const note = requireMarkdown();

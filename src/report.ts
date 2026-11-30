@@ -140,7 +140,7 @@ export class TangrowReport extends ItemView {
     this.refreshTimer = window.setTimeout(() => { void this.refresh(); }, 180);
   }
 
-  private async refresh(): Promise<void> {
+  private async refresh(forceRead = false): Promise<void> {
     if (this.gate?.locked) return;
     const revision = ++this.epoch;
     this.loading = true;
@@ -148,7 +148,7 @@ export class TangrowReport extends ItemView {
     if (!this.snapshot) this.contentEl.setText(this.t('Loading your local report...'));
     else this.render();
     try {
-      const snapshot = await this.host.loadReport(range);
+      const snapshot = await this.host.loadReport(range, forceRead);
       if (!this.mounted || revision !== this.epoch) return;
       this.snapshot = snapshot;
       this.snapshotRange = range;
@@ -296,7 +296,7 @@ export class TangrowReport extends ItemView {
     intro.createEl('h1', { text: this.t('Vault overview') });
     const toolbar = header.createDiv({ cls: 'tangrow-report-toolbar' });
     toolbar.createSpan({ cls: 'tangrow-report-updated', text: this.t('Refreshed at {time}', { time: new Date(this.snapshot!.generatedAt).toLocaleTimeString(this.host.settings.language, { hour: '2-digit', minute: '2-digit' }) }) });
-    const refresh = this.control(toolbar, this.loading ? 'Updating report...' : 'Refresh report', 'refresh-cw', () => this.refresh());
+    const refresh = this.control(toolbar, this.loading ? 'Updating report...' : 'Refresh report', 'refresh-cw', () => this.refresh(true));
     refresh.disabled = this.loading;
     refresh.dataset.reportFocus = 'refresh';
     refresh.addClass('tangrow-report-refresh');

@@ -1044,11 +1044,11 @@ test('unfinished task summaries include in-progress checkboxes and exclude compl
 test('a cold sidebar batches task label refreshes and bounds simultaneous file reads', async () => {
   const { plugin, app } = createPlugin();
   for (let i = 0; i < 200; i++) app.vault.seedFile(`Inbox/Source ${i}.md`, `- [ ] Task ${i}\n`);
-  const read = app.vault.cachedRead.bind(app.vault);
+  const read = app.vault.read.bind(app.vault);
   let active = 0;
   let peak = 0;
   let reads = 0;
-  app.vault.cachedRead = async file => {
+  app.vault.read = async file => {
     reads++;
     peak = Math.max(peak, ++active);
     try { return await read(file); }
