@@ -8,12 +8,14 @@ import { build } from 'esbuild';
 import { recentDays } from '../src/model';
 import { canonicalEntityNotes, reportStatusSource } from '../src/report-metrics';
 import type { ReportData, ReportDestination, ReportEntity, ReportPage, ReportRange, ReportRecord, ReportSnapshot, ReportStatusChange, ReportTask, ReportTaskStatus } from '../src/report-contract';
-import type { Settings } from '../src/types';
+import type { CaptureRequest, Settings } from '../src/types';
+import type { SidebarUI } from '../src/ui';
 import type { MockApp, TFile as MockFile, createMockApp as AppFactory } from './obsidian-mock';
 
 interface ReportPlugin {
   settings: Settings;
   loadReport(range: ReportRange): Promise<ReportSnapshot>;
+  processCapture(path: string, request: CaptureRequest): Promise<string | null>;
   updateReportStatus(change: ReportStatusChange): Promise<void>;
   subscribe(listener: () => void): () => void;
 }
@@ -41,7 +43,18 @@ interface RangeReportView extends ReportView {
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bundle = await build({
   absWorkingDir: repository,
-  stdin: { contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowReport } from './src/report'; export { changeReportTaskStatus } from './src/report-editing'; export * from './tests/obsidian-mock';", resolveDir: repository, loader: 'ts' },
+  stdin: {
+    contents: [
+      "export { default as TangrowPlugin } from './src/main';",
+      "export { TangrowReport } from './src/report';",
+      "export { changeReportTaskStatus } from './src/report-editing';",
+      "export { ProjectWorkbench } from './src/project-workbench';",
+      "export { SidebarUI } from './src/ui';",
+      "export * from './tests/obsidian-mock';"
+    ].join('\n'),
+    resolveDir: repository,
+    loader: 'ts'
+  },
   bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22',
   plugins: [{ name: 'mock-report-editing', setup(builder) {
     builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: path.join(repository, 'tests/obsidian-mock.ts') }));
@@ -52,6 +65,8 @@ new Function('module', 'exports', 'require', bundle.outputFiles[0]!.text)(module
 const harness = moduleObject.exports as {
   TangrowPlugin: new (app: MockApp) => ReportPlugin;
   TangrowReport: new (leaf: unknown, host: ReportPlugin) => ReportView;
+  ProjectWorkbench: new (host: ReportPlugin, ui: SidebarUI, onChange: () => void) => { showProject(path: string): void; render(parent: Element): void };
+  SidebarUI: typeof SidebarUI;
   changeReportTaskStatus(content: string, task: ReportTask, status: ReportTaskStatus): string;
   createMockApp: typeof AppFactory;
   notices: string[];
@@ -549,6 +564,57 @@ test('project report counts and lists linked notes once without changing vault t
     assert.ok(renderedPaths().includes(invalid.path));
     assert.ok(noteRows().every((row) => badges(row).length === 0));
   }
+});
+
+test('associating a capture shows its original path in the project report and workbench', async () => {
+  const { app, plugin } = setup();
+  const folder = '20-Project/Launch';
+  const project = note(app, `${folder}/Launch.md`, { tangrow_kind: 'project' });
+  const inbox = note(app, '00-Inbox/Inbox thought.md', { tangrow_kind: 'capture' }, 'Keep the inbox thought.\n');
+  const contained = note(app, `${folder}/Filed thought.md`, { tangrow_kind: 'capture' });
+  app.metadataCache.getFirstLinkpathDest = (link) => link === project.path ? project : null;
+
+  const before = await plugin.loadReport(30);
+  assert.equal(before.data.projects[0]?.noteCount, 2);
+  const workbench = new harness.ProjectWorkbench(plugin, new harness.SidebarUI(() => plugin.settings.language), () => {});
+  const detail = new ElementDocument().body.createDiv();
+  workbench.showProject(folder);
+  workbench.render(detail);
+  assert.equal(detail.querySelector(`[data-tangrow-action="project-capture-${contained.path}"]`), null);
+
+  for (const capture of [inbox, contained]) {
+    assert.equal(await plugin.processCapture(capture.path, { action: 'project', projectPath: project.path }), project.path);
+    assert.equal(fields(app, capture).tangrow_kind, 'capture');
+    assert.equal(fields(app, capture).tangrow_project, `[[${project.path}]]`);
+    assert.equal(app.vault.getAbstractFileByPath(capture.path), capture);
+  }
+  assert.ok(inbox.content.endsWith('Keep the inbox thought.\n'));
+  assert.deepEqual(app.vault.createdPaths, []);
+
+  const snapshot = await plugin.loadReport(30);
+  assert.equal(snapshot.data.projects[0]?.noteCount, 3);
+  assert.equal(snapshot.data.counts.notes, before.data.counts.notes);
+  assert.equal(snapshot.data.counts.captures, before.data.counts.captures);
+  assert.deepEqual(snapshot.data.notes.map(({ path }) => path), before.data.notes.map(({ path }) => path));
+  const report = mountReport(plugin, snapshot, 'projects');
+  await clickReportControl(report, `note-count-${folder}`);
+  assert.equal(report.contentEl.querySelectorAll(`[data-report-focus="note-${contained.path}"]`).length, 1);
+  await clickReportControl(report, `note-${inbox.path}`);
+  assert.equal(app.workspace.rootOpenedFiles.at(-1), inbox.path);
+
+  workbench.render(detail);
+  assert.ok(detail.querySelectorAll('h3').some((heading) => heading.textContent === 'Linked captures'));
+  const inboxRows = detail.querySelectorAll(`[data-tangrow-action="project-capture-${inbox.path}"]`);
+  assert.equal(inboxRows.length, 1);
+  assert.equal(detail.querySelectorAll(`[data-tangrow-action="project-capture-${contained.path}"]`).length, 1);
+  assert.equal(detail.querySelector('[data-tangrow-action="project-continue"]')?.getAttribute('aria-label'), 'Open the project note');
+  inboxRows[0]!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(app.workspace.rootOpenedFiles.slice(-2), [inbox.path, inbox.path]);
+
+  plugin.settings.language = 'zh-CN';
+  workbench.render(detail);
+  assert.ok(detail.querySelectorAll('h3').some((heading) => heading.textContent === '关联速记'));
 });
 
 test('overview daily and 90-day drill-downs use the dates and roles behind each count', async () => {

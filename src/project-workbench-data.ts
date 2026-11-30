@@ -17,6 +17,7 @@ export interface WorkbenchProject {
   notePath: string | null;
   status: ReportStatus;
   notes: NoteSummary[];
+  linkedCaptures: NoteSummary[];
   tasks: WorkbenchProjectTask[];
   areaPath: string | null;
   /** Stable project note that owns the optional area link. */
@@ -70,7 +71,7 @@ export interface WorkbenchProjectTaskSource extends TaskSummary {
   overviewLinks?: readonly string[];
 }
 
-const NON_OUTPUT_KINDS = new Set(['capture', 'card', 'clip', 'literature', 'hub', 'topic', 'focus', 'habit']);
+const NON_OUTPUT_KINDS = new Set(['card', 'clip', 'literature', 'hub', 'topic', 'focus', 'habit']);
 
 export type ProjectNoteProperty = 'tangrow_area' | 'tangrow_project_type';
 
@@ -130,8 +131,8 @@ export function buildWorkbenchPara(
   settings: Settings
 ): WorkbenchParaData {
   const included = workbenchPathIncluded(settings);
-  const visible = records.filter((record) => included(record.path));
-  const byNote = new Map(visible.map((record) => [record.path, record]));
+  const byNote = new Map(records.filter((record) => included(record.path)).map((record) => [record.path, record]));
+  const visible = [...byNote.values()];
   const visibleFolders = folders.filter(included);
   const projectRecords = visible.filter((record) => inFolder(record.path, settings.projectFolder));
   const canonicalPaths = new Set<string>();
@@ -140,7 +141,7 @@ export function buildWorkbenchPara(
     const canonical = rootNote ? [rootNote] : canonicalEntityNotes(projectRecords, entity.path);
     for (const record of canonical) canonicalPaths.add(record.path);
     const typeOwner = projectMetadataOwner(canonical, 'tangrow_project_type');
-    return { path: entity.path, name: entity.name, notePath: entity.notePath, status: entity.status, notes: [], tasks: [], due: null,
+    return { path: entity.path, name: entity.name, notePath: entity.notePath, status: entity.status, notes: [], linkedCaptures: [], tasks: [], due: null,
       areaPath: null, areaNotePath: projectMetadataOwner(canonical, 'tangrow_area')?.path ?? null, references: [],
       projectType: readProjectType(typeOwner?.frontmatter?.tangrow_project_type), typeNotePath: typeOwner?.path ?? null };
   });
@@ -167,11 +168,15 @@ export function buildWorkbenchPara(
 
   for (const record of visible) {
     areaForNote(record.path)?.recent.push(noteSummary(record));
-    if (canonicalPaths.has(record.path)) continue;
     const kind = String(record.frontmatter?.tangrow_kind ?? '');
+    const linked = findProject(record.linkedProjectPath);
+    if (kind === 'capture') {
+      linked?.linkedCaptures.push(noteSummary(record));
+      continue;
+    }
+    if (canonicalPaths.has(record.path)) continue;
     if (kind === 'draft' && !inFolder(record.path, settings.projectFolder) && !hasProjectLink(record.frontmatter?.tangrow_project)) drafts.push(noteSummary(record));
     const contained = findProject(record.path);
-    const linked = findProject(record.linkedProjectPath);
     const role = kind === 'card' ? 'card' : materialReason(record, settings, true) ? 'material' : NON_OUTPUT_KINDS.has(kind) ? null : 'note';
     if (role && (role !== 'note' || kind === 'draft' || inFolder(record.path, settings.areaFolder) || inFolder(record.path, settings.inboxFolder))) {
       const resource = entityForNote(settings.resourcesFolder, byResource, record.path);
@@ -217,7 +222,10 @@ export function buildWorkbenchPara(
       if ('due' in entity && due && (!entity.due || due.getTime() < entity.due.getTime())) entity.due = due;
     }
   }
-  for (const project of projects) project.notes.sort(recentFirst);
+  for (const project of projects) {
+    project.notes.sort(recentFirst);
+    project.linkedCaptures.sort(recentFirst);
+  }
   for (const area of areas) {
     area.recent.sort(recentFirst);
     area.modified = area.recent[0]?.modified ?? null;

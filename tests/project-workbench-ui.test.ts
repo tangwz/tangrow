@@ -75,7 +75,7 @@ const { ProjectWorkbench, SidebarUI } = moduleObject.exports as typeof import('.
 function project(name: string, data: Partial<WorkbenchProject> = {}): WorkbenchProject {
   const root = `20-Project/${name}`;
   const notePath = `${root}/${name}.md`;
-  return { path: root, name, notePath, status: 'open', notes: [], tasks: [], due: null, areaNotePath: notePath, areaPath: null,
+  return { path: root, name, notePath, status: 'open', notes: [], linkedCaptures: [], tasks: [], due: null, areaNotePath: notePath, areaPath: null,
     typeNotePath: notePath, projectType: null, references: [], ...data };
 }
 

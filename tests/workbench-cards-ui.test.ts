@@ -179,7 +179,7 @@ test('Materials groups resource notes and links a single note using a searchable
   const material = { path: '40-Resources/Methods/Reference.md', name: 'Reference', created: now, modified: now };
   const projects = ['First project', 'Second project'].map((name): WorkbenchProject => ({
     path: `20-Project/${name}`, name, notePath: `20-Project/${name}/${name}.md`, status: 'open',
-    notes: [], tasks: [], due: null, areaPath: null, references: []
+    notes: [], linkedCaptures: [], tasks: [], due: null, areaPath: null, references: []
   }));
   const { root, events, render } = fixture({ records: [material], projects });
   await render('materials');
