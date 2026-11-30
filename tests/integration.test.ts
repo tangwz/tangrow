@@ -10,10 +10,11 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import type { QuickKind } from '../src/ai';
-import type { RecoveryDraft } from '../src/draft-submissions';
+import type { RecoveryDraft, StoredRecoveryDraft } from '../src/draft-submissions';
 import { baseDefinitions, setupReadme } from '../src/bases';
 import { aggregateReport } from '../src/report-data';
 import type { WorkbenchProject, WorkbenchProjectType } from '../src/project-workbench-data';
+import type { ProjectWorkbench } from '../src/project-workbench';
 import type { ActionId, CardSource, ComposerState, FocusSession, Locale, NoteKind, Settings, Snapshot, WritingDraft, WritingSaveOrigin } from '../src/types';
 import { JOURNAL_PERIODS, type JournalPeriod, type PeriodicSettingsPatch } from '../src/periodic-notes';
 import type { FileView as MockFileView, ItemView as MockItemView, MarkdownView as MockMarkdownView, MockApp, Plugin as MockPlugin, TFile as MockFile, TFolder as MockFolder, createMockApp as MockAppFactory } from './obsidian-mock';
@@ -120,6 +121,7 @@ interface DraftControl {
 }
 
 interface TestSidebar {
+  projectWorkbench: Pick<ProjectWorkbench, 'showProject' | 'showArea' | 'render' | 'renderAreas'>;
   viewId: string;
   scratch: string;
   scratchTitle: string;
@@ -4181,6 +4183,192 @@ test('closing the sidebar after the deadline but before its timer keeps the writ
     assert.equal(plugin.loadWritingDraft().text, 'Writing preedit');
   }));
 });
+
+async function mountTaskSidebar(plugin: TestPlugin) {
+  const root = new GateElement();
+  const pane = root.createDiv();
+  const sidebar = new harness.TangrowSidebar({}, plugin);
+  Object.assign(sidebar, { contentEl: root, renderShell() {}, refresh() {}, registerInterval() {} });
+  await sidebar.onOpen();
+  const input = (action: string) => {
+    const field = pane.all().find(element => element.dataset.tangrowAction === action);
+    assert.ok(field, action);
+    return field;
+  };
+  return { root, pane, sidebar, input };
+}
+
+test('inline task text from Today, a project and an area stays available after trial expiry and restart', async () => {
+  await withClock(async advance => withWindow(async () => {
+    const { plugin, app } = createPlugin();
+    app.vault.seedFile('20-Project/Launch/Launch.md', '# Launch\n');
+    app.vault.seedFile('30-Area/Work/Work.md', '# Work\n');
+    plugin.savedData = { settings: { language: 'en' } };
+    await plugin.onload();
+    assert.ok(plugin.access.startTrial().ok);
+    const today = await mountTaskSidebar(plugin);
+    today.sidebar.renderTaskPreview(today.pane, plugin.snapshot(), [], new Date());
+    const todayInput = today.input('task-add');
+    todayInput.value = 'Today task';
+    todayInput.dispatchEvent(new Event('input'));
+
+    const workbench = await mountTaskSidebar(plugin);
+    const projects = workbench.sidebar.projectWorkbench;
+    const pane = workbench.pane as unknown as HTMLElement;
+    projects.showProject('20-Project/Launch');
+    projects.render(pane);
+    const projectInput = workbench.input('project-task-add');
+    projectInput.value = 'Project task';
+    projectInput.dispatchEvent(new Event('input'));
+    projects.showArea('30-Area/Work');
+    projects.renderAreas(pane);
+    const areaInput = workbench.input('area-task-add');
+    areaInput.dispatchEvent(new Event('compositionstart'));
+    areaInput.value = '  Area task still composing  ';
+
+    advance(24 * 60);
+    plugin.access.refresh();
+    assert.equal(todayInput.readOnly, true);
+    assert.equal(areaInput.readOnly, true);
+    areaInput.dispatchEvent(new Event('compositionend'));
+    await today.sidebar.onClose();
+    await workbench.sidebar.onClose();
+    plugin.onunload();
+    await plugin.writes;
+
+    const restarted = new harness.TangrowPlugin(app);
+    restarted.savedData = structuredClone(plugin.savedData);
+    await restarted.onload();
+    const locked = await mountTaskSidebar(restarted);
+    try {
+      const saved = restarted.loadRecoveryDrafts().map(({ label, text }) => [label, text]);
+      assert.deepEqual(saved, [
+        ['New task', 'Today task'], ['New task', 'Project task'], ['New task', '  Area task still composing  ']
+      ]);
+      await recoverySection(locked.root, '  Area task still composing  ').clickButton('Save to Inbox');
+      assert.equal(captureFiles(app).length, 1);
+      assert.ok(captureFiles(app)[0]?.content.endsWith('  Area task still composing  \n'));
+    } finally {
+      await locked.sidebar.onClose();
+      restarted.onunload();
+      await restarted.writes;
+    }
+  }));
+});
+
+for (const outcome of ['saved', 'failed']) {
+  test(`inline task recovery waits for a task save crossing trial expiry (${outcome})`, async () => {
+    await withClock(async advance => withWindow(async () => {
+      const { plugin, app } = createPlugin();
+      plugin.savedData = { settings: { language: 'en' } };
+      await plugin.onload();
+      assert.ok(plugin.access.startTrial().ok);
+      const today = await mountTaskSidebar(plugin);
+      today.sidebar.renderTaskPreview(today.pane, plugin.snapshot(), [], new Date());
+      const task = today.input('task-add');
+      const text = 'A task already being written';
+      const entered = deferred();
+      const finish = deferred();
+      Object.assign(plugin, { addTask: async (title: string) => {
+        entered.resolve();
+        assert.equal(title, text);
+        await finish.promise;
+        if (outcome === 'failed') throw new Error('Task write failed');
+      } });
+      task.value = text;
+      task.dispatchEvent(new Event('input'));
+      task.parent?.dispatchEvent(new Event('submit'));
+      await entered.promise;
+      try {
+        advance(24 * 60);
+        plugin.access.refresh();
+        const draft = plugin.loadRecoveryDrafts()[0];
+        assert.ok(draft?.saving);
+        const section = recoverySection(today.root, text);
+        assert.equal(section.all().find(item => item.getAttribute('aria-label') === 'Save to Inbox')?.disabled, true);
+        await plugin.submitRecoveryDraft(draft.id);
+        assert.deepEqual(captureFiles(app), []);
+
+        finish.resolve();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        const remaining = plugin.loadRecoveryDrafts();
+        if (outcome === 'saved') assert.deepEqual(remaining, []);
+        else {
+          assert.equal(remaining[0]?.saving, false);
+          assert.equal(remaining[0]?.text, text);
+          await recoverySection(today.root, text).clickButton('Save to Inbox');
+          assert.equal(captureFiles(app).length, 1);
+        }
+      } finally {
+        finish.resolve();
+        await today.sidebar.onClose();
+        plugin.onunload();
+        await plugin.writes;
+      }
+    }));
+  });
+}
+
+for (const outcome of ['saved', 'failed']) {
+  test(`reloading during an inline task write after access expires settles recovery (${outcome})`, async () => {
+    await withClock(async advance => withWindow(async () => {
+      const app = harness.createMockApp();
+      // The two plugin instances share the same mock Obsidian data.json.
+      let dataJson = JSON.stringify({ settings: { language: 'en' } });
+      const instance = () => {
+        const plugin = new harness.TangrowPlugin(app);
+        plugin.loadData = async () => JSON.parse(dataJson);
+        plugin.saveData = async data => { dataJson = JSON.stringify(data); };
+        return plugin;
+      };
+      const plugin = instance();
+      const restarted = instance();
+      await plugin.onload();
+      assert.ok(plugin.access.startTrial().ok);
+      const initialMarkdown = '# Tasks\n';
+      const overview = app.vault.seedFile(plugin.settings.taskOverviewPath, initialMarkdown);
+      const today = await mountTaskSidebar(plugin);
+      today.sidebar.renderTaskPreview(today.pane, plugin.snapshot(), [], new Date());
+      const task = today.input('task-add');
+      const text = 'A task already being written';
+      const entered = deferred();
+      const finish = deferred();
+      const process = app.vault.process.bind(app.vault);
+      app.vault.process = async (file, transform) => {
+        assert.equal(file, overview);
+        entered.resolve();
+        await finish.promise;
+        if (outcome === 'failed') throw new Error('Task write failed');
+        return process(file, transform);
+      };
+      task.value = text;
+      task.dispatchEvent(new Event('input'));
+      task.parent?.dispatchEvent(new Event('submit'));
+      await entered.promise;
+      advance(24 * 60);
+      plugin.access.refresh();
+      const draft = plugin.loadRecoveryDrafts()[0];
+      assert.ok(draft?.saving);
+      plugin.onunload();
+      const loading = restarted.onload();
+      try {
+        finish.resolve();
+        await loading;
+        await plugin.writes;
+        const expected = outcome === 'saved' ? [] : [{ id: draft.id, label: 'New task', text, submission: null }];
+        const persisted = (JSON.parse(dataJson) as { recoveryDrafts: StoredRecoveryDraft[] }).recoveryDrafts;
+        assert.deepEqual(persisted, expected);
+        assert.deepEqual(restarted.loadRecoveryDrafts(), expected.map(({ id, label, text }) => ({ id, label, text, saving: false })));
+        assert.equal(overview.content, outcome === 'saved' ? `${initialMarkdown}- [ ] ${text}\n` : initialMarkdown);
+        assert.deepEqual(app.vault.getMarkdownFiles(), [overview]);
+      } finally {
+        await today.sidebar.onClose();
+        restarted.onunload();
+        await restarted.writes;
+      }
+    }));
+  });
+}
 
 test('a Quick Add task save that crosses expiry exposes only the unfinished lines after failure', async () => {
   await withClock(async advance => withWindow(async timers => {

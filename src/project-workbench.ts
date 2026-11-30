@@ -4,6 +4,7 @@ import { projectTypeKey, type WorkbenchArea, type WorkbenchLinkCandidate, type W
 import { renderProjectTypeInput } from './project-type-input';
 import { sortTaskDisplay, taskDisplayRank, taskDueLabel, type TaskDisplay } from './task-display';
 import { renderTaskMetadata } from './task-row';
+import { InlineTaskDraft } from './inline-task-draft';
 import type { NoteSummary, SidebarHost } from './types';
 import { icon, nameTooltipButton, type SidebarUI } from './ui';
 import { renderWorkbenchPicker, type WorkbenchPickerItem, type WorkbenchPickerState } from './workbench-picker';
@@ -41,8 +42,7 @@ export class ProjectWorkbench {
   private taskInput?: HTMLInputElement;
   private composingInput?: HTMLInputElement;
   private deferredRender = false;
-  private readonly taskDrafts = new Map<string, string>();
-  private readonly addingTasks = new Set<string>();
+  private readonly taskDrafts = new Map<string, InlineTaskDraft>();
   private readonly completingTasks = new Set<string>();
 
   constructor(
@@ -73,6 +73,16 @@ export class ProjectWorkbench {
 
   render(parent: HTMLElement): void { this.renderView(parent, 'project'); }
   renderAreas(parent: HTMLElement): void { this.renderView(parent, 'area'); }
+
+  protectTaskDrafts(locked: boolean): void {
+    const input = this.taskInput;
+    const current = this.renderedEntity && this.taskDrafts.get(this.renderedEntity);
+    if (input?.isConnected && current && !input.readOnly && this.container?.contains(input)) current.text = input.value;
+    if (locked) {
+      if (input) input.readOnly = true;
+      for (const draft of this.taskDrafts.values()) draft.protect();
+    }
+  }
 
   renderDrafts(parent: HTMLElement): void {
     if (parent === this.container && this.renderedEntity === 'drafts' && this.draftPicker?.saving) return;
@@ -619,37 +629,35 @@ export class ProjectWorkbench {
   }
 
   private renderTaskInput(parent: HTMLElement, key: string, kind: EntityKind, save: (text: string) => Promise<void>): HTMLInputElement {
+    const draft = this.taskDrafts.get(key) ?? new InlineTaskDraft(this.host);
+    this.taskDrafts.set(key, draft);
     const form = parent.createEl('form', { cls: 'tangrow-task-add' });
     icon(form, 'plus').setAttribute('aria-hidden', 'true');
     const input = form.createEl('input', { type: 'text', attr: {
       placeholder: this.ui.t('Add a task; Enter adds it to the task overview'), 'aria-label': this.ui.t('New task'), maxlength: '240'
     } });
-    input.value = this.taskDrafts.get(key) ?? '';
-    input.readOnly = this.addingTasks.has(key);
+    input.value = draft.text;
+    input.readOnly = draft.saving;
     input.dataset.tangrowAction = `${kind}-task-add`;
-    input.addEventListener('compositionstart', () => { this.composingInput = input; });
+    const editable = () => this.taskInput === input && !input.readOnly;
+    input.addEventListener('compositionstart', () => { if (editable()) this.composingInput = input; });
     input.addEventListener('compositionend', () => {
       if (this.composingInput !== input) return;
       this.composingInput = undefined;
-      this.taskDrafts.set(key, input.value);
+      if (editable()) draft.text = input.value;
       if (this.deferredRender) queueMicrotask(() => this.onChange());
     });
     input.addEventListener('input', (event) => {
-      if (this.composingInput !== input && !(event as InputEvent).isComposing) this.taskDrafts.set(key, input.value);
+      if (editable() && this.composingInput !== input && !(event as InputEvent).isComposing) draft.text = input.value;
     });
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      const text = input.value.trim();
-      if (this.taskInput !== input || this.composingInput === input || !text || this.addingTasks.has(key)) return;
-      this.taskDrafts.set(key, input.value);
-      this.addingTasks.add(key);
+      if (!editable() || this.composingInput === input || !input.value.trim()) return;
+      draft.text = input.value;
       input.readOnly = true;
-      void save(text).then(() => { this.taskDrafts.delete(key); })
+      void draft.save(save)
         .catch((error: unknown) => new Notice(describeError(this.host.settings.language, error)))
-        .finally(() => {
-          this.addingTasks.delete(key);
-          this.onChange();
-        });
+        .finally(() => this.onChange());
     });
     return input;
   }

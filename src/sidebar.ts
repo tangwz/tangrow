@@ -14,6 +14,7 @@ import { WorkbenchCards } from './workbench-cards';
 import { JOURNAL_LABELS, JOURNAL_PERIODS } from './periodic-notes';
 import { sortTaskDisplay } from './task-display';
 import { renderTaskMetadata } from './task-row';
+import { InlineTaskDraft } from './inline-task-draft';
 import { ProjectWorkbench, rankWorkbenchProjects } from './project-workbench';
 import type { WorkbenchProject } from './project-workbench-data';
 import { SidebarUI, icon, nameTooltipButton } from './ui';
@@ -85,8 +86,8 @@ export class TangrowSidebar extends ItemView {
   private readonly workbenchCards: WorkbenchCards;
   private readonly projectWorkbench: ProjectWorkbench;
   private selectedManuscript?: string;
-  private taskDraft = '';
-  private taskSaving = false;
+  private readonly taskDraft: InlineTaskDraft;
+  private taskInput?: HTMLInputElement;
   private recentOpenedLimit = 8;
   private scratch = '';
   private scratchRevision = 0;
@@ -120,6 +121,7 @@ export class TangrowSidebar extends ItemView {
   constructor(leaf: WorkspaceLeaf, host: SidebarHost) {
     super(leaf);
     this.host = host;
+    this.taskDraft = new InlineTaskDraft(host);
     this.ui = new SidebarUI(() => this.host.settings.language, () => this.host.settings.showComingSoon);
     this.aiPanel = new AiPanel(host, this);
     this.workbenchCards = new WorkbenchCards(host, this.ui, () => {
@@ -129,7 +131,7 @@ export class TangrowSidebar extends ItemView {
       this.capturePanel?.focusComposer();
     });
     this.projectWorkbench = new ProjectWorkbench(host, this.ui, () => {
-      if (this.isMounted && this.section === 'projects' && this.projectTab !== 'scratchpad' && this.projectTab !== 'manuscripts') this.refreshSection(this.host.snapshot());
+      if (this.isMounted && !this.gate?.locked && this.section === 'projects' && this.projectTab !== 'scratchpad' && this.projectTab !== 'manuscripts') this.refreshSection(this.host.snapshot());
     }, (path, fromArea) => this.showProject(path, fromArea), (path) => {
       this.projectWorkbench.showArea(path);
       this.showProjectTab('areas');
@@ -434,6 +436,7 @@ export class TangrowSidebar extends ItemView {
     this.unsubscribeComposer = undefined;
     this.clearStudioControls();
     this.contentEl.empty();
+    this.taskInput = undefined;
     this.navButtons.clear();
   }
 
@@ -455,6 +458,7 @@ export class TangrowSidebar extends ItemView {
 
   private selectSection(section: WorkbenchTab): void {
     this.dismissCreateMenu?.();
+    this.taskInput = undefined;
     this.capturePanel?.destroy();
     this.capturePanel = undefined;
     this.aiPanel.destroy();
@@ -503,7 +507,7 @@ export class TangrowSidebar extends ItemView {
           const pending = snapshot.captures.filter((capture) => !capture.processed);
           const activity = this.workbenchCards.todayActivity;
           const next = JSON.stringify([snapshot.tasks, pending.length, pending.at(-1)?.created, snapshot.captures.length,
-            projects, today.toDateString(), this.taskSaving, this.host.settings.language, this.host.settings.knowledgeEnabled, this.host.settings.showComingSoon, activity]);
+            projects, today.toDateString(), this.taskDraft.saving, this.host.settings.language, this.host.settings.knowledgeEnabled, this.host.settings.showComingSoon, activity]);
           if (next === signature) return;
           signature = next;
           this.preserveFocus(() => this.renderToday(header, content, snapshot, projects, today));
@@ -823,29 +827,29 @@ export class TangrowSidebar extends ItemView {
     overview.dataset.tangrowAction = 'task-overview';
     const form = taskSection.createEl('form', { cls: 'tangrow-task-add' });
     icon(form, 'plus');
-    const input = form.createEl('input', { type: 'text', attr: { placeholder: this.ui.t('Add a task and press Enter'), 'aria-label': this.ui.t('New task'), maxlength: '240' } });
-    input.value = this.taskDraft;
-    input.disabled = this.taskSaving;
+    const draft = this.taskDraft;
+    const input = this.taskInput = form.createEl('input', { type: 'text', attr: { placeholder: this.ui.t('Add a task and press Enter'), 'aria-label': this.ui.t('New task'), maxlength: '240' } });
+    input.value = draft.text;
+    input.disabled = draft.saving;
     input.dataset.tangrowAction = 'task-add';
-    input.addEventListener('input', () => { this.taskDraft = input.value; });
+    input.addEventListener('input', () => {
+      if (this.taskInput === input && !input.readOnly && !draft.saving) draft.text = input.value;
+    });
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      const text = this.taskDraft.trim();
-      if (!text || this.taskSaving) return;
-      this.taskSaving = true;
+      if (this.taskInput !== input || !draft.text.trim() || draft.saving || input.readOnly) return;
       input.disabled = true;
-      void this.host.addTask(text).then(() => { if (this.taskDraft.trim() === text) this.taskDraft = ''; })
+      void draft.save(text => this.host.addTask(text))
         .catch((error: unknown) => new Notice(describeError(this.host.settings.language, error)))
         .finally(() => {
-          this.taskSaving = false;
-          if (!this.isMounted || this.section !== 'today') return;
+          if (!this.isMounted || this.gate?.locked || this.section !== 'today') return;
           const active = input.ownerDocument.activeElement;
           const restoreFocus = active === input || active === input.ownerDocument.body;
           this.refreshSection(this.host.snapshot());
           const current = this.pane.querySelector<HTMLInputElement>('.tangrow-task-add input');
           if (!current) return;
           current.disabled = false;
-          current.value = this.taskDraft;
+          current.value = draft.text;
           if (restoreFocus) current.focus({ preventScroll: true });
         });
     });
@@ -1131,6 +1135,12 @@ export class TangrowSidebar extends ItemView {
     this.dismissCreateMenu?.();
     if (locked) this.workbenchCards.pause();
     this.capturePanel?.protectDraft(locked);
+    if (this.taskInput?.isConnected && !this.taskInput.readOnly && !this.taskDraft.saving) this.taskDraft.text = this.taskInput.value;
+    if (locked) {
+      if (this.taskInput) this.taskInput.readOnly = true;
+      this.taskDraft.protect();
+    }
+    this.projectWorkbench.protectTaskDrafts(locked);
     const editor = this.scratchEditor;
     const title = this.scratchTitleInput;
     if (!editor || !title) return;
