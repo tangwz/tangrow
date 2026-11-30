@@ -286,6 +286,7 @@ export class Access {
     // deterministic, so a reactivation in the same second can store a lease identical to this one; only its tag differs.
     const reactivated = () => this.binding() !== binding;
     const replaced = () => this.lease()?.token !== current?.token || reactivated();
+    const responseError = (error = 'invalid_response') => fail(stale() || replaced() ? 'stale' : error);
     try {
       const deadline = new Promise<never>((_, reject) => {
         this.stopRequest = () => reject(new Error('stale'));
@@ -297,13 +298,13 @@ export class Access {
       // Only a signed end of this binding can still apply once the stored lease has changed.
       if (stale() || (replaced() && (response.status !== 200 || action === 'activate'))) return fail('stale');
       const parsed: unknown = JSON.parse(response.text);
-      if (!object(parsed)) return fail('invalid_response');
+      if (!object(parsed)) return responseError();
       if (response.status !== 200) {
         const expected: Record<number, string> = { 400: 'bad_request', 403: 'revoked', 404: 'invalid_code', 409: 'device_limit', 429: 'rate_limited', 503: 'upstream_unavailable' };
-        if (!Object.hasOwn(expected, response.status) || expected[response.status] !== parsed.error) return fail('invalid_response');
+        if (!Object.hasOwn(expected, response.status) || expected[response.status] !== parsed.error) return responseError();
         if (response.status === 409) {
           const list = deviceList(parsed);
-          if (!list || action !== 'activate') return fail('invalid_response');
+          if (!list || action !== 'activate') return responseError();
           this.deviceResponse = { list, limited: true, token: null };
           this.refresh(true);
         }
@@ -311,11 +312,11 @@ export class Access {
         return fail(expected[response.status]!);
       }
       const list = deviceList(parsed);
-      if (!list || typeof parsed.lease !== 'string') return fail('invalid_response');
+      if (!list || typeof parsed.lease !== 'string') return responseError();
       let payload: Lease;
       try { payload = verifyLease(parsed.lease, this.deps.keys); }
-      catch { return fail('invalid_response'); }
-      if (payload.dev !== dev || (current && (payload.lic !== current.payload.lic || payload.iat < current.payload.iat))) return fail('invalid_response');
+      catch { return responseError(); }
+      if (payload.dev !== dev || (current && (payload.lic !== current.payload.lic || payload.iat < current.payload.iat))) return responseError();
       if (payload.st === 'active') {
         if (replaced()) return fail('stale');
         const clock = this.clock(this.deps.now());
@@ -333,7 +334,7 @@ export class Access {
         if (action === 'activate' && !this.write('binding', hex(this.deps.bytes(8)))) return fail('storage');
         if (!this.write('lease', parsed.lease)) return fail('storage');
       } else {
-        if (!current || action === 'activate' || (action === 'release' && payload.st !== 'released')) return fail('invalid_response');
+        if (!current || action === 'activate' || (action === 'release' && payload.st !== 'released')) return responseError();
         // A renewal from another vault does not undo this end. A new activation since this request started carries a
         // new tag, even within the same second and even when its token is identical, so this end no longer applies,
         // whether that activation's lease is still stored or has since ended too. Check before notifying listeners.
@@ -347,8 +348,8 @@ export class Access {
       this.deviceResponse = { list, limited: false, token: payload.st === 'active' ? parsed.lease : null };
       success = true; this.refresh(true); return ok;
     } catch (error) {
-      if (!this.alive || generation !== this.generation) return fail('stale');
-      return fail(error instanceof SyntaxError ? 'invalid_response' : error instanceof Error && error.message === 'timeout' ? 'timeout' : 'request_failed');
+      const reason = error instanceof SyntaxError ? 'invalid_response' : error instanceof Error && error.message === 'timeout' ? 'timeout' : 'request_failed';
+      return responseError(reason);
     } finally {
       if (timer !== undefined) this.deps.cancel(timer);
       if (generation === this.generation) {
