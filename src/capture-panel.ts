@@ -13,6 +13,7 @@ import { SidebarUI } from './ui';
 const PAGE_SIZE = 12;
 const PREVIEW_CONCURRENCY = 3;
 const PREVIEW_CACHE_SIZE = 200;
+const conflictShortcutGraceMs = 500;
 
 type CaptureSurface = 'sidebar' | 'today' | 'window' | 'immersive';
 interface PreviewJob { key: string; path: string; targets: Set<HTMLElement> }
@@ -65,6 +66,7 @@ export class CapturePanel {
   private submitting = false;
   private composition?: DraftComposition;
   private compositionRevision = 0;
+  private conflictShortcutUntil = 0;
   /** The last composition that ended unconfirmed, until a new composition or ordinary input follows it. */
   private cancelled?: DraftComposition;
   private protecting = false;
@@ -131,6 +133,7 @@ export class CapturePanel {
       this.composition?.dispose();
       this.composition = new DraftComposition(editor);
       this.compositionRevision = this.host.loadCaptureRevision();
+      this.conflictShortcutUntil = 0;
       this.updateComposerControls();
     });
     editor.addEventListener('compositionend', () => {
@@ -160,6 +163,8 @@ export class CapturePanel {
         }
         if (confirmed && this.compositionRevision !== this.host.loadCaptureRevision()) {
           // The composition belongs to an older draft. Keep its text available for recovery.
+          // Candidate selection can settle on keyup, before a following save shortcut.
+          this.conflictShortcutUntil = performance.now() + conflictShortcutGraceMs;
           if (editor.value && editor.value !== this.syncedCapture && editor.value !== this.host.loadComposer().capture) {
             this.preserveConflict(editor.value);
             new Notice(this.t('Capture changed in another view. Your text is available as a recovery draft.'));
@@ -178,6 +183,7 @@ export class CapturePanel {
       if (!canEdit() || this.composition) return;
       if ((event as InputEvent).isComposing && tracksComposition()) return;
       this.cancelled = undefined;
+      if (editor.value !== this.syncedCapture) this.conflictShortcutUntil = 0;
       this.host.saveComposer({ capture: editor.value });
       this.updateComposerControls();
     });
@@ -188,11 +194,10 @@ export class CapturePanel {
     const owner = editor.ownerDocument.defaultView ?? window;
     const saveOnKeyDown = (event: KeyboardEvent) => {
       if (event.target !== editor || !(event.metaKey || event.ctrlKey) || event.key !== 'Enter' || event.isComposing || !canEdit()) return;
-      const current = !this.composition || this.compositionRevision === this.host.loadCaptureRevision();
       if (this.composition?.flush() === false || this.composition || !canEdit() || this.rescueIfAccessEnded()) return;
       event.preventDefault();
       event.stopPropagation();
-      if (current) this.saveButton?.click();
+      if (performance.now() >= this.conflictShortcutUntil) this.saveButton?.click();
     };
     owner.addEventListener('keydown', saveOnKeyDown, true);
     this.removeSaveShortcut = () => owner.removeEventListener('keydown', saveOnKeyDown, true);
@@ -336,6 +341,7 @@ export class CapturePanel {
     this.mounted = false;
     this.composition?.dispose();
     this.composition = undefined;
+    this.conflictShortcutUntil = 0;
     this.cancelled = undefined;
     this.unsubscribe?.();
     this.unsubscribeComposer?.();
