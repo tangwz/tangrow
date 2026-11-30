@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import type { WorkspaceLeaf } from 'obsidian';
 import { readSettings } from '../src/model';
 import type { ActionId, BaseId, NoteSummary, SidebarHost, Snapshot } from '../src/types';
 
@@ -86,19 +87,23 @@ function fixture() {
     focusRemainingMs: 0, supportReady: true, projectFolders: [], widePage: false
   };
   const actions: ActionId[] = [];
+  const actionOrigins: Array<WorkspaceLeaf | undefined> = [];
+  const snapshotOrigins: Array<WorkspaceLeaf | undefined> = [];
   const bases: BaseId[] = [];
   const host = {
-    settings: readSettings({ language: 'en' }), snapshot: () => state,
-    action: async (id: ActionId) => { actions.push(id); },
+    settings: readSettings({ language: 'en' }),
+    snapshot: (origin?: WorkspaceLeaf) => { snapshotOrigins.push(origin); return state; },
+    action: async (id: ActionId, origin?: WorkspaceLeaf) => { actions.push(id); actionOrigins.push(origin); },
     openBase: async (id: BaseId) => { bases.push(id); },
     loadWritingDraft: () => ({ text: '', title: '', revision: 0 })
   } satisfies Pick<SidebarHost, 'settings' | 'snapshot' | 'action' | 'openBase' | 'loadWritingDraft'>;
-  const view = new TangrowSidebar({} as ConstructorParameters<typeof TangrowSidebar>[0], host as SidebarHost);
+  const leaf = {} as WorkspaceLeaf;
+  const view = new TangrowSidebar(leaf, host as SidebarHost);
   const root = new Element();
   const content = root.createDiv();
-  Object.assign(view, { contentEl: root, workspacePane: content, noteLabel: root.createDiv(), isMounted: true });
+  Object.assign(view, { leaf, contentEl: root, workspacePane: content, noteLabel: root.createDiv(), isMounted: true });
   view.showSection('more');
-  return { view, state, content, actions, bases, settings: host.settings };
+  return { view, state, content, actions, bases, actionOrigins, snapshotOrigins, leaf, settings: host.settings };
 }
 
 function actionButtons(content: Element, id: string): Element[] {
@@ -180,6 +185,21 @@ const toolGroups: Record<string, ActionId[]> = {
   Workspace: ['refresh', 'random-note', 'all-width', 'file-list', 'stack-tabs', 'settings', 'hide-panel'],
   Appearance: ['toggle-theme', 'appearance']
 };
+
+test('the sidebar passes its leaf for current-file rendering and File Tools and Pins actions', async () => {
+  const { content, state, actions, actionOrigins, snapshotOrigins, leaf } = fixture();
+  state.active = { path: '00-Inbox/Local.md', name: 'Local', folder: '00-Inbox', modified: 1 };
+  await click(actionButton(content, 'more-tools'));
+  assert.ok(snapshotOrigins.includes(leaf));
+  await click(actionButton(content, 'copy-path'));
+  await click(actionButton(content, 'more-back'));
+  await click(actionButton(content, 'more-pins'));
+  const pin = content.querySelectorAll('button').find((element) => element.getAttribute('aria-label') === 'Pin current note');
+  assert.ok(pin);
+  await click(pin);
+  assert.deepEqual(actions, ['copy-path', 'toggle-pin']);
+  assert.deepEqual(actionOrigins, [leaf, leaf]);
+});
 
 test('More file tools group actions and retain file type guards', async () => {
   const { view, state, content, actions } = fixture();

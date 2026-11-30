@@ -1,4 +1,4 @@
-import type { Command } from 'obsidian';
+import type { Command, WorkspaceLeaf } from 'obsidian';
 import { memoryStorage, testWebLocks } from './obsidian-mock';
 import { Access } from '../src/access';
 import { signLease, type Lease } from '../src/license/format';
@@ -34,7 +34,7 @@ interface TestPlugin extends MockPlugin {
   setup(): Promise<void>;
   openNote(path: string, line?: number): Promise<void>;
   openBase(id: 'captures'): Promise<void>;
-  snapshot(): Snapshot;
+  snapshot(origin?: WorkspaceLeaf): Snapshot;
   workbenchProjects(): WorkbenchProject[];
   workbenchProjectTypes(): WorkbenchProjectType[];
   setWorkbenchProjectType(projectPath: string, type: string | null): Promise<void>;
@@ -47,7 +47,7 @@ interface TestPlugin extends MockPlugin {
   revealWorkbenchPath(path: string): Promise<void>;
   addProjectTask(projectNotePath: string, title: string): Promise<void>;
   completeTask(path: string, line: number, expectedLabel?: string): Promise<void>;
-  action(id: ActionId): Promise<void>;
+  action(id: ActionId, origin?: WorkspaceLeaf): Promise<void>;
   createNote(kind: NoteKind, title: string, projectFolder?: string, body?: string, projectType?: string): Promise<void>;
   createCard(title: string, body: string, source?: CardSource): Promise<void>;
   createHub(title: string): Promise<void>;
@@ -677,6 +677,101 @@ test('editor actions prefer the active split, then the recent editor, then the f
   await plugin.action('unfold');
   assert.deepEqual(left.commands, ['unfoldAll']);
   assert.deepEqual(right.commands, ['foldAll']);
+});
+
+test('sidebar file tools display, copy and edit the note in the originating window', async () => {
+  const { plugin, app } = createPlugin();
+  const localWindow = {};
+  const otherWindow = {};
+  const localDocument = {};
+  const otherDocument = {};
+  const local = new harness.MarkdownView();
+  local.file = app.vault.seedFile('00-Inbox/Sidebar window.md', '# Sidebar window\n');
+  local.editor.setValue(local.file.content);
+  const other = new harness.MarkdownView();
+  other.file = app.vault.seedFile('00-Inbox/Other window.md', '---\ntangrow_pin: true\n---\n\n# Other window\n');
+  other.editor.setValue(other.file.content);
+  const sidebar = new harness.ItemView();
+  Object.assign(local.containerEl, { ownerDocument: localDocument });
+  Object.assign(sidebar.containerEl, { ownerDocument: localDocument });
+  Object.assign(other.containerEl, { ownerDocument: otherDocument });
+  const localLeaf = { view: local, getContainer: () => localWindow };
+  const otherLeaf = { view: other, getContainer: () => otherWindow };
+  const sidebarLeaf = { view: sidebar, getContainer: () => localWindow };
+  const origin = sidebarLeaf as unknown as WorkspaceLeaf;
+  app.workspace.rootLeaves.push(sidebarLeaf, localLeaf, otherLeaf);
+  app.workspace.setActiveView(other);
+  const requested: unknown[] = [];
+  app.workspace.getMostRecentLeaf = (container) => {
+    requested.push(container);
+    return container === localWindow ? localLeaf : otherLeaf;
+  };
+
+  assert.equal(plugin.snapshot().active?.path, other.file.path);
+  assert.equal(plugin.snapshot(origin).active?.path, local.file.path);
+  assert.equal(plugin.snapshot(origin).activePinned, false);
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const copied: string[] = [];
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, value: { clipboard: { writeText: async (text: string): Promise<void> => { copied.push(text); } } }
+  });
+  try {
+    await plugin.action('copy-path', origin);
+    await plugin.action('copy-path');
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  }
+  assert.deepEqual(copied, [local.file.path, other.file.path]);
+  await plugin.action('title-date', origin);
+  assert.match(local.editor.getValue(), /^# Sidebar window · \d{4}-\d{2}-\d{2}\n/);
+  await plugin.action('timestamp', origin);
+  assert.equal(local.inserted.length, 1);
+  assert.equal(other.inserted.length, 0);
+  assert.equal(other.editor.getValue(), other.file.content);
+  await plugin.action('toggle-pin', origin);
+  assert.deepEqual(app.vault.processedPaths, [local.file.path]);
+  assert.equal(plugin.snapshot(origin).activePinned, true);
+  assert.ok(requested.includes(localWindow));
+});
+
+test('scoped fallback ignores other windows and does not choose between multiple local notes', async () => {
+  const { plugin, app } = createPlugin();
+  const localWindow = {};
+  const otherWindow = {};
+  const localDocument = {};
+  const otherDocument = {};
+  const local = new harness.MarkdownView();
+  local.file = app.vault.seedFile('00-Inbox/Local.md', '# Local\n');
+  const other = new harness.MarkdownView();
+  other.file = app.vault.seedFile('00-Inbox/Other.md', '# Other\n');
+  const sidebarLeaf = { view: new harness.ItemView(), getContainer: () => localWindow };
+  Object.assign(local.containerEl, { ownerDocument: localDocument });
+  Object.assign(sidebarLeaf.view.containerEl, { ownerDocument: localDocument });
+  Object.assign(other.containerEl, { ownerDocument: otherDocument });
+  const localLeaf = { view: local, getContainer: () => localWindow };
+  const otherLeaf = { view: other, getContainer: () => otherWindow };
+  const origin = sidebarLeaf as unknown as WorkspaceLeaf;
+  app.workspace.getMostRecentLeaf = () => otherLeaf;
+  app.workspace.rootLeaves.push(sidebarLeaf, otherLeaf);
+  assert.equal(plugin.snapshot(origin).active, null);
+  await assert.rejects(plugin.action('timestamp', origin), /Open a Markdown note first/);
+
+  app.workspace.rootLeaves.push(localLeaf);
+  assert.equal(plugin.snapshot(origin).active?.path, local.file.path);
+  await plugin.action('fold', origin);
+  assert.deepEqual(local.commands, ['foldAll']);
+
+  const another = new harness.MarkdownView();
+  another.file = app.vault.seedFile('00-Inbox/Another.md', '# Another\n');
+  Object.assign(another.containerEl, { ownerDocument: localDocument });
+  const anotherLeaf = { view: another, getContainer: () => localWindow };
+  app.workspace.rootLeaves.push(anotherLeaf);
+  assert.equal(plugin.snapshot(origin).active, null);
+  await assert.rejects(plugin.action('toggle-pin', origin), /Open a Markdown note first/);
+  assert.deepEqual(other.inserted, []);
+  assert.deepEqual(other.commands, []);
+  assert.deepEqual(app.vault.processedPaths, []);
 });
 
 test('Base files retain file tools while Markdown edits explicitly reject the active Base', async () => {

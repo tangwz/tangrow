@@ -1113,6 +1113,30 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const view = this.app.workspace.getMostRecentLeaf()?.view;
     return view instanceof FileView ? view.file : null;
   }
+  private fileViewInWindow(origin: WorkspaceLeaf): FileView | null {
+    const workspace = this.app.workspace;
+    try {
+      const container = origin.getContainer();
+      const document = origin.view.containerEl.ownerDocument;
+      if (!container || !document) return null;
+      const inWindow = (leaf: WorkspaceLeaf): boolean =>
+        leaf.getContainer() === container && leaf.view.containerEl.ownerDocument === document;
+      const recent = workspace.getMostRecentLeaf(container);
+      if (recent && inWindow(recent)) {
+        if (recent.view instanceof FileView) return recent.view.file ? recent.view : null;
+        if (recent !== origin) return null;
+      }
+      // A window's recent leaf can be the sidebar itself; only use an unambiguous local fallback.
+      const candidates: FileView[] = [];
+      workspace.iterateAllLeaves((leaf) => {
+        if (leaf.view instanceof FileView && leaf.view.file && inWindow(leaf)) candidates.push(leaf.view);
+      });
+      return candidates.length === 1 ? candidates[0] ?? null : null;
+    } catch {
+      // A detached or unavailable window has no current note for this sidebar.
+      return null;
+    }
+  }
   private activeMarkdown(): TFile | null {
     const file = this.activeFile();
     return file?.extension === 'md' ? file : null;
@@ -1144,8 +1168,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const index = this.taskLabels.get(file.path);
     return index?.mtime === file.stat.mtime ? index.lines.get(line) : undefined;
   }
-  snapshot(): Snapshot {
-    const active = this.activeFile();
+  snapshot(origin?: WorkspaceLeaf): Snapshot {
+    const active = origin ? this.fileViewInWindow(origin)?.file ?? null : this.activeFile();
     if (this.cachedSnapshot) return {
       ...this.cachedSnapshot,
       active: active ? this.summary(active) : null,
@@ -2005,8 +2029,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     new Setting(modal.contentEl).addButton((button) => button.setButtonText(this.t('Done')).onClick(() => modal.close()));
     modal.open();
   }
-  async action(id: ActionId): Promise<void> {
-    const file = this.activeFile();
+  async action(id: ActionId, origin?: WorkspaceLeaf): Promise<void> {
+    const scopedView = origin ? this.fileViewInWindow(origin) : null;
+    const file = origin ? scopedView?.file ?? null : this.activeFile();
+    const editorView = (): MarkdownView | null => origin ? (scopedView instanceof MarkdownView ? scopedView : null) : this.editor();
     const requireFile = (): TFile => { if (!file) throw new Error('Open a file first.'); return file; };
     const requireMarkdown = (): TFile => {
       if (file?.extension !== 'md') throw new Error('Open a Markdown note first.');
@@ -2022,7 +2048,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       case 'file-location': if (!await revealInFileList(this.app, requireFile())) this.instructions('Find this file', this.t('Open the file explorer and locate: {path}', { path: requireFile().path })); break;
       case 'fold': case 'unfold': {
         requireMarkdown();
-        const view = this.editor();
+        const view = editorView();
         if (!view) throw new Error('Open a note in the editor first.');
         view.editor.exec(id === 'fold' ? 'foldAll' : 'unfoldAll'); break;
       }
@@ -2053,14 +2079,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
       case 'timestamp': {
         requireMarkdown();
-        const editor = this.editor()?.editor;
+        const editor = editorView()?.editor;
         if (!editor) throw new Error('Open a note in the editor first.');
         editor.replaceSelection(dateTime().format('YYYY-MM-DD HH:mm')); break;
       }
       case 'title-date': {
         const note = requireMarkdown();
         const date = dateTime().format('YYYY-MM-DD');
-        const editor = this.editor()?.editor;
+        const editor = editorView()?.editor;
         if (editor) {
           const content = editor.getValue();
           const next = stampHeadingDate(content, note.basename, date);

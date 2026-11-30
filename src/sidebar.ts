@@ -494,7 +494,7 @@ export class TangrowSidebar extends ItemView {
     this.clockStatus = undefined;
     this.clockProgress = undefined;
     this.refreshSection = () => undefined;
-    const state = this.host.snapshot();
+    const state = this.host.snapshot(this.leaf);
     switch (section) {
       case 'today': {
         const header = this.pane.createDiv({ cls: 'tangrow-today-header' });
@@ -599,8 +599,8 @@ export class TangrowSidebar extends ItemView {
           case 'assistant': {
             this.aiPanel.mount(this.pane);
             let signature = '';
-            this.refreshSection = (snapshot) => {
-              const next = JSON.stringify([snapshot.active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentRun()]);
+            this.refreshSection = () => {
+              const next = JSON.stringify([this.host.snapshot().active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentRun()]);
               if (signature && next !== signature) this.preserveFocus(() => this.aiPanel.refresh());
               signature = next;
             };
@@ -683,7 +683,7 @@ export class TangrowSidebar extends ItemView {
     }
   }
 
-  private refresh(snapshot = this.host.snapshot()): void {
+  private refresh(snapshot = this.host.snapshot(this.leaf)): void {
     const enabled = this.host.settings.knowledgeEnabled;
     const knowledgeButton = this.navButtons.get('knowledge');
     if (knowledgeButton) {
@@ -711,7 +711,7 @@ export class TangrowSidebar extends ItemView {
   }
 
   private actionButton(parent: HTMLElement, id: ActionId, label: string, iconName: string, disabled = false, pressed?: boolean): HTMLButtonElement {
-    const control = this.ui.button(parent, label, () => this.host.action(id), { icon: iconName, disabled, pressed });
+    const control = this.ui.button(parent, label, () => this.host.action(id, this.leaf), { icon: iconName, disabled, pressed });
     control.dataset.tangrowAction = id;
     return control;
   }
@@ -964,7 +964,7 @@ export class TangrowSidebar extends ItemView {
   private renderPins(state: Snapshot): void {
     this.pane.empty();
     this.ui.sectionHeading(this.pane, 'Keep it within reach', 'Pin important notes without changing their location.');
-    this.ui.button(this.pane, state.activePinned ? 'Unpin current note' : 'Pin current note', () => this.host.action('toggle-pin'), {
+    this.ui.button(this.pane, state.activePinned ? 'Unpin current note' : 'Pin current note', () => this.host.action('toggle-pin', this.leaf), {
       icon: state.activePinned ? 'pin-off' : 'pin', cls: 'tangrow-full-width', disabled: !state.active?.path.toLowerCase().endsWith('.md')
     });
     this.listHeading(this.pane, 'Your pinned notes', state.pins.length, 'pins');
@@ -973,7 +973,7 @@ export class TangrowSidebar extends ItemView {
     this.noteList(this.pane, state.recentOpened.slice(0, this.recentOpenedLimit), 'Return to a recent file', 'Files you open will appear here.', 'history');
     if (state.recentOpened.length > this.recentOpenedLimit && this.recentOpenedLimit < 50) this.ui.button(this.pane, 'Show more opened files', () => {
       this.recentOpenedLimit = Math.min(50, this.recentOpenedLimit + 8);
-      this.preserveFocus(() => this.renderPins(this.host.snapshot()));
+      this.preserveFocus(() => this.renderPins(this.host.snapshot(this.leaf)));
     }, { icon: 'chevrons-down', cls: 'tangrow-full-width' });
   }
 
