@@ -27,6 +27,7 @@ export class OnboardingModal extends Modal {
   private captureText = '';
   private capturePath?: string;
   private receipt: DraftSubmission = { id: crypto.randomUUID(), path: null };
+  private recoveryId = this.receipt.id;
   private recoveringCapture = false;
   private savingCapture = false;
   private languageButtons: HTMLButtonElement[] = [];
@@ -55,11 +56,12 @@ export class OnboardingModal extends Modal {
     });
     this.unsubscribeRecovery = this.host.subscribeRecoveryDrafts(() => {
       if (this.closed || !this.recoveringCapture || this.savingCapture) return;
-      if (!this.host.loadRecoveryDrafts().some(draft => draft.id === this.receipt.id)) {
+      if (!this.host.loadRecoveryDrafts().some(draft => draft.id === this.recoveryId)) {
         this.cancelCaptureComposition();
         this.recoveringCapture = false;
         this.captureText = '';
         this.receipt = { id: crypto.randomUUID(), path: null };
+        this.recoveryId = this.receipt.id;
         if (this.capture) this.capture.value = '';
       }
       this.refreshControls();
@@ -191,6 +193,10 @@ export class OnboardingModal extends Modal {
       const isCurrent = () => !this.closed && this.capture === capture;
       const canEdit = () => isCurrent() && !capture.readOnly;
       const remember = () => {
+        if (capture.value !== this.captureText && this.receipt.path !== null) {
+          // A prepared receipt identifies the previous text, even if its save reported a failure.
+          this.receipt = { id: crypto.randomUUID(), path: null };
+        }
         this.captureText = capture.value;
         void this.syncRecovery();
         this.showStatus();
@@ -265,7 +271,7 @@ export class OnboardingModal extends Modal {
   private syncRecovery(): void | Promise<void> {
     if (!this.recoveringCapture) return;
     if (!this.captureText) this.recoveringCapture = false;
-    return this.host.preserveRecoveryDraft(this.receipt.id, 'Welcome guide', this.captureText, this.savingCapture, this.receipt);
+    return this.host.preserveRecoveryDraft(this.recoveryId, 'Welcome guide', this.captureText, this.savingCapture, this.receipt);
   }
 
   private renderAccess(): void {
@@ -318,7 +324,7 @@ export class OnboardingModal extends Modal {
       this.review.disabled = readOnly;
       if (!this.busy) this.review.checked = this.host.settings.prepareDailyReview;
     }
-    const savingRecovery = this.recoveringCapture && this.host.loadRecoveryDrafts().some(draft => draft.id === this.receipt.id && draft.saving);
+    const savingRecovery = this.recoveringCapture && this.host.loadRecoveryDrafts().some(draft => draft.id === this.recoveryId && draft.saving);
     if (this.capture) this.capture.readOnly = readOnly || savingRecovery;
     if (locked || savingRecovery) this.cancelCaptureComposition();
     if (locked) void this.protectCapture();
@@ -408,7 +414,7 @@ export class OnboardingModal extends Modal {
     const discard = this.recoveringCapture && this.host.access.canUse();
     await this.run(async () => {
       await this.host.finishOnboarding();
-      if (discard && this.host.access.canUse()) await this.host.discardRecoveryDraft(this.receipt.id);
+      if (discard && this.host.access.canUse()) await this.host.discardRecoveryDraft(this.recoveryId);
     });
   }
 
