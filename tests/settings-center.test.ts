@@ -1017,6 +1017,46 @@ test('finishing the unlocked welcome guide discards its unsubmitted capture', as
   await settleOnboardingWrites();
 });
 
+for (const completed of [false, true]) {
+  test(`unloading the unlocked welcome guide preserves confirmed text (composition ended: ${completed})`, async (context) => {
+    const { app, plugin } = await onboardingTrial(context);
+    const { capture, input } = await openOnboardingCapture(plugin);
+    const confirmed = 'Previously confirmed text';
+    const candidate = completed ? `${confirmed} 已选词` : `${confirmed} weixuanci`;
+    input(confirmed);
+    capture.dispatchEvent(new Event('compositionstart'));
+    input(candidate, true);
+    if (completed) capture.dispatchEvent(new Event('compositionend'));
+    assert.ok(plugin.access.canUse());
+    assert.deepEqual(persistedRecovery(plugin), []);
+
+    plugin.onunload();
+    await settleOnboardingWrites();
+    assert.equal(Modal.current, null);
+    assert.deepEqual(app.vault.getMarkdownFiles(), []);
+
+    const restarted = await loadOnboardingPlugin(mock.createMockApp(), plugin.savedData);
+    try {
+      assert.deepEqual(restarted.loadRecoveryDrafts().map(({ label, text }) => [label, text]), [
+        ['Welcome guide', completed ? candidate : confirmed]
+      ]);
+    } finally {
+      restarted.onunload();
+      await settleOnboardingWrites();
+    }
+  });
+}
+
+test('dismissing the unlocked welcome guide before unload still discards unsubmitted text', async (context) => {
+  const { plugin } = await onboardingTrial(context);
+  const { guide, input } = await openOnboardingCapture(plugin);
+  input('An intentionally dismissed capture.');
+  guide.close();
+  plugin.onunload();
+  await settleOnboardingWrites();
+  assert.deepEqual(persistedRecovery(plugin), []);
+});
+
 test('an unactivated user can skip setup and capture without creating vault content', async () => {
   const { access, app, plugin, navigate, dispose } = fixture();
   access.change('not_started');
