@@ -123,7 +123,7 @@ export interface SidebarHost {
   openActivationSettings(): void;
   setLanguage(language: Locale): Promise<void>;
   settings: Settings;
-  snapshot(): Snapshot;
+  snapshot(origin?: WorkspaceLeaf): Snapshot;
   workbenchProjects(): WorkbenchProject[];
   workbenchProjectTypes(): WorkbenchProjectType[];
   setWorkbenchProjectType(projectPath: string, type: string | null): Promise<void>;
@@ -147,7 +147,7 @@ export interface SidebarHost {
   updateReportSettings(patch: Partial<ReportPreferences>): Promise<void>;
   updateReportStatus(change: ReportStatusChange): Promise<void>;
   subscribe(listener: () => void): () => void;
-  action(id: ActionId): Promise<void>;
+  action(id: ActionId, origin?: WorkspaceLeaf): Promise<void>;
   openNote(path: string, line?: number, anchor?: string): Promise<void>;
   openBase(id: BaseId): Promise<void>;
   createNote(kind: NoteKind, title: string, projectFolder?: string, body?: string, projectType?: string): Promise<void>;
