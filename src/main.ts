@@ -217,6 +217,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowSidebar(leaf, this));
     this.registerView(REPORT_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowReport(leaf, this));
     this.registerView(CAPTURE_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowCapture(leaf, this));
+    // Obsidian runs registered cleanups in reverse order before calling onunload.
+    this.register(() => CapturePanel.flushPendingCompositions(this));
     if (stored?.version !== 5 || !hasHistory || JSON.stringify(stored.recentOpened) !== JSON.stringify(this.recentOpened)) {
       try { await this.persist(); } catch (error) { new Notice(this.error(error)); }
     }
@@ -304,7 +306,6 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.onboardingModal = undefined;
     onboarding?.close();
     this.access?.refresh();
-    if (this.dataLoaded) CapturePanel.flushPendingCompositions(this);
     for (const modal of this.quickAdds) modal.close();
     for (const modal of this.notePrompts) modal.close();
     this.access?.dispose();

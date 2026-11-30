@@ -2816,26 +2816,40 @@ test('capture keeps commits, including IME toggles and mouse picks, and drops co
 });
 
 for (const surface of ['today', 'sidebar', 'window'] as const) {
-  test(`plugin unload preserves confirmed capture text in the ${surface} view`, async t => {
+  test(`plugin unload preserves confirmed capture text before Obsidian closes the ${surface} view`, async t => {
     t.mock.method(harness.compositionTiming, 'later', nativeCompositionTiming);
     for (const completed of [false, true]) {
       await withWindow(async () => {
         const { app, plugin } = createPlugin();
+        const panel = new harness.CapturePanel(plugin, surface);
+        const viewType = surface === 'window' ? 'tangrow-capture' : 'tangrow-sidebar';
+        const cleanups: (() => void)[] = [];
+        Object.assign(plugin, {
+          register(cleanup: () => void) { cleanups.push(cleanup); },
+          addSettingTab(tab: { containerEl: GateElement }) { tab.containerEl = new GateElement(); },
+          registerView(type: string) {
+            if (type !== viewType) return;
+            cleanups.push(() => {
+              panel.editor.isConnected = false;
+              panel.destroy();
+            });
+          }
+        });
         await plugin.onload();
         assert.ok(plugin.access.startTrial().ok);
-        const panel = new harness.CapturePanel(plugin, surface);
         const before = 'Previously confirmed capture text';
         const candidate = completed ? `${before} 已选词` : `${before} weixuanci`;
         plugin.saveComposer({ capture: before });
         panel.mount(new GateElement());
-        panel.editor.dispatchEvent(new Event('compositionstart'));
-        panel.editor.value = candidate;
-        if (completed) panel.editor.dispatchEvent(new Event('compositionend'));
+        const editor = panel.editor;
+        editor.dispatchEvent(new Event('compositionstart'));
+        editor.value = candidate;
+        if (completed) editor.dispatchEvent(new Event('compositionend'));
         assert.equal(plugin.loadComposer().capture, before);
 
-        const viewType = surface === 'window' ? 'tangrow-capture' : 'tangrow-sidebar';
-        t.mock.method(app.workspace, 'getLeavesOfType', (type: string) =>
-          type === viewType ? [{ detach: () => panel.destroy() }] : []);
+        // Obsidian runs registered cleanups in reverse order before calling onunload.
+        for (const cleanup of cleanups.reverse()) cleanup();
+        assert.equal(editor.isConnected, false);
         plugin.onunload();
         await plugin.writes;
         const saved = plugin.savedData as { composer: ComposerState };
