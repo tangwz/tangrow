@@ -579,6 +579,44 @@ async function assertSavedOnboardingCapture(app: mock.MockApp, plugin: TestPlugi
   assert.equal(markdown.slice(info.contentStart), `\n# ${file.basename}\n\n${text}\n`);
 }
 
+test('an unlocked welcome guide save can be recovered from the pre-write checkpoint', async (context) => {
+  const { app, plugin, advanceToExpiry } = await onboardingTrial(context);
+  const { guide, button, input } = await openOnboardingCapture(plugin);
+  const text = 'An unlocked guided draft with a save in progress.';
+  let checkpoint: unknown;
+  app.vault.create = async () => {
+    checkpoint = structuredClone(plugin.savedData);
+    throw new Error('Interrupted before writing the note.');
+  };
+
+  input(text);
+  await button('Save').onclick!();
+  assert.deepEqual(app.vault.getMarkdownFiles(), []);
+  assert.ok(checkpoint);
+  guide.close();
+  plugin.onunload();
+  await settleOnboardingWrites();
+
+  advanceToExpiry();
+  const restartedApp = mock.createMockApp();
+  const restarted = await loadOnboardingPlugin(restartedApp, checkpoint);
+  const area = recoveryArea(restarted);
+  try {
+    const draft = persistedRecovery(restarted)[0];
+    assert.equal(draft?.text, text);
+    assert.equal(draft.submission?.id, draft.id);
+    assert.ok(draft.submission.path);
+    area.button('Welcome guide', 'Save to Inbox').click();
+    await settleOnboardingWrites();
+    await assertSavedOnboardingCapture(restartedApp, restarted, text, draft);
+    assert.deepEqual(persistedRecovery(restarted), []);
+  } finally {
+    area.dispose();
+    restarted.onunload();
+    await settleOnboardingWrites();
+  }
+});
+
 test('an expired welcome guide recovers its capture after closing and reloading, and rescues it once', async (context) => {
   const { app, plugin, advanceToExpiry } = await onboardingTrial(context);
   const sideCapture = 'This draft belongs to the sidebar.';

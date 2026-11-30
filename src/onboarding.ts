@@ -373,6 +373,7 @@ export class OnboardingModal extends Modal {
     } else if (this.step === 3) this.move(4);
     else if (this.capturePath) await this.finish();
     else if (this.host.access.canUse() && !this.captureComposition) await this.run(async () => {
+      this.recoveringCapture = true;
       this.savingCapture = true;
       try {
         await this.syncRecovery();
@@ -380,8 +381,7 @@ export class OnboardingModal extends Modal {
         this.captureText = '';
       } finally {
         this.savingCapture = false;
-        if (!this.recoveringCapture && !this.host.access.canUse()) await this.protectCapture();
-        else await this.syncRecovery();
+        await this.syncRecovery();
       }
       if (!this.closed) this.renderStep();
     });
