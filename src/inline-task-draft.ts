@@ -3,34 +3,27 @@ import type { SidebarHost } from './types';
 /** Transfers an inline task to recovery if its editor loses access. */
 export class InlineTaskDraft {
   text = '';
-  saving = false;
-  private recoveryId?: string;
+  private pending?: Promise<unknown>;
 
-  constructor(private readonly host: Pick<SidebarHost, 'preserveRecoveryDraft'>) {}
+  constructor(private readonly host: Pick<SidebarHost, 'preserveInlineTaskDraft'>) {}
+
+  get saving(): boolean { return this.pending !== undefined; }
 
   protect(): void {
-    if (!this.text || this.recoveryId) return;
-    const id = crypto.randomUUID();
+    if (!this.text) return;
     const text = this.text;
-    if (this.saving) this.recoveryId = id;
-    else this.text = '';
-    void this.host.preserveRecoveryDraft(id, 'New task', text, this.saving);
+    this.text = '';
+    this.host.preserveInlineTaskDraft(text, this.pending);
   }
 
   async save(write: (text: string) => Promise<unknown>): Promise<void> {
-    this.saving = true;
+    const text = this.text.trim();
+    this.pending = Promise.resolve().then(() => write(text));
     try {
-      await write(this.text.trim());
+      await this.pending;
       this.text = '';
     } finally {
-      this.saving = false;
-      const id = this.recoveryId;
-      if (id) {
-        const text = this.text;
-        this.text = '';
-        this.recoveryId = undefined;
-        await this.host.preserveRecoveryDraft(id, 'New task', text);
-      }
+      this.pending = undefined;
     }
   }
 }

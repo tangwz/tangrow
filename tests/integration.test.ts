@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import type { QuickKind } from '../src/ai';
-import type { RecoveryDraft } from '../src/draft-submissions';
+import type { RecoveryDraft, StoredRecoveryDraft } from '../src/draft-submissions';
 import { baseDefinitions, setupReadme } from '../src/bases';
 import { aggregateReport } from '../src/report-data';
 import type { WorkbenchProject, WorkbenchProjectType } from '../src/project-workbench-data';
@@ -4277,6 +4277,67 @@ for (const outcome of ['saved', 'failed']) {
         await today.sidebar.onClose();
         plugin.onunload();
         await plugin.writes;
+      }
+    }));
+  });
+}
+
+for (const outcome of ['saved', 'failed']) {
+  test(`reloading during an inline task write after access expires settles recovery (${outcome})`, async () => {
+    await withClock(async advance => withWindow(async () => {
+      const app = harness.createMockApp();
+      // The two plugin instances share the same mock Obsidian data.json.
+      let dataJson = JSON.stringify({ settings: { language: 'en' } });
+      const instance = () => {
+        const plugin = new harness.TangrowPlugin(app);
+        plugin.loadData = async () => JSON.parse(dataJson);
+        plugin.saveData = async data => { dataJson = JSON.stringify(data); };
+        return plugin;
+      };
+      const plugin = instance();
+      const restarted = instance();
+      await plugin.onload();
+      assert.ok(plugin.access.startTrial().ok);
+      const initialMarkdown = '# Tasks\n';
+      const overview = app.vault.seedFile(plugin.settings.taskOverviewPath, initialMarkdown);
+      const today = await mountTaskSidebar(plugin);
+      today.sidebar.renderTaskPreview(today.pane, plugin.snapshot(), [], new Date());
+      const task = today.input('task-add');
+      const text = 'A task already being written';
+      const entered = deferred();
+      const finish = deferred();
+      const process = app.vault.process.bind(app.vault);
+      app.vault.process = async (file, transform) => {
+        assert.equal(file, overview);
+        entered.resolve();
+        await finish.promise;
+        if (outcome === 'failed') throw new Error('Task write failed');
+        return process(file, transform);
+      };
+      task.value = text;
+      task.dispatchEvent(new Event('input'));
+      task.parent?.dispatchEvent(new Event('submit'));
+      await entered.promise;
+      advance(24 * 60);
+      plugin.access.refresh();
+      const draft = plugin.loadRecoveryDrafts()[0];
+      assert.ok(draft?.saving);
+      plugin.onunload();
+      const loading = restarted.onload();
+      try {
+        finish.resolve();
+        await loading;
+        await plugin.writes;
+        const expected = outcome === 'saved' ? [] : [{ id: draft.id, label: 'New task', text, submission: null }];
+        const persisted = (JSON.parse(dataJson) as { recoveryDrafts: StoredRecoveryDraft[] }).recoveryDrafts;
+        assert.deepEqual(persisted, expected);
+        assert.deepEqual(restarted.loadRecoveryDrafts(), expected.map(({ id, label, text }) => ({ id, label, text, saving: false })));
+        assert.equal(overview.content, outcome === 'saved' ? `${initialMarkdown}- [ ] ${text}\n` : initialMarkdown);
+        assert.deepEqual(app.vault.getMarkdownFiles(), [overview]);
+      } finally {
+        await today.sidebar.onClose();
+        restarted.onunload();
+        await restarted.writes;
       }
     }));
   });

@@ -173,6 +173,7 @@ export interface SidebarHost {
   loadRecoveryDrafts(): (RecoveryDraft & { saving: boolean })[];
   subscribeRecoveryDrafts(listener: () => void): () => void;
   preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving?: boolean, submission?: DraftSubmission | null): void | Promise<void>;
+  preserveInlineTaskDraft(text: string, pending?: Promise<unknown>): void;
   submitRecoveryDraft(id: string): Promise<void>;
   discardRecoveryDraft(id: string): void;
   openCaptureWindow(): Promise<void>;

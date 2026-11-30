@@ -111,6 +111,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private recoveryDrafts = new Map<string, StoredRecoveryDraft>();
   private recoveryListeners = new Set<() => void>();
   private sourceDraftSaves = new Set<string>();
+  private inlineTaskSettlements = new Set<Promise<void>>();
   private recoverySaves = new Map<StoredRecoveryDraft, Promise<void>>();
   private recentOpened: string[] = [];
   private listeners = new Set<() => void>();
@@ -326,6 +327,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.app.workspace.getLeavesOfType(REPORT_VIEW_TYPE).forEach((leaf) => leaf.detach());
       this.app.workspace.getLeavesOfType(CAPTURE_VIEW_TYPE).forEach((leaf) => leaf.detach());
       void this.persist(true).catch((error) => console.error('Tangrow save failed', error));
+      if (this.inlineTaskSettlements.size) {
+        // Flush immediately, then let inline task writes settle before the next instance reads data.json.
+        void this.persist(true, Promise.all(this.inlineTaskSettlements))
+          .catch((error) => console.error('Tangrow save failed', error));
+      }
       this.app.workspace.iterateAllLeaves((leaf) => leaf.view.containerEl.removeClass('tangrow-wide'));
     }
     window.clearTimeout(this.scratchTimer);
@@ -687,7 +693,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private persistenceSnapshot(): SavedData {
     return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()] });
   }
-  private persist(finalFlush = false): Promise<void> {
+  private persist(finalFlush = false, settle?: Promise<unknown>): Promise<void> {
     if (!this.alive && !finalFlush) return Promise.resolve();
     const coordinator = this.persistenceCoordinator();
     if (!this.persistenceClaimed) {
@@ -695,6 +701,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.persistenceClaimed = true;
     }
     const next = coordinator.tail.then(async () => {
+      if (settle) await settle;
       if (coordinator.owner !== this.persistenceOwner || (!this.alive && !finalFlush)) return;
       // Earlier failed transactions must roll back before the final reload flush reads state.
       await this.saveData(this.persistenceSnapshot());
@@ -1014,6 +1021,23 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       new Notice(this.error(error));
       this.scheduleComposerSave();
     });
+  }
+  preserveInlineTaskDraft(text: string, pending?: Promise<unknown>): void {
+    const id = uid();
+    if (pending) {
+      const settlement = pending.then(
+        () => {
+          if (this.alive) void this.preserveRecoveryDraft(id, 'New task', '');
+          else this.recoveryDrafts.delete(id);
+        },
+        () => {
+          if (this.alive) void this.preserveRecoveryDraft(id, 'New task', text);
+        }
+      ).catch(error => console.error('Tangrow recovery update failed', error))
+        .finally(() => { this.inlineTaskSettlements.delete(settlement); });
+      this.inlineTaskSettlements.add(settlement);
+    }
+    void this.preserveRecoveryDraft(id, 'New task', text, pending !== undefined);
   }
   loadWritingDraft(): WritingDraft {
     const receipt = this.submissions.writing;
