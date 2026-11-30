@@ -117,6 +117,7 @@
   "Claudian could not be opened. Open it from the ribbon or the command palette.": "无法打开 Claudian，请从左侧功能区或命令面板打开。",
   "Unknown workflow.": "未知的工作流。",
   "A workflow is already running in Claudian. Stop it or wait for it to finish.": "已有一个工作流正在 Claudian 中运行，请先停止或等待它结束。",
+  "Claudian did not confirm the stop. Try stopping the workflow again.": "Claudian 未确认工作流已停止，请重试。",
   "Open a chat in Claudian, then run this again.": "请先在 Claudian 中打开一个对话，然后再运行一次。",
   "Queued in Claudian. It starts when the current work finishes.": "已在 Claudian 中排队，当前工作结束后开始。",
   "Sent to Claudian.": "已发送给 Claudian。",

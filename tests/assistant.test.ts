@@ -16,6 +16,7 @@ interface TestPlugin extends MockPlugin {
   settings: Settings;
   aiRunner: (config: { apiKey: string; model: string }, prompt: AiPrompt) => Promise<string>;
   onload(): Promise<void>;
+  onunload(): void;
   snapshot(): Snapshot;
   addTask(text: string, options?: { due?: string; target?: 'overview' | 'daily' }): Promise<string>;
   completeTask(path: string, line: number): Promise<void>;
@@ -25,6 +26,7 @@ interface TestPlugin extends MockPlugin {
   setAiKey(value: string): Promise<void>;
   updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string }): Promise<void>;
   agentStatus(): AgentStatus;
+  agentBusy(): boolean;
   agentRun(): WorkflowRun | null;
   runWorkflow(id: WorkflowId, origin?: WorkspaceLeaf): Promise<void>;
   stopWorkflow(): Promise<void>;
@@ -433,6 +435,7 @@ interface FakeClaudian {
   session: string | null;
   reply: string;
   status: SendStatus;
+  interrupt?: () => Promise<SendStatus>;
   reads: string[];
   files: Map<string, string>;
   folders: Set<string>;
@@ -444,7 +447,10 @@ function withClaudian(app: MockApp, version: unknown = 1): FakeClaudian {
   host.plugins = { getPlugin: (id: string) => id === CLAUDIAN_ID ? { api: {
     version,
     getActiveSessionId: () => fake.session,
-    send: async (sessionId: string, options: { text?: string; mode?: string }) => { fake.sent.push({ sessionId, ...options }); return options.text ? fake.status : 'interrupted'; },
+    send: async (sessionId: string, options: { text?: string; mode?: string }) => {
+      fake.sent.push({ sessionId, ...options });
+      return options.text ? fake.status : fake.interrupt ? fake.interrupt() : 'interrupted';
+    },
     read: async (sessionId: string) => { fake.reads.push(sessionId); return fake.reply; }
   } } : null };
   host.commands = { executeCommandById: (id: string) => { fake.commands.push(id); return true; } };
@@ -570,6 +576,77 @@ test('a workflow goes to the focused session once, creates the guide, and shows 
   await plugin.stopWorkflow();
   assert.equal(plugin.agentRun(), null);
   assert.equal(fake.sent.length, 1);
+});
+
+test('only the first workflow can start while its guide is being written', async () => {
+  const { plugin, app } = await loaded();
+  const fake = withClaudian(app);
+  const create = app.vault.create.bind(app.vault);
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  app.vault.create = async (...args) => { await blocked; return create(...args); };
+
+  const start = plugin.runWorkflow('tasks');
+  assert.equal(plugin.agentBusy(), true);
+  await assert.rejects(plugin.runWorkflow('weekly'), /already running/);
+  assert.equal(fake.sent.length, 0);
+  release();
+  await start;
+  assert.equal(fake.sent.length, 1);
+  assert.equal(plugin.agentRun()?.workflow, 'tasks');
+});
+
+test('unloading while the guide is being written prevents dispatch to Claudian', async () => {
+  const { plugin, app } = await loaded();
+  const fake = withClaudian(app);
+  const create = app.vault.create.bind(app.vault);
+  let release!: () => void;
+  app.vault.create = async (...args) => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return create(...args);
+  };
+  const start = plugin.runWorkflow('tasks');
+  await flush();
+  plugin.onunload();
+  release();
+  await start;
+  assert.deepEqual(fake.sent, []);
+  assert.equal(plugin.agentRun(), null);
+});
+
+test('a failed or unconfirmed interrupt keeps the running workflow available for retry', async () => {
+  const { plugin, app } = await loaded();
+  const fake = withClaudian(app);
+  await plugin.runWorkflow('tasks');
+  fake.interrupt = async () => { throw Error('Connection lost'); };
+  await assert.rejects(plugin.stopWorkflow(), /Connection lost/);
+  assert.equal(plugin.agentRun()?.state, 'running');
+  fake.interrupt = async () => 'uncertain';
+  await assert.rejects(plugin.stopWorkflow(), /did not confirm/);
+  assert.equal(plugin.agentRun()?.state, 'running');
+  fake.interrupt = async () => 'interrupted';
+  await plugin.stopWorkflow();
+  assert.equal(plugin.agentRun(), null);
+  assert.equal(plugin.agentBusy(), false);
+});
+
+test('concurrent stops share one interrupt and cannot erase a completed reply or interrupt the next run', async () => {
+  const { plugin, app } = await loaded();
+  const fake = withClaudian(app);
+  await plugin.runWorkflow('tasks');
+  let confirm!: (status: SendStatus) => void;
+  fake.interrupt = () => new Promise(resolve => { confirm = resolve; });
+  const first = plugin.stopWorkflow();
+  const second = plugin.stopWorkflow();
+  await endTurn(app, 'session-1');
+  assert.equal(fake.sent.filter(entry => entry.mode === 'interrupt').length, 1);
+  assert.equal(plugin.agentRun()?.reply, 'Done.');
+  await assert.rejects(plugin.runWorkflow('weekly'), /already running/);
+  confirm('interrupted');
+  await Promise.all([first, second]);
+  assert.equal(plugin.agentRun()?.state, 'done');
+  await plugin.runWorkflow('weekly');
+  assert.equal(plugin.agentRun()?.workflow, 'weekly');
 });
 
 test('the assistant displays and sends only the Markdown note in its own sidebar window', async () => {
