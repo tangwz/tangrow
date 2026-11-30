@@ -304,6 +304,73 @@ test('the key prefers host secret storage and is then kept out of plugin data', 
   assert.equal(plugin.aiKeyProtected(), true);
 });
 
+test('first save, replacement and removal in host secret storage need no plugin data write', async () => {
+  const { plugin, app } = await loaded();
+  let secret = '';
+  (app as unknown as { secretStorage: unknown }).secretStorage = {
+    getSecret: () => secret || null,
+    setSecret: (_id: string, value: string) => { secret = value; }
+  };
+  let writes = 0;
+  plugin.saveData = async () => { writes++; throw new Error('Cannot write plugin data'); };
+
+  for (const key of ['test-first-key', 'test-new-key', '']) {
+    await plugin.setAiKey(key);
+    assert.equal(secret, key);
+    assert.equal(plugin.hasAiKey(), Boolean(key));
+    assert.equal(plugin.settings.aiApiKey, '');
+  }
+  assert.equal(writes, 0);
+});
+
+test('a failed legacy key migration restores the previous host key and plaintext fallback', async () => {
+  for (const previousSecret of ['', 'test-old-secret']) {
+    const { plugin, app, calls } = await loaded();
+    await plugin.updateAiSettings({ aiEnabled: true });
+    await plugin.setAiKey('test-legacy-key');
+    let secret = previousSecret;
+    (app as unknown as { secretStorage: unknown }).secretStorage = {
+      getSecret: () => secret || null,
+      setSecret: (_id: string, value: string) => { secret = value; }
+    };
+    const saveData = plugin.saveData.bind(plugin);
+    plugin.saveData = async () => { throw new Error('Cannot write plugin data'); };
+
+    for (const key of ['test-replacement-key', '']) {
+      await assert.rejects(plugin.setAiKey(key), /Cannot write plugin data/);
+      assert.equal(secret, previousSecret);
+      assert.equal(plugin.settings.aiApiKey, 'test-legacy-key');
+      assert.equal((plugin.savedData as { settings: Settings }).settings.aiApiKey, 'test-legacy-key');
+      await plugin.suggestCapture('Body');
+      assert.equal(calls.at(-1)!.config.apiKey, previousSecret || 'test-legacy-key');
+    }
+
+    plugin.saveData = saveData;
+    await plugin.setAiKey('');
+    assert.equal(secret, '');
+    assert.equal(plugin.hasAiKey(), false);
+    assert.equal((plugin.savedData as { settings: Settings }).settings.aiApiKey, '');
+  }
+});
+
+test('a failed legacy key migration preserves a newer host key changed elsewhere', async () => {
+  const { plugin, app } = await loaded();
+  await plugin.setAiKey('test-legacy-key');
+  let secret = 'test-old-secret';
+  (app as unknown as { secretStorage: unknown }).secretStorage = {
+    getSecret: () => secret,
+    setSecret: (_id: string, value: string) => { secret = value; }
+  };
+  plugin.saveData = async () => {
+    secret = 'test-changed-in-host-settings';
+    throw new Error('Cannot write plugin data');
+  };
+
+  await assert.rejects(plugin.setAiKey('test-replacement-key'), /Cannot write plugin data/);
+  assert.equal(secret, 'test-changed-in-host-settings');
+  assert.equal(plugin.settings.aiApiKey, 'test-legacy-key');
+});
+
 test('adding host secret storage does not mark a persisted plaintext key as protected', async () => {
   const { plugin, app, calls } = await loaded();
   await plugin.updateAiSettings({ aiEnabled: true });
