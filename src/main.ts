@@ -982,6 +982,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   loadScratch(): string { return this.scratch; }
   loadComposer(): ComposerState { return { ...this.composer }; }
+  loadCaptureRevision(): number { return this.captureRevision; }
   loadRecoveryDrafts(): ReturnType<SidebarHost['loadRecoveryDrafts']> {
     return Array.from(this.recoveryDrafts.values(), draft => ({
       id: draft.id, label: draft.label, text: draft.text, saving: this.sourceDraftSaves.has(draft.id) || this.recoverySaves.has(draft)

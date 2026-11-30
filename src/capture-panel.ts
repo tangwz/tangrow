@@ -64,6 +64,7 @@ export class CapturePanel {
   private language = '';
   private submitting = false;
   private composition?: DraftComposition;
+  private compositionRevision = 0;
   /** The last composition that ended unconfirmed, until a new composition or ordinary input follows it. */
   private cancelled?: DraftComposition;
   private protecting = false;
@@ -129,6 +130,7 @@ export class CapturePanel {
       if (!canEdit()) return;
       this.composition?.dispose();
       this.composition = new DraftComposition(editor);
+      this.compositionRevision = this.host.loadCaptureRevision();
       this.updateComposerControls();
     });
     editor.addEventListener('compositionend', () => {
@@ -156,6 +158,15 @@ export class CapturePanel {
           this.updateComposerControls();
           return;
         }
+        if (confirmed && this.compositionRevision !== this.host.loadCaptureRevision()) {
+          // The composition belongs to an older draft. Keep its text available for recovery.
+          if (editor.value && editor.value !== this.syncedCapture && editor.value !== this.host.loadComposer().capture) {
+            this.preserveConflict(editor.value);
+            new Notice(this.t('Capture changed in another view. Your text is available as a recovery draft.'));
+          }
+          this.syncComposer(true);
+          return;
+        }
         if (confirmed) this.host.saveComposer({ capture: editor.value });
         else { composition.restore(suggestRecomposition); this.cancelled = composition; }
         this.syncComposer();
@@ -177,10 +188,11 @@ export class CapturePanel {
     const owner = editor.ownerDocument.defaultView ?? window;
     const saveOnKeyDown = (event: KeyboardEvent) => {
       if (event.target !== editor || !(event.metaKey || event.ctrlKey) || event.key !== 'Enter' || event.isComposing || !canEdit()) return;
+      const current = !this.composition || this.compositionRevision === this.host.loadCaptureRevision();
       if (this.composition?.flush() === false || this.composition || !canEdit() || this.rescueIfAccessEnded()) return;
       event.preventDefault();
       event.stopPropagation();
-      this.saveButton?.click();
+      if (current) this.saveButton?.click();
     };
     owner.addEventListener('keydown', saveOnKeyDown, true);
     this.removeSaveShortcut = () => owner.removeEventListener('keydown', saveOnKeyDown, true);
@@ -411,8 +423,7 @@ export class CapturePanel {
       if (primary !== shared) this.host.saveComposer({ capture: primary });
       for (const [text, panel] of buffers) {
         if (text === primary) continue;
-        if (panel.conflict?.text !== text) panel.conflict = { id: crypto.randomUUID(), text };
-        this.host.preserveRecoveryDraft(panel.conflict.id, 'Quick capture', text);
+        panel.preserveConflict(text);
       }
     } finally {
       for (const { panel } of editors) {
@@ -422,13 +433,18 @@ export class CapturePanel {
     }
   }
 
-  private syncComposer(): void {
+  private preserveConflict(text: string): void {
+    if (this.conflict?.text !== text) this.conflict = { id: crypto.randomUUID(), text };
+    this.host.preserveRecoveryDraft(this.conflict.id, 'Quick capture', text);
+  }
+
+  private syncComposer(force = false): void {
     if (!this.mounted || !this.editor || this.protecting) return;
     if (this.editor.readOnly) return;
     if (this.composition) { this.updateComposerControls(); return; }
     const value = this.host.loadComposer().capture;
     if (value === this.editor.value) this.syncedCapture = value;
-    else if (this.syncedCapture === this.editor.value) {
+    else if (force || this.syncedCapture === this.editor.value) {
       const focused = this.editor.ownerDocument.activeElement === this.editor;
       const start = this.editor.selectionStart;
       const end = this.editor.selectionEnd;

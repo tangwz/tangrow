@@ -196,6 +196,7 @@ export interface SidebarHost {
   checkHabit(id: string): Promise<void>;
   archiveHabit(id: string): Promise<void>;
   loadComposer(): ComposerState;
+  loadCaptureRevision(): number;
   saveComposer(patch: Partial<ComposerState>): void;
   subscribeComposer(listener: () => void): () => void;
   loadScratch(): string;

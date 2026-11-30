@@ -3588,6 +3588,65 @@ test('Escape in a composing capture synchronizes the latest committed text from 
   });
 });
 
+for (const revert of [false, true]) {
+  test(`a capture composition preserves itself and newer shared edits (shared text reverted: ${revert})`, async () => {
+    await withWindow(async timers => {
+      const { app, plugin } = createPlugin();
+      plugin.settings.language = 'en';
+      const composing = new harness.CapturePanel(plugin, revert ? 'immersive' : 'window');
+      const other = new harness.CapturePanel(plugin, revert ? 'today' : 'sidebar');
+      const root = new GateElement();
+      const original = 'Original text';
+      const confirmed = 'Original text 中文';
+      const newer = 'An edit in the other view';
+      plugin.saveComposer({ capture: original });
+      composing.mount(root);
+      other.mount(new GateElement());
+
+      try {
+        composing.editor.dispatchEvent(new Event('compositionstart'));
+        composing.editor.value = confirmed;
+        other.editor.value = newer;
+        other.editor.dispatchEvent(new Event('input'));
+        if (revert) {
+          other.editor.value = original;
+          other.editor.dispatchEvent(new Event('input'));
+          const previous = harness.compositionTiming.later;
+          harness.compositionTiming.later = nativeCompositionTiming;
+          try {
+            composing.editor.dispatchEvent(new Event('compositionend'));
+            const key = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', metaKey: true });
+            Object.defineProperty(key, 'target', { value: composing.editor });
+            window.dispatchEvent(key);
+            assert.equal(key.defaultPrevented, true);
+          } finally { harness.compositionTiming.later = previous; }
+        } else {
+          composing.editor.dispatchEvent(new Event('compositionend'));
+        }
+
+        const latest = revert ? original : newer;
+        assert.equal(plugin.loadComposer().capture, latest);
+        assert.equal(composing.editor.value, latest);
+        assert.equal(other.editor.value, latest);
+        assert.deepEqual(plugin.loadRecoveryDrafts().map(({ text }) => text), [confirmed]);
+        timers.flush();
+        await plugin.writes;
+        assert.deepEqual((plugin.savedData as { recoveryDrafts: RecoveryDraft[] }).recoveryDrafts.map(({ text }) => text), [confirmed]);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(captureFiles(app), []);
+
+        await recoverySection(root, confirmed).clickButton('Save to Inbox');
+        assert.equal(captureFiles(app).length, 1);
+        assert.ok(captureFiles(app)[0]?.content.endsWith(`\n\n${confirmed}\n`));
+        assert.equal(plugin.loadComposer().capture, latest);
+      } finally {
+        composing.destroy();
+        other.destroy();
+      }
+    });
+  });
+}
+
 function openQuickAdd(plugin: TestPlugin, kind: QuickKind, text: string, source?: CardSource) {
   type KeyHandler = (event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>) => boolean | void;
   const modal = new harness.QuickAddModal(plugin, kind, text, source);
