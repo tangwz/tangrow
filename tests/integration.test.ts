@@ -750,6 +750,33 @@ test('new project notes use project subfolders and existing destinations stay wi
   assert.equal(original.content, '# Keep this project\n');
 });
 
+test('Quick Add omits archive and companion folders from projects and rejects writes to them', async () => {
+  const { plugin, app } = createPlugin();
+  const { projectFolder } = plugin.settings;
+  plugin.settings.archiveFolder = `${projectFolder}/Archive`;
+  plugin.settings.supportFolder = `${projectFolder}/Companion`;
+  const archive = app.vault.seedFolder(`${plugin.settings.archiveFolder}/Prior Project`);
+  const companion = app.vault.seedFolder(`${plugin.settings.supportFolder}/Records`);
+  const active = app.vault.seedFolder(`${projectFolder}/Archive Index`);
+  assert.deepEqual(plugin.snapshot().projectFolders, [active.path]);
+  for (const folder of [archive.parent!, archive, companion.parent!, companion]) {
+    await assert.rejects(plugin.createNote('project', 'Hidden note', folder.path), /outside the archive and companion folders/);
+  }
+  assert.deepEqual(app.vault.createdPaths, []);
+  await plugin.createNote('project', 'Visible note', active.path);
+  assert.deepEqual(app.vault.createdPaths, [`${active.path}/Visible note.md`]);
+});
+
+test('Quick Add does not create new project folders in reserved project locations', async () => {
+  const { plugin, app } = createPlugin();
+  plugin.settings.archiveFolder = `${plugin.settings.projectFolder}/Archive`;
+  plugin.settings.supportFolder = `${plugin.settings.projectFolder}/Companion`;
+  for (const title of ['Archive', 'Companion']) {
+    await assert.rejects(plugin.createNote('project', title), /outside the archive and companion folders/);
+  }
+  assert.deepEqual(app.vault.createdPaths, []);
+});
+
 test('project type creation and edits change only the selected project type owner', async () => {
   const { plugin, app } = createPlugin();
   const root = '20-Project/Legacy';

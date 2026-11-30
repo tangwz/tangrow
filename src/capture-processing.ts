@@ -1,7 +1,7 @@
 import { getFrontMatterInfo, parseYaml, stringifyYaml, TFile, TFolder, type App } from 'obsidian';
 import { inFolder, safeFolder, safeTitle } from './model';
-import { hasValidSupportFolder } from './folders';
 import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from './markdown-links';
+import { workbenchPathIncluded } from './para-membership';
 import { collectReportEntities, collectReportResources } from './report-metrics';
 import type { CaptureFilingDestination, CaptureRequest, Settings } from './types';
 
@@ -65,8 +65,8 @@ function markdownFile(app: App, path: string): TFile {
   return file;
 }
 export function captureProjectFiles(app: App, settings: Settings): TFile[] {
-  return app.vault.getMarkdownFiles().filter((file) => inFolder(file.path, settings.projectFolder)
-    && (!hasValidSupportFolder(settings) || !inFolder(file.path, settings.supportFolder)))
+  const included = workbenchPathIncluded(settings);
+  return app.vault.getMarkdownFiles().filter((file) => inFolder(file.path, settings.projectFolder) && included(file.path))
     .sort((a, b) => a.path.localeCompare(b.path));
 }
 function projectFile(app: App, settings: Settings, path: string, source: TFile): TFile {
@@ -95,9 +95,9 @@ function filingTargetMatches(destination: PreparedFilingDestination, target: str
 }
 
 export function captureFilingEntries(app: App, settings: Settings): CaptureFilingEntry[] {
-  const excluded = [settings.archiveFolder, ...(hasValidSupportFolder(settings) ? [settings.supportFolder] : [])];
+  const workbenchIncluded = workbenchPathIncluded(settings);
   const included = (path: string) => (inFolder(path, settings.areaFolder) || inFolder(path, settings.resourcesFolder))
-    && !excluded.some((root) => path === root || inFolder(path, root));
+    && workbenchIncluded(path);
   const records = app.vault.getMarkdownFiles().filter((file) => included(file.path)).map((file) => ({
     path: file.path, name: file.basename, created: file.stat.ctime, modified: file.stat.mtime
   }));

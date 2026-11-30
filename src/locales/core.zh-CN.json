@@ -111,6 +111,7 @@
   "Open report": "打开报表",
   "Open a file first.": "请先打开一个文件。",
   "Choose an existing project subfolder.": "请选择已有的项目子目录。",
+  "Choose a project folder outside the archive and companion folders.": "请选择归档目录和辅助目录以外的项目目录。",
   "Date added to the first heading.": "已为首个标题添加日期。",
   "This focus record has invalid values. The session was retained.": "专注记录数据无效，当前专注状态已保留。",
   "This project folder already exists. Choose it from the existing project list.": "此项目目录已存在，请在已有项目列表中选择。",
