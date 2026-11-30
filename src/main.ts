@@ -158,6 +158,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   /** Replaceable so tests never reach the network. */
   aiRunner: typeof runPrompt = runPrompt;
   private workflow: WorkflowRun | null = null;
+  private workflowStarting = false;
+  private workflowInterrupt?: Promise<void>;
 
   async onload(): Promise<void> {
     const coordinator = this.persistenceCoordinator();
@@ -1802,6 +1804,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     try { return api.getActiveSessionId() ? 'ready' : 'idle'; }
     catch { return 'incompatible'; }
   }
+  agentBusy(): boolean { return this.workflowStarting || !!this.workflowInterrupt || this.workflow?.state === 'running'; }
   agentRun(): WorkflowRun | null { return this.workflow ? { ...this.workflow } : null; }
   private agentApi(): ClaudianAPI {
     const api = claudianApi(this.app);
@@ -1819,27 +1822,36 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async runWorkflow(id: WorkflowId, origin?: WorkspaceLeaf): Promise<void> {
     const item = WORKFLOWS.find((entry) => entry.id === id);
     if (!item) throw new Error('Unknown workflow.');
-    if (this.workflow?.state === 'running') throw new Error('A workflow is already running in Claudian. Stop it or wait for it to finish.');
+    if (!this.alive) return;
+    if (this.agentBusy()) throw new Error('A workflow is already running in Claudian. Stop it or wait for it to finish.');
     const api = this.agentApi();
     const note = this.activeMarkdown(origin);
     if (item.needsNote && !note) throw new Error('Open a Markdown note first.');
-    let sessionId = api.getActiveSessionId();
-    if (!sessionId) {
-      await this.openAgent();
-      sessionId = api.getActiveSessionId();
-      if (!sessionId) throw new Error('Open a chat in Claudian, then run this again.');
+    this.workflowStarting = true;
+    try {
+      this.notify();
+      let sessionId = api.getActiveSessionId();
+      if (!sessionId) {
+        await this.openAgent();
+        if (!this.alive) return;
+        sessionId = api.getActiveSessionId();
+        if (!sessionId) throw new Error('Open a chat in Claudian, then run this again.');
+      }
+      await this.ensureAiGuide();
+      if (!this.alive) return;
+      const today = dayKey();
+      const weeklyNote = journalPath(this.settings, 'weekly', today, (value, pattern) => dateTime(value).format(pattern));
+      const text = workflowPrompt(id, this.settings, { today, weeklyNote, ...(note ? { activeNote: note.path } : {}) });
+      const status = await api.send(sessionId, { text });
+      if (!this.alive) return;
+      // Session-only turn events cannot identify a queued request behind other user inputs.
+      // Track replies only when this send starts a new turn; otherwise follow it in Claudian.
+      this.workflow = { workflow: id, sessionId, state: status === 'started' ? 'running' : 'delegated', reply: '' };
+      new Notice(this.t(status === 'queued' ? 'Queued in Claudian. It starts when the current work finishes.' : 'Sent to Claudian.'));
+    } finally {
+      this.workflowStarting = false;
+      this.notify();
     }
-    await this.ensureAiGuide();
-    const today = dayKey();
-    const weeklyNote = journalPath(this.settings, 'weekly', today, (value, pattern) => dateTime(value).format(pattern));
-    const text = workflowPrompt(id, this.settings, { today, weeklyNote, ...(note ? { activeNote: note.path } : {}) });
-    const status = await api.send(sessionId, { text });
-    if (!this.alive) return;
-    // Session-only turn events cannot identify a queued request behind other user inputs.
-    // Track replies only when this send starts a new turn; otherwise follow it in Claudian.
-    this.workflow = { workflow: id, sessionId, state: status === 'started' ? 'running' : 'delegated', reply: '' };
-    this.notify();
-    new Notice(this.t(status === 'queued' ? 'Queued in Claudian. It starts when the current work finishes.' : 'Sent to Claudian.'));
     try { await this.openAgent(); } catch { /* The job is already running; the chat can be opened by hand. */ }
   }
   private async finishWorkflow(sessionId?: string): Promise<void> {
@@ -1858,12 +1870,24 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   /** Stops the running job like Claudian's Stop button, or dismisses a finished one. */
   async stopWorkflow(): Promise<void> {
     const run = this.workflow;
-    if (!run) return;
-    this.workflow = null;
-    this.notify();
-    if (run.state !== 'running') return;
-    const api = claudianApi(this.app);
-    if (typeof api !== 'string') await api.send(run.sessionId, { mode: 'interrupt' });
+    if (!run || !this.alive) return;
+    if (run.state !== 'running') {
+      this.workflow = null;
+      this.notify();
+      return;
+    }
+    // Interrupts target a session, so finish this one before another workflow can start in it.
+    this.workflowInterrupt ??= Promise.resolve().then(async () => {
+      if (!this.alive || this.workflow !== run) return;
+      const status = await this.agentApi().send(run.sessionId, { mode: 'interrupt' });
+      if (!this.alive || this.workflow !== run) return;
+      if (status !== 'interrupted' && status !== 'idle') throw new Error('Claudian did not confirm the stop. Try stopping the workflow again.');
+      this.workflow = null;
+    }).finally(() => {
+      this.workflowInterrupt = undefined;
+      this.notify();
+    });
+    return this.workflowInterrupt;
   }
   /** Writes the workflows as vault skills. A skill file that already exists is never overwritten. */
   async installAgentSkills(): Promise<void> {

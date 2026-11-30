@@ -161,6 +161,7 @@ export interface SidebarHost {
   aiReady(): boolean;
   suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
   agentStatus(): AgentStatus;
+  agentBusy(): boolean;
   agentRun(): WorkflowRun | null;
   runWorkflow(id: WorkflowId, origin?: WorkspaceLeaf): Promise<void>;
   stopWorkflow(): Promise<void>;

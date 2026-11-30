@@ -62,7 +62,7 @@ export class AiPanel {
       this.renderRun(root);
       const active = this.host.snapshot(this.view.leaf).active;
       const markdown = active?.path.toLowerCase().endsWith('.md') ? active : null;
-      const busy = this.sending || this.host.agentRun()?.state === 'running';
+      const busy = this.sending || this.host.agentBusy();
       const list = root.createDiv({ cls: 'tangrow-workflows' });
       for (const item of WORKFLOWS) this.renderWorkflow(list, item, busy, markdown);
       this.ui.paragraph(root, status === 'idle'
