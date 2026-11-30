@@ -572,7 +572,7 @@ test('associating a capture shows its original path in the project report and wo
   const project = note(app, `${folder}/Launch.md`, { tangrow_kind: 'project' });
   const inbox = note(app, '00-Inbox/Inbox thought.md', { tangrow_kind: 'capture' }, 'Keep the inbox thought.\n');
   const contained = note(app, `${folder}/Filed thought.md`, { tangrow_kind: 'capture' });
-  app.metadataCache.getFirstLinkpathDest = (link) => link === project.path ? project : null;
+  app.metadataCache.getFirstLinkpathDest = (link) => link === '20-Project/Launch/Launch' ? project : null;
 
   const before = await plugin.loadReport(30);
   assert.equal(before.data.projects[0]?.noteCount, 2);
@@ -585,7 +585,7 @@ test('associating a capture shows its original path in the project report and wo
   for (const capture of [inbox, contained]) {
     assert.equal(await plugin.processCapture(capture.path, { action: 'project', projectPath: project.path }), project.path);
     assert.equal(fields(app, capture).tangrow_kind, 'capture');
-    assert.equal(fields(app, capture).tangrow_project, `[[${project.path}]]`);
+    assert.equal(fields(app, capture).tangrow_project, '[[20-Project/Launch/Launch]]');
     assert.equal(app.vault.getAbstractFileByPath(capture.path), capture);
   }
   assert.ok(inbox.content.endsWith('Keep the inbox thought.\n'));
