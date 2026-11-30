@@ -1,6 +1,6 @@
 import { materialReason } from './card-report-data';
-import { hasValidSupportFolder } from './folders';
 import { inFolder } from './model';
+import { entityForNote, projectForNote, workbenchPathIncluded } from './para-membership';
 import { canonicalEntityNotes, collectReportEntities, collectReportResources } from './report-metrics';
 import type { ReportRecord, ReportResource, ReportStatus } from './report-contract';
 import { parseTaskDisplay } from './task-display';
@@ -63,7 +63,6 @@ export interface WorkbenchParaData {
 }
 
 export interface WorkbenchProjectRecord extends ReportRecord {
-  linkedProjectPath?: string;
   linkedAreaPath?: string;
 }
 
@@ -113,18 +112,6 @@ function collectProjectTypes(projects: readonly WorkbenchProject[]): WorkbenchPr
   return [...types.values()].sort((left, right) => right.count - left.count || left.name.localeCompare(right.name));
 }
 
-export function workbenchPathIncluded(settings: Settings): (path: string) => boolean {
-  const excludeSupport = hasValidSupportFolder(settings);
-  return (path) => path !== settings.archiveFolder && !inFolder(path, settings.archiveFolder)
-    && (!excludeSupport || (path !== settings.supportFolder && !inFolder(path, settings.supportFolder)));
-}
-
-function entityForNote<T>(root: string, entities: ReadonlyMap<string, T>, path: string | undefined): T | undefined {
-  if (!path || !inFolder(path, root)) return undefined;
-  const first = path.slice(root.length + 1).split('/', 1)[0];
-  return entities.get(`${root}/${first}`);
-}
-
 function noteSummary(record: WorkbenchProjectRecord): NoteSummary {
   return {
     path: record.path, name: record.name, folder: record.path.slice(0, Math.max(0, record.path.lastIndexOf('/'))),
@@ -165,7 +152,7 @@ export function buildWorkbenchPara(
   const byProject = new Map(projects.map((project) => [project.path, project]));
   const byArea = new Map(areas.map((area) => [area.path, area]));
   const byResource = new Map(resources.map((resource) => [resource.path, resource]));
-  const projectForNote = (path: string | undefined) => path && byNote.has(path) ? entityForNote(settings.projectFolder, byProject, path) : undefined;
+  const findProject = (path: string | undefined) => projectForNote(settings.projectFolder, byProject, byNote, path);
   const areaForNote = (path: string | undefined) => path && byNote.has(path) ? entityForNote(settings.areaFolder, byArea, path) : undefined;
   const candidates: WorkbenchLinkCandidate[] = [];
   const drafts: NoteSummary[] = [];
@@ -183,8 +170,8 @@ export function buildWorkbenchPara(
     if (canonicalPaths.has(record.path)) continue;
     const kind = String(record.frontmatter?.tangrow_kind ?? '');
     if (kind === 'draft' && !inFolder(record.path, settings.projectFolder) && !hasProjectLink(record.frontmatter?.tangrow_project)) drafts.push(noteSummary(record));
-    const contained = projectForNote(record.path);
-    const linked = projectForNote(record.linkedProjectPath);
+    const contained = findProject(record.path);
+    const linked = findProject(record.linkedProjectPath);
     const role = kind === 'card' ? 'card' : materialReason(record, settings, true) ? 'material' : NON_OUTPUT_KINDS.has(kind) ? null : 'note';
     if (role && (role !== 'note' || kind === 'draft' || inFolder(record.path, settings.areaFolder) || inFolder(record.path, settings.inboxFolder))) {
       const resource = entityForNote(settings.resourcesFolder, byResource, record.path);
@@ -207,14 +194,14 @@ export function buildWorkbenchPara(
     const record = byNote.get(candidate.path);
     if (!record) continue;
     const memberships = new Map<WorkbenchProject | WorkbenchArea, WorkbenchProjectTask['sourceKind']>();
-    const linked = projectForNote(record.linkedProjectPath);
-    const contained = projectForNote(record.path);
+    const linked = findProject(record.linkedProjectPath);
+    const contained = findProject(record.path);
     if (linked) memberships.set(linked, 'linked');
     if (contained) memberships.set(contained, 'folder');
     const area = areaForNote(record.path);
     if (area) memberships.set(area, 'folder');
     if (record.path === settings.taskOverviewPath) for (const path of candidate.overviewLinks ?? []) {
-      const project = projectForNote(path);
+      const project = findProject(path);
       if (project) memberships.set(project, 'overview');
       const linkedArea = areaForNote(path);
       if (linkedArea) memberships.set(linkedArea, 'overview');

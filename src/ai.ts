@@ -87,10 +87,11 @@ export function agentGuide(settings: Settings): string {
 
 | 用途 | 路径 |
 | --- | --- |
-| 速记、新笔记、草稿 | \`${s.inboxFolder}\` |
+| 速记、普通笔记、稿件 | \`${s.inboxFolder}\` |
 | 项目（每个项目一个子目录） | \`${s.projectFolder}\` |
 | 领域 | \`${s.areaFolder}\` |
 | 资源 | \`${s.resourcesFolder}\` |
+| 卡片目录（新建卡片和结构笔记） | \`${s.cardFolder}\` |
 | 归档 | \`${s.archiveFolder}\` |
 | 周期笔记 | \`${s.journalFolder}\` |
 | 任务总览 | \`${s.taskOverviewPath}\` |
@@ -106,14 +107,22 @@ export function agentGuide(settings: Settings): string {
 
 ## 属性
 
-Tangrow 只使用 \`tangrow_\` 前缀的属性，不改动用户原有的 \`type\`、\`status\`、\`tags\` 等字段。
+Tangrow 的专用属性使用 \`tangrow_\` 前缀。整理笔记时保留用户原有的 \`type\`、\`status\`、\`tags\` 等字段。
 
 | 属性 | 含义 |
 | --- | --- |
-| \`tangrow_kind\` | \`capture\` 速记、\`note\` 笔记、\`project\` 项目、\`draft\` 草稿、\`focus\` 专注记录、\`habit\` 打卡记录 |
-| \`tangrow_status\` | 新建时为 \`open\`，草稿为 \`draft\` |
+| \`tangrow_kind\` | \`capture\` 速记、\`note\` 普通笔记、\`project\` 项目、\`area\` 领域、\`draft\` 稿件、\`card\` 卡片、\`hub\` 结构笔记、\`literature\` 文献笔记、\`focus\` 专注记录、\`habit\` 打卡记录 |
+| \`tangrow_status\` | 普通笔记和项目新建时为 \`open\`，稿件保存时为 \`draft\` |
+| \`tangrow_project\` | 指向所属项目笔记的链接，笔记保留原来的位置和角色 |
+| \`tangrow_area\` | 项目笔记上的可选链接，指向该项目所服务的一个领域笔记 |
+| \`tangrow_project_type\` | 项目笔记上由用户命名的可选类型文本，留空时显示为未分类 |
 | \`tangrow_pin\` | \`true\` 表示已收藏 |
 | \`tangrow_source\` | 指向来源笔记的链接 |
+| \`tangrow_id\` | 新建卡片时生成的固定 UUID |
+| \`tangrow_sources\` | 卡片的库内提炼来源链接列表，可含章节或块锚点 |
+| \`tangrow_stage\` | 卡片成熟度，取值为 \`seed\`、\`growing\` 或 \`evergreen\`，新卡片默认为 \`seed\` |
+| \`tangrow_reviewed_at\` | 最近一次明确完成卡片回顾的时间，ISO 格式 |
+| \`tangrow_materials\` | 稿件的候选素材链接列表，按添加顺序排列 |
 | \`tangrow_processed_at\` | 速记已处理的时间；没有这个属性就是待处理 |
 | \`created\` | 创建时间，ISO 格式 |
 
@@ -127,10 +136,11 @@ This guide is for AI assistants (Claude Code, Codex and others) working in this 
 
 | Purpose | Path |
 | --- | --- |
-| Captures, new notes, drafts | \`${s.inboxFolder}\` |
+| Captures, new notes, manuscripts | \`${s.inboxFolder}\` |
 | Projects (one subfolder each) | \`${s.projectFolder}\` |
 | Areas | \`${s.areaFolder}\` |
 | Resources | \`${s.resourcesFolder}\` |
+| Card folder (new cards and hubs) | \`${s.cardFolder}\` |
 | Archive | \`${s.archiveFolder}\` |
 | Periodic notes | \`${s.journalFolder}\` |
 | Task overview | \`${s.taskOverviewPath}\` |
@@ -146,14 +156,22 @@ This guide is for AI assistants (Claude Code, Codex and others) working in this 
 
 ## Properties
 
-Tangrow only uses properties with the \`tangrow_\` prefix and leaves the user's own \`type\`, \`status\`, \`tags\` and similar fields alone.
+Tangrow prefixes its own properties with \`tangrow_\`. Preserve existing \`type\`, \`status\`, \`tags\`, and similar fields when organizing notes.
 
 | Property | Meaning |
 | --- | --- |
-| \`tangrow_kind\` | \`capture\`, \`note\`, \`project\`, \`draft\`, \`focus\` (focus record) or \`habit\` (check-in record) |
-| \`tangrow_status\` | \`open\` on creation, \`draft\` for drafts |
+| \`tangrow_kind\` | \`capture\`, \`note\`, \`project\`, \`area\`, \`draft\` (manuscript), \`card\`, \`hub\` (structural note), \`literature\` (literature note), \`focus\` (focus record) or \`habit\` (check-in record) |
+| \`tangrow_status\` | \`open\` when a note or project is created, \`draft\` when a manuscript is first saved |
+| \`tangrow_project\` | Link to the project note this note belongs to. The note keeps its location and role. |
+| \`tangrow_area\` | Optional link on a project note to the single area note the project serves |
+| \`tangrow_project_type\` | Optional user-defined text on a project note. A project without a type is uncategorized. |
 | \`tangrow_pin\` | \`true\` when pinned |
 | \`tangrow_source\` | Link to the note this one came from |
+| \`tangrow_id\` | Stable UUID assigned when a card is created |
+| \`tangrow_sources\` | List of in-vault links to the sources a card was distilled from. Links can include section or block anchors. |
+| \`tangrow_stage\` | Card maturity, one of \`seed\`, \`growing\` or \`evergreen\`. New cards start at \`seed\`. |
+| \`tangrow_reviewed_at\` | ISO timestamp of the last explicitly completed card review |
+| \`tangrow_materials\` | List of links to a manuscript's candidate materials, in the order they were added |
 | \`tangrow_processed_at\` | When a capture was processed; a capture without it is pending |
 | \`created\` | Creation time in ISO format |
 

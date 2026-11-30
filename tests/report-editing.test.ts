@@ -507,6 +507,50 @@ async function clickReportControl(view: RangeReportView, focus: string): Promise
   await flush();
 }
 
+test('project report counts and lists linked notes once without changing vault totals or entity metrics', async () => {
+  const { app, plugin } = setup();
+  const folder = '20-Project/Launch';
+  const project = note(app, `${folder}/Launch.md`, { tangrow_status: 'done' });
+  const property = { tangrow_project: '[[Launch|Project home]]' };
+  const contained = note(app, `${folder}/Plans/Outline.md`, property);
+  const linked = note(app, '40-Resources/Research/Linked.md', property);
+  const missing = note(app, '00-Inbox/Missing.md', { tangrow_project: `[[${folder}/Missing]]` });
+  const invalid = note(app, '00-Inbox/Invalid.md', { tangrow_project: '[[00-Inbox/Missing]]' });
+  note(app, '20-Project/Ongoing.md', { tangrow_status: 'active' });
+  const baseline = (await plugin.loadReport(30)).data;
+  app.metadataCache.getFirstLinkpathDest = (link) => link === 'Launch' ? project : link === '00-Inbox/Missing' ? missing : null;
+  const snapshot = await plugin.loadReport(30);
+  const { data } = snapshot;
+  assert.equal(baseline.projects.find((entry) => entry.path === folder)?.noteCount, 2);
+  assert.equal(data.projects.find((entry) => entry.path === folder)?.noteCount, 3);
+  assert.deepEqual(data.counts, baseline.counts);
+  assert.equal(data.counts.projects, 2);
+  assert.equal(data.counts.notes, 6);
+  assert.deepEqual(data.completion, baseline.completion);
+  assert.equal(data.completion.projects.rate, 0.5);
+  assert.deepEqual(data.trends, baseline.trends);
+  assert.deepEqual(data.gains90, baseline.gains90);
+  assert.deepEqual(data.resources, baseline.resources);
+
+  for (const [language, badge] of [['zh-CN', '关联笔记'], ['en', 'Linked note']] as const) {
+    plugin.settings.language = language;
+    const view = mountReport(plugin, snapshot, 'projects');
+    const button = view.contentEl.querySelector(`[data-report-focus="note-count-${folder}"]`);
+    assert.equal(button?.querySelector('span')?.textContent, '3');
+    await clickReportControl(view, `note-count-${folder}`);
+    const noteRows = () => view.contentEl.querySelectorAll('tbody').flatMap((body) => body.querySelectorAll('tr'));
+    const renderedPaths = () => noteRows().flatMap((row) => row.querySelectorAll('button').flatMap(({ dataset }) =>
+      dataset.reportFocus?.startsWith('note-') ? [dataset.reportFocus.slice(5)] : []));
+    const badges = (row: Element) => row.querySelectorAll('span').filter((span) => span.getAttribute('class') === 'tangrow-report-status');
+    assert.deepEqual(renderedPaths(), [project.path, contained.path, linked.path]);
+    assert.deepEqual(noteRows().map((row) => badges(row).map((span) => span.textContent)), [[], [], [badge]]);
+
+    await clickReportControl(view, 'control-Clear drill-down filters');
+    assert.ok(renderedPaths().includes(invalid.path));
+    assert.ok(noteRows().every((row) => badges(row).length === 0));
+  }
+});
+
 test('overview daily and 90-day drill-downs use the dates and roles behind each count', async () => {
   const { app, plugin } = setup();
   const dates = recentDays(110);

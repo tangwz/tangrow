@@ -185,6 +185,28 @@ test('the agent guide describes the configured folders in the interface language
   assert.match(agentGuide({ ...settings, language: 'en' }), /Working with Tangrow[\s\S]*`Inbox`/);
 });
 
+test('both agent guides describe the card folder and supported knowledge and project properties', () => {
+  const locales = [
+    ['zh-CN', '卡片目录（新建卡片和结构笔记）'],
+    ['en', 'Card folder (new cards and hubs)']
+  ] as const;
+  for (const [language, cardFolderLabel] of locales) {
+    const settings = readSettings({ language });
+    const guide = agentGuide(settings);
+    assert.ok(guide.includes(`| ${cardFolderLabel} | \`50-Zettel\` |`));
+    const customGuide = agentGuide({ ...settings, cardFolder: 'Knowledge/Cards' });
+    assert.ok(customGuide.includes(`| ${cardFolderLabel} | \`Knowledge/Cards\` |`));
+    assert.doesNotMatch(customGuide, /`50-Zettel`/);
+
+    const kindRow = guide.split('\n').find((line) => line.startsWith('| `tangrow_kind` | ')) ?? '';
+    for (const kind of ['area', 'card', 'hub', 'literature']) assert.ok(kindRow.includes(`\`${kind}\``), `${language}: ${kind}`);
+    assert.doesNotMatch(kindRow, /`wiki`/);
+    for (const property of ['project', 'area', 'project_type', 'id', 'sources', 'stage', 'reviewed_at', 'materials']) {
+      assert.ok(guide.includes(`\n| \`tangrow_${property}\` | `), `${language}: tangrow_${property}`);
+    }
+  }
+});
+
 test('quick tasks append to the existing overview and never create a parallel task note', async () => {
   const { plugin, app } = await loaded();
   await assert.rejects(plugin.addTask('Orphan'), /existing Tasks note/);
@@ -540,7 +562,9 @@ test('the agent guide is created once and an edited copy is left alone', async (
   await plugin.openAiGuide();
   const guide = app.vault.getAbstractFileByPath('99-Tangrow/AGENTS.md') as MockFile;
   assert.match(guide.content, /协作约定/);
+  assert.match(guide.content, /\| `50-Zettel` \|/);
   guide.content = 'my own rules';
+  plugin.settings.cardFolder = 'Knowledge/Cards';
   await plugin.openAiGuide();
   assert.equal(guide.content, 'my own rules');
   assert.deepEqual(app.workspace.rootOpenedFiles.slice(-1), ['99-Tangrow/AGENTS.md']);

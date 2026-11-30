@@ -1,7 +1,8 @@
 import { hasValidSupportFolder } from './folders';
 import { dayKey, inFolder } from './model';
+import { entityForNote, projectForNote, workbenchPathIncluded } from './para-membership';
 import type { Settings } from './types';
-import type { CompletionSummary, ReportEntity, ReportPreferences, ReportRecord, ReportResource, ReportStatus, ReportStatusSource, StreakSummary } from './report-contract';
+import type { CompletionSummary, ReportEntity, ReportPreferences, ReportProject, ReportProjectNoteSource, ReportRecord, ReportResource, ReportStatus, ReportStatusSource, StreakSummary } from './report-contract';
 
 export type NormalizedReportStatus = ReportStatus;
 
@@ -211,6 +212,25 @@ export function collectReportEntities(records: readonly ReportRecord[], root: st
     entities.push({ path: record.path, name: record.name, notePath: record.path, noteCount: 1, created: validCreated(record.created, now), status: reportRecordStatus(record) });
   }
   return entities.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+}
+
+export function collectReportProjects(records: readonly ReportRecord[], settings: Settings, folders: readonly string[], now: number): ReportProject[] {
+  const root = settings.projectFolder;
+  const projects = collectReportEntities(records, root, folders, now).map((entity) => ({
+    ...entity, noteSources: new Map<string, ReportProjectNoteSource>()
+  }));
+  const byProject = new Map(projects.map((project) => [project.path, project]));
+  const workbenchIncluded = workbenchPathIncluded(settings);
+  const linkable = new Set(records.filter((record) => workbenchIncluded(record.path)).map((record) => record.path));
+  for (const record of records) {
+    const contained = entityForNote(root, byProject, record.path);
+    contained?.noteSources.set(record.path, 'folder');
+    if (!linkable.has(record.path)) continue;
+    const linked = projectForNote(root, byProject, linkable, record.linkedProjectPath);
+    if (linked !== contained) linked?.noteSources.set(record.path, 'linked');
+  }
+  for (const project of projects) project.noteCount = project.noteSources.size;
+  return projects;
 }
 
 export function collectReportResources(records: readonly ReportRecord[], root: string, folders: readonly string[] = [], now = Date.now()): ReportResource[] {

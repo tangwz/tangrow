@@ -1,7 +1,7 @@
 import { captureCreated } from './capture-data';
 import { hasValidSupportFolder } from './folders';
 import { dayKey, inFolder, recentDays } from './model';
-import { collectReportEntities, collectReportResources, findOrphanNotes, isClipRecord, reportCompletion, reportRecordStatus, reportJournalDay, reportStreak } from './report-metrics';
+import { collectReportEntities, collectReportProjects, collectReportResources, findOrphanNotes, isClipRecord, reportCompletion, reportRecordStatus, reportJournalDay, reportStreak } from './report-metrics';
 import type { AggregateReportOptions, CompletionSummary, DailyTrend, ReportData, ReportRecord, ReportStatus } from './report-contract';
 import type { Settings } from './types';
 
@@ -40,7 +40,7 @@ export function aggregateReport(records: readonly ReportRecord[], settings: Sett
   const included = reportPathIncluded(settings);
   const notes = unique.filter((record) => included(record.path));
   const folders = (options.folders ?? []).filter(included);
-  const projects = collectReportEntities(notes, settings.projectFolder, folders, now);
+  const projects = collectReportProjects(notes, settings, folders, now);
   const areas = collectReportEntities(notes, settings.areaFolder, folders, now);
   const resources = collectReportResources(notes, settings.resourcesFolder, folders, now);
   const clips = notes.filter(isClipRecord);
