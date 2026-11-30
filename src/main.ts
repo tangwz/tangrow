@@ -1604,10 +1604,24 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     await this.exclusive(async () => {
       const secrets = this.secrets();
       const previous = this.settings.aiApiKey;
-      if (secrets) { secrets.setSecret(AI_SECRET_ID, key); this.settings.aiApiKey = ''; }
-      else this.settings.aiApiKey = key;
-      try { await this.persist(); }
-      catch (error) { this.settings.aiApiKey = previous; this.notifyAfterRollback(); throw error; }
+      const next = secrets ? '' : key;
+      // Only a legacy plaintext key requires a write to both stores.
+      const previousSecret = secrets && previous ? secrets.getSecret(AI_SECRET_ID) ?? '' : undefined;
+      if (secrets && key !== previousSecret) secrets.setSecret(AI_SECRET_ID, key);
+      if (next !== previous) {
+        this.settings.aiApiKey = next;
+        try { await this.persist(); }
+        catch (error) {
+          this.settings.aiApiKey = previous;
+          try {
+            // Preserve any key changed independently while the plugin data write was pending.
+            if (secrets && previousSecret !== undefined && previousSecret !== key && (secrets.getSecret(AI_SECRET_ID) ?? '') === key) {
+              secrets.setSecret(AI_SECRET_ID, previousSecret);
+            }
+          } finally { this.notifyAfterRollback(); }
+          throw error;
+        }
+      }
       this.notify();
     });
   }
