@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import type { CaptureSuggestion, QuickKind } from '../src/ai';
+import { AiModelError } from '../src/ai-client';
 import type { CardSource, Settings } from '../src/types';
 import type { MockApp, TFile, createMockApp as AppFactory } from './obsidian-mock';
 
@@ -93,6 +94,25 @@ function setup(text: string, kind: QuickKind = 'capture', source?: CardSource) {
 }
 
 const SOURCE = 'Ship the launch\n\n- Keep the migration checklist\n- [ ] Verify rollback\n\n[Spec](https://example.com/spec) and [[Design]]';
+
+test('AI sorting reports when the model cannot produce structured outputs', async () => {
+  for (const [language, label, message] of [
+    ['zh-CN', 'AI 分拣', '此模型不支持结构化输出，请在 Tangrow 设置中换用支持结构化输出的模型。'],
+    ['en', 'Sort with AI', 'This model does not support structured outputs. Choose a model that supports structured outputs in Tangrow settings.']
+  ] as const) {
+    const { app, plugin, dialog } = setup(SOURCE);
+    plugin.settings.language = language;
+    plugin.suggestCapture = async () => { throw new AiModelError('structuredOutputUnsupported'); };
+    dialog.render();
+    const sort = dialog.contentEl.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === label)!;
+    sort.dispatchEvent(new Event('click'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(harness.notices.at(-1), message, language);
+    assert.equal(sort.getAttribute('aria-busy'), null);
+    assert.equal(dialog.contentEl.querySelector('textarea')!.value, SOURCE);
+    assert.equal(app.vault.getMarkdownFiles().length, 0);
+  }
+});
 
 test('a project suggestion preserves the source in the editable input and the new project note', async () => {
   const { app, dialog, isClosed } = setup(SOURCE);
