@@ -58,8 +58,11 @@ type WorkbenchCards = Awaited<ReturnType<SidebarHost['loadWorkbenchCards']>>;
 const PERSISTENCE_COORDINATOR = Symbol.for('tangrow.persistence-coordinator');
 
 class PromptModal extends Modal {
+  private opened = false;
+
   constructor(app: Plugin['app'], private title: string, private placeholder: string, private submit: (value: string) => Promise<void>, private language: Locale, private readonly onDismiss?: () => void) { super(app); }
   onOpen(): void {
+    this.opened = true;
     this.setTitle(translate(this.language, this.title));
     let value = '';
     let saving = false;
@@ -71,18 +74,21 @@ class PromptModal extends Modal {
         event.preventDefault();
         void save();
       });
-      input.inputEl.ownerDocument.defaultView?.setTimeout(() => input.inputEl.focus(), 0);
+      input.inputEl.ownerDocument.defaultView?.setTimeout(() => { if (this.opened) input.inputEl.focus(); }, 0);
     });
     const save = async (): Promise<void> => {
-      if (saving) return;
+      if (saving || !this.opened) return;
       saving = true;
-      try { await this.submit(value); this.close(); }
-      catch (error) { new Notice(describeError(this.language, error)); }
-      finally { saving = false; }
+      try {
+        await this.submit(value);
+        if (this.opened) this.close();
+      } catch (error) {
+        if (this.opened) new Notice(describeError(this.language, error));
+      } finally { saving = false; }
     };
     new Setting(this.contentEl).addButton((button) => button.setButtonText(translate(this.language, 'Save')).setCta().onClick(save));
   }
-  onClose(): void { this.contentEl.empty(); this.onDismiss?.(); }
+  onClose(): void { this.opened = false; this.contentEl.empty(); this.onDismiss?.(); }
 }
 
 function uid(): string { return crypto.randomUUID(); }
@@ -1956,17 +1962,22 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       case 'all-width': await this.saveSettings((settings) => ({ wideByDefault: !settings.wideByDefault })); break;
       case 'refresh': this.taskLabels.clear(); this.notify(); new Notice(this.t('Tangrow index refreshed.')); break;
       case 'cover': {
+        if (!this.alive || !this.requireAccess()) return;
         const note = requireMarkdown();
-        new PromptModal(this.app, 'Set a local note cover', 'Vault image path, or empty to remove', async (value) => {
-          const path = value.trim();
-          const image = path ? this.app.metadataCache.getFirstLinkpathDest(path, note.path) : null;
-          if (path && (!image || !['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif'].includes(image.extension.toLowerCase()))) throw new Error('Choose an existing PNG, JPG, WebP, GIF or AVIF image in this vault.');
-          await this.app.fileManager.processFrontMatter(note, (fm) => {
-            if (image) fm.tangrow_cover = image.path;
-            else delete fm.tangrow_cover;
+        this.openNotePrompt('Set a local note cover', 'Vault image path, or empty to remove', async (value) => {
+          if (!this.alive || !this.requireAccess()) return;
+          await this.exclusive(async () => {
+            if (!this.alive || !this.requireAccess()) return;
+            const path = value.trim();
+            const image = path ? this.app.metadataCache.getFirstLinkpathDest(path, note.path) : null;
+            if (path && (!image || !['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif'].includes(image.extension.toLowerCase()))) throw new Error('Choose an existing PNG, JPG, WebP, GIF or AVIF image in this vault.');
+            await this.app.fileManager.processFrontMatter(note, (fm) => {
+              if (image) fm.tangrow_cover = image.path;
+              else delete fm.tangrow_cover;
+            });
+            if (this.alive) new Notice(this.t('Cover saved. It appears above a heading in reading view.'));
           });
-          new Notice(this.t('Cover saved. It appears above a heading in reading view.'));
-        }, this.settings.language).open(); break;
+        }); break;
       }
       case 'timestamp': {
         requireMarkdown();

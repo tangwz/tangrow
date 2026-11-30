@@ -29,6 +29,7 @@ class Element extends EventTarget {
   ownerDocument: ElementDocument = Object.assign(new EventTarget(), { activeElement: null, hasFocus: () => true });
   attributes: Record<string, string> = {};
   dataset: Record<string, string> = {};
+  style: Record<string, string> = {};
   classes = new Set<string>();
   classList = this.classes;
   textContent = '';
@@ -116,6 +117,30 @@ class Setting {
 
   setName(name: string): this { this.nameEl.textContent = name; return this; }
   setDesc(description: string): this { this.descEl.textContent = description; return this; }
+  addText(buildText: (text: {
+    inputEl: Element;
+    setPlaceholder(value: string): unknown;
+    onChange(change: (value: string) => void): unknown;
+  }) => void): void {
+    const inputEl = this.controlEl.createEl('input');
+    buildText({
+      inputEl,
+      setPlaceholder(value) { inputEl.setAttribute('placeholder', value); return this; },
+      onChange(change) { inputEl.oninput = () => change(inputEl.value); return this; }
+    });
+  }
+  addButton(buildButton: (button: {
+    setButtonText(text: string): unknown;
+    setCta(): unknown;
+    onClick(click: () => void | Promise<void>): unknown;
+  }) => void): void {
+    const control = this.controlEl.createEl('button', { type: 'button' });
+    buildButton({
+      setButtonText(text) { control.textContent = text; return this; },
+      setCta() { return this; },
+      onClick(click) { control.onclick = click; return this; }
+    });
+  }
   addDropdown(buildDropdown: (dropdown: {
     selectEl: Element;
     addOption(value: string, text: string): unknown;
@@ -1521,6 +1546,99 @@ test('the settings toggle and sidebar action share the default width and clear p
   assert.equal(plugin.settings.wideByDefault, false);
   assert.equal(appliedWidths.at(-1), false);
   dispose();
+});
+
+async function openCoverPrompt(app: mock.MockApp, plugin: TestPlugin) {
+  const note = app.vault.seedFile('Sample.md', '# Sample\n');
+  const image = app.vault.seedFile('Cover.avif', '');
+  app.metadataCache.getFirstLinkpathDest = (path) => path === image.path ? image : null;
+  const editor = new mock.MarkdownView();
+  editor.file = note;
+  app.workspace.setActiveView(editor);
+  await plugin.action('cover');
+  const modal = Modal.current;
+  assert.equal(modal?.title, 'Set a local note cover');
+  const field = modal?.contentEl.querySelector('input');
+  assert.ok(field?.oninput);
+  field.value = 'Cover.avif';
+  await field.oninput();
+  const save = modal?.contentEl.querySelector('button')?.onclick;
+  assert.ok(save);
+  return { note, save: async () => { await save(); } };
+}
+
+test('an expired cover prompt cannot write a cover or be reopened', async (context) => {
+  const { app, plugin, advanceToExpiry } = await onboardingTrial(context);
+  const { note, save } = await openCoverPrompt(app, plugin);
+  advanceToExpiry();
+  await save();
+  assert.equal(note.content, '# Sample\n');
+  assert.equal(Modal.current, null);
+  await plugin.action('cover');
+  assert.equal(Modal.current, null);
+  plugin.onunload();
+  await settleOnboardingWrites();
+});
+
+test('a cover save queued while unlocked checks access when the write starts', async (context) => {
+  const { app, plugin, advanceToExpiry } = await onboardingTrial(context);
+  const { note, save } = await openCoverPrompt(app, plugin);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const saveData = plugin.saveData.bind(plugin);
+  context.mock.method(plugin, 'saveData', async (data: unknown) => {
+    started.resolve();
+    await resume.promise;
+    await saveData(data);
+  });
+  const setting = plugin.saveSettings({ focusMinutes: 30 });
+  await started.promise;
+  const saving = save();
+  advanceToExpiry();
+  resume.resolve();
+  await Promise.all([setting, saving]);
+  assert.equal(note.content, '# Sample\n');
+  plugin.onunload();
+  await settleOnboardingWrites();
+});
+
+test('plugin unload closes an open cover prompt and ignores its detached button', async (context) => {
+  const { app, plugin } = await onboardingTrial(context);
+  const { note, save } = await openCoverPrompt(app, plugin);
+  plugin.onunload();
+  assert.equal(Modal.current, null);
+  await save();
+  await settleOnboardingWrites();
+  assert.equal(note.content, '# Sample\n');
+});
+
+test('an already started cover write completes after unload without closing another modal', async (context) => {
+  const { app, plugin } = await onboardingTrial(context);
+  const { note, save } = await openCoverPrompt(app, plugin);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const processFrontMatter = app.fileManager.processFrontMatter.bind(app.fileManager);
+  context.mock.method(app.fileManager, 'processFrontMatter', async (...args: Parameters<typeof processFrontMatter>) => {
+    started.resolve();
+    await resume.promise;
+    await processFrontMatter(...args);
+  });
+  const saving = save();
+  await Promise.race([started.promise, saving.then(() => { throw new Error('Cover write did not start.'); })]);
+  plugin.onunload();
+  assert.equal(Modal.current, null);
+  const other = new Modal();
+  other.open();
+  try {
+    resume.resolve();
+    await saving;
+    assert.equal(app.metadataCache.getFileCache(note).frontmatter?.tangrow_cover, 'Cover.avif');
+    assert.equal(Modal.current, other);
+  } finally {
+    resume.resolve();
+    other.close();
+    await settleOnboardingWrites();
+  }
 });
 
 test('a fourth device can open its rejected activation from the gate and review the linked devices', async (context) => {
