@@ -73,6 +73,7 @@
   "Claude model ID. The default is claude-opus-5-5; claude-sonnet-5-5 and claude-haiku-5-5 are faster and cheaper.": "Claude 模型 ID。默认 claude-opus-5-5；claude-sonnet-5-5 和 claude-haiku-5-5 更快、更便宜。",
   "Model saved.": "模型已保存。",
   "Suggest with AI": "AI 建议",
+  "Thinking...": "正在思考……",
   "Vault workflows": "笔记库工作流",
   "Multi-step jobs that Claudian's agent carries out with this vault's folders and properties.": "由 Claudian 的代理按本库的目录和属性约定执行的多步工作。",
   "Claudian is not installed or enabled": "尚未安装或启用 Claudian",

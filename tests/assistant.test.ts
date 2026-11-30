@@ -169,6 +169,19 @@ test('capture suggestions are validated before they reach the dialog', () => {
   assert.throws(() => parseSuggestion('not json', projects), /could not be read/);
 });
 
+test('suggested and manual task deadlines must be real calendar dates', () => {
+  const suggest = (due: string) => parseSuggestion(JSON.stringify({ kind: 'task', title: 'Call', due }), []).due;
+  for (const due of ['2026-02-30', '2026-02-29', '2026-04-31', '2026-13-01', '2026-2-01']) {
+    assert.equal(suggest(due), null);
+    assert.throws(() => taskLine('Call', due), /Use an ISO calendar date/);
+  }
+  for (const due of ['2024-02-29', '2026-04-30']) {
+    assert.equal(suggest(due), due);
+    assert.equal(taskLine('Call', due), `- [ ] Call 📅 ${due}`);
+  }
+  assert.equal(taskLine('Call', ''), '- [ ] Call');
+});
+
 test('AI stays off by default and unsafe persisted values fall back', () => {
   const defaults = readSettings(undefined);
   assert.equal(defaults.aiEnabled, false);

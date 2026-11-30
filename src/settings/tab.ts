@@ -15,10 +15,11 @@ export function focusSetting(container: HTMLElement, id: string): void {
     if (parent.tagName === 'DETAILS') (parent as HTMLDetailsElement).open = true;
   }
   const control = row.querySelector<HTMLElement>('input:enabled, select:enabled, textarea:enabled, button:enabled:not([hidden]), a[href]');
-  (control ?? row).focus({ preventScroll: true });
+  const target = control ?? row;
+  target.focus({ preventScroll: true });
   row.scrollIntoView({ block: 'nearest' });
-  row.classList.add('tangrow-settings-highlight');
-  row.addEventListener('animationend', () => row.classList.remove('tangrow-settings-highlight'), { once: true });
+  row.addClass('tangrow-settings-highlight');
+  target.addEventListener('blur', () => row.removeClass('tangrow-settings-highlight'), { once: true });
 }
 
 export class TangrowSettings extends PluginSettingTab {

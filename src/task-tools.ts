@@ -22,9 +22,16 @@ export function taskText(value: string): string {
   return text;
 }
 
+/** UTC midnight keeps a date-only task deadline independent of the device timezone. */
+export function parseTaskDate(value: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? date : null;
+}
+
 export function taskLine(value: string, due?: string): string {
   const text = taskText(value);
-  if (due !== undefined && due !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(due)) throw new Error('Use an ISO calendar date.');
+  if (due && !parseTaskDate(due)) throw new Error('Use an ISO calendar date.');
   return `- [ ] ${text}${due ? ` 📅 ${due}` : ''}`;
 }
 

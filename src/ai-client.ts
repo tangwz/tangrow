@@ -62,7 +62,7 @@ async function resolveModelCapabilities(client: Anthropic, model: string, signal
     if (hasStructuredOutputCapability) modelCapabilitiesCache.set(model, result);
     return result;
   } catch (error) {
-    if (error instanceof Anthropic.APIUserAbortError) throw error;
+    if (error instanceof Anthropic.APIUserAbortError || error instanceof Anthropic.AuthenticationError) throw error;
     // Retry the capability lookup on a later click after transient failures.
     return fallback;
   }

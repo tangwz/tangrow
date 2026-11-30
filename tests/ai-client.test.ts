@@ -168,6 +168,16 @@ test('a model that explicitly rejects structured output never receives the captu
   assert.equal(requests[0]?.body, null);
 });
 
+test('a rejected key during model lookup reports authentication and sends no capture text', async (t) => {
+  const requests = intercept(t, () => apiError(401, 'authentication_error', 'Invalid key'));
+  for (const model of ['claude-custom-unauthorized', 'claude-sonnet-4-5-20250929']) {
+    await assert.rejects(runPrompt({ model, apiKey: fixtureKey }, prompt), {
+      message: 'The API key was rejected. Check it in Tangrow settings.'
+    });
+  }
+  assert.deepEqual(requestsSent(requests), ['GET /v1/models/claude-custom-unauthorized', 'GET /v1/models/claude-sonnet-4-5-20250929']);
+});
+
 test('failed lookups for an unknown model prevent a Messages request and are retried on another click', async (t) => {
   const model = 'claude-custom-unverified';
   let lookupAvailable = false;
