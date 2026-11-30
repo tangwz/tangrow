@@ -4,7 +4,7 @@ import { safeFolder } from './model';
 export interface DraftSubmission { id: string; path: string | null; project?: { path: string; notePath: string } }
 export interface DraftSubmissions { capture: DraftSubmission | null; writing: DraftSubmission | null }
 export type SubmissionKind = 'capture' | 'draft';
-export type RecoveryLabel = 'Quick capture' | 'Quick add';
+export type RecoveryLabel = 'Quick capture' | 'Quick add' | 'Welcome guide';
 export interface RecoveryDraft { id: string; label: RecoveryLabel; text: string }
 export interface StoredRecoveryDraft extends RecoveryDraft { submission: DraftSubmission | null }
 
@@ -36,7 +36,8 @@ export function readRecoveryDrafts(value: unknown): Map<string, StoredRecoveryDr
   for (const entry of value) {
     const { id, label, text, submission } = entry ?? {};
     if (typeof id !== 'string' || !uuid.test(id) || drafts.has(id)
-      || (label !== 'Quick capture' && label !== 'Quick add') || typeof text !== 'string' || !text) throw new Error('Saved recovery drafts are invalid.');
+      || (label !== 'Quick capture' && label !== 'Quick add' && label !== 'Welcome guide')
+      || typeof text !== 'string' || !text) throw new Error('Saved recovery drafts are invalid.');
     drafts.set(id, { id, label, text, submission: readSubmission(submission) });
   }
   return drafts;

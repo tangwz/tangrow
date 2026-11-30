@@ -19,13 +19,16 @@ export class OnboardingModal extends Modal {
   private busy = false;
   private closed = false;
   private unsubscribe?: () => void;
+  private unsubscribeRecovery?: () => void;
   private vaultValues?: VaultStructureValues;
   private fields?: ReturnType<typeof renderVaultStructureFields>;
   private vaultSaved = false;
   private createBases = true;
   private captureText = '';
   private capturePath?: string;
-  private readonly receipt: DraftSubmission = { id: crypto.randomUUID(), path: null };
+  private receipt: DraftSubmission = { id: crypto.randomUUID(), path: null };
+  private recoveringCapture = false;
+  private savingCapture = false;
   private languageButtons: HTMLButtonElement[] = [];
   private bases?: HTMLInputElement;
   private review?: HTMLInputElement;
@@ -46,13 +49,31 @@ export class OnboardingModal extends Modal {
     this.closed = false;
     this.contentEl.addClass('tangrow-onboarding');
     this.renderStep();
-    this.unsubscribe = this.host.access.subscribe(() => this.refreshControls());
+    this.unsubscribe = this.host.access.subscribe(event => {
+      if (event === 'change') this.refreshControls();
+      else void this.protectCapture(); // The lease still exists when released or revoked is emitted.
+    });
+    this.unsubscribeRecovery = this.host.subscribeRecoveryDrafts(() => {
+      if (this.closed || !this.recoveringCapture || this.savingCapture) return;
+      if (!this.host.loadRecoveryDrafts().some(draft => draft.id === this.receipt.id)) {
+        this.cancelCaptureComposition();
+        this.recoveringCapture = false;
+        this.captureText = '';
+        this.receipt = { id: crypto.randomUUID(), path: null };
+        if (this.capture) this.capture.value = '';
+      }
+      this.refreshControls();
+    });
   }
 
   onClose(): void {
+    // Closing after wake can beat the expiry timer.
+    if (this.captureText && !this.host.access.canUse()) void this.protectCapture();
     this.closed = true;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    this.unsubscribeRecovery?.();
+    this.unsubscribeRecovery = undefined;
     this.fields?.dispose();
     this.clearCapture();
     this.contentEl.empty();
@@ -171,6 +192,7 @@ export class OnboardingModal extends Modal {
       const canEdit = () => isCurrent() && !capture.readOnly;
       const remember = () => {
         this.captureText = capture.value;
+        void this.syncRecovery();
         this.showStatus();
         this.refreshControls();
       };
@@ -203,12 +225,12 @@ export class OnboardingModal extends Modal {
         }
         const finish = (confirmed: boolean) => {
           if (this.captureComposition !== composition) return;
-          composition.dispose();
-          this.captureComposition = undefined;
-          if (confirmed && canEdit()) remember();
-          else {
-            composition.restore();
-            this.cancelledCaptureComposition = composition;
+          if (confirmed && canEdit()) {
+            composition.dispose();
+            this.captureComposition = undefined;
+            remember();
+          } else {
+            this.cancelCaptureComposition();
             this.refreshControls();
           }
         };
@@ -222,6 +244,28 @@ export class OnboardingModal extends Modal {
   private clearCapture(): void {
     this.captureComposition?.dispose();
     this.captureComposition = this.cancelledCaptureComposition = this.capture = undefined;
+  }
+
+  private cancelCaptureComposition(): void {
+    const composition = this.captureComposition;
+    if (!composition) return;
+    composition.dispose();
+    this.captureComposition = undefined;
+    composition.restore();
+    this.cancelledCaptureComposition = composition;
+  }
+
+  private protectCapture(): void | Promise<void> {
+    // captureText is updated only after ordinary input or an IME commit has settled.
+    if (this.recoveringCapture || !this.captureText) return;
+    this.recoveringCapture = true;
+    return this.syncRecovery();
+  }
+
+  private syncRecovery(): void | Promise<void> {
+    if (!this.recoveringCapture) return;
+    if (!this.captureText) this.recoveringCapture = false;
+    return this.host.preserveRecoveryDraft(this.receipt.id, 'Welcome guide', this.captureText, this.savingCapture, this.receipt);
   }
 
   private renderAccess(): void {
@@ -274,7 +318,10 @@ export class OnboardingModal extends Modal {
       this.review.disabled = readOnly;
       if (!this.busy) this.review.checked = this.host.settings.prepareDailyReview;
     }
-    if (this.capture) this.capture.readOnly = readOnly;
+    const savingRecovery = this.recoveringCapture && this.host.loadRecoveryDrafts().some(draft => draft.id === this.receipt.id && draft.saving);
+    if (this.capture) this.capture.readOnly = readOnly || savingRecovery;
+    if (locked || savingRecovery) this.cancelCaptureComposition();
+    if (locked) void this.protectCapture();
 
     const missing = this.vaultSaved ? 0 : this.missingFolderCount();
     let main = this.t('Next');
@@ -289,7 +336,7 @@ export class OnboardingModal extends Modal {
     if (this.step === 4) {
       main = this.t(this.capturePath ? 'Done, go process it' : 'Save');
       if (!this.capturePath) secondary = this.t('Later, finish');
-      blocked = !this.capturePath && (locked || !!this.captureComposition || !this.captureText.trim());
+      blocked = !this.capturePath && (locked || savingRecovery || !!this.captureComposition || !this.captureText.trim());
     }
     this.back.textContent = secondary;
     this.back.disabled = this.busy;
@@ -320,7 +367,16 @@ export class OnboardingModal extends Modal {
     } else if (this.step === 3) this.move(4);
     else if (this.capturePath) await this.finish();
     else if (this.host.access.canUse() && !this.captureComposition) await this.run(async () => {
-      this.capturePath = await this.host.captureOnboardingText(this.captureText, this.receipt);
+      this.savingCapture = true;
+      try {
+        await this.syncRecovery();
+        this.capturePath = await this.host.captureOnboardingText(this.captureText, this.receipt);
+        this.captureText = '';
+      } finally {
+        this.savingCapture = false;
+        if (!this.recoveringCapture && !this.host.access.canUse()) await this.protectCapture();
+        else await this.syncRecovery();
+      }
       if (!this.closed) this.renderStep();
     });
   }
@@ -349,7 +405,11 @@ export class OnboardingModal extends Modal {
   }
 
   private async finish(): Promise<void> {
-    await this.run(() => this.host.finishOnboarding());
+    const discard = this.recoveringCapture && this.host.access.canUse();
+    await this.run(async () => {
+      await this.host.finishOnboarding();
+      if (discard && this.host.access.canUse()) await this.host.discardRecoveryDraft(this.receipt.id);
+    });
   }
 
   private async run(operation: () => Promise<void>): Promise<void> {

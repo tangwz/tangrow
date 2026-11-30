@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { build } from 'esbuild';
 import { Access, type AccessResult, type AccessState } from '../src/access';
+import type { StoredRecoveryDraft } from '../src/draft-submissions';
+import { signLease, type Lease } from '../src/license/format';
 import type TangrowPlugin from '../src/main';
 import { ITEMS, SECTION_IDS, SECTIONS, searchSettings } from '../src/settings/catalog';
 import { DEFAULT_SETTINGS } from '../src/types';
@@ -15,7 +17,10 @@ type ElementOptions = { text?: string; value?: string; type?: string; cls?: stri
 type ElementDocument = EventTarget & {
   activeElement: Element | null;
   hasFocus(): boolean;
-  defaultView?: { setTimeout(callback: () => void, delay: number): void };
+  defaultView?: {
+    setTimeout?(callback: () => void, delay: number): void;
+    navigator?: { clipboard: { writeText(text: string): Promise<void> } };
+  };
 };
 
 class Element extends EventTarget {
@@ -441,7 +446,8 @@ test('dismissing the startup guide on mobile prepares the companion without reve
   }
 });
 
-test('a new onboarding composition started while read-only keeps its candidate', async () => {
+test('a new onboarding composition started while read-only keeps its candidate', async (context) => {
+  mockOnboardingWindow(context);
   const { access, app, navigate, dispose } = fixture();
   navigate('Welcome guide');
   const wizard = Modal.current!;
@@ -478,6 +484,426 @@ test('a new onboarding composition started while read-only keeps its candidate',
     wizard.close();
     dispose();
   }
+});
+
+function mockOnboardingWindow(context: TestContext): void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const fakeWindow = Object.assign(new EventTarget(), {
+    localStorage: mock.memoryStorage(),
+    navigator: { locks: mock.testWebLocks() },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 1
+  });
+  Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true });
+  context.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'window', previous);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+}
+
+type TestPlugin = InstanceType<typeof harness.TangrowPlugin>;
+
+async function loadOnboardingPlugin(app: mock.MockApp, data: unknown = { settings: { language: 'en' } }): Promise<TestPlugin> {
+  const plugin = new harness.TangrowPlugin(app);
+  plugin.savedData = structuredClone(data);
+  await plugin.onload();
+  return plugin;
+}
+
+async function onboardingTrial(context: TestContext) {
+  mockOnboardingWindow(context);
+  let now = Date.UTC(2026, 10, 9, 10);
+  context.mock.method(Date, 'now', () => now);
+  const app = mock.createMockApp();
+  const plugin = await loadOnboardingPlugin(app);
+  assert.ok(plugin.access.startTrial().ok);
+  return { app, plugin, advanceToExpiry: () => { now += 24 * 60 * 60 * 1000; } };
+}
+
+async function openOnboardingCapture(plugin: TestPlugin) {
+  plugin.openOnboarding();
+  const guide = Modal.current;
+  assert.ok(guide);
+  const button = (label: string) => {
+    const control = guide.contentEl.descendants().find((item) => item.tagName === 'BUTTON' && item.textContent === label);
+    assert.ok(control?.onclick, label);
+    return control;
+  };
+  await button('Get started').onclick!();
+  await button('Not now').onclick!();
+  await button('Next').onclick!();
+  const capture = guide.contentEl.querySelector('textarea');
+  assert.ok(capture);
+  const input = (value: string, isComposing = false) => {
+    capture.value = value;
+    capture.dispatchEvent(Object.assign(new Event('input'), { isComposing }));
+  };
+  return { guide, button, capture, input };
+}
+
+function recoveryArea(plugin: TestPlugin) {
+  const root = new Element();
+  const gate = new harness.AccessGate(plugin, root, () => {}, () => {});
+  gate.mount();
+  const control = (label: string, tagName: string) => root.descendants().find((item) => item.tagName === tagName && item.getAttribute('aria-label') === label);
+  const draft = (label: string) => control(label, 'TEXTAREA');
+  const button = (label: string, action: string) => {
+    const actionButton = draft(label)?.parentElement?.descendants().find((item) => item.tagName === 'BUTTON' && item.getAttribute('aria-label') === action);
+    assert.ok(actionButton, `${label}: ${action}`);
+    return actionButton;
+  };
+  return { draft, button, dispose: () => gate.dispose() };
+}
+
+function persistedRecovery(plugin: TestPlugin): StoredRecoveryDraft[] {
+  // saveData is the mock Obsidian data.json boundary.
+  return (plugin.savedData as { recoveryDrafts: StoredRecoveryDraft[] }).recoveryDrafts;
+}
+
+async function settleOnboardingWrites(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+async function assertSavedOnboardingCapture(app: mock.MockApp, plugin: TestPlugin, text: string, draft: StoredRecoveryDraft): Promise<void> {
+  const files = app.vault.getMarkdownFiles();
+  assert.equal(files.length, 1);
+  const file = files[0]!;
+  assert.ok(file.path.startsWith(`${plugin.settings.inboxFolder}/`));
+  assert.equal(file.path, draft.submission?.path);
+  const fields = app.metadataCache.getFileCache(file).frontmatter;
+  assert.equal(fields?.tangrow_kind, 'capture');
+  assert.equal(fields?.tangrow_submission_id, draft.submission?.id);
+  const markdown = await app.vault.read(file);
+  const info = mock.getFrontMatterInfo(markdown);
+  assert.equal(markdown.slice(info.contentStart), `\n# ${file.basename}\n\n${text}\n`);
+}
+
+test('an expired welcome guide recovers its capture after closing and reloading, and rescues it once', async (context) => {
+  const { app, plugin, advanceToExpiry } = await onboardingTrial(context);
+  const sideCapture = 'This draft belongs to the sidebar.';
+  plugin.saveComposer({ capture: sideCapture });
+  const { guide, button, capture, input } = await openOnboardingCapture(plugin);
+  const text = '已确认的速记\n\nSecond paragraph.';
+  input(text);
+  assert.deepEqual(persistedRecovery(plugin), []);
+
+  advanceToExpiry();
+  plugin.access.refresh();
+  assert.equal(capture.readOnly, true);
+  assert.equal(button('Save').disabled, true);
+  guide.close();
+  await settleOnboardingWrites();
+  const drafts = persistedRecovery(plugin);
+  assert.equal(drafts.length, 1);
+  const draft = drafts[0]!;
+  assert.deepEqual(draft, { id: draft.id, label: 'Welcome guide', text, submission: { id: draft.id, path: null } });
+  assert.deepEqual(app.vault.getMarkdownFiles(), []);
+
+  plugin.onunload();
+  const reloaded = await loadOnboardingPlugin(app, plugin.savedData);
+  assert.equal(reloaded.access.snapshot().state, 'expired');
+  const area = recoveryArea(reloaded);
+  try {
+    const editor = area.draft('Welcome guide');
+    assert.ok(editor);
+    assert.equal(editor.getAttribute('readonly'), '');
+    assert.equal(editor.value, text);
+    assert.equal(area.draft('Quick capture')?.value, sideCapture);
+    let copied = '';
+    editor.ownerDocument.defaultView = { navigator: { clipboard: { async writeText(value) { copied = value; } } } };
+    area.button('Welcome guide', 'Copy to clipboard').click();
+    await settleOnboardingWrites();
+    assert.equal(copied, text);
+
+    app.vault.failCreates = 1;
+    area.button('Welcome guide', 'Save to Inbox').click();
+    await settleOnboardingWrites();
+    assert.deepEqual(app.vault.getMarkdownFiles(), []);
+    const prepared = persistedRecovery(reloaded)[0]!;
+    assert.equal(prepared.submission?.id, draft.id);
+    assert.ok(prepared.submission?.path);
+    const retry = area.button('Welcome guide', 'Save to Inbox');
+    retry.click();
+    retry.click();
+    await settleOnboardingWrites();
+
+    await assertSavedOnboardingCapture(app, reloaded, text, prepared);
+    assert.deepEqual(persistedRecovery(reloaded), []);
+    assert.equal(area.draft('Welcome guide'), undefined);
+    assert.equal(area.draft('Quick capture')?.value, sideCapture);
+    assert.equal((reloaded.savedData as { composer: { capture: string } }).composer.capture, sideCapture);
+  } finally {
+    area.dispose();
+    reloaded.onunload();
+    await settleOnboardingWrites();
+  }
+});
+
+test('expiry during a welcome guide save keeps the same receipt and reload removes an already saved draft', async (context) => {
+  const { app, plugin, advanceToExpiry } = await onboardingTrial(context);
+  const { guide, button, input } = await openOnboardingCapture(plugin);
+  const text = 'Save already writing when the trial ends.';
+  input(text);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const create = app.vault.create.bind(app.vault);
+  let creates = 0;
+  app.vault.create = async (path, markdown) => {
+    creates++;
+    entered.resolve();
+    await release.promise;
+    return create(path, markdown);
+  };
+
+  const saving = button('Save').onclick!();
+  try {
+    await entered.promise;
+    advanceToExpiry();
+    plugin.access.refresh();
+    guide.close();
+    await settleOnboardingWrites();
+    const staleData = structuredClone(plugin.savedData);
+    const drafts = persistedRecovery(plugin);
+    assert.equal(drafts.length, 1);
+    const draft = drafts[0]!;
+    assert.equal(draft.text, text);
+    assert.equal(draft.submission?.id, draft.id);
+    assert.ok(draft.submission?.path);
+
+    const area = recoveryArea(plugin);
+    try {
+      const rescue = area.button('Welcome guide', 'Save to Inbox');
+      assert.equal(rescue.disabled, true);
+      rescue.click();
+    } finally { area.dispose(); }
+    release.resolve();
+    await saving;
+    await assertSavedOnboardingCapture(app, plugin, text, draft);
+    assert.equal(creates, 1);
+    assert.deepEqual(persistedRecovery(plugin), []);
+
+    // Restart with the last data.json from before the note write and its cleanup.
+    const restartedApp = mock.createMockApp();
+    const file = app.vault.getMarkdownFiles()[0]!;
+    restartedApp.vault.seedFile(file.path, await app.vault.read(file));
+    const restarted = await loadOnboardingPlugin(restartedApp, staleData);
+    assert.deepEqual(persistedRecovery(restarted), []);
+    const after = recoveryArea(restarted);
+    assert.equal(after.draft('Welcome guide'), undefined);
+    await assertSavedOnboardingCapture(restartedApp, restarted, text, draft);
+    after.dispose();
+    restarted.onunload();
+  } finally {
+    release.resolve();
+    await saving;
+    Modal.current?.close();
+    plugin.onunload();
+    await settleOnboardingWrites();
+  }
+});
+
+test('expiring midway through welcome guide composition saves only confirmed text', async (context) => {
+  const { app, plugin, advanceToExpiry } = await onboardingTrial(context);
+  const { guide, capture, input } = await openOnboardingCapture(plugin);
+  const text = '确认过的汉字';
+  input(text);
+  capture.dispatchEvent(new Event('compositionstart'));
+  input(`${text}weiqueren`, true);
+  advanceToExpiry();
+  plugin.access.refresh();
+  capture.dispatchEvent(new Event('compositionend'));
+  guide.close();
+  await settleOnboardingWrites();
+  assert.deepEqual(persistedRecovery(plugin).map(({ text }) => text), [text]);
+
+  const area = recoveryArea(plugin);
+  try {
+    const draft = persistedRecovery(plugin)[0]!;
+    const create = app.vault.create.bind(app.vault);
+    let prepared: StoredRecoveryDraft | undefined;
+    app.vault.create = async (path, markdown) => {
+      prepared = persistedRecovery(plugin)[0];
+      return create(path, markdown);
+    };
+    area.button('Welcome guide', 'Save to Inbox').click();
+    await settleOnboardingWrites();
+    assert.ok(prepared);
+    assert.equal(prepared.submission?.id, draft.id);
+    await assertSavedOnboardingCapture(app, plugin, text, prepared);
+    assert.deepEqual(persistedRecovery(plugin), []);
+  } finally {
+    area.dispose();
+    plugin.onunload();
+    await settleOnboardingWrites();
+  }
+});
+
+test('closing the welcome guide after the deadline preserves its draft before the expiry notification', async (context) => {
+  const { plugin, advanceToExpiry } = await onboardingTrial(context);
+  const { guide, capture, input } = await openOnboardingCapture(plugin);
+  const text = 'Draft typed before the deadline.';
+  input(text);
+  advanceToExpiry();
+  assert.equal(capture.readOnly, false);
+  guide.close();
+  await settleOnboardingWrites();
+  assert.deepEqual(persistedRecovery(plugin).map(({ text }) => text), [text]);
+  plugin.onunload();
+  await settleOnboardingWrites();
+});
+
+test('sidebar recovery does not take the path reserved by an earlier failed welcome guide save', async (context) => {
+  const { app, plugin, advanceToExpiry } = await onboardingTrial(context);
+  const captureTime = Date.now();
+  context.mock.method(mock.moment, 'now', () => captureTime);
+  const { guide, button, input } = await openOnboardingCapture(plugin);
+  const guided = 'The welcome guide reserved this path before its write failed.';
+  const shared = 'The sidebar capture uses the same timestamp.';
+  input(guided);
+  plugin.saveComposer({ capture: shared });
+  app.vault.failCreates = 1;
+  await button('Save').onclick!();
+  assert.deepEqual(app.vault.getMarkdownFiles(), []);
+
+  advanceToExpiry();
+  plugin.access.refresh();
+  guide.close();
+  await settleOnboardingWrites();
+  const receipt = persistedRecovery(plugin)[0]?.submission;
+  assert.ok(receipt?.path);
+  const area = recoveryArea(plugin);
+  try {
+    area.button('Quick capture', 'Save to Inbox').click();
+    await settleOnboardingWrites();
+    const files = app.vault.getMarkdownFiles();
+    assert.equal(files.length, 1);
+    assert.notEqual(files[0]?.path, receipt.path);
+    assert.ok(files[0]?.content.endsWith(`\n\n${shared}\n`));
+
+    area.button('Welcome guide', 'Save to Inbox').click();
+    await settleOnboardingWrites();
+    const rescued = app.vault.getMarkdownFiles();
+    assert.equal(rescued.length, 2);
+    const file = rescued.find((entry) => entry.path === receipt.path);
+    assert.ok(file);
+    assert.ok(file.content.endsWith(`\n\n${guided}\n`));
+    assert.equal(app.metadataCache.getFileCache(file).frontmatter?.tangrow_submission_id, receipt.id);
+    assert.deepEqual(persistedRecovery(plugin), []);
+  } finally {
+    area.dispose();
+    plugin.onunload();
+    await settleOnboardingWrites();
+  }
+});
+
+for (const trigger of ['lease expiry', 'released', 'revoked'] as const) {
+  test(`${trigger} preserves the welcome guide capture in data.json`, async (context) => {
+    mockOnboardingWindow(context);
+    const plugin = await loadOnboardingPlugin(mock.createMockApp());
+    plugin.access.dispose();
+    const storage = mock.memoryStorage();
+    const { exp, ...base } = vector.payload;
+    let now = base.iat * 1000;
+    let lease = vector.lease;
+    const access = plugin.access = new Access({
+      storage: () => storage, now: () => now, bytes: () => Buffer.from(vector.deviceId, 'hex'),
+      coordination: { async initializeDevice(initialize) { initialize(); }, tryActivate: activate => activate() },
+      jitter: () => 0, keys: { 'test-1': vector.publicKey }, platform: 'macOS', version: '1',
+      request: async () => ({ status: 200, text: JSON.stringify({ lease, devices: [], deviceLimit: 3 }) }),
+      later: () => 0, cancel() {}, warn() {}
+    });
+    access.start();
+    assert.ok((await access.activate(vector.code)).ok);
+    const { guide, input, capture } = await openOnboardingCapture(plugin);
+    const text = 'Capture entered with an active lease.';
+    input(text);
+    if (trigger === 'lease expiry') {
+      now = exp * 1000;
+      access.refresh();
+    } else {
+      let beforeLeaseRemoval: string[] = [];
+      access.subscribe((event) => {
+        if (event === trigger) beforeLeaseRemoval = [access.snapshot().state, ...plugin.loadRecoveryDrafts().map((draft) => draft.text)];
+      });
+      lease = signLease({ ...base, st: trigger } as Lease, Buffer.from(vector.seedHex, 'hex'));
+      assert.ok((await (trigger === 'released' ? access.release() : access.renew())).ok);
+      assert.deepEqual(beforeLeaseRemoval, ['active', text]);
+    }
+    assert.equal(capture.readOnly, true);
+    guide.close();
+    await settleOnboardingWrites();
+    assert.deepEqual(persistedRecovery(plugin).map(({ text }) => text), [text]);
+    plugin.onunload();
+    await settleOnboardingWrites();
+  });
+}
+
+test('reactivation while the gate rescues a welcome guide draft keeps the guide read-only until the write finishes', async (context) => {
+  const { app, plugin, advanceToExpiry } = await onboardingTrial(context);
+  const { guide, button, capture, input } = await openOnboardingCapture(plugin);
+  const text = 'Rescue already started when access came back.';
+  input(text);
+  advanceToExpiry();
+  plugin.access.refresh();
+  const area = recoveryArea(plugin);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const create = app.vault.create.bind(app.vault);
+  app.vault.create = async (path, markdown) => {
+    entered.resolve();
+    await release.promise;
+    return create(path, markdown);
+  };
+  try {
+    area.button('Welcome guide', 'Save to Inbox').click();
+    await entered.promise;
+    const draft = persistedRecovery(plugin)[0]!;
+    context.mock.method(plugin.access, 'snapshot', () => ({ state: 'active', expiresAt: null, remainingMs: 0 }));
+    plugin.access.refresh(true);
+    assert.equal(capture.readOnly, true);
+    assert.equal(button('Save').disabled, true);
+    await button('Save').onclick!();
+
+    release.resolve();
+    await settleOnboardingWrites();
+    await assertSavedOnboardingCapture(app, plugin, text, draft);
+    assert.deepEqual(persistedRecovery(plugin), []);
+    assert.equal(capture.readOnly, false);
+    assert.equal(capture.value, '');
+    input('A new capture after reactivation.');
+    await button('Save').onclick!();
+    const files = app.vault.getMarkdownFiles();
+    assert.equal(files.length, 2);
+    const next = files.find((file) => file.path !== draft.submission?.path);
+    assert.ok(next);
+    assert.ok(next.content.endsWith('\n\nA new capture after reactivation.\n'));
+    assert.notEqual(app.metadataCache.getFileCache(next).frontmatter?.tangrow_submission_id, draft.id);
+    assert.deepEqual(persistedRecovery(plugin), []);
+  } finally {
+    release.resolve();
+    await settleOnboardingWrites();
+    area.dispose();
+    guide.close();
+    plugin.onunload();
+    await settleOnboardingWrites();
+  }
+});
+
+test('finishing the unlocked welcome guide discards its unsubmitted capture', async (context) => {
+  const { app, plugin, advanceToExpiry } = await onboardingTrial(context);
+  const { button, input } = await openOnboardingCapture(plugin);
+  input('This draft was intentionally abandoned.');
+  await button('Later, finish').onclick!();
+  assert.equal(Modal.current, null);
+  assert.deepEqual(app.vault.getMarkdownFiles(), []);
+  assert.deepEqual(persistedRecovery(plugin), []);
+  advanceToExpiry();
+  plugin.access.refresh();
+  await settleOnboardingWrites();
+  assert.deepEqual(persistedRecovery(plugin), []);
+  plugin.onunload();
+  await settleOnboardingWrites();
 });
 
 test('an unactivated user can skip setup and capture without creating vault content', async () => {
