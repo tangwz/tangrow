@@ -269,6 +269,7 @@ Journal 视图可显示“当日创建的速记／卡片／稿件”，但必须
 | `tangrow_writing_stage` | 提纲／起草／修改／完成／发布对应的稳定英文值 | 稿件专用；只由明确动作写入 |
 | `tangrow_reviewed_at` | 最近一次明确完成回顾的 ISO 时间 | 打开文件或修改其他属性不等于回顾 |
 | `tangrow_capture_results` | 多次处理累计的结果链接列表 | 仅速记；与原 `tangrow_capture_result` 归一后去重读取 |
+| `tangrow_capture_task_results` | 结果列表中指向任务总览的链接 | 仅速记。报表核对总览中仍有带原速记来源和处理凭据的任务 |
 | `tangrow_derivation` | 尚未完成的提炼操作凭据，含版本 | 临时恢复状态，成功收尾后清除；不作为内容分类 |
 | `tangrow_derivation_id` | 产物所属提炼操作的身份 | 与产物 ID 共同用于恢复，不替代来源链接 |
 | `tangrow_origin` | `ai` 表示正文初稿由整理引擎起草 | 规划中（AI-ENGINE 8.2）；仅由引擎新建产物时写入，用户在回顾中确认已用自己的话改写后清除（8.2 回顾队列） |

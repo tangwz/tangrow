@@ -18,7 +18,15 @@ interface CaptureJob {
 interface CaptureFilingEntry extends PreparedFilingDestination { folder: string; notePath: string | null }
 const JOB_FIELD = 'tangrow_capture_processing';
 const RESULT_FIELD = 'tangrow_capture_result';
+const RESULTS_FIELD = 'tangrow_capture_results';
+const TASK_RESULTS_FIELD = 'tangrow_capture_task_results';
 const TASK_LINK = /^\[\[[^\[\]\r\n|]+\]\]$/;
+
+function appendResultLink(fields: Record<string, unknown>, field: string, link: string): void {
+  const existing = fields[field];
+  const links = Array.isArray(existing) ? existing : existing == null ? [] : [existing];
+  fields[field] = links.includes(link) ? links : [...links, link];
+}
 
 function fieldsFrom(content: string): Record<string, unknown> {
   const info = getFrontMatterInfo(content);
@@ -242,7 +250,7 @@ export async function processCapturedNote(app: App, settings: Settings, path: st
         if (captureIsProcessed(latest)) return;
         if (project) {
           latest.tangrow_project = propertyWikiLink(app.metadataCache, project, source.path);
-          latest[RESULT_FIELD] = latest.tangrow_project;
+          latest[RESULT_FIELD] ??= latest.tangrow_project;
         }
         latest.tangrow_processed_at = new Date().toISOString();
       });
@@ -277,7 +285,11 @@ export async function processCapturedNote(app: App, settings: Settings, path: st
     assertCapture(latest);
     if (captureIsProcessed(latest) && !latest[JOB_FIELD]) return;
     if (readJob(latest[JOB_FIELD])?.id !== completed.id) throw new Error('The capture action changed. Review the source note before retrying.');
-    latest[RESULT_FIELD] = propertyWikiLink(app.metadataCache, result, source.path);
+    const resultLink = propertyWikiLink(app.metadataCache, result, source.path);
+    latest[RESULT_FIELD] ??= resultLink;
+    appendResultLink(latest, RESULTS_FIELD, resultLink);
+    // An overview file remains after its task is deleted. Keep track of links that need a live receipt.
+    if (completed.action === 'task') appendResultLink(latest, TASK_RESULTS_FIELD, resultLink);
     latest.tangrow_processed_at = new Date().toISOString();
     delete latest[JOB_FIELD];
   });

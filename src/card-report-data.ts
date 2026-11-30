@@ -304,9 +304,12 @@ export function reportCaptureCoverage(snapshot: ReportSnapshot): { captures: num
   const rows = snapshot.data.notes.flatMap((note) => {
     const day = note.frontmatter?.tangrow_kind === 'capture' ? reportTrendDay(note, 'captures', snapshot.generatedAt) : null;
     if (!day || !window.has(day)) return [];
-    const hasResult = snapshot.quality.linksReady ? !!note.knowledge && (
-      note.knowledge.captureResults.some((link) => availablePath(link) && link.path !== note.path && knownNotes.has(link.path))
-      || !!note.knowledge.legacyCaptureResults?.some((link) => availablePath(link) && confirmedByReceipt(link.path, note.path))
+    const knowledge = note.knowledge;
+    const taskResults = new Set(knowledge?.captureTaskResults?.filter(availablePath).map((link) => link.path));
+    const hasResult = snapshot.quality.linksReady ? !!knowledge && (
+      knowledge.captureResults.some((link) => availablePath(link) && link.path !== note.path && knownNotes.has(link.path)
+        && (!taskResults.has(link.path) || confirmedByReceipt(link.path, note.path)))
+      || !!knowledge.legacyCaptureResults?.some((link) => availablePath(link) && confirmedByReceipt(link.path, note.path))
     ) : null;
     return [{ note, hasResult }];
   });

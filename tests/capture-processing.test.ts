@@ -122,7 +122,7 @@ test('note and project actions use property wikilinks when the host prefers Mark
   await plugin.processCapture(source.path, { action: 'pending' });
   await plugin.processCapture(source.path, { action: 'project', projectPath: project.path });
   assert.equal(fields(source).tangrow_project, '[[20-Project/Launch/Launch]]');
-  assert.equal(fields(source).tangrow_capture_result, '[[20-Project/Launch/Launch]]');
+  assert.equal(fields(source).tangrow_capture_result, '[[20-Project/Launch/Launch insight]]');
 });
 
 test('project conversion rebases relative Markdown links and images without changing the source body', async () => {
@@ -421,6 +421,46 @@ test('restoring pending status preserves the converted note and source provenanc
   assert.equal(body(source), sourceBody);
   assert.equal(fields(source).tangrow_capture_result, wikiLink(result.path));
   assert.equal(notes(app).length, 1);
+});
+
+test('processing again accumulates results and preserves the original result through project linking', async () => {
+  const { app, plugin, source } = setup();
+  app.fileManager.generateMarkdownLink = (file) => `[${file.basename}](${file.path})`;
+  const sourceBody = body(source);
+  const first = await plugin.processCapture(source.path, { action: 'note', title: 'First idea' });
+  await plugin.processCapture(source.path, { action: 'pending' });
+  const second = await plugin.processCapture(source.path, { action: 'note', title: 'Second idea' });
+  await plugin.processCapture(source.path, { action: 'pending' });
+  const project = app.vault.seedFile('20-Project/Existing.md', '# Existing project');
+  assert.equal(await plugin.processCapture(source.path, { action: 'project', projectPath: project.path }), project.path);
+
+  assert.equal(fields(source).tangrow_capture_result, '[[00-Inbox/First idea]]');
+  assert.deepEqual(fields(source).tangrow_capture_results, ['[[00-Inbox/First idea]]', '[[00-Inbox/Second idea]]']);
+  assert.equal(fields(source).tangrow_project, wikiLink(project.path));
+  assert.equal(body(source), sourceBody);
+  assert.deepEqual(notes(app).map((note) => note.path), [first, second]);
+});
+
+test('capture result writes retain imported values and deduplicate tasks in one overview', async () => {
+  const { app, plugin, source } = setup();
+  app.fileManager.generateMarkdownLink = (file) => `[${file.basename}](${file.path})`;
+  const legacy = '[[Legacy.md]]';
+  const imported = '[[Imported note.md]]';
+  await app.fileManager.processFrontMatter(source, (fields) => {
+    fields.tangrow_capture_result = legacy;
+    fields.tangrow_capture_results = imported;
+  });
+  const overview = app.vault.seedFile(plugin.settings.taskOverviewPath, '# Tasks\n');
+  const taskLink = wikiLink(overview.path);
+
+  assert.equal(await plugin.processCapture(source.path, { action: 'task', title: 'First task' }), overview.path);
+  await plugin.processCapture(source.path, { action: 'pending' });
+  assert.equal(await plugin.processCapture(source.path, { action: 'task', title: 'Second task' }), overview.path);
+
+  assert.equal(fields(source).tangrow_capture_result, legacy);
+  assert.deepEqual(fields(source).tangrow_capture_results, [imported, taskLink]);
+  assert.deepEqual(fields(source).tangrow_capture_task_results, [taskLink]);
+  assert.equal(overview.content.match(/^- \[ \] /gm)?.length, 2);
 });
 
 test('failed preparation cannot create a result or change the original capture', async () => {

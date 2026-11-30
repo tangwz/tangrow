@@ -171,3 +171,22 @@ test('legacy capture receipts need a live task or a processed note with matching
   assert.equal(coverage.withResult, 2);
   assert.deepEqual(coverage.rows.filter(({ hasResult }) => hasResult).map(({ note }) => note.path), ['Task capture.md', 'Note capture.md']);
 });
+
+test('task overview links in accumulated capture results still need a live task', () => {
+  const overview = 'Overview.md';
+  const first = 'Existing task.md';
+  const second = 'Deleted task.md';
+  const notes = [first, second].map((capture) => record(capture, { tangrow_kind: 'capture' }, {
+    captureResults: [link(overview)],
+    captureTaskResults: [link(overview)]
+  }));
+  notes.push({ ...record(overview, { tangrow_kind: 'note' }), captureTaskSources: [first] });
+  const snapshot: ReportSnapshot = {
+    records: notes, data: aggregateReport(notes, DEFAULT_SETTINGS, NOW), generatedAt: NOW, quality: { linksReady: true, unreadable: 0 },
+    activity: { minutes: 0, totalMs: 0, days: [], hours: [], startedAt: NOW }
+  };
+
+  const coverage = reportCaptureCoverage(snapshot);
+  assert.equal(coverage.withResult, 1);
+  assert.deepEqual(coverage.rows.filter(({ hasResult }) => hasResult).map(({ note }) => note.path), [first]);
+});

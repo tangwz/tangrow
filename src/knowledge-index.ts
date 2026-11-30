@@ -20,6 +20,7 @@ export interface KnowledgeRecord {
   parent: CardRelationship[];
   captureResults: CardRelationship[];
   legacyCaptureResults?: CardRelationship[];
+  captureTaskResults?: CardRelationship[];
   unreadable?: boolean;
 }
 
@@ -160,6 +161,7 @@ export function readKnowledgeRecord(
     parent: kind === 'card' ? field('tangrow_parent') : [],
     // The legacy project-only action recorded its association in the singular field.
     captureResults: kind === 'capture' ? field('tangrow_capture_results') : [],
+    captureTaskResults: kind === 'capture' ? field('tangrow_capture_task_results') : [],
     legacyCaptureResults: legacyResults.filter((link) => !link.path || !projectPaths.has(link.path))
   };
 }
