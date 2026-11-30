@@ -7,7 +7,11 @@ export type SubmissionKind = 'capture' | 'draft' | 'note';
 const recoveryLabels = ['Quick capture', 'Quick add', 'Welcome guide', 'New task'] as const;
 export type RecoveryLabel = typeof recoveryLabels[number];
 export interface RecoveryDraft { id: string; label: RecoveryLabel; text: string }
-export interface StoredRecoveryDraft extends RecoveryDraft { submission: DraftSubmission | null }
+export interface StoredRecoveryDraft extends RecoveryDraft {
+  submission: DraftSubmission | null;
+  /** The original Quick Add note can already exist before a recovery capture is requested. */
+  noteSubmission?: DraftSubmission;
+}
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
@@ -39,7 +43,8 @@ export function readRecoveryDrafts(value: unknown): Map<string, StoredRecoveryDr
     if (typeof id !== 'string' || !uuid.test(id) || drafts.has(id)
       || !recoveryLabels.some(value => value === label)
       || typeof text !== 'string' || !text) throw new Error('Saved recovery drafts are invalid.');
-    drafts.set(id, { id, label, text, submission: readSubmission(submission) });
+    const noteSubmission = readSubmission(entry.noteSubmission);
+    drafts.set(id, { id, label, text, submission: readSubmission(submission), ...(noteSubmission && { noteSubmission }) });
   }
   return drafts;
 }

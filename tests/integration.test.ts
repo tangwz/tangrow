@@ -4467,6 +4467,88 @@ test('unloading protects open Quick Add text while ordinary dismissal still disc
   });
 });
 
+for (const outcome of ['written', 'startup read fails', 'not written', 'edited after failure'] as const) {
+  test(`Quick Add reconciles an ambiguous ordinary note across unload and reload (${outcome})`, async () => {
+    await withWindow(async () => {
+      const { app, plugin } = createPlugin();
+      await plugin.onload();
+      assert.ok(plugin.access.startTrial().ok);
+      const text = 'Release notes\n\n  Keep the details.  ';
+      const quick = openQuickAdd(plugin, 'note', text);
+      const create = app.vault.create.bind(app.vault);
+      const read = app.vault.read.bind(app.vault);
+      app.vault.create = async (path, content) => {
+        if (outcome !== 'not written') await create(path, content);
+        throw new Error('Write acknowledgement failed');
+      };
+      app.vault.read = async () => { throw new Error('Vault temporarily unreadable'); };
+      await quick.modal.save();
+      app.vault.create = create;
+      const edited = 'Release notes\n\nNew details.';
+      if (outcome === 'edited after failure') {
+        const editor = quick.root.querySelector('textarea')!;
+        editor.value = edited;
+        editor.dispatchEvent(new Event('input'));
+      }
+      plugin.onunload();
+      await plugin.writes;
+      const stored = (plugin.savedData as { recoveryDrafts: StoredRecoveryDraft[] }).recoveryDrafts[0]!;
+      const original = app.vault.getMarkdownFiles()[0];
+      if (original) await app.fileManager.renameFile(original, 'Moved.md');
+      if (outcome !== 'startup read fails') app.vault.read = read;
+      const restarted = new harness.TangrowPlugin(app);
+      restarted.savedData = structuredClone(plugin.savedData);
+      await restarted.onload();
+      try {
+        const drafts = restarted.loadRecoveryDrafts();
+        if (outcome === 'written') {
+          assert.deepEqual(drafts, []);
+        } else {
+          const remaining = outcome === 'edited after failure' ? edited : text;
+          assert.deepEqual(drafts.map(draft => draft.text), [remaining]);
+          if (outcome === 'startup read fails') {
+            await assert.rejects(restarted.submitRecoveryDraft(stored.id), /Vault temporarily unreadable/);
+            app.vault.read = read;
+          }
+          await Promise.all([restarted.submitRecoveryDraft(stored.id), restarted.submitRecoveryDraft(stored.id)]);
+          if (outcome !== 'startup read fails') {
+            const rescue = app.vault.getMarkdownFiles().find(file => file !== original)!;
+            assert.equal(app.metadataCache.getFileCache(rescue).frontmatter?.tangrow_kind, 'capture');
+            assert.ok(rescue.content.endsWith(`\n${remaining}\n`));
+          }
+        }
+        assert.deepEqual(restarted.loadRecoveryDrafts(), []);
+        assert.equal(app.vault.getMarkdownFiles().length, outcome === 'edited after failure' ? 2 : 1);
+        if (outcome === 'edited after failure') assert.equal(stored.noteSubmission, undefined);
+        else {
+          assert.equal(stored.noteSubmission?.path, '00-Inbox/Release notes.md');
+          if (original) assert.equal(stored.noteSubmission?.id, app.metadataCache.getFileCache(original).frontmatter?.tangrow_submission_id);
+        }
+      } finally {
+        app.vault.read = read;
+        restarted.onunload();
+        await restarted.writes;
+      }
+    });
+  });
+}
+
+test('legacy recovery receipts still reconcile captures and drafts without receipts remain available', async () => {
+  await withWindow(async () => {
+    const { app, plugin } = createPlugin();
+    const receipt = { id: crypto.randomUUID(), path: 'Existing.md' };
+    const draft = { id: crypto.randomUUID(), label: 'Quick add', text: 'Existing capture', submission: receipt };
+    const unsaved = { id: crypto.randomUUID(), label: 'Quick add', text: 'Older draft without a receipt' };
+    app.vault.seedFile(receipt.path, `---\ntangrow_kind: capture\ntangrow_submission_id: ${receipt.id}\n---\n\nExisting capture`);
+    plugin.savedData = { recoveryDrafts: [draft, unsaved] };
+    await plugin.onload();
+    assert.deepEqual(plugin.loadRecoveryDrafts(), [{ ...unsaved, saving: false }]);
+    assert.equal(app.vault.getMarkdownFiles().length, 1);
+    plugin.onunload();
+    await plugin.writes;
+  });
+});
+
 for (const outcome of ['saved', 'failed', 'finished'] as const) {
   test(`reloading during a Quick Add task write keeps only unfinished lines (${outcome})`, async () => {
     await withWindow(async () => {

@@ -83,6 +83,7 @@ export class QuickAddModal extends Modal {
       }
       this.recovering = false;
       this.captureSubmission = undefined;
+      this.noteSubmission = undefined;
       this.text = '';
       if (this.editor) this.editor.value = '';
       if (!this.gate?.locked) this.render();
@@ -134,7 +135,7 @@ export class QuickAddModal extends Modal {
     if (!this.recovering) return;
     if (!this.text) this.recovering = false;
     const receipt = this.captureSubmission?.receipt ?? (previous ? null : undefined);
-    return this.host.preserveRecoveryDraft(this.draftId, 'Quick add', this.text, this.saving && !!this.text, receipt);
+    return this.host.preserveRecoveryDraft(this.draftId, 'Quick add', this.text, this.saving && !!this.text, receipt, this.noteSubmission?.receipt);
   }
 
   private editable(): boolean {
@@ -369,6 +370,8 @@ export class QuickAddModal extends Modal {
       receipt = this.captureSubmission?.text === this.text ? this.captureSubmission.receipt : { id: crypto.randomUUID(), path: null };
       this.captureSubmission = { text: this.text, receipt };
       this.recovering = true;
+    } else if (this.kind === 'note' && this.noteSubmission?.text !== this.text) {
+      this.noteSubmission = { text: this.text, receipt: { id: crypto.randomUUID(), path: null } };
     }
     const recovery = this.syncRecovery();
     this.contentEl.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button, textarea').forEach((control) => { control.disabled = true; });
@@ -393,10 +396,7 @@ export class QuickAddModal extends Modal {
         const source = this.source && { ...this.source, includeLink: this.includeSource };
         await this.host.createCard(first, body, source);
       } else {
-        if (this.noteSubmission?.text !== this.text) {
-          this.noteSubmission = { text: this.text, receipt: { id: crypto.randomUUID(), path: null } };
-        }
-        await this.host.createNoteWithBody(first, body, this.noteSubmission.receipt);
+        await this.host.createNoteWithBody(first, body, this.noteSubmission?.receipt);
       }
       this.text = '';
       if (this.editor) this.editor.value = '';

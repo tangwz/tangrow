@@ -1037,10 +1037,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       id: draft.id, label: draft.label, text: draft.text, saving: this.sourceDraftSaves.has(draft.id) || this.recoverySaves.has(draft)
     }));
   }
-  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving = false, submission?: DraftSubmission | null): void | Promise<void> {
+  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving = false, submission?: DraftSubmission | null, noteSubmission?: DraftSubmission): void | Promise<void> {
     if (!this.alive) return;
     const previous = this.recoveryDrafts.get(id);
-    const receiptChanged = !!text && submission !== undefined && previous?.submission !== submission;
+    const receiptChanged = !!text && ((submission !== undefined && previous?.submission !== submission) || previous?.noteSubmission !== noteSubmission);
     const changed = (previous?.text ?? '') !== text || receiptChanged;
     const wasSaving = this.sourceDraftSaves.has(id);
     if (!changed && saving === wasSaving) return;
@@ -1048,7 +1048,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     else this.sourceDraftSaves.delete(id);
     const persistNow = saving || wasSaving || receiptChanged || (submission != null && !text);
     if (changed) {
-      if (text) this.recoveryDrafts.set(id, { id, label, text, submission: submission ?? null });
+      if (text) this.recoveryDrafts.set(id, { id, label, text, submission: submission ?? null, ...(noteSubmission && { noteSubmission }) });
       else this.recoveryDrafts.delete(id);
       if (!persistNow) this.scheduleComposerSave();
     }
@@ -1379,8 +1379,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       recovered = true;
     }
     for (const draft of this.recoveryDrafts.values()) {
-      if (!draft.submission?.path) continue;
-      const file = await findSubmittedNote(this.app, draft.submission, 'capture');
+      const file = (draft.noteSubmission?.path && await findSubmittedNote(this.app, draft.noteSubmission, 'note'))
+        || (draft.submission?.path && await findSubmittedNote(this.app, draft.submission, 'capture'));
       if (!this.alive) return;
       if (file && this.recoveryDrafts.get(draft.id) === draft) {
         this.recoveryDrafts.delete(draft.id);
@@ -2015,8 +2015,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!draft || this.sourceDraftSaves.has(id)) return Promise.resolve();
     const pending = this.recoverySaves.get(draft);
     if (pending) return pending;
-    const receipt = draft.submission ??= { id: uid(), path: null };
-    const saving = this.capture(draft.text, receipt, true).then(async () => {
+    const save = async (): Promise<void> => {
+      // Startup verification may have failed while the vault was unreadable.
+      if (draft.noteSubmission && await findSubmittedNote(this.app, draft.noteSubmission, 'note')) return;
+      if (!this.alive || this.recoveryDrafts.get(id) !== draft) return;
+      await this.capture(draft.text, draft.submission ??= { id: uid(), path: null }, true);
+    };
+    const saving = save().then(async () => {
       if (!this.alive || this.recoveryDrafts.get(id) !== draft) return;
       this.preserveRecoveryDraft(id, draft.label, '');
       try { await this.persist(); }
