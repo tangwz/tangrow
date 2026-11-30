@@ -125,6 +125,7 @@
   "The writing draft changed in another view. Review the latest text before saving.": "写作草稿已在其他视图中更新，请核对最新内容后再保存。",
   "Draft saved, but scratchpad state could not be saved. It will be retried.": "草稿笔记已保存，但写作区状态暂未保存，将自动重试。",
   "Draft saved, but it could not be opened: {error}": "草稿已保存，但无法打开：{error}",
+  "Note saved at {path}. Could not open it. {error}": "笔记已保存到 {path}，打开失败。{error}",
   "Finish typing before saving this draft.": "请先完成当前文字输入，再保存草稿。",
   "The companion folder conflicts with a content folder. Update the folder settings before creating companion files.": "辅助目录与内容目录冲突，请先修改目录设置，再创建辅助文件。",
   "The companion folder {support} must not equal or contain the content folder {content}.": "辅助目录 {support} 不得与内容目录 {content} 相同，也不能包含该内容目录。",
