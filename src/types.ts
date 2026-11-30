@@ -137,7 +137,7 @@ export interface SidebarHost {
   openNewAreaNote(areaPath: string): void;
   setWorkbenchProjectStatus(projectPath: string, status: 'open' | 'done'): Promise<void>;
   revealWorkbenchPath(path: string): Promise<void>;
-  loadReport(range: ReportRange): Promise<ReportSnapshot>;
+  loadReport(range: ReportRange, forceRead?: boolean): Promise<ReportSnapshot>;
   openCardReport(filter?: CardFilter): Promise<void>;
   loadWorkbenchCards(): Promise<{ knowledge: CardReport; report: CardReport; materials: MaterialReportRow[]; hubs: ReportRecord[] }>;
   loadCardReview(day: string): CardReviewQueue | null;

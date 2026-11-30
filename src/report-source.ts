@@ -24,6 +24,7 @@ interface BodyStats extends MarkdownStats {
 }
 
 interface CacheEntry {
+  file: TFile;
   modified: number;
   size: number;
   pending: Promise<BodyStats | null>;
@@ -61,6 +62,7 @@ function bodyStats(content: string): BodyStats {
 
 export class ReportSource {
   private readonly cache = new Map<string, CacheEntry>();
+  private bodyRevision = 0;
   private activeReads = 0;
   private readonly waiting: Array<() => void> = [];
   private linksDirty = false;
@@ -70,6 +72,7 @@ export class ReportSource {
   constructor(private readonly app: App, private readonly resolveAnchor?: ResolveAnchor) {}
 
   invalidate(path?: string): void {
+    this.bodyRevision++;
     this.knowledgeCache = null;
     if (path === undefined) this.cache.clear();
     else this.cache.delete(path);
@@ -118,6 +121,16 @@ export class ReportSource {
   }
 
   private async readRecords(read: (file: TFile, metadata: CachedMetadata | null) => boolean, statistics: boolean): Promise<KnowledgeSourceResult & { unreadable: number }> {
+    let revision: number;
+    let result;
+    do {
+      revision = this.bodyRevision;
+      result = await this.readSnapshot(read, statistics);
+    } while (revision !== this.bodyRevision);
+    return result;
+  }
+
+  private async readSnapshot(read: (file: TFile, metadata: CachedMetadata | null) => boolean, statistics: boolean): Promise<KnowledgeSourceResult & { unreadable: number }> {
     const files = this.app.vault.getMarkdownFiles();
     const existing = new Set(files.map((file) => file.path));
     for (const path of this.cache.keys()) if (!existing.has(path)) this.cache.delete(path);
@@ -168,12 +181,13 @@ export class ReportSource {
 
   private readBody(file: TFile): Promise<BodyStats | null> {
     const saved = this.cache.get(file.path);
-    if (saved && saved.modified === file.stat.mtime && saved.size === file.stat.size) return saved.pending;
+    if (saved?.file === file && saved.modified === file.stat.mtime && saved.size === file.stat.size) return saved.pending;
     const entry: CacheEntry = {
+      file,
       modified: file.stat.mtime,
       size: file.stat.size,
       pending: this.withReadSlot(async () => {
-        try { return bodyStats(await this.app.vault.cachedRead(file)); }
+        try { return bodyStats(await this.app.vault.read(file)); }
         catch { return null; }
       })
     };
