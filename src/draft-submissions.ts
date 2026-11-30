@@ -3,7 +3,7 @@ import { safeFolder } from './model';
 
 export interface DraftSubmission { id: string; path: string | null; project?: { path: string; notePath: string } }
 export interface DraftSubmissions { capture: DraftSubmission | null; writing: DraftSubmission | null }
-export type SubmissionKind = 'capture' | 'draft';
+export type SubmissionKind = 'capture' | 'draft' | 'note';
 const recoveryLabels = ['Quick capture', 'Quick add', 'Welcome guide', 'New task'] as const;
 export type RecoveryLabel = typeof recoveryLabels[number];
 export interface RecoveryDraft { id: string; label: RecoveryLabel; text: string }
