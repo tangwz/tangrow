@@ -1295,7 +1295,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     return paths;
   }
-  private async createUnique(folder: string, title: string, body: string, fields: Record<string, unknown>, source?: CardSource): Promise<TFile> {
+  private async createUnique(folder: string, title: string, body: string, fields: Record<string, unknown>,
+    { source, noteSubmission }: { source?: CardSource; noteSubmission?: DraftSubmission } = {}): Promise<TFile> {
     folder = safeFolder(folder);
     title = safeTitle(title);
     await this.ensureFolder(folder);
@@ -1303,6 +1304,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     let suffix = 2;
     const reserved = fields.tangrow_kind === 'capture' ? this.reservedCapturePaths() : undefined;
     while (reserved?.has(path) || this.app.vault.getAbstractFileByPath(path)) path = `${folder}/${title} (${suffix++}).md`;
+    if (noteSubmission) {
+      noteSubmission.path = path;
+      fields.tangrow_submission_id = noteSubmission.id;
+    }
     if (source) {
       if (source.captureFile || source.includeLink !== false) {
         const file = source.captureFile ? this.captureFile(source.path) : this.app.vault.getAbstractFileByPath(source.path);
@@ -1316,6 +1321,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const content = newNoteContent(title, body, fields);
     try { return await this.app.vault.create(path, content); }
     catch (error) {
+      if (noteSubmission) {
+        const saved = await findSubmittedNote(this.app, noteSubmission, 'note', false);
+        if (saved) return saved;
+      }
       if (fields.tangrow_kind !== 'card') throw error;
       const existing = this.app.vault.getAbstractFileByPath(path);
       if (existing instanceof TFile) {
@@ -1504,7 +1513,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       validateFolderSettings(this.settings);
       if (source?.captureFile) await this.readCaptureSource(source.path, source.captureFile);
       const fields = { tangrow_kind: 'card', tangrow_id: uid(), tangrow_stage: 'seed', created: new Date().toISOString() };
-      return this.createUnique(this.settings.cardFolder, title, body, fields, source);
+      return this.createUnique(this.settings.cardFolder, title, body, fields, { source });
     });
     try { await this.openNote(file.path); }
     catch (error) { new Notice(this.error(error)); }
@@ -1543,8 +1552,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     });
     this.notify();
   }
-  async createNoteWithBody(title: string, body: string): Promise<void> {
-    const file = await this.exclusive(() => this.createUnique(this.settings.inboxFolder, title, body, { tangrow_kind: 'note', tangrow_status: 'open', created: dateTime().format('YYYY-MM-DDTHH:mm:ssZ') }));
+  async createNoteWithBody(title: string, body: string, submission?: DraftSubmission): Promise<void> {
+    const file = await this.exclusive(async () => {
+      if (submission?.path) {
+        const saved = await findSubmittedNote(this.app, submission, 'note');
+        if (saved) return saved;
+      }
+      const fields = { tangrow_kind: 'note', tangrow_status: 'open', created: dateTime().format('YYYY-MM-DDTHH:mm:ssZ') };
+      return this.createUnique(this.settings.inboxFolder, title, body, fields, { noteSubmission: submission });
+    });
     await this.openCreatedNote(file);
   }
   private workbenchEntity(path: string, root: string, error: string): TFile | TFolder {

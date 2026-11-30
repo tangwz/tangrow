@@ -167,7 +167,7 @@ export interface SidebarHost {
   stopWorkflow(): Promise<void>;
   openAgent(): Promise<void>;
   installAgentSkills(): Promise<void>;
-  createNoteWithBody(title: string, body: string): Promise<void>;
+  createNoteWithBody(title: string, body: string, submission?: DraftSubmission): Promise<void>;
   openAiGuide(): Promise<void>;
   capture(text: string, submission?: DraftSubmission): Promise<void>;
   submitCaptureDraft(rescue?: boolean): Promise<void>;
