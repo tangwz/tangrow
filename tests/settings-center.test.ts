@@ -797,6 +797,54 @@ test('sidebar recovery does not take the path reserved by an earlier failed welc
   }
 });
 
+for (const recovered of [false, true]) {
+  test(`welcome guide edits are saved after an ambiguous write (recovered: ${recovered})`, async (context) => {
+    const { app, plugin, advanceToExpiry } = await onboardingTrial(context);
+    const { guide, button, input } = await openOnboardingCapture(plugin);
+    const original = 'The first capture was written but could not be verified.';
+    const updated = 'The capture was edited after its failed verification.';
+    input(original);
+    if (recovered) {
+      advanceToExpiry();
+      plugin.access.refresh();
+      assert.equal(plugin.loadRecoveryDrafts()[0]?.text, original);
+      context.mock.method(plugin.access, 'snapshot', () => ({ state: 'active', expiresAt: null, remainingMs: 0 }));
+      plugin.access.refresh(true);
+    }
+
+    const create = app.vault.create.bind(app.vault);
+    const read = app.vault.read.bind(app.vault);
+    app.vault.create = async (path, content) => {
+      await create(path, content);
+      app.vault.read = async () => { throw new Error('The written note could not be read back.'); };
+      throw new Error('The write could not be confirmed.');
+    };
+    try {
+      await button('Save').onclick!();
+      const first = app.vault.getMarkdownFiles()[0];
+      assert.ok(first);
+      assert.ok(first.content.endsWith(`\n\n${original}\n`));
+      app.vault.read = read;
+      app.vault.create = create;
+      input(updated);
+      await button('Save').onclick!();
+
+      const files = app.vault.getMarkdownFiles();
+      const second = files.find(file => file !== first);
+      assert.equal(files.length, 2);
+      assert.ok(second);
+      assert.ok(second.content.endsWith(`\n\n${updated}\n`));
+      assert.notEqual(app.metadataCache.getFileCache(first).frontmatter?.tangrow_submission_id,
+        app.metadataCache.getFileCache(second).frontmatter?.tangrow_submission_id);
+      assert.deepEqual(persistedRecovery(plugin), []);
+    } finally {
+      guide.close();
+      plugin.onunload();
+      await settleOnboardingWrites();
+    }
+  });
+}
+
 for (const trigger of ['lease expiry', 'released', 'revoked'] as const) {
   test(`${trigger} preserves the welcome guide capture in data.json`, async (context) => {
     mockOnboardingWindow(context);
