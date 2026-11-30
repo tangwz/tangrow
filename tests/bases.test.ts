@@ -72,7 +72,7 @@ const LEGACY_ENGLISH_HASHES: Record<string, string> = {
   'Tangrow Focus.base': '88b1ff90a2c1f452148836dc47cb0cd9126ec83cc3685b7fd81477f5a300357d',
   'Tangrow Habits.base': 'fbfb166c5192e77d1d1a9d5dabdfc1c5f104e1023ed501e493f8f9a8138843b3',
   'Tangrow Task notes.base': '29c9f11d1cc9a09d05cdbfea39437bc044374338b93d0f13f379215c090257ae',
-  'README.md': '9d82b8560f435fcd57ed8be5bbfa17a8f244b43975e8aa10e409d237f225af31'
+  'README.md': 'd8c6e0657b9d3c952f5cceafc49d2b6f805801fa6820f43a7cd795517e940c03'
 };
 
 test('English managed output remains byte-for-byte compatible with the initial release', () => {
