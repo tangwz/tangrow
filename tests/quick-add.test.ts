@@ -48,6 +48,11 @@ class Element extends EventTarget {
 
 interface Host {
   settings: Settings;
+  savedData: unknown;
+  writes: Promise<unknown>;
+  onload(): Promise<void>;
+  onunload(): void;
+  loadRecoveryDrafts(): Array<{ id: string; text: string }>;
   aiReady(): boolean;
   suggestCapture(text: string): Promise<CaptureSuggestion>;
 }
@@ -59,6 +64,7 @@ interface Dialog {
   render(): void;
   suggest(): Promise<void>;
   save(): Promise<void>;
+  protectDraft(locked: boolean): void;
 }
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -94,6 +100,63 @@ function setup(text: string, kind: QuickKind = 'capture', source?: CardSource) {
 }
 
 const SOURCE = 'Ship the launch\n\n- Keep the migration checklist\n- [ ] Verify rollback\n\n[Spec](https://example.com/spec) and [[Design]]';
+
+test('Quick Add capture recognizes a note written before the vault reported a failure', async () => {
+  const { app, dialog, isClosed } = setup(SOURCE);
+  const create = app.vault.create.bind(app.vault);
+  app.vault.create = async (path, content) => {
+    await create(path, content);
+    throw new Error('Create failed after writing the capture');
+  };
+
+  await dialog.save();
+  assert.equal(dialog.text, '');
+  assert.equal(isClosed(), true);
+  app.vault.create = create;
+  await dialog.save();
+
+  const files = app.vault.getMarkdownFiles();
+  assert.equal(files.length, 1);
+  assert.match(files[0]!.content, /tangrow_submission_id/);
+  assert.ok(files[0]!.content.endsWith(`${SOURCE}\n`));
+});
+
+test('reload recognizes a Quick Add capture that landed before access recovery finished', async () => {
+  const { app, plugin, dialog } = setup(SOURCE);
+  const globals = globalThis as unknown as { window?: unknown };
+  globals.window ??= { setTimeout: () => 0, clearTimeout: () => undefined, setInterval: () => 0, clearInterval: () => undefined };
+  dialog.protectDraft(false);
+  let wrote!: () => void;
+  const written = new Promise<void>((resolve) => { wrote = resolve; });
+  let finish!: () => void;
+  const finishing = new Promise<void>((resolve) => { finish = resolve; });
+  const create = app.vault.create.bind(app.vault);
+  app.vault.create = async (path, content) => {
+    const file = await create(path, content);
+    wrote();
+    await finishing;
+    return file;
+  };
+  const save = dialog.save();
+  try {
+    await written;
+    dialog.protectDraft(true);
+    await plugin.writes;
+    assert.equal(plugin.loadRecoveryDrafts()[0]?.text, SOURCE);
+    const freshApp = harness.createMockApp();
+    for (const file of app.vault.getMarkdownFiles()) freshApp.vault.seedFile(file.path, file.content);
+    const restarted = new harness.TangrowPlugin(freshApp);
+    restarted.savedData = structuredClone(plugin.savedData);
+    await restarted.onload();
+    try {
+      assert.deepEqual(restarted.loadRecoveryDrafts(), []);
+      assert.equal(freshApp.vault.getMarkdownFiles().length, 1);
+    } finally { restarted.onunload(); }
+  } finally {
+    finish();
+    await save;
+  }
+});
 
 test('AI sorting reports when the model cannot produce structured outputs', async () => {
   for (const [language, label, message] of [

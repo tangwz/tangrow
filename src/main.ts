@@ -987,17 +987,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       id: draft.id, label: draft.label, text: draft.text, saving: this.sourceDraftSaves.has(draft.id) || this.recoverySaves.has(draft)
     }));
   }
-  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving = false, submission: DraftSubmission | null = null): void | Promise<void> {
+  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving = false, submission?: DraftSubmission | null): void | Promise<void> {
     if (!this.alive) return;
     const previous = this.recoveryDrafts.get(id);
-    const changed = (previous?.text ?? '') !== text;
+    const receiptChanged = !!text && submission !== undefined && previous?.submission !== submission;
+    const changed = (previous?.text ?? '') !== text || receiptChanged;
     const wasSaving = this.sourceDraftSaves.has(id);
     if (!changed && saving === wasSaving) return;
     if (saving) this.sourceDraftSaves.add(id);
     else this.sourceDraftSaves.delete(id);
-    const persistNow = saving || wasSaving || (submission !== null && (!previous || !text));
+    const persistNow = saving || wasSaving || receiptChanged || (submission != null && !text);
     if (changed) {
-      if (text) this.recoveryDrafts.set(id, { id, label, text, submission });
+      if (text) this.recoveryDrafts.set(id, { id, label, text, submission: submission ?? null });
       else this.recoveryDrafts.delete(id);
       if (!persistNow) this.scheduleComposerSave();
     }

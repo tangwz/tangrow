@@ -1,6 +1,7 @@
 import { Modal, Notice } from 'obsidian';
 import { AccessGate } from './access-gate';
 import type { QuickKind } from './ai';
+import type { DraftSubmission } from './draft-submissions';
 import { describeError } from './i18n';
 import { dayKey, safeTitle } from './model';
 import { renderProjectTypeInput } from './project-type-input';
@@ -34,6 +35,7 @@ export class QuickAddModal extends Modal {
   private editor?: HTMLTextAreaElement;
   private unsubscribeRecovery?: () => void;
   private recovering = false;
+  private captureSubmission?: { text: string; receipt: DraftSubmission };
   private closed = false;
   private kind: QuickKind;
   private text: string;
@@ -77,6 +79,7 @@ export class QuickAddModal extends Modal {
         return;
       }
       this.recovering = false;
+      this.captureSubmission = undefined;
       this.text = '';
       if (this.editor) this.editor.value = '';
       if (!this.gate?.locked) this.render();
@@ -111,9 +114,12 @@ export class QuickAddModal extends Modal {
   }
 
   private syncRecovery(): void | Promise<void> {
+    const previous = this.captureSubmission;
+    if (previous && (this.kind !== 'capture' || previous.text !== this.text)) this.captureSubmission = undefined;
     if (!this.recovering) return;
     if (!this.text) this.recovering = false;
-    return this.host.preserveRecoveryDraft(this.draftId, 'Quick add', this.text, this.saving && !!this.text);
+    const receipt = this.captureSubmission?.receipt ?? (previous ? null : undefined);
+    return this.host.preserveRecoveryDraft(this.draftId, 'Quick add', this.text, this.saving && !!this.text, receipt);
   }
 
   private editable(): boolean {
@@ -324,12 +330,20 @@ export class QuickAddModal extends Modal {
     const body = this.text.slice(this.text.indexOf(first) + first.length).trim();
     this.saving = true;
     this.suggesting?.abort();
-    this.syncRecovery();
+    let receipt: DraftSubmission | undefined;
+    if (this.kind === 'capture') {
+      receipt = this.captureSubmission?.text === this.text ? this.captureSubmission.receipt : { id: crypto.randomUUID(), path: null };
+      this.captureSubmission = { text: this.text, receipt };
+      this.recovering = true;
+    }
+    const recovery = this.syncRecovery();
     this.contentEl.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button, textarea').forEach((control) => { control.disabled = true; });
     if (this.projectTypeInput) this.projectTypeInput.disabled = true;
     try {
-      if (this.kind === 'capture') await this.host.capture(this.text);
-      else if (this.kind === 'task') {
+      if (receipt) {
+        await recovery;
+        await this.host.capture(this.text, receipt);
+      } else if (this.kind === 'task') {
         // Remove each saved line so a failure part-way leaves only the unsaved tasks.
         for (const line of lines) {
           await this.host.addTask(line, { due: this.due || undefined, target: this.target });
