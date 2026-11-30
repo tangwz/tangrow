@@ -16,6 +16,7 @@ import { closeNativeSettings, openActivationSettings, openNativeSettings, reveal
 import { TangrowSidebar, VIEW_TYPE } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
+import { CapturePanel } from './capture-panel';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
 import { captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
 import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestion, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
@@ -303,6 +304,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.onboardingModal = undefined;
     onboarding?.close();
     this.access?.refresh();
+    if (this.dataLoaded) CapturePanel.flushPendingCompositions(this);
     for (const modal of this.quickAdds) modal.close();
     for (const modal of this.notePrompts) modal.close();
     this.access?.dispose();

@@ -2815,6 +2815,37 @@ test('capture keeps commits, including IME toggles and mouse picks, and drops co
   });
 });
 
+for (const surface of ['today', 'sidebar', 'window'] as const) {
+  test(`plugin unload preserves confirmed capture text in the ${surface} view`, async t => {
+    t.mock.method(harness.compositionTiming, 'later', nativeCompositionTiming);
+    for (const completed of [false, true]) {
+      await withWindow(async () => {
+        const { app, plugin } = createPlugin();
+        await plugin.onload();
+        assert.ok(plugin.access.startTrial().ok);
+        const panel = new harness.CapturePanel(plugin, surface);
+        const before = 'Previously confirmed capture text';
+        const candidate = completed ? `${before} 已选词` : `${before} weixuanci`;
+        plugin.saveComposer({ capture: before });
+        panel.mount(new GateElement());
+        panel.editor.dispatchEvent(new Event('compositionstart'));
+        panel.editor.value = candidate;
+        if (completed) panel.editor.dispatchEvent(new Event('compositionend'));
+        assert.equal(plugin.loadComposer().capture, before);
+
+        const viewType = surface === 'window' ? 'tangrow-capture' : 'tangrow-sidebar';
+        t.mock.method(app.workspace, 'getLeavesOfType', (type: string) =>
+          type === viewType ? [{ detach: () => panel.destroy() }] : []);
+        plugin.onunload();
+        await plugin.writes;
+        const saved = plugin.savedData as { composer: ComposerState };
+        assert.equal(saved.composer.capture, completed ? candidate : before);
+        assert.deepEqual(captureFiles(app), []);
+      });
+    }
+  });
+}
+
 test('a reattached capture editor accepts input and saves after an interrupted composition', async () => {
   await withWindow(async timers => {
     const previous = harness.compositionTiming.later;

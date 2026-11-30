@@ -76,6 +76,10 @@ export class CapturePanel {
 
   constructor(private readonly host: SidebarHost, private readonly surface: CaptureSurface = 'sidebar') {}
 
+  static flushPendingCompositions(host: SidebarHost): void {
+    for (const panel of openPanels.get(host) ?? []) panel.composition?.flush();
+  }
+
   showPending(): void {
     this.selectedDay = null;
     this.setCaptureFilter('pending');
