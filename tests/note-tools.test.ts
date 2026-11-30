@@ -50,3 +50,27 @@ test('comment delimiters in quoted code fences and multiline code spans stay lit
   const note = prefix + '# Visible';
   assert.equal(stampHeadingDate(note, 'Fallback', '2026-11-08'), prefix + '# Visible · 2026-11-08');
 });
+
+test('only a closing fence in the same blockquote can end a fenced example', () => {
+  const examples = [
+    // A quoted backtick or tilde fence is literal inside an unquoted code block.
+    '~~~markdown\n> ~~~\n# Example\n~~~',
+    '````md\n > > ````\n# Example\n````',
+    // After a deeper marker inside code, the shallower quote still owns the fence.
+    '> ~~~\n> > ~~~\n> %%\n  >   ~~~',
+    // The inner quote ends. Read its parent’s fence as a new block on this same line.
+    '> > ~~~\n> ~~~md\n> %%\n> ~~~',
+    // Reaching ordinary text implicitly ends both quoted containers.
+    '> > ~~~\n> > # Example',
+    // Four columns of indentation are literal code and cannot close the fence.
+    '~~~\n    ~~~\n# Example\n~~~',
+    '~~~\n\t~~~\n# Example\n~~~',
+    '> ~~~\n>     ~~~\n> %%\n  >   ~~~',
+    // A tab advances to the next four-column stop, including after a quote prefix.
+    '> ~~~\n>\t\t~~~\n> %%\n>\t~~~'
+  ];
+  for (const example of examples) {
+    const note = example + '\n# Real heading\n';
+    assert.equal(stampHeadingDate(note, 'Filename', '2026-11-08'), example + '\n# Real heading · 2026-11-08\n', example);
+  }
+});

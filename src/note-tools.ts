@@ -58,6 +58,17 @@ function visibleHeadingText(lines: string[], lineNumber: number, state: InlineSt
   return visible;
 }
 
+function quoteBlock(line: string): { depth: number; text: string } {
+  // Markdown indentation is measured in columns, even after a blockquote marker.
+  const expanded = line.replace(/^[ >\t]*\t[ >\t]*/, (prefix) => {
+    let result = '';
+    for (const character of prefix) result += character === '\t' ? ' '.repeat(4 - result.length % 4) : character;
+    return result;
+  });
+  const prefix = /^(?: {0,3}> ?)+/.exec(expanded)?.[0] ?? '';
+  return { depth: prefix.split('>').length - 1, text: expanded.slice(prefix.length) };
+}
+
 export function stampHeadingDate(content: string, title: string, date: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Use an ISO calendar date.');
   const newline = content.includes('\r\n') ? '\r\n' : '\n';
@@ -68,22 +79,21 @@ export function stampHeadingDate(content: string, title: string, date: string): 
     if (end === -1) throw new Error('Close the frontmatter block before adding a heading date.');
     bodyStart = end + 1;
   }
-  let fence: { character: string; length: number; quote: string } | null = null;
+  let fence: { character: string; length: number; quoteDepth: number } | null = null;
   const inline: InlineState = { closing: null };
   let previousText = -1;
   let previousVisible = '';
   for (let index = bodyStart; index < lines.length; index++) {
     const line = lines[index] ?? '';
-    const quote = /^(?: {0,3}>[ \t]?)+/.exec(line)?.[0] ?? '';
-    const block = line.slice(quote.length);
+    const { depth, text: block } = quoteBlock(line);
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(block);
-    if (fence && fence.quote && !quote) fence = null;
+    if (fence && depth < fence.quoteDepth) fence = null;
     if (fence) {
-      if (marker && marker[1]![0] === fence.character && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = null;
+      if (depth === fence.quoteDepth && marker && marker[1]![0] === fence.character && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = null;
       continue;
     }
     if (marker && !inline.closing && !inline.codeEnd && (marker[1]![0] !== '`' || !marker[2]!.includes('`'))) {
-      fence = { character: marker[1]![0]!, length: marker[1]!.length, quote };
+      fence = { character: marker[1]![0]!, length: marker[1]!.length, quoteDepth: depth };
       previousText = -1;
       continue;
     }
