@@ -408,6 +408,23 @@ test('filing search shows grouped PARA entries and submits the selected destinat
   assert.deepEqual(requests, [{ action: 'note', title: 'Source', destination: { kind: 'area', path: area.path } }]);
 });
 
+test('capture processing offers active project notes outside archive and companion folders', () => {
+  const service = host();
+  const { projectFolder } = service.settings;
+  service.settings.archiveFolder = `${projectFolder}/Archive`;
+  service.settings.supportFolder = `${projectFolder}/Companion`;
+  service.app.vault.seedFile(`${service.settings.archiveFolder}/Old/Old.md`, '# Old');
+  service.app.vault.seedFile(`${service.settings.supportFolder}/Records/Managed.md`, '# Managed');
+  const active = service.app.vault.seedFile(`${projectFolder}/Archive Index/Index.md`, '# Active project');
+  const dialog = openDialog(service);
+  const [action, picker] = dialog.contentEl.querySelectorAll('select') as [Element, Element];
+  for (const mode of ['note', 'task', 'project']) {
+    action.value = mode;
+    action.dispatchEvent(new Event('change'));
+    assert.deepEqual(picker.querySelectorAll('option').map((option) => option.value), ['', active.path]);
+  }
+});
+
 test('task linking offers area notes and omits empty area folders and resources', async () => {
   const service = host();
   const note = service.app.vault.seedFile('30-Area/Health/README.md', '# Health');

@@ -1155,6 +1155,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
     }
     const supportFiles = [...baseDefinitions(this.settings).map((definition) => definition.filename), 'README.md'];
+    const included = workbenchPathIncluded(this.settings);
     this.cachedSnapshot = {
       active: active ? this.summary(active) : null,
       activePinned: active ? this.app.metadataCache.getFileCache(active)?.frontmatter?.tangrow_pin === true : false,
@@ -1179,7 +1180,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       focus: this.focus,
       focusRemainingMs: remainingMs(this.focus, Date.now()),
       supportReady: excludeSupport && supportFiles.every((filename) => this.app.vault.getAbstractFileByPath(`${this.settings.supportFolder}/${filename}`) instanceof TFile),
-      projectFolders: this.app.vault.getAllFolders().filter((folder) => inFolder(folder.path, this.settings.projectFolder)).map((folder) => folder.path).sort((left, right) => left.localeCompare(right)),
+      projectFolders: this.app.vault.getAllFolders().filter((folder) => inFolder(folder.path, this.settings.projectFolder) && included(folder.path))
+        .map((folder) => folder.path).sort((left, right) => left.localeCompare(right)),
       widePage: active?.extension === 'md' ? this.isWide(active.path) : false
     };
     return this.cachedSnapshot;
@@ -1364,11 +1366,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       let type: string | null = null;
       if (kind === 'project') {
         const root = safeFolder(this.settings.projectFolder);
+        folder = projectFolder ? safeFolder(projectFolder) : `${root}/${safeTitle(title)}`;
+        if (!workbenchPathIncluded(this.settings)(folder)) throw new Error('Choose a project folder outside the archive and companion folders.');
         if (projectFolder) {
-          folder = safeFolder(projectFolder);
           if (!inFolder(folder, root) || !(this.app.vault.getAbstractFileByPath(folder) instanceof TFolder)) throw new Error('Choose an existing project subfolder.');
         } else {
-          folder = `${root}/${safeTitle(title)}`;
           if (this.app.vault.getAbstractFileByPath(folder)) throw new Error('This project folder already exists. Choose it from the existing project list.');
           type = readProjectType(projectType);
         }

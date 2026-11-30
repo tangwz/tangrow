@@ -409,6 +409,43 @@ test('invalid destinations and titles cannot prepare an action or create a paral
   assert.equal(source.content, original);
 });
 
+test('excluded project notes cannot receive new capture results or associations', async () => {
+  const { app, plugin, source } = setup();
+  const { projectFolder } = plugin.settings;
+  plugin.settings.archiveFolder = `${projectFolder}/Archive`;
+  plugin.settings.supportFolder = `${projectFolder}/Companion`;
+  const taskOverview = app.vault.seedFile(plugin.settings.taskOverviewPath, '# Tasks\n');
+  const original = source.content;
+  for (const root of [plugin.settings.archiveFolder, plugin.settings.supportFolder]) {
+    const { path: projectPath } = app.vault.seedFile(`${root}/Hidden/Project.md`, '# Project');
+    const requests: CaptureRequest[] = [
+      { action: 'note', title: 'A note', projectPath },
+      { action: 'task', title: 'A task', projectPath },
+      { action: 'project', projectPath }
+    ];
+    for (const request of requests) {
+      await assert.rejects(plugin.processCapture(source.path, request), /existing project note/);
+      assert.equal(source.content, original);
+      assert.equal(taskOverview.content, '# Tasks\n');
+      assert.deepEqual(app.vault.createdPaths, []);
+    }
+  }
+});
+
+test('capture processing can resume a saved project destination after an archive setting change', async () => {
+  const { app, plugin, source } = setup();
+  const project = app.vault.seedFile(`${plugin.settings.projectFolder}/Launch/Launch.md`, '# Launch');
+  const request: CaptureRequest = { action: 'note', title: 'Keep this', projectPath: project.path };
+  app.vault.failCreates = 1;
+  await assert.rejects(plugin.processCapture(source.path, request), /write failure/);
+  const { target } = fields(source).tangrow_capture_processing as { target: string };
+  plugin.settings.archiveFolder = project.parent!.path;
+
+  assert.equal(await plugin.processCapture(source.path, { action: 'resume' }), target);
+  assert.deepEqual(app.vault.createdPaths, [target]);
+  assert.equal(fields(source).tangrow_capture_processing, undefined);
+});
+
 test('restoring pending status preserves the converted note and source provenance', async () => {
   const { app, plugin, source } = setup();
   await plugin.processCapture(source.path, { action: 'note', title: 'Keep this saved result' });
