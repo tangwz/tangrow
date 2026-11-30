@@ -33,7 +33,8 @@ class MockEvents {
 export class TFolder {
   name: string;
   parent: TFolder | null = null;
-  constructor(public path: string) { this.name = path.split('/').at(-1) ?? ''; }
+  constructor(public path: string, private readonly entries: () => (TFile | TFolder)[]) { this.name = path.split('/').at(-1) ?? ''; }
+  get children(): (TFile | TFolder)[] { return this.entries().filter((entry) => entry.parent === this); }
 }
 
 export class TFile {
@@ -79,7 +80,7 @@ export class MockVault {
     const existing = this.entries.get(path);
     if (existing instanceof TFolder) return existing;
     if (existing) throw new Error(`Occupied: ${path}`);
-    const folder = new TFolder(path);
+    const folder = new TFolder(path, () => [...this.entries.values()]);
     const slash = path.lastIndexOf('/');
     folder.parent = slash < 0 ? null : this.seedFolder(path.slice(0, slash));
     this.entries.set(path, folder);
@@ -97,10 +98,11 @@ export class MockVault {
   getMarkdownFiles(): TFile[] { this.getMarkdownFilesCalls++; return [...this.entries.values()].filter((file): file is TFile => file instanceof TFile && file.extension === 'md'); }
   getFiles(): TFile[] { return [...this.entries.values()].filter((file): file is TFile => file instanceof TFile); }
   getAllFolders(): TFolder[] { return [...this.entries.values()].filter((entry): entry is TFolder => entry instanceof TFolder); }
-  async createFolder(path: string): Promise<void> {
+  async createFolder(path: string): Promise<TFolder> {
     if (this.entries.has(path)) throw new Error(`Occupied: ${path}`);
-    this.seedFolder(path);
+    const folder = this.seedFolder(path);
     this.createdPaths.push(path);
+    return folder;
   }
   async create(path: string, content: string, options?: { ctime?: number; mtime?: number }): Promise<TFile> {
     if (this.failCreates > 0) { this.failCreates--; throw new Error('Simulated vault write failure'); }

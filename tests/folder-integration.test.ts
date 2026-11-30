@@ -189,7 +189,7 @@ test('onboarding retries partial directory creation and failed mapping writes wi
   const patch = { projectFolder: 'Work/Projects' };
   app.vault.createFolder = async (path) => {
     if (path === 'Work/Projects') throw new Error('Folder write failed');
-    await createFolder(path);
+    return createFolder(path);
   };
   await assert.rejects(plugin.setupOnboardingVault(patch, false), /Folder write failed/);
   assert.deepEqual(app.vault.createdPaths, ['00-Inbox', 'Work']);

@@ -92,6 +92,9 @@ class PromptModal extends Modal {
 }
 
 function uid(): string { return crypto.randomUUID(); }
+function newNoteContent(title: string, body: string, fields: Record<string, unknown>): string {
+  return `---\n${stringifyYaml(fields)}---\n\n# ${title}\n\n${body.trim()}\n`;
+}
 type LocalSettingsPatch = Partial<Pick<Settings, 'autoOpen' | 'focusMinutes' | 'taskOverviewPath' | 'wideByDefault'>>;
 type SecretAccess = { getSecret(id: string): string | null; setSecret(id: string, value: string): void };
 
@@ -142,6 +145,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private activityTimer: number | undefined;
   private watchedWindows = new WeakSet<Window>();
   private quickAdds = new Set<QuickAddModal>();
+  private readonly retryableProjectFolders = new WeakMap<TFolder, string>();
   private notePrompts = new Set<PromptModal>();
   private immersiveCapture?: ImmersiveCapture;
   private noteImmersion?: NoteImmersion;
@@ -1247,7 +1251,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       body = rebaseMarkdownLinks(body, source.path, path,
         (link, from) => this.app.metadataCache.getFirstLinkpathDest(link, from)?.path ?? null, { sourceLocalAnchors: true });
     }
-    const content = `---\n${stringifyYaml(fields)}---\n\n# ${title}\n\n${body.trim()}\n`;
+    const content = newNoteContent(title, body, fields);
     try { return await this.app.vault.create(path, content); }
     catch (error) {
       if (fields.tangrow_kind !== 'card') throw error;
@@ -1383,24 +1387,51 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     try { await this.openNote(file.path); }
     catch (error) { new Notice(this.t('Note saved at {path}. Could not open it. {error}', { path: file.path, error: this.error(error) })); }
   }
+  private projectFilingFolder(folder: string): string {
+    if (!workbenchPathIncluded(this.settings)(folder)) throw new Error('Choose a project folder outside the archive and companion folders.');
+    return folder;
+  }
+  private async createNewProject(title: string, body: string, projectType?: string): Promise<TFile> {
+    title = safeTitle(title);
+    const root = safeFolder(this.settings.projectFolder);
+    const folderPath = this.projectFilingFolder(`${root}/${title}`);
+    const existing = this.app.vault.getAbstractFileByPath(folderPath);
+    if (existing && (!(existing instanceof TFolder) || this.retryableProjectFolders.get(existing) !== folderPath)) {
+      throw new Error('This project folder already exists. Choose it from the existing project list.');
+    }
+    if (!existing) await this.ensureFolder(root);
+    const folder = existing ?? await this.app.vault.createFolder(folderPath);
+    this.retryableProjectFolders.delete(folder);
+    if (this.app.vault.getAbstractFileByPath(folderPath) !== folder || folder.children.length) {
+      throw new Error('This project folder already exists. Choose it from the existing project list.');
+    }
+
+    const path = `${folderPath}/${title}.md`;
+    const type = readProjectType(projectType);
+    const content = newNoteContent(title, body, {
+      tangrow_kind: 'project', tangrow_status: 'open', created: dateTime().format('YYYY-MM-DDTHH:mm:ssZ'),
+      ...(type ? { tangrow_project_type: type } : {})
+    });
+    try { return await this.app.vault.create(path, content); }
+    catch (error) {
+      const written = this.app.vault.getAbstractFileByPath(path);
+      if (written instanceof TFile && written.parent === folder && await this.app.vault.read(written).catch(() => null) === content) return written;
+      // A failed write may leave a newly created directory for this project.
+      if (this.app.vault.getAbstractFileByPath(folderPath) === folder && !folder.children.length) this.retryableProjectFolders.set(folder, folderPath);
+      throw error;
+    }
+  }
   async createNote(kind: NoteKind, title: string, projectFolder?: string, body = '', projectType?: string): Promise<void> {
     if (kind === 'card') return this.createCard(title, body);
     const file = await this.exclusive(() => {
       let folder = this.settings.inboxFolder;
-      let type: string | null = null;
       if (kind === 'project') {
+        if (!projectFolder) return this.createNewProject(title, body, projectType);
         const root = safeFolder(this.settings.projectFolder);
-        folder = projectFolder ? safeFolder(projectFolder) : `${root}/${safeTitle(title)}`;
-        if (!workbenchPathIncluded(this.settings)(folder)) throw new Error('Choose a project folder outside the archive and companion folders.');
-        if (projectFolder) {
-          if (!inFolder(folder, root) || !(this.app.vault.getAbstractFileByPath(folder) instanceof TFolder)) throw new Error('Choose an existing project subfolder.');
-        } else {
-          if (this.app.vault.getAbstractFileByPath(folder)) throw new Error('This project folder already exists. Choose it from the existing project list.');
-          type = readProjectType(projectType);
-        }
+        folder = this.projectFilingFolder(safeFolder(projectFolder));
+        if (!inFolder(folder, root) || !(this.app.vault.getAbstractFileByPath(folder) instanceof TFolder)) throw new Error('Choose an existing project subfolder.');
       }
-      return this.createUnique(folder, title, body, { tangrow_kind: kind, tangrow_status: 'open', created: dateTime().format('YYYY-MM-DDTHH:mm:ssZ'),
-        ...(type ? { tangrow_project_type: type } : {}) });
+      return this.createUnique(folder, title, body, { tangrow_kind: kind, tangrow_status: 'open', created: dateTime().format('YYYY-MM-DDTHH:mm:ssZ') });
     });
     if (kind === 'project' && this.alive) this.notify();
     await this.openCreatedNote(file);
