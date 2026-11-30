@@ -3701,6 +3701,124 @@ test('Escape in a composing capture synchronizes the latest committed text from 
   });
 });
 
+for (const revert of [false, true]) {
+  test(`a capture composition preserves itself and newer shared edits (shared text reverted: ${revert})`, async () => {
+    await withWindow(async timers => {
+      const { app, plugin } = createPlugin();
+      plugin.settings.language = 'en';
+      const composing = new harness.CapturePanel(plugin, revert ? 'immersive' : 'window');
+      const other = new harness.CapturePanel(plugin, revert ? 'today' : 'sidebar');
+      const root = new GateElement();
+      const original = 'Original text';
+      const confirmed = 'Original text 中文';
+      const newer = 'An edit in the other view';
+      plugin.saveComposer({ capture: original });
+      composing.mount(root);
+      other.mount(new GateElement());
+
+      try {
+        composing.editor.dispatchEvent(new Event('compositionstart'));
+        composing.editor.value = confirmed;
+        other.editor.value = newer;
+        other.editor.dispatchEvent(new Event('input'));
+        if (revert) {
+          other.editor.value = original;
+          other.editor.dispatchEvent(new Event('input'));
+          const previous = harness.compositionTiming.later;
+          harness.compositionTiming.later = nativeCompositionTiming;
+          try {
+            composing.editor.dispatchEvent(new Event('compositionend'));
+            const key = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', metaKey: true });
+            Object.defineProperty(key, 'target', { value: composing.editor });
+            window.dispatchEvent(key);
+            assert.equal(key.defaultPrevented, true);
+          } finally { harness.compositionTiming.later = previous; }
+        } else {
+          composing.editor.dispatchEvent(new Event('compositionend'));
+        }
+
+        const latest = revert ? original : newer;
+        assert.equal(plugin.loadComposer().capture, latest);
+        assert.equal(composing.editor.value, latest);
+        assert.equal(other.editor.value, latest);
+        assert.deepEqual(plugin.loadRecoveryDrafts().map(({ text }) => text), [confirmed]);
+        timers.flush();
+        await plugin.writes;
+        assert.deepEqual((plugin.savedData as { recoveryDrafts: RecoveryDraft[] }).recoveryDrafts.map(({ text }) => text), [confirmed]);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(captureFiles(app), []);
+
+        await recoverySection(root, confirmed).clickButton('Save to Inbox');
+        assert.equal(captureFiles(app).length, 1);
+        assert.ok(captureFiles(app)[0]?.content.endsWith(`\n\n${confirmed}\n`));
+        assert.equal(plugin.loadComposer().capture, latest);
+      } finally {
+        composing.destroy();
+        other.destroy();
+      }
+    });
+  });
+}
+
+for (const settlement of ['selection key release', 'settlement timer'] as const) {
+  test(`a capture shortcut after stale composition settled on ${settlement} leaves the new draft alone`, async t => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    t.mock.method(harness.compositionTiming, 'later', nativeCompositionTiming);
+
+    await withWindow(async timers => {
+      const { app, plugin } = createPlugin();
+      const popout = new harness.CapturePanel(plugin, 'window');
+      const sidebar = new harness.CapturePanel(plugin, 'sidebar');
+      const original = 'Old shared draft';
+      const confirmed = 'Old shared draft 中文';
+      const newer = 'New draft from the sidebar';
+      plugin.saveComposer({ capture: original });
+      popout.mount(new GateElement());
+      sidebar.mount(new GateElement());
+      const pressSaveShortcut = () => {
+        const key = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', metaKey: true });
+        Object.defineProperty(key, 'target', { value: popout.editor });
+        window.dispatchEvent(key);
+        assert.equal(key.defaultPrevented, true);
+      };
+
+      try {
+        popout.editor.dispatchEvent(new Event('compositionstart'));
+        sidebar.editor.value = newer;
+        sidebar.editor.dispatchEvent(new Event('input'));
+        popout.editor.dispatchEvent(Object.assign(new Event('keydown'), { key: ' ', code: 'Space', isComposing: true }));
+        popout.editor.value = confirmed;
+        popout.editor.dispatchEvent(new Event('compositionend'));
+        if (settlement === 'selection key release') {
+          popout.editor.dispatchEvent(Object.assign(new Event('keyup'), { key: ' ', code: 'Space', isComposing: false }));
+        } else timers.elapse(50);
+
+        assert.equal(popout.editor.value, newer);
+        assert.deepEqual(plugin.loadRecoveryDrafts().map(({ text }) => text), [confirmed]);
+        pressSaveShortcut();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(captureFiles(app), []);
+        timers.flush();
+        await plugin.writes;
+        const saved = plugin.savedData as { composer: ComposerState; recoveryDrafts: RecoveryDraft[] };
+        assert.equal(saved.composer.capture, newer);
+        assert.deepEqual(saved.recoveryDrafts.map(({ text }) => text), [confirmed]);
+
+        now += 1_000;
+        pressSaveShortcut();
+        await new Promise(resolve => setImmediate(resolve));
+        const files = captureFiles(app);
+        assert.equal(files.length, 1);
+        assert.ok(files[0]?.content.endsWith(`\n\n${newer}\n`));
+      } finally {
+        popout.destroy();
+        sidebar.destroy();
+      }
+    });
+  });
+}
+
 function openQuickAdd(plugin: TestPlugin, kind: QuickKind, text: string, source?: CardSource) {
   type KeyHandler = (event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>) => boolean | void;
   const modal = new harness.QuickAddModal(plugin, kind, text, source);
