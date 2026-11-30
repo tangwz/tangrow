@@ -3,6 +3,7 @@ import { hasValidSupportFolder } from './folders';
 import { hasConnectionAnnotations, readCaptureTaskSources, readKnowledgeRecord, type ResolveAnchor } from './knowledge-index';
 import { markdownStats, type MarkdownStats } from './markdown-stats';
 import { inFolder, safeFolder } from './model';
+import { resolveParaPropertyPath } from './para-membership';
 import type { ReportRecord } from './report-contract';
 import type { Settings } from './types';
 
@@ -139,6 +140,7 @@ export class ReportSource {
         links: resolved && typeof resolved === 'object' ? Object.keys(resolved[file.path] ?? {}) : undefined
       };
       const shouldRead = read(file, metadata);
+      if (statistics && shouldRead) record.linkedProjectPath = resolveParaPropertyPath(this.app.metadataCache, file, metadata?.frontmatter?.tangrow_project);
       const body = shouldRead ? await this.readBody(file) : null;
       if (metadata) record.knowledge = readKnowledgeRecord(this.app.metadataCache, file, metadata, body?.connectionLines, this.resolveAnchor);
       if (shouldRead && !body) {

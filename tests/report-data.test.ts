@@ -159,6 +159,27 @@ test('project and area entity totals count immediate folders including empty fol
   assert.equal(report.completion.areas.rate, 1);
 });
 
+test('project links respect report and workbench exclusions while preserving existing folder membership', () => {
+  const folder = '20-Project/Plan';
+  const project = record(`${folder}/Plan.md`);
+  const archived = record(`${folder}/Archive/Old.md`);
+  const hidden = record(`${folder}/Excluded/Hidden.md`);
+  const standalone = record('20-Project/Standalone.md');
+  const linked = { ...record('00-Inbox/Linked.md'), linkedProjectPath: standalone.path };
+  const rows = [project, archived, hidden, standalone, linked, linked,
+    { ...record(`${folder}/Archive/Outdated.md`), linkedProjectPath: standalone.path },
+    { ...record('00-Inbox/Excluded/Out of scope.md'), linkedProjectPath: project.path },
+    { ...record('00-Inbox/Links to archive.md'), linkedProjectPath: archived.path },
+    { ...record('00-Inbox/Links to excluded.md'), linkedProjectPath: hidden.path }
+  ];
+  const settings = { ...DEFAULT_SETTINGS, archiveFolder: `${folder}/Archive`, reportExcludedFolders: [`${folder}/Excluded`, '00-Inbox/Excluded'] };
+  const report = aggregateReport(rows, settings, NOW);
+  assert.deepEqual(report.projects.map(({ noteCount, noteSources }) => [noteCount, [...noteSources]]), [
+    [3, [[project.path, 'folder'], [archived.path, 'folder'], [`${folder}/Archive/Outdated.md`, 'folder']]],
+    [2, [[standalone.path, 'folder'], [linked.path, 'linked']]]
+  ]);
+});
+
 test('resource entries use configured direct folders and root notes once, preserving exclusions and archived notes', () => {
   const settings = {
     ...DEFAULT_SETTINGS,

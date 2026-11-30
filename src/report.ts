@@ -35,7 +35,7 @@ type FilterStatus = ReportStatus | 'cancelled' | 'all';
 type ResourceTab = 'items' | 'clips' | 'materials';
 type NoteTab = 'all' | 'cards' | 'drafts';
 type ReportDays = { from: string; to: string };
-type NoteLocation = { path: string; file?: boolean };
+type NoteLocation = { path: string; kind: 'folder' | 'file' | 'project' };
 interface PageSelection {
   resourceTab?: ResourceTab;
   noteTab?: NoteTab;
@@ -392,7 +392,7 @@ export class TangrowReport extends ItemView {
     this.completion(clips, data.completion.clips);
     this.gain(clips, data.gains90.clips, 'resources', { resourceTab: 'clips' });
     const resources = this.metric(inventory, 'Resource entries', data.resources.length, 'library', () => this.selectPage('resources'));
-    const location = { path: this.host.settings.resourcesFolder };
+    const location: NoteLocation = { path: this.host.settings.resourcesFolder, kind: 'folder' };
     this.countLink(this.detail(resources, ''), this.t('{count} resource notes', { count: this.number(data.counts.resourceNotes) }), 'Resource notes', () => this.selectPage('notes', { location }));
     this.gain(resources, data.gains90.resourceNotes, 'notes', { location });
     this.metric(inventory, 'Manuscripts', data.counts.drafts, 'file-pen-line', () => {
@@ -675,7 +675,7 @@ export class TangrowReport extends ItemView {
   private renderScope(parent: HTMLElement): void {
     if (!this.dates && !this.location) return;
     const scope = parent.createDiv({ cls: 'tangrow-report-scope' });
-    if (this.location) this.caption(scope, 'Location: {path}', { path: this.location.path });
+    if (this.location) this.caption(scope, this.location.kind === 'project' ? 'Project: {path}' : 'Location: {path}', { path: this.location.path });
     if (this.dates) {
       const { from, to } = this.dates;
       if (from === to) {
@@ -797,7 +797,7 @@ export class TangrowReport extends ItemView {
       button.disabled = !entity.notePath;
       if (!entity.notePath) setTooltip(button, this.t('No canonical note available'));
       this.entityStatus(row.createEl('td'), entity, kind);
-      this.renderMemberCount(row, entity);
+      this.renderMemberCount(row, entity, kind === 'projects' ? 'project' : undefined);
       row.createEl('td', { text: this.date(entity.created) });
       row.createEl('td', { text: entity.path });
     }
@@ -822,8 +822,12 @@ export class TangrowReport extends ItemView {
       this.caption(panel, 'Link indexing is still in progress; orphan results may change.');
     } else {
       const orphans = new Set(data.orphanNotes.map((note) => note.path));
+      const location = this.location;
+      const projectNotes = location?.kind === 'project' ? data.projects.find((project) => project.path === location.path)?.noteSources : undefined;
       const records = data.notes.filter((note) => {
-        if (this.location && (this.location.file ? note.path !== this.location.path : !inFolder(note.path, this.location.path))) return false;
+        if (location?.kind === 'project' && !projectNotes?.has(note.path)) return false;
+        if (location?.kind === 'file' && note.path !== location.path) return false;
+        if (location?.kind === 'folder' && !inFolder(note.path, location.path)) return false;
         if (this.statusFilter !== 'all' && reportRecordStatus(note) !== this.statusFilter || !this.matches(note.name, note.path)) return false;
         const journalDay = this.noteRole === 'journals' ? reportJournalDay(note, this.host.settings) : null;
         if (this.dates && !this.matchesDay(this.noteRole === 'journals' ? journalDay : reportTrendDay(note, this.noteRole === 'captures' ? 'captures' : 'notes', snapshot.generatedAt))) return false;
@@ -838,7 +842,9 @@ export class TangrowReport extends ItemView {
       const body = this.table(panel, ['Name', 'Status', 'Words', 'Characters', this.noteRole === 'journals' ? 'Journal date' : 'Created', 'Modified', 'Location'], 'Notes');
       for (const note of this.paginate(panel, records)) {
         const row = body.createEl('tr');
-        this.control(row.createEl('td'), note.name, 'file-text', () => this.host.openNote(note.path), undefined, true).dataset.reportFocus = `note-${note.path}`;
+        const name = row.createEl('td');
+        this.control(name, note.name, 'file-text', () => this.host.openNote(note.path), undefined, true).dataset.reportFocus = `note-${note.path}`;
+        if (projectNotes?.get(note.path) === 'linked') name.createDiv().createSpan({ cls: 'tangrow-report-status', text: this.t('Linked note') });
         this.noteStatus(row.createEl('td'), note);
         row.createEl('td', { text: note.wordCount === undefined ? this.t('Unknown') : this.number(note.wordCount) });
         row.createEl('td', { text: note.characterCount === undefined ? this.t('Unknown') : this.number(note.characterCount) });
@@ -927,14 +933,16 @@ export class TangrowReport extends ItemView {
     }
   }
 
-  private renderMemberCount(row: HTMLTableRowElement, entry: Pick<ReportEntity, 'path' | 'notePath' | 'noteCount'>): void {
+  private renderMemberCount(row: HTMLTableRowElement, entry: Pick<ReportEntity, 'path' | 'notePath' | 'noteCount'>,
+    kind: NoteLocation['kind'] = entry.notePath === entry.path ? 'file' : 'folder'): void {
     const count = this.number(entry.noteCount);
     const cell = row.createEl('td', entry.noteCount ? undefined : { text: count });
     if (!entry.noteCount) return;
-    const location = { path: entry.path, file: entry.notePath === entry.path };
+    const location = { path: entry.path, kind };
     const link = this.countLink(cell, count, 'Note count', () => this.selectPage('notes', { location }));
     link.dataset.reportFocus = `note-count-${entry.path}`;
-    link.setAttribute('aria-label', this.t('{count} notes in {path}', { count, path: entry.path }));
+    const label = kind === 'project' ? '{count} notes belonging to project {path}' : '{count} notes in {path}';
+    link.setAttribute('aria-label', this.t(label, { count, path: entry.path }));
   }
 
   private renderSubtabs<T extends string>(parent: HTMLElement, scope: string, label: string, choices: Array<{ id: T; label: string; count?: number }>, current: T, select: (tab: T) => void): HTMLElement {

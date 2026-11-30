@@ -36,7 +36,8 @@ import { addEditingActivity, createActivityState, normalizeActivityState, summar
 import { ReportSource } from './report-source';
 import { captureWritingNavigation } from './writing-navigation';
 import { aggregateReport } from './report-data';
-import { buildWorkbenchPara, hasProjectMetadataValue, projectMetadataOwner, readProjectType, workbenchPathIncluded, type ProjectNoteProperty, type WorkbenchArea,
+import { resolveParaPropertyPath, workbenchPathIncluded } from './para-membership';
+import { buildWorkbenchPara, hasProjectMetadataValue, projectMetadataOwner, readProjectType, type ProjectNoteProperty, type WorkbenchArea,
   type WorkbenchLinkCandidate, type WorkbenchParaData, type WorkbenchProject, type WorkbenchProjectRecord, type WorkbenchProjectTaskSource,
   type WorkbenchProjectType } from './project-workbench-data';
 import { canonicalEntityNotes, reportStatusSource } from './report-metrics';
@@ -762,12 +763,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!included(file.path)) continue;
       const cache = metadata.getFileCache(file);
       const frontmatter = cache?.frontmatter;
-      const propertyLink = (value: unknown): string | undefined => typeof value === 'string' ? resolvePropertyLink(metadata, file, value)?.path ?? undefined : undefined;
       const kind = frontmatter?.tangrow_kind;
       const knowledge = cache && (kind === undefined || kind === 'note') && (frontmatter?.tangrow_sources || frontmatter?.tangrow_capture_action_id)
         ? readKnowledgeRecord(metadata, file, cache) : undefined;
       records.push({ path: file.path, name: file.basename, created: file.stat.ctime, modified: file.stat.mtime, frontmatter, knowledge,
-        tags: cache?.tags?.map((entry) => entry.tag), linkedProjectPath: propertyLink(frontmatter?.tangrow_project), linkedAreaPath: propertyLink(frontmatter?.tangrow_area) });
+        tags: cache?.tags?.map((entry) => entry.tag), linkedProjectPath: resolveParaPropertyPath(metadata, file, frontmatter?.tangrow_project),
+        linkedAreaPath: resolveParaPropertyPath(metadata, file, frontmatter?.tangrow_area) });
       for (const item of cache?.listItems ?? []) {
         if (item.task !== 'x' && item.task !== 'X') continue;
         const line = item.position.start.line;

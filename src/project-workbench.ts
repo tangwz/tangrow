@@ -327,6 +327,11 @@ export class ProjectWorkbench {
     }
     const input = this.renderTasks(parent, project, today, 'project');
     this.renderReferences(parent, project);
+    if (project.linkedCaptures.length) {
+      const captures = parent.createEl('section');
+      this.ui.sectionHeading(captures, 'Linked captures');
+      for (const capture of project.linkedCaptures) this.noteRow(captures, capture, this.ui.t('Capture'), 'inbox', 'project-capture');
+    }
     this.renderArchive(parent, project);
     return input;
   }
