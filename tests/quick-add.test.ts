@@ -180,6 +180,37 @@ test('manually entered project bodies are saved while title-only projects still 
   }
 });
 
+for (const [scenario, kind, body, projectFolder, expectedPath] of [
+  ['a title-only note', 'note', '', '', '00-Inbox/Launch.md'],
+  ['a note with a body', 'note', 'Body text', '', '00-Inbox/Launch.md'],
+  ['a new project', 'project', 'Body text', '', '20-Project/Launch/Launch.md'],
+  ['a note in an existing project', 'project', 'Body text', '20-Project/Existing', '20-Project/Existing/Launch.md']
+] as const) {
+  test(`Quick Add finishes saving ${scenario} when the workspace cannot open it`, async () => {
+    const { app, dialog, isClosed } = setup(`Launch\n${body}`, kind);
+    if (projectFolder) {
+      app.vault.seedFolder(projectFolder);
+      dialog.render();
+      const select = dialog.contentEl.querySelector('select')!;
+      select.value = projectFolder;
+      select.dispatchEvent(new Event('change'));
+    }
+    app.workspace.setNavigationLeaf({
+      view: { getViewType: () => 'markdown' },
+      openFile: async () => { throw new Error('Navigation unavailable'); }
+    });
+
+    await dialog.save();
+
+    const files = app.vault.getMarkdownFiles();
+    assert.deepEqual(files.map((file) => file.path), [expectedPath]);
+    assert.ok(files[0]!.content.endsWith(`# Launch\n\n${body}\n`));
+    assert.equal(dialog.text, '');
+    assert.equal(isClosed(), true);
+    assert.equal(harness.notices.at(-1), `Note saved at ${expectedPath}. Could not open it. Navigation unavailable`);
+  });
+}
+
 test('a project suggestion without a title preserves the source heading and body', async () => {
   const { app, plugin, dialog } = setup(SOURCE);
   plugin.suggestCapture = async () => ({ kind: 'project', title: '', due: null, project: null, reason: 'Project material' });

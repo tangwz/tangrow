@@ -1354,6 +1354,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const leaf = useNewTab ? this.app.workspace.getLeaf('tab') : candidate;
     await leaf.openFile(file, { active: true, eState: line === undefined ? undefined : { line } });
   }
+  private async openCreatedNote(file: TFile): Promise<void> {
+    try { await this.openNote(file.path); }
+    catch (error) { new Notice(this.t('Note saved at {path}. Could not open it. {error}', { path: file.path, error: this.error(error) })); }
+  }
   async createNote(kind: NoteKind, title: string, projectFolder?: string, body = '', projectType?: string): Promise<void> {
     if (kind === 'card') return this.createCard(title, body);
     const file = await this.exclusive(() => {
@@ -1374,7 +1378,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         ...(type ? { tangrow_project_type: type } : {}) });
     });
     if (kind === 'project' && this.alive) this.notify();
-    await this.openNote(file.path);
+    await this.openCreatedNote(file);
   }
   async createCard(title: string, body: string, source?: CardSource): Promise<void> {
     const file = await this.exclusive(async () => {
@@ -1423,7 +1427,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   async createNoteWithBody(title: string, body: string): Promise<void> {
     const file = await this.exclusive(() => this.createUnique(this.settings.inboxFolder, title, body, { tangrow_kind: 'note', tangrow_status: 'open', created: dateTime().format('YYYY-MM-DDTHH:mm:ssZ') }));
-    await this.openNote(file.path);
+    await this.openCreatedNote(file);
   }
   private workbenchEntity(path: string, root: string, error: string): TFile | TFolder {
     const entry = this.app.vault.getAbstractFileByPath(path);
