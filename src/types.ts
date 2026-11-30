@@ -5,7 +5,7 @@ import type { CardReviewQueue } from './card-review';
 import type { JournalPeriod } from './periodic-notes';
 import type { WorkbenchArea, WorkbenchLinkCandidate, WorkbenchProject, WorkbenchProjectType } from './project-workbench-data';
 import type { CaptureSuggestion, QuickKind } from './ai';
-import type { RecoveryDraft, RecoveryLabel } from './draft-submissions';
+import type { DraftSubmission, RecoveryDraft, RecoveryLabel } from './draft-submissions';
 import type { AgentStatus, WorkflowId, WorkflowRun } from './claudian';
 
 export type Locale = 'zh-CN' | 'en';
@@ -168,11 +168,11 @@ export interface SidebarHost {
   installAgentSkills(): Promise<void>;
   createNoteWithBody(title: string, body: string): Promise<void>;
   openAiGuide(): Promise<void>;
-  capture(text: string): Promise<void>;
+  capture(text: string, submission?: DraftSubmission): Promise<void>;
   submitCaptureDraft(rescue?: boolean): Promise<void>;
   loadRecoveryDrafts(): (RecoveryDraft & { saving: boolean })[];
   subscribeRecoveryDrafts(listener: () => void): () => void;
-  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving?: boolean): void | Promise<void>;
+  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving?: boolean, submission?: DraftSubmission | null): void | Promise<void>;
   submitRecoveryDraft(id: string): Promise<void>;
   discardRecoveryDraft(id: string): void;
   openCaptureWindow(): Promise<void>;
