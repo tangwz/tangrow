@@ -1,3 +1,5 @@
+import type { MetadataCache, TFile } from 'obsidian';
+
 interface Destination { start: number; end: number; after: number }
 interface RebaseOptions { sourceLocalAnchors?: boolean }
 type ResolveLink = (linkpath: string, sourcePath: string) => string | null;
@@ -53,6 +55,16 @@ export function newNoteCollisionWikiTarget(source: { basename: string; path: str
   const newBasename = newNotePath.slice(newNotePath.lastIndexOf('/') + 1, -3);
   if (source.basename.normalize('NFC').toLowerCase() !== newBasename.normalize('NFC').toLowerCase()) return null;
   return source.path.includes('/') ? source.path.slice(0, -3) : `${'../'.repeat(newNotePath.split('/').length - 1)}${source.basename}`;
+}
+
+/** Obsidian indexes and rename-updates wikilinks in properties regardless of the body link preference. */
+export function propertyWikiLink(metadata: MetadataCache, file: TFile, sourcePath: string, anchor = ''): string {
+  return `[[${metadata.fileToLinktext(file, sourcePath)}${anchor}]]`;
+}
+
+export function newNotePropertyWikiLink(metadata: MetadataCache, file: TFile, newNotePath: string, anchor = ''): string {
+  const target = newNoteCollisionWikiTarget(file, newNotePath);
+  return target === null ? propertyWikiLink(metadata, file, newNotePath, anchor) : `[[${target}${anchor}]]`;
 }
 
 function relativeDestination(link: string, sourcePath: string, targetPath: string, resolve?: ResolveLink): string {

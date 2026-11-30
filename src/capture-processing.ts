@@ -1,7 +1,7 @@
 import { getFrontMatterInfo, parseYaml, stringifyYaml, TFile, TFolder, type App } from 'obsidian';
 import { inFolder, safeFolder, safeTitle } from './model';
 import { hasValidSupportFolder } from './folders';
-import { newNoteCollisionWikiTarget, rebaseMarkdownLinks } from './markdown-links';
+import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from './markdown-links';
 import { collectReportEntities, collectReportResources } from './report-metrics';
 import type { CaptureFilingDestination, CaptureRequest, Settings } from './types';
 
@@ -135,7 +135,7 @@ function taskLink(app: App, file: TFile, target: string, invalid: string): strin
 }
 
 function projectLink(app: App, project: TFile, target: string, action: CaptureJob['action']): string {
-  if (action === 'note') return app.fileManager.generateMarkdownLink(project, target);
+  if (action === 'note') return newNotePropertyWikiLink(app.metadataCache, project, target);
   return taskLink(app, project, target, 'Choose an existing project note.');
 }
 async function ensureFolder(app: App, folder: string): Promise<void> {
@@ -188,10 +188,8 @@ async function createResult(app: App, source: TFile, job: CaptureJob, resume: bo
   const info = getFrontMatterInfo(content);
   const body = rebaseMarkdownLinks(info.exists ? content.slice(info.contentStart) : content, source.path, job.target,
     (linkpath, sourcePath) => app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)?.path ?? null);
-  const collisionTarget = newNoteCollisionWikiTarget(source, job.target);
-  const sourceLink = collisionTarget === null ? app.fileManager.generateMarkdownLink(source, job.target) : `[[${collisionTarget}]]`;
   const fields = {
-    tangrow_kind: 'note', created: new Date().toISOString(), tangrow_source: sourceLink,
+    tangrow_kind: 'note', created: new Date().toISOString(), tangrow_source: newNotePropertyWikiLink(app.metadataCache, source, job.target),
     tangrow_capture_action_id: job.id, ...(job.project ? { tangrow_project: job.project } : {})
   };
   const folder = containingFolder(job.target);
@@ -216,14 +214,17 @@ export async function processCapturedNote(app: App, settings: Settings, path: st
   let job = readJob(fields[JOB_FIELD]);
   const resume = job !== null;
   if (job && request.action !== 'resume') {
-    const project = (request.action === 'note' || request.action === 'task') && request.projectPath
-      ? projectLink(app, projectFile(app, settings, request.projectPath, source), job.target, request.action) : undefined;
+    if (request.action !== 'note' && request.action !== 'task') throw new Error('Continue the unfinished capture action first.');
+    const project = request.projectPath ? projectFile(app, settings, request.projectPath, source) : undefined;
+    // Existing note receipts can contain the host's previous Markdown or wikilink rendering.
+    const projectMatches = project ? job.project === projectLink(app, project, job.target, request.action)
+      || (request.action === 'note' && job.project === app.fileManager.generateMarkdownLink(project, job.target)) : job.project === undefined;
     const area = request.action === 'task' && request.areaPath
       ? taskLink(app, areaFile(app, settings, request.areaPath, source), job.target, 'Choose an existing area note.') : undefined;
     const destination = request.action === 'note' ? request.destination : undefined;
-    if ((request.action !== 'note' && request.action !== 'task') || request.action !== job.action
+    if (request.action !== job.action
       || (request.action === 'note' ? safeTitle(request.title) : taskTitle(request.title)) !== job.title
-      || project !== job.project || area !== job.area
+      || !projectMatches || area !== job.area
       || destination?.kind !== job.destination?.kind || destination?.path !== job.destination?.path) throw new Error('Continue the unfinished capture action first.');
   }
   if (!job && request.action === 'resume') throw new Error('There is no unfinished capture action.');
@@ -240,7 +241,7 @@ export async function processCapturedNote(app: App, settings: Settings, path: st
         if (request.action === 'pending') { delete latest.tangrow_processed_at; return; }
         if (captureIsProcessed(latest)) return;
         if (project) {
-          latest.tangrow_project = app.fileManager.generateMarkdownLink(project, source.path);
+          latest.tangrow_project = propertyWikiLink(app.metadataCache, project, source.path);
           latest[RESULT_FIELD] = latest.tangrow_project;
         }
         latest.tangrow_processed_at = new Date().toISOString();
@@ -276,7 +277,7 @@ export async function processCapturedNote(app: App, settings: Settings, path: st
     assertCapture(latest);
     if (captureIsProcessed(latest) && !latest[JOB_FIELD]) return;
     if (readJob(latest[JOB_FIELD])?.id !== completed.id) throw new Error('The capture action changed. Review the source note before retrying.');
-    latest[RESULT_FIELD] = app.fileManager.generateMarkdownLink(result, source.path);
+    latest[RESULT_FIELD] = propertyWikiLink(app.metadataCache, result, source.path);
     latest.tangrow_processed_at = new Date().toISOString();
     delete latest[JOB_FIELD];
   });

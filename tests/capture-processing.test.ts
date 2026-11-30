@@ -49,6 +49,7 @@ function fields(file: MockFile): Record<string, unknown> {
 }
 function body(file: MockFile): string { return file.content.slice(harness.getFrontMatterInfo(file.content).contentStart); }
 function notes(app: MockApp): MockFile[] { return app.vault.getMarkdownFiles().filter((file) => fields(file).tangrow_capture_action_id); }
+function wikiLink(path: string): string { return `[[${path.replace(/\.md$/u, '')}]]`; }
 
 async function assertTaskOwnershipAndProvenance(
   app: MockApp, plugin: TestPlugin, overview: MockFile, source: MockFile, association: MockFile, role: 'project' | 'area'
@@ -88,8 +89,8 @@ test('turning a capture into a note preserves the source body and unknown proper
   assert.equal(body(source), originalBody);
   assert.deepEqual(fields(source).custom, ['preserve', 'these']);
   assert.equal(fields(source).tangrow_status, 'active');
-  assert.equal(fields(result).tangrow_source, `[[${source.path}]]`);
-  assert.equal(fields(source).tangrow_capture_result, `[[${result.path}]]`);
+  assert.equal(fields(result).tangrow_source, wikiLink(source.path));
+  assert.equal(fields(source).tangrow_capture_result, wikiLink(result.path));
   assert.equal(fields(source).tangrow_capture_processing, undefined);
   assert.ok(Number.isFinite(Date.parse(String(fields(source).tangrow_processed_at))));
   assert.equal(plugin.snapshot().captures[0]?.processed, true);
@@ -103,9 +104,25 @@ test('a converted note can use an existing project directory without changing th
   await plugin.processCapture(source.path, { action: 'note', title: 'Launch insight', projectPath: project.path });
   const result = notes(app)[0]!;
   assert.equal(result.path, '20-Project/Launch/Launch insight.md');
-  assert.equal(fields(result).tangrow_project, `[[${project.path}]]`);
+  assert.equal(fields(result).tangrow_project, wikiLink(project.path));
   assert.equal(project.content, '# Project content stays.\n');
   assert.equal(source.path, '00-Inbox/Capture.md');
+});
+
+test('note and project actions use property wikilinks when the host prefers Markdown links', async () => {
+  const { app, plugin, source } = setup();
+  const project = app.vault.seedFile('20-Project/Launch/Launch.md', '# Launch');
+  app.fileManager.generateMarkdownLink = (file) => `[${file.basename}](${file.path})`;
+  await plugin.processCapture(source.path, { action: 'note', title: 'Launch insight', projectPath: project.path });
+  const result = notes(app)[0]!;
+  assert.equal(fields(result).tangrow_project, '[[20-Project/Launch/Launch]]');
+  assert.equal(fields(result).tangrow_source, '[[00-Inbox/Capture]]');
+  assert.equal(fields(source).tangrow_capture_result, '[[20-Project/Launch/Launch insight]]');
+
+  await plugin.processCapture(source.path, { action: 'pending' });
+  await plugin.processCapture(source.path, { action: 'project', projectPath: project.path });
+  assert.equal(fields(source).tangrow_project, '[[20-Project/Launch/Launch]]');
+  assert.equal(fields(source).tangrow_capture_result, '[[20-Project/Launch/Launch]]');
 });
 
 test('project conversion rebases relative Markdown links and images without changing the source body', async () => {
@@ -138,6 +155,26 @@ test('a resumed project conversion rebases the current body only once', async ()
   assert.equal(body(source), original);
   await plugin.processCapture(source.path, { action: 'resume' });
   assert.equal(notes(app).length, 1);
+});
+
+test('a matching retry continues an older note receipt with a Markdown project link', async () => {
+  const { app, plugin, source } = setup();
+  const project = app.vault.seedFile('20-Project/Launch/Launch.md', '# Launch');
+  const legacyLink = '[Launch](Launch.md)';
+  app.fileManager.generateMarkdownLink = (file) => `[${file.basename}](${file.name})`;
+  const request: CaptureRequest = { action: 'note', title: 'Retry insight', projectPath: project.path };
+  app.vault.failCreates = 1;
+  await assert.rejects(plugin.processCapture(source.path, request), /write failure/);
+  await app.fileManager.processFrontMatter(source, (fields) => {
+    (fields.tangrow_capture_processing as { project: string }).project = legacyLink;
+  });
+
+  await plugin.processCapture(source.path, request);
+  const result = notes(app)[0]!;
+  assert.equal(fields(result).tangrow_project, legacyLink);
+  assert.equal(fields(result).tangrow_source, wikiLink(source.path));
+  assert.equal(fields(source).tangrow_capture_result, wikiLink(result.path));
+  assert.equal(fields(source).tangrow_capture_processing, undefined);
 });
 
 test('project conversion respects Obsidian vault-root and shortest-path resolution', async () => {
@@ -187,8 +224,17 @@ test('task conversion appends a single checkbox and source link without rewritin
   assert.equal((overview.content.match(/^- \[ \]/gm) ?? []).length, 1);
   assert.ok(overview.content.includes(`Follow up on the idea [[${source.path}]]`));
   assert.match(overview.content, /<!-- tangrow-capture:[\da-f-]+ -->/);
-  assert.equal(fields(source).tangrow_capture_result, `[[${overview.path}]]`);
+  assert.equal(fields(source).tangrow_capture_result, wikiLink(overview.path));
   assert.equal(app.vault.getMarkdownFiles().length, 2);
+});
+
+test('a task body honors the Markdown link preference while its result property uses a wikilink', async () => {
+  const { app, plugin, source } = setup();
+  const overview = app.vault.seedFile(plugin.settings.taskOverviewPath, '# Existing tasks\n');
+  app.fileManager.generateMarkdownLink = (file) => `[${file.basename}](${file.path})`;
+  await plugin.processCapture(source.path, { action: 'task', title: 'Follow up' });
+  assert.ok(overview.content.includes(`- [ ] Follow up [Capture](${source.path}) <!-- tangrow-capture:`));
+  assert.equal(fields(source).tangrow_capture_result, '[[10-Life(Meta)/12-Tasks]]');
 });
 
 test('task conversion keeps the selected project link through an interrupted operation', async () => {
@@ -229,8 +275,8 @@ test('PARA filing creates only a new note in an existing area or resource folder
     assert.equal(path, `${folder}/Keep this.md`);
     assert.deepEqual(app.vault.createdPaths, [path]);
     assert.equal(body(source), original);
-    assert.equal(fields(source).tangrow_capture_result, `[[${path}]]`);
-    assert.equal(fields(notes(app)[0]!).tangrow_source, `[[${source.path}]]`);
+    assert.equal(fields(source).tangrow_capture_result, wikiLink(`${folder}/Keep this.md`));
+    assert.equal(fields(notes(app)[0]!).tangrow_source, wikiLink(source.path));
     assert.equal(fields(notes(app)[0]!).tangrow_project, undefined);
   }
 });
@@ -240,9 +286,9 @@ test('same-title PARA filing links the result back to the original capture', asy
   const original = body(source);
   const folder = app.vault.seedFolder(`${plugin.settings.resourcesFolder}/Research`);
   const resultPath = `${folder.path}/${source.basename}.md`;
-  const hostLink = app.fileManager.generateMarkdownLink;
-  app.fileManager.generateMarkdownLink = (file, from) => file === source && from === resultPath
-    ? `[[${file.basename}]]` : hostLink(file, from);
+  const hostLink = app.metadataCache.fileToLinktext;
+  app.metadataCache.fileToLinktext = (file, from) => file === source && from === resultPath
+    ? file.basename : hostLink(file, from);
 
   const path = await plugin.processCapture(source.path, {
     action: 'note', title: source.basename, destination: { kind: 'resource', path: folder.path }
@@ -252,7 +298,7 @@ test('same-title PARA filing links the result back to the original capture', asy
   assert.equal(path, resultPath);
   assert.equal(result.path, resultPath);
   assert.equal(fields(result).tangrow_source, '[[00-Inbox/Capture]]');
-  assert.equal(fields(source).tangrow_capture_result, `[[${resultPath}]]`);
+  assert.equal(fields(source).tangrow_capture_result, wikiLink(resultPath));
   assert.equal(fields(source).tangrow_capture_processing, undefined);
   assert.equal(body(source), original);
   assert.deepEqual(app.vault.createdPaths, [resultPath]);
@@ -336,7 +382,7 @@ test('linking a project and marking processed only update the selected capture p
     assert.equal(body(source), original);
     assert.equal(project.content, '# Existing project.');
     assert.deepEqual(fields(source).custom, ['preserve', 'these']);
-    assert.equal(fields(source).tangrow_project, action === 'project' ? `[[${project.path}]]` : undefined);
+    assert.equal(fields(source).tangrow_project, action === 'project' ? wikiLink(project.path) : undefined);
     assert.equal(plugin.snapshot().captures[0]?.processed, true);
     assert.deepEqual(app.vault.createdPaths, []);
   }
@@ -373,7 +419,7 @@ test('restoring pending status preserves the converted note and source provenanc
   assert.equal(plugin.snapshot().captures[0]?.processed, false);
   assert.equal(result.content, content);
   assert.equal(body(source), sourceBody);
-  assert.equal(fields(source).tangrow_capture_result, `[[${result.path}]]`);
+  assert.equal(fields(source).tangrow_capture_result, wikiLink(result.path));
   assert.equal(notes(app).length, 1);
 });
 
@@ -433,7 +479,7 @@ for (const action of ['note', 'task', 'filing'] as const) {
     const recoveredSource = freshApp.vault.getAbstractFileByPath(source.path) as MockFile;
     const recoveredResult = freshApp.vault.getAbstractFileByPath(`Moved/${result.name}`) as MockFile;
     assert.equal(recoveredResult.content, savedContent);
-    assert.equal(fields(recoveredSource).tangrow_capture_result, `[[Moved/${result.name}]]`);
+    assert.equal(fields(recoveredSource).tangrow_capture_result, wikiLink(recoveredResult.path));
     assert.equal(fields(recoveredSource).tangrow_capture_processing, undefined);
     assert.equal(freshApp.vault.getMarkdownFiles().length, app.vault.getMarkdownFiles().length);
   });

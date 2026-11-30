@@ -45,7 +45,7 @@ import { writeReportStatus } from './report-editing';
 import { buildCardReport, buildWorkbenchCards, type CardFilter } from './card-report-data';
 import { readCardReviewQueue, type CardReviewQueue } from './card-review';
 import { readKnowledgeRecord, resolvePropertyLink } from './knowledge-index';
-import { newNoteCollisionWikiTarget, rebaseMarkdownLinks } from './markdown-links';
+import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from './markdown-links';
 import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, ReportResource, ReportSnapshot, ReportStatusChange } from './report-contract';
 import { translate, describeError, type TranslationValues } from './i18n';
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TaskSummary, type WritingDraft, type WritingSaveOrigin } from './types';
@@ -1188,14 +1188,6 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!found) await this.app.vault.createFolder(current);
     }
   }
-  /** Obsidian only indexes and rename-updates wikilinks in properties, so ignore the Markdown link preference here. */
-  private propertyLink(file: TFile, sourcePath: string, anchor = ''): string {
-    return `[[${this.app.metadataCache.fileToLinktext(file, sourcePath)}${anchor}]]`;
-  }
-  private newNotePropertyLink(file: TFile, newNotePath: string, anchor = ''): string {
-    const target = newNoteCollisionWikiTarget(file, newNotePath);
-    return target === null ? this.propertyLink(file, newNotePath, anchor) : `[[${target}${anchor}]]`;
-  }
   private reservedCapturePaths(): Set<string> {
     const paths = new Set<string>();
     if (this.submissions.capture?.path) paths.add(this.submissions.capture.path);
@@ -1217,7 +1209,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         const file = source.captureFile ? this.captureFile(source.path) : this.app.vault.getAbstractFileByPath(source.path);
         if (source.captureFile && file !== source.captureFile) throw new Error('This capture no longer exists.');
         if (!(file instanceof TFile) || file.extension !== 'md') throw new Error('The card source no longer exists.');
-        fields.tangrow_sources = [this.newNotePropertyLink(file, path, source.anchor)];
+        fields.tangrow_sources = [newNotePropertyWikiLink(this.app.metadataCache, file, path, source.anchor)];
       }
       body = rebaseMarkdownLinks(body, source.path, path,
         (link, from) => this.app.metadataCache.getFirstLinkpathDest(link, from)?.path ?? null, { sourceLocalAnchors: true });
@@ -1303,7 +1295,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const entity = this.workbenchEntity(project.path, this.settings.projectFolder, 'Choose an existing project.');
       const note = entity instanceof TFile && entity.path === project.notePath ? entity
         : this.workbenchLinkedNote(project.notePath, entity.path, 'Choose an existing project note.');
-      const link = this.newNotePropertyLink(note, path);
+      const link = newNotePropertyWikiLink(this.app.metadataCache, note, path);
       if (/^\[\[[^\[\]\r\n|]+\]\]$/.test(link)) return link;
     } catch { /* the project or its saved note is no longer usable */ }
     submission.path = null;
@@ -1414,7 +1406,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         if (fields.tangrow_kind !== 'draft') throw new Error('The selected file is no longer a manuscript.');
         const previous: unknown = fields.tangrow_materials;
         const materials = Array.isArray(previous) ? previous : previous == null ? [] : [previous];
-        const link = this.propertyLink(source, draft.path);
+        const link = propertyWikiLink(this.app.metadataCache, source, draft.path);
         if (materials.some((entry) => {
           if (entry === link) return true;
           const parsed = resolvePropertyLink(this.app.metadataCache, draft, entry);
@@ -1478,7 +1470,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   async setWorkbenchProjectArea(projectPath: string, areaPath: string | null): Promise<void> {
     await this.exclusive(() => this.setWorkbenchProjectMetadata(projectPath, 'tangrow_area',
-      (path) => areaPath === null ? null : this.propertyLink(this.workbenchAreaNote(areaPath), path)));
+      (path) => areaPath === null ? null : propertyWikiLink(this.app.metadataCache, this.workbenchAreaNote(areaPath), path)));
     this.notify();
   }
   async setWorkbenchProjectType(projectPath: string, type: string | null): Promise<void> {
@@ -1493,7 +1485,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!(file instanceof TFile) || file.extension !== 'md' || !workbenchPathIncluded(this.settings)(notePath)
         || !this.workbenchLinkCandidates().some((candidate) => candidate.path === notePath)) throw new Error('Choose an existing note to link.');
       if (file === project) throw new Error('Choose a note outside the project note itself.');
-      const link = this.propertyLink(project, notePath);
+      const link = propertyWikiLink(this.app.metadataCache, project, notePath);
       await this.app.fileManager.processFrontMatter(file, (fields) => { fields.tangrow_project = link; });
     });
     this.notify();
@@ -1508,7 +1500,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!this.alive || !this.requireAccess()) return null;
       const area = this.workbenchEntity(areaPath, this.settings.areaFolder, 'Choose an existing area.');
       const folder = area instanceof TFolder ? area.path : this.settings.areaFolder;
-      const body = area instanceof TFile ? this.propertyLink(area, '') : '';
+      const body = area instanceof TFile ? propertyWikiLink(this.app.metadataCache, area, '') : '';
       return this.createUnique(folder, title, body, { tangrow_kind: 'note', tangrow_status: 'open', created: dateTime().format('YYYY-MM-DDTHH:mm:ssZ') });
     });
     if (!file || !this.alive) return;
@@ -1552,9 +1544,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           || inFolder(project.path, this.settings.archiveFolder) || (hasValidSupportFolder(this.settings) && inFolder(project.path, this.settings.supportFolder))) {
           throw new Error('Choose an existing project note.');
         }
-        entry += ` ${this.propertyLink(project, note.path)}`;
+        entry += ` ${propertyWikiLink(this.app.metadataCache, project, note.path)}`;
       }
-      if (options.areaPath !== undefined) entry += ` ${this.propertyLink(this.workbenchAreaNote(options.areaPath), note.path)}`;
+      if (options.areaPath !== undefined) entry += ` ${propertyWikiLink(this.app.metadataCache, this.workbenchAreaNote(options.areaPath), note.path)}`;
       await this.app.vault.process(note, (content) => appendTaskLine(content, entry));
       this.taskLabels.delete(path);
     });
