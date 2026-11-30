@@ -1,12 +1,10 @@
 import { Notice, Setting } from 'obsidian';
-import { DEFAULT_AI_MODEL } from '../ai';
+import { AI_MODEL_PRESETS, DEFAULT_AI_MODEL } from '../ai';
 import type TangrowPlugin from '../main';
 import { DEFAULT_SETTINGS, type Locale } from '../types';
 import { AI_SUGGESTIONS, ITEMS, type SectionId } from './catalog';
 import { renderPeriodicSettings } from './periodic';
 import { renderVaultStructure } from './vault-structure';
-
-const MODEL_PRESETS = [DEFAULT_AI_MODEL, 'claude-sonnet-5-5', 'claude-haiku-5-5'];
 
 export interface SettingRows {
   row(container: HTMLElement, id: string): Setting;
@@ -181,7 +179,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
 
   function model(row: Setting): void {
     const control = row.controlEl.createEl('select', { attr: { 'aria-label': t('Model') } });
-    for (const preset of MODEL_PRESETS) {
+    for (const preset of AI_MODEL_PRESETS) {
       control.createEl('option', { text: preset === DEFAULT_AI_MODEL ? t('{model} (default)', { model: preset }) : preset, attr: { value: preset } });
     }
     control.createEl('option', { text: t('Custom…'), attr: { value: '' } });
@@ -192,7 +190,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     let saving = false;
     const sync = () => {
       const current = plugin.settings.aiModel;
-      control.value = MODEL_PRESETS.includes(current) ? current : '';
+      control.value = AI_MODEL_PRESETS.includes(current) ? current : '';
       custom.hidden = control.value !== '';
       input.value = custom.hidden ? '' : current;
     };
