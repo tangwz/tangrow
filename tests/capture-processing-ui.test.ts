@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import type { CaptureRequest, CaptureSummary, Settings } from '../src/types';
 import { readSettings } from '../src/model';
 import type { CaptureSuggestion } from '../src/ai';
+import { AiModelError } from '../src/ai-client';
 import type { MockApp, createMockApp as MockAppFactory } from './obsidian-mock';
 
 class Element extends EventTarget {
@@ -137,6 +138,36 @@ async function suggestingDialog() {
   const suggestion: CaptureSuggestion = { kind: 'task', title: 'Suggested task', project: null, due: null, reason: 'Suggested reason' };
   return { service, dialog, form, action, project, title, suggest, pending, suggestion, projectPath };
 }
+
+test('AI suggestions show model compatibility errors in the processing form', async () => {
+  for (const [language, label, messages] of [
+    ['zh-CN', 'AI 建议', {
+      structuredOutputUnsupported: '此模型不支持结构化输出，请在 Tangrow 设置中换用支持结构化输出的模型。',
+      structuredOutputUnverified: '无法确认此模型是否支持结构化输出。请重试，或在 Tangrow 设置中选择一个预设模型。',
+      modelParameterUnsupported: '此模型不支持某个请求参数，请检查 Tangrow 的模型设置。'
+    }],
+    ['en', 'Suggest with AI', {
+      structuredOutputUnsupported: 'This model does not support structured outputs. Choose a model that supports structured outputs in Tangrow settings.',
+      structuredOutputUnverified: 'Could not verify that this model supports structured outputs. Try again or choose a preset in Tangrow settings.',
+      modelParameterUnsupported: 'This model does not support a request parameter. Check the model in Tangrow settings.'
+    }]
+  ] as const) {
+    const service = host();
+    service.settings.language = language;
+    service.aiReady = () => true;
+    const dialog = openDialog(service);
+    const suggest = dialog.contentEl.querySelector('.tangrow-capture-suggest')!;
+    for (const code of ['structuredOutputUnsupported', 'structuredOutputUnverified', 'modelParameterUnsupported'] as const) {
+      service.suggestCapture = async () => { throw new AiModelError(code); };
+      assert.equal(suggest.textContent, label);
+      suggest.dispatchEvent(new Event('click'));
+      await flush();
+      assert.equal(dialog.contentEl.querySelector('.tangrow-input-error')?.textContent, messages[code], language);
+      assert.equal(suggest.disabled, false);
+    }
+    assert.equal(dialog.contentEl.querySelector('input')?.value, 'Source');
+  }
+});
 
 test('an AI suggestion updates an untouched processing form', async () => {
   const context = await suggestingDialog();

@@ -1,6 +1,7 @@
 import type { Locale, Settings } from './types';
 
 export const DEFAULT_AI_MODEL = 'claude-opus-5-5';
+export const AI_MODEL_PRESETS: readonly string[] = [DEFAULT_AI_MODEL, 'claude-sonnet-5-5', 'claude-haiku-5-5'];
 export const AI_INPUT_LIMIT = 120_000;
 export const AI_SECRET_ID = 'tangrow-anthropic-api-key';
 
