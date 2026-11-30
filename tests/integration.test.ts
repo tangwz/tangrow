@@ -779,6 +779,90 @@ test('Quick Add does not create new project folders in reserved project location
   assert.deepEqual(app.vault.createdPaths, []);
 });
 
+test('new projects reject preexisting, replaced and populated folders on retry', async () => {
+  for (const state of ['preexisting', 'replaced', 'populated'] as const) {
+    const { app, plugin } = createPlugin();
+    const folderPath = `${plugin.settings.projectFolder}/Publish`;
+    if (state !== 'preexisting') {
+      app.vault.failCreates = 1;
+      await assert.rejects(plugin.createNote('project', 'Publish', undefined, 'Plan', 'Writing'), /Simulated vault write failure/);
+    }
+    const original = app.vault.seedFolder(folderPath);
+    if (state === 'replaced') {
+      await app.vault.delete(original);
+      app.vault.seedFolder(folderPath);
+    }
+    const userFile = state === 'populated' ? app.vault.seedFile(`${folderPath}/Research.txt`, 'Keep this') : null;
+    const before = [...app.vault.createdPaths];
+
+    await assert.rejects(plugin.createNote('project', 'Publish', undefined, 'Plan', 'Writing'), /project folder already exists/);
+    assert.deepEqual(app.vault.createdPaths, before);
+    assert.ok(app.vault.getAbstractFileByPath(folderPath) instanceof harness.TFolder);
+    assert.equal(app.vault.getAbstractFileByPath(`${folderPath}/Publish.md`), null);
+    if (userFile) assert.equal(userFile.content, 'Keep this');
+  }
+});
+
+test('new projects recheck archive and companion exclusions when retrying in an empty folder', async () => {
+  for (const key of ['archiveFolder', 'supportFolder'] as const) {
+    const { app, plugin } = createPlugin();
+    const previous = plugin.settings[key];
+    const folderPath = `${plugin.settings.projectFolder}/Publish`;
+    const path = `${folderPath}/Publish.md`;
+    const create = () => plugin.createNote('project', 'Publish', undefined, 'Plan', 'Writing');
+
+    app.vault.failCreates = 1;
+    await assert.rejects(create(), /Simulated vault write failure/);
+    const folder = app.vault.getAbstractFileByPath(folderPath);
+    assert.ok(folder instanceof harness.TFolder);
+
+    await plugin.updateFolderSetting(key, folderPath);
+    const before = [...app.vault.createdPaths];
+    await assert.rejects(create(), /outside the archive and companion folders/);
+    assert.deepEqual(app.vault.createdPaths, before);
+    assert.equal(app.vault.getAbstractFileByPath(folderPath), folder);
+    assert.deepEqual(folder.children, []);
+
+    await plugin.updateFolderSetting(key, previous);
+    await create();
+    const note = app.vault.getAbstractFileByPath(path);
+    assert.ok(note instanceof harness.TFile);
+    assert.equal(note.parent, folder);
+    assert.equal(app.metadataCache.getFileCache(note).frontmatter?.tangrow_project_type, 'Writing');
+    assert.ok(note.content.endsWith('# Publish\n\nPlan\n'));
+    assert.deepEqual(app.vault.createdPaths, [...before, path]);
+  }
+});
+
+test('a project note written before a create error is opened once without a duplicate', async () => {
+  const { app, plugin } = createPlugin();
+  const create = app.vault.create.bind(app.vault);
+  app.vault.create = async (path, content) => {
+    await create(path, content);
+    throw new Error('Write completed before the error');
+  };
+  const folder = `${plugin.settings.projectFolder}/Publish`;
+  const path = `${folder}/Publish.md`;
+  await plugin.createNote('project', 'Publish', undefined, 'Plan', 'Writing');
+  assert.equal(app.workspace.rootOpenedFiles.at(-1), path);
+  assert.deepEqual(app.vault.getMarkdownFiles().map((file) => file.path), [path]);
+  await assert.rejects(plugin.createNote('project', 'Publish', undefined, 'Plan', 'Writing'), /project folder already exists/);
+});
+
+test('a different note at the project path does not turn a create error into a success', async () => {
+  const { app, plugin } = createPlugin();
+  app.vault.create = async (path) => {
+    app.vault.seedFile(path, '# Note from another editor\n');
+    throw new Error('Project path became occupied');
+  };
+  const path = `${plugin.settings.projectFolder}/Publish/Publish.md`;
+  await assert.rejects(plugin.createNote('project', 'Publish', undefined, 'Plan', 'Writing'), /Project path became occupied/);
+  const note = app.vault.getAbstractFileByPath(path);
+  assert.ok(note instanceof harness.TFile);
+  assert.equal(note.content, '# Note from another editor\n');
+  assert.deepEqual(app.workspace.rootOpenedFiles, []);
+});
+
 test('project type creation and edits change only the selected project type owner', async () => {
   const { plugin, app } = createPlugin();
   const root = '20-Project/Legacy';
@@ -3655,6 +3739,41 @@ test('quick project creation offers existing types and keeps a newly typed value
   });
 });
 
+test('quick project creation retries with its type and body and completes if opening fails', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = createPlugin();
+    plugin.settings.language = 'en';
+    const { modal, root } = openQuickAdd(plugin, 'project', 'Publish\n\nPlan');
+    const type = root.all().find((element) => element.getAttribute('aria-label') === 'Project type (optional)')!;
+    type.value = 'Writing';
+    type.dispatchEvent(new Event('input'));
+    const folder = `${plugin.settings.projectFolder}/Publish`;
+    const path = `${folder}/Publish.md`;
+    app.vault.failCreates = 1;
+    await modal.save();
+    const created = app.vault.getAbstractFileByPath(folder);
+    assert.ok(created instanceof harness.TFolder);
+    assert.equal(app.vault.getAbstractFileByPath(path), null);
+    assert.equal(root.all().find((element) => element.getAttribute('aria-label') === 'Project type (optional)')?.value, 'Writing');
+
+    app.workspace.setNavigationLeaf({
+      view: { getViewType: () => 'markdown' },
+      openFile: async () => { throw new Error('Navigation unavailable'); }
+    });
+    await modal.save();
+    await modal.save();
+    const note = app.vault.getAbstractFileByPath(path);
+    assert.ok(note instanceof harness.TFile);
+    assert.equal(app.vault.getAbstractFileByPath(folder), created);
+    assert.equal(app.metadataCache.getFileCache(note).frontmatter?.tangrow_project_type, 'Writing');
+    assert.ok(note.content.endsWith('# Publish\n\nPlan\n'));
+    assert.equal(app.vault.createdPaths.filter((entry) => entry === folder).length, 1);
+    assert.deepEqual(app.vault.getMarkdownFiles().map((file) => file.path), [path]);
+    assert.equal(root.querySelector('textarea'), undefined);
+    assert.equal(harness.notices.at(-1), `Note saved at ${path}. Could not open it. Navigation unavailable`);
+  });
+});
+
 test('quick project creation omits project type when creating inside an existing project folder', async () => {
   await withWindow(async () => {
     const { plugin, app } = createPlugin();
@@ -3800,9 +3919,10 @@ test('capture derivation checks source identity again after preparing the card f
   const source = app.vault.seedFile('00-Inbox/Capture.md', '---\ntangrow_kind: "capture"\n---\n\nAn earlier idea.\n');
   const createFolder = app.vault.createFolder.bind(app.vault);
   app.vault.createFolder = async (path) => {
-    await createFolder(path);
+    const folder = await createFolder(path);
     await app.vault.delete(source);
     app.vault.seedFile(source.path, '---\ntangrow_kind: "capture"\n---\n\nA different idea.\n');
+    return folder;
   };
   await assert.rejects(plugin.createCard('No stale link', 'Earlier idea', { path: source.path, captureFile: source as unknown as CardSource['captureFile'] }), /This capture no longer exists/);
   assert.deepEqual(app.vault.createdPaths, [plugin.settings.cardFolder]);
