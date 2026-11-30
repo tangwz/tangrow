@@ -301,7 +301,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   onunload(): void {
     const onboarding = this.onboardingModal;
     this.onboardingModal = undefined;
-    onboarding?.close();
+    onboarding?.closeForUnload();
     this.access?.refresh();
     for (const modal of this.quickAdds) modal.close();
     for (const modal of this.notePrompts) modal.close();

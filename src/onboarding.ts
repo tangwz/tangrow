@@ -80,6 +80,12 @@ export class OnboardingModal extends Modal {
     this.onDismiss();
   }
 
+  closeForUnload(): void {
+    this.captureComposition?.flush();
+    void this.protectCapture();
+    this.close();
+  }
+
   private t(source: string, values?: TranslationValues): string { return this.host.t(source, values); }
 
   private renderStep(): void {
