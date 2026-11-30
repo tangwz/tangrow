@@ -37,6 +37,7 @@ export class QuickAddModal extends Modal {
   private recovering = false;
   private captureSubmission?: { text: string; receipt: DraftSubmission };
   private closed = false;
+  private unloading = false;
   private kind: QuickKind;
   private text: string;
   private due = '';
@@ -47,6 +48,7 @@ export class QuickAddModal extends Modal {
   private projectTypeComposing = false;
   private keepOpen = false;
   private saving = false;
+  private pendingSave?: Promise<void>;
   private suggesting?: AbortController;
   private original: string | null = null;
   private reason = '';
@@ -91,6 +93,7 @@ export class QuickAddModal extends Modal {
   onClose(): void {
     // Escape can beat the deadline timer after the device wakes up.
     this.editable();
+    if (this.saving && !this.recovering) this.protectDraft(false);
     this.closed = true;
     this.gate?.dispose();
     this.unsubscribeRecovery?.();
@@ -99,7 +102,17 @@ export class QuickAddModal extends Modal {
     this.projectTypeInput = undefined;
     this.projectTypeComposing = false;
     this.contentEl.empty();
-    this.onDismiss?.();
+    if (!this.pendingSave) this.onDismiss?.();
+  }
+
+  closeForUnload(): Promise<{ id: string; text: string }> | undefined {
+    this.unloading = true;
+    if (!this.closed) {
+      this.protectDraft(false);
+      this.close();
+    }
+    const remaining = () => ({ id: this.draftId, text: this.text });
+    return this.pendingSave?.then(remaining, remaining);
   }
 
   private protectDraft(locked: boolean): void {
@@ -320,7 +333,17 @@ export class QuickAddModal extends Modal {
     } finally { this.suggesting = undefined; }
   }
 
-  private async save(): Promise<void> {
+  private save(): Promise<void> {
+    if (this.pendingSave) return this.pendingSave;
+    this.pendingSave = this.saveCurrent().finally(() => {
+      this.pendingSave = undefined;
+      this.saving = false;
+      if (this.closed) this.onDismiss?.();
+    });
+    return this.pendingSave;
+  }
+
+  private async saveCurrent(): Promise<void> {
     if (this.saving || this.projectTypeComposing || !this.editable() || !this.host.requireAccess()) return;
     if (this.recovering && this.host.loadRecoveryDrafts().some(draft => draft.id === this.draftId && draft.saving)) return;
     if (this.editor) this.text = this.editor.value;
@@ -346,6 +369,7 @@ export class QuickAddModal extends Modal {
       } else if (this.kind === 'task') {
         // Remove each saved line so a failure part-way leaves only the unsaved tasks.
         for (const line of lines) {
+          if (this.unloading) return;
           await this.host.addTask(line, { due: this.due || undefined, target: this.target });
           this.text = this.text.split(/\r?\n/).filter((entry, index, all) => entry.trim() !== line || all.findIndex((other) => other.trim() === line) !== index).join('\n');
           if (this.editor) this.editor.value = this.text;

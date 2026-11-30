@@ -36,6 +36,7 @@ export interface ReportRecord {
   modified: number;
   frontmatter?: Record<string, unknown>;
   linkedProjectPath?: string;
+  areaMemberOf?: string;
   tasks?: string[];
   taskItems?: ReportTask[];
   wordCount?: number;
@@ -59,6 +60,10 @@ export type ReportProjectNoteSource = 'folder' | 'linked';
 
 export interface ReportProject extends ReportEntity {
   noteSources: ReadonlyMap<string, ReportProjectNoteSource>;
+}
+
+export interface ReportArea extends ReportEntity {
+  linkedNotes: ReadonlySet<string>;
 }
 
 export interface ReportResource {
@@ -123,7 +128,7 @@ export interface ReportData {
   recent: ReportRecord[];
   notes: ReportRecord[];
   projects: ReportProject[];
-  areas: ReportEntity[];
+  areas: ReportArea[];
   resources: ReportResource[];
   clips: ReportRecord[];
   taskItems: ReportTask[];

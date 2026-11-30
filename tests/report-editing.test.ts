@@ -522,6 +522,34 @@ async function clickReportControl(view: RangeReportView, focus: string): Promise
   await flush();
 }
 
+test('standalone area drill-down opens member notes while ordinary backlinks retain their own entities', async () => {
+  const { app, plugin } = setup();
+  const health = note(app, '30-Area/Health.md', { status: 'done' });
+  const property = { tangrow_kind: 'note', tangrow_area_member: '[[Health]]' };
+  const member = note(app, '30-Area/Update.md', property);
+  const legacy = note(app, '30-Area/Related.md', { tangrow_kind: 'note' }, '[[Health]]');
+  const unresolved = note(app, '30-Area/Unresolved.md', { ...property, tangrow_area_member: '[[Missing]]' });
+  const wrongRole = note(app, '30-Area/Card.md', { ...property, tangrow_kind: 'card' });
+  const malformed = note(app, '30-Area/Plain.md', { ...property, tangrow_area_member: 'some user text' });
+  const nested = note(app, '30-Area/Work/Nested.md', property);
+  app.metadataCache.getFirstLinkpathDest = (link) => link === 'Health' ? health : null;
+  const snapshot = await plugin.loadReport(30);
+  assert.deepEqual(snapshot.data.areas.map(area => area.path), [wrongRole.path, health.path, malformed.path, legacy.path, '30-Area/Work']);
+  assert.equal(snapshot.data.counts.areaNotes, 7);
+  assert.equal(snapshot.data.completion.areas.done, 1);
+  const view = mountReport(plugin, snapshot, 'areas');
+  assert.equal(view.contentEl.querySelector(`[data-report-focus="note-count-${health.path}"]`)?.querySelector('span')?.textContent, '2');
+  await clickReportControl(view, `note-count-${health.path}`);
+  for (const path of [health.path, member.path]) assert.ok(view.contentEl.querySelector(`[data-report-focus="note-${path}"]`));
+  for (const path of [legacy.path, unresolved.path, wrongRole.path, nested.path]) assert.equal(view.contentEl.querySelector(`[data-report-focus="note-${path}"]`), null);
+  await clickReportControl(view, `note-${member.path}`);
+  assert.equal(app.workspace.rootOpenedFiles.at(-1), member.path);
+  plugin.settings.reportExcludedFolders = [health.path];
+  const excluded = await plugin.loadReport(30);
+  assert.equal(excluded.data.areas.some(area => area.path === member.path || area.path === health.path), false);
+  assert.ok(excluded.data.notes.some(note => note.path === member.path));
+});
+
 test('project report counts and lists linked notes once without changing vault totals or entity metrics', async () => {
   const { app, plugin } = setup();
   const folder = '20-Project/Launch';

@@ -162,7 +162,7 @@ export interface SidebarHost {
   suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
   agentStatus(): AgentStatus;
   agentRun(): WorkflowRun | null;
-  runWorkflow(id: WorkflowId): Promise<void>;
+  runWorkflow(id: WorkflowId, origin?: WorkspaceLeaf): Promise<void>;
   stopWorkflow(): Promise<void>;
   openAgent(): Promise<void>;
   installAgentSkills(): Promise<void>;
@@ -188,7 +188,7 @@ export interface SidebarHost {
   endWritingDraftComposition(viewId: string): void;
   submitWritingDraft(expectedRevision: number, origin?: WritingSaveOrigin, rescue?: boolean, projectPath?: string): Promise<void>;
   setup(): Promise<void>;
-  startFocus(minutes: number): Promise<void>;
+  startFocus(minutes: number, origin?: WorkspaceLeaf): Promise<void>;
   pauseFocus(): Promise<void>;
   resumeFocus(): Promise<void>;
   finishFocus(): Promise<void>;

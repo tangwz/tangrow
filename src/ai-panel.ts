@@ -1,4 +1,4 @@
-import { MarkdownRenderer, Notice, type Component } from 'obsidian';
+import { MarkdownRenderer, Notice, type ItemView } from 'obsidian';
 import { CLAUDIAN_ID, WORKFLOWS, type Workflow } from './claudian';
 import { describeError } from './i18n';
 import type { NoteSummary, SidebarHost } from './types';
@@ -14,7 +14,7 @@ export class AiPanel {
   private sending = false;
   private page: 'workflows' | 'suggestions' = 'workflows';
 
-  constructor(private readonly host: SidebarHost, private readonly component: Component) {
+  constructor(private readonly host: SidebarHost, private readonly view: ItemView) {
     this.ui = new SidebarUI(() => this.host.settings.language);
   }
 
@@ -60,7 +60,7 @@ export class AiPanel {
       if (status === 'missing') this.ui.button(box, 'Find Claudian in Community plugins', () => { window.open(`obsidian://show-plugin?id=${CLAUDIAN_ID}`); }, { icon: 'external-link', cls: 'mod-cta' });
     } else {
       this.renderRun(root);
-      const active = this.host.snapshot().active;
+      const active = this.host.snapshot(this.view.leaf).active;
       const markdown = active?.path.toLowerCase().endsWith('.md') ? active : null;
       const busy = this.sending || this.host.agentRun()?.state === 'running';
       const list = root.createDiv({ cls: 'tangrow-workflows' });
@@ -119,7 +119,7 @@ export class AiPanel {
     const text = run.reply;
     if (text) {
       body.addClass('markdown-rendered');
-      try { void MarkdownRenderer.render(this.host.app, text, body, this.host.snapshot().active?.path ?? '', this.component); }
+      try { void MarkdownRenderer.render(this.host.app, text, body, this.host.snapshot(this.view.leaf).active?.path ?? '', this.view); }
       catch { body.textContent = text; }
       this.ui.button(footer, 'Copy', async () => { await navigator.clipboard.writeText(text); new Notice(this.ui.t('Copied.')); }, { icon: 'copy' });
     } else body.textContent = this.ui.t('The turn ended without a reply that could be read. Check the chat in Claudian.');
@@ -147,7 +147,7 @@ export class AiPanel {
     if (this.sending) return;
     this.sending = true;
     this.render();
-    try { await this.host.runWorkflow(item.id); }
+    try { await this.host.runWorkflow(item.id, this.view.leaf); }
     catch (error) { new Notice(describeError(this.host.settings.language, error)); }
     finally { this.sending = false; this.render(); }
   }

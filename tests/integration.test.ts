@@ -13,7 +13,7 @@ import type { QuickKind } from '../src/ai';
 import type { RecoveryDraft, StoredRecoveryDraft } from '../src/draft-submissions';
 import { baseDefinitions, setupReadme } from '../src/bases';
 import { aggregateReport } from '../src/report-data';
-import type { WorkbenchProject, WorkbenchProjectType } from '../src/project-workbench-data';
+import type { WorkbenchArea, WorkbenchProject, WorkbenchProjectType } from '../src/project-workbench-data';
 import type { ProjectWorkbench } from '../src/project-workbench';
 import type { ActionId, CardSource, ComposerState, FocusSession, Locale, NoteKind, Settings, Snapshot, WritingDraft, WritingSaveOrigin } from '../src/types';
 import { JOURNAL_PERIODS, type JournalPeriod, type PeriodicSettingsPatch } from '../src/periodic-notes';
@@ -23,6 +23,7 @@ type FolderSettingKey = keyof Pick<Settings, 'supportFolder' | 'inboxFolder' | '
 
 interface TestPlugin extends MockPlugin {
   access: Access;
+  quickAdds: Set<InstanceType<Harness['QuickAddModal']>>;
   settings: Settings;
   focus: FocusSession | null;
   scratch: string;
@@ -39,6 +40,7 @@ interface TestPlugin extends MockPlugin {
   workbenchProjectTypes(): WorkbenchProjectType[];
   setWorkbenchProjectType(projectPath: string, type: string | null): Promise<void>;
   workbenchDrafts(): Snapshot['drafts'];
+  workbenchAreas(): WorkbenchArea[];
   setWorkbenchProjectArea(projectPath: string, areaPath: string | null): Promise<void>;
   setWorkbenchProjectStatus(projectPath: string, status: 'open' | 'done'): Promise<void>;
   linkWorkbenchNote(notePath: string, projectPath: string): Promise<void>;
@@ -77,7 +79,7 @@ interface TestPlugin extends MockPlugin {
   updatePeriodicSettings(patch: PeriodicSettingsPatch): Promise<void>;
   bindNoteImmersionAction(): void;
   toggleNoteImmersion(view?: MockMarkdownView | null): void;
-  startFocus(minutes: number): Promise<void>;
+  startFocus(minutes: number, origin?: WorkspaceLeaf): Promise<void>;
   pauseFocus(): Promise<void>;
   resumeFocus(): Promise<void>;
   cancelFocus(): Promise<void>;
@@ -92,7 +94,7 @@ interface Harness {
     mount(container: GateElement): void; destroy(): void; editor: GateElement;
   };
   TangrowSidebar: new (leaf: unknown, host: TestPlugin) => TestSidebar;
-  QuickAddModal: new (host: TestPlugin, kind: QuickKind, text: string, source?: CardSource) => {
+  QuickAddModal: new (host: TestPlugin, kind: QuickKind, text: string, source?: CardSource, onDismiss?: () => void) => {
     onOpen(): void; onClose(): void; save(): Promise<void>; suggest(): Promise<void>; setKind(kind: QuickKind): void;
   };
   createMockApp: typeof MockAppFactory;
@@ -732,6 +734,8 @@ test('sidebar file tools display, copy and edit the note in the originating wind
   await plugin.action('toggle-pin', origin);
   assert.deepEqual(app.vault.processedPaths, [local.file.path]);
   assert.equal(plugin.snapshot(origin).activePinned, true);
+  await plugin.startFocus(25, origin);
+  assert.equal(plugin.focus?.filePath, local.file.path);
   assert.ok(requested.includes(localWindow));
 });
 
@@ -756,6 +760,8 @@ test('scoped fallback ignores other windows and does not choose between multiple
   app.workspace.rootLeaves.push(sidebarLeaf, otherLeaf);
   assert.equal(plugin.snapshot(origin).active, null);
   await assert.rejects(plugin.action('timestamp', origin), /Open a Markdown note first/);
+  await plugin.startFocus(25, origin);
+  assert.equal(plugin.focus?.filePath, null);
 
   app.workspace.rootLeaves.push(localLeaf);
   assert.equal(plugin.snapshot(origin).active?.path, local.file.path);
@@ -1033,6 +1039,30 @@ test('unfinished task summaries include in-progress checkboxes and exclude compl
   ]);
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(plugin.snapshot().tasks.map((task) => task.text), ['Todo item', 'Working item']);
+});
+
+test('a cold sidebar batches task label refreshes and bounds simultaneous file reads', async () => {
+  const { plugin, app } = createPlugin();
+  for (let i = 0; i < 200; i++) app.vault.seedFile(`Inbox/Source ${i}.md`, `- [ ] Task ${i}\n`);
+  const read = app.vault.cachedRead.bind(app.vault);
+  let active = 0;
+  let peak = 0;
+  let reads = 0;
+  app.vault.cachedRead = async file => {
+    reads++;
+    peak = Math.max(peak, ++active);
+    try { return await read(file); }
+    finally { active--; }
+  };
+  plugin.subscribe(() => { plugin.snapshot(); });
+  assert.equal(plugin.snapshot().tasks.filter(task => task.labelPending).length, 200);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const tasks = plugin.snapshot().tasks;
+  assert.equal(reads, 200);
+  assert.ok(peak <= 4);
+  assert.equal(app.vault.getMarkdownFilesCalls, 2);
+  assert.equal(new Set(tasks.map(task => task.text)).size, 200);
+  assert.ok(tasks.every(task => !task.labelPending && task.text.startsWith('Task ')));
 });
 
 test('invalid persisted focus minutes do not clear the active session or overwrite the conflicting record', async () => {
@@ -1927,12 +1957,22 @@ test('new area notes are additive in both folder and standalone note areas', asy
   const { plugin, app } = createPlugin();
   const areaFolder = app.vault.seedFolder('30-Area/Work');
   const areaNote = app.vault.seedFile('30-Area/Health.md', '# Health\n');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === '30-Area/Health' ? areaNote : null;
   await plugin.createAreaNote(areaFolder.path, 'Work update');
   await plugin.createAreaNote(areaNote.path, 'Health update');
   const folderNote = app.vault.getAbstractFileByPath('30-Area/Work/Work update.md');
   const rootNote = app.vault.getAbstractFileByPath('30-Area/Health update.md');
   assert.ok(folderNote instanceof harness.TFile && rootNote instanceof harness.TFile);
   assert.ok(rootNote.content.endsWith('# Health update\n\n[[30-Area/Health]]\n'));
+  assert.equal(app.metadataCache.getFileCache(rootNote).frontmatter?.tangrow_area_member, '[[30-Area/Health]]');
+  assert.equal(app.metadataCache.getFileCache(folderNote).frontmatter?.tangrow_area_member, undefined);
+  const areas = plugin.workbenchAreas();
+  assert.deepEqual(areas.map(area => area.path), [areaNote.path, areaFolder.path]);
+  const health = areas.find(area => area.path === areaNote.path)!;
+  assert.equal(health.noteCount, 2);
+  assert.deepEqual(new Set(health.recent.map(note => note.path)), new Set([areaNote.path, rootNote.path]));
+  assert.equal(areas.find(area => area.path === areaFolder.path)?.noteCount, 1);
+  await assert.rejects(plugin.createAreaNote(rootNote.path, 'Cannot nest through a member'), /existing area/);
   assert.equal(app.metadataCache.getFileCache(rootNote).frontmatter?.tangrow_area, undefined);
   assert.equal(areaNote.content, '# Health\n');
   assert.deepEqual(app.vault.processedPaths, []);
@@ -3961,7 +4001,8 @@ for (const settlement of ['selection key release', 'settlement timer'] as const)
 
 function openQuickAdd(plugin: TestPlugin, kind: QuickKind, text: string, source?: CardSource) {
   type KeyHandler = (event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>) => boolean | void;
-  const modal = new harness.QuickAddModal(plugin, kind, text, source);
+  const modal = new harness.QuickAddModal(plugin, kind, text, source, () => plugin.quickAdds.delete(modal));
+  plugin.quickAdds.add(modal);
   const root = new GateElement();
   const hotkeys = new Map<string, KeyHandler>();
   Object.assign(modal, {
@@ -4397,6 +4438,72 @@ for (const st of ['released', 'revoked'] as const) {
   });
 }
 
+test('unloading protects open Quick Add text while ordinary dismissal still discards it', async () => {
+  await withWindow(async () => {
+    const { app, plugin } = createPlugin();
+    await plugin.onload();
+    assert.ok(plugin.access.startTrial().ok);
+    plugin.saveComposer({ capture: 'Separate shared capture' });
+    const modes: QuickKind[] = ['capture', 'note', 'project', 'task', 'card'];
+    modes.forEach(kind => {
+      const { editor } = openQuickAdd(plugin, kind, '');
+      editor.value = `  unsaved ${kind}\nsecond line  `;
+      editor.dispatchEvent(new Event('input'));
+    });
+    openQuickAdd(plugin, 'note', 'Explicitly dismissed').modal.onClose();
+    assert.deepEqual(plugin.loadRecoveryDrafts(), []);
+    plugin.onunload();
+    await plugin.writes;
+    const restarted = new harness.TangrowPlugin(app);
+    restarted.savedData = structuredClone(plugin.savedData);
+    await restarted.onload();
+    const drafts = restarted.loadRecoveryDrafts();
+    assert.deepEqual(drafts.map(draft => draft.text), modes.map(kind => `  unsaved ${kind}\nsecond line  `));
+    assert.ok(drafts.every(draft => draft.label === 'Quick add' && !draft.saving));
+    assert.equal(restarted.loadComposer().capture, 'Separate shared capture');
+    assert.deepEqual(app.vault.getMarkdownFiles(), []);
+    restarted.onunload();
+    await restarted.writes;
+  });
+});
+
+for (const outcome of ['saved', 'failed', 'finished'] as const) {
+  test(`reloading during a Quick Add task write keeps only unfinished lines (${outcome})`, async () => {
+    await withWindow(async () => {
+      const { app, plugin } = createPlugin();
+      const restarted = new harness.TangrowPlugin(app);
+      let dataJson = '{}';
+      plugin.saveData = async data => { dataJson = JSON.stringify(data); };
+      restarted.loadData = async () => JSON.parse(dataJson);
+      await plugin.onload();
+      assert.ok(plugin.access.startTrial().ok);
+      const overview = app.vault.seedFile(plugin.settings.taskOverviewPath, '# Tasks\n');
+      const entered = deferred(), release = deferred();
+      const process = app.vault.process.bind(app.vault);
+      app.vault.process = async (file, update) => {
+        entered.resolve();
+        await release.promise;
+        if (outcome === 'failed') throw new Error('Write failed');
+        return process(file, update);
+      };
+      const text = outcome === 'finished' ? 'First task' : 'First task\nSecond task';
+      const quick = openQuickAdd(plugin, 'task', text);
+      const saving = quick.modal.save();
+      await entered.promise;
+      if (outcome !== 'finished') quick.modal.onClose();
+      plugin.onunload();
+      const loading = restarted.onload();
+      release.resolve();
+      await Promise.all([saving, loading]);
+      const remaining = outcome === 'failed' ? [text] : outcome === 'saved' ? ['Second task'] : [];
+      assert.deepEqual(restarted.loadRecoveryDrafts().map(draft => draft.text), remaining);
+      assert.equal(overview.content, outcome === 'failed' ? '# Tasks\n' : '# Tasks\n- [ ] First task\n');
+      restarted.onunload();
+      await restarted.writes;
+    });
+  });
+}
+
 test('every Quick Add mode preserves its live textarea alongside the shared draft across a locked restart', async () => {
   await withClock(async advance => withWindow(async timers => {
     const { plugin, app } = createPlugin();
@@ -4453,6 +4560,44 @@ test('every Quick Add mode preserves its live textarea alongside the shared draf
     view.destroy();
   }));
 });
+
+for (const latest of ['A new draft', '', 'Original']) {
+  test(`expiry preserves the latest shared revision when its editor closed before an older composition ended (${JSON.stringify(latest)})`, async () => {
+    await withClock(async advance => withWindow(async timers => {
+      const { plugin, app } = createPlugin();
+      await plugin.onload();
+      assert.ok(plugin.access.startTrial().ok);
+      plugin.saveComposer({ capture: 'Original' });
+      const old = new harness.CapturePanel(plugin, 'window');
+      const other = new harness.CapturePanel(plugin, 'immersive');
+      old.mount(new GateElement());
+      other.mount(new GateElement());
+      old.editor.dispatchEvent(new Event('compositionstart'));
+      old.editor.value = 'Original ni';
+      old.editor.dispatchEvent(new Event('blur'));
+      for (const edit of ['Intermediate revision', latest]) {
+        other.editor.value = edit;
+        other.editor.dispatchEvent(new Event('input'));
+      }
+      other.destroy();
+      timers.flush();
+      await plugin.writes;
+      assert.equal((plugin.savedData as { composer: ComposerState }).composer.capture, latest);
+      advance(24 * 60);
+      plugin.access.refresh();
+      old.destroy();
+      plugin.onunload();
+      await plugin.writes;
+      const restarted = new harness.TangrowPlugin(app);
+      restarted.savedData = structuredClone(plugin.savedData);
+      await restarted.onload();
+      assert.equal(restarted.loadComposer().capture, latest);
+      assert.deepEqual(restarted.loadRecoveryDrafts().map(draft => draft.text), ['Original ni']);
+      restarted.onunload();
+      await restarted.writes;
+    }));
+  });
+}
 
 for (const dispatchedInput of [false, true]) test(`two simultaneous capture preedits keep their controls, exports and restart receipts (input dispatched: ${dispatchedInput})`, async () => {
   await withClock(async advance => withWindow(async timers => {

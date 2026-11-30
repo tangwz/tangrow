@@ -1,8 +1,8 @@
 import { hasValidSupportFolder } from './folders';
 import { dayKey, inFolder } from './model';
-import { entityForNote, projectForNote, workbenchPathIncluded } from './para-membership';
+import { entityForNote, isStandaloneAreaMember, projectForNote, workbenchPathIncluded } from './para-membership';
 import type { Settings } from './types';
-import type { CompletionSummary, ReportEntity, ReportPreferences, ReportProject, ReportProjectNoteSource, ReportRecord, ReportResource, ReportStatus, ReportStatusSource, StreakSummary } from './report-contract';
+import type { CompletionSummary, ReportArea, ReportEntity, ReportPreferences, ReportProject, ReportProjectNoteSource, ReportRecord, ReportResource, ReportStatus, ReportStatusSource, StreakSummary } from './report-contract';
 
 export type NormalizedReportStatus = ReportStatus;
 
@@ -212,6 +212,24 @@ export function collectReportEntities(records: readonly ReportRecord[], root: st
     entities.push({ path: record.path, name: record.name, notePath: record.path, noteCount: 1, created: validCreated(record.created, now), status: reportRecordStatus(record) });
   }
   return entities.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+}
+
+export function collectReportAreas(records: readonly ReportRecord[], root: string, folders: readonly string[], now = Date.now()): ReportArea[] {
+  const areaNotes: ReportRecord[] = [];
+  const members: ReportRecord[] = [];
+  for (const note of records) {
+    if (!inFolder(note.path, root)) continue;
+    if (isStandaloneAreaMember(note.path, note.frontmatter, root)) members.push(note);
+    else areaNotes.push(note);
+  }
+  const areas = collectReportEntities(areaNotes, root, folders, now).map((area) => ({ ...area, linkedNotes: new Set<string>() }));
+  const standalone = new Map(areas.filter(area => area.path === area.notePath).map(area => [area.path, area]));
+  for (const member of members) {
+    const area = member.areaMemberOf ? standalone.get(member.areaMemberOf) : undefined;
+    if (area) area.linkedNotes.add(member.path);
+  }
+  for (const area of standalone.values()) area.noteCount += area.linkedNotes.size;
+  return areas;
 }
 
 export function collectReportProjects(records: readonly ReportRecord[], settings: Settings, folders: readonly string[], now: number): ReportProject[] {

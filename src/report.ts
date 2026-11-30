@@ -35,7 +35,7 @@ type FilterStatus = ReportStatus | 'cancelled' | 'all';
 type ResourceTab = 'items' | 'clips' | 'materials';
 type NoteTab = 'all' | 'cards' | 'drafts';
 type ReportDays = { from: string; to: string };
-type NoteLocation = { path: string; kind: 'folder' | 'file' | 'project' };
+type NoteLocation = { path: string; kind: 'folder' | 'file' | 'project' | 'standalone-area' };
 interface PageSelection {
   resourceTab?: ResourceTab;
   noteTab?: NoteTab;
@@ -675,7 +675,10 @@ export class TangrowReport extends ItemView {
   private renderScope(parent: HTMLElement): void {
     if (!this.dates && !this.location) return;
     const scope = parent.createDiv({ cls: 'tangrow-report-scope' });
-    if (this.location) this.caption(scope, this.location.kind === 'project' ? 'Project: {path}' : 'Location: {path}', { path: this.location.path });
+    if (this.location) {
+      const label = this.location.kind === 'project' ? 'Project: {path}' : this.location.kind === 'standalone-area' ? 'Area: {path}' : 'Location: {path}';
+      this.caption(scope, label, { path: this.location.path });
+    }
     if (this.dates) {
       const { from, to } = this.dates;
       if (from === to) {
@@ -797,7 +800,7 @@ export class TangrowReport extends ItemView {
       button.disabled = !entity.notePath;
       if (!entity.notePath) setTooltip(button, this.t('No canonical note available'));
       this.entityStatus(row.createEl('td'), entity, kind);
-      this.renderMemberCount(row, entity, kind === 'projects' ? 'project' : undefined);
+      this.renderMemberCount(row, entity, kind === 'projects' ? 'project' : entity.notePath === entity.path ? 'standalone-area' : 'folder');
       row.createEl('td', { text: this.date(entity.created) });
       row.createEl('td', { text: entity.path });
     }
@@ -824,8 +827,10 @@ export class TangrowReport extends ItemView {
       const orphans = new Set(data.orphanNotes.map((note) => note.path));
       const location = this.location;
       const projectNotes = location?.kind === 'project' ? data.projects.find((project) => project.path === location.path)?.noteSources : undefined;
+      const linkedAreaNotes = location?.kind === 'standalone-area' ? data.areas.find((area) => area.path === location.path)?.linkedNotes : undefined;
       const records = data.notes.filter((note) => {
         if (location?.kind === 'project' && !projectNotes?.has(note.path)) return false;
+        if (location?.kind === 'standalone-area' && (!linkedAreaNotes || (note.path !== location.path && !linkedAreaNotes.has(note.path)))) return false;
         if (location?.kind === 'file' && note.path !== location.path) return false;
         if (location?.kind === 'folder' && !inFolder(note.path, location.path)) return false;
         if (this.statusFilter !== 'all' && reportRecordStatus(note) !== this.statusFilter || !this.matches(note.name, note.path)) return false;
@@ -844,7 +849,7 @@ export class TangrowReport extends ItemView {
         const row = body.createEl('tr');
         const name = row.createEl('td');
         this.control(name, note.name, 'file-text', () => this.host.openNote(note.path), undefined, true).dataset.reportFocus = `note-${note.path}`;
-        if (projectNotes?.get(note.path) === 'linked') name.createDiv().createSpan({ cls: 'tangrow-report-status', text: this.t('Linked note') });
+        if (projectNotes?.get(note.path) === 'linked' || linkedAreaNotes?.has(note.path)) name.createDiv().createSpan({ cls: 'tangrow-report-status', text: this.t('Linked note') });
         this.noteStatus(row.createEl('td'), note);
         row.createEl('td', { text: note.wordCount === undefined ? this.t('Unknown') : this.number(note.wordCount) });
         row.createEl('td', { text: note.characterCount === undefined ? this.t('Unknown') : this.number(note.characterCount) });
@@ -941,7 +946,8 @@ export class TangrowReport extends ItemView {
     const location = { path: entry.path, kind };
     const link = this.countLink(cell, count, 'Note count', () => this.selectPage('notes', { location }));
     link.dataset.reportFocus = `note-count-${entry.path}`;
-    const label = kind === 'project' ? '{count} notes belonging to project {path}' : '{count} notes in {path}';
+    const label = kind === 'project' ? '{count} notes belonging to project {path}' : kind === 'standalone-area'
+      ? '{count} notes belonging to area {path}' : '{count} notes in {path}';
     link.setAttribute('aria-label', this.t(label, { count, path: entry.path }));
   }
 

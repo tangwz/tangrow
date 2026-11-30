@@ -599,8 +599,8 @@ export class TangrowSidebar extends ItemView {
           case 'assistant': {
             this.aiPanel.mount(this.pane);
             let signature = '';
-            this.refreshSection = () => {
-              const next = JSON.stringify([this.host.snapshot().active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentRun()]);
+            this.refreshSection = (snapshot) => {
+              const next = JSON.stringify([snapshot.active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentRun()]);
               if (signature && next !== signature) this.preserveFocus(() => this.aiPanel.refresh());
               signature = next;
             };
@@ -1258,7 +1258,7 @@ export class TangrowSidebar extends ItemView {
     const error = controls.createEl('p', { cls: 'tangrow-input-error', attr: { id: errorId, role: 'status' } });
     const start = this.ui.button(controls, 'Begin focus', () => {
       const duration = this.focusDuration();
-      if (duration !== null) return this.host.startFocus(duration);
+      if (duration !== null) return this.host.startFocus(duration, this.leaf);
     }, { icon: 'play', cls: 'mod-cta tangrow-full-width' });
     const startLabel = start.lastElementChild;
     let input: HTMLInputElement | undefined;

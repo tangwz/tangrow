@@ -140,7 +140,10 @@ export class ReportSource {
         links: resolved && typeof resolved === 'object' ? Object.keys(resolved[file.path] ?? {}) : undefined
       };
       const shouldRead = read(file, metadata);
-      if (statistics && shouldRead) record.linkedProjectPath = resolveParaPropertyPath(this.app.metadataCache, file, metadata?.frontmatter?.tangrow_project);
+      if (statistics && shouldRead) {
+        record.linkedProjectPath = resolveParaPropertyPath(this.app.metadataCache, file, metadata?.frontmatter?.tangrow_project);
+        record.areaMemberOf = resolveParaPropertyPath(this.app.metadataCache, file, metadata?.frontmatter?.tangrow_area_member);
+      }
       const body = shouldRead ? await this.readBody(file) : null;
       if (metadata) record.knowledge = readKnowledgeRecord(this.app.metadataCache, file, metadata, body?.connectionLines, this.resolveAnchor);
       if (shouldRead && !body) {
