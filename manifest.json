@@ -2,7 +2,7 @@
   "id": "tangrow",
   "name": "Tangrow",
   "version": "0.4.0",
-  "minAppVersion": "1.10.0",
+  "minAppVersion": "1.15.1",
   "description": "A local-first workbench for capture, PARA filing, Zettelkasten cards, review and projects. Keeps your existing folders and notes in place.",
   "author": "Terence",
   "authorUrl": "https://github.com/tangwz",
