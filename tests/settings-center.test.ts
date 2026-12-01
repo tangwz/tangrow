@@ -274,7 +274,15 @@ test('selecting a weekly template result opens Periodic notes and focuses the fi
   assert.equal(byText('Periodic notes').tagName, 'H2');
   assert.equal(root.ownerDocument.activeElement, target.querySelector('input'));
   assert.ok(target.classes.has('tangrow-settings-highlight'));
+  root.ownerDocument.activeElement!.dispatchEvent(new Event('blur'));
+  assert.equal(target.classes.has('tangrow-settings-highlight'), false);
   dispose();
+});
+
+test('settings search animates with ordinary motion and marks the target statically with reduced motion', () => {
+  const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.match(styles, /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.tangrow-settings \.tangrow-settings-highlight\s*\{[^}]*animation:\s*tangrow-settings-highlight/);
+  assert.match(styles, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.tangrow-settings \.tangrow-settings-highlight\s*\{[^}]*outline:/);
 });
 
 test('settings entries show current PARA and suggestion summaries', async () => {

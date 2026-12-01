@@ -121,7 +121,7 @@
   "Task overview path saved.": "任务总览路径已保存。",
   "An unrelated file occupies this habit record path. Existing content was preserved.": "打卡记录路径已被其他内容占用，原文件已保留。",
   "This session has already been recorded. Finish it before starting another session.": "此专注已保存，请先结束当前会话，再开始新的专注。",
-  "Use an ISO calendar date.": "请使用 YYYY-MM-DD 格式的日期。",
+  "Use an ISO calendar date.": "请输入有效的日历日期，格式为 YYYY-MM-DD。",
   "Close the frontmatter block before adding a heading date.": "请先闭合笔记属性区，再为标题添加日期。",
   "The writing draft changed in another view. Review the latest text before saving.": "写作草稿已在其他视图中更新，请核对最新内容后再保存。",
   "Draft saved, but scratchpad state could not be saved. It will be retried.": "草稿笔记已保存，但写作区状态暂未保存，将自动重试。",

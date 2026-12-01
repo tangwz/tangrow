@@ -1238,8 +1238,11 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-settings .tangrow-settings-dot.is-trial { background: var(--color-green); }
 .tangrow-settings .tangrow-settings-dot.is-expired,
 .tangrow-settings .tangrow-settings-dot.is-needs_network { background: var(--color-yellow); }
-.tangrow-settings .tangrow-settings-highlight {
-  animation: tangrow-settings-highlight 1.5s ease-out;
+@media (prefers-reduced-motion: no-preference) {
+  .tangrow-settings .tangrow-settings-highlight { animation: tangrow-settings-highlight 1.5s ease-out; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tangrow-settings .tangrow-settings-highlight { outline: 2px solid var(--interactive-accent); }
 }
 .tangrow-settings .tangrow-periodic-folder {
   display: grid;

@@ -1,4 +1,5 @@
 import { translate } from './i18n';
+import { parseTaskDate } from './task-tools';
 import type { Locale } from './types';
 
 const PRIORITIES = { '🔺': 'highest', '⏫': 'high', '🔼': 'medium', '🔽': 'low', '⏬': 'lowest' } as const;
@@ -33,8 +34,8 @@ export function parseTaskDisplay(raw: string): TaskDisplay {
     if (groups.link) display.links.push(groups.link);
     if (groups.priority) display.priority = PRIORITIES[groups.priority as keyof typeof PRIORITIES];
     if (groups.date) {
-      const date = new Date(`${groups.date}T00:00:00Z`);
-      if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== groups.date) continue;
+      const date = parseTaskDate(groups.date);
+      if (!date) continue;
       if (groups.dateMarker === '📅') display.due = date;
     }
     if (groups.recurrence !== undefined) display.recurrence = groups.recurrence.trim();

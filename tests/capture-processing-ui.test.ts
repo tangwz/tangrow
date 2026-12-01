@@ -122,8 +122,9 @@ function openDialog(service: Host, source = capture('Source')): Dialog {
   return dialog;
 }
 
-async function suggestingDialog() {
+async function suggestingDialog(language: Settings['language'] = 'en') {
   const service = host();
+  service.settings.language = language;
   const projectPath = service.app.vault.seedFile('20-Project/Launch/Launch.md', '# Launch').path;
   const pending = deferred<CaptureSuggestion>();
   service.aiReady = () => true;
@@ -138,6 +139,20 @@ async function suggestingDialog() {
   const suggestion: CaptureSuggestion = { kind: 'task', title: 'Suggested task', project: null, due: null, reason: 'Suggested reason' };
   return { service, dialog, form, action, project, title, suggest, pending, suggestion, projectPath };
 }
+
+test('the pending capture suggestion uses the current language until the request completes', async () => {
+  for (const [language, busy, ready] of [
+    ['zh-CN', '正在思考……', 'AI 建议'], ['en', 'Thinking...', 'Suggest with AI']
+  ] as const) {
+    const { suggest, pending, suggestion } = await suggestingDialog(language);
+    assert.equal(suggest.disabled, true);
+    assert.equal(suggest.textContent, busy);
+    pending.resolve(suggestion);
+    await flush();
+    assert.equal(suggest.disabled, false);
+    assert.equal(suggest.textContent, ready);
+  }
+});
 
 test('AI suggestions show model compatibility errors in the processing form', async () => {
   for (const [language, label, messages] of [

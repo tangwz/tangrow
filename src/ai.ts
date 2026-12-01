@@ -1,3 +1,4 @@
+import { parseTaskDate } from './task-tools';
 import type { Locale, Settings } from './types';
 
 export const DEFAULT_AI_MODEL = 'claude-opus-5-5';
@@ -66,7 +67,7 @@ export function parseSuggestion(raw: string, projects: readonly string[]): Captu
   const kind = ['capture', 'note', 'task', 'project'].includes(String(value.kind)) ? value.kind as CaptureSuggestion['kind'] : 'capture';
   const rawTitle = typeof value.title === 'string' ? value.title.replace(/\s+/g, ' ').trim() : '';
   const title = (kind === 'task' ? rawTitle.slice(0, 240) : rawTitle.replace(TITLE_FORBIDDEN, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 140));
-  const due = typeof value.due === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.due) && !Number.isNaN(Date.parse(`${value.due}T12:00:00`)) ? value.due : null;
+  const due = typeof value.due === 'string' && parseTaskDate(value.due) ? value.due : null;
   const project = typeof value.project === 'string' && projects.includes(value.project) ? value.project : null;
   const reason = typeof value.reason === 'string' ? value.reason.trim().slice(0, 300) : '';
   return { kind, title, due, project, reason };
