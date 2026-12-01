@@ -34,7 +34,7 @@ function fixture(entries: Array<[string, string]>) {
   const vault = {
     getMarkdownFiles: () => [...files],
     getAllFolders: () => folders.map((path) => ({ path })),
-    cachedRead: async (entry: TFile) => {
+    read: async (entry: TFile) => {
       reads.push(entry.path);
       if (failures.has(entry.path)) throw new Error('Read failed.');
       return bodies.get(entry.path) ?? '';
@@ -185,7 +185,7 @@ test('an in-flight report cannot expose old link data as ready after graph inval
   const state = fixture([['00-Inbox/Note.md', 'Visible body']]);
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  state.vault.cachedRead = async (entry: TFile) => { await gate; return state.bodies.get(entry.path) ?? ''; };
+  state.vault.read = async (entry: TFile) => { await gate; return state.bodies.get(entry.path) ?? ''; };
   const pending = state.source.collect(DEFAULT_SETTINGS);
   state.source.markLinksDirty();
   state.source.markLinksResolved();
@@ -198,7 +198,7 @@ test('body read concurrency stays at three across overlapping collection request
   const state = fixture(Array.from({ length: 10 }, (_, index) => [`00-Inbox/Note ${index}.md`, 'A word']));
   let active = 0;
   let maximum = 0;
-  state.vault.cachedRead = async (entry: TFile) => {
+  state.vault.read = async (entry: TFile) => {
     state.reads.push(entry.path);
     active++;
     maximum = Math.max(maximum, active);

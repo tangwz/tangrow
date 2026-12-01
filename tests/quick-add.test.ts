@@ -54,7 +54,7 @@ interface Host {
   onunload(): void;
   loadRecoveryDrafts(): Array<{ id: string; text: string }>;
   aiReady(): boolean;
-  suggestCapture(text: string): Promise<CaptureSuggestion>;
+  suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
 }
 interface Dialog {
   text: string;
@@ -63,6 +63,7 @@ interface Dialog {
   contentEl: Element;
   render(): void;
   suggest(): Promise<void>;
+  setKind(kind: QuickKind): void;
   save(): Promise<void>;
   protectDraft(locked: boolean): void;
 }
@@ -100,6 +101,129 @@ function setup(text: string, kind: QuickKind = 'capture', source?: CardSource) {
 }
 
 const SOURCE = 'Ship the launch\n\n- Keep the migration checklist\n- [ ] Verify rollback\n\n[Spec](https://example.com/spec) and [[Design]]';
+
+for (const input of ['Launch', 'Launch\nBody text']) {
+  test(`ordinary note verifies a write that the vault reported as failed (${input.includes('\n') ? 'body' : 'title only'})`, async () => {
+    const { app, dialog, isClosed } = setup(input, 'note');
+    const existing = app.vault.seedFile('00-Inbox/Launch.md', '# Unrelated');
+    const create = app.vault.create.bind(app.vault);
+    app.vault.create = async (path, content) => {
+      await create(path, content);
+      throw new Error('Write reported as failed');
+    };
+    await dialog.save();
+    assert.ok(isClosed());
+    assert.equal(dialog.text, '');
+    await dialog.save();
+    const notes = app.vault.getMarkdownFiles();
+    assert.deepEqual(notes.map(note => note.path), [existing.path, '00-Inbox/Launch (2).md']);
+    assert.equal(existing.content, '# Unrelated');
+    assert.ok(notes[1]!.content.endsWith(`# Launch\n\n${input.split('\n')[1] ?? ''}\n`));
+    assert.match(notes[1]!.content, /tangrow_submission_id:/);
+  });
+}
+
+test('an unchanged Quick Add retry recognizes its moved note after immediate verification failed', async () => {
+  const { app, dialog, isClosed } = setup('Launch\nBody', 'note');
+  const create = app.vault.create.bind(app.vault);
+  const read = app.vault.read.bind(app.vault);
+  app.vault.create = async (path, content) => {
+    await create(path, content);
+    throw new Error('Write reported as failed');
+  };
+  app.vault.read = async () => { throw new Error('Read temporarily unavailable'); };
+  await dialog.save();
+  assert.equal(isClosed(), false);
+  assert.equal(dialog.text, 'Launch\nBody');
+  app.vault.read = read;
+  app.vault.create = create;
+  const note = app.vault.getMarkdownFiles()[0]!;
+  await app.fileManager.renameFile(note, '00-Inbox/Moved.md');
+  app.vault.seedFile('00-Inbox/Launch.md', '# Other user content');
+  await dialog.save();
+  assert.ok(isClosed());
+  assert.deepEqual(app.vault.getMarkdownFiles().map(file => file.path).sort(), ['00-Inbox/Launch.md', '00-Inbox/Moved.md']);
+});
+
+test('editing a Quick Add note after ambiguous acknowledgement gives the new submission its own identity', async () => {
+  const { app, dialog } = setup('Launch\nOriginal', 'note');
+  const create = app.vault.create.bind(app.vault);
+  const read = app.vault.read.bind(app.vault);
+  app.vault.create = async (path, content) => { await create(path, content); throw new Error('Write acknowledgement failed'); };
+  app.vault.read = async () => { throw new Error('Read temporarily unavailable'); };
+  await dialog.save();
+  app.vault.create = create;
+  app.vault.read = read;
+  const editor = dialog.contentEl.querySelector('textarea')!;
+  editor.value = 'Launch\nUpdated';
+  editor.dispatchEvent(new Event('input'));
+  await dialog.save();
+  const notes = app.vault.getMarkdownFiles();
+  assert.equal(notes.length, 2);
+  assert.ok(notes[0]!.content.endsWith('Original\n'));
+  assert.ok(notes[1]!.content.endsWith('Updated\n'));
+  assert.notEqual(app.metadataCache.getFileCache(notes[0]!).frontmatter?.tangrow_submission_id,
+    app.metadataCache.getFileCache(notes[1]!).frontmatter?.tangrow_submission_id);
+});
+
+test('in-flight sorting cannot overwrite a changed and restored type, text, date or project destination', async () => {
+  for (const change of ['type', 'text', 'date', 'folder', 'task target', 'composition'] as const) {
+    const kind = change === 'folder' ? 'project' : change === 'date' || change === 'task target' ? 'task' : 'capture';
+    const { app, plugin, dialog } = setup('Launch', kind);
+    app.vault.seedFolder('20-Project/Existing');
+    dialog.render();
+    let resolve!: (suggestion: CaptureSuggestion) => void;
+    let signal!: AbortSignal;
+    plugin.suggestCapture = (_text, request) => { signal = request!; return new Promise(done => { resolve = done; }); };
+    const pending = dialog.suggest();
+    const editor = dialog.contentEl.querySelector('textarea')!;
+    if (change === 'type') {
+      dialog.setKind('note');
+      dialog.setKind('capture');
+    } else if (change === 'text') {
+      for (const text of ['New input', 'Launch']) { editor.value = text; editor.dispatchEvent(new Event('input')); }
+    } else if (change === 'folder') {
+      const select = dialog.contentEl.querySelector('select')!;
+      select.value = '20-Project/Existing';
+      select.dispatchEvent(new Event('change'));
+    } else if (change === 'date') {
+      const date = dialog.contentEl.querySelectorAll('input').find(el => el.getAttribute('aria-label') === 'Due date')!;
+      date.value = '2026-12-02';
+      date.dispatchEvent(new Event('change'));
+    } else if (change === 'task target') {
+      dialog.contentEl.querySelectorAll('button').find(el => el.textContent === "Today's journal")!.dispatchEvent(new Event('click'));
+    } else editor.dispatchEvent(new Event('compositionstart'));
+    assert.ok(signal.aborted, change);
+    const answer: CaptureSuggestion = { kind: 'note', title: 'Late result', due: null, project: null, reason: 'Timed reply' };
+    resolve(answer);
+    await pending;
+    assert.equal(dialog.kind, kind);
+    assert.equal(dialog.text, 'Launch');
+  }
+});
+
+test('editing releases the sort button for a fresh request even if the provider ignores cancellation', async () => {
+  const { dialog, plugin } = setup('First text');
+  const requests: Array<(suggestion: CaptureSuggestion) => void> = [];
+  plugin.suggestCapture = () => new Promise(done => requests.push(done));
+  const sort = dialog.contentEl.querySelectorAll('button').find(el => el.getAttribute('aria-label') === 'Sort with AI')!;
+  const flush = () => new Promise<void>(done => setImmediate(done));
+  sort.dispatchEvent(new Event('click'));
+  await flush();
+  const editor = dialog.contentEl.querySelector('textarea')!;
+  editor.value = 'New text';
+  editor.dispatchEvent(new Event('input'));
+  await flush();
+  sort.dispatchEvent(new Event('click'));
+  await flush();
+  assert.equal(requests.length, 2);
+  const answer: CaptureSuggestion = { kind: 'note', title: 'Current', due: null, project: null, reason: '' };
+  requests[1]!(answer);
+  await flush();
+  requests[0]!({ ...answer, title: 'Stale' });
+  await flush();
+  assert.equal(dialog.text, 'Current\nNew text');
+});
 
 test('Quick Add capture recognizes a note written before the vault reported a failure', async () => {
   const { app, dialog, isClosed } = setup(SOURCE);

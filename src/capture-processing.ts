@@ -1,8 +1,8 @@
 import { getFrontMatterInfo, parseYaml, stringifyYaml, TFile, TFolder, type App } from 'obsidian';
 import { inFolder, safeFolder, safeTitle } from './model';
 import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from './markdown-links';
-import { workbenchPathIncluded } from './para-membership';
-import { collectReportEntities, collectReportResources } from './report-metrics';
+import { isStandaloneAreaMember, workbenchPathIncluded } from './para-membership';
+import { collectReportAreas, collectReportResources } from './report-metrics';
 import type { CaptureFilingDestination, CaptureRequest, Settings } from './types';
 
 interface PreparedFilingDestination extends CaptureFilingDestination { entryType: 'folder' | 'note' }
@@ -107,7 +107,7 @@ export function captureFilingEntries(app: App, settings: Settings): CaptureFilin
   const included = (path: string) => (inFolder(path, settings.areaFolder) || inFolder(path, settings.resourcesFolder))
     && workbenchIncluded(path);
   const records = app.vault.getMarkdownFiles().filter((file) => included(file.path)).map((file) => ({
-    path: file.path, name: file.basename, created: file.stat.ctime, modified: file.stat.mtime
+    path: file.path, name: file.basename, created: file.stat.ctime, modified: file.stat.mtime, frontmatter: app.metadataCache.getFileCache(file)?.frontmatter
   }));
   const folders = app.vault.getAllFolders().map((folder) => folder.path).filter(included);
   const entries = (kind: CaptureFilingDestination['kind'], items: Array<{ path: string; notePath: string | null }>): CaptureFilingEntry[] => items.flatMap((item) => {
@@ -116,7 +116,7 @@ export function captureFilingEntries(app: App, settings: Settings): CaptureFilin
     return folder ? [{ kind, path: item.path, entryType: node instanceof TFolder ? 'folder' : 'note', folder: folder.path, notePath: item.notePath }] : [];
   });
   return [
-    ...entries('area', collectReportEntities(records, settings.areaFolder, folders)),
+    ...entries('area', collectReportAreas(records, settings.areaFolder, folders)),
     ...entries('resource', collectReportResources(records, settings.resourcesFolder, folders))
   ];
 }
@@ -196,13 +196,18 @@ async function createResult(app: App, source: TFile, job: CaptureJob, resume: bo
   const info = getFrontMatterInfo(content);
   const body = rebaseMarkdownLinks(info.exists ? content.slice(info.contentStart) : content, source.path, job.target,
     (linkpath, sourcePath) => app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)?.path ?? null);
-  const fields = {
+  const fields: Record<string, unknown> = {
     tangrow_kind: 'note', created: new Date().toISOString(), tangrow_source: newNotePropertyWikiLink(app.metadataCache, source, job.target),
     tangrow_capture_action_id: job.id, ...(job.project ? { tangrow_project: job.project } : {})
   };
   const folder = containingFolder(job.target);
   if (job.destination) {
     if (!(app.vault.getAbstractFileByPath(folder) instanceof TFolder)) throw new Error('Choose an existing area or resource destination.');
+    if (job.destination.kind === 'area' && job.destination.entryType === 'note') {
+      const area = markdownFile(app, job.destination.path);
+      if (isStandaloneAreaMember(area.path, fieldsFrom(await app.vault.read(area)), folder)) throw new Error('Choose an existing area.');
+      fields.tangrow_area_member = newNotePropertyWikiLink(app.metadataCache, area, job.target);
+    }
   } else await ensureFolder(app, folder);
   try { return await app.vault.create(job.target, `---\n${stringifyYaml(fields)}---\n\n# ${job.title}\n\n${body.trim()}\n`); }
   catch (error) {

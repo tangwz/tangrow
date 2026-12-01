@@ -1,7 +1,7 @@
 import { materialReason } from './card-report-data';
 import { inFolder } from './model';
 import { entityForNote, projectForNote, workbenchPathIncluded } from './para-membership';
-import { canonicalEntityNotes, collectReportEntities, collectReportResources } from './report-metrics';
+import { canonicalEntityNotes, collectReportAreas, collectReportEntities, collectReportResources } from './report-metrics';
 import type { ReportRecord, ReportResource, ReportStatus } from './report-contract';
 import { parseTaskDisplay } from './task-display';
 import type { NoteSummary, Settings, TaskSummary } from './types';
@@ -145,16 +145,20 @@ export function buildWorkbenchPara(
       areaPath: null, areaNotePath: projectMetadataOwner(canonical, 'tangrow_area')?.path ?? null, references: [],
       projectType: readProjectType(typeOwner?.frontmatter?.tangrow_project_type), typeNotePath: typeOwner?.path ?? null };
   });
-  const areaRecords = visible.filter((record) => inFolder(record.path, settings.areaFolder));
-  const areas = collectReportEntities(areaRecords, settings.areaFolder, visibleFolders).map<WorkbenchArea>((entity) => ({
-    path: entity.path, name: entity.name, notePath: entity.notePath, noteCount: entity.noteCount, modified: null, recent: [], tasks: [], projects: []
-  }));
+  const linkedAreas = new Map<string, WorkbenchArea>();
+  const areas = collectReportAreas(visible, settings.areaFolder, visibleFolders).map((entity) => {
+    const area: WorkbenchArea = { path: entity.path, name: entity.name, notePath: entity.notePath, noteCount: entity.noteCount,
+      modified: null, recent: [], tasks: [], projects: [] };
+    for (const path of entity.linkedNotes) linkedAreas.set(path, area);
+    return area;
+  });
   const resources = collectReportResources(visible, settings.resourcesFolder, visibleFolders);
   const byProject = new Map(projects.map((project) => [project.path, project]));
   const byArea = new Map(areas.map((area) => [area.path, area]));
   const byResource = new Map(resources.map((resource) => [resource.path, resource]));
   const findProject = (path: string | undefined) => projectForNote(settings.projectFolder, byProject, byNote, path);
-  const areaForNote = (path: string | undefined) => path && byNote.has(path) ? entityForNote(settings.areaFolder, byArea, path) : undefined;
+  const areaForNote = (path: string | undefined) => path && byNote.has(path)
+    ? linkedAreas.get(path) ?? entityForNote(settings.areaFolder, byArea, path) : undefined;
   const candidates: WorkbenchLinkCandidate[] = [];
   const drafts: NoteSummary[] = [];
 

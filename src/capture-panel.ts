@@ -415,12 +415,21 @@ export class CapturePanel {
     if (!editors.length) return;
     // Snapshot every window before changing readOnly or notifying a shared composer listener.
     const buffers = new Map<string, CapturePanel>();
+    const currentBuffers = new Set<string>();
+    const shared = this.host.loadComposer().capture;
+    const revision = this.host.loadCaptureRevision();
     for (const { panel, editor } of editors) {
       panel.composition?.restoreIfEscaped();
+      const stale = panel.composition ? panel.compositionRevision !== revision : panel.syncedCapture !== shared;
+      if (stale && editor.value === panel.syncedCapture) continue;
+      if (!stale) currentBuffers.add(editor.value);
       if (editor.value && !buffers.has(editor.value)) buffers.set(editor.value, panel);
     }
-    const shared = this.host.loadComposer().capture;
-    const primary = buffers.has(shared) ? shared : buffers.keys().next().value ?? '';
+    // A composing view can outlive the window that committed or cleared the newer shared draft.
+    let primary = shared;
+    if (currentBuffers.size && (!shared || !currentBuffers.has(shared))) {
+      primary = [...currentBuffers].find(Boolean) ?? '';
+    }
     for (const { panel } of editors) panel.protecting = true;
     try {
       if (locked) {

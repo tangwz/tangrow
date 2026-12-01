@@ -11,7 +11,7 @@ import type { CardFilter } from '../src/card-report-data';
 import type { CardReviewQueue } from '../src/card-review';
 import { dayKey } from '../src/model';
 import type { ReportDestination, ReportPreferences, ReportRange, ReportSnapshot } from '../src/report-contract';
-import type { CardSource, Settings } from '../src/types';
+import type { CardSource, Settings, Snapshot } from '../src/types';
 import type { MarkdownView, MockApp, Plugin as MockPlugin, createMockApp as AppFactory } from './obsidian-mock';
 
 interface ReportPlugin extends MockPlugin {
@@ -20,7 +20,9 @@ interface ReportPlugin extends MockPlugin {
   writes: Promise<void>;
   onload(): Promise<void>;
   onunload(): void;
-  loadReport(range: ReportRange): Promise<ReportSnapshot>;
+  action(id: 'refresh'): Promise<void>;
+  snapshot(): Snapshot;
+  loadReport(range: ReportRange, forceRead?: boolean): Promise<ReportSnapshot>;
   updateReportSettings(patch: Partial<ReportPreferences>): Promise<void>;
   loadCardReview(day: string): CardReviewQueue | null;
   saveCardReview(queue: CardReviewQueue, rebuild?: boolean): Promise<CardReviewQueue>;
@@ -263,14 +265,24 @@ test('editing activity counts focused eligible edits and stores only aggregate h
     advance(3000);
     edit();
     assert.equal((await plugin.loadReport(1)).activity.totalMs, 5000);
+    await plugin.updateReportSettings({ reportExcludedFolders: [file.path] });
+    edit();
+    advance(3000);
+    edit();
+    assert.equal((await plugin.loadReport(1)).activity.totalMs, 5000);
+    await plugin.updateReportSettings({ reportExcludedFolders: [file.path + '-copy'] });
+    edit();
+    advance(2000);
+    edit();
+    assert.equal((await plugin.loadReport(1)).activity.totalMs, 7000);
     await plugin.updateReportSettings({ reportExcludedFolders: ['00-Inbox'] });
     advance(2000);
     edit();
-    assert.equal((await plugin.loadReport(1)).activity.totalMs, 5000);
+    assert.equal((await plugin.loadReport(1)).activity.totalMs, 7000);
     await plugin.updateReportSettings({ trackEditingActivity: false });
     advance(2000);
     edit();
-    assert.equal((await plugin.loadReport(1)).activity.totalMs, 5000);
+    assert.equal((await plugin.loadReport(1)).activity.totalMs, 7000);
     plugin.onunload();
     await plugin.writes;
     const stored = plugin.savedData as { version: number; activity: EditingActivityState };
@@ -281,7 +293,7 @@ test('editing activity counts focused eligible edits and stores only aggregate h
     const reloaded = new harness.TangrowPlugin(app);
     reloaded.savedData = structuredClone(plugin.savedData);
     await reloaded.onload();
-    assert.equal((await reloaded.loadReport(1)).activity.totalMs, 5000);
+    assert.equal((await reloaded.loadReport(1)).activity.totalMs, 7000);
     assert.equal(file.content, '# Private text never stored in activity\n');
     assert.deepEqual(app.vault.createdPaths, []);
     assert.deepEqual(app.vault.processedPaths, []);
@@ -315,6 +327,80 @@ test('extracting a selection links its heading with a sanitized wikilink even wh
     await plugin.createCard('Pros and cons', 'Selected idea', extracted);
     const card = app.vault.getMarkdownFiles().find((file) => file.path === '50-Zettel/Pros and cons.md')!;
     assert.deepEqual(app.metadataCache.getFileCache(card).frontmatter?.tangrow_sources, ['[[40-Resources/Reference#Pros Cons x]]']);
+    plugin.onunload();
+    await plugin.writes;
+  });
+});
+
+test('vault events and manual refresh replace report bodies and task labels even with identical file stats', async () => {
+  await withEnvironment(async () => {
+    const app = harness.createMockApp();
+    const path = 'Folder/Checklist.md';
+    let file = app.vault.seedFile(path, '- [ ] Alpha\n');
+    const plugin = new harness.TangrowPlugin(app);
+    await plugin.onload();
+    assert.ok(plugin.access.startTrial().ok);
+    const check = async (expected: string, forceRead = false): Promise<void> => {
+      assert.equal((await plugin.loadReport(30, forceRead)).data.taskItems[0]?.text, expected);
+      plugin.snapshot();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(plugin.snapshot().tasks[0]?.text, expected);
+    };
+    await check('Alpha');
+    file.content = '- [ ] Bravo\n';
+    app.vault.trigger('modify', file);
+    await check('Bravo');
+    file.content = '- [ ] Delta\n';
+    app.metadataCache.trigger('changed', file);
+    await check('Delta');
+    file.content = '- [ ] Omega\n';
+    await plugin.action('refresh');
+    await check('Omega');
+    file.content = '- [ ] Theta\n';
+    await check('Theta', true);
+    const oldFolder = file.parent!;
+    await app.vault.rename(oldFolder, 'Moved');
+    const stat = { ...file.stat };
+    await app.vault.delete(oldFolder);
+    file = app.vault.seedFile(path, '- [ ] Sigma\n');
+    Object.assign(file.stat, stat);
+    await check('Sigma');
+    plugin.onunload();
+    await plugin.writes;
+  });
+});
+
+test('replaced files retire pending report and sidebar reads without publishing old labels', async () => {
+  await withEnvironment(async () => {
+    const app = harness.createMockApp();
+    const path = 'Checklist.md';
+    const old = app.vault.seedFile(path, '- [ ] Alpha\n');
+    const plugin = new harness.TangrowPlugin(app);
+    await plugin.onload();
+    const read = app.vault.read.bind(app.vault);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let delayed = 0;
+    app.vault.read = async file => {
+      const text = await read(file);
+      if (file === old) { delayed++; await gate; }
+      return text;
+    };
+    const pending = plugin.loadReport(30);
+    plugin.snapshot();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(delayed, 2);
+    await app.vault.delete(old);
+    const replacement = app.vault.seedFile(path, '- [ ] Bravo\n');
+    Object.assign(replacement.stat, old.stat);
+    app.vault.trigger('create', replacement);
+    assert.equal((await plugin.loadReport(30)).data.taskItems[0]?.text, 'Bravo');
+    plugin.snapshot();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    release();
+    assert.equal((await pending).data.taskItems[0]?.text, 'Bravo');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(plugin.snapshot().tasks[0]?.text, 'Bravo');
     plugin.onunload();
     await plugin.writes;
   });

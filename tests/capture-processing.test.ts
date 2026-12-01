@@ -281,6 +281,22 @@ test('PARA filing creates only a new note in an existing area or resource folder
   }
 });
 
+test('filing a capture at a standalone area creates a member and excludes it from area destinations', async () => {
+  const { app, plugin, source } = setup();
+  const originalBody = body(source);
+  const area = app.vault.seedFile('30-Area/Health.md', '# Health');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === '30-Area/Health' ? area : null;
+  const result = await plugin.processCapture(source.path, { action: 'note', title: 'Update', destination: { kind: 'area', path: area.path } });
+  assert.equal(result, '30-Area/Update.md');
+  assert.equal(fields(notes(app)[0]!).tangrow_area_member, wikiLink(area.path));
+  assert.equal(fields(notes(app)[0]!).tangrow_source, wikiLink(source.path));
+  assert.equal(area.content, '# Health');
+  assert.equal(body(source), originalBody);
+  assert.deepEqual(plugin.workbenchAreas().map(area => [area.path, area.noteCount]), [[area.path, 2]]);
+  await plugin.processCapture(source.path, { action: 'pending' });
+  await assert.rejects(plugin.processCapture(source.path, { action: 'note', title: 'Other', destination: { kind: 'area', path: result! } }), /existing area or resource/);
+});
+
 test('same-title PARA filing links the result back to the original capture', async () => {
   const { app, plugin, source } = setup();
   const original = body(source);

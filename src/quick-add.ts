@@ -36,7 +36,9 @@ export class QuickAddModal extends Modal {
   private unsubscribeRecovery?: () => void;
   private recovering = false;
   private captureSubmission?: { text: string; receipt: DraftSubmission };
+  private noteSubmission?: { text: string; receipt: DraftSubmission };
   private closed = false;
+  private unloading = false;
   private kind: QuickKind;
   private text: string;
   private due = '';
@@ -47,6 +49,7 @@ export class QuickAddModal extends Modal {
   private projectTypeComposing = false;
   private keepOpen = false;
   private saving = false;
+  private pendingSave?: Promise<void>;
   private suggesting?: AbortController;
   private original: string | null = null;
   private reason = '';
@@ -80,6 +83,7 @@ export class QuickAddModal extends Modal {
       }
       this.recovering = false;
       this.captureSubmission = undefined;
+      this.noteSubmission = undefined;
       this.text = '';
       if (this.editor) this.editor.value = '';
       if (!this.gate?.locked) this.render();
@@ -91,6 +95,7 @@ export class QuickAddModal extends Modal {
   onClose(): void {
     // Escape can beat the deadline timer after the device wakes up.
     this.editable();
+    if (this.saving && !this.recovering) this.protectDraft(false);
     this.closed = true;
     this.gate?.dispose();
     this.unsubscribeRecovery?.();
@@ -99,7 +104,17 @@ export class QuickAddModal extends Modal {
     this.projectTypeInput = undefined;
     this.projectTypeComposing = false;
     this.contentEl.empty();
-    this.onDismiss?.();
+    if (!this.pendingSave) this.onDismiss?.();
+  }
+
+  closeForUnload(): Promise<{ id: string; text: string }> | undefined {
+    this.unloading = true;
+    if (!this.closed) {
+      this.protectDraft(false);
+      this.close();
+    }
+    const remaining = () => ({ id: this.draftId, text: this.text });
+    return this.pendingSave?.then(remaining, remaining);
   }
 
   private protectDraft(locked: boolean): void {
@@ -114,12 +129,13 @@ export class QuickAddModal extends Modal {
   }
 
   private syncRecovery(): void | Promise<void> {
+    if (this.kind !== 'note' || this.noteSubmission?.text !== this.text) this.noteSubmission = undefined;
     const previous = this.captureSubmission;
     if (previous && (this.kind !== 'capture' || previous.text !== this.text)) this.captureSubmission = undefined;
     if (!this.recovering) return;
     if (!this.text) this.recovering = false;
     const receipt = this.captureSubmission?.receipt ?? (previous ? null : undefined);
-    return this.host.preserveRecoveryDraft(this.draftId, 'Quick add', this.text, this.saving && !!this.text, receipt);
+    return this.host.preserveRecoveryDraft(this.draftId, 'Quick add', this.text, this.saving && !!this.text, receipt, this.noteSubmission?.receipt);
   }
 
   private editable(): boolean {
@@ -210,7 +226,10 @@ export class QuickAddModal extends Modal {
         chip.addEventListener('click', () => { this.due = value; date.value = value; sync(); });
         return [chip, value] as const;
       });
-      const sync = (): void => chipButtons.forEach(([chip, value]) => chip.setAttribute('aria-pressed', String(this.due === value)));
+      const sync = (): void => {
+        this.suggesting?.abort();
+        chipButtons.forEach(([chip, value]) => chip.setAttribute('aria-pressed', String(this.due === value)));
+      };
       date.addEventListener('change', () => { this.due = date.value; sync(); });
       const targetRow = options.createDiv({ cls: 'tangrow-quick-row' });
       targetRow.createSpan({ cls: 'tangrow-quick-label', text: this.ui.t('Add to') });
@@ -272,6 +291,8 @@ export class QuickAddModal extends Modal {
     const save = this.ui.button(right, 'Save', () => this.save(), { icon: 'check', cls: 'mod-cta' });
 
     const update = (): void => {
+      // Rendering a new type or changing the text or destination supersedes its pending suggestion.
+      this.suggesting?.abort();
       const problem = this.problem();
       validation.textContent = problem ?? '';
       save.disabled = this.saving || problem !== null;
@@ -290,6 +311,7 @@ export class QuickAddModal extends Modal {
         }, { cls: 'tangrow-text-button' });
       }
     };
+    editor.addEventListener('compositionstart', () => this.suggesting?.abort());
     editor.addEventListener('input', () => {
       if (editor !== this.editor || this.saving || editor.readOnly) return;
       this.text = editor.value;
@@ -303,11 +325,14 @@ export class QuickAddModal extends Modal {
 
   private async suggest(): Promise<void> {
     const source = this.text;
-    if (!source.trim() || this.suggesting || !this.editable() || !this.host.requireAccess()) return;
+    if (!source.trim() || (this.suggesting && !this.suggesting.signal.aborted) || !this.editable() || !this.host.requireAccess()) return;
     const controller = this.suggesting = new AbortController();
     try {
-      const result = await this.host.suggestCapture(source, controller.signal);
-      if (controller.signal.aborted || this.saving || !this.editable() || this.text !== source) return;
+      // Release the sort button on cancellation even if the provider takes longer to finish.
+      const cancelled = new Promise<null>(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
+      const result = await Promise.race([this.host.suggestCapture(source, controller.signal), cancelled]);
+      if (!result || controller.signal.aborted || this.saving || !this.editable() || this.text !== source || this.editor?.value !== source) return;
+      this.suggesting = undefined;
       this.original = source;
       this.reason = result.reason || this.ui.t('Suggestion ready. Review it before saving.');
       this.kind = result.kind;
@@ -317,10 +342,20 @@ export class QuickAddModal extends Modal {
       this.render();
     } catch (error) {
       if (!controller.signal.aborted) throw error;
-    } finally { this.suggesting = undefined; }
+    } finally { if (this.suggesting === controller) this.suggesting = undefined; }
   }
 
-  private async save(): Promise<void> {
+  private save(): Promise<void> {
+    if (this.pendingSave) return this.pendingSave;
+    this.pendingSave = this.saveCurrent().finally(() => {
+      this.pendingSave = undefined;
+      this.saving = false;
+      if (this.closed) this.onDismiss?.();
+    });
+    return this.pendingSave;
+  }
+
+  private async saveCurrent(): Promise<void> {
     if (this.saving || this.projectTypeComposing || !this.editable() || !this.host.requireAccess()) return;
     if (this.recovering && this.host.loadRecoveryDrafts().some(draft => draft.id === this.draftId && draft.saving)) return;
     if (this.editor) this.text = this.editor.value;
@@ -335,6 +370,8 @@ export class QuickAddModal extends Modal {
       receipt = this.captureSubmission?.text === this.text ? this.captureSubmission.receipt : { id: crypto.randomUUID(), path: null };
       this.captureSubmission = { text: this.text, receipt };
       this.recovering = true;
+    } else if (this.kind === 'note' && this.noteSubmission?.text !== this.text) {
+      this.noteSubmission = { text: this.text, receipt: { id: crypto.randomUUID(), path: null } };
     }
     const recovery = this.syncRecovery();
     this.contentEl.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button, textarea').forEach((control) => { control.disabled = true; });
@@ -346,6 +383,7 @@ export class QuickAddModal extends Modal {
       } else if (this.kind === 'task') {
         // Remove each saved line so a failure part-way leaves only the unsaved tasks.
         for (const line of lines) {
+          if (this.unloading) return;
           await this.host.addTask(line, { due: this.due || undefined, target: this.target });
           this.text = this.text.split(/\r?\n/).filter((entry, index, all) => entry.trim() !== line || all.findIndex((other) => other.trim() === line) !== index).join('\n');
           if (this.editor) this.editor.value = this.text;
@@ -358,8 +396,7 @@ export class QuickAddModal extends Modal {
         const source = this.source && { ...this.source, includeLink: this.includeSource };
         await this.host.createCard(first, body, source);
       } else {
-        if (body) await this.host.createNoteWithBody(first, body);
-        else await this.host.createNote('note', first);
+        await this.host.createNoteWithBody(first, body, this.noteSubmission?.receipt);
       }
       this.text = '';
       if (this.editor) this.editor.value = '';
