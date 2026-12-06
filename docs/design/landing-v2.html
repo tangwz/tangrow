@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tangrow — 让记下的东西，长成你的作品</title>
+<meta name="description" content="Tangrow 是开箱即用的 AI-Native Obsidian 个人工作台：用卡片笔记让想法生长，以 PARA 存放，由 AI 整理和回顾，由你来产出。">
+<style>
+/* ============================================================
+   Tangrow landing — design v2 (static prototype, not host proof)
+   Visual language: playful "sticker" cards — cream paper, 2px ink
+   outlines, hard offset shadows, pastel fills, slight tilts.
+   Content metaphor kept from v1: every block is a Zettel card,
+   PARA is four coloured drawers, one note travels the loop.
+   ============================================================ */
+:root{
+  --bg:#fff4dd; --paper:#fffdf7; --ink:#26201a; --ink-2:#4a4036; --muted:#7a6c5c; --line:#f1e3c4;
+  --yellow:#ffd84d; --yellow-2:#fff0bd; --pink:#ffb9cc; --blue:#a5dcff; --orange:#ff5c2b; --peach:#ffb07a; --green:#22c55e;
+  --display:"Yuanti SC","GenSen Rounded","Baloo 2","Arial Rounded MT Bold","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --sans:system-ui,-apple-system,"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;
+  --mono:ui-monospace,"SF Mono","Cascadia Code",Menlo,Consolas,monospace;
+  --b:2px solid var(--ink); --sh:4px 4px 0 var(--ink); --sh-lg:6px 6px 0 var(--ink); --r:16px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:inherit}
+::selection{background:var(--yellow)}
+.wrap{max-width:880px;margin:0 auto;padding:0 24px}
+.mono{font-family:var(--mono)}
+.d{font-family:var(--display);font-weight:800}
+
+/* ---------- primitives ---------- */
+.box{background:var(--paper);border:var(--b);border-radius:var(--r);box-shadow:var(--sh)}
+.box.lg{box-shadow:var(--sh-lg)}
+.lift{transition:transform .15s,box-shadow .15s}
+.lift:hover{transform:translate(-2px,-2px);box-shadow:6px 6px 0 var(--ink)}
+.lift:active{transform:translate(2px,2px);box-shadow:1px 1px 0 var(--ink)}
+.dots{background-image:radial-gradient(#26201a22 1px,transparent 1.2px);background-size:14px 14px}
+.pill{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border:var(--b);border-radius:999px;background:var(--paper);
+  box-shadow:3px 3px 0 var(--ink);font:700 14px var(--sans);text-decoration:none;cursor:pointer;white-space:nowrap}
+.pill.y{background:var(--yellow)} .pill.o{background:var(--orange);color:#fff} .pill.k{background:var(--ink);color:var(--paper)}
+.pill small{font:600 11px var(--mono);opacity:.75}
+.pill svg{width:16px;height:16px;flex:none}
+.chip{display:inline-flex;align-items:center;height:22px;padding:0 9px;border:1.5px solid var(--ink);border-radius:999px;font:700 12px var(--sans);background:var(--yellow);white-space:nowrap}
+.chip.soon{background:var(--paper);border-style:dashed;color:var(--ink-2)}
+.chip.now{background:#c9f2d6}
+.zid{font:700 11px var(--mono);color:var(--muted);letter-spacing:.04em}
+.hl{display:inline-block;background:var(--yellow);border:var(--b);border-radius:14px;padding:0 .28em;box-shadow:var(--sh);transform:rotate(-2deg)}
+h2.sec{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font:800 26px/1.3 var(--display);margin:0 0 6px}
+p.sub{margin:0 0 24px;color:var(--muted);font-size:15px}
+section{padding:72px 0 0}
+
+/* ---------- header ---------- */
+.top{padding:28px 0 0}
+.top .wrap{display:flex;align-items:center;gap:14px}
+.logo{width:52px;height:52px;border:var(--b);border-radius:50%;background:var(--paper);position:relative;flex:none;box-shadow:2px 2px 0 var(--ink)}
+.logo i{position:absolute;width:24px;height:17px;border:2px solid var(--ink);border-radius:4px}
+.logo i:nth-child(1){left:9px;top:12px;background:var(--blue);transform:rotate(-8deg)}
+.logo i:nth-child(2){left:17px;top:20px;background:var(--yellow);transform:rotate(6deg)}
+.name{font:800 30px/1 var(--display);letter-spacing:-.01em}
+.top .r{margin-left:auto;display:flex;gap:10px;align-items:center}
+.status{font:600 13px var(--sans);color:var(--ink-2);display:flex;align-items:center;gap:6px}
+.status::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 3px #22c55e33}
+.round{width:36px;height:36px;border:var(--b);border-radius:50%;background:var(--paper);display:grid;place-items:center;font:700 12px var(--mono);box-shadow:2px 2px 0 var(--ink);cursor:pointer;text-decoration:none}
+.tagline{margin:14px 0 18px;font-size:17px;color:var(--ink-2)}
+.tagline u{text-decoration-color:var(--orange);text-decoration-thickness:2px;text-underline-offset:4px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.row .push{margin-left:auto}
+.seg{display:inline-flex;border:var(--b);border-radius:999px;overflow:hidden;box-shadow:2px 2px 0 var(--ink);font:700 13px var(--sans)}
+.seg button{border:0;background:var(--paper);padding:6px 12px;cursor:pointer;font:inherit}
+.seg button.on{background:var(--yellow)}
+.seg button+button{border-left:var(--b)}
+
+/* ---------- hero card ---------- */
+.hero{margin-top:22px;padding:26px 28px 24px;position:relative;overflow:hidden}
+.hero .lbl{font:600 12px var(--mono);color:var(--muted);letter-spacing:.08em}
+.hero h1{margin:14px 0 6px;font:800 clamp(34px,6.4vw,60px)/1.25 var(--display);letter-spacing:-.01em}
+.hero h1 .hl{margin-top:6px}
+.hero .lede{max-width:34em;color:var(--ink-2);margin:18px 0 0}
+.hero .meta{font:12px var(--mono);color:var(--muted);margin-top:16px}
+.sticker{position:absolute;right:26px;top:30px;transform:rotate(4deg)}
+.mini{position:absolute;right:30px;bottom:26px;width:230px;padding:10px 12px;transform:rotate(3deg);font-size:13px;line-height:1.55}
+.mini .zid{display:flex;justify-content:space-between}
+.mini b{font:800 14px var(--display);display:block;margin:4px 0 2px}
+
+/* ---------- stat tiles ---------- */
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:22px}
+.stat{padding:14px 16px}
+.stat .k{font:600 13px var(--sans);color:var(--ink-2)}
+.stat .v{font:800 32px/1.2 var(--display)}
+.stat .v small{font-size:18px;margin-left:2px}
+.stat:nth-child(1){background:var(--yellow);transform:rotate(-1deg)}
+.stat:nth-child(2){background:var(--pink);transform:rotate(.8deg)}
+.stat:nth-child(3){background:var(--blue);transform:rotate(-.6deg)}
+
+/* ---------- 1. journey timeline ---------- */
+.tl{display:grid;gap:18px}
+.ev{display:grid;grid-template-columns:52px 1fr;gap:14px;align-items:start}
+.av{width:44px;height:44px;border:var(--b);border-radius:50%;display:grid;place-items:center;font:800 16px var(--display);box-shadow:2px 2px 0 var(--ink);background:var(--paper)}
+.bubble{position:relative;padding:12px 16px 12px}
+.bubble::before{content:"";position:absolute;left:-9px;top:14px;width:14px;height:14px;background:var(--paper);border-left:var(--b);border-bottom:var(--b);transform:rotate(45deg)}
+.bubble .h{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.bubble .h .t{font:12px var(--mono);color:var(--muted)}
+.bubble .h .chip:last-child{margin-left:auto}
+.bubble p{margin:6px 0 2px}
+.bubble .ln{font:12px var(--mono);color:var(--ink-2);text-decoration:underline;text-decoration-color:var(--orange);text-underline-offset:3px}
+.ev:nth-child(1) .av{background:var(--yellow)} .ev:nth-child(2) .av{background:var(--peach)} .ev:nth-child(3) .av{background:var(--pink)}
+.ev:nth-child(4) .av{background:var(--blue)} .ev:nth-child(5) .av{background:#c9f2d6} .ev:nth-child(6) .av{background:var(--orange);color:#fff}
+.zcard{display:inline-block;margin-top:6px;padding:6px 10px;border:1.5px dashed var(--ink);border-radius:10px;background:var(--yellow-2);font-size:14px}
+.loopback{text-align:center;margin-top:18px}
+
+/* ---------- 2. heatmap ---------- */
+.heat{padding:18px 18px 14px;overflow-x:auto}
+.legend{display:inline-flex;gap:12px;font:600 13px var(--sans);color:var(--ink-2);margin-left:4px}
+.legend i{display:inline-block;width:12px;height:12px;border:1.5px solid var(--ink);border-radius:3px;vertical-align:-1px;margin-right:4px}
+.grid{display:grid;grid-template-rows:repeat(7,16px);grid-auto-flow:column;grid-auto-columns:minmax(14px,1fr);gap:5px;min-width:520px}
+.grid i{border-radius:4px;background:var(--line);border:1.5px solid transparent}
+.grid i.l1{background:var(--yellow-2);border-color:#e7cf8a}
+.grid i.l2{background:var(--peach);border-color:var(--ink)}
+.grid i.l3{background:var(--orange);border-color:var(--ink);box-shadow:1px 1px 0 var(--ink)}
+.grid i.l4{background:var(--ink);border-color:var(--ink)}
+.months{display:flex;justify-content:space-between;font:11px var(--mono);color:var(--muted);margin:0 0 8px;min-width:520px}
+.heat-foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px;font:12px var(--mono);color:var(--muted)}
+
+/* ---------- 3. PARA ---------- */
+.para{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.drw{padding:14px 14px 16px;cursor:pointer;text-align:left;font:inherit;color:inherit}
+.drw .L{font:800 40px/1 var(--display)}
+.drw .n{font:800 17px var(--display);margin-top:6px}
+.drw .p{font:11px var(--mono);color:var(--ink-2);opacity:.8}
+.drw .w{font-size:13px;line-height:1.55;margin-top:8px;color:var(--ink-2)}
+.drw:nth-child(1){background:var(--yellow);transform:rotate(-1.2deg)}
+.drw:nth-child(2){background:var(--pink);transform:rotate(.8deg)}
+.drw:nth-child(3){background:var(--blue);transform:rotate(-.5deg)}
+.drw:nth-child(4){background:#e9dfcc;transform:rotate(1deg)}
+.para-2{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:18px}
+.para-2 .box{padding:14px 18px}
+.tree{font:13px/1.9 var(--mono);white-space:pre;margin:6px 0 0}
+.tree .on{background:var(--yellow);border:1.5px solid var(--ink);border-radius:6px;padding:1px 6px}
+.tree .dim{color:var(--muted)}
+
+/* ---------- 4. promises ---------- */
+.prom{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.prom .box{padding:16px 18px}
+.prom .ic{width:40px;height:40px;border:var(--b);border-radius:12px;display:grid;place-items:center;font:800 18px var(--display);box-shadow:2px 2px 0 var(--ink);margin-bottom:10px}
+.prom h3{font:800 18px/1.4 var(--display);margin:0 0 6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.prom p{margin:0;font-size:14px;color:var(--ink-2)}
+
+/* ---------- 5. pricing ---------- */
+.price-card{padding:26px 28px;position:relative}
+.price-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:28px}
+.price{display:flex;align-items:center;gap:14px;margin:10px 0 18px}
+.price .hl{font:800 56px/1.1 var(--display);padding:0 .22em}
+.price .hl sup{font-size:24px;vertical-align:top;position:relative;top:8px;margin-right:2px}
+.price span{font:600 14px var(--sans);color:var(--ink-2)}
+.ul{list-style:none;padding:0;margin:0 0 22px;display:grid;gap:8px}
+.ul li{display:flex;gap:10px;align-items:flex-start;font-size:15px}
+.ul li::before{content:"✓";flex:none;width:20px;height:20px;border:1.5px solid var(--ink);border-radius:6px;background:#c9f2d6;font:800 12px/17px var(--sans);text-align:center}
+.ul li.x{color:var(--muted)} .ul li.x::before{content:"–";background:var(--paper)}
+.steps{display:grid;gap:12px}
+.step{padding:12px 14px;display:grid;grid-template-columns:34px 1fr;gap:10px;background:var(--bg)}
+.step .no{width:30px;height:30px;border:var(--b);border-radius:50%;background:var(--yellow);display:grid;place-items:center;font:800 14px var(--display)}
+.step b{display:block;font-size:15px}
+.step small{color:var(--muted);font-size:13px;line-height:1.55;display:block}
+.code{font:12px var(--mono);background:var(--paper);border:1.5px dashed var(--ink);border-radius:6px;padding:1px 6px;letter-spacing:.02em;word-break:break-all}
+.seal{position:absolute;right:22px;top:-18px;transform:rotate(6deg);background:var(--orange);color:#fff}
+
+/* ---------- 6. install ---------- */
+.inst{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.inst .box{padding:16px 18px}
+.inst .box:nth-child(2){transform:rotate(.6deg)}
+.inst h3{font:800 18px var(--display);margin:6px 0 6px}
+.inst p{margin:0;font-size:14px;color:var(--ink-2)}
+.inst code{font:12px var(--mono);background:var(--yellow-2);border:1.5px solid var(--ink);border-radius:6px;padding:1px 5px;word-break:break-all}
+
+/* ---------- 7. FAQ ---------- */
+.faq details{border-bottom:1.5px solid #e6d4ad}
+.faq summary{list-style:none;cursor:pointer;padding:14px 0;font:700 15px/1.5 var(--sans);display:flex;justify-content:space-between;gap:16px}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:"+";font:700 18px var(--mono);color:var(--muted)}
+.faq details[open] summary::after{content:"−"}
+.faq details p{margin:0 0 16px;color:var(--ink-2);font-size:14px;max-width:46em}
+
+/* ---------- final / footer ---------- */
+.final{margin-top:72px;padding:34px 28px;text-align:center;background:var(--yellow)}
+.final h2{font:800 clamp(26px,4.4vw,40px)/1.35 var(--display);margin:0 0 8px}
+.final p{margin:0 0 20px;color:var(--ink-2)}
+.final .row{justify-content:center}
+footer{margin-top:56px;border-top:2px solid var(--ink);padding:22px 0 60px;font-size:13px;color:var(--ink-2)}
+footer .langs{display:flex;gap:14px;margin-bottom:10px;font-weight:600}
+footer .langs a{text-decoration:none}
+footer .langs .on{text-decoration:underline;text-decoration-color:var(--orange);text-underline-offset:4px}
+footer p{margin:4px 0}
+footer a{text-decoration-color:var(--orange);text-underline-offset:3px}
+
+/* ---------- floating CTA ---------- */
+.float{position:fixed;right:20px;bottom:20px;z-index:30;display:flex;align-items:center;gap:10px;padding:10px 16px 10px 10px;background:var(--yellow-2);
+  border:2px dashed var(--ink);border-radius:16px;box-shadow:var(--sh);text-decoration:none;font:700 14px var(--sans)}
+.float .plus{width:30px;height:30px;border-radius:50%;background:var(--orange);color:#fff;border:var(--b);display:grid;place-items:center;font:800 16px var(--sans)}
+
+/* ---------- design annotations (handoff only; strip in production) ---------- */
+.rel{position:relative}
+.note{position:absolute;z-index:5;max-width:220px;background:#fff;border:1.5px dashed #9b59b6;color:#5b2c6f;font:12px/1.55 var(--sans);padding:7px 10px;border-radius:8px;transform:rotate(-1deg)}
+.note b{font:700 10px var(--mono);display:block;opacity:.75}
+.notes-off .note{display:none}
+.note-toggle{position:fixed;left:20px;bottom:20px;z-index:30;font:12px var(--mono);background:#fff;border:1.5px dashed #9b59b6;color:#5b2c6f;border-radius:8px;padding:6px 10px;cursor:pointer}
+
+/* ---------- responsive ---------- */
+@media (max-width:1180px){.note{display:none}}
+@media (max-width:760px){
+  .stats,.prom,.inst{grid-template-columns:1fr}
+  .para{grid-template-columns:1fr 1fr}
+  .para-2,.price-grid{grid-template-columns:1fr}
+  .mini{position:relative;right:auto;bottom:auto;width:auto;margin-top:18px;transform:rotate(1deg)}
+  .sticker{position:static;display:inline-flex;margin-top:14px;transform:rotate(-2deg)}
+  .status{display:none}
+  .row .push{margin-left:0}
+}
+@media (max-width:480px){
+  .wrap{padding:0 16px}
+  .name{font-size:24px}.logo{width:44px;height:44px}.logo i:nth-child(1){left:6px;top:9px}.logo i:nth-child(2){left:13px;top:17px}
+  .hero{padding:22px 18px}
+  .price .hl{font-size:44px}
+  .float span:last-child{display:none}.float{padding:8px}
+  .note-toggle{display:none}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<!-- ======================= HEADER ======================= -->
+<header class="top">
+  <div class="wrap">
+    <span class="logo" aria-hidden="true"><i></i><i></i></span>
+    <span class="name">Tangrow</span>
+    <div class="r">
+      <span class="status">v0.4.0 已发布</span>
+      <a class="round" href="#" aria-label="GitHub 源码">GH</a>
+      <a class="round" href="#" aria-label="Switch to English">EN</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <p class="tagline">开箱即用的 AI-Native Obsidian 工作台：用<u>卡片笔记</u>让想法生长，以 <u>PARA</u> 存放，AI 整理和回顾，你来产出。</p>
+
+  <div class="row">
+    <a class="pill y lift" href="#install"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10"/></svg>免费下载 <small>24h 试用</small></a>
+    <a class="pill lift" href="#pricing"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="12" height="9" rx="2"/><path d="M5 4V3h6v1"/></svg>买断</a>
+    <a class="pill lift" href="#journey"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2v3h-3"/></svg>看看闭环</a>
+  </div>
+
+  <!-- ======================= HERO ======================= -->
+  <div class="rel">
+    <div class="box lg dots hero">
+      <div class="lbl">收藏很多 · 产出很少？</div>
+      <h1>让记下的东西，<br><span class="hl">长成你的作品</span></h1>
+      <p class="lede">随手捕获，按 PARA 归位，提炼成卡片，连接成主题，每日回顾，最后在项目里写成文章、拍成 vlog、做成代码。</p>
+      <div class="meta">macOS · Windows · iOS · Android ｜ 零迁移，沿用你的目录</div>
+
+      <a class="pill o lift sticker" href="#pricing">🖐 买断 ¥129 <small>3 台设备</small></a>
+
+      <div class="box mini" aria-hidden="true">
+        <div class="zid"><span>1a1 · 50-Zettel</span><span>✓ 已连接</span></div>
+        <b>重试要带幂等键</b>
+        同一操作的每次重试都携带同一个幂等键，服务端据此只执行一次。
+      </div>
+    </div>
+    <div class="note" style="right:-250px;top:20px"><b>NOTE · 首屏</b>黄色高亮徽章 = 参考站的「3天前」大字；橙色贴纸 = 「求重置」按钮，这里用作购买入口。右下角小卡片是闭环终点的那张卡，呼应下方「一条速记的旅程」。</div>
+    <div class="note" style="left:-250px;top:120px"><b>NOTE · 价格</b>¥129 是占位，最终价格待定。</div>
+  </div>
+
+  <div class="stats">
+    <div class="box stat lift"><div class="k">闭环步骤</div><div class="v">6<small>步</small></div></div>
+    <div class="box stat lift"><div class="k">需要迁移的笔记</div><div class="v">0<small>篇</small></div></div>
+    <div class="box stat lift"><div class="k">一个兑换码可激活</div><div class="v">3<small>台设备</small></div></div>
+  </div>
+
+  <!-- ======================= 1 · JOURNEY ======================= -->
+  <section id="journey">
+    <h2 class="sec">一条速记的旅程 <span class="chip">闭环</span></h2>
+    <p class="sub">捕获 → 整理 → 提炼 → 连接 → 回顾 → 产出。AI 负责起草，你负责判断。</p>
+    <div class="tl rel">
+      <div class="ev"><div class="av">1</div><div class="box bubble">
+        <div class="h"><span class="chip">捕获</span><span class="t">12月4日 09:41 · 侧栏速记</span><span class="chip now">可用</span></div>
+        <p>「重试必须绑定操作身份，否则『再试一次』会变成『再扣一次款』。」</p>
+        <span class="ln">侧栏 · 独立小窗 · 编辑器右键，一步记下</span></div></div>
+
+      <div class="ev"><div class="av">2</div><div class="box bubble">
+        <div class="h"><span class="chip">整理</span><span class="t">00-Inbox → 待提炼</span><span class="chip now">可用</span></div>
+        <p>每条速记都有出口：转为笔记、追加任务、关联项目、标记已处理。链接归入资源目录。</p>
+        <span class="chip soon">即将推出 · AI 按 PARA 逐条建议去向</span></div></div>
+
+      <div class="ev"><div class="av">3</div><div class="box bubble">
+        <div class="h"><span class="chip">提炼</span><span class="t">→ 50-Zettel</span><span class="chip now">可用</span></div>
+        <p>用自己的话写成一张卡片，保留来源：</p>
+        <span class="zcard"><b>1a · 重试要带幂等键</b></span><br>
+        <span class="chip soon" style="margin-top:8px">即将推出 · AI 起草卡片，提示相近的已有卡片</span></div></div>
+
+      <div class="ev"><div class="av">4</div><div class="box bubble">
+        <div class="h"><span class="chip">连接</span><span class="t">主题：分布式系统</span><span class="chip now">可用</span></div>
+        <p>结构笔记组织论证：<span class="zcard">1a1 延伸 → 超时不等于失败</span></p>
+        <span class="chip soon">即将推出 · 带理由的连接建议、主题百科</span></div></div>
+
+      <div class="ev"><div class="av">5</div><div class="box bubble">
+        <div class="h"><span class="chip">回顾</span><span class="t">12月5日 · 今日回顾第 3 张</span><span class="chip now">可用</span></div>
+        <p>孤立的、久未回顾的卡片优先出现。「这张卡片还没被任何稿件引用。」</p>
+        <span class="chip soon">即将推出 · AI 起草今日回顾</span></div></div>
+
+      <div class="ev"><div class="av">6</div><div class="box bubble">
+        <div class="h"><span class="chip">产出</span><span class="t">20-Project/重试与幂等</span><span class="chip now">可用</span></div>
+        <p>项目汇总任务、素材、卡片和稿件。写作时，候选素材就在手边。</p>
+        <span class="ln">↺ 稿件里冒出的新想法，又是一条速记</span></div></div>
+      <div class="note" style="right:-250px;top:10px"><b>NOTE · 时间线</b>借用参考站「重置公告」的头像 + 气泡时间线，改成同一条速记走完六步。可用 / 即将推出 严格按 POSITIONING §4。</div>
+    </div>
+  </section>
+
+  <!-- ======================= 2 · HEATMAP ======================= -->
+  <section id="grow">
+    <h2 class="sec">每天一张，半年后就是一百多个观点
+      <span class="legend"><span><i style="background:var(--yellow-2)"></i>速记</span><span><i style="background:var(--peach)"></i>卡片</span><span><i style="background:var(--orange)"></i>连接</span><span><i style="background:var(--ink)"></i>产出</span></span></h2>
+    <p class="sub">Tangrow 的报表把你的积累画成这样一张图。</p>
+    <div class="box heat rel">
+      <div class="months" id="months"></div>
+      <div class="grid" id="grid" aria-label="示意：半年卡片生长热力图"></div>
+      <div class="heat-foot"><span>示意数据 · 26 周</span><span id="heatSum"></span></div>
+      <div class="note" style="right:-250px;top:0"><b>NOTE · 热力图</b>对应参考站的「重置历史」日历。这里是示意数据，页面上已标明，不能当成真实统计。</div>
+    </div>
+  </section>
+
+  <!-- ======================= 3 · PARA ======================= -->
+  <section id="para">
+    <h2 class="sec">PARA 管位置，卡片管观点</h2>
+    <p class="sub">沿用你已有的目录。Tangrow 只新增，不移动、不重命名、不删除。</p>
+    <div class="para">
+      <button class="box drw lift" data-d="20-Project/"><div class="L">P</div><div class="n">项目</div><div class="p">20-Project</div><div class="w">有终点的事：一篇文章、一期视频、一个版本。</div></button>
+      <button class="box drw lift" data-d="30-Area/"><div class="L">A</div><div class="n">领域</div><div class="p">30-Area</div><div class="w">长期负责、没有终点：健康、写作、职业。</div></button>
+      <button class="box drw lift" data-d="40-Resources/"><div class="L">R</div><div class="n">资源</div><div class="p">40-Resources</div><div class="w">以后可能用得上的素材和剪藏。</div></button>
+      <button class="box drw lift" data-d="90-Archive/"><div class="L">A</div><div class="n">归档</div><div class="p">90-Archive</div><div class="w">完成的项目，由你决定何时放进来。</div></button>
+    </div>
+    <div class="para-2">
+      <div class="box">
+        <div class="zid">你的笔记库 / vault</div>
+        <div class="tree" id="tree">00-Inbox/        <span class="dim">速记先落在这里</span>
+20-Project/
+30-Area/
+40-Resources/
+50-Zettel/       <span class="dim">卡片盒</span>
+90-Archive/
+<span class="dim">…你原有的一切，原样不动</span></div>
+      </div>
+      <div class="box" style="background:var(--yellow-2)">
+        <div class="zid">50-Zettel · 卡片盒</div>
+        <p style="margin:6px 0 8px;font:800 18px/1.5 var(--display)">一张卡片只讲一件事，用你自己的话写，靠链接生长。</p>
+        <p style="margin:0;font-size:14px;color:var(--ink-2)">目录名不必一样。首次使用时，Tangrow 识别你已有的目录，只补齐你确认的缺失项。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 4 · PROMISES ======================= -->
+  <section id="promise">
+    <h2 class="sec">为什么敢把笔记库交给它</h2>
+    <p class="sub">三个承诺。</p>
+    <div class="prom">
+      <div class="box lift"><div class="ic" style="background:var(--yellow)">0</div><h3>零迁移，不锁定</h3><p>装上就接入现有笔记库。所有数据都是原生 Markdown 和属性，卸载后照样可读，随时带走。</p></div>
+      <div class="box lift"><div class="ic" style="background:var(--pink)">✓</div><h3>AI 起草，你来确认 <span class="chip soon">即将推出</span></h3><p>每一次写入都先给你看清单，逐项勾选、编辑或拒绝。能写什么由代码白名单限定。</p></div>
+      <div class="box lift"><div class="ic" style="background:var(--blue)">↗</div><h3>开箱即用</h3><p>不用另装插件，不用学一套新方法。首次引导走完四步，记下第一条速记就开始了。</p></div>
+    </div>
+  </section>
+
+  <!-- ======================= 5 · PRICING ======================= -->
+  <section id="pricing">
+    <h2 class="sec">一次买断，以后的版本都给你</h2>
+    <p class="sub">先免费试用 24 小时，满意再买。没有订阅，不用注册。</p>
+    <div class="box lg price-card rel">
+      <span class="chip seal">终身更新</span>
+      <div class="price-grid">
+        <div>
+          <div class="zid">tangrow-local-lifetime</div>
+          <div class="price"><span class="hl"><sup>¥</sup>129</span><span>一次付清</span></div>
+          <ul class="ul">
+            <li>全部本地功能，含以后的大版本更新</li>
+            <li>一个兑换码，同时激活 3 台设备</li>
+            <li>同一台设备上的多个笔记库，只算一台</li>
+            <li>日常完全离线，30 天内联网一次续期即可</li>
+            <li class="x">AI 使用你自己的 API 密钥，费用不含在内</li>
+          </ul>
+          <div class="row">
+            <a class="pill o lift" href="#">小红书店铺购买</a>
+            <a class="pill k lift" href="#">抖音店铺购买</a>
+          </div>
+        </div>
+        <div class="steps">
+          <div class="zid">从购买到激活 · 约 1 分钟</div>
+          <div class="box step"><span class="no">1</span><div><b>在店铺下单</b><small>自动发货：兑换码、下载链接和激活指引。</small></div></div>
+          <div class="box step"><span class="no">2</span><div><b>复制兑换码</b><small><span class="code">TGRW-XXXX-XXXX-XXXX-XXXX</span><br>全角字符、空格、破折号都能自动识别。</small></div></div>
+          <div class="box step"><span class="no">3</span><div><b>设置 → Tangrow → 激活与更新</b><small>粘贴兑换码，点「激活本机」。另外两台设备输入同一个码。</small></div></div>
+        </div>
+      </div>
+      <div class="note" style="left:-250px;top:40px"><b>NOTE · 店铺</b>两个按钮填店铺商品页外链。首版不在站内收款，也不收集任何个人信息。</div>
+    </div>
+  </section>
+
+  <!-- ======================= 6 · INSTALL ======================= -->
+  <section id="install">
+    <h2 class="sec">三步装好 <span class="chip" style="background:var(--blue)">Obsidian 1.10+</span></h2>
+    <p class="sub">桌面和手机都能用。</p>
+    <div class="inst">
+      <div class="box lift"><span class="zid">STEP 1</span><h3>下载</h3><p>从 GitHub Releases 下载官方 ZIP。</p>
+        <a class="pill y lift" href="#" style="margin-top:12px">⬇ tangrow-0.4.0.zip</a></div>
+      <div class="box lift"><span class="zid">STEP 2</span><h3>解压</h3><p>放进笔记库的插件目录：<br><code>.obsidian/plugins/tangrow/</code><br>手机端用同步工具把这个文件夹带过去。</p></div>
+      <div class="box lift"><span class="zid">STEP 3</span><h3>启用</h3><p>设置 → 第三方插件 → 启用 Tangrow。点「开始 24 小时试用」，或直接输入兑换码。</p></div>
+    </div>
+  </section>
+
+  <!-- ======================= 7 · FAQ ======================= -->
+  <section id="faq">
+    <h2 class="sec">Tangrow 常见问题</h2>
+    <div class="faq" style="margin-top:12px">
+      <details open><summary>我的笔记存在哪里？会被上传吗？</summary><p>全部在你自己的笔记库里，原生 Markdown 和属性。激活和续期只发送兑换码、设备摘要、平台和版本号，不发送笔记正文、目录、标签或使用统计，也不保存你的姓名、邮箱或手机号。</p></details>
+      <details><summary>离线能用吗？</summary><p>能。日常完全离线，只在激活、续期和解除绑定时联网。每 30 天内联网一次即可。</p></details>
+      <details><summary>AI 要另外付费吗？</summary><p>AI 使用你自己的 API 密钥，费用由模型服务商收取，不包含在买断价格里。不填密钥，捕获、整理、卡片、回顾和项目照常可用。</p></details>
+      <details><summary>手机能用吗？</summary><p>能，iOS 和 Android 的 Obsidian 都支持，和电脑共用一个兑换码的 3 台名额。手机端 AI 仍在规划中。</p></details>
+      <details><summary>换了电脑，或者 3 台都用满了？</summary><p>在旧设备的「激活与更新」里解除本机绑定，名额立即让出；旧设备 45 天没用也会自动让出。重装 Obsidian 或清理应用数据后，需要重新激活。</p></details>
+      <details><summary>为什么开源还要付费？</summary><p>Tangrow 以 GPL-3.0-or-later 开源，你可以阅读、修改和自行编译源码。购买的是官方安装包的便利、持续维护和售后支持。</p></details>
+      <details><summary>如果你们不做了怎么办？</summary><p>如果授权服务停止运营，会在 GitHub Releases 发布不需要激活的官方包，买断用户照常使用。授权服务临时故障时，已激活的设备不受影响。</p></details>
+      <details><summary>不想用了，笔记会怎样？</summary><p>什么都不会发生。卸载后笔记原样留在原处，Tangrow 写入的属性都以 tangrow_ 开头，可以留着，也可以删掉。</p></details>
+    </div>
+  </section>
+
+  <!-- ======================= FINAL ======================= -->
+  <div class="box lg final">
+    <h2>今天记下的第一条，<br>会是你下一件作品的开头。</h2>
+    <p>24 小时免费试用，不需要注册。</p>
+    <div class="row">
+      <a class="pill k lift" href="#install">免费下载</a>
+      <a class="pill o lift" href="#pricing">买断 ¥129</a>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="langs"><a class="on" href="#">简体中文</a><a href="#">English</a></div>
+    <p>Tangrow 以 GPL-3.0-or-later 开源，<a href="#">源码在 GitHub</a>，<a href="#">更新日志</a>，<a href="#">隐私说明</a>，<a href="#">联系作者</a>。</p>
+    <p>Obsidian 是 Dynalist Inc. 的商标，Tangrow 与其无关联。</p>
+  </div>
+</footer>
+
+<a class="float lift" href="#install"><span class="plus">+</span><span>开始 24 小时试用</span></a>
+<button class="note-toggle" id="noteToggle" type="button">隐藏设计标注</button>
+
+<script>
+/* ---- heatmap: deterministic illustrative data (labelled 示意) ---- */
+(function(){
+  const g=document.getElementById('grid');let seed=7,sum={c:0,o:0};
+  const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+  const weeks=26;
+  for(let w=0;w<weeks;w++)for(let d=0;d<7;d++){
+    const habit=Math.min(1,.25+w/weeks);           // the habit grows over time
+    const r=rnd();let l=0;
+    if(r<habit*.9)l=1; if(r<habit*.6)l=2; if(r<habit*.28)l=3; if(r<habit*.08&&w>8)l=4;
+    if(l>=2)sum.c++; if(l===4)sum.o++;
+    const i=document.createElement('i');if(l)i.className='l'+l;g.appendChild(i);
+  }
+  document.getElementById('heatSum').textContent=`${sum.c} 张卡片 · ${sum.o} 次产出`;
+  document.getElementById('months').innerHTML=['7月','8月','9月','10月','11月','12月'].map(m=>'<span>'+m+'</span>').join('');
+})();
+
+/* ---- PARA drawers highlight the vault tree ---- */
+(function(){
+  const tree=document.getElementById('tree'),base=tree.innerHTML;
+  document.querySelectorAll('.drw').forEach(d=>{
+    const on=()=>{tree.innerHTML=base.replace(d.dataset.d,'<span class="on">'+d.dataset.d+'</span>')};
+    d.addEventListener('mouseenter',on);d.addEventListener('focus',on);d.addEventListener('click',on);
+  });
+})();
+
+
+/* ---- annotations toggle ---- */
+document.getElementById('noteToggle').addEventListener('click',e=>{
+  const off=document.body.classList.toggle('notes-off');
+  e.target.textContent=off?'显示设计标注':'隐藏设计标注';
+});
+</script>
+</body>
+</html>
