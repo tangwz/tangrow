@@ -177,6 +177,18 @@ test('tag completion stays closed while an input method composes and inserts the
   keydown(field, 'Enter');
   assert.equal(field.value, 'Note #工作/会议 done');
 
+  // Moving the caret away closes the list, and a stale list never swallows Enter at the new caret.
+  type('Note #read');
+  assert.ok(list());
+  field.selectionStart = 0;
+  field.dispatchEvent(Object.assign(new Event('keyup'), { key: 'Home' }));
+  assert.equal(list(), undefined);
+  type('Note #read');
+  field.selectionStart = 2;
+  assert.equal(keydown(field, 'Enter').defaultPrevented, false);
+  assert.equal(field.value, 'Note #read');
+  assert.equal(list(), undefined);
+
   type('Note #read');
   assert.ok(list());
   assert.equal(keydown(field, 'Escape').defaultPrevented, true);

@@ -2,6 +2,7 @@ import { suggestTags, tagQueryAt, type TagNode } from './tag-index';
 import type { SidebarUI } from './ui';
 
 type Field = HTMLTextAreaElement | HTMLInputElement;
+const CARET_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
 
 /**
  * Nested tag completion for a text field. While an input method is composing, the list neither opens nor
@@ -39,6 +40,10 @@ export class TagSuggest {
     });
     on('input', (event) => { if (!this.composing && !(event as InputEvent).isComposing) this.update(); });
     on('click', () => this.update());
+    // Moving the caret with the keyboard changes which tag, if any, is being completed.
+    on('keyup', (event) => {
+      if (this.list && !this.composing && CARET_KEYS.has(event.key)) this.update();
+    });
     on('keydown', (event) => this.keydown(event));
     // Options take the pointer on mousedown without taking focus, so a blur always means the user left the field.
     on('blur', () => { if (this.list) this.hide(); });
@@ -61,6 +66,8 @@ export class TagSuggest {
       if (count) this.active = (this.active + (event.key === 'ArrowDown' ? 1 : count - 1)) % count;
       this.render();
     } else if ((event.key === 'Enter' || event.key === 'Tab') && this.items[this.active]) {
+      // The caret may have moved since the list opened; then the key keeps its ordinary meaning.
+      if (!this.caretInRange()) { this.hide(); return; }
       event.preventDefault();
       event.stopImmediatePropagation();
       this.pick(this.items[this.active]!);
@@ -69,6 +76,13 @@ export class TagSuggest {
       event.stopImmediatePropagation();
       this.hide();
     }
+  }
+
+  private caretInRange(): boolean {
+    if (this.mode === 'value') return true;
+    const caret = this.field.selectionStart ?? this.field.value.length;
+    const found = tagQueryAt(this.field.value, caret);
+    return Boolean(found && this.range && found.start === this.range.start && found.end === this.range.end);
   }
 
   private update(): void {

@@ -43,6 +43,7 @@ export class TangrowTasks extends ItemView {
   /** The last fully read version of each row, shown while its note is being read again after a write. */
   private readonly lastKnown = new Map<string, TaskItem>();
   private placements = new Map<string, Placement>();
+  private readonly writes = new Map<string, Promise<void>>();
   private focusKey: string | null = null;
   private unsubscribe?: () => void;
   private unsubscribeAccess?: () => void;
@@ -84,6 +85,7 @@ export class TangrowTasks extends ItemView {
     // The tag filter lasts only while the view is open.
     this.tagFilter = null;
     this.touched.clear();
+    this.writes.clear();
     this.contentEl.empty();
   }
 
@@ -178,8 +180,9 @@ export class TangrowTasks extends ItemView {
     if (this.editing()) { this.deferred = true; return; }
     this.deferred = false;
     const root = this.contentEl;
-    const focused = root.ownerDocument.activeElement instanceof HTMLElement && root.contains(root.ownerDocument.activeElement)
-      ? root.ownerDocument.activeElement.closest<HTMLElement>('[data-task-key]')?.dataset.taskKey ?? null : null;
+    // A popout window has its own HTMLElement constructor, so check containment rather than instanceof.
+    const active = root.ownerDocument.activeElement;
+    const focused = active && root.contains(active) ? active.closest<HTMLElement>('[data-task-key]')?.dataset.taskKey ?? null : null;
     if (focused) this.focusKey = focused;
     const scroll = root.querySelector('.tangrow-tasks-main')?.scrollTop ?? 0;
     this.suggest?.dispose();
@@ -464,7 +467,17 @@ export class TangrowTasks extends ItemView {
     });
   }
 
-  private async write(shown: TaskItem, edit: TaskEdit): Promise<void> {
+  /** Edits to one task run one after another, so each starts from the line the previous one wrote. */
+  private write(shown: TaskItem, edit: TaskEdit): Promise<void> {
+    const previous = this.writes.get(shown.key) ?? Promise.resolve();
+    const next = previous.then(() => this.writeNow(shown, edit));
+    this.writes.set(shown.key, next);
+    void next.finally(() => { if (this.writes.get(shown.key) === next) this.writes.delete(shown.key); });
+    return next;
+  }
+
+  private async writeNow(shown: TaskItem, edit: TaskEdit): Promise<void> {
+    if (!this.mounted) return;
     if (!this.canWrite()) { this.host.requireAccess(); return; }
     // Controls kept on screen while an input has focus still hold the row as first rendered; verify against the
     // version this view last wrote or read instead, so consecutive edits in one detail panel each pass the check.
