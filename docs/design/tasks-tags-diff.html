@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tangrow 设计稿 · 任务与多级标签 v1 与 v2 差异</title>
+<title>Tangrow 设计稿 · 现状与 v2 的差异</title>
 <style>
 :root {
   --bg: #f6f5f8; --surface: #ffffff; --surface-2: #f0eef4; --surface-3: #e6e3ec;
@@ -60,107 +60,105 @@ ul.same li { margin-bottom: 4px; }
   tr:first-child { display: none; }
   tr { border-bottom: 1px solid var(--border); padding: 6px 0; }
   td { border: 0; padding: 3px 12px; }
-  td.v1::before { content: "v1："; color: var(--muted); font-weight: 600; }
-  td.v2::before { content: "v2："; color: var(--muted); font-weight: 600; }
-  td.cost::before { content: "影响："; font-weight: 600; }
+  td.v1::before { content: "现状："; color: var(--muted); font-weight: 600; }
+  td.v2::before { content: "v2 之后："; color: var(--muted); font-weight: 600; }
+  td.cost::before { content: "说明："; font-weight: 600; }
 }
 </style>
 </head>
 <body>
 <div class="toolbar"><span class="small muted">主题</span><button data-set-theme="light">浅色</button><button data-set-theme="dark">深色</button><button data-set-theme="">跟随系统</button></div>
 <main>
-<h1>任务与多级标签：v1 与 v2 差异</h1>
-<p class="lede"><a href="tasks-tags-v1.html">v1</a> 对应当前提案 <code>docs/TASKS-TAGS.md</code>；<a href="tasks-tags-v2.html">v2</a> 按「纯增量」收窄：只新增任务视图、入口和多级标签，现有功能的行为与写入格式不变。本页逐项列出两者不同的地方，最后列出两版相同的部分。</p>
+<h1>Tangrow 现状 → v2：改了什么</h1>
+<p class="lede">把 <a href="tasks-tags-v2.html">v2（纯增量）</a> 和 Tangrow 当前代码逐项对照：哪些是全新的，哪些是在现有界面上加了东西，哪些完全不变，以及现状里已有、v2 仍不解决的问题。「现状」一栏依据当前 <code>main</code> 分支的代码（文件位置写在说明里）。和 <a href="tasks-tags-v1.html">v1</a> 的对照见本页末尾。</p>
 
 <div class="stats">
-  <div class="stat"><b id="n-chg">—</b>v1 改变现有行为的条目</div>
-  <div class="stat"><b>0</b>v2 改变现有行为的条目</div>
-  <div class="stat"><b>6 → 3</b>写入函数（v1 → v2）</div>
-  <div class="stat"><b>6 → 3</b>需同步修改的已有文档（v2 只是补充）</div>
+  <div class="stat"><b id="n-new">—</b>全新的部分（不碰现有界面）</div>
+  <div class="stat"><b id="n-add">—</b>在现有界面上加东西</div>
+  <div class="stat"><b>0</b>现有功能的行为或写入格式改变</div>
+  <div class="stat"><b id="n-keep">—</b>逐项确认不变的现有功能</div>
 </div>
 
 <div class="filter" role="group" aria-label="筛选">筛选：
   <button class="on" data-f="all">全部</button>
-  <button data-f="chg">v1 改变现有行为</button>
-  <button data-f="later">v2 推后</button>
-  <button data-f="scope">只是范围不同</button>
+  <button data-f="new">全新</button>
+  <button data-f="add">现有界面上加东西</button>
+  <button data-f="keep">不变</button>
+  <button data-f="gap">仍未解决</button>
 </div>
 
-<h2>1 · 入口</h2>
+<h2>1 · 全新的部分</h2>
+<p class="small muted">新增的文件或视图，现有代码路径不经过它们。</p>
 <table>
-  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
-  <tr data-k="chg"><td>任务视图入口</td><td class="v1">今天页「查看全部」；命令「打开任务」；新建任务后的「在任务中查看」；项目、领域详情的「在任务中查看」</td><td class="v2"><span class="k new">新增</span>「更多 › 浏览 › 打开任务」（与「打开报表」并列）；命令「打开任务」</td><td class="cost">v2 入口更深一层，日常从今天页进入要多点一次；可由用户自己绑定快捷键</td></tr>
-  <tr data-k="chg"><td>今天页「查看全部 · N」</td><td class="v1"><span class="k chg">改动</span>改为打开任务视图；数字改为「今天」未完成数</td><td class="v2"><span class="k keep">不变</span>打开任务总览笔记；数字为全部未完成数</td><td class="cost">v2 无行为变化</td></tr>
-  <tr data-k="chg"><td>项目、领域详情</td><td class="v1"><span class="k chg">改动</span>增加「在任务中查看」</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">v2 从任务视图左侧的项目、领域清单进入</td></tr>
+  <tr><th>内容</th><th>现状</th><th>v2 之后</th><th>说明</th></tr>
+  <tr data-k="new"><td>主区任务视图</td><td class="v1">没有。主区只有笔记、报表、项目稿件视图；任务只能在侧栏今天页（前 6 条）、项目和领域详情、报表任务页里看到</td><td class="v2"><span class="k new">新增</span>注册一个新的主区视图，与报表同级：待安排、今天、接下来、随时、以后五个清单，加领域与项目清单、标签筛选、行内详情、键盘操作、读取进度</td><td class="cost">未激活时只读，授权判断沿用现有 <code>access.ts</code></td></tr>
+  <tr data-k="new"><td>命令「Tangrow：打开任务」</td><td class="v1">已有「打开报表」等命令，没有任务相关的视图命令</td><td class="v2"><span class="k new">新增</span>一条命令</td><td class="cost">用户可自己绑定快捷键</td></tr>
+  <tr data-k="new"><td>任务的完整解析</td><td class="v1">只读未完成任务（<code>[ ]</code>、<code>[/]</code>）；显示时识别 📅 截止、优先级、🔁、标签、链接；⏳、🛫 不参与排序（<code>task-display.ts</code>）</td><td class="v2"><span class="k new">新增</span>独立的解析模块，供任务视图使用：额外识别 ⏳ 计划、🛫 开始、「以后」标签、所在标题与归属</td><td class="cost">沿用现有全库任务读取（<code>main.ts</code> 的 <code>indexTaskLabels</code>），侧栏用的解析与排序不改</td></tr>
+  <tr data-k="new"><td>标签索引</td><td class="v1">没有。Tangrow 不读取、不展示标签层级</td><td class="v2"><span class="k new">新增</span>用 Obsidian 的 <code>getAllTags</code> 建立层级索引，供标签树、补全、筛选使用</td><td class="cost">只读，不写笔记</td></tr>
 </table>
 
-<h2>2 · 侧栏今天页</h2>
+<h2>2 · 在现有界面上加东西</h2>
+<p class="small muted">现有页面多出一块，原有内容和行为不变。</p>
 <table>
-  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
-  <tr data-k="chg"><td>任务区判定</td><td class="v1"><span class="k chg">改动</span>改用任务视图的「今天」规则（逾期 / 今天计划 / 今天截止），显示前五条</td><td class="v2"><span class="k keep">不变</span>全部未完成任务按逾期、今天截止、优先级排序</td><td class="cost">v2 中侧栏和任务视图的「今天」口径不同；带 ⏳ 今天的任务只在任务视图里归入今天</td></tr>
-  <tr data-k="chg"><td>行内添加</td><td class="v1"><span class="k chg">改动</span>默认写入当天 <code>⏳ YYYY-MM-DD</code></td><td class="v2"><span class="k keep">不变</span>追加到任务总览，不带日期</td><td class="cost">v2 中侧栏新加的任务进入任务视图「待安排」，需要按 T 安排到今天</td></tr>
+  <tr><th>位置</th><th>现状</th><th>v2 之后</th><th>说明</th></tr>
+  <tr data-k="add"><td>侧栏「更多 › 浏览」</td><td class="v1">收藏与最近打开、打开报表、数据库视图（<code>sidebar.ts</code>）</td><td class="v2"><span class="k new">新增</span>多一行「打开任务」，放在「打开报表」下面</td><td class="cost">这是任务视图在侧栏里唯一的入口</td></tr>
+  <tr data-k="add"><td>侧栏「速记」页</td><td class="v1">输入框、周 / 月日历、按日期的速记时间线</td><td class="v2"><span class="k new">新增</span>日历下方多一块可收起的标签树，点节点筛选时间线</td><td class="cost">计数只算速记；置顶和展开状态存在插件数据里</td></tr>
+  <tr data-k="add"><td>速记输入框</td><td class="v1">纯文本输入，<code>#标签</code> 原样保存</td><td class="v2"><span class="k new">新增</span>输入 <code>#</code> 时弹出层级补全</td><td class="cost">中文输入法组字期间不弹出，不拦截回车和空格确认；需要真机验收</td></tr>
+  <tr data-k="add"><td>设置 › 工作台</td><td class="v1">没有任务相关设置；「任务总览笔记」在目录设置里</td><td class="v2"><span class="k new">新增</span>「任务视图」一组：「以后」使用的标签名（中文默认 <code>以后</code>，英文默认 <code>later</code>）</td><td class="cost">首次引导不变</td></tr>
+  <tr data-k="add"><td>插件数据 <code>data.json</code></td><td class="v1">设置、授权、草稿等</td><td class="v2"><span class="k new">新增</span>任务起始日 <code>tasksSince</code>、置顶标签、清单折叠与上次打开的清单</td><td class="cost">只存在插件数据里，不写笔记</td></tr>
 </table>
 
-<h2>3 · 完成与写入</h2>
+<h2>3 · 任务视图里的写入</h2>
+<p class="small muted">这些写入只发生在任务视图里，都是按行守卫的单行改写，不搬动、不插入、不删除行。其他入口的写入不变。</p>
 <table>
-  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
-  <tr data-k="chg later"><td>完成日期</td><td class="v1"><span class="k chg">改动</span>所有完成入口追加 <code>✅ 日期</code>，取消追加 <code>❌ 日期</code>；设置 <code>recordCompletionDate</code> 默认开启</td><td class="v2"><span class="k later">推后</span>只替换复选框字符，与现有约定一致</td><td class="cost">v2 不能按完成日期统计，「已完成」清单一起推后</td></tr>
-  <tr data-k="chg"><td>报表任务页的状态切换</td><td class="v1"><span class="k chg">改动</span>改走 <code>setStatus</code>，完成、取消写日期</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">—</td></tr>
-  <tr data-k="scope"><td>写入函数（<code>task-edit.ts</code>）</td><td class="v1"><code>setStatus</code>（含日期）、<code>setDate</code>、<code>setTag</code>、<code>addLink</code>、<code>nextRecurrence</code>、<code>removeGeneratedLine</code></td><td class="v2"><code>setStatus</code>（只换复选框字符）、<code>setDate</code>、<code>setTag</code>；只在任务视图里使用</td><td class="cost">v2 不插入、不删除行，没有行号偏移问题</td></tr>
-  <tr data-k="scope"><td>任务视图里改归属</td><td class="v1">可通过 <code>addLink</code> 加项目或领域链接</td><td class="v2">只显示，在笔记中修改</td><td class="cost">v2 详情里归属是只读的</td></tr>
+  <tr><th>操作</th><th>现状（其他入口能否做到）</th><th>v2 任务视图</th><th>写入结果</th></tr>
+  <tr data-k="new"><td>勾选完成</td><td class="v1">侧栏今天页、项目详情可以；只把 <code>[ ]</code> 换成 <code>[x]</code>（<code>task-tools.ts</code> 的 <code>completeTaskLine</code>）</td><td class="v2">同样的写法、同样的守卫</td><td class="cost"><code>- [x] 写周报 🔁 every week</code>，不追加完成日期</td></tr>
+  <tr data-k="new"><td>撤回完成</td><td class="v1">侧栏不能；报表任务页可以切换状态</td><td class="v2"><span class="k new">新增</span>再点一次复选框改回 <code>[ ]</code></td><td class="cost">只在本次视图内、任务留在原位时可用</td></tr>
+  <tr data-k="new"><td>计划日期 ⏳</td><td class="v1">没有入口</td><td class="v2"><span class="k new">新增</span>今天 / 明天 / 下周一 / 选择日期 / 清除</td><td class="cost">写入、替换或移除 <code>⏳ YYYY-MM-DD</code></td></tr>
+  <tr data-k="new"><td>截止日期 📅</td><td class="v1">只能在新建时设置（快速新建）</td><td class="v2"><span class="k new">新增</span>对已有任务设置或清除</td><td class="cost">写入、替换或移除 <code>📅 YYYY-MM-DD</code></td></tr>
+  <tr data-k="new"><td>移到以后 / 取回</td><td class="v1">没有</td><td class="v2"><span class="k new">新增</span></td><td class="cost">添加或移除 <code>#以后</code></td></tr>
+  <tr data-k="new"><td>加 / 移除标签</td><td class="v1">没有</td><td class="v2"><span class="k new">新增</span></td><td class="cost">在描述中插入或删除一个 <code>#标签</code></td></tr>
+  <tr data-k="new"><td>新建任务</td><td class="v1">快速新建（截止日期、写入任务总览或今日日记）、侧栏行内添加</td><td class="v2">视图右上角 ＋ 打开现有快速新建，不另做新建</td><td class="cost">写入规则不变</td></tr>
 </table>
 
-<h2>4 · 重复任务</h2>
+<h2>4 · 完全不变的现有功能</h2>
 <table>
-  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
-  <tr data-k="chg later"><td>在 Tangrow 中完成带 🔁 的任务</td><td class="v1"><span class="k chg">改动</span>在原行之上插入下一次，再完成原行</td><td class="v2"><span class="k later">推后</span>只标记完成；任务视图中提示「重复任务的下一次请在笔记中添加」，不写入</td><td class="cost">与现在一样，需要用户自己添加下一次</td></tr>
-  <tr data-k="later"><td>撤回已完成的重复任务</td><td class="v1">生成行未改时一并删除；已改时拒绝</td><td class="v2"><span class="k later">推后</span>普通撤回：只把复选框改回</td><td class="cost">—</td></tr>
-  <tr data-k="later"><td>笔记中直接勾选后</td><td class="v1">提示「这条重复任务还没有下一次」，可一键生成</td><td class="v2"><span class="k later">推后</span>不提示</td><td class="cost">—</td></tr>
-  <tr data-k="later"><td>规则无法识别</td><td class="v1">复选框不可用，提示先在笔记中添加下一次</td><td class="v2"><span class="k later">推后</span>和其他任务一样可以勾选</td><td class="cost">—</td></tr>
+  <tr><th>现有功能</th><th>现状</th><th>v2 之后</th><th>说明</th></tr>
+  <tr data-k="keep"><td>侧栏今天页任务区</td><td class="v1">全部未完成任务按逾期、截止、优先级排序，显示前 6 条</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">与任务视图「今天」的口径不同，见第 5 部分</td></tr>
+  <tr data-k="keep"><td>「查看全部 · N」</td><td class="v1">打开任务总览笔记；N 是全部未完成数</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">—</td></tr>
+  <tr data-k="keep"><td>侧栏行内添加</td><td class="v1">追加到任务总览，不带日期</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">新任务出现在任务视图「待安排」</td></tr>
+  <tr data-k="keep"><td>完成的写入格式</td><td class="v1">只换复选框字符</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">任务视图也一样</td></tr>
+  <tr data-k="keep"><td>重复任务</td><td class="v1">完成时只标记完成，不生成下一次</td><td class="v2"><span class="k keep">不变</span>任务视图中完成时多一条提示「重复任务的下一次请在笔记中添加」</td><td class="cost">提示不写入</td></tr>
+  <tr data-k="keep"><td>任务总览笔记设置</td><td class="v1">须指向已有的 Markdown 笔记；默认 <code>10-Life(Meta)/12-Tasks.md</code></td><td class="v2"><span class="k keep">不变</span></td><td class="cost">未设置或不存在时任务视图照常工作，只是「待安排」少一个来源</td></tr>
+  <tr data-k="keep"><td>快速新建任务</td><td class="v1">任务文字、截止日期、写入任务总览或今日日记</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">—</td></tr>
+  <tr data-k="keep"><td>速记处理</td><td class="v1">转笔记、追加到任务总览、关联项目、提炼卡片、标记已处理</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">—</td></tr>
+  <tr data-k="keep"><td>项目、领域详情的任务</td><td class="v1">项目目录、<code>tangrow_project</code>、任务总览中的链接</td><td class="v2"><span class="k keep">不变</span>，不加跳转按钮</td><td class="cost">任务视图的项目清单用同一套规则</td></tr>
+  <tr data-k="keep"><td>报表</td><td class="v1">八个页面；任务页可切换状态</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">—</td></tr>
+  <tr data-k="keep"><td>首次引导</td><td class="v1">四步</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">—</td></tr>
+  <tr data-k="keep"><td>今天、知识、项目页签</td><td class="v1">—</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">—</td></tr>
+  <tr data-k="keep"><td>任务 Bases、Claudian 工作流</td><td class="v1">—</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">—</td></tr>
 </table>
 
-<h2>5 · 任务总览笔记与快速新建</h2>
+<h2>5 · 现状里已有、v2 仍不解决的问题</h2>
+<p class="small muted">这些在今天的 Tangrow 里就存在，v2 不处理，也不会让它们更糟。是否解决，留给后续逐项评估。</p>
 <table>
-  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
-  <tr data-k="chg later"><td>默认路径</td><td class="v1"><span class="k chg">改动</span>首次引导按界面语言写入库根 <code>任务.md</code> / <code>Tasks.md</code></td><td class="v2"><span class="k later">推后</span>沿用现有默认值</td><td class="cost">现有默认值来自作者自己的库结构，新用户仍可能要手动设置</td></tr>
-  <tr data-k="chg later"><td>笔记不存在时</td><td class="v1"><span class="k chg">改动</span>第一次写入时自动创建笔记和上级目录；设置校验放宽为「合法路径」</td><td class="v2"><span class="k later">推后</span>与现在一样，须指向已有笔记</td><td class="cost">—</td></tr>
-  <tr data-k="chg later"><td>快速新建任务</td><td class="v1"><span class="k chg">改动</span>识别日期短语、归属、标签；可写入今日日记；链接位置修正</td><td class="v2"><span class="k later">推后</span>任务视图的 ＋ 打开现有快速新建，写入规则不变</td><td class="cost">v2 新建后在任务视图里补日期</td></tr>
-  <tr data-k="chg later"><td>速记处理「追加到任务总览」</td><td class="v1"><span class="k chg">改动</span>可选计划日期与标签；链接位置修正</td><td class="v2"><span class="k later">推后</span><span class="k keep">不变</span></td><td class="cost">—</td></tr>
+  <tr><th>问题</th><th>现状</th><th>v2 之后</th><th>说明</th></tr>
+  <tr data-k="gap"><td>重复任务不生成下一次</td><td class="v1">在 Tangrow 里完成带 🔁 的任务，重复序列就此中断</td><td class="v2">同样中断；任务视图会提示用户自己添加</td><td class="cost">解决需要往笔记里插入新行</td></tr>
+  <tr data-k="gap"><td>没有完成日期</td><td class="v1">完成时不写 <code>✅ 日期</code></td><td class="v2">同样不写；因此没有「已完成」清单</td><td class="cost">解决会改变所有完成入口的写入格式</td></tr>
+  <tr data-k="gap"><td>侧栏今天页不认 ⏳</td><td class="v1">计划在今天、没有截止日期的任务不会排到前面</td><td class="v2">侧栏不变；任务视图「今天」认 ⏳</td><td class="cost">两处「今天」口径不同</td></tr>
+  <tr data-k="gap"><td>任务总览默认路径</td><td class="v1">默认值来自作者自己的库结构，笔记必须事先存在</td><td class="v2">不变</td><td class="cost">新用户可能要先手动建好笔记</td></tr>
+  <tr data-k="gap"><td>日记里链接项目的任务</td><td class="v1">不算进项目</td><td class="v2">不变；在任务视图里落在「待安排」或「随时」</td><td class="cost">解决会改变项目详情显示的任务</td></tr>
 </table>
 
-<h2>6 · 归属与汇总</h2>
-<table>
-  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
-  <tr data-k="chg later"><td>日记、收件箱里的项目链接</td><td class="v1"><span class="k chg">改动</span>日记和收件箱中链接到项目、领域的任务行计入该项目、领域</td><td class="v2"><span class="k later">推后</span>沿用现有规则：项目目录、<code>tangrow_project</code>、任务总览中的链接</td><td class="cost">v2 中日记里提到项目的任务不进项目清单，落在「待安排」或「随时」</td></tr>
-  <tr data-k="chg"><td>项目、领域详情显示的任务</td><td class="v1"><span class="k chg">改动</span>随上一条扩展</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">—</td></tr>
-</table>
-
-<h2>7 · 任务视图本身</h2>
-<table>
-  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
-  <tr data-k="later"><td>清单</td><td class="v1">待安排、今天、接下来、随时、以后、已完成（已完成在 T4）</td><td class="v2">待安排、今天、接下来、随时、以后</td><td class="cost">「已完成」依赖完成日期，随之推后</td></tr>
-  <tr data-k="later"><td>取消任务、批量操作、子任务折叠</td><td class="v1">T4（0.5.x）</td><td class="v2"><span class="k later">推后</span>不在本期</td><td class="cost">取消需要写 ❌，也依赖完成日期的决定</td></tr>
-</table>
-
-<h2>8 · 设置、引导与其他</h2>
-<table>
-  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
-  <tr data-k="chg"><td>首次引导</td><td class="v1"><span class="k chg">改动</span>多写入「以后」标签名与任务总览路径</td><td class="v2"><span class="k keep">不变</span>「以后」标签名在设置中按界面语言给默认值</td><td class="cost">—</td></tr>
-  <tr data-k="scope"><td>新设置项</td><td class="v1"><code>laterTag</code>、<code>recordCompletionDate</code>、<code>taskDefaultTarget</code>、<code>tasksSince</code>、<code>tagPreferences</code>、<code>taskViewState</code></td><td class="v2"><code>laterTag</code>、<code>tasksSince</code>、<code>tagPreferences</code>、<code>taskViewState</code></td><td class="cost">只存在插件数据里，不写笔记</td></tr>
-  <tr data-k="chg"><td>Claudian「待办检查」</td><td class="v1"><span class="k chg">改动</span>提示补充计划日期与「以后」标签的约定</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">可在任务视图上线后再补</td></tr>
-  <tr data-k="scope"><td>需同步的已有文档</td><td class="v1">修改 DESIGN、ZETTELKASTEN、PARA、REPORTING、POSITIONING、CONTEXT 六份</td><td class="v2">只补充：DESIGN 加任务视图一节，POSITIONING 记为已实现，CONTEXT 加术语</td><td class="cost">v2 不推翻任何已有约定</td></tr>
-  <tr data-k="scope"><td>分期</td><td class="v1">0.5.0 含 T1 基础、T2 任务视图、T3 多级标签；T4、T5 在后</td><td class="v2">0.5.0 一期：任务视图、入口、多级标签；推后项逐项评估</td><td class="cost">v2 的 0.5.0 工作量明显更小</td></tr>
-</table>
-
-<h2>两版相同的部分</h2>
+<h2>附 · 与 v1 的关系</h2>
+<p class="small">v1（当前 <code>docs/TASKS-TAGS.md</code>）在 v2 的基础上，还会改变上面第 4 部分里的多项现有功能，并解决第 5 部分的全部问题：</p>
 <ul class="same">
-  <li>任务仍是任意笔记里的 <code>- [ ]</code> 复选框，读取同一套行内写法（⏳ 📅 🛫 🔁），不依赖 Tasks 插件。</li>
-  <li>任务视图放在主区，不占侧栏页签；五个清单的判定规则、「今天」的三组划分、「待安排」的范围相同。</li>
-  <li>领域清单在任务视图里按项目分组列出所服务项目的任务（只是视图的显示方式）。</li>
-  <li>汇总流程：用元数据缓存定位、按需读取正文、按修改时间缓存、增量更新。</li>
-  <li>写入都是按行守卫的单行改写；改动后任务留在原位，可以就地撤回。</li>
-  <li>多级标签：速记页标签树与筛选、右键菜单、输入 <code>#</code> 时的层级补全（照顾中文输入法组字）、任务视图标签筛选；批量重命名都在 0.6.0。</li>
-  <li>未激活时只读；窄宽度和移动端把左侧清单折叠为顶部下拉；键盘操作相同。</li>
+  <li>今天页任务区改用新判定，「查看全部」改为打开任务视图，行内添加写入 ⏳；</li>
+  <li>所有完成入口追加 <code>✅ / ❌ 日期</code>，报表任务页一起改；</li>
+  <li>重复任务插入下一次，笔记内勾选后提示补生成；</li>
+  <li>任务总览改为库根默认、按需创建，首次引导多写两项；</li>
+  <li>项目汇总扩展到日记和收件箱，项目、领域详情加「在任务中查看」；快速新建识别日期短语；</li>
+  <li>任务视图多一个「已完成」清单，以及取消任务、批量操作。</li>
 </ul>
 </main>
 <script>
@@ -169,17 +167,21 @@ ul.same li { margin-bottom: 4px; }
     const v = b.getAttribute('data-set-theme');
     if (v) document.documentElement.setAttribute('data-theme', v); else document.documentElement.removeAttribute('data-theme');
   }));
-  document.getElementById("n-chg").textContent = document.querySelectorAll("tr[data-k~=chg]").length;
+  const sec = (i) => document.querySelectorAll('table')[i].querySelectorAll('tr[data-k]').length;
+  document.getElementById('n-new').textContent = sec(0);
+  document.getElementById('n-add').textContent = sec(1);
+  document.getElementById('n-keep').textContent = sec(3);
   const buttons = document.querySelectorAll('.filter button');
   buttons.forEach((b) => b.addEventListener('click', () => {
     buttons.forEach((x) => x.classList.toggle('on', x === b));
     const f = b.dataset.f;
     document.querySelectorAll('tr[data-k]').forEach((tr) => { tr.hidden = f !== 'all' && !tr.dataset.k.split(' ').includes(f); });
-    document.querySelectorAll('h2').forEach((h) => {
-      const t = h.nextElementSibling;
-      if (!t || t.tagName !== 'TABLE') return;
+    document.querySelectorAll('table').forEach((t) => {
       const any = [...t.querySelectorAll('tr[data-k]')].some((tr) => !tr.hidden);
-      h.hidden = t.hidden = !any;
+      t.hidden = !any;
+      let el = t.previousElementSibling;
+      while (el && el.tagName !== 'H2') { el.hidden = !any; el = el.previousElementSibling; }
+      if (el) el.hidden = !any;
     });
   }));
 })();
