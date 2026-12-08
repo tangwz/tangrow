@@ -190,7 +190,7 @@ table.map tr:last-child td { border-bottom: 0; }
 .dd-sel { display: flex; align-items: center; gap: 6px; background: var(--surface-2); border-radius: 9px; padding: 6px 10px; font-weight: 600; }
 .dd-sel .n { color: var(--faint); font-weight: 400; margin-left: auto; }
 
-@media (max-width: 760px) { .tv { grid-template-columns: 1fr; } .tv-lists { display: none; } }
+@media (max-width: 760px) { .tv { grid-template-columns: 1fr; } .tv-lists { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); } .tv-lists .grp-h, .tv-lists .tv-foot, .tv-lists .sub { display: none; } .li { white-space: nowrap; } }
 </style>
 </head>
 <body>
@@ -224,7 +224,7 @@ table.map tr:last-child td { border-bottom: 0; }
     <div class="li" data-list="done"><span class="ic">✓</span>已完成</div>
     <div class="grp-h">领域</div>
     <div class="li" data-list="area-health"><span class="ic">▸</span>健康<span class="n">2</span></div>
-    <div class="li" data-list="area-work"><span class="ic">▾</span>工作<span class="n">8</span></div>
+    <div class="li" data-list="area-work"><span class="ic">▾</span>工作<span class="n">4</span></div>
     <div class="li sub" data-list="proj-report">季度汇报<span class="n">3</span></div>
     <div class="grp-h">未归领域的项目</div>
     <div class="li sub" data-list="proj-novel">小说《雾港》<span class="n">4</span></div>
@@ -248,7 +248,7 @@ table.map tr:last-child td { border-bottom: 0; }
       <div class="sect">今天计划</div>
       <div class="row done"><div class="cb">✓</div><div><div class="ttl">写周报</div><div class="meta"><span class="rep">🔁 每周</span><span class="d">✅ 今天</span><span class="own">工作</span></div></div><div class="side">撤回</div></div>
       <div class="sect">接下来 · 新生成</div>
-      <div class="row"><div class="cb"></div><div><div class="ttl">写周报</div><div class="meta"><span class="d">⏳ 12月15日 周一</span><span class="rep">🔁 每周</span><span class="own">工作</span></div></div><div class="side">工作/周报.md</div></div>
+      <div class="row"><div class="cb"></div><div><div class="ttl">写周报</div><div class="meta"><span class="d">⏳ 12月15日 周二</span><span class="rep">🔁 每周</span><span class="own">工作</span></div></div><div class="side">工作/周报.md</div></div>
     </div>
     <ul class="notes"><li>下一次插在原行之上，立即出现在「接下来」；原行划线留在原位。</li><li>原任务没有日期时，以完成当天为基准，给下一次写 ⏳。</li></ul>
   </div>
@@ -285,7 +285,7 @@ table.map tr:last-child td { border-bottom: 0; }
     <h3>0.5.0</h3>
     <div class="sb">
       <div class="date">12月8日<span>周二</span></div>
-      <div class="sec">今天 <a>查看全部 · 5</a></div>
+      <div class="sec">任务 <a>查看全部 · 5</a></div>
       <div class="input"><span class="ph">买咖啡豆</span><span class="chip on">⏳ 今天</span></div>
       <div class="mini"><div class="cb"></div><div>交季度报告<div class="m" style="color:var(--danger)">📅 昨天 · 逾期</div></div></div>
       <div class="mini"><div class="cb"></div><div>改完第二章<div class="m">⏳ 今天 · 小说《雾港》</div></div></div>
@@ -342,7 +342,7 @@ table.map tr:last-child td { border-bottom: 0; }
   <div>
     <h3>E1 · 速记页的标签树</h3>
     <div class="cap">
-      <div class="week"><div>一</div><div>二</div><div>三</div><div>四</div><div class="on">五</div><div>六</div><div>日</div></div>
+      <div class="week"><div>一</div><div class="on">二</div><div>三</div><div>四</div><div>五</div><div>六</div><div>日</div></div>
       <div class="tree">
         <div class="tree-h">标签 <span>收起</span></div>
         <div class="node"><span class="tw">▾</span><span class="pin">●</span>#写作<span class="c">18</span></div>
@@ -387,7 +387,7 @@ table.map tr:last-child td { border-bottom: 0; }
       <div class="sect">今天计划</div>
       <div class="row"><div class="cb prog"></div><div><div class="ttl">改完第二章</div><div class="meta"><span class="d">⏳ 今天</span><span class="own">小说《雾港》</span><span class="t">#写作/初稿</span></div></div><div></div></div>
       <div class="row"><div class="cb"></div><div><div class="ttl">预约体检</div><div class="meta"><span class="d">⏳ 12月6日</span><span class="own">健康</span></div></div><div></div></div>
-      <p class="small muted" style="margin-top:10px">长按任务打开详情；不提供单键快捷键。</p>
+      <p class="small muted" style="margin-top:10px">点任务文字打开详情，与桌面端一致；不提供单键快捷键。</p>
     </div>
   </div>
   <div>
@@ -395,13 +395,13 @@ table.map tr:last-child td { border-bottom: 0; }
     <div class="tv ro" style="grid-template-columns:1fr;min-height:0">
       <section class="tv-main">
         <div class="tv-head"><div class="tv-title">今天</div><div class="tv-sub">12月8日 周二</div><div class="tv-add">＋</div></div>
-        <div class="banner">试用已到期，任务视图只能浏览。<button class="btn">查看授权</button></div>
+        <div class="banner">试用已到期 · 可以浏览，暂不能修改任务。<button class="btn">激活 Tangrow</button></div>
         <div class="sect">今天计划</div>
         <div class="row"><div class="cb"></div><div><div class="ttl">改完第二章</div><div class="meta"><span class="d">⏳ 今天</span></div></div><div></div></div>
         <div class="row"><div class="cb"></div><div><div class="ttl">预约体检</div><div class="meta"><span class="d">⏳ 12月6日</span></div></div><div></div></div>
       </section>
     </div>
-    <ul class="notes"><li>提示文案与侧栏一致；所有写入控件不可用，可浏览与打开笔记。</li><li>笔记内勾选重复任务的补生成提示也不出现。</li></ul>
+    <ul class="notes"><li>标题与按钮沿用侧栏现有的授权文案（「试用已到期」「激活 Tangrow」）；所有写入控件不可用，可浏览与打开笔记。</li><li>笔记内勾选重复任务的补生成提示也不出现。</li></ul>
   </div>
 </div>
 
@@ -437,17 +437,17 @@ table.map tr:last-child td { border-bottom: 0; }
         T('写周报', [['d', '⏳ 今天'], ['rep', '🔁 每周'], ['own', '工作']], { side: '工作/周报.md' }) ] },
       { name: '今天截止', rows: [T('提交发票', [['due', '📅 今天']], { side: '任务.md' })] } ] },
     unsorted: { title: '待安排', sub: '还没有日期和归属的新任务', groups: [
-      { name: '任务.md', rows: [T('买咖啡豆', [], { side: '今天 10:02' }), T('问问房东暖气的事', [], { side: '昨天' })] },
+      { name: '任务.md', rows: [T('给物业打电话', [], { side: '今天 10:02' }), T('问问房东暖气的事', [], { side: '昨天' })] },
       { name: '日记 · 12月7日', rows: [T('把读书笔记整理成卡片', [['t', '#读书']], { side: '12月7日' })] } ],
       foot: '范围：任务总览、收件箱、任务起始日前 7 天之后的日记。其他笔记中的旧复选框在「随时 › 其他笔记」。' },
     upcoming: { title: '接下来', sub: '未来 60 天，其后按月折叠', days: [
       ['9', '周三', [T('改完第三章', [['d', '⏳'], ['own', '小说《雾港》']])]],
       ['11', '周五', [T('联系出版社', [['due', '📅 截止'], ['own', '小说《雾港》']])]],
-      ['15', '周一', [T('写周报', [['d', '⏳'], ['rep', '🔁 每周'], ['own', '工作']]), T('季度复盘会', [['d', '🛫 开始'], ['own', '季度汇报']])]] ],
-      foot: '2027 年 1 月 · 4 条 ▸' },
+      ['15', '周二', [T('写周报', [['d', '⏳'], ['rep', '🔁 每周'], ['own', '工作']]), T('季度复盘会', [['d', '🛫 开始'], ['own', '季度汇报']])]] ],
+      foot: '60 天之后 · 2027 年 2 月 · 4 条 ▸' },
     ready: { title: '随时', sub: '没有计划日期、随时可做', groups: [
       { name: '工作 › 季度汇报', rows: [T('整理去年的数据口径', [['due', '📅 12月12日 · 4 天后']]), T('约财务对一下口径', [])] },
-      { name: '小说《雾港》', rows: [T('补人物小传', [['t', '#写作']]), T('查 1930 年代港口资料', [['own', '+ 资源']])] },
+      { name: '小说《雾港》', rows: [T('补人物小传', [['t', '#写作']]), T('查 1930 年代港口资料', [])] },
       { name: '其他笔记', collapsed: '23 条，来自 17 篇笔记 ▸' } ] },
     later: { title: '以后', sub: '带 #以后 标签', groups: [
       { name: '任务.md', rows: [T('学一门乐器', [['t', '#以后']]), T('给旧照片做数字化', [['t', '#以后'], ['late', '📅 已逾期']])] } ] },
