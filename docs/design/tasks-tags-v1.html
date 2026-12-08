@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tangrow 任务视图与多级标签 · 设计稿 v1</title>
+<style>
+:root {
+  --bg: #f6f5f8; --surface: #ffffff; --surface-2: #f0eef4; --surface-3: #e6e3ec;
+  --text: #1d1b22; --muted: #6b6775; --faint: #9a96a3; --border: #dedae5;
+  --accent: #7c5cff; --accent-soft: #ece6ff; --accent-text: #5b3ee0;
+  --danger: #d6455d; --danger-soft: #fde8ec; --ok: #1f9d6b; --ok-soft: #e1f5ec;
+  --warn: #b7791f; --warn-soft: #fbf0dc;
+  --shadow: 0 8px 28px rgba(20, 16, 40, .16);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161519; --surface: #1f1e23; --surface-2: #26252b; --surface-3: #303036;
+    --text: #e9e7ee; --muted: #a29fab; --faint: #75727d; --border: #34333a;
+    --accent: #8b6dff; --accent-soft: #2e2747; --accent-text: #b6a3ff;
+    --danger: #ff6b81; --danger-soft: #3a1f26; --ok: #4fd1a0; --ok-soft: #173329;
+    --warn: #f0b552; --warn-soft: #382c17; --shadow: 0 8px 28px rgba(0,0,0,.5);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161519; --surface: #1f1e23; --surface-2: #26252b; --surface-3: #303036;
+  --text: #e9e7ee; --muted: #a29fab; --faint: #75727d; --border: #34333a;
+  --accent: #8b6dff; --accent-soft: #2e2747; --accent-text: #b6a3ff;
+  --danger: #ff6b81; --danger-soft: #3a1f26; --ok: #4fd1a0; --ok-soft: #173329;
+  --warn: #f0b552; --warn-soft: #382c17; --shadow: 0 8px 28px rgba(0,0,0,.5);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 40px 16px 80px; }
+h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.01em; }
+h2 { font-size: 20px; margin: 56px 0 6px; padding-top: 24px; border-top: 1px solid var(--border); }
+h3 { font-size: 15px; margin: 24px 0 10px; }
+p { margin: 0 0 10px; }
+code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface-2); padding: 1px 5px; border-radius: 5px; }
+.lede { color: var(--muted); max-width: 800px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--surface-3); color: var(--muted); vertical-align: 2px; margin-left: 6px; }
+.tag.new { background: var(--ok-soft); color: var(--ok); }
+.tag.chg { background: var(--warn-soft); color: var(--warn); }
+.tag.phase { background: var(--accent-soft); color: var(--accent-text); }
+.notice { background: var(--warn-soft); color: var(--text); border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 14px 0; }
+.notes { margin: 10px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+.notes li { margin-bottom: 4px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 24px; align-items: start; margin-top: 12px; }
+.toolbar { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; align-items: center; justify-content: flex-end; padding: 8px 0; background: var(--bg); }
+.toolbar button, .btn { font: inherit; font-size: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.btn.ghost { background: transparent; }
+table.map { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+table.map th, table.map td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+table.map th { background: var(--surface-2); font-weight: 600; color: var(--muted); font-size: 12px; }
+table.map tr:last-child td { border-bottom: 0; }
+
+/* ---------- task view (main area) ---------- */
+.tv { display: grid; grid-template-columns: 220px 1fr; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; min-height: 560px; font-size: 13px; }
+.tv-lists { background: var(--surface-2); border-right: 1px solid var(--border); padding: 12px 8px; display: flex; flex-direction: column; gap: 1px; }
+.li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 7px; cursor: pointer; color: var(--text); user-select: none; }
+.li:hover { background: var(--surface-3); }
+.li.on { background: var(--surface); box-shadow: 0 1px 2px rgba(0,0,0,.08); color: var(--accent-text); font-weight: 600; }
+.li .ic { width: 16px; text-align: center; color: var(--muted); }
+.li.on .ic { color: var(--accent); }
+.li .n { margin-left: auto; color: var(--faint); font-size: 12px; font-weight: 400; }
+.li.sub { padding-left: 28px; font-size: 12.5px; }
+.grp-h { font-size: 11px; color: var(--faint); margin: 12px 8px 4px; letter-spacing: .03em; }
+.tv-foot { margin-top: auto; padding: 8px; font-size: 11.5px; color: var(--faint); }
+.tv-main { padding: 18px 24px 24px; min-width: 0; }
+.tv-head { display: flex; align-items: center; gap: 10px; }
+.tv-title { font-size: 22px; font-weight: 700; }
+.tv-sub { color: var(--muted); font-size: 13px; }
+.tv-add { margin-left: auto; width: 30px; height: 30px; border-radius: 8px; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 18px; cursor: pointer; }
+.filters { display: flex; flex-wrap: wrap; gap: 5px; margin: 12px 0 6px; align-items: center; }
+.filters .lab { font-size: 12px; color: var(--muted); margin-right: 2px; }
+.chip { font-size: 11.5px; padding: 2px 9px; border-radius: 99px; background: var(--surface-2); color: var(--text); cursor: pointer; border: 0; font-family: inherit; }
+.chip.on { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent); }
+.sect { font-size: 12px; font-weight: 600; color: var(--muted); margin: 16px 0 4px; display: flex; gap: 6px; align-items: center; }
+.sect.red { color: var(--danger); }
+.sect .cnt { font-weight: 400; color: var(--faint); }
+.sect .fold { cursor: pointer; color: var(--faint); font-weight: 400; }
+.row { display: grid; grid-template-columns: 18px 1fr auto; gap: 10px; align-items: start; padding: 6px 8px; border-radius: 8px; }
+.row:hover { background: var(--surface-2); }
+.row.focus { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.cb { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--faint); margin-top: 2px; cursor: pointer; display: grid; place-items: center; font-size: 10px; color: #fff; }
+.cb.prog { border-color: var(--accent); background: linear-gradient(90deg, var(--accent) 50%, transparent 50%); }
+.cb.dis { border-style: dashed; cursor: not-allowed; }
+.row.done .cb { background: var(--ok); border-color: var(--ok); }
+.row.done .ttl { text-decoration: line-through; color: var(--faint); }
+.ttl { line-height: 1.45; }
+.meta { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.meta .d { color: var(--muted); }
+.meta .due { color: var(--warn); }
+.meta .late { color: var(--danger); font-weight: 600; }
+.meta .own { color: var(--accent-text); }
+.meta .t { color: var(--muted); }
+.meta .rep { color: var(--accent-text); }
+.side { font-size: 11px; color: var(--faint); white-space: nowrap; margin-top: 2px; }
+.detail { margin: 2px 0 8px 28px; background: var(--surface-2); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; }
+.detail .dl { display: grid; grid-template-columns: 70px 1fr; gap: 6px 10px; align-items: center; }
+.detail .dl > span:nth-child(odd) { color: var(--muted); font-size: 12px; }
+.pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.pill { font-size: 11.5px; padding: 2px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); }
+.pill.on { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
+.detail .src { margin-top: 8px; color: var(--muted); font-size: 11.5px; display: flex; gap: 8px; align-items: center; }
+.kbd { font: 11px ui-monospace, monospace; padding: 0 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; color: var(--muted); background: var(--surface); }
+.hint { margin-top: 14px; font-size: 11.5px; color: var(--faint); display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.loading { font-size: 12px; color: var(--faint); padding: 6px 8px; display: flex; gap: 6px; align-items: center; }
+.loading::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--faint); border-right-color: transparent; }
+.day { display: grid; grid-template-columns: 54px 1fr; gap: 8px; border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
+.day .dd { font-size: 12px; color: var(--muted); line-height: 1.3; padding-top: 6px; }
+.day .dd b { display: block; font-size: 18px; color: var(--text); font-weight: 600; }
+.empty { color: var(--faint); font-size: 12.5px; padding: 18px 8px; }
+.banner { display: flex; gap: 10px; align-items: center; background: var(--warn-soft); border-radius: 9px; padding: 8px 12px; font-size: 12.5px; margin: 10px 0; }
+.banner .btn { margin-left: auto; }
+.ro .cb { cursor: not-allowed; opacity: .55; }
+.ro .tv-add { background: var(--surface-3); color: var(--faint); cursor: not-allowed; }
+
+/* toast */
+.toast { background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; max-width: 360px; }
+.toast .t1 { font-weight: 600; margin-bottom: 2px; }
+.toast .acts { display: flex; gap: 6px; margin-top: 8px; justify-content: flex-end; }
+
+/* sidebar */
+.sb { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; font-size: 12.5px; max-width: 340px; }
+.sb .date { font-size: 20px; font-weight: 700; margin: 0 0 6px; }
+.sb .date span { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+.sb .sec { font-weight: 600; font-size: 12.5px; margin: 10px 0 6px; display: flex; justify-content: space-between; align-items: baseline; }
+.sb .sec a { font-weight: 400; color: var(--accent-text); font-size: 11.5px; text-decoration: none; }
+.sb .input { border: 1px solid var(--accent); border-radius: 8px; padding: 6px 9px; margin-bottom: 6px; display: flex; gap: 6px; align-items: center; }
+.sb .input .ph { color: var(--text); }
+.sb .input .chip { margin-left: auto; }
+.mini { display: flex; gap: 7px; padding: 4px 2px; align-items: flex-start; }
+.mini .cb { width: 13px; height: 13px; margin-top: 3px; }
+.mini .m { font-size: 11px; color: var(--muted); }
+
+/* modal */
+.modal { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); width: 100%; max-width: 520px; font-size: 13px; overflow: hidden; }
+.modal-h { display: flex; gap: 4px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.modal-h .chip { font-size: 12px; }
+.modal-b { padding: 12px 14px; }
+.ta { border: 1px solid var(--accent); border-radius: 9px; padding: 8px 10px; min-height: 84px; line-height: 1.7; }
+.tok { border-radius: 5px; padding: 0 3px; }
+.tok.s { background: var(--accent-soft); color: var(--accent-text); }
+.tok.d { background: var(--warn-soft); color: var(--warn); }
+.tok.g { background: var(--surface-3); }
+.tok.off { text-decoration: line-through; opacity: .6; }
+.parsed { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.parsed .pill { display: flex; gap: 5px; align-items: center; }
+.parsed .pill .x { color: var(--faint); cursor: pointer; }
+.opts { display: grid; grid-template-columns: 70px 1fr; gap: 6px 10px; align-items: center; margin-top: 10px; font-size: 12.5px; }
+.opts > span:nth-child(odd) { color: var(--muted); }
+.modal-f { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--border); background: var(--surface-2); font-size: 12px; color: var(--muted); }
+.modal-f .btn { margin-left: auto; }
+
+/* tag tree + autocomplete */
+.cap { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; font-size: 12.5px; max-width: 360px; }
+.week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; text-align: center; font-size: 11px; color: var(--muted); margin-bottom: 10px; }
+.week div { padding: 3px 0; border-radius: 6px; }
+.week div.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.tree { border: 1px solid var(--border); border-radius: 9px; padding: 6px; margin-bottom: 10px; }
+.tree-h { display: flex; justify-content: space-between; font-weight: 600; padding: 2px 4px 6px; }
+.tree-h span { font-weight: 400; color: var(--faint); }
+.node { display: flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 6px; cursor: pointer; }
+.node:hover { background: var(--surface-2); }
+.node.on { background: var(--accent-soft); color: var(--accent-text); }
+.node .tw { width: 12px; color: var(--faint); font-size: 10px; }
+.node .c { margin-left: auto; color: var(--faint); font-size: 11px; }
+.node.l2 { padding-left: 20px; } .node.l3 { padding-left: 36px; }
+.node .pin { color: var(--warn); font-size: 10px; }
+.cap-item { border-top: 1px solid var(--border); padding: 7px 2px; }
+.cap-item .m { font-size: 11px; color: var(--faint); }
+.cap-item .h { color: var(--accent-text); }
+.ctx { background: var(--surface); border: 1px solid var(--border); border-radius: 9px; box-shadow: var(--shadow); padding: 4px; font-size: 12px; width: 220px; }
+.ctx div { padding: 5px 8px; border-radius: 6px; }
+.ctx div:first-child { background: var(--surface-2); }
+.ctx .sep { height: 1px; background: var(--border); padding: 0; margin: 3px 0; }
+.ac-wrap { position: relative; }
+.ac { position: absolute; left: 28px; top: 38px; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; box-shadow: var(--shadow); padding: 4px; font-size: 12px; width: 240px; }
+.ac div { padding: 4px 8px; border-radius: 6px; display: flex; justify-content: space-between; }
+.ac div.on { background: var(--accent-soft); color: var(--accent-text); }
+.ac div span { color: var(--faint); }
+.ac .new { color: var(--muted); }
+
+/* narrow */
+.phone { width: 360px; max-width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 22px; padding: 14px 14px 18px; font-size: 13px; }
+.dd-sel { display: flex; align-items: center; gap: 6px; background: var(--surface-2); border-radius: 9px; padding: 6px 10px; font-weight: 600; }
+.dd-sel .n { color: var(--faint); font-weight: 400; margin-left: auto; }
+
+@media (max-width: 760px) { .tv { grid-template-columns: 1fr; } .tv-lists { display: none; } }
+</style>
+</head>
+<body>
+<div class="toolbar"><span class="small muted">主题</span><button data-set-theme="light">浅色</button><button data-set-theme="dark">深色</button><button data-set-theme="">跟随系统</button></div>
+<main>
+<h1>任务视图与多级标签 · 设计稿 v1</h1>
+<p class="lede">对应提案 <code>docs/TASKS-TAGS.md</code>（目标 0.5.0）。本页是静态 HTML 原型，用来对齐布局、文案和交互，不是 Obsidian 真机验收证据；样式变量模拟 Obsidian 主题，实现时一律改用宿主 CSS 变量。示例数据虚构。</p>
+<div class="notice">可交互：左侧清单可切换；点圆形复选框可完成 / 撤回（演示「改动后留在原位」）；点任务文字展开行内详情；右上角切换浅色与深色。</div>
+
+<table class="map" style="margin-top:16px">
+<tr><th>编号</th><th>画面</th><th>对应章节</th><th>分期</th></tr>
+<tr><td>A</td><td>主区任务视图：六个清单、领域与项目、标签筛选、行内详情</td><td>4.1–4.4、5.3</td><td>T2（已完成清单 T4）</td></tr>
+<tr><td>B</td><td>重复任务：完成、撤回、规则无法识别、笔记内勾选后的补生成提示</td><td>4.4、6.4</td><td>T1 / T2</td></tr>
+<tr><td>C</td><td>侧栏今天页的变化</td><td>4.6、7.1</td><td>T1 / T2</td></tr>
+<tr><td>D</td><td>快速新建任务：日期短语识别与归属</td><td>4.5</td><td>T2</td></tr>
+<tr><td>E</td><td>速记页标签树、右键菜单、层级补全</td><td>5.2、5.4</td><td>T3</td></tr>
+<tr><td>F</td><td>窄宽度与移动端；未激活只读</td><td>4.1</td><td>T2</td></tr>
+</table>
+
+<!-- ================= A ================= -->
+<h2>A · 主区任务视图 <span class="tag phase">T2</span></h2>
+<p class="muted">左侧是清单与领域、项目；右侧按清单规则分组。计数只显示待安排、今天、随时、以后与领域、项目的未完成数。</p>
+
+<div class="tv" id="tv">
+  <nav class="tv-lists" aria-label="清单">
+    <div class="li" data-list="unsorted"><span class="ic">◌</span>待安排<span class="n">3</span></div>
+    <div class="li on" data-list="today"><span class="ic">★</span>今天<span class="n">5</span></div>
+    <div class="li" data-list="upcoming"><span class="ic">▦</span>接下来</div>
+    <div class="li" data-list="ready"><span class="ic">◇</span>随时<span class="n">27</span></div>
+    <div class="li" data-list="later"><span class="ic">☾</span>以后<span class="n">9</span></div>
+    <div class="li" data-list="done"><span class="ic">✓</span>已完成</div>
+    <div class="grp-h">领域</div>
+    <div class="li" data-list="area-health"><span class="ic">▸</span>健康<span class="n">2</span></div>
+    <div class="li" data-list="area-work"><span class="ic">▾</span>工作<span class="n">8</span></div>
+    <div class="li sub" data-list="proj-report">季度汇报<span class="n">3</span></div>
+    <div class="grp-h">未归领域的项目</div>
+    <div class="li sub" data-list="proj-novel">小说《雾港》<span class="n">4</span></div>
+    <div class="tv-foot">读取中 8,214 / 9,630 篇</div>
+  </nav>
+  <section class="tv-main" id="tv-main"></section>
+</div>
+<ul class="notes">
+  <li>「今天」分三组：<b>逾期</b>只指截止日期早于今天（标红）；<b>今天计划</b>含计划日期早于今天的任务，显示原计划日期；<b>今天截止</b>是截止日期等于今天。</li>
+  <li>完成后任务留在原位划线，可再点一次撤回；切换清单或刷新后才重新归类。</li>
+  <li>键盘：<span class="kbd">↑</span><span class="kbd">↓</span> 移动、<span class="kbd">空格</span> 完成、<span class="kbd">回车</span> 详情、<span class="kbd">T</span> 安排到今天、<span class="kbd">L</span> 移到以后、<span class="kbd">N</span> 新建；只在列表获得焦点且不在输入框时生效。</li>
+  <li>左下角显示读取进度；未读完的笔记中的任务稍后补齐，界面不阻塞。</li>
+</ul>
+
+<!-- ================= B ================= -->
+<h2>B · 重复任务 <span class="tag phase">T1 完成 · T2 补生成</span></h2>
+<div class="grid2">
+  <div>
+    <h3>B1 · 在任务视图中完成</h3>
+    <div class="tv-main" style="background:var(--surface);border:1px solid var(--border);border-radius:12px">
+      <div class="sect">今天计划</div>
+      <div class="row done"><div class="cb">✓</div><div><div class="ttl">写周报</div><div class="meta"><span class="rep">🔁 每周</span><span class="d">✅ 今天</span><span class="own">工作</span></div></div><div class="side">撤回</div></div>
+      <div class="sect">接下来 · 新生成</div>
+      <div class="row"><div class="cb"></div><div><div class="ttl">写周报</div><div class="meta"><span class="d">⏳ 12月15日 周一</span><span class="rep">🔁 每周</span><span class="own">工作</span></div></div><div class="side">工作/周报.md</div></div>
+    </div>
+    <ul class="notes"><li>下一次插在原行之上，立即出现在「接下来」；原行划线留在原位。</li><li>原任务没有日期时，以完成当天为基准，给下一次写 ⏳。</li></ul>
+  </div>
+  <div>
+    <h3>B2 · 撤回被拒绝</h3>
+    <div class="toast"><div class="t1">无法撤回</div>下一次已经改过，请在笔记中处理。<div class="acts"><button class="btn ghost">关闭</button><button class="btn">打开笔记</button></div></div>
+    <h3>B3 · 规则无法识别</h3>
+    <div class="row" style="background:var(--surface);border:1px solid var(--border)"><div class="cb dis" title="复选框不可用"></div><div><div class="ttl">浇花</div><div class="meta"><span class="rep">🔁 every 2nd tuesday（无法识别）</span></div></div><div class="side">打开笔记</div></div>
+    <p class="small muted" style="margin-top:6px">悬停提示：Tangrow 无法识别这条重复规则，完成前请先在笔记中添加下一次。</p>
+  </div>
+  <div>
+    <h3>B4 · 笔记内勾选后的补生成提示</h3>
+    <div class="toast"><div class="t1">这条重复任务还没有下一次</div>「写周报」在 工作/周报.md 中已勾选完成。如在其他设备上已处理，请忽略。<div class="acts"><button class="btn ghost">忽略</button><button class="btn primary">生成下一次</button></div></div>
+    <ul class="notes"><li>只在 Tangrow 运行期间发现、非 Tangrow 自己写入、下一次尚不存在时出现。</li><li>点击前再确认一次下一次不存在；原行不补写 ✅。</li></ul>
+  </div>
+</div>
+
+<!-- ================= C ================= -->
+<h2>C · 侧栏今天页 <span class="tag chg">变化</span></h2>
+<div class="grid2">
+  <div>
+    <h3>现在</h3>
+    <div class="sb">
+      <div class="date">12月8日<span>周二</span></div>
+      <div class="sec">任务 <a>查看全部 · 31</a></div>
+      <div class="input"><span class="ph" style="color:var(--faint)">添加任务并按回车</span></div>
+      <div class="mini"><div class="cb"></div><div>交季度报告<div class="m">📅 昨天</div></div></div>
+      <div class="mini"><div class="cb"></div><div>提交发票<div class="m">📅 今天</div></div></div>
+      <div class="mini"><div class="cb"></div><div>整理书单<div class="m">⏫</div></div></div>
+    </div>
+    <ul class="notes"><li>「查看全部」打开任务总览笔记，数字是全部未完成数。</li><li>全部未完成任务按逾期、截止、优先级排序。</li></ul>
+  </div>
+  <div>
+    <h3>0.5.0</h3>
+    <div class="sb">
+      <div class="date">12月8日<span>周二</span></div>
+      <div class="sec">今天 <a>查看全部 · 5</a></div>
+      <div class="input"><span class="ph">买咖啡豆</span><span class="chip on">⏳ 今天</span></div>
+      <div class="mini"><div class="cb"></div><div>交季度报告<div class="m" style="color:var(--danger)">📅 昨天 · 逾期</div></div></div>
+      <div class="mini"><div class="cb"></div><div>改完第二章<div class="m">⏳ 今天 · 小说《雾港》</div></div></div>
+      <div class="mini"><div class="cb"></div><div>预约体检<div class="m">⏳ 12月6日 · 健康</div></div></div>
+      <div class="mini"><div class="cb"></div><div>提交发票<div class="m">📅 今天</div></div></div>
+      <div class="mini"><div class="cb"></div><div>写周报<div class="m">⏳ 今天 · 🔁 每周</div></div></div>
+    </div>
+    <ul class="notes"><li>与任务视图使用同一套「今天」规则，显示前五条。</li><li>「查看全部」打开任务视图，数字为「今天」未完成数。</li><li>行内添加默认带「⏳ 今天」，写入时为当天的 <code>YYYY-MM-DD</code>；点标记可去掉。</li></ul>
+  </div>
+</div>
+
+<!-- ================= D ================= -->
+<h2>D · 快速新建任务 <span class="tag new">新增</span></h2>
+<div class="grid2">
+  <div class="modal">
+    <div class="modal-h"><span class="chip">速记</span><span class="chip">笔记</span><span class="chip on">任务</span><span class="chip">项目</span></div>
+    <div class="modal-b">
+      <div class="ta"><span class="tok s">明天</span> 改完第三章 <span class="tok g">#写作/初稿</span><br>联系出版社 <span class="tok d">截止 周五</span><br>整理参考书目 <span class="tok s off">下周一</span></div>
+      <div class="parsed small">
+        <span class="muted">第 1 行</span><span class="pill on">⏳ 12月9日 <span class="x">×</span></span><span class="pill">#写作/初稿 <span class="x">×</span></span>
+      </div>
+      <div class="parsed small">
+        <span class="muted">第 2 行</span><span class="pill on" style="border-color:var(--warn);color:var(--warn);background:var(--warn-soft)">📅 12月11日 周五 <span class="x">×</span></span>
+      </div>
+      <div class="parsed small">
+        <span class="muted">第 3 行</span><span class="muted">「下周一」已关闭，原词保留在任务文字中</span>
+      </div>
+      <div class="opts">
+        <span>计划</span><div class="pills"><span class="pill">今天</span><span class="pill">明天</span><span class="pill">本周末</span><span class="pill">下周</span><span class="pill">选择日期…</span></div>
+        <span>截止</span><div class="pills"><span class="pill">无</span><span class="pill">今天</span><span class="pill">明天</span><span class="pill">选择日期…</span></div>
+        <span>归属</span><div class="pills"><span class="pill on">小说《雾港》</span><span class="pill">选择项目或领域…</span></div>
+        <span>写入</span><div class="pills"><span class="pill on">任务总览</span><span class="pill">今日日记</span></div>
+      </div>
+    </div>
+    <div class="modal-f">3 条任务 · 写入 任务.md<button class="btn primary">保存</button></div>
+  </div>
+  <div>
+    <p class="small">写入结果（链接与标签在描述末尾、字段之前）：</p>
+<pre style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:12px;overflow-x:auto;white-space:pre-wrap">- [ ] 改完第三章 #写作/初稿 [[小说《雾港》]] ⏳ 2026-12-09
+- [ ] 联系出版社 [[小说《雾港》]] 📅 2026-12-11
+- [ ] 整理参考书目 下周一 [[小说《雾港》]]</pre>
+    <ul class="notes">
+      <li>只识别行首或行尾的独立日期短语；识别结果显示为可关闭的标记，不悄悄改动原文。</li>
+      <li>中英文写法都识别（<code>tomorrow</code>、<code>due fri</code>），不随界面语言切换。</li>
+      <li>从项目、领域清单新建时预选对应归属。</li>
+      <li>任务总览笔记不存在时第一次保存会自动创建。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- ================= E ================= -->
+<h2>E · 多级标签 <span class="tag phase">T3</span></h2>
+<div class="grid2">
+  <div>
+    <h3>E1 · 速记页的标签树</h3>
+    <div class="cap">
+      <div class="week"><div>一</div><div>二</div><div>三</div><div>四</div><div class="on">五</div><div>六</div><div>日</div></div>
+      <div class="tree">
+        <div class="tree-h">标签 <span>收起</span></div>
+        <div class="node"><span class="tw">▾</span><span class="pin">●</span>#写作<span class="c">18</span></div>
+        <div class="node l2"><span class="tw">▾</span>#写作/选题<span class="c">7</span></div>
+        <div class="node l3 on"><span class="tw"></span>#写作/选题/AI<span class="c">3</span></div>
+        <div class="node l2"><span class="tw"></span>#写作/初稿<span class="c">6</span></div>
+        <div class="node"><span class="tw">▸</span>#健康<span class="c">5</span></div>
+        <div class="node"><span class="tw">▸</span>#读书<span class="c">11</span></div>
+      </div>
+      <div class="small muted" style="margin-bottom:4px">筛选：<span class="chip on">#写作/选题/AI ×</span> <span class="chip">待处理</span></div>
+      <div class="cap-item">把 AI 辅助写作的三种用法拆成三篇 <span class="h">#写作/选题/AI</span><div class="m">今天 09:12 · 待处理</div></div>
+      <div class="cap-item">采访稿：模型能不能替代编辑？<span class="h">#写作/选题/AI</span><div class="m">周三 · 已处理</div></div>
+      <div class="cap-item">读书会的分享主题 <span class="h">#写作/选题/AI</span><div class="m">上周 · 待处理</div></div>
+    </div>
+    <ul class="notes"><li>计数是含子孙标签的<b>速记</b>数，与点选后的条数一致。</li><li>「以后」标签不出现在树、筛选栏与补全里。</li><li>● 表示置顶，置顶与展开状态存于插件数据，不写入笔记。</li></ul>
+  </div>
+  <div>
+    <h3>E2 · 节点右键或长按</h3>
+    <div class="ctx"><div>置顶</div><div>在任务视图中筛选</div><div>在 Obsidian 中搜索</div><div class="sep"></div><div class="muted">搜索不可用时：复制 tag:#写作/选题/AI</div></div>
+    <h3>E3 · 输入 # 时的层级补全</h3>
+    <div class="ac-wrap" style="height:170px">
+      <div class="sb input" style="max-width:340px;border:1px solid var(--accent);border-radius:8px;padding:6px 9px;background:var(--surface)">记一下 <b>#写作/</b><span style="border-left:1.5px solid var(--accent);margin-left:1px">&nbsp;</span></div>
+      <div class="ac"><div class="on">#写作/选题 <span>7</span></div><div>#写作/初稿 <span>6</span></div><div>#写作/选题/AI <span>3</span></div><div class="new">继续输入新建子层级…</div></div>
+    </div>
+    <ul class="notes"><li>已输入 <code>#写作/</code> 时只列出它的子标签。</li><li>中文输入法组字期间不弹出、不刷新候选；不拦截输入法的回车和空格确认。</li></ul>
+    <h3>E4 · 任务视图的标签筛选</h3>
+    <div class="filters" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 10px"><span class="lab">标签</span><button class="chip">全部</button><button class="chip on">#写作 ▸</button><button class="chip">#写作/初稿 2</button><button class="chip">#写作/选题 1</button><button class="chip">#健康 1</button></div>
+    <p class="small muted" style="margin-top:6px">按层级聚合到第一层，点开后展开下一层；计数是当前清单中的任务数。</p>
+  </div>
+</div>
+
+<!-- ================= F ================= -->
+<h2>F · 窄宽度、移动端与只读 <span class="tag phase">T2</span></h2>
+<div class="grid2">
+  <div>
+    <h3>F1 · 移动端 / 侧栏宽度</h3>
+    <div class="phone">
+      <div class="dd-sel">★ 今天<span class="n">5 ▾</span></div>
+      <div class="filters"><button class="chip on">全部</button><button class="chip">#写作</button><button class="chip">#健康</button></div>
+      <div class="sect red">逾期</div>
+      <div class="row"><div class="cb"></div><div><div class="ttl">交季度报告</div><div class="meta"><span class="late">📅 昨天</span><span class="own">季度汇报</span></div></div><div></div></div>
+      <div class="sect">今天计划</div>
+      <div class="row"><div class="cb prog"></div><div><div class="ttl">改完第二章</div><div class="meta"><span class="d">⏳ 今天</span><span class="own">小说《雾港》</span><span class="t">#写作/初稿</span></div></div><div></div></div>
+      <div class="row"><div class="cb"></div><div><div class="ttl">预约体检</div><div class="meta"><span class="d">⏳ 12月6日</span><span class="own">健康</span></div></div><div></div></div>
+      <p class="small muted" style="margin-top:10px">长按任务打开详情；不提供单键快捷键。</p>
+    </div>
+  </div>
+  <div>
+    <h3>F2 · 未激活时只读</h3>
+    <div class="tv ro" style="grid-template-columns:1fr;min-height:0">
+      <section class="tv-main">
+        <div class="tv-head"><div class="tv-title">今天</div><div class="tv-sub">12月8日 周二</div><div class="tv-add">＋</div></div>
+        <div class="banner">试用已到期，任务视图只能浏览。<button class="btn">查看授权</button></div>
+        <div class="sect">今天计划</div>
+        <div class="row"><div class="cb"></div><div><div class="ttl">改完第二章</div><div class="meta"><span class="d">⏳ 今天</span></div></div><div></div></div>
+        <div class="row"><div class="cb"></div><div><div class="ttl">预约体检</div><div class="meta"><span class="d">⏳ 12月6日</span></div></div><div></div></div>
+      </section>
+    </div>
+    <ul class="notes"><li>提示文案与侧栏一致；所有写入控件不可用，可浏览与打开笔记。</li><li>笔记内勾选重复任务的补生成提示也不出现。</li></ul>
+  </div>
+</div>
+
+<h2>界面文字对照</h2>
+<table class="map">
+<tr><th>中文</th><th>English</th><th>内部标识</th></tr>
+<tr><td>待安排</td><td>To sort</td><td><code>unsorted</code></td></tr>
+<tr><td>今天</td><td>Today</td><td><code>today</code></td></tr>
+<tr><td>接下来</td><td>Coming up</td><td><code>upcoming</code></td></tr>
+<tr><td>随时</td><td>Ready</td><td><code>ready</code></td></tr>
+<tr><td>以后</td><td>Later</td><td><code>later</code></td></tr>
+<tr><td>已完成</td><td>Done</td><td><code>done</code></td></tr>
+<tr><td>逾期 / 今天计划 / 今天截止</td><td>Overdue / Planned for today / Due today</td><td>—</td></tr>
+<tr><td>其他笔记</td><td>Other notes</td><td>—</td></tr>
+<tr><td>这条重复任务还没有下一次</td><td>This repeating task has no next occurrence</td><td>—</td></tr>
+</table>
+</main>
+
+<script>
+(() => {
+  document.querySelectorAll('[data-set-theme]').forEach((b) => b.addEventListener('click', () => {
+    const v = b.getAttribute('data-set-theme');
+    if (v) document.documentElement.setAttribute('data-theme', v); else document.documentElement.removeAttribute('data-theme');
+  }));
+
+  const T = (ttl, meta, opts = {}) => ({ ttl, meta, ...opts });
+  const lists = {
+    today: { title: '今天', sub: '12月8日 周二', filters: true, groups: [
+      { name: '逾期', red: true, rows: [T('交季度报告', [['late', '📅 昨天'], ['own', '季度汇报']], { side: '工作/季度汇报.md' })] },
+      { name: '今天计划', rows: [
+        T('改完第二章', [['d', '⏳ 今天'], ['own', '小说《雾港》'], ['t', '#写作/初稿']], { prog: true, side: '小说《雾港》.md', detail: true }),
+        T('预约体检', [['d', '⏳ 12月6日（原计划）'], ['own', '健康']], { side: '日记/2026-12-06.md' }),
+        T('写周报', [['d', '⏳ 今天'], ['rep', '🔁 每周'], ['own', '工作']], { side: '工作/周报.md' }) ] },
+      { name: '今天截止', rows: [T('提交发票', [['due', '📅 今天']], { side: '任务.md' })] } ] },
+    unsorted: { title: '待安排', sub: '还没有日期和归属的新任务', groups: [
+      { name: '任务.md', rows: [T('买咖啡豆', [], { side: '今天 10:02' }), T('问问房东暖气的事', [], { side: '昨天' })] },
+      { name: '日记 · 12月7日', rows: [T('把读书笔记整理成卡片', [['t', '#读书']], { side: '12月7日' })] } ],
+      foot: '范围：任务总览、收件箱、任务起始日前 7 天之后的日记。其他笔记中的旧复选框在「随时 › 其他笔记」。' },
+    upcoming: { title: '接下来', sub: '未来 60 天，其后按月折叠', days: [
+      ['9', '周三', [T('改完第三章', [['d', '⏳'], ['own', '小说《雾港》']])]],
+      ['11', '周五', [T('联系出版社', [['due', '📅 截止'], ['own', '小说《雾港》']])]],
+      ['15', '周一', [T('写周报', [['d', '⏳'], ['rep', '🔁 每周'], ['own', '工作']]), T('季度复盘会', [['d', '🛫 开始'], ['own', '季度汇报']])]] ],
+      foot: '2027 年 1 月 · 4 条 ▸' },
+    ready: { title: '随时', sub: '没有计划日期、随时可做', groups: [
+      { name: '工作 › 季度汇报', rows: [T('整理去年的数据口径', [['due', '📅 12月12日 · 4 天后']]), T('约财务对一下口径', [])] },
+      { name: '小说《雾港》', rows: [T('补人物小传', [['t', '#写作']]), T('查 1930 年代港口资料', [['own', '+ 资源']])] },
+      { name: '其他笔记', collapsed: '23 条，来自 17 篇笔记 ▸' } ] },
+    later: { title: '以后', sub: '带 #以后 标签', groups: [
+      { name: '任务.md', rows: [T('学一门乐器', [['t', '#以后']]), T('给旧照片做数字化', [['t', '#以后'], ['late', '📅 已逾期']])] } ] },
+    done: { title: '已完成', sub: 'T4 · 只显示最近 90 天内修改过的笔记中的任务', groups: [
+      { name: '今天', rows: [T('写周报', [['d', '✅ 今天'], ['rep', '🔁 每周']], { done: true })] },
+      { name: '12月7日', rows: [T('寄出合同', [['d', '✅ 12月7日']], { done: true }), T('退订杂志', [['d', '❌ 已取消']], { done: true })] },
+      { name: '日期未知', rows: [T('换灯泡', [], { done: true, side: '在笔记中勾选' })] } ] },
+    'area-health': { title: '健康', sub: '领域', groups: [
+      { name: '领域自身', rows: [T('预约体检', [['d', '⏳ 12月6日']]), T('买护膝', [])] } ] },
+    'area-work': { title: '工作', sub: '领域 · 含所服务项目的任务', groups: [
+      { name: '领域自身', rows: [T('更新简历', [['t', '#以后']])] },
+      { name: '项目 · 季度汇报', rows: [T('交季度报告', [['late', '📅 昨天']]), T('整理去年的数据口径', [['due', '📅 12月12日']]), T('约财务对一下口径', [])] } ] },
+    'proj-report': { title: '季度汇报', sub: '项目', groups: [
+      { name: '## 数据', rows: [T('整理去年的数据口径', [['due', '📅 12月12日']])] },
+      { name: '## 汇报', rows: [T('交季度报告', [['late', '📅 昨天']])] },
+      { name: '其他来源', rows: [T('约财务对一下口径', [], { side: '日记 · 12月5日' })] } ] },
+    'proj-novel': { title: '小说《雾港》', sub: '项目 · 未归领域', groups: [
+      { name: '## 第二章', rows: [T('改完第二章', [['d', '⏳ 今天'], ['t', '#写作/初稿']], { prog: true })] },
+      { name: '人物.md', rows: [T('补人物小传', [['t', '#写作']])] },
+      { name: '其他来源', rows: [T('改完第三章', [['d', '⏳ 明天']], { side: '任务.md' }), T('联系出版社', [['due', '📅 12月11日']], { side: '任务.md' })] } ] }
+  };
+
+  const main = document.getElementById('tv-main');
+  const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const metaHtml = (m) => m.map(([k, v]) => `<span class="${k}">${esc(v)}</span>`).join('');
+  const detailHtml = () => `<div class="detail"><div class="dl">
+      <span>计划</span><div class="pills"><span class="pill on">今天</span><span class="pill">明天</span><span class="pill">本周末</span><span class="pill">下周</span><span class="pill">选择日期…</span><span class="pill">清除</span></div>
+      <span>截止</span><div class="pills"><span class="pill">设置截止日期…</span></div>
+      <span>标签</span><div class="pills"><span class="pill">#写作/初稿 ×</span><span class="pill">＋ 标签</span></div>
+      <span>归属</span><div class="pills"><span class="pill on">小说《雾港》</span><span class="muted small">由项目目录决定</span></div>
+      <span>更多</span><div class="pills"><span class="pill">移到以后 <span class="kbd">L</span></span><span class="pill">取消任务（T4）</span></div>
+    </div><div class="src">小说《雾港》.md · 第 42 行 <button class="btn">打开所在笔记</button></div></div>`;
+  const rowHtml = (r, i) => `<div class="row${r.done ? ' done' : ''}${r.detail ? ' focus' : ''}" data-i="${i}">
+      <div class="cb${r.prog ? ' prog' : ''}" role="checkbox" aria-checked="${!!r.done}">${r.done ? '✓' : ''}</div>
+      <div><div class="ttl">${esc(r.ttl)}</div>${r.meta.length ? `<div class="meta">${metaHtml(r.meta)}</div>` : ''}</div>
+      <div class="side">${esc(r.side || '')}</div></div>${r.detail && r.open ? detailHtml() : ''}`;
+
+  let current = 'today';
+  const render = () => {
+    const L = lists[current];
+    let html = `<div class="tv-head"><div class="tv-title">${esc(L.title)}</div><div class="tv-sub">${esc(L.sub)}</div><div class="tv-add" title="新建任务（N）">＋</div></div>`;
+    if (L.filters) html += `<div class="filters"><span class="lab">标签</span><button class="chip on">全部</button><button class="chip">#写作 ▸</button><button class="chip">#健康</button></div>`;
+    let idx = 0; const flat = [];
+    if (L.groups) for (const g of L.groups) {
+      html += `<div class="sect${g.red ? ' red' : ''}">${esc(g.name)}${g.rows ? ` <span class="cnt">${g.rows.length}</span>` : ''}</div>`;
+      if (g.collapsed) html += `<div class="loading" style="padding-left:8px">${esc(g.collapsed)}</div>`;
+      for (const r of g.rows || []) { flat.push(r); html += rowHtml(r, idx++); }
+    }
+    if (L.days) for (const [d, w, rows] of L.days) {
+      html += `<div class="day"><div class="dd"><b>${d}</b>${w}</div><div>`;
+      for (const r of rows) { flat.push(r); html += rowHtml(r, idx++); }
+      html += `</div></div>`;
+    }
+    if (L.foot) html += `<p class="small muted" style="margin-top:12px">${esc(L.foot)}</p>`;
+    if (current === 'today') html += `<div class="loading">正在读取任务 · 还有 1,416 篇</div>`;
+    html += `<div class="hint"><span><span class="kbd">空格</span> 完成</span><span><span class="kbd">回车</span> 详情</span><span><span class="kbd">T</span> 今天</span><span><span class="kbd">L</span> 以后</span><span><span class="kbd">N</span> 新建</span></div>`;
+    main.innerHTML = html;
+    main.querySelectorAll('.row').forEach((el) => {
+      const r = flat[Number(el.dataset.i)];
+      el.querySelector('.cb').addEventListener('click', (e) => { e.stopPropagation(); r.done = !r.done; render(); });
+      el.querySelector('.ttl').addEventListener('click', () => { if (r.detail) { r.open = !r.open; render(); } });
+    });
+  };
+  lists.today.groups[1].rows[0].open = true;
+  document.querySelectorAll('.li[data-list]').forEach((li) => li.addEventListener('click', () => {
+    document.querySelectorAll('.li').forEach((x) => x.classList.remove('on'));
+    li.classList.add('on'); current = li.dataset.list; render();
+  }));
+  render();
+})();
+</script>
+</body>
+</html>
