@@ -72,3 +72,11 @@ test('templates substitute stable interval values without executing unknown expr
   assert.match(defaultJournal(interval), /journal: Quarterly\njournal-date: 2026-10-01\njournal-end-date: 2026-12-31/);
   assert.match(defaultJournal(journalInterval('daily', '2026-11-09')), /journal: Daily\njournal-date: 2026-11-09\n---/);
 });
+
+test('Today page period buttons use their own short labels instead of the shared "Day" column name', async () => {
+  const { JOURNAL_SHORT_LABELS } = await import('../src/periodic-notes');
+  const { translate } = await import('../src/i18n');
+  assert.deepEqual(JOURNAL_PERIODS.map((period) => translate('zh-CN', JOURNAL_SHORT_LABELS['zh-CN'][period])), ['日', '周', '月', '季', '年']);
+  assert.deepEqual(JOURNAL_PERIODS.map((period) => translate('en', JOURNAL_SHORT_LABELS.en[period])), ['Day', 'Week', 'Month', 'Qtr', 'Year']);
+  assert.equal(translate('zh-CN', 'Day'), '日期');
+});
