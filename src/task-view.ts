@@ -44,6 +44,8 @@ export class TangrowTasks extends ItemView {
   private readonly lastKnown = new Map<string, TaskItem>();
   private placements = new Map<string, Placement>();
   private readonly writes = new Map<string, Promise<void>>();
+  /** Bumped on every list change, so a write that finishes later never restores a row into another list. */
+  private generation = 0;
   private focusKey: string | null = null;
   private unsubscribe?: () => void;
   private unsubscribeAccess?: () => void;
@@ -85,6 +87,7 @@ export class TangrowTasks extends ItemView {
     // The tag filter lasts only while the view is open.
     this.tagFilter = null;
     this.touched.clear();
+    this.generation++;
     this.writes.clear();
     this.contentEl.empty();
   }
@@ -115,6 +118,7 @@ export class TangrowTasks extends ItemView {
     this.expanded = null;
     // Switching lists is when changed rows move to where they now belong.
     this.touched.clear();
+    this.generation++;
     this.saveState();
     this.render();
     this.contentEl.querySelector<HTMLElement>('.tangrow-tasks-row')?.focus({ preventScroll: true });
@@ -424,7 +428,9 @@ export class TangrowTasks extends ItemView {
       input.value = current ? current.toISOString().slice(0, 10) : '';
       input.disabled = !writable;
       input.addEventListener('change', () => {
+        // Clearing the picker removes the date, as the Clear button does.
         if (input.value) void this.write(item, { kind: 'date', marker, date: input.value });
+        else if (current) void this.write(item, { kind: 'date', marker, date: null });
       });
       if (current) this.ui.button(parentEl, 'Clear', () => this.write(item, { kind: 'date', marker, date: null }), { cls: 'tangrow-chip', disabled: !writable });
     };
@@ -483,6 +489,7 @@ export class TangrowTasks extends ItemView {
     // version this view last wrote or read instead, so consecutive edits in one detail panel each pass the check.
     const item = this.lastKnown.get(shown.key) ?? shown;
     if (item.pending) return;
+    const generation = this.generation;
     const placement = this.placements.get(item.key) ?? this.touched.get(item.key);
     if (placement) this.touched.set(item.key, { ...placement, item });
     this.focusKey = item.key;
@@ -490,7 +497,7 @@ export class TangrowTasks extends ItemView {
       const result = await this.host.editTask(item.path, { line: item.line, status: item.status, label: item.label }, edit);
       const updated: TaskItem = { ...item, status: result.status, label: result.label, display: parseTaskDisplay(result.label) };
       this.lastKnown.set(item.key, updated);
-      if (placement) this.touched.set(item.key, { ...placement, item: updated });
+      if (placement && generation === this.generation) this.touched.set(item.key, { ...placement, item: updated });
       if (edit.kind === 'status' && edit.done && updated.display.recurrence) new Notice(this.t('Done. Add the next occurrence in the note.'));
     } catch (error) {
       new Notice(describeError(this.host.settings.language, error));
@@ -518,13 +525,14 @@ export class TangrowTasks extends ItemView {
       return;
     }
     if (key === 'n') { event.preventDefault(); if (this.canWrite()) this.host.openQuickAdd('task'); return; }
-    if (!row) return;
+    // Buttons inside a row keep their own Space and Enter; shortcuts act only when the row itself has focus.
+    if (!row || target !== row) return;
     const item = this.placements.get(row.dataset.taskKey ?? '')?.item;
     if (!item) return;
     if (event.key === ' ') {
       event.preventDefault();
       void this.write(item, { kind: 'status', done: !(item.status === 'x' || item.status === 'X') });
-    } else if (event.key === 'Enter' && target === row) {
+    } else if (event.key === 'Enter') {
       event.preventDefault();
       this.expanded = this.expanded === item.key ? null : item.key;
       this.render();
