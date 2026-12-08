@@ -195,3 +195,26 @@ export function quickPlanDays(today: Date): { today: string; tomorrow: string; w
   const toMonday = ((8 - weekday) % 7) || 7;
   return { today: isoOffset(0, today), tomorrow: isoOffset(1, today), weekend: isoOffset(toSaturday, today), nextWeek: isoOffset(toMonday, today) };
 }
+
+/**
+ * Counts for the list navigation, keyed by list id, `project:path` and `area:path`. An area list shows its own
+ * tasks and those of the projects serving it, so its count uses the same union, each task once.
+ */
+export function taskNavCounts(items: readonly TaskItem[], areas: ReadonlyArray<TaskOwner & { projects: readonly TaskOwner[] }>, today: Date, laterTag: string): Map<string, number> {
+  const served = new Map<string, string[]>();
+  for (const area of areas) for (const project of area.projects) served.set(project.path, [...served.get(project.path) ?? [], area.path]);
+  const counts = new Map<string, number>();
+  const add = (id: string) => counts.set(id, (counts.get(id) ?? 0) + 1);
+  for (const item of items) {
+    if (item.pending) continue;
+    add(taskList(item, today, laterTag));
+    const ids = new Set<string>();
+    for (const owner of item.projects) {
+      ids.add(`project:${owner.path}`);
+      for (const area of served.get(owner.path) ?? []) ids.add(`area:${area}`);
+    }
+    for (const owner of item.areas) ids.add(`area:${owner.path}`);
+    for (const id of ids) add(id);
+  }
+  return counts;
+}

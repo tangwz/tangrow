@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseTaskDisplay } from '../src/task-display';
-import { filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, taskList, taskTagFacets, type TaskItem } from '../src/task-lists';
+import { filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, taskList, taskNavCounts, taskTagFacets, type TaskItem } from '../src/task-lists';
 
 const today = new Date(2026, 11, 8, 23, 30);
 let id = 0;
@@ -91,4 +91,17 @@ test('tag facets aggregate one level at a time and never offer the later tag', (
   assert.deepEqual(filterByTag(tasks, '写作').map((entry) => entry.display.title), ['A', 'B']);
   assert.deepEqual(filterByTag(tasks, '写作/选题').map((entry) => entry.display.title), ['A']);
   assert.equal(filterByTag(tasks, null).length, 4);
+});
+
+test('area counts include the tasks of projects serving the area, each task once', () => {
+  const own = item('Walk', { areas: [area] });
+  const both = item('Plan route', { areas: [area], projects: [project] });
+  const served = item('Pack', { projects: [project] });
+  const pending = item('', { pending: true, projects: [project] });
+  const counts = taskNavCounts([own, both, served, pending], [{ ...area, projects: [project] }], today, '以后');
+  assert.equal(counts.get(`area:${area.path}`), 3);
+  assert.equal(counts.get(`project:${project.path}`), 2);
+  assert.equal(counts.get('ready'), 3);
+  // A project serving no listed area adds nothing to any area.
+  assert.equal(taskNavCounts([served], [{ ...area, projects: [] }], today, '以后').get(`area:${area.path}`), undefined);
 });

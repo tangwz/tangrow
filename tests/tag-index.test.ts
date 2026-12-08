@@ -39,8 +39,10 @@ test('suggestions offer descendants after a slash and rank prefixes before conta
 });
 
 test('the typed tag is found only right after # at a word start', () => {
-  assert.deepEqual(tagQueryAt('记一下 #写作/', 8), { start: 4, query: '写作/' });
-  assert.deepEqual(tagQueryAt('#', 1), { start: 0, query: '' });
+  assert.deepEqual(tagQueryAt('记一下 #写作/', 8), { start: 4, end: 8, query: '写作/' });
+  assert.deepEqual(tagQueryAt('#', 1), { start: 0, end: 1, query: '' });
+  // A caret inside a tag still covers the whole tag, so a pick replaces it all.
+  assert.deepEqual(tagQueryAt('Note #work done', 8), { start: 5, end: 10, query: 'wo' });
   assert.equal(tagQueryAt('a#b', 3), null);
   assert.equal(tagQueryAt('#写作 done', 9), null);
 });

@@ -78,7 +78,8 @@ export class TagSuggest {
     if (this.mode === 'inline') {
       const found = tagQueryAt(this.field.value, caret);
       if (!found) return this.hide();
-      this.range = { start: found.start, end: caret };
+      // Picking inside an existing tag replaces all of it, not just the part before the caret.
+      this.range = { start: found.start, end: found.end };
       query = found.query;
     } else {
       this.range = { start: 0, end: this.field.value.length };

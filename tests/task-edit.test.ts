@@ -49,6 +49,10 @@ test('tags are added before fields, removed exactly, and never duplicated', () =
   assert.equal(editTaskLabel('Draft #Later #later/soon', { kind: 'tag', tag: 'later', present: false }), 'Draft #later/soon');
   assert.equal(editTaskLabel('Read #写作 in [[A#写作]] `#写作`', { kind: 'tag', tag: '写作', present: false }), 'Read in [[A#写作]] `#写作`');
   assert.equal(editTaskLabel('', { kind: 'tag', tag: '写作/初稿', present: true }), '#写作/初稿');
+  // Canonically equal spellings are one tag: the note keeps its own spelling, and no duplicate is added.
+  const decomposed = 'Visit #cafe\u0301 soon';
+  assert.equal(editTaskLabel(decomposed, { kind: 'tag', tag: 'caf\u00e9', present: false }), 'Visit soon');
+  assert.equal(editTaskLabel(decomposed, { kind: 'tag', tag: 'caf\u00e9', present: true }), decomposed);
   assert.equal(normalizeTag(' #写作/初稿 '), '写作/初稿');
   for (const bad of ['', '#', '123', 'a b', '写作/', '/写作', 'a//b']) assert.throws(() => normalizeTag(bad), /Use a tag/, bad);
 });

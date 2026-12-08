@@ -1,11 +1,12 @@
 import { ItemView, Notice, setIcon, type WorkspaceLeaf } from 'obsidian';
 import { describeError, translate, type TranslationValues } from './i18n';
 import { dayKey } from './model';
+import { tagMatches } from './tag-index';
 import { TagSuggest } from './tag-suggest';
 import { calendarDay, parseTaskDisplay, taskDueLabel } from './task-display';
 import type { TaskEdit } from './task-edit';
 import {
-  filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, isLater, quickPlanDays, taskList, taskTagFacets,
+  filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, isLater, quickPlanDays, taskList, taskNavCounts, taskTagFacets,
   TASK_LISTS, type TaskGroup, type TaskItem, type TaskListId
 } from './task-lists';
 import { SidebarUI, icon } from './ui';
@@ -160,6 +161,8 @@ export class TangrowTasks extends ItemView {
       const fresh = items.find((item) => item.key === placement.item.key);
       const item = fresh && !fresh.pending ? fresh : placement.item;
       for (const group of groups) group.items = group.items.filter((entry) => entry.key !== item.key);
+      // Stable placement never overrides the tag the user is filtering by.
+      if (this.tagFilter && !tagMatches(item.display.tags, this.tagFilter)) continue;
       let group = groups.find((entry) => entry.id === placement.group);
       if (!group) {
         group = { id: placement.group, title: placement.title, items: [] };
@@ -194,16 +197,7 @@ export class TangrowTasks extends ItemView {
     }
     if (!this.canWrite()) this.renderReadOnly(root);
     const body = root.createDiv({ cls: 'tangrow-tasks-body' });
-    const counts = new Map<string, number>();
-    for (const item of items) {
-      if (item.pending) continue;
-      const list = taskList(item, today, laterTag);
-      counts.set(list, (counts.get(list) ?? 0) + 1);
-      for (const owner of [...item.projects, ...item.areas]) {
-        const id = `${item.projects.includes(owner) ? 'project' : 'area'}:${owner.path}`;
-        counts.set(id, (counts.get(id) ?? 0) + 1);
-      }
-    }
+    const counts = taskNavCounts(items, data.areas, today, laterTag);
     this.renderNav(body, data, counts);
     const main = body.createDiv({ cls: 'tangrow-tasks-main' });
     this.renderPicker(main, data);

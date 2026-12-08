@@ -76,8 +76,9 @@ export function editTaskLabel(label: string, edit: Exclude<TaskEdit, { kind: 'st
     return insert(next, `${edit.marker} ${edit.date}`, (token) => token.rank !== undefined && token.rank > rank);
   }
   const name = normalizeTag(edit.tag);
-  const key = name.toLowerCase();
-  const existing = tokens(label).filter((token) => token.tag?.toLowerCase() === key);
+  // Match as the tag index and list classification do: canonically equal spellings are one tag.
+  const key = name.normalize('NFC').toLowerCase();
+  const existing = tokens(label).filter((token) => token.tag?.normalize('NFC').toLowerCase() === key);
   if (edit.present) return existing.length ? label : insert(label, `#${name}`, (token) => token.rank !== undefined);
   let next = label;
   for (const token of existing.reverse()) next = remove(next, token);

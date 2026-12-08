@@ -169,6 +169,14 @@ test('tag completion stays closed while an input method composes and inserts the
   assert.deepEqual(inputs, ['Note #工作/周报 ']);
   assert.equal(list(), undefined);
 
+  // With the caret inside an existing tag, a pick replaces the whole tag rather than leaving its tail behind.
+  field.value = 'Note #工作/周报 done';
+  field.selectionStart = 9;
+  field.dispatchEvent(Object.assign(new Event('input'), { isComposing: false }));
+  assert.ok(list());
+  keydown(field, 'Enter');
+  assert.equal(field.value, 'Note #工作/会议 done');
+
   type('Note #read');
   assert.ok(list());
   assert.equal(keydown(field, 'Escape').defaultPrevented, true);

@@ -106,9 +106,11 @@ export function suggestTags(nodes: readonly TagNode[], query: string, limit = 8)
 }
 
 /** The `#tag` being typed right before the caret, if any. */
-export function tagQueryAt(text: string, caret: number): { start: number; query: string } | null {
+/** The `#tag` around the caret: `query` is the part before the caret, `end` where the whole tag ends. */
+export function tagQueryAt(text: string, caret: number): { start: number; end: number; query: string } | null {
   const before = text.slice(0, caret);
   const match = /(?:^|\s)#([\p{L}\p{M}\p{N}_/-]*)$/u.exec(before);
   if (!match) return null;
-  return { start: caret - match[1]!.length - 1, query: match[1]! };
+  const rest = /^[\p{L}\p{M}\p{N}_/-]*/u.exec(text.slice(caret))?.[0] ?? '';
+  return { start: caret - match[1]!.length - 1, end: caret + rest.length, query: match[1]! };
 }
