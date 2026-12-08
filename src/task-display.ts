@@ -7,7 +7,8 @@ export type TaskPriority = typeof PRIORITIES[keyof typeof PRIORITIES];
 
 // Match code and links before metadata so their contents stay intact.
 export const TASK_TOKENS = new RegExp([
-  /(?<literal>`+[^`\n]+`+|[!\\]\[\[[^\]\n]+\]\]|\[[^\]\n]*\]\([^\n)]*\))/,
+  // A code span closes only at a backtick run of the same length, so `` a ` b `` stays one literal.
+  /(?<literal>(?<tick>`+)(?!`)[^\n]*?(?<!`)\k<tick>(?!`)|[!\\]\[\[[^\]\n]+\]\]|\[[^\]\n]*\]\([^\n)]*\))/,
   /(?<link>\[\[[^\]\n]+\]\])/,
   /<!--[^\n]*?-->/,
   /(?<priority>[🔺⏫🔼🔽⏬])\uFE0F?/u,

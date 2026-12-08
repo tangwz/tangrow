@@ -49,6 +49,10 @@ test('tags are added before fields, removed exactly, and never duplicated', () =
   assert.equal(editTaskLabel('Draft #Later #later/soon', { kind: 'tag', tag: 'later', present: false }), 'Draft #later/soon');
   assert.equal(editTaskLabel('Read #写作 in [[A#写作]] `#写作`', { kind: 'tag', tag: '写作', present: false }), 'Read in [[A#写作]] `#写作`');
   assert.equal(editTaskLabel('', { kind: 'tag', tag: '写作/初稿', present: true }), '#写作/初稿');
+  // A date inside a double-backtick code span with an embedded backtick is code, never a field.
+  const code = 'Run ``a ` b 📅 2026-12-11`` now';
+  assert.equal(editTaskLabel(code, { kind: 'date', marker: '📅', date: '2026-12-12' }), `${code} 📅 2026-12-12`);
+  assert.equal(editTaskLabel(code, { kind: 'date', marker: '📅', date: null }), code);
   // Canonically equal spellings are one tag: the note keeps its own spelling, and no duplicate is added.
   const decomposed = 'Visit #cafe\u0301 soon';
   assert.equal(editTaskLabel(decomposed, { kind: 'tag', tag: 'caf\u00e9', present: false }), 'Visit soon');
