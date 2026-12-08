@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tangrow 设计稿 · 任务与多级标签 v1 与 v2 差异</title>
+<style>
+:root {
+  --bg: #f6f5f8; --surface: #ffffff; --surface-2: #f0eef4; --surface-3: #e6e3ec;
+  --text: #1d1b22; --muted: #6b6775; --faint: #9a96a3; --border: #dedae5;
+  --accent: #7c5cff; --accent-soft: #ece6ff; --accent-text: #5b3ee0;
+  --ok: #1f9d6b; --ok-soft: #e1f5ec; --warn: #b7791f; --warn-soft: #fbf0dc;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161519; --surface: #1f1e23; --surface-2: #26252b; --surface-3: #303036;
+    --text: #e9e7ee; --muted: #a29fab; --faint: #75727d; --border: #34333a;
+    --accent: #8b6dff; --accent-soft: #2e2747; --accent-text: #b6a3ff;
+    --ok: #4fd1a0; --ok-soft: #173329; --warn: #f0b552; --warn-soft: #382c17;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161519; --surface: #1f1e23; --surface-2: #26252b; --surface-3: #303036;
+  --text: #e9e7ee; --muted: #a29fab; --faint: #75727d; --border: #34333a;
+  --accent: #8b6dff; --accent-soft: #2e2747; --accent-text: #b6a3ff;
+  --ok: #4fd1a0; --ok-soft: #173329; --warn: #f0b552; --warn-soft: #382c17;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 40px 16px 80px; }
+h1 { font-size: 26px; margin: 0 0 6px; }
+h2 { font-size: 18px; margin: 40px 0 10px; padding-top: 20px; border-top: 1px solid var(--border); }
+a { color: var(--accent-text); }
+code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface-2); padding: 1px 5px; border-radius: 5px; }
+.lede { color: var(--muted); max-width: 820px; }
+.small { font-size: 12px; } .muted { color: var(--muted); }
+.toolbar { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; align-items: center; justify-content: flex-end; padding: 8px 16px; background: var(--bg); }
+.toolbar button, .filter button { font: inherit; font-size: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+.filter { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 16px 0 0; font-size: 12px; color: var(--muted); }
+.filter button.on { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 16px; }
+.stat { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; font-size: 12.5px; color: var(--muted); }
+.stat b { display: block; font-size: 22px; color: var(--text); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { background: var(--surface-2); font-weight: 600; color: var(--muted); font-size: 12px; }
+tr:last-child td { border-bottom: 0; }
+td:first-child { font-weight: 600; width: 17%; }
+td.v1 { width: 30%; } td.v2 { width: 27%; }
+td.cost { color: var(--muted); font-size: 12.5px; }
+.k { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 0 6px; border-radius: 99px; margin-right: 4px; white-space: nowrap; }
+.k.chg { background: var(--warn-soft); color: var(--warn); }
+.k.keep { background: var(--surface-3); color: var(--muted); }
+.k.new { background: var(--ok-soft); color: var(--ok); }
+.k.later { background: var(--accent-soft); color: var(--accent-text); }
+ul.same { margin: 0; padding-left: 18px; font-size: 13px; }
+ul.same li { margin-bottom: 4px; }
+@media (max-width: 760px) {
+  table, tbody, tr, td { display: block; width: auto !important; }
+  tr:first-child { display: none; }
+  tr { border-bottom: 1px solid var(--border); padding: 6px 0; }
+  td { border: 0; padding: 3px 12px; }
+  td.v1::before { content: "v1："; color: var(--muted); font-weight: 600; }
+  td.v2::before { content: "v2："; color: var(--muted); font-weight: 600; }
+  td.cost::before { content: "影响："; font-weight: 600; }
+}
+</style>
+</head>
+<body>
+<div class="toolbar"><span class="small muted">主题</span><button data-set-theme="light">浅色</button><button data-set-theme="dark">深色</button><button data-set-theme="">跟随系统</button></div>
+<main>
+<h1>任务与多级标签：v1 与 v2 差异</h1>
+<p class="lede"><a href="tasks-tags-v1.html">v1</a> 对应当前提案 <code>docs/TASKS-TAGS.md</code>；<a href="tasks-tags-v2.html">v2</a> 按「纯增量」收窄：只新增任务视图、入口和多级标签，现有功能的行为与写入格式不变。本页逐项列出两者不同的地方，最后列出两版相同的部分。</p>
+
+<div class="stats">
+  <div class="stat"><b id="n-chg">—</b>v1 改变现有行为的条目</div>
+  <div class="stat"><b>0</b>v2 改变现有行为的条目</div>
+  <div class="stat"><b>6 → 3</b>写入函数（v1 → v2）</div>
+  <div class="stat"><b>6 → 3</b>需同步修改的已有文档（v2 只是补充）</div>
+</div>
+
+<div class="filter" role="group" aria-label="筛选">筛选：
+  <button class="on" data-f="all">全部</button>
+  <button data-f="chg">v1 改变现有行为</button>
+  <button data-f="later">v2 推后</button>
+  <button data-f="scope">只是范围不同</button>
+</div>
+
+<h2>1 · 入口</h2>
+<table>
+  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
+  <tr data-k="chg"><td>任务视图入口</td><td class="v1">今天页「查看全部」；命令「打开任务」；新建任务后的「在任务中查看」；项目、领域详情的「在任务中查看」</td><td class="v2"><span class="k new">新增</span>「更多 › 浏览 › 打开任务」（与「打开报表」并列）；命令「打开任务」</td><td class="cost">v2 入口更深一层，日常从今天页进入要多点一次；可由用户自己绑定快捷键</td></tr>
+  <tr data-k="chg"><td>今天页「查看全部 · N」</td><td class="v1"><span class="k chg">改动</span>改为打开任务视图；数字改为「今天」未完成数</td><td class="v2"><span class="k keep">不变</span>打开任务总览笔记；数字为全部未完成数</td><td class="cost">v2 无行为变化</td></tr>
+  <tr data-k="chg"><td>项目、领域详情</td><td class="v1"><span class="k chg">改动</span>增加「在任务中查看」</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">v2 从任务视图左侧的项目、领域清单进入</td></tr>
+</table>
+
+<h2>2 · 侧栏今天页</h2>
+<table>
+  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
+  <tr data-k="chg"><td>任务区判定</td><td class="v1"><span class="k chg">改动</span>改用任务视图的「今天」规则（逾期 / 今天计划 / 今天截止），显示前五条</td><td class="v2"><span class="k keep">不变</span>全部未完成任务按逾期、今天截止、优先级排序</td><td class="cost">v2 中侧栏和任务视图的「今天」口径不同；带 ⏳ 今天的任务只在任务视图里归入今天</td></tr>
+  <tr data-k="chg"><td>行内添加</td><td class="v1"><span class="k chg">改动</span>默认写入当天 <code>⏳ YYYY-MM-DD</code></td><td class="v2"><span class="k keep">不变</span>追加到任务总览，不带日期</td><td class="cost">v2 中侧栏新加的任务进入任务视图「待安排」，需要按 T 安排到今天</td></tr>
+</table>
+
+<h2>3 · 完成与写入</h2>
+<table>
+  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
+  <tr data-k="chg later"><td>完成日期</td><td class="v1"><span class="k chg">改动</span>所有完成入口追加 <code>✅ 日期</code>，取消追加 <code>❌ 日期</code>；设置 <code>recordCompletionDate</code> 默认开启</td><td class="v2"><span class="k later">推后</span>只替换复选框字符，与现有约定一致</td><td class="cost">v2 不能按完成日期统计，「已完成」清单一起推后</td></tr>
+  <tr data-k="chg"><td>报表任务页的状态切换</td><td class="v1"><span class="k chg">改动</span>改走 <code>setStatus</code>，完成、取消写日期</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">—</td></tr>
+  <tr data-k="scope"><td>写入函数（<code>task-edit.ts</code>）</td><td class="v1"><code>setStatus</code>（含日期）、<code>setDate</code>、<code>setTag</code>、<code>addLink</code>、<code>nextRecurrence</code>、<code>removeGeneratedLine</code></td><td class="v2"><code>setStatus</code>（只换复选框字符）、<code>setDate</code>、<code>setTag</code>；只在任务视图里使用</td><td class="cost">v2 不插入、不删除行，没有行号偏移问题</td></tr>
+  <tr data-k="scope"><td>任务视图里改归属</td><td class="v1">可通过 <code>addLink</code> 加项目或领域链接</td><td class="v2">只显示，在笔记中修改</td><td class="cost">v2 详情里归属是只读的</td></tr>
+</table>
+
+<h2>4 · 重复任务</h2>
+<table>
+  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
+  <tr data-k="chg later"><td>在 Tangrow 中完成带 🔁 的任务</td><td class="v1"><span class="k chg">改动</span>在原行之上插入下一次，再完成原行</td><td class="v2"><span class="k later">推后</span>只标记完成；任务视图中提示「重复任务的下一次请在笔记中添加」，不写入</td><td class="cost">与现在一样，需要用户自己添加下一次</td></tr>
+  <tr data-k="later"><td>撤回已完成的重复任务</td><td class="v1">生成行未改时一并删除；已改时拒绝</td><td class="v2"><span class="k later">推后</span>普通撤回：只把复选框改回</td><td class="cost">—</td></tr>
+  <tr data-k="later"><td>笔记中直接勾选后</td><td class="v1">提示「这条重复任务还没有下一次」，可一键生成</td><td class="v2"><span class="k later">推后</span>不提示</td><td class="cost">—</td></tr>
+  <tr data-k="later"><td>规则无法识别</td><td class="v1">复选框不可用，提示先在笔记中添加下一次</td><td class="v2"><span class="k later">推后</span>和其他任务一样可以勾选</td><td class="cost">—</td></tr>
+</table>
+
+<h2>5 · 任务总览笔记与快速新建</h2>
+<table>
+  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
+  <tr data-k="chg later"><td>默认路径</td><td class="v1"><span class="k chg">改动</span>首次引导按界面语言写入库根 <code>任务.md</code> / <code>Tasks.md</code></td><td class="v2"><span class="k later">推后</span>沿用现有默认值</td><td class="cost">现有默认值来自作者自己的库结构，新用户仍可能要手动设置</td></tr>
+  <tr data-k="chg later"><td>笔记不存在时</td><td class="v1"><span class="k chg">改动</span>第一次写入时自动创建笔记和上级目录；设置校验放宽为「合法路径」</td><td class="v2"><span class="k later">推后</span>与现在一样，须指向已有笔记</td><td class="cost">—</td></tr>
+  <tr data-k="chg later"><td>快速新建任务</td><td class="v1"><span class="k chg">改动</span>识别日期短语、归属、标签；可写入今日日记；链接位置修正</td><td class="v2"><span class="k later">推后</span>任务视图的 ＋ 打开现有快速新建，写入规则不变</td><td class="cost">v2 新建后在任务视图里补日期</td></tr>
+  <tr data-k="chg later"><td>速记处理「追加到任务总览」</td><td class="v1"><span class="k chg">改动</span>可选计划日期与标签；链接位置修正</td><td class="v2"><span class="k later">推后</span><span class="k keep">不变</span></td><td class="cost">—</td></tr>
+</table>
+
+<h2>6 · 归属与汇总</h2>
+<table>
+  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
+  <tr data-k="chg later"><td>日记、收件箱里的项目链接</td><td class="v1"><span class="k chg">改动</span>日记和收件箱中链接到项目、领域的任务行计入该项目、领域</td><td class="v2"><span class="k later">推后</span>沿用现有规则：项目目录、<code>tangrow_project</code>、任务总览中的链接</td><td class="cost">v2 中日记里提到项目的任务不进项目清单，落在「待安排」或「随时」</td></tr>
+  <tr data-k="chg"><td>项目、领域详情显示的任务</td><td class="v1"><span class="k chg">改动</span>随上一条扩展</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">—</td></tr>
+</table>
+
+<h2>7 · 任务视图本身</h2>
+<table>
+  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
+  <tr data-k="later"><td>清单</td><td class="v1">待安排、今天、接下来、随时、以后、已完成（已完成在 T4）</td><td class="v2">待安排、今天、接下来、随时、以后</td><td class="cost">「已完成」依赖完成日期，随之推后</td></tr>
+  <tr data-k="later"><td>取消任务、批量操作、子任务折叠</td><td class="v1">T4（0.5.x）</td><td class="v2"><span class="k later">推后</span>不在本期</td><td class="cost">取消需要写 ❌，也依赖完成日期的决定</td></tr>
+</table>
+
+<h2>8 · 设置、引导与其他</h2>
+<table>
+  <tr><th>项目</th><th>v1</th><th>v2</th><th>影响</th></tr>
+  <tr data-k="chg"><td>首次引导</td><td class="v1"><span class="k chg">改动</span>多写入「以后」标签名与任务总览路径</td><td class="v2"><span class="k keep">不变</span>「以后」标签名在设置中按界面语言给默认值</td><td class="cost">—</td></tr>
+  <tr data-k="scope"><td>新设置项</td><td class="v1"><code>laterTag</code>、<code>recordCompletionDate</code>、<code>taskDefaultTarget</code>、<code>tasksSince</code>、<code>tagPreferences</code>、<code>taskViewState</code></td><td class="v2"><code>laterTag</code>、<code>tasksSince</code>、<code>tagPreferences</code>、<code>taskViewState</code></td><td class="cost">只存在插件数据里，不写笔记</td></tr>
+  <tr data-k="chg"><td>Claudian「待办检查」</td><td class="v1"><span class="k chg">改动</span>提示补充计划日期与「以后」标签的约定</td><td class="v2"><span class="k keep">不变</span></td><td class="cost">可在任务视图上线后再补</td></tr>
+  <tr data-k="scope"><td>需同步的已有文档</td><td class="v1">修改 DESIGN、ZETTELKASTEN、PARA、REPORTING、POSITIONING、CONTEXT 六份</td><td class="v2">只补充：DESIGN 加任务视图一节，POSITIONING 记为已实现，CONTEXT 加术语</td><td class="cost">v2 不推翻任何已有约定</td></tr>
+  <tr data-k="scope"><td>分期</td><td class="v1">0.5.0 含 T1 基础、T2 任务视图、T3 多级标签；T4、T5 在后</td><td class="v2">0.5.0 一期：任务视图、入口、多级标签；推后项逐项评估</td><td class="cost">v2 的 0.5.0 工作量明显更小</td></tr>
+</table>
+
+<h2>两版相同的部分</h2>
+<ul class="same">
+  <li>任务仍是任意笔记里的 <code>- [ ]</code> 复选框，读取同一套行内写法（⏳ 📅 🛫 🔁），不依赖 Tasks 插件。</li>
+  <li>任务视图放在主区，不占侧栏页签；五个清单的判定规则、「今天」的三组划分、「待安排」的范围相同。</li>
+  <li>领域清单在任务视图里按项目分组列出所服务项目的任务（只是视图的显示方式）。</li>
+  <li>汇总流程：用元数据缓存定位、按需读取正文、按修改时间缓存、增量更新。</li>
+  <li>写入都是按行守卫的单行改写；改动后任务留在原位，可以就地撤回。</li>
+  <li>多级标签：速记页标签树与筛选、右键菜单、输入 <code>#</code> 时的层级补全（照顾中文输入法组字）、任务视图标签筛选；批量重命名都在 0.6.0。</li>
+  <li>未激活时只读；窄宽度和移动端把左侧清单折叠为顶部下拉；键盘操作相同。</li>
+</ul>
+</main>
+<script>
+(() => {
+  document.querySelectorAll('[data-set-theme]').forEach((b) => b.addEventListener('click', () => {
+    const v = b.getAttribute('data-set-theme');
+    if (v) document.documentElement.setAttribute('data-theme', v); else document.documentElement.removeAttribute('data-theme');
+  }));
+  document.getElementById("n-chg").textContent = document.querySelectorAll("tr[data-k~=chg]").length;
+  const buttons = document.querySelectorAll('.filter button');
+  buttons.forEach((b) => b.addEventListener('click', () => {
+    buttons.forEach((x) => x.classList.toggle('on', x === b));
+    const f = b.dataset.f;
+    document.querySelectorAll('tr[data-k]').forEach((tr) => { tr.hidden = f !== 'all' && !tr.dataset.k.split(' ').includes(f); });
+    document.querySelectorAll('h2').forEach((h) => {
+      const t = h.nextElementSibling;
+      if (!t || t.tagName !== 'TABLE') return;
+      const any = [...t.querySelectorAll('tr[data-k]')].some((tr) => !tr.hidden);
+      h.hidden = t.hidden = !any;
+    });
+  }));
+})();
+</script>
+</body>
+</html>
