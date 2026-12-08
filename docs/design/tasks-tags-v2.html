@@ -222,24 +222,98 @@ table.map tr:last-child td { border-bottom: 0; }
 .pane .blk span { color: var(--muted); font-size: 11px; }
 .pane .blk.new { border: 1.5px solid var(--ok); }
 .pane .blk.chg { border: 1.5px solid var(--warn); }
-.sbx { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; font-size: 12.5px; max-width: 340px; overflow: hidden; }
-.sbx-tabs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; background: var(--surface-2); padding: 3px; margin: 8px; border-radius: 9px; }
-.sbx-tabs button { font: inherit; font-size: 11.5px; border: 0; background: transparent; color: var(--muted); padding: 4px 0; border-radius: 7px; cursor: pointer; }
-.sbx-tabs button.on { background: var(--surface); color: var(--accent-text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
-.sbx-head { display: flex; align-items: center; gap: 6px; padding: 10px 10px 0; }
-.sbx-head b { font-size: 15px; }
-.sbx-head .newbtn { margin-left: auto; background: var(--accent); color: #fff; border-radius: 7px; padding: 1px 8px; font-size: 11.5px; font-weight: 600; }
-.sbx-page { padding: 0 12px 12px; }
-.sbx-page .sec { font-weight: 600; margin: 10px 0 4px; display: flex; justify-content: space-between; align-items: baseline; }
-.sbx-page .sec a { font-weight: 400; color: var(--accent-text); font-size: 11.5px; }
-.sbx-page .ln { padding: 3px 0; display: flex; gap: 6px; align-items: baseline; }
-.sbx-page .ln .m { color: var(--muted); font-size: 11px; margin-left: auto; white-space: nowrap; }
-.sbx-page .box { border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; color: var(--faint); margin: 4px 0; }
-.sbx-page .row4 { display: flex; gap: 4px; flex-wrap: wrap; }
-.sbx-page .seg { display: flex; gap: 2px; background: var(--surface-2); border-radius: 8px; padding: 2px; margin: 8px 0; }
-.sbx-page .seg span { flex: 1; text-align: center; border-radius: 6px; padding: 2px 0; color: var(--muted); font-size: 11.5px; }
-.sbx-page .seg span.on { background: var(--surface); color: var(--text); }
-.sbx-page .soon { color: var(--faint); font-size: 11.5px; margin-top: 6px; }
+/* sidebar mock: values follow styles.css (.tangrow-*) with this page's tokens */
+.tg { background: var(--surface); font-size: 12.5px; padding: 12px 12px 14px; }
+.tg-ic { width: 15px; height: 15px; flex: none; }
+.tg-header { display: flex; justify-content: space-between; align-items: center; padding: 0 2px 10px; }
+.tg-brand { display: flex; align-items: center; gap: 9px; font-size: 17px; letter-spacing: -.4px; }
+.tg-brand .tg-ic { color: var(--muted); width: 16px; height: 16px; }
+.tg-tools { display: flex; align-items: center; gap: 8px; }
+.tg-local { font-size: 9px; font-weight: 600; letter-spacing: 1.1px; color: var(--faint); border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px; }
+.tg-add { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); border-radius: 6px; }
+.tg-nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 18px; }
+.tg-nav button { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; min-height: 42px; padding: 5px 1px 4px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 9.5px; line-height: 1.2; cursor: pointer; }
+.tg-nav button:hover { color: var(--text); background: var(--surface-2); }
+.tg-nav button.is-active { color: var(--text); font-weight: 600; }
+.tg-nav button.is-active::after { content: ''; position: absolute; inset: auto 22% -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.tg-th { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 12px; }
+.tg-today { display: flex; align-items: baseline; gap: 4px 9px; }
+.tg-date { font-size: 22px; font-weight: 600; letter-spacing: -.6px; line-height: 1.2; }
+.tg-wd { color: var(--muted); font-size: 11px; }
+.tg-periods { display: flex; gap: 2px 6px; }
+.tg-periods span { padding: 4px 2px; font-size: 10px; color: var(--muted); }
+.tg-composer { border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; margin-bottom: 4px; }
+.tg-editor { color: var(--faint); min-height: 20px; display: flex; justify-content: space-between; }
+.tg-pop { color: var(--muted); }
+.tg-cfoot { display: flex; align-items: center; gap: 9px; margin-top: 6px; }
+.tg-cfoot > :first-child { margin-right: auto; }
+.tg-cta { display: inline-flex; align-items: center; gap: 4px; background: var(--accent); color: #fff; border-radius: 6px; padding: 3px 9px; font-size: 11.5px; }
+.tg-cta .tg-ic { width: 12px; height: 12px; }
+.tg-ibtn { color: var(--muted); display: inline-flex; }
+.tg-dest { color: var(--muted); font-size: 11px; }
+p.tg-dest { margin: 2px 0 10px; }
+.tg-muted { color: var(--muted); font-size: 11px; }
+.tg-st { margin: 23px 0 9px; font-size: 12px; font-weight: 650; display: flex; align-items: center; gap: 6px; }
+.tg-lh { display: flex; justify-content: space-between; align-items: center; margin: 23px 0 8px; }
+.tg-lh .tg-st { margin: 0; }
+.tg-tbtn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 2px; font-size: 10px; color: var(--muted); }
+.tg-tbtn .tg-ic { width: 12px; height: 12px; }
+.tg-tbtn.act, .tg-row.act { cursor: pointer; }
+.tg-tbtn.act:hover { color: var(--text); }
+.tg-loop { display: grid; grid-template-columns: minmax(42px, min-content) minmax(0, 1fr); gap: 3px 8px; padding: 8px 4px; border-radius: 6px; }
+.tg-loop:hover { background: var(--surface-2); }
+.tg-step { grid-row: span 2; color: var(--muted); font-size: 11px; }
+.tg-ld { grid-column: 2; color: var(--muted); font-size: 11px; }
+.tg-soon { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 6px 0; color: var(--muted); font-size: 11px; }
+.tg-soon .tg-ic { width: 13px; height: 13px; }
+.tg-soon em { font-style: normal; padding: 0 6px; border: 1px solid var(--border); border-radius: 999px; font-size: 10px; }
+.tg-add-task { display: flex; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; color: var(--faint); }
+.tg-add-task .tg-ic { width: 13px; height: 13px; color: var(--muted); }
+.tg-tasks { margin-top: 6px; }
+.tg-task { display: flex; align-items: flex-start; gap: 2px; border-radius: 7px; padding-left: 6px; }
+.tg-task:hover { background: var(--surface-2); }
+.tg-check { flex: none; width: 16px; height: 16px; margin: 9px 2px 0 0; padding: 0; border: 1.5px solid var(--faint); border-radius: 50%; background: transparent; cursor: pointer; }
+.tg-check:hover { border-color: var(--accent); background: var(--accent-soft); }
+.tg-trow { display: grid; gap: 3px; flex: 1; min-width: 0; padding: 8px 6px; }
+.tg-meta { display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--muted); font-size: 11px; }
+.tg-meta > span { display: inline-flex; align-items: center; gap: 3px; }
+.tg-meta .tg-ic { width: 11px; height: 11px; }
+.tg-meta .is-overdue { color: var(--danger); }
+.tg-meta .is-highest { color: var(--text); font-weight: 600; }
+.tg-subnav { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 14px; }
+.tg-subnav span { padding: 3px 0; color: var(--muted); font-size: 11px; }
+.tg-subnav span.on { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.tg-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 4px; }
+.tg-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 11px; }
+.tg-chip .tg-ic { width: 13px; height: 13px; }
+.tg-row { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 9px; row-gap: 4px; padding: 8px 6px; border-radius: 6px; }
+.tg-row:hover { background: var(--surface-2); }
+.tg-row > .tg-ic { grid-row: 1 / 3; color: var(--faint); margin-top: 1px; }
+.tg-row > small { grid-column: 2; color: var(--faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tg-row.tg-isnew { outline: 1.5px dashed var(--accent); outline-offset: -1px; }
+.tg-toolbar { display: flex; justify-content: space-between; align-items: center; }
+.tg-gh { color: var(--text); }
+.tg-select { display: inline-block; border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 11px; color: var(--muted); margin: 0 0 8px; }
+.tg-cal { margin-bottom: 4px; }
+.tg-mtoggle { padding-left: 0; }
+.tg-week, .tg-days { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; }
+.tg-week span { color: var(--faint); font-size: 10px; }
+.tg-days span { position: relative; padding: 5px 0 9px; border-radius: 6px; font-size: 11.5px; }
+.tg-days span.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.tg-days i { position: absolute; left: 0; right: 0; bottom: 0; font-style: normal; font-size: 9px; color: var(--muted); }
+.tg-calfoot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.tg-new { border: 1.5px dashed var(--accent); border-radius: 8px; padding: 0 8px 6px; margin-top: 14px; }
+.tg-new .tg-lh { margin-top: 8px; }
+.tg-tag { display: flex; justify-content: space-between; padding: 3px 0; }
+.tg-tag span { color: var(--muted); font-size: 11px; }
+.tg-day h4 { margin: 12px 0 4px; font-size: 11px; color: var(--muted); font-weight: 600; }
+.tg-entry { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.tg-entry p { margin: 3px 0; color: var(--muted); font-size: 11.5px; }
+.tg-eh { display: flex; justify-content: space-between; align-items: center; }
+.tg-eh time { color: var(--muted); font-size: 11px; }
+.tg-ea { display: flex; justify-content: flex-end; }
+.tg-fbtn { display: flex; justify-content: center; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 6px; padding: 5px; color: var(--text); font-size: 11.5px; }
+.tg-fbtn .tg-ic { width: 13px; height: 13px; }
 .journey { counter-reset: step; display: grid; gap: 8px; margin-top: 12px; }
 .step { display: grid; grid-template-columns: 34px 1fr 150px; gap: 10px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
 .step::before { counter-increment: step; content: counter(step); width: 24px; height: 24px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); display: grid; place-items: center; font-weight: 700; font-size: 12px; }
@@ -282,10 +356,6 @@ table.map tr:last-child td { border-bottom: 0; }
 .app .tv { border: 0; border-radius: 0; min-height: 100%; grid-template-columns: 150px 1fr; }
 .app .tv-main { padding: 14px 16px 16px; }
 .right { border-left: 1px solid var(--border); overflow: auto; }
-.app .sbx { border: 0; border-radius: 0; max-width: none; }
-.sbx-page .ln.act { cursor: pointer; border-radius: 6px; padding-left: 4px; margin-left: -4px; }
-.sbx-page .ln.act:hover { background: var(--surface-2); }
-.sbx-page a.lk { color: var(--accent-text); cursor: pointer; font-weight: 400; font-size: 11.5px; }
 .palette { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); width: 430px; max-width: calc(100% - 24px); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); font-size: 12.5px; z-index: 3; }
 .palette input { width: 100%; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; padding: 9px 12px; outline: none; }
 .palette .it { padding: 6px 12px; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; }
@@ -318,7 +388,7 @@ td.keep { color: var(--muted); }
 
 <h3>0.1 可以点的 Obsidian 窗口</h3>
 <div class="coach">
-  <div><b>① 打开任务视图</b><br>右侧栏「更多 › 浏览 › 打开任务」，或点窗口右上角「命令」选「Tangrow：打开任务」。只有这两个入口。</div>
+  <div><b>① 打开任务视图</b><br>右侧栏「更多 › 查看 › 打开任务」，或点窗口右上角「命令」选「Tangrow：打开任务」。只有这两个入口。</div>
   <div><b>② 现有入口不变</b><br>今天页「查看全部 · N」照旧打开任务总览笔记 <code>任务.md</code>，数字照旧是全部未完成数。</div>
   <div><b>③ 看写入了什么</b><br>在任务视图里点任务文字，改计划日期或移到以后，再到左侧文件列表打开那篇笔记，看那一行变成什么样。</div>
   <div><b>④ 完成重复任务</b><br>勾选「写周报」：和现在一样只标记完成，不自动生成下一次，视图里提示去笔记中添加。</div>
@@ -329,53 +399,73 @@ td.keep { color: var(--muted); }
     <div class="ft" id="ft"></div>
     <div class="mid"><div class="mtabs" id="mtabs"></div><div class="mcontent" id="mcontent"></div></div>
     <div class="right">
-      <div class="sbx" id="sbx">
-        <div class="sbx-head"><b>Tangrow</b><span class="newbtn">新建 ▾</span></div>
-        <div class="sbx-tabs" role="tablist">
-          <button class="on" data-tab="today">今天</button><button data-tab="capture">速记</button><button data-tab="know">知识</button><button data-tab="proj">项目</button><button data-tab="more">更多</button>
+      <div class="tg" id="sbx">
+        <div class="tg-header"><span class="tg-brand"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 14V8M8 8c0-3 2-5 5-5 0 3-2 5-5 5zM8 10C8 7.5 6.5 6 4 6c0 2.5 1.5 4 4 4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><strong>Tangrow</strong></span><span class="tg-tools"><span class="tg-local">本地</span><span class="tg-add" title="新建"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span></span></div>
+        <div class="tg-nav" role="tablist">
+          <button class="is-active" data-tab="today"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 7.5L8 3l5.5 4.5V13h-11z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>今天</span></button><button data-tab="capture"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 9l2-5.5h7l2 5.5v4h-11zM2.5 9h3.5l1 1.5h2l1-1.5h3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>速记</span></button><button data-tab="know"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 3.5c-1.5-1.5-4.5-.5-4.5 2-1.5 1-1.5 3.5 0 4.5 0 2.5 3 3.5 4.5 2 1.5 1.5 4.5.5 4.5-2 1.5-1 1.5-3.5 0-4.5 0-2.5-3-3.5-4.5-2zM8 3.5v9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>知识</span></button><button data-tab="proj"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>项目</span></button><button data-tab="more"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M4 8h.01M8 8h.01M12 8h.01" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg><span>更多</span></button>
         </div>
-        <div class="sbx-page" data-page="today" id="sb-today"></div>
-        <div class="sbx-page" data-page="capture" hidden>
-          <div class="box">记一条速记… 输入 # 添加标签</div>
-          <div class="seg"><span>一</span><span class="on">二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
-          <div class="sec">标签 <span class="badge-new">新增</span><a class="lk">收起</a></div>
-          <div class="ln">▾ #写作<span class="m">18</span></div>
-          <div class="ln">&nbsp;&nbsp;&nbsp;▸ #写作/选题<span class="m">7</span></div>
-          <div class="ln">▸ #读书<span class="m">11</span></div>
-          <div class="sec">今天 · 待处理 2</div>
-          <div class="ln">周五前联系出版社 #写作<span class="m">09:12 · 处理</span></div>
-          <div class="ln">AI 写作的三种用法<span class="m">08:40 · 处理</span></div>
-          <p class="small muted" style="margin-top:8px">速记的处理出口不变。新增的只有标签树：点节点筛选下面的时间线（第 C 部分）。</p>
+        <div class="tg-page" data-page="today" id="sb-today"></div>
+        <div class="tg-page" data-page="capture" hidden>
+          <div class="tg-composer"><div class="tg-editor">一个想法、一个问题、一条链接……<span class="tg-pop"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M9 3h4v4M13 3L8 8M11 9.5V13H3V5h3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div><div class="tg-cfoot"><span class="tg-muted">0 字符</span><span class="tg-ibtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="tg-cta"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 保存速记</span></div></div>
+          <p class="tg-dest">保存位置：00-Inbox</p>
+          <section class="tg-cal">
+            <div class="tg-tbtn tg-mtoggle">本周</div>
+            <div class="tg-week"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+            <div class="tg-days"><span>7<i>2</i></span><span class="on">8<i>2</i></span><span>9</span><span>10</span><span>11</span><span>12</span><span>13</span></div>
+            <div class="tg-calfoot"><span class="tg-muted">本月 14 条速记</span><span><span class="tg-tbtn">今天</span><span class="tg-tbtn">全部日期</span><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 3.5h4l1 1 1-1h4V12H9l-1 1-1-1H3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 这天的日记</span></span></div>
+          </section>
+          <section class="tg-new">
+            <div class="tg-lh"><h3 class="tg-st">标签 <span class="badge-new">新增</span></h3><span class="tg-tbtn">收起</span></div>
+            <div class="tg-tag">▾ #写作<span>18</span></div>
+            <div class="tg-tag" style="padding-left:18px">▸ #写作/选题<span>7</span></div>
+            <div class="tg-tag">▸ #读书<span>11</span></div>
+          </section>
+          <div class="tg-lh"><h3 class="tg-st">速记时间线</h3><span class="tg-muted">待处理 · 6</span></div>
+          <div class="tg-select">待处理 ▾</div>
+          <section class="tg-day"><h4>2026年12月8日 周二</h4>
+            <article class="tg-entry"><div class="tg-eh"><time>09:12</time><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 打开原始笔记</span></div><strong>周五前联系出版社</strong><p>出版社那边要样章，先发第一章 #写作</p><div class="tg-ea"><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 8.5l2 2L9 6M7.5 10.5L12.5 5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 处理速记</span></div></article>
+            <article class="tg-entry"><div class="tg-eh"><time>08:40</time><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 打开原始笔记</span></div><strong>AI 写作的三种用法</strong><p>改写、补全、对话式提问……</p><div class="tg-ea"><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 8.5l2 2L9 6M7.5 10.5L12.5 5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 处理速记</span></div></article>
+          </section>
+          <section class="tg-day"><h4>2026年12月7日 周一</h4>
+            <article class="tg-entry"><div class="tg-eh"><time>21:05</time><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 打开原始笔记</span></div><strong>港口的雾什么时候最浓</strong><p>查一下 1930 年代的港口资料</p><div class="tg-ea"><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 8.5l2 2L9 6M7.5 10.5L12.5 5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 处理速记</span></div></article>
+          </section>
+          <div class="tg-muted" style="margin:8px 0">已显示 3 / 6 条速记</div>
+          <div class="tg-fbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM2.5 6.5h11M6 6.5v6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 打开速记数据库</div>
+          <p class="small muted" style="margin-top:8px">速记页其余部分不变。新增的只有标签树：点节点筛选下面的时间线（第 C 部分）；输入框里打 # 弹出补全。</p>
         </div>
-        <div class="sbx-page" data-page="know" hidden>
-          <div class="seg"><span class="on">卡片</span><span>主题结构</span><span>素材</span></div>
-          <div class="sec">每日回顾 <a class="lk">3 / 5</a></div>
-          <div class="ln">幂等让重试变安全<span class="m">待连接</span></div>
-          <div class="ln">好故事先有冲突<span class="m">该回看了</span></div>
-          <div class="sec">最近的卡片 <a class="lk">新建卡片</a></div>
-          <div class="ln">慢就是快<span class="m">生长中</span></div>
+        <div class="tg-page" data-page="know" hidden>
+          <div class="tg-subnav"><span class="on">卡片</span><span>主题结构</span><span>回顾</span><span>素材</span></div>
+          <div class="tg-lh" style="margin-top:0"><h3 class="tg-st">卡片</h3><span class="tg-muted">12</span></div>
+          <div class="tg-chips"><span class="tg-chip"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 新建卡片</span><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 13V9M8 13V4M13 13V7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 打开卡片报表</span></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>幂等让重试变安全</span><small>2026年12月7日 · 成长中</small></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>好故事先有冲突</span><small>2026年12月5日 · 种子</small></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>慢就是快</span><small>2026年11月30日 · 常青</small></div>
+          <div class="tg-soon"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 2.5l1.3 3.7 3.7 1.3-3.7 1.3L8 12.5l-1.3-3.7L3 7.5l3.7-1.3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>AI 为卡片找连接</span><em>即将推出</em></div>
           <p class="small muted" style="margin-top:8px"><span class="badge-keep">不变</span></p>
         </div>
-        <div class="sbx-page" data-page="proj" hidden>
-          <div class="seg"><span class="on">项目</span><span>领域</span><span>草稿</span></div>
-          <div class="ln"><b>小说《雾港》</b><span class="m">写作</span></div>
-          <div class="ln"><b>季度汇报</b><span class="m">工作 · 截止 12月12日</span></div>
-          <div class="sec">项目详情 · 小说《雾港》</div>
-          <div class="ln">稿件与笔记 · 6</div>
-          <div class="ln">任务 · 5</div>
-          <div class="ln">资料 · 9</div>
+        <div class="tg-page" data-page="proj" hidden>
+          <div class="tg-subnav"><span class="on">项目</span><span>领域</span><span>草稿</span></div>
+          <div class="tg-toolbar"><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 新建项目</span><span class="tg-select" style="margin:0">按类型 ▾</span></div>
+          <h3 class="tg-st tg-gh">▾ 写作 · 1</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>小说《雾港》</span><small>进行中 · 下一项任务截止 · 周五 · 创作 · 下一步：改完第三章</small></div>
+          <h3 class="tg-st tg-gh">▾ 汇报 · 1</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>季度汇报</span><small>进行中 · 下一项任务截止 · 逾期 1 天 · 工作 · 下一步：交季度报告</small></div>
           <p class="small muted" style="margin-top:8px"><span class="badge-keep">不变</span> 项目和领域详情的任务汇总规则、写入方式都不变，也不加跳转按钮；任务视图左侧有同样的项目清单。</p>
         </div>
-        <div class="sbx-page" data-page="more" hidden>
-          <div class="sec">辅助模块</div>
-          <div class="ln">专注<span class="m">25 分钟</span></div><div class="ln">习惯<span class="m">2/4</span></div>
-          <div class="sec">浏览</div>
-          <div class="ln">收藏与最近打开</div>
-          <div class="ln act" data-open="report">打开报表</div>
-          <div class="ln act" data-open="tasks"><b>打开任务</b><span class="badge-new">新增</span></div>
-          <div class="ln">数据库视图</div>
-          <div class="sec">工具</div><div class="ln">文件工具</div><div class="ln">AI 工作流</div>
-          <div class="sec">设置</div><div class="ln">设置中心</div>
+        <div class="tg-page" data-page="more" hidden>
+          <h3 class="tg-st" style="margin-top:0">辅助模块</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 13.5a5 5 0 100-10 5 5 0 000 10zM8 5.5v3l2 1M6.5 1.5h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>专注</span><small>25 分钟</small></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 7V6a2 2 0 012-2h7l-2-2M13 9v1a2 2 0 01-2 2H4l2 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>习惯</span><small>2/4</small></div>
+          <h3 class="tg-st">查看</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M6 2.5h4l-.5 4 2 2h-7l2-2zM8 8.5V14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>收藏与最近打开</span></div>
+          <div class="tg-row act" data-open="report"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 13V9M8 13V4M13 13V7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>打开报表</span></div>
+          <div class="tg-row act tg-isnew" data-open="tasks"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 8.5l2 2L9 6M7.5 10.5L12.5 5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>打开任务 <span class="badge-new">新增</span></span></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 4c0-1 2.2-1.5 5-1.5s5 .5 5 1.5v8c0 1-2.2 1.5-5 1.5S3 13 3 12zM3 4c0 1 2.2 1.5 5 1.5S13 5 13 4M3 8c0 1 2.2 1.5 5 1.5S13 9 13 8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>数据库视图</span></div>
+          <h3 class="tg-st">工具</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M10 2.8a3 3 0 00-3.7 3.9L2.5 10.5l3 3 3.8-3.8A3 3 0 0013.2 6l-2 2-1.6-.4L9.2 6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>文件工具</span></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 2.5l1.3 3.7 3.7 1.3-3.7 1.3L8 12.5l-1.3-3.7L3 7.5l3.7-1.3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>AI 工作流（Claudian）</span></div>
+          <h3 class="tg-st">设置</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 10a2 2 0 100-4 2 2 0 000 4zM8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M3.8 12.2l1-1M11.2 4.8l1-1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Tangrow 设置</span></div>
           <p class="small muted" style="margin-top:8px">「打开任务」与「打开报表」并列，打开方式相同：在主区打开一个视图。</p>
         </div>
       </div>
@@ -483,9 +573,9 @@ td.keep { color: var(--muted); }
 <h2>B · 入口 <span class="tag new">新增</span></h2>
 <div class="grid2">
   <div>
-    <h3>B1 · 「更多 › 浏览」加一行</h3>
+    <h3>B1 · 「更多 › 查看」加一行</h3>
     <div class="sb">
-      <div class="sec">浏览</div>
+      <div class="sec">查看</div>
       <div class="mini">📌 收藏与最近打开</div>
       <div class="mini">📊 打开报表</div>
       <div class="mini" style="color:var(--accent-text);font-weight:600">☑ 打开任务 <span class="badge-new">新增</span></div>
@@ -506,8 +596,8 @@ td.keep { color: var(--muted); }
     <h3>B3 · 不动的入口</h3>
     <div class="sb">
       <div class="sec">任务 <a>查看全部 · 31</a></div>
-      <div class="input"><span class="ph" style="color:var(--faint)">添加任务并按回车</span></div>
-      <div class="mini"><div class="cb"></div><div>交季度报告<div class="m">📅 昨天</div></div></div>
+      <div class="input"><span class="ph" style="color:var(--faint)">输入任务，按回车添加</span></div>
+      <div class="mini"><div class="cb"></div><div>交季度报告<div class="m" style="color:var(--danger)">📅 逾期 1 天</div></div></div>
       <div class="mini"><div class="cb"></div><div>提交发票<div class="m">📅 今天</div></div></div>
     </div>
     <ul class="notes"><li>今天页任务区、「查看全部」、行内添加都保持现状。</li><li>项目、领域详情不加跳转按钮。</li><li>不加功能区图标，不占侧栏页签。</li></ul>
@@ -639,7 +729,7 @@ td.keep { color: var(--muted); }
     T(7, '回复编辑的邮件', '日记/2026-12-08.md'),
     T(8, '把读书笔记整理成卡片', '日记/2026-12-07.md', { tags: ['读书'] }),
     T(9, '交季度报告', '10-Projects/季度汇报/季度汇报.md', { due: -1 }),
-    T(10, '整理去年的数据口径', '10-Projects/季度汇报/季度汇报.md', { due: 4 }),
+    T(10, '整理去年的数据口径', '10-Projects/季度汇报/季度汇报.md', { due: 4, pri: 'high' }),
     T(11, '约财务对一下口径', '10-Projects/季度汇报/季度汇报.md'),
     T(12, '改完第二章', '10-Projects/小说《雾港》/第二章.md', { plan: 0, tags: ['写作/初稿'] }),
     T(13, '补人物小传', '10-Projects/小说《雾港》/人物.md', { tags: ['写作'] }),
@@ -677,6 +767,7 @@ td.keep { color: var(--muted); }
     let s = `- [${t.done ? 'x' : ' '}] ${t.text}`;
     for (const g of t.tags) s += ` #${g}`;
     if (t.link) s += ` [[${t.link}]]`;
+    if (t.pri) s += t.pri === 'highest' ? ' ⏫' : ' 🔼';
     if (t.rep) s += ` 🔁 ${t.rep}`;
     if (t.plan != null) s += ` ⏳ ${iso(t.plan)}`;
     if (t.due != null) s += ` 📅 ${iso(t.due)}`;
@@ -869,34 +960,53 @@ td.keep { color: var(--muted); }
     }
   };
 
-  /* sidebar: today page uses the existing rules (unchanged) */
+  /* sidebar: mirrors src/sidebar.ts renderToday + renderTaskPreview (unchanged) */
+  const ICON = {"sprout": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 14V8M8 8c0-3 2-5 5-5 0 3-2 5-5 5zM8 10C8 7.5 6.5 6 4 6c0 2.5 1.5 4 4 4z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "plus": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 3v10M3 8h10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "house": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2.5 7.5L8 3l5.5 4.5V13h-11z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "inbox": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2.5 9l2-5.5h7l2 5.5v4h-11zM2.5 9h3.5l1 1.5h2l1-1.5h3.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "brain": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 3.5c-1.5-1.5-4.5-.5-4.5 2-1.5 1-1.5 3.5 0 4.5 0 2.5 3 3.5 4.5 2 1.5 1.5 4.5.5 4.5-2 1.5-1 1.5-3.5 0-4.5 0-2.5-3-3.5-4.5-2zM8 3.5v9\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "folder": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2 4.5h4l1.5 1.5H14v6.5H2z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "more": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M4 8h.01M8 8h.01M12 8h.01\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\"/></svg>", "ext": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M9 3h4v4M13 3L8 8M11 9.5V13H3V5h3.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "expand": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "arrow": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M5 11l6-6M6 5h5v5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "book": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3 3.5h4l1 1 1-1h4V12H9l-1 1-1-1H3z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "checks": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2.5 8.5l2 2L9 6M7.5 10.5L12.5 5.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "table": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2.5 3.5h11v9h-11zM2.5 6.5h11M6 6.5v6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "chart": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3 13V9M8 13V4M13 13V7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "file": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M4 2.5h5l3 3v8H4zM9 2.5v3h3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "spark": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 2.5l1.3 3.7 3.7 1.3-3.7 1.3L8 12.5l-1.3-3.7L3 7.5l3.7-1.3z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "timer": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 13.5a5 5 0 100-10 5 5 0 000 10zM8 5.5v3l2 1M6.5 1.5h3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "repeat": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3 7V6a2 2 0 012-2h7l-2-2M13 9v1a2 2 0 01-2 2H4l2 2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "pin": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M6 2.5h4l-.5 4 2 2h-7l2-2zM8 8.5V14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "db": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3 4c0-1 2.2-1.5 5-1.5s5 .5 5 1.5v8c0 1-2.2 1.5-5 1.5S3 13 3 12zM3 4c0 1 2.2 1.5 5 1.5S13 5 13 4M3 8c0 1 2.2 1.5 5 1.5S13 9 13 8\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "wrench": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M10 2.8a3 3 0 00-3.7 3.9L2.5 10.5l3 3 3.8-3.8A3 3 0 0013.2 6l-2 2-1.6-.4L9.2 6z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "gear": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 10a2 2 0 100-4 2 2 0 000 4zM8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M3.8 12.2l1-1M11.2 4.8l1-1\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "cal": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2.5 4h11v9h-11zM2.5 7h11M5.5 2.5v3M10.5 2.5v3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "flag": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3.5 14V2.5h8l-1.5 3 1.5 3h-8\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>"};
   const sbToday = document.getElementById('sb-today');
+  const dueText = (o) => o < 0 ? `逾期 ${-o} 天` : o === 0 ? '今天' : o === 1 ? '明天' : o < 7 ? `周${WD[dt(o).getUTCDay()]}` : `${dt(o).getUTCMonth() + 1}月${dt(o).getUTCDate()}日`;
   const renderSbToday = () => {
     const all = open();
-    const rank = (t) => t.due != null && t.due < 0 ? 0 : t.due === 0 ? 1 : 2;
-    const top = all.filter((t) => rank(t) < 2).sort((a, b) => rank(a) - rank(b) || a.due - b.due).slice(0, 6);
-    sbToday.innerHTML = `<div class="ln"><b style="font-size:16px">12月8日</b><span class="muted small">周二</span><span class="m">日 · 周 · 月 · 季 · 年</span></div>
-      <div class="box">记一条速记…</div>
-      <div class="sec">下一步</div>
-      <div class="ln">待处理速记 · 6<span class="m">最早 12月2日</span></div>
-      <div class="ln">推进：小说《雾港》<span class="m">下一步：改完第二章</span></div>
-      <div class="sec">任务 <span class="badge-keep">不变</span><a class="lk" data-open="overview">查看全部 · ${all.length}</a></div>
-      <div class="box">添加任务并按回车</div>
-      ${top.map((t) => `<div class="ln act" data-tid="${t.id}">○ ${esc(t.text)}<span class="m"${t.due < 0 ? ' style="color:var(--danger)"' : ''}>📅 ${lab(t.due)}</span></div>`).join('')}
-      <p class="small muted" style="margin-top:8px">保持现状：按逾期、今天截止、优先级排序；「查看全部」打开任务总览笔记；数字是全部未完成数。</p>`;
+    /* taskRank in src/task-display.ts: overdue, due today, highest, high, rest; stable otherwise */
+    const rank = (t) => t.due != null && t.due < 0 ? 0 : t.due === 0 ? 1 : t.pri === 'highest' ? 2 : t.pri === 'high' ? 3 : 4;
+    const top = all.map((t, i) => [t, i]).sort((x, y) => rank(x[0]) - rank(y[0]) || x[1] - y[1]).slice(0, 6).map((x) => x[0]);
+    const meta = (t) => {
+      const items = [];
+      if (t.due != null) items.push(`<span${t.due < 0 ? ' class="is-overdue"' : ''}>${ICON.cal}${esc(dueText(t.due))}</span>`);
+      if (t.pri === 'highest') items.push(`<span class="is-highest">${ICON.flag}最高</span>`);
+      if (t.pri === 'high') items.push(`<span>${ICON.flag}高</span>`);
+      if (t.rep) items.push(`<span>${ICON.repeat}${t.rep === 'every week' ? '每周' : '重复'}</span>`);
+      if (t.link) items.push(`<span>${ICON.folder}${esc(t.link)}</span>`);
+      for (const g of t.tags) items.push(`<span>#${esc(g)}</span>`);
+      return items.length ? `<span class="tg-meta">${items.join('')}</span>` : '';
+    };
+    const step = (k, title, detail) => `<div class="tg-loop"><span class="tg-step">${k}</span><span>${title}</span><span class="tg-ld">${detail}</span></div>`;
+    sbToday.innerHTML = `<div class="tg-th"><div class="tg-today"><span class="tg-date">12月8日</span><span class="tg-wd">星期二</span></div>
+        <div class="tg-periods"><span>日期</span><span>周</span><span>月</span><span>季</span><span>年</span></div></div>
+      <div class="tg-composer"><div class="tg-editor">记一条速记…</div><div class="tg-cfoot"><span class="tg-dest">保存位置：00-Inbox</span><span class="tg-cta">${ICON.arrow} 保存速记</span></div></div>
+      <section><h3 class="tg-st">下一步</h3>
+        ${step('整理', '待处理速记 · 6', '最早一条来自 12月2日')}
+        ${step('提炼', '本周新增卡片 · 3', '待连接卡片 · 2')}
+        ${step('回顾', '今日回顾 · 3/5', '下一步：好故事先有冲突')}
+        ${step('产出', '推进「季度汇报」', '下一步：交季度报告')}
+        <div class="tg-soon">${ICON.spark}<span>待确认的 AI 整理提案</span><em>即将推出</em></div>
+      </section>
+      <div class="tg-lh"><h3 class="tg-st">任务 <span class="badge-keep">不变</span></h3><span class="tg-tbtn act" data-open="overview">查看全部 · ${all.length}</span></div>
+      <div class="tg-add-task">${ICON.plus}<span>输入任务，按回车添加</span></div>
+      <div class="tg-tasks">${top.map((t) => `<div class="tg-task" data-tid="${t.id}"><button class="tg-check" title="在笔记中标记完成" aria-label="完成：${esc(t.text)}"></button><div class="tg-trow"><span>${esc(t.text)}</span>${meta(t)}</div></div>`).join('')}</div>
+      <p class="small muted" style="margin-top:8px">照现有代码：前 6 条按逾期、今天截止、最高 / 高优先级排序，其余保持笔记库顺序；「查看全部」打开任务总览笔记；数字是全部未完成数。</p>`;
     sbToday.querySelectorAll('[data-open]').forEach(bindOpen);
-    sbToday.querySelectorAll('[data-tid]').forEach((el) => el.addEventListener('click', () => { const t = tasks.find((x) => x.id === Number(el.dataset.tid)); t.done = true; changed({}); }));
+    sbToday.querySelectorAll('[data-tid] .tg-check').forEach((el) => el.addEventListener('click', () => { const t = tasks.find((x) => x.id === Number(el.parentElement.dataset.tid)); t.done = true; changed({}); }));
   };
   const palette = document.getElementById('palette');
   const runOpen = (what) => { palette.hidden = true; if (what === 'tasks') openTab('tasks'); else if (what === 'report') openTab('report'); else if (what === 'overview') openTab('note:任务.md'); };
   function bindOpen(el) { el.addEventListener('click', (e) => { e.stopPropagation(); runOpen(el.dataset.open); }); }
-  app.querySelectorAll('.sbx-page [data-open], .palette [data-open]').forEach(bindOpen);
+  app.querySelectorAll('.tg-page [data-open], .palette [data-open]').forEach(bindOpen);
   palette.querySelectorAll('[data-close]').forEach((el) => el.addEventListener('click', () => { palette.hidden = true; }));
   app.querySelector('[data-act="palette"]').addEventListener('click', (e) => { e.stopPropagation(); palette.hidden = !palette.hidden; });
   app.addEventListener('click', (e) => { if (!palette.hidden && !e.target.closest('.palette')) palette.hidden = true; });
-  document.querySelectorAll('#sbx .sbx-tabs button').forEach((b) => b.addEventListener('click', () => {
-    document.querySelectorAll('#sbx .sbx-tabs button').forEach((x) => x.classList.toggle('on', x === b));
-    document.querySelectorAll('#sbx .sbx-page').forEach((pg) => { pg.hidden = pg.dataset.page !== b.dataset.tab; });
+  document.querySelectorAll('#sbx .tg-nav button').forEach((b) => b.addEventListener('click', () => {
+    document.querySelectorAll('#sbx .tg-nav button').forEach((x) => x.classList.toggle('is-active', x === b));
+    document.querySelectorAll('#sbx .tg-page').forEach((pg) => { pg.hidden = pg.dataset.page !== b.dataset.tab; });
   }));
   subs.add(() => { renderSbToday(); if (active !== 'tasks') renderApp(); });
 
