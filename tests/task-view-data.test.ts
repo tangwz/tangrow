@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readLaterTag, readSettings } from '../src/model';
+import type { WorkbenchArea, WorkbenchProject } from '../src/project-workbench-data';
+import { buildTagTree } from '../src/tag-index';
+import { TagSuggest } from '../src/tag-suggest';
+import { quickPlanDays, taskList } from '../src/task-lists';
+import { buildTaskViewData, readTagPreferences, readTaskViewState, readTasksSince, sortScopeStart, type TaskNoteInfo } from '../src/task-view-data';
+import type { TaskSummary } from '../src/types';
+import type { SidebarUI } from '../src/ui';
+
+const project = (path: string, tasks: TaskSummary[], extra: Partial<WorkbenchProject> = {}): WorkbenchProject => ({
+  path, name: path.split('/').pop()!, notePath: null, status: 'open', notes: [], linkedCaptures: [], references: [],
+  tasks: tasks.map((task) => ({ ...task, sourceKind: 'folder', sourceName: '' })), areaPath: null, ...extra
+} as WorkbenchProject);
+
+const area = (path: string, tasks: TaskSummary[], projects: WorkbenchArea['projects']): WorkbenchArea => ({
+  path, name: path.split('/').pop()!, notePath: null, noteCount: 0, modified: null, recent: [],
+  tasks: tasks.map((task) => ({ ...task, sourceKind: 'folder', sourceName: '' })), projects
+});
+
+test('the later tag defaults by language and rejects values that are not one tag', () => {
+  assert.equal(readSettings({}).laterTag, '以后');
+  assert.equal(readSettings({ language: 'en' }).laterTag, 'later');
+  assert.equal(readSettings({ language: 'en', laterTag: '#someday' }).laterTag, 'someday');
+  assert.equal(readSettings({ laterTag: 'has space' }).laterTag, '以后');
+  assert.equal(readLaterTag('2024'), null);
+  assert.equal(readLaterTag('状态/以后'), '状态/以后');
+  assert.equal(readLaterTag(''), null);
+});
+
+test('task view data joins open tasks with existing project and area membership', () => {
+  const tasks: TaskSummary[] = [
+    { path: '20-Project/App/Plan.md', line: 2, text: 'Ship ⏳ 2026-12-08', done: false, status: ' ' },
+    { path: '30-Area/Health.md', line: 4, text: 'Walk', done: false, status: '/' },
+    { path: '10-Life/Journal/2026-12-03.md', line: 1, text: 'From the journal', done: false },
+    { path: '10-Life/Journal/2026-11-20.md', line: 1, text: 'Old journal', done: false },
+    { path: '00-Inbox/Idea.md', line: 0, text: '', done: false, labelPending: true },
+    { path: '00-Inbox/Done.md', line: 0, text: 'Done', done: true },
+    { path: 'Missing.md', line: 0, text: 'Gone', done: false }
+  ];
+  const notes: Record<string, TaskNoteInfo> = {
+    '20-Project/App/Plan.md': { name: 'Plan', modified: 3, daily: null },
+    '30-Area/Health.md': { name: 'Health', modified: 2, daily: null },
+    '10-Life/Journal/2026-12-03.md': { name: '2026-12-03', modified: 1, daily: '2026-12-03' },
+    '10-Life/Journal/2026-11-20.md': { name: '2026-11-20', modified: 1, daily: '2026-11-20' },
+    '00-Inbox/Idea.md': { name: 'Idea', modified: 5, daily: null },
+    '00-Inbox/Done.md': { name: 'Done', modified: 5, daily: null }
+  };
+  const app = project('20-Project/App', [tasks[0]!], { areaPath: '30-Area/Health' });
+  const loose = project('20-Project/Loose', []);
+  const archived = project('20-Project/Old', [], { status: 'archived' });
+  const health = area('30-Area/Health', [tasks[1]!], [{ path: app.path, name: app.name, status: 'open' }, { path: archived.path, name: archived.name, status: 'archived' }]);
+  const data = buildTaskViewData(tasks, { projects: [app, loose, archived], areas: [health] }, (path) => notes[path],
+    { taskOverviewPath: '10-Life/Tasks.md', inboxFolder: '00-Inbox' }, '2026-12-08');
+  assert.deepEqual(data.items.map((item) => item.path), tasks.slice(0, 5).map((task) => task.path));
+  const [plan, walk, recent, old, pending] = data.items;
+  assert.deepEqual(plan!.projects, [{ path: app.path, name: 'App' }]);
+  assert.equal(plan!.display.scheduled?.toISOString().slice(0, 10), '2026-12-08');
+  assert.deepEqual(walk!.areas, [{ path: health.path, name: 'Health' }]);
+  assert.equal(walk!.status, '/');
+  assert.equal(recent!.inSortScope, true, 'daily notes from a week before tracking began count');
+  assert.equal(old!.inSortScope, false);
+  assert.equal(pending!.pending, true);
+  assert.equal(pending!.inSortScope, true);
+  assert.equal(data.pending, 1);
+  assert.deepEqual(data.areas, [{ path: health.path, name: 'Health', projects: [{ path: app.path, name: 'App' }] }]);
+  assert.deepEqual(data.projects, [{ path: loose.path, name: 'Loose' }]);
+  const today = new Date(2026, 11, 8, 9);
+  assert.equal(taskList(recent!, today, '以后'), 'unsorted');
+  assert.equal(taskList(old!, today, '以后'), 'ready');
+  assert.equal(taskList(plan!, today, '以后'), 'today');
+});
+
+test('stored task view preferences are validated and normalized', () => {
+  assert.equal(readTasksSince('2026-12-08'), '2026-12-08');
+  assert.equal(readTasksSince('2026-02-30'), null);
+  assert.equal(readTasksSince(42), null);
+  assert.equal(sortScopeStart('2026-03-03'), '2026-02-24');
+  assert.deepEqual(readTagPreferences({ pinned: ['#Work', 'work', 3], expanded: ['A/B'], collapsed: 'yes' }), { pinned: ['work'], expanded: ['a/b'], collapsed: false });
+  assert.deepEqual(readTagPreferences(null), { pinned: [], expanded: [], collapsed: false });
+  assert.deepEqual(readTaskViewState({ list: 'later', collapsed: ['x', 'x'] }), { list: 'later', collapsed: ['x'] });
+  assert.equal(readTaskViewState({ list: 'project:20-Project/App' }).list, 'project:20-Project/App');
+  assert.equal(readTaskViewState({ list: 'done' }).list, 'today');
+});
+
+test('quick plan days pick tomorrow, the coming weekend and next Monday', () => {
+  assert.deepEqual(quickPlanDays(new Date(2026, 11, 8, 9)), { today: '2026-12-08', tomorrow: '2026-12-09', weekend: '2026-12-12', nextWeek: '2026-12-14' });
+  // On a Saturday the weekend is today; on a Sunday next week starts tomorrow.
+  assert.equal(quickPlanDays(new Date(2026, 11, 12, 9)).weekend, '2026-12-12');
+  assert.equal(quickPlanDays(new Date(2026, 11, 13, 23)).nextWeek, '2026-12-14');
+  assert.equal(quickPlanDays(new Date(2026, 11, 31, 9)).tomorrow, '2027-01-01');
+});
+
+class FakeElement extends EventTarget {
+  readonly children: FakeElement[] = [];
+  readonly attributes = new Map<string, string>();
+  parentElement: FakeElement | null = null;
+  textContent = '';
+  constructor(readonly className = '') { super(); }
+  createDiv(options: { cls?: string; text?: string; attr?: Record<string, string> } = {}): FakeElement {
+    const child = new FakeElement(options.cls);
+    child.textContent = options.text ?? '';
+    for (const [key, value] of Object.entries(options.attr ?? {})) child.attributes.set(key, value);
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+  createSpan(options: { cls?: string; text?: string } = {}): FakeElement { return this.createDiv(options); }
+  empty(): void { this.children.splice(0); }
+  remove(): void {
+    const siblings = this.parentElement?.children;
+    if (siblings) siblings.splice(siblings.indexOf(this), 1);
+  }
+  setAttribute(key: string, value: string): void { this.attributes.set(key, value); }
+  removeAttribute(key: string): void { this.attributes.delete(key); }
+}
+
+class FakeField extends FakeElement {
+  value = '';
+  selectionStart: number | null = null;
+  readOnly = false;
+  disabled = false;
+  ownerDocument = { defaultView: null };
+  setSelectionRange(start: number): void { this.selectionStart = start; }
+}
+
+function keydown(field: FakeField, key: string, extra: Record<string, unknown> = {}): Event {
+  const event = Object.assign(new Event('keydown', { cancelable: true }), { key, isComposing: false, keyCode: 0, metaKey: false, ctrlKey: false, altKey: false, ...extra });
+  field.dispatchEvent(event);
+  return event;
+}
+
+test('tag completion stays closed while an input method composes and inserts the chosen nested tag', async () => {
+  const parent = new FakeElement();
+  const field = new FakeField();
+  field.parentElement = parent;
+  const tree = buildTagTree([['#工作/会议'], ['#工作/会议'], ['#工作/周报'], ['#reading']], []);
+  const ui = { t: (source: string) => source, number: (value: number) => String(value) } as unknown as SidebarUI;
+  const suggest = new TagSuggest(field as unknown as HTMLTextAreaElement, () => tree, ui);
+  const list = () => parent.children.find((child) => child.className === 'tangrow-tag-suggest');
+  const type = (value: string) => {
+    field.value = value;
+    field.selectionStart = value.length;
+    field.dispatchEvent(Object.assign(new Event('input'), { isComposing: false }));
+  };
+
+  field.dispatchEvent(new Event('compositionstart'));
+  field.value = 'Note #工';
+  field.selectionStart = field.value.length;
+  field.dispatchEvent(Object.assign(new Event('input'), { isComposing: true }));
+  assert.equal(list(), undefined, 'no list while composing');
+  const confirm = keydown(field, 'Enter', { isComposing: true, keyCode: 229 });
+  assert.equal(confirm.defaultPrevented, false, 'Enter that confirms a composition is left to the input method');
+  field.dispatchEvent(new Event('compositionend'));
+  await Promise.resolve();
+  assert.ok(list(), 'the list opens once the composition ends');
+
+  type('Note #工作/');
+  const options = list()!.children.filter((child) => child.className === 'tangrow-tag-suggest-item');
+  assert.deepEqual(options.map((option) => option.children[0]?.textContent), ['#工作/会议', '#工作/周报']);
+  assert.equal(keydown(field, 'Enter', { metaKey: true }).defaultPrevented, false, 'Mod+Enter still saves');
+  keydown(field, 'ArrowDown');
+  const inputs: string[] = [];
+  field.addEventListener('input', () => inputs.push(field.value));
+  assert.equal(keydown(field, 'Enter').defaultPrevented, true);
+  assert.equal(field.value, 'Note #工作/周报 ');
+  assert.equal(field.selectionStart, field.value.length);
+  assert.deepEqual(inputs, ['Note #工作/周报 ']);
+  assert.equal(list(), undefined);
+
+  type('Note #read');
+  assert.ok(list());
+  assert.equal(keydown(field, 'Escape').defaultPrevented, true);
+  assert.equal(list(), undefined);
+  suggest.dispose();
+  type('Note #read');
+  assert.equal(list(), undefined, 'a disposed suggester no longer listens');
+});

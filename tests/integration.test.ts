@@ -4272,7 +4272,7 @@ test('every registered command and editor menu item has a purchase-scope classif
       'open-immersive-capture', 'open-assistant', 'open-report', 'pin-note', 'setup-bases', 'migrate-companion-folder',
       'open-daily-note', 'open-weekly-note', 'open-monthly-note', 'open-quarterly-note', 'open-yearly-note'
     ];
-    assert.deepEqual([...commands.keys()].sort(), [...restricted, 'open-companion', 'toggle-note-immersion'].sort());
+    assert.deepEqual([...commands.keys()].sort(), [...restricted, 'open-companion', 'open-tasks', 'toggle-note-immersion'].sort());
     // Note commands are only offered with an open note, locked or not.
     const open = new harness.MarkdownView();
     open.file = app.vault.seedFile('Open note.md', '# Open note\n');
@@ -4303,6 +4303,13 @@ test('every registered command and editor menu item has a purchase-scope classif
     assert.ok(exited);
     commands.get('open-companion')!.callback!();
     assert.equal(opened, ribbons + 1);
+    // The task view opens read-only without activation, so its command never prompts.
+    let tasksOpened = 0;
+    Object.assign(plugin, { openTasks: async () => { tasksOpened++; } });
+    const beforeTasks = shown;
+    commands.get('open-tasks')!.callback!();
+    assert.equal(tasksOpened, 1);
+    assert.equal(shown, beforeTasks);
     const actions = new Map<string, () => void>();
     const menu = { addItem(build: (item: unknown) => void) {
       let title = '';

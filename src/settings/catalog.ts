@@ -66,6 +66,7 @@ export const ITEMS: readonly SettingItem[] = [
   { id: 'aiModel', section: 'ai', name: 'Model', description: 'Choose a preset or enter a custom Claude model ID.', group: AI_SUGGESTIONS },
   { id: 'aiApiKey', section: 'ai', name: 'Anthropic API key', description: 'Save, replace, or remove the key used for AI suggestions.', group: AI_SUGGESTIONS },
   { id: 'claudian', section: 'ai', name: 'Claudian status', description: 'Run Claudian workflows from the workbench.' },
+  { id: 'laterTag', section: 'sidebar', name: 'Later tag', description: 'Tasks with this tag go to Later. Changing it does not rewrite existing tasks.' },
   { id: 'wideByDefault', section: 'sidebar', name: 'Widen notes by default', description: 'Apply the default width and clear per-note width overrides.' },
   { id: 'knowledgeEnabled', section: 'sidebar', name: 'Enable knowledge features', description: 'Show knowledge navigation, card review, and card reports.' },
   { id: 'trackEditingActivity', section: 'reports', name: 'Enable local editing activity', description: 'Only editing event times are counted. Note text and keyboard contents are not stored.' },

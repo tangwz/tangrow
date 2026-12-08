@@ -3,10 +3,10 @@ import { parseTaskDate } from './task-tools';
 import type { Locale } from './types';
 
 const PRIORITIES = { '🔺': 'highest', '⏫': 'high', '🔼': 'medium', '🔽': 'low', '⏬': 'lowest' } as const;
-type TaskPriority = typeof PRIORITIES[keyof typeof PRIORITIES];
+export type TaskPriority = typeof PRIORITIES[keyof typeof PRIORITIES];
 
 // Match code and links before metadata so their contents stay intact.
-const TASK_TOKENS = new RegExp([
+export const TASK_TOKENS = new RegExp([
   /(?<literal>`+[^`\n]+`+|[!\\]\[\[[^\]\n]+\]\]|\[[^\]\n]*\]\([^\n)]*\))/,
   /(?<link>\[\[[^\]\n]+\]\])/,
   /<!--[^\n]*?-->/,
@@ -22,12 +22,16 @@ export interface TaskDisplay {
   links: string[];
   priority: TaskPriority | null;
   due: Date | null;
+  /** ⏳ planned day. Only the task view reads it; the sidebar keeps its existing ranking. */
+  scheduled: Date | null;
+  /** 🛫 start day. */
+  start: Date | null;
   recurrence: string | null;
 }
 
 /** Parse the indexed task label for display. The source label remains intact for task edits. */
 export function parseTaskDisplay(raw: string): TaskDisplay {
-  const display: TaskDisplay = { title: '', tags: [], links: [], priority: null, due: null, recurrence: null };
+  const display: TaskDisplay = { title: '', tags: [], links: [], priority: null, due: null, scheduled: null, start: null, recurrence: null };
   let end = 0;
   for (const { 0: token, index, groups } of raw.matchAll(TASK_TOKENS)) {
     if (index === undefined || groups === undefined || groups.literal) continue;
@@ -37,6 +41,8 @@ export function parseTaskDisplay(raw: string): TaskDisplay {
       const date = parseTaskDate(groups.date);
       if (!date) continue;
       if (groups.dateMarker === '📅') display.due = date;
+      else if (groups.dateMarker === '⏳') display.scheduled = date;
+      else if (groups.dateMarker === '🛫') display.start = date;
     }
     if (groups.recurrence !== undefined) display.recurrence = groups.recurrence.trim();
     if (groups.tag) {
@@ -50,7 +56,7 @@ export function parseTaskDisplay(raw: string): TaskDisplay {
   return display;
 }
 
-function calendarDay(today: Date): number {
+export function calendarDay(today: Date): number {
   // Compare calendar days without crossing a daylight-saving transition in local time.
   const todayUtc = new Date(0);
   todayUtc.setUTCFullYear(today.getFullYear(), today.getMonth(), today.getDate());

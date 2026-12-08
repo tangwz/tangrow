@@ -651,6 +651,7 @@ export class TangrowSidebar extends ItemView {
     const browse = group('Browse');
     page(browse, 'pins', 'Pins and recent', 'pin');
     row(browse, 'report', 'Open report', 'chart-no-axes-combined', () => this.host.action('report'));
+    row(browse, 'tasks', 'Open tasks', 'list-checks', () => this.host.openTasks());
     page(browse, 'databases', MORE_TABS.databases, 'database', state.supportReady ? undefined : this.ui.t('Not set up'));
     const tools = group('Tools');
     page(tools, 'tools', 'File tools', 'wrench');

@@ -14,10 +14,11 @@ import workbench from './locales/workbench.zh-CN.json';
 import projects from './locales/project-workbench.zh-CN.json';
 import settingsCenter from './locales/settings-center.zh-CN.json';
 import onboarding from './locales/onboarding.zh-CN.json';
+import tasks from './locales/tasks.zh-CN.json';
 import type { Locale } from './types';
 
 export type TranslationValues = Record<string, string | number>;
-const chinese: Record<string, string> = { ...accessGate, ...core, ...sidebar, ...bases, ...report, ...capture, ...expanded, ...reportSettings, ...activity, ...periodic, ...assistant, ...workbench, ...projects, ...reportKnowledge, ...settingsCenter, ...onboarding };
+const chinese: Record<string, string> = { ...accessGate, ...core, ...sidebar, ...bases, ...report, ...capture, ...expanded, ...reportSettings, ...activity, ...periodic, ...assistant, ...workbench, ...projects, ...reportKnowledge, ...settingsCenter, ...onboarding, ...tasks };
 
 export function translate(language: Locale, source: string, values: TranslationValues = {}): string {
   const template = language === 'zh-CN' ? chinese[source] ?? source : source;
