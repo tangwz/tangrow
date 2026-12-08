@@ -731,7 +731,7 @@ export class TangrowSidebar extends ItemView {
     }
 
     const loop = content.createEl('section', { cls: 'tangrow-today-loop' });
-    this.ui.sectionHeading(loop, "Today's loop");
+    this.ui.sectionHeading(loop, 'Next steps');
     const row = (step: string, title: string, detail: string, open: () => void) => {
       const button = this.ui.userButton(loop, title, open, { cls: 'tangrow-loop-row' });
       const stepLabel = button.createSpan({ cls: 'tangrow-loop-step', text: this.ui.t(step) });
