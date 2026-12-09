@@ -200,6 +200,12 @@ export interface SidebarHost {
   openEngineReview(proposalId?: string): Promise<void>;
   /** Runs PARA filing or card distilling on one capture; resolves true once the model was asked. */
   runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean>;
+  /** The same run for the AI panel: reports its steps, can be stopped, and leaves the review to the caller. */
+  organize(taskId: 'para-file' | 'distill-cards', capturePath: string, options?: { signal?: AbortSignal; onStep?: (step: import('./main').OrganizeStep) => void }): Promise<import('./main').OrganizeOutcome>;
+  /** Saves a capture and returns its path. */
+  captureText(text: string): Promise<string>;
+  /** "Service · model" of the current connection, or null when AI is off or not connected. */
+  aiConnectionLabel(): string | null;
   startFollowUp(proposalId: string, path: string): Promise<void>;
   suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
   agentStatus(): AgentStatus;

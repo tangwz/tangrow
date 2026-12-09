@@ -75,6 +75,9 @@ import { addTranslations, translate, describeError, type TranslationValues } fro
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TaskSummary, type WritingDraft, type WritingSaveOrigin } from './types';
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
+export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string };
+export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null };
+
 declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 /** Checked here directly, not through build-flags, so release builds can drop the local agent module entirely. */
 const LOCAL_AGENT_KIT: LocalAgentKit | null = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true ? localAgentKit : null;
@@ -904,7 +907,23 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * run), model, proposal, review. Needs access and AI settings; never writes notes before the user applies.
    */
   async runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean> {
-    if (!this.alive || !this.requireAccess()) return false;
+    const outcome = await this.organize(taskId, capturePath, {
+      onStep: (step) => { if (step.step === 'generating') new Notice(this.t(taskId === 'para-file' ? 'Filing the capture…' : 'Distilling cards…')); }
+    });
+    if (outcome.state === 'cancelled') return false;
+    if (!this.alive) return true;
+    if (outcome.state === 'empty') { new Notice(this.t('The model suggested no changes.')); return true; }
+    await this.openEngineReview(outcome.proposalId ?? undefined);
+    return true;
+  }
+  /**
+   * The steps of an organizing run without opening the review, for the AI panel (docs/AI-ENGINE.md 16.4): context
+   * and send preview, then the model. `cancelled` means nothing was sent (no access, preview declined, over budget,
+   * or stopped before the request); a stop during the request rejects with the provider's `aborted` error.
+   */
+  async organize(taskId: 'para-file' | 'distill-cards', capturePath: string, options: { signal?: AbortSignal; onStep?: (step: OrganizeStep) => void } = {}): Promise<OrganizeOutcome> {
+    const cancelled: OrganizeOutcome = { state: 'cancelled', proposalId: null };
+    if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     const config = this.aiProviderConfig(TASK_TIERS[taskId]);
     const capture = this.captureFile(capturePath);
@@ -937,21 +956,19 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (error.code === 'over-budget') {
         new Notice(this.t('The note data is too large for this run: about {needed} tokens, limit {available}.',
           { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
-        return false;
+        return cancelled;
       }
       throw error;
     }
-    if (!selection || !this.alive || !this.requireAccess()) return false;
+    if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
+    options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens });
     const common = { selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (path: string) => this.engineHost.exists(path) };
     const task: TaskSpec = taskId === 'para-file'
       ? createParaFileTask({ ...common, items: [capture.path], destinations, taskOverviewPath: this.settings.taskOverviewPath }) as TaskSpec
       : createDistillCardsTask({ ...common, source: capture.path, cardFolder: this.settings.cardFolder }) as TaskSpec;
-    new Notice(this.t(taskId === 'para-file' ? 'Filing the capture…' : 'Distilling cards…'));
-    const stored = await this.engine.run({ task, plan: selection.plan, provider: this.providerFactory(config) });
-    if (!this.alive) return true;
-    if (!stored) { new Notice(this.t('The model suggested no changes.')); return true; }
-    await this.openEngineReview(stored.proposal.id);
-    return true;
+    options.onStep?.({ step: 'generating', service });
+    const stored = await this.engine.run({ task, plan: selection.plan, provider: this.providerFactory(config), ...(options.signal ? { signal: options.signal } : {}) });
+    return stored ? { state: 'proposal', proposalId: stored.proposal.id } : { state: 'empty', proposalId: null };
   }
   /** Starts a follow-up a proposal suggested (para-file handing a capture to distill-cards). */
   async startFollowUp(proposalId: string, path: string): Promise<void> {
@@ -2074,6 +2091,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const [claude, codex] = await Promise.all([kit.detect('claude-code', host, signal), kit.detect('codex', host, signal)]);
     return { 'claude-code': claude, codex };
   }
+  /** "Service · strong model" of the current connection, or null when AI is off or not connected yet. */
+  aiConnectionLabel(): string | null {
+    if (!this.aiReady()) return null;
+    try { return this.serviceLabel(this.aiProviderConfig('strong')); } catch { return null; }
+  }
   /** "Service · model" for the send preview. */
   private serviceLabel(config: ConnectionConfig): string {
     if (!isAgentConfig(config)) return `${this.t(PROVIDER_PRESETS[config.preset].label)} · ${config.model}`;
@@ -2370,6 +2392,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.alive) return;
     this.notify();
     new Notice(this.t('Captured in your inbox.'));
+  }
+
+  /** Saves a capture from the AI panel's composer and returns its path, so the panel can file it right away. */
+  async captureText(text: string): Promise<string> {
+    if (!text.trim()) throw new Error('Write something first.');
+    const file = await this.exclusive(() => {
+      if (!this.alive) throw new Error('Tangrow could not complete this action.');
+      if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+      return this.writeCaptureNote(text.trim());
+    });
+    this.notify();
+    return file.path;
   }
 
   async captureOnboardingText(text: string, receipt: DraftSubmission): Promise<string> {
