@@ -1,8 +1,8 @@
 import { Notice, Setting } from 'obsidian';
-import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS } from '../engine/providers/presets';
+import { PROVIDER_PRESET_IDS, PROVIDER_PRESETS, type ModelTier } from '../engine/providers/presets';
 import type TangrowPlugin from '../main';
 import { DEFAULT_SETTINGS, type Locale } from '../types';
-import { AI_SUGGESTIONS, ITEMS, type SectionId } from './catalog';
+import { ITEMS, type SectionId } from './catalog';
 import { renderPeriodicSettings } from './periodic';
 import { renderVaultStructure } from './vault-structure';
 
@@ -177,11 +177,13 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     syncs.push(sync);
   }
 
-  function model(row: Setting): void {
+  /** One model tier of the selected service (docs/AI-ENGINE.md 16.3): presets, or a custom ID. */
+  function model(row: Setting, tier: ModelTier): void {
     const preset = PROVIDER_PRESETS[plugin.settings.aiProvider];
-    const control = row.controlEl.createEl('select', { attr: { 'aria-label': t('Model') } });
+    const recommended = tier === 'fast' ? preset.fastModel || preset.defaultModel : preset.defaultModel;
+    const control = row.controlEl.createEl('select', { attr: { 'aria-label': row.nameEl.textContent ?? t('Model') } });
     for (const option of preset.models) {
-      control.createEl('option', { text: option === preset.defaultModel ? t('{model} (default)', { model: option }) : option, attr: { value: option } });
+      control.createEl('option', { text: option === recommended ? t('{model} (recommended)', { model: option }) : option, attr: { value: option } });
     }
     control.createEl('option', { text: t('Custom…'), attr: { value: '' } });
     const custom = row.controlEl.createDiv({ cls: 'tangrow-settings-model-custom' });
@@ -190,11 +192,11 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     const save = custom.createEl('button', { text: t('Save model'), attr: { type: 'button' } });
     const error = row.infoEl.createDiv({ cls: 'tangrow-settings-error', attr: { role: 'status' } });
     let saving = false;
+    const current = () => plugin.aiProviderModel(preset.id, tier);
     const sync = () => {
-      const current = plugin.aiProviderModel(preset.id);
-      control.value = preset.models.includes(current) ? current : '';
+      control.value = preset.models.includes(current()) ? current() : '';
       custom.hidden = control.value !== '';
-      input.value = custom.hidden ? '' : current;
+      input.value = custom.hidden ? '' : current();
     };
     const write = async (value: string, fromCustom: boolean) => {
       if (saving || !canEdit()) return;
@@ -202,7 +204,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       error.textContent = '';
       try {
         if (plugin.settings.aiProvider !== preset.id) return;
-        if (value.trim() !== plugin.aiProviderModel(preset.id)) await plugin.updateAiSettings({ aiProviderModel: value });
+        if (value.trim() !== current()) await plugin.updateAiSettings(tier === 'fast' ? { aiFastModel: value } : { aiProviderModel: value });
         sync();
       } catch (failure) {
         error.textContent = plugin.error(failure);
@@ -224,32 +226,34 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     sync();
   }
 
+  /** Service picker as a grid of buttons, one per preset, with a one-line hint under each name. */
   function provider(row: Setting): void {
-    const control = row.controlEl.createEl('select', { attr: { 'aria-label': t('Model service') } });
-    for (const id of PROVIDER_PRESET_IDS) control.createEl('option', { text: t(PROVIDER_PRESETS[id].label), attr: { value: id } });
+    const grid = row.settingEl.createDiv({ cls: 'tangrow-ai-services', attr: { role: 'group', 'aria-label': t('Model service') } });
     const rendered = plugin.settings.aiProvider;
-    control.value = rendered;
-    control.onchange = async () => {
-      if (!canEdit() || !isProviderPresetId(control.value)) { control.value = plugin.settings.aiProvider; return; }
-      control.disabled = true;
-      try { await plugin.updateAiSettings({ aiProvider: control.value }); }
-      catch (failure) { presentError(failure); }
-      finally { control.disabled = false; control.value = plugin.settings.aiProvider; }
-      // The address, model and key rows depend on the service, so draw the section again.
-      if (plugin.settings.aiProvider !== rendered) refresh();
-    };
+    const buttons = PROVIDER_PRESET_IDS.map((id) => {
+      const preset = PROVIDER_PRESETS[id];
+      const choice = grid.createEl('button', { cls: 'tangrow-ai-service', attr: { type: 'button', 'aria-pressed': String(id === rendered), 'data-service': id } });
+      choice.createEl('strong', { text: t(preset.label) });
+      choice.createSpan({ text: t(preset.hint) });
+      choice.onclick = async () => {
+        if (!canEdit() || id === plugin.settings.aiProvider) return;
+        for (const other of buttons) other.disabled = true;
+        try { await plugin.updateAiSettings({ aiProvider: id }); }
+        catch (failure) { presentError(failure); }
+        finally { for (const other of buttons) other.disabled = false; }
+        // The address, model and key rows depend on the service, so draw the section again.
+        if (plugin.settings.aiProvider !== rendered) refresh();
+      };
+      return choice;
+    });
     syncs.push(() => {
-      if (plugin.settings.aiProvider !== rendered && !control.disabled) refresh();
+      if (plugin.settings.aiProvider !== rendered && !buttons.some((choice) => choice.disabled)) refresh();
     });
   }
 
+  /** Only the custom service has an address to edit; presets keep their documented base URL. */
   function address(row: Setting): void {
-    const preset = plugin.settings.aiProvider;
-    if (preset !== 'custom') {
-      row.setDesc(t(preset === 'anthropic' ? 'Claude requests go to the Anthropic API through its official SDK.' : 'Set by the selected service.'));
-      row.controlEl.createEl('code', { text: PROVIDER_PRESETS[preset].baseUrl });
-      return;
-    }
+    if (plugin.settings.aiProvider !== 'custom') { row.settingEl.hidden = true; return; }
     const control = text(row, plugin.settings.aiCustomBaseUrl);
     control.placeholder = 'https://example.com/v1';
     control.autocomplete = 'off';
@@ -259,6 +263,63 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       new Notice(t('Address saved.'));
     });
   }
+
+  function apiKey(row: Setting): void {
+    const service = plugin.settings.aiProvider;
+    row.setName(t(service === 'anthropic' ? 'Anthropic API key' : 'API key'));
+    const describe = () => {
+      row.setDesc(t(plugin.hasAiKey(service)
+        ? (plugin.aiKeyProtected(service) ? "A key is saved in Obsidian's secret storage. Enter a new one to replace it, or save an empty value to remove it." : "A key is saved in this plugin's data.json. Enter a new one to replace it, or save an empty value to remove it.")
+        : (plugin.aiKeyProtected(service) ? "Stored in Obsidian's secret storage, outside your notes." : "This Obsidian version has no secret storage, so the key is stored in this plugin's data.json. Keep that file out of shared or public sync.")));
+    };
+    describe();
+    syncs.push(describe);
+    const control = text(row, '');
+    control.type = 'password';
+    control.autocomplete = 'off';
+    control.placeholder = service === 'anthropic' ? 'sk-ant-...' : 'sk-...';
+    button(row, 'Save', async () => {
+      const value = control.value;
+      await plugin.setAiKey(value, service);
+      if (control.value === value) control.value = '';
+      describe();
+      new Notice(t(value.trim() ? 'API key saved.' : 'API key removed.'));
+    });
+    const keyUrl = PROVIDER_PRESETS[service].keyUrl;
+    if (keyUrl) {
+      row.infoEl.createEl('a', {
+        cls: 'tangrow-ai-key-link', text: t('Get a key from {service} ↗', { service: t(PROVIDER_PRESETS[service].label) }),
+        href: keyUrl, attr: { target: '_blank', rel: 'noopener noreferrer' }
+      });
+    }
+  }
+
+  /** Sends the tiny connection check and shows the outcome as one status line. */
+  function connectionTest(row: Setting): void {
+    const status = row.infoEl.createDiv({ cls: 'tangrow-ai-test', attr: { role: 'status', 'aria-live': 'polite' } });
+    let controller: AbortController | undefined;
+    const run = row.controlEl.createEl('button', { text: t('Test connection'), attr: { type: 'button' } });
+    run.onclick = async () => {
+      if (!canEdit() || run.disabled) return;
+      controller = new AbortController();
+      run.disabled = true;
+      status.dataset.state = 'running';
+      status.textContent = t('Testing…');
+      try {
+        const result = await plugin.testAiConnection(controller.signal);
+        status.dataset.state = 'ok';
+        status.textContent = t('✓ Connected · {models} · {seconds}s', { models: result.models.join(', '), seconds: (result.ms / 1000).toFixed(1) });
+      } catch (failure) {
+        status.dataset.state = 'error';
+        status.textContent = `✕ ${plugin.error(failure)}`;
+      } finally {
+        run.disabled = false;
+        controller = undefined;
+      }
+    };
+    pending.push(() => controller?.abort());
+  }
+
   switch (id) {
     case 'defaults': {
       const language = addRow('language', container);
@@ -286,51 +347,31 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       renderShortcutSteps(rows.text(fields, 'externalCaptureSteps', 'div'), plugin);
       break;
     case 'ai': {
-      const planning = fields.createDiv();
-      const engine = planning.createEl('h3', { text: t('Organizing engine') });
-      const hint = engine.createSpan({ cls: 'tangrow-settings-status', text: t('Coming soon') });
-      const syncHint = () => { hint.hidden = !plugin.settings.showComingSoon; };
-      syncs.push(syncHint);
-      syncHint();
-      toggle('prepareDailyReview', () => plugin.settings.prepareDailyReview, (prepareDailyReview) => plugin.updateOrganizingPreferences({ prepareDailyReview }), planning);
-      toggle('showComingSoon', () => plugin.settings.showComingSoon, (showComingSoon) => plugin.updateOrganizingPreferences({ showComingSoon }), planning);
-      toggle('engineTrustedRuns', () => plugin.settings.engineTrustedRuns, (engineTrustedRuns) => plugin.updateOrganizingPreferences({ engineTrustedRuns }), planning);
-      const excluded = addRow('aiExcludedFolders', planning);
+      toggle('aiEnabled', () => plugin.settings.aiEnabled, (aiEnabled) => plugin.updateAiSettings({ aiEnabled }));
+      const connection = fields.createDiv({ cls: 'tangrow-ai-connection' });
+      connection.createEl('h3', { text: t('Connection') });
+      provider(addRow('aiProvider', connection));
+      address(addRow('aiCustomBaseUrl', connection));
+      apiKey(addRow('aiApiKey', connection));
+      connectionTest(addRow('aiConnectionTest', connection));
+      const models = fields.createDiv();
+      models.createEl('h3', { text: t('Models') });
+      model(addRow('aiFastModels', models), 'fast');
+      model(addRow('aiModel', models), 'strong');
+      const scope = fields.createDiv();
+      scope.createEl('h3', { text: t('Privacy and scope') });
+      const excluded = addRow('aiExcludedFolders', scope);
       const excludedArea = excluded.controlEl.createEl('textarea', { attr: { rows: '3', 'aria-label': excluded.nameEl.textContent ?? '' } });
       excludedArea.value = plugin.settings.aiExcludedFolders.join('\n');
       button(excluded, 'Apply', () => plugin.updateOrganizingPreferences({
         aiExcludedFolders: excludedArea.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean)
       }));
-      const ai = fields.createDiv();
-      ai.createEl('h3', { text: t(AI_SUGGESTIONS) });
-      toggle('aiEnabled', () => plugin.settings.aiEnabled, (aiEnabled) => plugin.updateAiSettings({ aiEnabled }), ai);
-      provider(addRow('aiProvider', ai));
-      address(addRow('aiCustomBaseUrl', ai));
-      model(addRow('aiModel', ai));
-      const service = plugin.settings.aiProvider;
-      const key = addRow('aiApiKey', ai);
-      key.setName(t(service === 'anthropic' ? 'Anthropic API key' : 'API key'));
-      const updateKeyDescription = () => {
-        key.setDesc(t(plugin.hasAiKey(service)
-          ? (plugin.aiKeyProtected(service) ? "A key is saved in Obsidian's secret storage. Enter a new one to replace it, or save an empty value to remove it." : "A key is saved in this plugin's data.json. Enter a new one to replace it, or save an empty value to remove it.")
-          : (plugin.aiKeyProtected(service) ? "Stored in Obsidian's secret storage, outside your notes." : "This Obsidian version has no secret storage, so the key is stored in this plugin's data.json. Keep that file out of shared or public sync.")));
-      };
-      updateKeyDescription();
-      syncs.push(updateKeyDescription);
-      const control = text(key, '');
-      control.type = 'password';
-      control.autocomplete = 'off';
-      control.placeholder = service === 'anthropic' ? 'sk-ant-...' : 'sk-...';
-      button(key, 'Save', async () => {
-        const value = control.value;
-        await plugin.setAiKey(value, service);
-        if (control.value === value) control.value = '';
-        updateKeyDescription();
-        new Notice(t(value.trim() ? 'API key saved.' : 'API key removed.'));
-      });
-      const agent = fields.createDiv();
-      agent.createEl('h3', { text: t('AI workflows (Claudian)') });
-      const status = addRow('claudian', agent).controlEl.createSpan({ cls: 'tangrow-settings-status' });
+      toggle('engineTrustedRuns', () => plugin.settings.engineTrustedRuns, (engineTrustedRuns) => plugin.updateOrganizingPreferences({ engineTrustedRuns }), scope);
+      const advanced = fields.createEl('details', { cls: 'tangrow-ai-advanced' });
+      advanced.createEl('summary', { text: t('Advanced') });
+      toggle('prepareDailyReview', () => plugin.settings.prepareDailyReview, (prepareDailyReview) => plugin.updateOrganizingPreferences({ prepareDailyReview }), advanced);
+      toggle('showComingSoon', () => plugin.settings.showComingSoon, (showComingSoon) => plugin.updateOrganizingPreferences({ showComingSoon }), advanced);
+      const status = addRow('claudian', advanced).controlEl.createSpan({ cls: 'tangrow-settings-status' });
       const statusLabels = { missing: 'Claudian is not installed or enabled', incompatible: 'This Claudian version is not supported', idle: 'No Claudian chat is focused', ready: 'Claudian chat ready' } as const;
       const syncClaudian = () => { status.textContent = t(statusLabels[plugin.agentStatus()]); };
       syncs.push(syncClaudian);

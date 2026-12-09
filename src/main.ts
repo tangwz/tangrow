@@ -25,7 +25,7 @@ import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, ski
 import { createProvider, missingKeyMessage, type ProviderConfig } from './engine/providers/factory';
 import { obsidianTransport } from './engine/providers/obsidian-transport';
 import { validateEndpoint } from './engine/providers/openai-compatible';
-import { isProviderPresetId, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ProviderPresetId } from './engine/providers/presets';
+import { isProviderPresetId, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ModelTier, type ProviderPresetId } from './engine/providers/presets';
 import type { Provider } from './engine/providers/types';
 import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
 import { EngineRuntime } from './engine/runtime';
@@ -70,6 +70,9 @@ import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from '
 import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, ReportResource, ReportSnapshot, ReportStatusChange } from './report-contract';
 import { translate, describeError, type TranslationValues } from './i18n';
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TaskSummary, type WritingDraft, type WritingSaveOrigin } from './types';
+
+/** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
+const TASK_TIERS: Record<'para-file' | 'distill-cards', ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong' };
 
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
 
@@ -841,7 +844,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
       throw error;
     }
-    const config = this.aiProviderConfig();
+    const config = this.aiProviderConfig('fast');
     const service = `${this.t(PROVIDER_PRESETS[this.settings.aiProvider].label)} · ${config.model}`;
     // Section 9.1: nothing leaves the vault until the user has seen what goes where.
     if (!(await new SendPreviewModal(this.app, context.selection.preview, service, this.settings.language).ask()).send) return;
@@ -877,7 +880,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean> {
     if (!this.alive || !this.requireAccess()) return false;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
-    const config = this.aiProviderConfig();
+    const config = this.aiProviderConfig(TASK_TIERS[taskId]);
     const capture = this.captureFile(capturePath);
     const content = await this.engineHost.read(capture.path);
     const fields = content === null ? null : this.engineHost.split(content).fields;
@@ -2016,18 +2019,23 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.notify();
     });
   }
-  /** The model ID used with the selected service. */
-  aiProviderModel(id: ProviderPresetId = this.settings.aiProvider): string {
-    return id === 'anthropic' ? this.settings.aiModel : this.settings.aiProviderModels[id] ?? PROVIDER_PRESETS[id].defaultModel;
+  /**
+   * The model ID used with a service for one tier (docs/AI-ENGINE.md 16.3). The strong tier is the original model
+   * setting; the fast tier falls back to the service's recommended fast model, then to the strong model.
+   */
+  aiProviderModel(id: ProviderPresetId = this.settings.aiProvider, tier: ModelTier = 'strong'): string {
+    const strong = id === 'anthropic' ? this.settings.aiModel : this.settings.aiProviderModels[id] ?? PROVIDER_PRESETS[id].defaultModel;
+    if (tier === 'strong') return strong;
+    return this.settings.aiFastModels[id] ?? (PROVIDER_PRESETS[id].fastModel || strong);
   }
   /** The base URL used with the selected service; empty when the custom address has not been set. */
   aiProviderBaseUrl(id: ProviderPresetId = this.settings.aiProvider): string {
     return id === 'custom' ? this.settings.aiCustomBaseUrl : PROVIDER_PRESETS[id].baseUrl;
   }
-  async updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiCustomBaseUrl?: string }): Promise<void> {
+  async updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiFastModel?: string; aiCustomBaseUrl?: string }): Promise<void> {
     await this.exclusive(async () => {
       const previous = this.settings;
-      const next = { ...previous, aiProviderModels: { ...previous.aiProviderModels } };
+      const next = { ...previous, aiProviderModels: { ...previous.aiProviderModels }, aiFastModels: { ...previous.aiFastModels } };
       if (patch.aiEnabled !== undefined) next.aiEnabled = patch.aiEnabled;
       if (patch.aiProvider !== undefined) {
         if (!isProviderPresetId(patch.aiProvider)) throw new Error('Choose a model service from the list.');
@@ -2046,6 +2054,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           if (readProviderModel(model) !== model) throw new Error('Enter a model ID without spaces, such as qwen3:8b.');
           next.aiProviderModels[next.aiProvider] = model;
         }
+      }
+      if (patch.aiFastModel !== undefined) {
+        const model = patch.aiFastModel.trim();
+        const valid = next.aiProvider === 'anthropic' ? readAiModel(model) === model : readProviderModel(model) === model;
+        if (!valid) throw new Error(next.aiProvider === 'anthropic' ? 'Use a model name such as claude-opus-5-5.' : 'Enter a model ID without spaces, such as qwen3:8b.');
+        next.aiFastModels[next.aiProvider] = model;
       }
       if (patch.aiCustomBaseUrl !== undefined) {
         const address = patch.aiCustomBaseUrl.trim();
@@ -2094,19 +2108,42 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.settings.aiEnabled) return false;
     try { this.aiProviderConfig(); return true; } catch { return false; }
   }
-  private aiProviderConfig(effort?: 'low' | 'medium'): ProviderConfig {
+  private aiProviderConfig(tier: ModelTier = 'strong', effort?: 'low' | 'medium'): ProviderConfig {
     const preset = this.settings.aiProvider;
     const baseUrl = this.aiProviderBaseUrl(preset);
-    const model = this.aiProviderModel(preset);
+    const model = this.aiProviderModel(preset, tier);
     if (preset === 'custom' && !baseUrl) throw new Error('Enter the address of the model service in Tangrow settings first.');
     if (!model) throw new Error('Choose a model in Tangrow settings first.');
     const apiKey = this.aiKey(preset);
     if (!apiKey) throw new Error(missingKeyMessage(preset));
     return { preset, baseUrl, model, apiKey, ...(effort ? { effort } : {}) };
   }
+  /**
+   * Sends one tiny structured request with the fast and strong models of the selected service (docs/AI-ENGINE.md
+   * 16.3), so a wrong key, model or address shows up in settings rather than on the first real run. No note content
+   * is sent. Works while AI features are off, because the user asked for this one request.
+   */
+  async testAiConnection(signal?: AbortSignal): Promise<{ models: string[]; ms: number }> {
+    const started = Date.now();
+    const models: string[] = [];
+    for (const tier of ['fast', 'strong'] as const) {
+      const config = this.aiProviderConfig(tier, 'low');
+      if (models.includes(config.model)) continue;
+      const result = await this.providerFactory(config).generate({
+        system: 'You check that a connection works. Reply with the JSON object {"ok": true} and nothing else.',
+        messages: [{ role: 'user', content: 'Connection check.' }],
+        schema: { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } },
+        maxTokens: 1024,
+        signal: signal ?? new AbortController().signal
+      });
+      if ((result.json as { ok?: unknown } | null)?.ok !== true) throw new Error('The model answered, but not in the expected format. Choose another model.');
+      models.push(config.model);
+    }
+    return { models, ms: Date.now() - started };
+  }
   async suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion> {
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
-    const provider = this.providerFactory(this.aiProviderConfig('low'));
+    const provider = this.providerFactory(this.aiProviderConfig('fast', 'low'));
     const projects = captureProjectFiles(this.app, this.settings).map((file) => file.path);
     const prompt = buildSuggestionPrompt(text, projects, this.settings.language, dayKey());
     const result = await provider.generate({

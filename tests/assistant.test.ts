@@ -21,7 +21,9 @@ interface TestPlugin extends MockPlugin {
   setAiKey(value: string, id?: ProviderPresetId): Promise<void>;
   hasAiKey(id?: ProviderPresetId): boolean;
   aiKeyProtected(id?: ProviderPresetId): boolean;
-  updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiCustomBaseUrl?: string }): Promise<void>;
+  updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiFastModel?: string; aiCustomBaseUrl?: string }): Promise<void>;
+  aiProviderModel(id?: ProviderPresetId, tier?: 'fast' | 'strong'): string;
+  testAiConnection(signal?: AbortSignal): Promise<{ models: string[]; ms: number }>;
   onload(): Promise<void>;
   onunload(): void;
   snapshot(): Snapshot;
@@ -314,7 +316,8 @@ test('nothing is sent until AI is enabled and a key exists', async () => {
   assert.equal(plugin.aiReady(), true);
   useRunner(plugin, async (config, prompt) => { calls.push({ config, prompt }); return '{"kind":"task","title":"Try it","due":null,"project":null,"reason":"r"}'; });
   assert.equal((await plugin.suggestCapture('idea')).kind, 'task');
-  assert.deepEqual(calls[0]!.config, { apiKey: 'test-key-123', model: 'claude-opus-5-5' });
+  // Instant suggestions use the fast tier (docs/AI-ENGINE.md 16.3).
+  assert.deepEqual(calls[0]!.config, { apiKey: 'test-key-123', model: 'claude-haiku-5-5' });
   assert.match(calls[0]!.prompt.user, /idea/);
   await assert.rejects(plugin.updateAiSettings({ aiModel: 'not a model' }), /model name/);
   await plugin.setAiKey('');
@@ -796,6 +799,49 @@ test('an upgraded install keeps using its Anthropic model and key', () => {
   assert.deepEqual(unsafe.aiProviderKeys, { kimi: 'test-kimi-key' });
 });
 
+test('an upgrade keeps one model for both tiers, while new installs get the recommended fast model', () => {
+  const upgraded = readSettings({ aiEnabled: true, aiModel: 'claude-sonnet-5-5', aiProviderModels: { deepseek: 'deepseek-v4-pro' } });
+  assert.equal(upgraded.aiEnabled, true);
+  assert.deepEqual([upgraded.aiFastModels.anthropic, upgraded.aiFastModels.deepseek, upgraded.aiFastModels.kimi, upgraded.aiFastModels.custom], ['claude-sonnet-5-5', 'deepseek-v4-pro', 'kimi-k3.1-pro', undefined]);
+  // Once saved with tiers, the stored choice wins and invalid IDs are dropped.
+  const saved = readSettings({ aiModel: 'claude-opus-5-5', aiFastModels: { anthropic: 'claude-haiku-5-5', glm: 'bad model', nope: 'x' } });
+  assert.deepEqual(saved.aiFastModels, { anthropic: 'claude-haiku-5-5' });
+  assert.deepEqual(readSettings({}).aiFastModels, {});
+});
+
+test('the fast tier serves suggestions, falls back to the strong model, and can be changed per service', async () => {
+  const { plugin } = await loaded();
+  assert.deepEqual([plugin.aiProviderModel('anthropic', 'fast'), plugin.aiProviderModel('anthropic', 'strong')], ['claude-haiku-5-5', 'claude-opus-5-5']);
+  assert.equal(plugin.aiProviderModel('qwen', 'fast'), 'qwen4-max');
+  await plugin.updateAiSettings({ aiFastModel: 'claude-sonnet-5-5' });
+  assert.equal(plugin.aiProviderModel('anthropic', 'fast'), 'claude-sonnet-5-5');
+  assert.equal(plugin.settings.aiModel, 'claude-opus-5-5');
+  await assert.rejects(plugin.updateAiSettings({ aiFastModel: 'not a model' }), /model name/);
+  await plugin.updateAiSettings({ aiProvider: 'siliconflow', aiFastModel: 'Pro/zai-org/GLM-5.2' });
+  assert.deepEqual(plugin.settings.aiFastModels, { anthropic: 'claude-sonnet-5-5', siliconflow: 'Pro/zai-org/GLM-5.2' });
+  const reloaded = readSettings((plugin.savedData as { settings: unknown }).settings);
+  assert.deepEqual(reloaded.aiFastModels, plugin.settings.aiFastModels);
+});
+
+test('test connection checks both tiers without note content and works while AI features are off', async () => {
+  const { plugin } = await loaded();
+  await assert.rejects(plugin.testAiConnection(), /API key/);
+  await plugin.setAiKey('test-key-123');
+  const sent: { model: string; user: string }[] = [];
+  useRunner(plugin, async (config, prompt) => { sent.push({ model: config.model, user: prompt.user }); return '{"ok":true}'; });
+  const result = await plugin.testAiConnection();
+  assert.equal(plugin.settings.aiEnabled, false);
+  assert.deepEqual(result.models, ['claude-haiku-5-5', 'claude-opus-5-5']);
+  assert.deepEqual(sent.map((entry) => entry.user), ['Connection check.', 'Connection check.']);
+  // One model for both tiers sends one request.
+  await plugin.updateAiSettings({ aiFastModel: 'claude-opus-5-5' });
+  sent.length = 0;
+  assert.deepEqual((await plugin.testAiConnection()).models, ['claude-opus-5-5']);
+  assert.equal(sent.length, 1);
+  useRunner(plugin, async () => '{"ok":"yes"}');
+  await assert.rejects(plugin.testAiConnection(), /expected format/);
+});
+
 test('each service keeps its own key in secret storage and switching services loses none', async () => {
   const { plugin, app } = await loaded();
   const secrets = new Map<string, string>([[AI_SECRET_ID, 'test-anthropic-key']]);
@@ -804,7 +850,7 @@ test('each service keeps its own key in secret storage and switching services lo
   useRunner(plugin, async (_config, _prompt, service) => { services.push(service); return '{"kind":"task","title":"Try it","due":null,"project":null,"reason":"r"}'; });
   await plugin.updateAiSettings({ aiEnabled: true });
   await plugin.suggestCapture('idea');
-  assert.deepEqual(services.at(-1), { preset: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-opus-5-5', apiKey: 'test-anthropic-key', effort: 'low' });
+  assert.deepEqual(services.at(-1), { preset: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-haiku-5-5', apiKey: 'test-anthropic-key', effort: 'low' });
 
   await plugin.updateAiSettings({ aiProvider: 'deepseek' });
   assert.equal(plugin.aiReady(), false);

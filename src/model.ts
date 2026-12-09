@@ -1,6 +1,6 @@
 import { readAiModel } from './ai';
 import { validateEndpoint } from './engine/providers/openai-compatible';
-import { isProviderPresetId, PROVIDER_PRESET_IDS, readProviderModel } from './engine/providers/presets';
+import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, readProviderModel } from './engine/providers/presets';
 import { DEFAULT_SETTINGS, type FocusSession, type Settings } from './types';
 
 export function safeFolder(value: string): string {
@@ -103,12 +103,23 @@ export function readSettings(value: unknown): Settings {
   if (isProviderPresetId(raw.aiProvider)) result.aiProvider = raw.aiProvider;
   result.aiProviderModels = {};
   result.aiProviderKeys = {};
+  result.aiFastModels = {};
   for (const id of PROVIDER_PRESET_IDS) {
+    const fast = (raw.aiFastModels as Record<string, unknown> | undefined)?.[id];
+    if (typeof fast === 'string' && fast.trim() && (id === 'anthropic' ? readAiModel(fast) === fast.trim() : readProviderModel(fast) === fast.trim())) result.aiFastModels[id] = fast.trim();
     if (id === 'anthropic') continue;
     const model = readProviderModel((raw.aiProviderModels as Record<string, unknown> | undefined)?.[id]);
     if (model) result.aiProviderModels[id] = model;
     const key = (raw.aiProviderKeys as Record<string, unknown> | undefined)?.[id];
     if (typeof key === 'string' && key.trim() && key.length <= 400) result.aiProviderKeys[id] = key.trim();
+  }
+  // Settings saved before model tiers existed used one model for everything; keep that model for the fast tier
+  // too, so an upgrade does not change which model instant suggestions or filing use (docs/AI-ENGINE.md 16.3).
+  if (raw.aiFastModels === undefined && typeof raw.aiModel === 'string') {
+    for (const id of PROVIDER_PRESET_IDS) {
+      const strong = id === 'anthropic' ? result.aiModel : result.aiProviderModels[id] ?? PROVIDER_PRESETS[id].defaultModel;
+      if (strong) result.aiFastModels[id] = strong;
+    }
   }
   if (typeof raw.aiCustomBaseUrl === 'string' && raw.aiCustomBaseUrl.length <= 500) {
     try { result.aiCustomBaseUrl = validateEndpoint(raw.aiCustomBaseUrl); } catch { /* Ignore an address that breaks the endpoint rules. */ }

@@ -1117,26 +1117,14 @@ test('finishing a dismissed guide leaves a newly opened guide alone', async () =
   dispose();
 });
 
-test('the organizing engine status follows the coming soon preference', async () => {
-  const { navigate, row, byText, dispose } = fixture();
-  navigate('AI');
-  const preference = row('showComingSoon').querySelector('input')!;
-  const status = byText('Coming soon');
-  assert.equal(status.hidden, false);
-  preference.checked = false;
-  await preference.onchange?.();
-  assert.equal(status.hidden, true);
-  preference.checked = true;
-  await preference.onchange?.();
-  assert.equal(status.hidden, false);
+test('the settings [hidden] rule is not overridden by the status display rule', () => {
   // A later display rule with equal specificity would override the settings [hidden] rule in Obsidian.
   const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   assert.match(styles, /\.tangrow-settings\s+\.tangrow-settings-status:not\(\[hidden\]\)\s*\{[^}]*\bdisplay:\s*inline-flex\b/);
-  dispose();
 });
 
 test('the model selector preserves custom IDs and rolls back a failed preset save', async () => {
-  const { plugin, navigate, row, byText, dispose } = fixture();
+  const { plugin, navigate, row, dispose } = fixture();
   await plugin.updateAiSettings({ aiModel: 'claude-custom-2026' });
   navigate('AI');
   const model = row('aiModel');
@@ -1158,7 +1146,7 @@ test('the model selector preserves custom IDs and rolls back a failed preset sav
   assert.equal(plugin.settings.aiModel, 'claude-sonnet-5-5');
   assert.equal(customControls.hidden, false);
   custom.value = 'claude-another-model';
-  await byText('Save model').onclick?.();
+  await model.querySelector('button')!.onclick?.();
   assert.deepEqual([select.value, custom.value, plugin.settings.aiModel], ['', 'claude-another-model', 'claude-another-model']);
   dispose();
 });
@@ -1166,18 +1154,17 @@ test('the model selector preserves custom IDs and rolls back a failed preset sav
 test('choosing a model service redraws the address, model and key rows for that service', async () => {
   const { plugin, navigate, row, dispose } = fixture();
   navigate('AI');
-  const service = row('aiProvider').querySelector('select')!;
-  assert.equal(service.value, 'anthropic');
+  const choice = (id: string) => row('aiProvider').descendants().find((element) => element.getAttribute('data-service') === id)!;
+  assert.equal(choice('anthropic').getAttribute('aria-pressed'), 'true');
   assert.ok(!row('aiCustomBaseUrl').querySelector('input'));
-  service.value = 'deepseek';
-  await service.onchange?.();
+  await choice('deepseek').onclick?.();
   assert.equal(plugin.settings.aiProvider, 'deepseek');
   assert.equal(plugin.settings.aiModel, 'claude-opus-5-5');
+  assert.equal(choice('deepseek').getAttribute('aria-pressed'), 'true');
   assert.equal(row('aiModel').querySelector('select')!.value, 'deepseek-v4-pro');
+  assert.equal(row('aiFastModels').querySelector('select')!.value, 'deepseek-flash');
   assert.ok(!row('aiCustomBaseUrl').querySelector('input'));
-  const custom = row('aiProvider').querySelector('select')!;
-  custom.value = 'custom';
-  await custom.onchange?.();
+  await choice('custom').onclick?.();
   assert.equal(plugin.settings.aiProvider, 'custom');
   assert.ok(row('aiCustomBaseUrl').querySelector('input'));
   assert.equal(row('aiModel').querySelector('select')!.value, '');

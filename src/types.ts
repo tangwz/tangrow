@@ -42,6 +42,8 @@ export interface Settings extends ReportPreferences {
   aiProvider: ProviderPresetId;
   /** Model per OpenAI-compatible service, kept when switching services. */
   aiProviderModels: Partial<Record<Exclude<ProviderPresetId, 'anthropic'>, string>>;
+  /** Fast-tier model per service (docs/AI-ENGINE.md 16.3); unset means the service's recommended fast model. */
+  aiFastModels: Partial<Record<ProviderPresetId, string>>;
   /** Base URL for the custom OpenAI-compatible service. */
   aiCustomBaseUrl: string;
   showComingSoon: boolean;
@@ -85,6 +87,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiModel: 'claude-opus-5-5',
   aiProvider: 'anthropic',
   aiProviderModels: {},
+  aiFastModels: {},
   aiCustomBaseUrl: '',
   showComingSoon: true,
   prepareDailyReview: false,
