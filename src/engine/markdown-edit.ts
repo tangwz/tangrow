@@ -67,8 +67,8 @@ const HTML_BLOCK = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote
 const RAW_HTML_BLOCK = /^ {0,3}<(pre|script|style|textarea)(?:[ \t>]|$)/iu;
 
 /**
- * Visible headings (outside code fences and comments), and the line where a fence or comment that never closes
- * begins: anything appended after that line would be hidden in it.
+ * Visible headings (outside code fences, comments and HTML blocks), and the line where a fence, comment or HTML block
+ * that never closes begins: anything appended after that line would land in it.
  */
 function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number | null } {
   const found: Heading[] = [];
@@ -81,12 +81,15 @@ function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number
   let container = false;
   let afterBlank = false;
   // An HTML block in progress: ends at a blank line, or at the named closing tag.
-  let html: 'blank' | string | null = null;
+  let html: { end: 'blank' | string; from: number } | null = null;
   const visible = (text: string): string => text.replace(/<!--.*?-->|%%.*?%%/gu, '').replace(/(?:<!--|%%).*$/u, '').trim();
   lines.forEach((line, index) => {
+    // The empty string after a final newline ends the last line; it is not a blank line that closes a block.
+    if (index === lines.length - 1 && line === '' && index > 0) return;
     if (comment) { comment = commentAfter(line, comment, index); paragraph = null; return; }
     if (html) {
-      if (html === 'blank' ? !line.trim() : line.toLowerCase().includes(`</${html}>`)) html = null;
+      const end: string = html.end;
+      if (end === 'blank' ? !line.trim() : line.toLowerCase().includes(`</${end}>`)) html = null;
       paragraph = null;
       afterBlank = !line.trim();
       return;
@@ -103,7 +106,8 @@ function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number
     // Comment lines and HTML blocks interrupt a paragraph, so the text before them is never a Setext heading's.
     const raw = RAW_HTML_BLOCK.exec(line);
     if (raw || HTML_BLOCK.test(line)) {
-      html = raw ? (line.toLowerCase().includes(`</${raw[1]!.toLowerCase()}>`) ? null : raw[1]!.toLowerCase()) : 'blank';
+      const tag = raw?.[1]!.toLowerCase();
+      html = tag !== undefined && line.toLowerCase().includes(`</${tag}>`) ? null : { end: tag ?? 'blank', from: index };
       paragraph = null;
       afterBlank = false;
       return;
@@ -146,11 +150,13 @@ function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number
     comment = commentAfter(line, null, index);
     if (comment) paragraph = null;
   });
-  const open = comment as OpenComment | null;
-  return { headings: found, openFrom: open ? open.from : fence ? (fence as { from: number }).from : null };
+  // Still open at the end: a comment, a fence, or an HTML block (raw HTML until its closing tag, or until a blank line
+  // that has not come yet), so text appended right after it would land inside.
+  const open = (comment as OpenComment | null) ?? (fence as { from: number } | null) ?? (html as { from: number } | null);
+  return { headings: found, openFrom: open ? open.from : null };
 }
 
-/** Text that leaves a code fence or comment open would hide everything written after it in the target note. */
+/** Text that leaves a code fence, comment or HTML block open would swallow everything written after it in the target note. */
 export function leavesBlockOpen(markdown: string): boolean {
   return scan(markdown.split(/\r?\n/u)).openFrom !== null;
 }
