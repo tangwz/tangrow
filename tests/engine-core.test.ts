@@ -233,8 +233,9 @@ test('an edit made after context selection pauses only that file', async () => {
   host.files.delete('Tasks.md');
   const record = prepareChangeSet(proposal, new Set(proposal.changes.map((change) => change.id)), { id: 'set-2', now: NOW, locale: 'en' });
   const result = await applyChangeSet(record, host);
-  assert.deepEqual(result.paused, [{ id: 'a1', reason: 'conflict' }, { id: 't1', reason: 'missing' }]);
-  assert.deepEqual(result.done, ['c1', 'k1', 'k2', 'p1', 'm1']);
+  // The capture is not marked processed while a result derived from it is still missing.
+  assert.deepEqual(result.paused, [{ id: 'a1', reason: 'conflict' }, { id: 't1', reason: 'missing' }, { id: 'm1', reason: 'dependency' }]);
+  assert.deepEqual(result.done, ['c1', 'k1', 'k2', 'p1']);
   assert.doesNotMatch(host.files.get('Journal/2026-12-09.md')!, /tangrow:change/u);
 });
 
@@ -441,4 +442,34 @@ test('a record without source revisions pauses unstarted items instead of runnin
   // Saved again after the upgrade, it still reads back.
   assert.ok(readChangeSetRecord(JSON.parse(JSON.stringify(upgraded))));
   assert.equal(host.files.get('Tasks.md'), INITIAL['Tasks.md']);
+});
+
+test('marking a capture processed waits for every result derived from it', async () => {
+  const host = new MemoryHost(INITIAL);
+  const proposal = fullProposal(host);
+  const record = prepareChangeSet(proposal, new Set(['t1', 'm1']), { id: 'set-15', now: NOW, locale: 'en' });
+  host.failing.add('Tasks.md');
+  const result = await applyChangeSet(record, host);
+  assert.deepEqual(result.paused, [{ id: 't1', reason: 'error' }, { id: 'm1', reason: 'dependency' }]);
+  assert.equal(host.split(host.files.get('00-Inbox/idea.md')!).fields?.tangrow_processed_at, undefined);
+  assert.equal(retryFailedItems(record), true);
+  assert.deepEqual((await applyChangeSet(record, host)).paused, []);
+  assert.equal(host.split(host.files.get('00-Inbox/idea.md')!).fields?.tangrow_processed_at, NOW);
+});
+
+test('undoing a list merge removes only its own entries', async () => {
+  const card = '---\ntangrow_kind: "card"\ntangrow_sources: ["[[A]]"]\n---\n# Card\n';
+  const host = new MemoryHost({ ...INITIAL, 'Cards/Merge.md': card });
+  const proposal: Proposal = {
+    id: 'p', taskId: 'connect-card', taskVersion: 1, createdAt: NOW, dropped: [],
+    revisions: { 'Cards/Merge.md': revisionOf(host, card), '00-Inbox/idea.md': revisionOf(host, INITIAL['00-Inbox/idea.md']) },
+    changes: [{ id: 'p1', kind: 'set-property', target: 'Cards/Merge.md', reason: 'r', sources: ['00-Inbox/idea.md'], confidence: 'high', key: 'tangrow_sources', value: ['[[A]]', '[[B]]'], merge: true }]
+  };
+  const record = prepareChangeSet(proposal, new Set(['p1']), { id: 'set-16', now: NOW, locale: 'en' });
+  await applyChangeSet(record, host);
+  assert.deepEqual(record.items.p1!.added, ['[[B]]']);
+  await host.processFrontMatter('Cards/Merge.md', (fields) => { (fields.tangrow_sources as string[]).push('[[C]]'); });
+  const undone = await undoChangeSet(readChangeSetRecord(JSON.parse(JSON.stringify(record)))!, host, Date.parse(NOW) + 1000);
+  assert.deepEqual(undone.undone, ['p1']);
+  assert.deepEqual(host.split(host.files.get('Cards/Merge.md')!).fields?.tangrow_sources, ['[[A]]', '[[C]]']);
 });

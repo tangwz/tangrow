@@ -81,6 +81,7 @@ interface WritePlan {
   run(): Promise<void>;
   previous?: ItemState['previous'];
   bare?: true;
+  added?: unknown[];
   inserted?: string;
 }
 
@@ -102,6 +103,10 @@ function matchesPrevious(fields: Record<string, unknown>, key: string, previous:
   return 'absent' in previous ? !(key in fields) : same(fields[key], previous.value);
 }
 
+function asList(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
+}
+
 function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown {
   if (!merge) return clone(value);
   const list = Array.isArray(existing) ? clone(existing) : existing === undefined || existing === null ? [] : [clone(existing)];
@@ -121,9 +126,13 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
     const { body, fields } = bodyOf(host, current);
     const next = { ...(fields ?? {}) };
     const previous: ItemState['previous'] = property.key in next ? { value: clone(next[property.key]) } : { absent: true };
+    const before = asList(next[property.key]);
+    const added = property.merge
+      ? asList(property.value).filter((entry, index, all) => !before.some((item) => same(item, entry)) && all.findIndex((other) => same(other, entry)) === index).map(clone)
+      : undefined;
     next[property.key] = mergedValue(next[property.key], property.value, property.merge);
     return {
-      predicted: revisionOfParts(next, body, current), previous, ...(fields ? {} : { bare: true as const }),
+      predicted: revisionOfParts(next, body, current), previous, ...(fields ? {} : { bare: true as const }), ...(added ? { added } : {}),
       run: () => host.processFrontMatter(change.target, (latest) => {
         // Checked inside the host's atomic update: a value changed since the revision check is never overwritten.
         if (!matchesPrevious(latest, property.key, previous)) throw new Conflict();
@@ -194,6 +203,12 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
       await pause('dependency');
       continue;
     }
+    // A capture is marked processed only after every other change derived from it in this set succeeded.
+    if (change.kind === 'mark-processed' && record.changes.some((other) => other !== change && other.kind !== 'mark-processed'
+      && other.sources.includes(change.target) && record.items[other.id]?.status !== 'done')) {
+      await pause('dependency');
+      continue;
+    }
     if (record.broken.includes(change.target)) { await pause('chain-broken'); continue; }
     if (change.kind === 'update-managed-block') { await pause('unsupported'); continue; }
 
@@ -245,6 +260,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     if (plan.predicted !== null) item.predicted = plan.predicted;
     if (plan.previous) item.previous = plan.previous;
     if (plan.bare) item.bare = true;
+    if (plan.added) item.added = plan.added;
     if (plan.inserted !== undefined) item.inserted = plan.inserted;
     await host.saveRecord(record);
     try { await plan.run(); }
@@ -328,18 +344,40 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       if (!previous) { await skip(); continue; }
       const parts = bodyOf(host, current);
       const fields = parts.fields ?? {};
-      if (resuming && matchesPrevious(fields, property.key, previous)) { await finish(); continue; }
-      const written = mergedValue('absent' in previous ? undefined : previous.value, property.value, property.merge);
-      if (!same(fields[property.key], written)) { await skip(); continue; }
+      // A list merge removes only the entries it added, so entries added later by the user stay.
+      // Returns the value to restore (`undefined` deletes the key), or null when undo no longer applies.
+      const restored = (latest: unknown): { value: unknown } | null => {
+        if (property.merge) {
+          const added = item.added ?? [];
+          const list = [...asList(latest)];
+          for (const entry of added) {
+            const at = list.findIndex((existing) => same(existing, entry));
+            if (at < 0) return null;
+            list.splice(at, 1);
+          }
+          if ('absent' in previous) return { value: list.length ? list : undefined };
+          return { value: same(list, asList(previous.value)) ? clone(previous.value) : list };
+        }
+        const written = mergedValue('absent' in previous ? undefined : previous.value, property.value, false);
+        if (!same(latest, written)) return null;
+        return { value: 'absent' in previous ? undefined : clone(previous.value) };
+      };
+      const alreadyUndone = property.merge
+        ? (item.added ?? []).every((entry) => !asList(fields[property.key]).some((existing) => same(existing, entry)))
+        : matchesPrevious(fields, property.key, previous);
+      if (resuming && alreadyUndone) { await finish(); continue; }
+      const target = restored(fields[property.key]);
+      if (!target) { await skip(); continue; }
       const remaining = Object.keys(fields).filter((key) => key !== property.key);
-      if (item.bare && 'absent' in previous && remaining.length === 0) {
+      if (item.bare && target.value === undefined && remaining.length === 0) {
         // The note had no properties before: drop the block entirely so the earlier text comes back.
         run = async () => { if (!await host.replace(change.target, current, parts.body)) throw new Conflict(); };
       } else {
         run = () => host.processFrontMatter(change.target, (latest) => {
-          if (!same(latest[property.key], written)) throw new Conflict();
-          if ('absent' in previous) delete latest[property.key];
-          else latest[property.key] = clone(previous.value);
+          const next = restored(latest[property.key]);
+          if (!next) throw new Conflict();
+          if (next.value === undefined) delete latest[property.key];
+          else latest[property.key] = next.value;
         });
       }
     } else {
