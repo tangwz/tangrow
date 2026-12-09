@@ -350,7 +350,8 @@ export class TangrowEngineReview extends ItemView {
     meta.createSpan({ text: new Date(stored.proposal.createdAt).toLocaleString(this.host.settings.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) });
     const t = this.ui.t.bind(this.ui);
     const number = this.ui.number.bind(this.ui);
-    meta.createSpan({ cls: 'tangrow-engine-usage', text: runUsageLabel(stored.usage, t, number) });
+    // External proposals never call a model, so there is no run usage to report (not even "unknown").
+    if (stored.proposal.source !== 'external') meta.createSpan({ cls: 'tangrow-engine-usage', text: runUsageLabel(stored.usage, t, number) });
     if (stored.usage?.costUsd !== undefined) {
       meta.createSpan({ cls: 'tangrow-engine-usage', text: reportedCostLabel(stored.usage.costUsd, this.host.settings.language) });
     }

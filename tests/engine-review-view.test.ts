@@ -225,6 +225,7 @@ test('external proposals explain rejected changes in the shared review pane', as
   await settle();
   assert.match(root.text, /External proposal/u);
   assert.match(root.text, /Rejected changes foreign · Property is outside the collaboration contract/u);
+  assert.doesNotMatch(root.text, /This run/u);
   assert.deepEqual(root.querySelectorAll('input.tangrow-engine-check').map((box) => box.dataset.changeId), ['journal', 'echo', 'prop']);
 });
 
