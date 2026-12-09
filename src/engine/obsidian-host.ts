@@ -131,9 +131,14 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     await this.app.fileManager.processFrontMatter(file, update);
   }
 
-  async trash(path: string): Promise<void> {
+  async trash(path: string, expected: string): Promise<boolean> {
     const file = this.file(path);
-    if (file) await this.app.vault.trash(file, false);
+    if (!file) return false;
+    // Same view of the content as read(): unsaved editor text counts, so a note being typed into is kept.
+    const state = await this.unsaved(file);
+    if ((state.view ? state.content : state.disk) !== expected) return false;
+    await this.app.vault.trash(file, false);
+    return true;
   }
 
   split(content: string): { fields: Record<string, unknown> | null; body: string } { return splitNote(content); }

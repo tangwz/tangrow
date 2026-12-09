@@ -20,6 +20,7 @@ function readItem(value: unknown): ItemState | null {
   if (value.undo !== undefined && !UNDO.includes(value.undo as UndoStatus)) return null;
   if (value.before !== undefined && value.before !== null && typeof value.before !== 'string') return null;
   if (value.added !== undefined && !Array.isArray(value.added)) return null;
+  if (value.seq !== undefined && !(typeof value.seq === 'number' && Number.isInteger(value.seq) && value.seq >= 0)) return null;
   if (!optionalString(value.predicted) || !optionalString(value.after) || !optionalString(value.fragment) || !optionalString(value.inserted)) return null;
   let previous: ItemState['previous'];
   if (value.previous !== undefined) {
@@ -37,6 +38,7 @@ function readItem(value: unknown): ItemState | null {
     ...(previous ? { previous } : {}),
     ...(value.bare === true ? { bare: true as const } : {}),
     ...(Array.isArray(value.added) ? { added: value.added as unknown[] } : {}),
+    ...(typeof value.seq === 'number' ? { seq: value.seq } : {}),
     ...(value.fragment !== undefined ? { fragment: value.fragment } : {}),
     ...(value.inserted !== undefined ? { inserted: value.inserted } : {}),
     ...(value.undo !== undefined ? { undo: value.undo as UndoStatus } : {})

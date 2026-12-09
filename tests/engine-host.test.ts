@@ -164,9 +164,17 @@ test('the host splits and serializes notes, trashes into the vault trash and cre
   await host.create('New/Deep/Note.md', 'Hi\n');
   assert.ok(app.vault.getAbstractFileByPath('New/Deep'));
   assert.equal(host.exists('New/Deep/Note.md'), true);
-  await host.trash('New/Deep/Note.md');
+  // Trash compares first: other content (on disk or in an unsaved editor) leaves the note alone.
+  assert.equal(await host.trash('New/Deep/Note.md', 'Something else\n'), false);
+  const created = app.vault.getAbstractFileByPath('New/Deep/Note.md') as MockFile;
+  const view = openEditor(app, created, 'Hi\n\nTyped after creation.\n');
+  assert.equal(await host.trash('New/Deep/Note.md', 'Hi\n'), false);
+  assert.deepEqual(app.vault.trashedPaths, []);
+  view.editor.setValue('Hi\n');
+  assert.equal(await host.trash('New/Deep/Note.md', 'Hi\n'), true);
   assert.deepEqual(app.vault.trashedPaths, [{ path: 'New/Deep/Note.md', system: false }]);
   assert.equal(host.exists('New/Deep/Note.md'), false);
+  assert.equal(await host.trash('New/Deep/Note.md', 'Hi\n'), false);
 });
 
 interface DepsOptions { canUse?: () => boolean; device?: string; now?: () => number; save?: (json: unknown) => void; failAt?: number }

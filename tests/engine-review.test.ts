@@ -91,7 +91,7 @@ test('run records keep in-flight change sets, drop finished ones after the undo 
   const now = Date.parse('2026-12-20T00:00:00.000Z');
   const record = (id: string, state: 'applying' | 'applied', appliedAt: string) => ({
     version: 1 as const, id, taskId: 'dev-echo', taskVersion: 1, appliedAt, state, broken: [],
-    changes: [changes[0]!], items: { journal: { status: 'done' as const, fragment: 'x' } }, chain: { [JOURNAL]: null }
+    changes: [changes[0]!], items: { journal: { status: 'done' as const, seq: 1, fragment: 'x' } }, chain: { [JOURNAL]: null }
   });
   const runs = readEngineRuns({
     version: 1, usage: { month: '2026-11', input: 5, output: 5 }, proposals: [stored(changes)],
@@ -109,7 +109,7 @@ test('run records keep in-flight change sets, drop finished ones after the undo 
   const paused = compactRecord({ ...runs.changeSets[1]!.record, items: { journal: { status: 'paused', pause: 'conflict' } } });
   assert.equal((paused.changes[0] as { body: string }).body, '# Today\n', 'a creation that never happened keeps its confirmed content');
   assert.deepEqual(compact.changes[0], { ...changes[0], fields: {}, body: '' });
-  assert.deepEqual(compact.items.journal, { status: 'done' });
+  assert.deepEqual(compact.items.journal, { status: 'done', seq: 1 }, 'completion order survives storage for undo');
   assert.equal(compactRecord(runs.changeSets[0]!.record), runs.changeSets[0]!.record, 'in-flight credentials keep their content');
   assert.deepEqual(readEngineRuns({ version: 2 }, now).proposals, []);
 });

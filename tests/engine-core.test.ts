@@ -8,7 +8,7 @@ import { buildProposal, type TaskSpec } from '../src/engine/registry';
 import { revisionOf } from '../src/engine/revision';
 import { closeSelection, defaultSelected, riskOf } from '../src/engine/risk';
 import type { Change, ChangeSetRecord, ContextPlan, EngineHost, Proposal } from '../src/engine/types';
-import { validateChanges } from '../src/engine/validate';
+import { linkPaths as engineLinkPaths, validateChanges } from '../src/engine/validate';
 import { connectionAnnotation } from '../src/knowledge-index';
 import { getFrontMatterInfo, parseYaml, stringifyYaml } from './obsidian-mock';
 
@@ -43,6 +43,7 @@ class MemoryHost implements EngineHost {
     return true;
   }
   async processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void): Promise<void> {
+    if (this.failing.delete(path)) throw new Error('disk busy');
     const content = this.files.get(path);
     if (content === undefined) throw new Error('missing');
     const { fields, body } = this.split(content);
@@ -54,11 +55,16 @@ class MemoryHost implements EngineHost {
     this.files.set(path, this.serialize(reordered, body));
     this.afterWrite?.(path);
   }
-  async trash(path: string): Promise<void> {
+  /** Runs right before a trash takes effect, to simulate an edit racing the undo. */
+  beforeTrash?: (path: string) => void;
+  async trash(path: string, expected: string): Promise<boolean> {
+    this.beforeTrash?.(path);
     const content = this.files.get(path);
     if (content === undefined) throw new Error('missing');
+    if (content !== expected) return false;
     this.trashed.set(path, content);
     this.files.delete(path);
+    return true;
   }
   split(content: string) {
     const info = getFrontMatterInfo(content);
@@ -482,4 +488,60 @@ test('an interrupted, unwritten item rechecks its sources before running', async
   host.files.set('00-Inbox/idea.md', `${INITIAL['00-Inbox/idea.md']}Changed while the plugin was closed.\n`);
   assert.deepEqual((await applyChangeSet(record, host)).paused, [{ id: 't1', reason: 'source-changed' }]);
   assert.equal(host.files.get('Tasks.md'), INITIAL['Tasks.md']);
+});
+
+test('undo leaves a created note alone when it is edited just before the trash', async () => {
+  const host = new MemoryHost(INITIAL);
+  const record = prepareChangeSet(fullProposal(host), new Set(['c1']), { id: 'set-18', now: NOW, locale: 'en' });
+  await applyChangeSet(record, host);
+  const created = record.changes.find((change) => change.id === 'c1')!.target;
+  host.beforeTrash = (path) => { host.files.set(path, `${host.files.get(path)!}user line\n`); };
+  const result = await undoChangeSet(record, host, Date.parse(NOW) + 1000);
+  assert.deepEqual(result.skipped, ['c1']);
+  assert.ok(host.files.get(created)!.endsWith('user line\n'));
+});
+
+const SOURCE = '00-Inbox/idea.md';
+function propertyProposal(host: MemoryHost, changes: Proposal['changes']): Proposal {
+  const revisions: Record<string, string | null> = {};
+  for (const change of changes) for (const path of [change.target, ...change.sources]) revisions[path] = revisionOf(host, host.files.get(path) ?? null);
+  return { id: 'p', taskId: 'connect-card', taskVersion: 1, createdAt: NOW, dropped: [], revisions, changes };
+}
+
+test('undo follows the order writes finished, so a retried write is undone first', async () => {
+  const card = '---\ntangrow_status: "original"\n---\n# Card\n';
+  const host = new MemoryHost({ ...INITIAL, 'Cards/Order.md': card });
+  const proposal = propertyProposal(host, [
+    { id: 'q1', kind: 'set-property', target: 'Cards/Order.md', reason: 'r', sources: [SOURCE], confidence: 'high', key: 'tangrow_status', value: 'first' },
+    { id: 'q2', kind: 'set-property', target: 'Cards/Order.md', reason: 'r', sources: [SOURCE], confidence: 'high', key: 'tangrow_status', value: 'second' }
+  ]);
+  const record = prepareChangeSet(proposal, new Set(['q1', 'q2']), { id: 'set-19', now: NOW, locale: 'en' });
+  host.failing.add('Cards/Order.md');
+  assert.deepEqual((await applyChangeSet(record, host)).paused, [{ id: 'q1', reason: 'error' }]);
+  assert.equal(retryFailedItems(record), true);
+  assert.deepEqual((await applyChangeSet(record, host)).paused, []);
+  assert.equal(host.split(host.files.get('Cards/Order.md')!).fields?.tangrow_status, 'first');
+  const reloaded = readChangeSetRecord(JSON.parse(JSON.stringify(record)))!;
+  assert.deepEqual((await undoChangeSet(reloaded, host, Date.parse(NOW) + 1000)).skipped, []);
+  assert.equal(host.split(host.files.get('Cards/Order.md')!).fields?.tangrow_status, 'original');
+});
+
+test('a source whose chain broke during this set counts as changed for later changes', async () => {
+  const host = new MemoryHost(INITIAL);
+  const proposal = propertyProposal(host, [
+    { id: 's1', kind: 'set-property', target: SOURCE, reason: 'r', sources: [SOURCE], confidence: 'high', key: 'tangrow_status', value: 'seen' },
+    { id: 's2', kind: 'set-property', target: 'Cards/Existing.md', reason: 'r', sources: [SOURCE], confidence: 'high', key: 'tangrow_status', value: 'linked' }
+  ]);
+  const record = prepareChangeSet(proposal, new Set(['s1', 's2']), { id: 'set-20', now: NOW, locale: 'en' });
+  host.afterWrite = (path) => {
+    if (path === SOURCE) { host.afterWrite = undefined; host.files.set(SOURCE, `${host.files.get(SOURCE)!}raced edit\n`); }
+  };
+  const result = await applyChangeSet(record, host);
+  assert.ok(record.broken.includes(SOURCE));
+  assert.deepEqual(result.paused, [{ id: 's2', reason: 'source-changed' }]);
+  assert.equal(host.files.get('Cards/Existing.md'), INITIAL['Cards/Existing.md']);
+});
+
+test('angle-bracket Markdown destinations with spaces are read as links', () => {
+  assert.deepEqual(engineLinkPaths('see [new](<Cards/New Note.md>) and [x](Cards/B.md "t") and [w](https://e.com)'), ['Cards/New Note.md', 'Cards/B.md']);
 });
