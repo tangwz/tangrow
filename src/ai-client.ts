@@ -1,5 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { AI_MODEL_PRESETS, type AiPrompt } from './ai';
+import type { ProviderUsage } from './engine/providers/types';
+import { anthropicUsage } from './engine/providers/usage';
 
 export interface AiConfig { apiKey: string; model: string }
 
@@ -82,7 +84,7 @@ export interface ClaudeRequest {
   effort: 'low' | 'medium';
   schema?: Record<string, unknown>;
 }
-export interface ClaudeReply { text: string; usage: { input: number; output: number } }
+export interface ClaudeReply { text: string; usage: ProviderUsage }
 
 const REPLY_ERROR_MESSAGES = {
   refusal: 'The assistant declined this request.',
@@ -92,7 +94,7 @@ const REPLY_ERROR_MESSAGES = {
 
 /** A reply that arrived but cannot be used. */
 export class ClaudeReplyError extends Error {
-  constructor(readonly code: keyof typeof REPLY_ERROR_MESSAGES) {
+  constructor(readonly code: keyof typeof REPLY_ERROR_MESSAGES, readonly usage?: ProviderUsage) {
     super(REPLY_ERROR_MESSAGES[code]);
     this.name = 'ClaudeReplyError';
   }
@@ -128,11 +130,12 @@ export async function sendClaudeRequest(config: AiConfig, request: ClaudeRequest
   }, { signal });
   if (onText) stream.on('text', (_delta, snapshot) => onText(snapshot));
   const message = await stream.finalMessage();
-  if (message.stop_reason === 'refusal') throw new ClaudeReplyError('refusal');
+  const usage = anthropicUsage(message.usage);
+  if (message.stop_reason === 'refusal') throw new ClaudeReplyError('refusal', usage);
   const text = message.content.flatMap((block) => block.type === 'text' ? [block.text] : []).join('').trim();
-  if (message.stop_reason === 'max_tokens') throw new ClaudeReplyError('truncated');
-  if (!text) throw new ClaudeReplyError('empty');
-  return { text, usage: { input: message.usage.input_tokens ?? 0, output: message.usage.output_tokens ?? 0 } };
+  if (message.stop_reason === 'max_tokens') throw new ClaudeReplyError('truncated', usage);
+  if (!text) throw new ClaudeReplyError('empty', usage);
+  return { text, usage };
 }
 
 export function isUnsupportedParameterError(error: unknown): boolean {

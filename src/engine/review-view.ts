@@ -10,6 +10,7 @@ import { initialSelection, insertionPreview, reviewItems, selectionScale, toggle
 import type { EngineRuntime } from './runtime';
 import type { StoredChangeSet, StoredProposal } from './runs';
 import type { Change, ChangeKind, EngineHost, PauseReason } from './types';
+import { monthlyUsageLabel, reportedCostLabel, runUsageLabel } from './usage-display';
 
 export const ENGINE_REVIEW_VIEW_TYPE = 'tangrow-engine-review';
 
@@ -240,8 +241,8 @@ export class TangrowEngineReview extends ItemView {
 
   private signature(): string {
     const engine = this.host.engine;
-    return JSON.stringify([engine.proposals().map((entry) => entry.proposal), engine.changeSets().map((entry) => entry.record),
-      engine.working, this.host.access.canUse(), this.host.settings.language]);
+    return JSON.stringify([engine.proposals().map((entry) => [entry.proposal, entry.usage]), engine.changeSets().map((entry) => entry.record),
+      engine.usage(), engine.working, this.host.access.canUse(), this.host.settings.language]);
   }
 
   render(): void {
@@ -310,9 +311,13 @@ export class TangrowEngineReview extends ItemView {
     const meta = summary.createDiv({ cls: 'tangrow-engine-meta' });
     meta.createSpan({ text: this.ui.t(TASK_LABELS[stored.proposal.taskId] ?? stored.proposal.taskId) });
     meta.createSpan({ text: new Date(stored.proposal.createdAt).toLocaleString(this.host.settings.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) });
-    if (stored.usage) meta.createSpan({ text: this.ui.t('This run · {input} in, {output} out tokens', { input: this.ui.number(stored.usage.input), output: this.ui.number(stored.usage.output) }) });
-    const month = this.host.engine.usage();
-    meta.createSpan({ text: this.ui.t('This month · {total} tokens', { total: this.ui.number(month.input + month.output) }) });
+    const t = this.ui.t.bind(this.ui);
+    const number = this.ui.number.bind(this.ui);
+    meta.createSpan({ cls: 'tangrow-engine-usage', text: runUsageLabel(stored.usage, t, number) });
+    if (stored.usage?.costUsd !== undefined) {
+      meta.createSpan({ cls: 'tangrow-engine-usage', text: reportedCostLabel(stored.usage.costUsd, this.host.settings.language) });
+    }
+    meta.createSpan({ cls: 'tangrow-engine-usage', text: monthlyUsageLabel(this.host.engine.usage(), t, number) });
 
     if (expired) this.notice(root, 'clock', 'This proposal is more than 7 days old and has expired. Run the task again for a fresh one.');
     if (items.some((item) => item.suspicious)) this.notice(root, 'shield-alert', 'A source contains text that looks like instructions to the model. Changes based on it start unchecked; check them yourself before applying.');

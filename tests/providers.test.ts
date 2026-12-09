@@ -4,7 +4,7 @@ import { AnthropicProvider } from '../src/engine/providers/anthropic';
 import { createProvider } from '../src/engine/providers/factory';
 import { OpenAiCompatibleProvider, rejectsJsonSchema, validateEndpoint, type HttpRequest, type HttpResponse, type OpenAiCompatibleOptions } from '../src/engine/providers/openai-compatible';
 import { PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecretId, readProviderModel } from '../src/engine/providers/presets';
-import { ProviderError, type GenerateRequest, type ProviderErrorCode } from '../src/engine/providers/types';
+import { ProviderError, type GenerateRequest, type ProviderErrorCode, type ProviderUsage } from '../src/engine/providers/types';
 
 const schema = {
   type: 'object', additionalProperties: false, required: ['title', 'tags'],
@@ -16,8 +16,8 @@ function request(overrides: Partial<GenerateRequest> = {}): GenerateRequest {
   return { system: 'Sort the capture.', messages: [{ role: 'user', content: 'Call Ana on Friday' }], schema, maxTokens: 500, signal: new AbortController().signal, ...overrides };
 }
 
-function completion(content: string, extra: object = {}): HttpResponse {
-  return { status: 200, text: JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop', ...extra }], usage: { prompt_tokens: 12, completion_tokens: 7 } }) };
+function completion(content: string, extra: object = {}, usage: unknown = { prompt_tokens: 12, completion_tokens: 7 }): HttpResponse {
+  return { status: 200, text: JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop', ...extra }], usage }) };
 }
 
 function stubTransport(...responses: (HttpResponse | Error | ((request: HttpRequest) => HttpResponse | Promise<HttpResponse>))[]) {
@@ -54,6 +54,19 @@ test('both adapters return the same result shape for the same stand-in reply', a
   assert.deepEqual(await compatible.generate(request()), expected);
   assert.equal(anthropic.id, 'anthropic');
   assert.equal(compatible.id, 'openai-compatible');
+});
+
+test('OpenAI-compatible usage distinguishes omitted and invalid counts from a reported zero', async () => {
+  const text = JSON.stringify(answer);
+  const cases = [
+    [null, { input: 0, output: 0, inputReported: false, outputReported: false }],
+    [{ prompt_tokens: 0 }, { input: 0, output: 0, outputReported: false }],
+    [{ prompt_tokens: -1, completion_tokens: 3.5 }, { input: 0, output: 0, inputReported: false, outputReported: false }],
+  ] as const;
+  for (const [rawUsage, usage] of cases) {
+    const { transport } = stubTransport(completion(text, {}, rawUsage));
+    assert.deepEqual((await openAi({ transport }).generate(request())).usage, usage);
+  }
 });
 
 test('the Anthropic adapter passes the conversation, schema and effort to the SDK call and reports progress', async () => {
@@ -178,15 +191,46 @@ test('aborting discards a pending OpenAI-compatible result without waiting for t
   let finish!: (response: HttpResponse) => void;
   const { transport } = stubTransport(() => new Promise<HttpResponse>((resolve) => { finish = resolve; }));
   const controller = new AbortController();
-  const pending = openAi({ transport }).generate(request({ signal: controller.signal }));
+  const recorded: ProviderUsage[] = [];
+  const onUsage = (usage: ProviderUsage) => recorded.push(usage);
+  const pending = openAi({ transport }).generate(request({ signal: controller.signal, onUsage }));
   await new Promise((resolve) => setImmediate(resolve));
   controller.abort();
   await rejectsWith(pending, 'aborted');
+  assert.deepEqual(recorded, []);
   finish(completion(JSON.stringify(answer)));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(recorded, [{ input: 12, output: 7 }]);
 
   const before = stubTransport(completion('{}'));
-  await rejectsWith(openAi({ transport: before.transport }).generate(request({ signal: AbortSignal.abort() })), 'aborted');
+  await rejectsWith(openAi({ transport: before.transport }).generate(request({ signal: AbortSignal.abort(), onUsage })), 'aborted');
   assert.equal(before.sent.length, 0);
+  assert.equal(recorded.length, 1);
+});
+
+test('completed replies report usage even when the structured output is unusable', async () => {
+  const anthropic = new AnthropicProvider({ apiKey: 'test-key', model: 'claude-opus-5-5', send: async () => ({ text: 'invalid', usage: { input: 20, output: 3 } }) });
+  const { transport } = stubTransport(completion('invalid'));
+  const recorded: ProviderUsage[] = [];
+  for (const provider of [anthropic, openAi({ transport })]) {
+    await rejectsWith(provider.generate(request({ onUsage: (usage) => recorded.push(usage) })), 'invalid-output');
+  }
+  assert.deepEqual(recorded, [{ input: 20, output: 3 }, { input: 12, output: 7 }]);
+});
+
+test('a logical abort stops the JSON mode fallback before the second request', async () => {
+  let finish!: (response: HttpResponse) => void;
+  const { transport, sent } = stubTransport(() => new Promise<HttpResponse>((resolve) => { finish = resolve; }));
+  const controller = new AbortController();
+  const recorded: ProviderUsage[] = [];
+  const pending = openAi({ transport }).generate(request({ signal: controller.signal, onUsage: (usage) => recorded.push(usage) }));
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort();
+  await rejectsWith(pending, 'aborted');
+  finish({ status: 400, text: 'response_format json_schema not supported' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.length, 1);
+  assert.deepEqual(recorded, []);
 });
 
 function intercept(t: TestContext, respond: () => Response): void {

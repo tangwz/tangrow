@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { buildSuggestionPrompt, DEFAULT_AI_MODEL } from '../src/ai';
-import { runPrompt } from '../src/ai-client';
+import { runPrompt, sendClaudeRequest } from '../src/ai-client';
+import { AnthropicProvider } from '../src/engine/providers/anthropic';
+import type { ProviderUsage } from '../src/engine/providers/types';
 
 const prompt = buildSuggestionPrompt('Call Ana on Friday', [], 'en', '2026-11-30');
 const format = { type: 'json_schema', schema: prompt.schema };
@@ -45,18 +47,49 @@ function apiError(status: number, type: string, message: string): Response {
   return Response.json({ type: 'error', error: { type, message }, request_id: 'req_test' }, { status });
 }
 
-function messageResponse(model: string): Response {
+function messageResponse(model: string, inputUsage: object = { input_tokens: 8, output_tokens: 0 }, outputUsage: object = { output_tokens: 24 }, stopReason = 'end_turn'): Response {
   const events = [
-    { type: 'message_start', message: { id: 'msg_test', type: 'message', role: 'assistant', model, content: [], stop_reason: null, usage: { input_tokens: 8, output_tokens: 0 } } },
+    { type: 'message_start', message: { id: 'msg_test', type: 'message', role: 'assistant', model, content: [], stop_reason: null, usage: inputUsage } },
     { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
     { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: reply } },
     { type: 'content_block_stop', index: 0 },
-    { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 24 } },
+    { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: outputUsage },
     { type: 'message_stop' }
   ];
   const body = events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
   return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
 }
+
+test('Anthropic streaming replies preserve missing token counts alongside a reported zero', async (t) => {
+  intercept(t, () => messageResponse(DEFAULT_AI_MODEL, { cache_read_input_tokens: 10 }, { output_tokens: 0 }));
+  const result = await sendClaudeRequest(
+    { model: DEFAULT_AI_MODEL, apiKey: fixtureKey },
+    { system: prompt.system, messages: [{ role: 'user', content: prompt.user }], maxTokens: prompt.maxTokens, effort: prompt.effort }
+  );
+  assert.deepEqual(result, { text: reply, usage: { input: 0, output: 0, inputReported: false } });
+});
+
+test('Anthropic streaming usage includes cache writes and reads in total input', async (t) => {
+  intercept(t, () => messageResponse(DEFAULT_AI_MODEL, {
+    input_tokens: 3, cache_creation_input_tokens: 20, cache_read_input_tokens: 2000
+  }, { output_tokens: 7 }));
+  const result = await sendClaudeRequest(
+    { model: DEFAULT_AI_MODEL, apiKey: fixtureKey },
+    { system: prompt.system, messages: [{ role: 'user', content: prompt.user }], maxTokens: prompt.maxTokens, effort: prompt.effort }
+  );
+  assert.deepEqual(result.usage, { input: 2023, output: 7 });
+});
+
+test('Anthropic usage from a completed refusal reaches the adapter caller', async (t) => {
+  intercept(t, () => messageResponse(DEFAULT_AI_MODEL, { input_tokens: 8 }, { output_tokens: 2 }, 'refusal'));
+  const provider = new AnthropicProvider({ model: DEFAULT_AI_MODEL, apiKey: fixtureKey });
+  const recorded: ProviderUsage[] = [];
+  await assert.rejects(provider.generate({
+    system: prompt.system, messages: [{ role: 'user', content: prompt.user }], maxTokens: prompt.maxTokens,
+    schema: prompt.schema ?? {}, signal: new AbortController().signal, onUsage: (usage) => recorded.push(usage)
+  }), { code: 'invalid-output', message: 'The assistant declined this request.' });
+  assert.deepEqual(recorded, [{ input: 8, output: 2 }]);
+});
 
 function baseMessage(model: string): object {
   return {

@@ -242,7 +242,7 @@ test('proposals and change sets round-trip through plugin data, and proposals ex
   const stored = await echoProposal(app, host, runtime);
   // A missing Journal is created first and the append depends on it.
   assert.deepEqual(stored.proposal.changes.map((change) => [change.id, change.kind, change.requires ?? []]), [['journal', 'create-note', []], ['echo', 'append-section', ['journal']]]);
-  assert.deepEqual(runtime.usage(), { month: '2026-12', input: 120, output: 30 });
+  assert.deepEqual(runtime.usage(), { runs: 1, input: 120, output: 30, costUsd: null, unknownRuns: 0 });
   const reloaded = new harness.EngineRuntime(deps(host, { now: () => now }));
   reloaded.load(JSON.parse(JSON.stringify(saved)));
   assert.deepEqual(reloaded.proposals(), runtime.proposals());
@@ -264,6 +264,133 @@ test('proposals and change sets round-trip through plugin data, and proposals ex
   tolerant.load(broken);
   assert.deepEqual(tolerant.proposals().map((entry) => entry.proposal.id), [stored.proposal.id]);
   assert.equal(tolerant.changeSets().length, 0);
+});
+
+test('usage records only accounting fields and groups completed runs across local month boundaries', async () => {
+  const { app, host } = setup();
+  let now = new Date(2026, 11, 31, 23, 59).getTime();
+  const december = now;
+  let saved: unknown;
+  const { runtime } = runtimeFor(host, { now: () => now, save: (json) => { saved = json; } });
+  app.vault.seedFile('Notes/Idea.md', '# Idea\n\nPrivate source text.\n');
+  const context = await harness.selectEchoContext(host, 'Notes/Idea.md', JOURNAL, () => ({ fields: {}, body: '' }));
+  const task = harness.createEchoTask(context);
+  const usage = { input: 9, output: 0, costUsd: 0.0004 };
+  await runtime.run({
+    task, plan: context.plan, usageContext: { provider: 'claude-code', tier: 'strong' },
+    provider: { id: 'claude-code', generate: async ({ onUsage }) => {
+      onUsage?.(usage);
+      return { json: echoReply(), usage };
+    } }
+  });
+  assert.deepEqual(runtime.usage(), { runs: 1, input: 9, output: 0, costUsd: 0.0004, unknownRuns: 0 });
+
+  now = new Date(2027, 0, 1).getTime();
+  assert.deepEqual(runtime.usage(), { runs: 0, input: null, output: null, costUsd: null, unknownRuns: 0 });
+  const emptyTask = { ...task, id: 'para-file' as const, toChanges: () => [] };
+  const run = (service: 'deepseek' | 'openai', usage: Awaited<ReturnType<Provider['generate']>>['usage']) => runtime.run({
+    task: emptyTask, plan: context.plan, usageContext: { provider: service, tier: 'fast' },
+    provider: { id: 'openai-compatible', generate: async () => ({ json: {}, usage }) }
+  });
+  assert.equal(await run('deepseek', { input: 0, output: 4, inputReported: false }), null);
+  assert.equal(await run('openai', { input: 2, output: 0, outputReported: false }), null);
+
+  const data = JSON.parse(JSON.stringify(saved));
+  assert.deepEqual(data.usageLedger, [
+    { at: december, provider: 'claude-code', tier: 'strong', taskId: 'dev-echo', input: 9, output: 0, costUsd: 0.0004 },
+    { at: now, provider: 'deepseek', tier: 'fast', taskId: 'para-file', input: null, output: 4, costUsd: null },
+    { at: now, provider: 'openai', tier: 'fast', taskId: 'para-file', input: 2, output: null, costUsd: null }
+  ]);
+  const reloaded = new harness.EngineRuntime(deps(host, { now: () => now }));
+  reloaded.load(data);
+  assert.deepEqual(reloaded.usage(), { runs: 2, input: 2, output: 4, costUsd: null, unknownRuns: 2 });
+  const summary = reloaded.usageSummary();
+  assert.deepEqual(summary.total, { runs: 3, input: 11, output: 4, costUsd: 0.0004, unknownRuns: 2 });
+  assert.deepEqual(summary.byProvider.map(({ key, input, output }) => [key, input, output]), [
+    ['claude-code', 9, 0], ['deepseek', null, 4], ['openai', 2, null]
+  ]);
+  assert.deepEqual(summary.byTask.map(({ key, runs }) => [key, runs]), [['dev-echo', 1], ['para-file', 2]]);
+  assert.deepEqual(summary.byDay.map(({ key, runs }) => [key, runs]), [['2027-01-01', 2], ['2026-12-31', 1]]);
+});
+
+test('usage loads old aggregates without inventing run metadata and tolerates missing ledger fields', async () => {
+  const { app, host } = setup();
+  const { runtime } = runtimeFor(host);
+  const stored = await echoProposal(app, host, runtime);
+  const { usageLedger: _ledger, ...old } = runtime.toJSON();
+  runtime.load({ ...old, usage: { month: '2026-12', input: 50, output: 0 }, proposals: [{ ...stored, usage: { output: 0 } }] });
+  assert.deepEqual(runtime.usage(), { runs: 0, input: 50, output: null, costUsd: null, unknownRuns: 0, legacyPartial: true });
+  assert.deepEqual(runtime.usageSummary().legacy, { month: '2026-12', runs: 0, input: 50, output: null, costUsd: null, unknownRuns: 0 });
+  assert.deepEqual(runtime.usageSummary().byProvider, []);
+  assert.deepEqual(runtime.proposal(stored.proposal.id)?.usage, { input: 0, inputReported: false, output: 0, outputReported: false });
+
+  runtime.load({ ...runtime.toJSON(), usageLedger: [
+    { at: NOW, taskId: 'Notes/Private.md', provider: 'https://example.test', tier: 'free text', input: -1, costUsd: Infinity, prompt: 'Private' },
+    { at: 9e16, input: 2 }, null
+  ] });
+  assert.deepEqual(runtime.toJSON().usageLedger, [{ at: NOW, provider: null, taskId: null, tier: null, input: null, output: null, costUsd: null }]);
+  assert.deepEqual(runtime.usageSummary().byTask.map(({ key, unknownRuns }) => [key, unknownRuns]), [['unknown', 1]]);
+});
+
+test('clearing usage persists while locked and preserves proposals and change sets', async () => {
+  const { app, host } = setup();
+  let saved: unknown;
+  let canUse = true;
+  const { runtime } = runtimeFor(host, { canUse: () => canUse, save: (json) => { saved = json; } });
+  const applied = await echoProposal(app, host, runtime);
+  await runtime.apply(applied.proposal.id, new Set(['journal', 'echo']));
+  const stored = await echoProposal(app, host, runtime);
+  runtime.load({ ...runtime.toJSON(), usage: { month: '2026-12', input: 3, output: 2 } });
+  const changes = runtime.changeSets();
+  canUse = false;
+  await runtime.clearUsage();
+  const reloaded = new harness.EngineRuntime(deps(host));
+  reloaded.load(saved);
+  assert.deepEqual(reloaded.toJSON().usageLedger, []);
+  assert.equal(reloaded.usageSummary().legacy, null);
+  assert.deepEqual(reloaded.proposal(stored.proposal.id), { ...stored, usage: null });
+  assert.deepEqual(reloaded.changeSets(), changes);
+});
+
+test('a failed clear restores usage and a later clear can retry', async () => {
+  const { app, host } = setup();
+  const { runtime } = runtimeFor(host, { failAt: 2 });
+  await echoProposal(app, host, runtime);
+  const before = runtime.toJSON();
+  await assert.rejects(runtime.clearUsage(), /Simulated settings write failure/u);
+  assert.deepEqual(runtime.toJSON(), before);
+  await runtime.clearUsage();
+  assert.deepEqual(runtime.toJSON(), { ...before, usageLedger: [], proposals: before.proposals.map((entry) => ({ ...entry, usage: null })) });
+});
+
+test('unsuccessful runs save reported usage exactly once, including a response received after cancellation', async () => {
+  const { app, host } = setup();
+  const { runtime, deps } = runtimeFor(host);
+  app.vault.seedFile('Notes/Idea.md', '# Idea\n');
+  const context = await harness.selectEchoContext(host, 'Notes/Idea.md', JOURNAL, () => ({ fields: {}, body: '' }));
+  const task = harness.createEchoTask(context);
+  const run = (generate: Provider['generate']) => runtime.run({ task, plan: context.plan, provider: { id: 'openai-compatible', generate } });
+  await assert.rejects(run(async () => { throw new Error('no model response'); }), /no model response/u);
+  assert.equal(deps.saves, 0);
+  await assert.rejects(run(async ({ onUsage }) => {
+    onUsage?.({ input: 6, output: 1 });
+    throw new Error('invalid result');
+  }), /invalid result/u);
+  assert.equal(runtime.usage().runs, 1);
+
+  let report: Parameters<Provider['generate']>[0]['onUsage'];
+  await assert.rejects(run(async ({ onUsage }) => {
+    report = onUsage;
+    throw new Error('request stopped');
+  }), /request stopped/u);
+  await runtime.clearUsage();
+  assert.ok(report);
+  report({ input: 0, output: 0, inputReported: false, outputReported: false });
+  report({ input: 3, output: 5 });
+  await runtime.whenIdle();
+  assert.deepEqual(runtime.usage(), { runs: 1, input: null, output: null, costUsd: null, unknownRuns: 1 });
+  assert.deepEqual(runtime.proposals(), []);
+  assert.equal(deps.saves, 3, 'invalid result, clear, and late report each save once');
 });
 
 test('an apply interrupted after a write resumes on startup without duplicates or a model call', async () => {
