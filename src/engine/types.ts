@@ -91,7 +91,7 @@ export type DropReason =
 
 export type ItemStatus = 'pending' | 'writing' | 'done' | 'paused';
 export type UndoStatus = 'pending' | 'writing' | 'done' | 'skipped';
-export type PauseReason = 'conflict' | 'dependency' | 'missing' | 'chain-broken' | 'unsupported' | 'error';
+export type PauseReason = 'conflict' | 'source-changed' | 'dependency' | 'missing' | 'chain-broken' | 'unsupported' | 'error';
 
 export interface ItemState {
   status: ItemStatus;
@@ -129,6 +129,8 @@ export interface ChangeSetRecord {
   chain: Record<string, string | null>;
   /** Files whose revision chain was broken during recovery. */
   broken: string[];
+  /** Revisions of every source the changes are based on, fixed at context selection. */
+  sources: Record<string, string | null>;
 }
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */

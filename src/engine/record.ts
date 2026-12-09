@@ -7,7 +7,7 @@ import type { ChangeSetRecord, ChangeSetState, ItemState, ItemStatus, PauseReaso
 const STATES: readonly ChangeSetState[] = ['applying', 'applied', 'undoing', 'undone'];
 const STATUSES: readonly ItemStatus[] = ['pending', 'writing', 'done', 'paused'];
 const UNDO: readonly UndoStatus[] = ['pending', 'writing', 'done', 'skipped'];
-const PAUSES: readonly PauseReason[] = ['conflict', 'dependency', 'missing', 'chain-broken', 'unsupported', 'error'];
+const PAUSES: readonly PauseReason[] = ['conflict', 'source-changed', 'dependency', 'missing', 'chain-broken', 'unsupported', 'error'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -60,9 +60,18 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
     chain[path] = revision;
   }
   if (!value.broken.every((path) => typeof path === 'string')) return null;
+  // Records written before source revisions were kept have no `sources`: they stay readable for recovery and undo,
+  // and any item whose source revision is unknown pauses as stale instead of running unchecked. That rule also
+  // covers records saved again after an upgrade, so no coverage check is needed here.
+  if (value.sources !== undefined && !isRecord(value.sources)) return null;
+  const sources: Record<string, string | null> = {};
+  for (const [path, revision] of Object.entries(value.sources ?? {})) {
+    if (revision !== null && typeof revision !== 'string') return null;
+    sources[path] = revision;
+  }
   if (changes.some((change) => !(change!.target in chain))) return null;
   return {
     version: 1, id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, appliedAt: value.appliedAt,
-    state: value.state as ChangeSetState, changes: changes as ChangeSetRecord['changes'], items, chain, broken: value.broken as string[]
+    state: value.state as ChangeSetState, changes: changes as ChangeSetRecord['changes'], items, chain, broken: value.broken as string[], sources
   };
 }
