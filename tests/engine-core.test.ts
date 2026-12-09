@@ -221,7 +221,7 @@ test('applying a change set writes every item once and chains revisions per file
   assert.equal(card.fields?.tangrow_id, 'card-1');
   assert.equal(card.fields?.tangrow_derivation_id, 'set-1');
   assert.deepEqual(card.fields?.tangrow_sources, ['[[idea]]']);
-  assert.match(host.files.get('Journal/2026-12-09.md')!, /Morning note\.\nDistilled \[\[Retries need ids\]\]\. <!-- tangrow:change:set-1.a1 -->\n\n## Log/u);
+  assert.match(host.files.get('Journal/2026-12-09.md')!, /Morning note\.\nDistilled \[\[Retries need ids\]\]\.\n<!-- tangrow:change:set-1.a1 -->\n\n## Log/u);
   const existing = host.files.get('Cards/Existing.md')!;
   const lines = existing.split('\n').filter((line) => line.startsWith('- '));
   assert.equal(lines.length, 2);
@@ -657,4 +657,38 @@ test('headings inside comments do not capture a section write, and nothing is ap
   assert.equal(task.body, '# Tasks\n\n- [ ] a\n- [ ] t\n```\n');
   assert.equal(removeInserted(task.body, task.inserted), '# Tasks\n\n- [ ] a\n```\n');
   assert.equal(appendLine('# Tasks\n\n- [ ] a <!-- tangrow:change:s.t -->\n', '- [ ] t').body, '# Tasks\n\n- [ ] a <!-- tangrow:change:s.t -->\n- [ ] t\n');
+});
+
+test('a block append keeps its last construct intact, and text that leaves a block open is rejected', async () => {
+  const host = new MemoryHost(INITIAL);
+  const proposal = buildProposal({
+    id: 'daily-review', version: 1, allowedChanges: ['append-section'],
+    buildPrompt: () => ({ system: '', messages: [], schema: {}, maxTokens: 1 }),
+    toChanges: () => [base('a1', 'append-section', 'Journal/2026-12-09.md', { heading: 'Review', text: 'Example:\n\n```js\nrun();\n```' })]
+  }, null, plan(host), validationHost(host), { id: 'proposal-fence', now: NOW });
+  const record = prepareChangeSet(proposal, new Set(['a1']), { id: 'set-21', now: NOW, locale: 'en' });
+  await applyChangeSet(record, host);
+  const journal = host.files.get('Journal/2026-12-09.md')!;
+  assert.match(journal, /run\(\);\n```\n<!-- tangrow:change:set-21\.a1 -->\n\n## Log/u);
+  assert.equal(appendToSection(journal, 'Log', 'X').body.endsWith('- 09:00 start\nX\n'), true);
+  await undoChangeSet(record, host, Date.parse(NOW) + 1000);
+  assert.equal(host.files.get('Journal/2026-12-09.md'), INITIAL['Journal/2026-12-09.md']);
+
+  const open = validateChanges([
+    base('fence', 'append-section', 'Journal/2026-12-09.md', { heading: 'Review', text: '```\nunclosed' }),
+    base('comment', 'append-section', 'Journal/2026-12-09.md', { heading: 'Review', text: 'note <!-- draft' }),
+    base('percent', 'add-task', 'Tasks.md', { text: 'Pay %% later' }),
+    base('reason', 'add-connection', 'Cards/Existing.md', { heading: 'Connections', link: '[[idea]]', relation: 'related', note: 'see <!--' }),
+    base('code', 'add-task', 'Tasks.md', { text: 'Use `<!--` in [[idea]]' })
+  ], plan(host), validationHost(host));
+  assert.deepEqual(open.changes.map((change) => change.id), ['code']);
+  assert.deepEqual(Object.fromEntries(open.dropped.map((item) => [item.id, item.reason])), { fence: 'malformed', comment: 'malformed', percent: 'malformed', reason: 'malformed' });
+});
+
+test('connections are written only under section titles the knowledge index reads relations from', () => {
+  const host = new MemoryHost(INITIAL);
+  const connection = (id: string, heading: string) => base(id, 'add-connection', 'Cards/Existing.md', { heading, link: '[[idea]]', relation: 'related', note: '' });
+  const result = validateChanges([connection('en', 'Connections'), connection('zh', '关联'), connection('other', 'Related ideas')], plan(host), validationHost(host));
+  assert.deepEqual(result.changes.map((change) => change.id), ['en', 'zh']);
+  assert.deepEqual(result.dropped.map((item) => [item.id, item.reason]), [['other', 'malformed']]);
 });

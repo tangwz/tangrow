@@ -2,7 +2,8 @@
 // every change must be whitelisted for the task and point only at context files or notes created by the same proposal.
 
 import { CHANGE_KINDS, type Change, type ChangeKind, type Confidence, type ContextPlan, type DropReason, type DroppedChange } from './types';
-import type { CardRelation } from '../knowledge-index';
+import { CONNECTION_HEADINGS, type CardRelation } from '../knowledge-index';
+import { leavesBlockOpen } from './markdown-edit';
 import { destinationAt, readMarkdownLinkTarget } from '../markdown-links';
 
 export interface ValidationHost {
@@ -69,6 +70,9 @@ function mergeable(value: unknown): boolean {
   return entries.length > 0 && entries.every((entry) => entry !== null && entry !== undefined);
 }
 
+/** Text written into an existing note must not leave a code fence or comment open over the rest of that note. */
+function closed(value: string): boolean { return !leavesBlockOpen(value); }
+
 /** Shape check: turns model-mapped values into typed changes or null. */
 export function readChange(value: unknown): Change | null {
   if (!isRecord(value) || !isSafeId(value.id) || !nonEmpty(value.target) || !text(value.reason)) return null;
@@ -87,14 +91,17 @@ export function readChange(value: unknown): Change | null {
       return isSafeId(value.objectId) && isRecord(value.fields) && text(value.body)
         ? { ...base, kind: 'create-note', objectId: value.objectId, fields: value.fields, body: value.body } : null;
     case 'append-section':
-      return heading(value.heading) && nonEmpty(value.text) ? { ...base, kind: 'append-section', heading: value.heading.trim(), text: value.text } : null;
+      return heading(value.heading) && nonEmpty(value.text) && closed(value.text)
+        ? { ...base, kind: 'append-section', heading: value.heading.trim(), text: value.text } : null;
     case 'add-connection':
-      return heading(value.heading) && noteLink(value.link) && RELATIONS.includes(value.relation as CardRelation) && text(value.note)
+      // Only sections the knowledge index reads relations from, so the relation and reason are not lost.
+      return heading(value.heading) && CONNECTION_HEADINGS.has(value.heading.trim().toLowerCase()) && noteLink(value.link)
+        && RELATIONS.includes(value.relation as CardRelation) && text(value.note) && closed(value.note)
         ? { ...base, kind: 'add-connection', heading: value.heading.trim(), link: value.link.trim(), relation: value.relation as CardRelation, note: value.note } : null;
     case 'add-task':
-      return nonEmpty(value.text) && !value.text.includes('\n') ? { ...base, kind: 'add-task', text: value.text } : null;
+      return nonEmpty(value.text) && !value.text.includes('\n') && closed(value.text) ? { ...base, kind: 'add-task', text: value.text } : null;
     case 'update-managed-block':
-      return text(value.content) ? { ...base, kind: 'update-managed-block', content: value.content } : null;
+      return text(value.content) && closed(value.content) ? { ...base, kind: 'update-managed-block', content: value.content } : null;
     case 'set-property':
       return text(value.key) && value.value !== undefined && (value.merge !== true || mergeable(value.value))
         ? { ...base, kind: 'set-property', key: value.key as `tangrow_${string}`, value: value.value, ...(value.merge === true ? { merge: true } : {}) } : null;

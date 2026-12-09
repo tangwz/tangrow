@@ -6,9 +6,14 @@ export function changeMarker(id: string): string {
   return `<!-- tangrow:change:${id} -->`;
 }
 
-/** Appends the marker to the last line so single-line tasks and connections keep their shape. */
-export function markedFragment(text: string, id: string): string {
-  return `${text.replace(/\s+$/u, '')} ${changeMarker(id)}`;
+/**
+ * Adds the change marker. Single-line tasks and connections keep it at the end of their line (reports read task
+ * receipts there); block text gets it on a line of its own, so it cannot break a closing fence, table row or other
+ * construct on the text's last line.
+ */
+export function markedFragment(text: string, id: string, block = false): string {
+  const trimmed = text.replace(/\s+$/u, '');
+  return block ? `${trimmed}\n${changeMarker(id)}` : `${trimmed} ${changeMarker(id)}`;
 }
 
 const RELATION_LABELS: Record<AddConnectionChange['relation'], { 'zh-CN': string; en: string }> = {
@@ -80,6 +85,11 @@ function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number
   });
   const open = comment as OpenComment | null;
   return { headings: found, openFrom: open ? open.from : fence ? (fence as { from: number }).from : null };
+}
+
+/** Text that leaves a code fence or comment open would hide everything written after it in the target note. */
+export function leavesBlockOpen(markdown: string): boolean {
+  return scan(markdown.split(/\r?\n/u)).openFrom !== null;
 }
 
 /** The lines before `at` (each with its newline) and the rest, so text inserted between them starts a line. */

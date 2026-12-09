@@ -74,7 +74,7 @@ flowchart LR
 | 上下文选择 | `src/engine/context.ts`、`src/engine/context-rules.ts`（已落地） | 基于知识索引、元数据快照和设置选择笔记；按第 5 节的「当前内容」读取正文，每个文件只读一次，并用同一次读取计算各来源与写入目标的修订摘要（存入 `ContextPlan` 透传至提案与运行记录）；第 9 节排除规则（被排除的笔记只发标题）；按任务优先级和 token 预算裁剪，放不下就报错；生成发送预览；逐份来源做疑似指令标记；把正文放进明确标记的数据区。`context-rules.ts` 含 `distill-cards`、`para-file` 的上下文规则 |
 | 知识索引 | `src/engine/knowledge-query.ts`（已落地） | 可查询的 `KnowledgeIndex`：复用 `src/knowledge-index.ts` 的解析，基于宿主注入的元数据快照，提供链接邻近（出入链、两跳）、共同来源、标题与关键词相近（英文词加中日韩字符二元组的 TF-IDF，无向量库）、未连接卡片、按 `tangrow_kind` 筛选、项目关联笔记；按文件增量更新，并报告就绪状态 |
 | 模型适配层 | `src/engine/providers/*.ts` | 统一的 `generate()` 接口；服务商差异、重试、取消、用量统计 |
-| 结果校验 | `src/engine/validate.ts` | JSON schema 校验；修改类变更项的目标、以及正文和属性中的链接，必须指向上下文中真实存在的文件，或指向同一提案中某个 `create-note` 将新建的路径（该项记为依赖这条新建）；`create-note` 的路径必须落在任务允许的目录内且当前不存在；`add-connection` 的目标必须恰好是一个笔记链接（wikilink 或相对 Markdown 链接，不接受纯文本路径、嵌入或网址）；`set-property` 合并列表时每个条目都不能为空；丢弃越权或不合格的变更项 |
+| 结果校验 | `src/engine/validate.ts` | JSON schema 校验；修改类变更项的目标、以及正文和属性中的链接，必须指向上下文中真实存在的文件，或指向同一提案中某个 `create-note` 将新建的路径（该项记为依赖这条新建）；`create-note` 的路径必须落在任务允许的目录内且当前不存在；`add-connection` 的目标必须恰好是一个笔记链接（wikilink 或相对 Markdown 链接，不接受纯文本路径、嵌入或网址），小节标题只能是知识索引读取关系的「关联 / 观点连接 / Connection(s)」；写进已有笔记的文本不能留下未闭合的代码块、HTML 注释或 `%%` 注释；`set-property` 合并列表时每个条目都不能为空；丢弃越权或不合格的变更项 |
 | 提案界面 | `src/engine/review-view.ts` | 侧栏或模态中的变更清单，支持勾选、编辑、预览差异 |
 | 写入执行器 | `src/engine/apply.ts` | 只执行白名单写操作；修订核对；恢复凭据；与持久化协调器串行 |
 | 运行记录 | 插件数据中独立的版本化记录 | 进行中的运行、待确认提案、变更集凭据、主题百科编译状态 |
@@ -148,7 +148,7 @@ interface TaskSpec<Output> {
    写入成功后登记该项已完成，并把登记的修订作为同一文件下一项的预期修订（第 5 节）。
 3. 中断后从运行记录恢复：先读实际文件核对身份，再补齐未完成项。**恢复过程不调用模型、不重新读取源文生成内容**，只使用已固定的内容。写入与登记之间可能中断，所以每类写操作都能识别自己已经写入的结果：
    - `create-note`：按产物携带的操作 ID 和对象 ID 识别（ZETTELKASTEN 7.2）。
-   - `append-section`、`add-connection`、`add-task`：追加内容带该变更项的稳定标记，沿用仓库既有的 HTML 注释格式（`<!-- tangrow:change:<id> -->`，会被 `markdown-stats.ts` 剥离、不计入字数）。来自速记的 `add-task` 不另写旧标记：`report-source.ts` 把任务行上的 `tangrow:change` 标记与手动处理的 `tangrow-capture` 标记同等识别为任务回执，以保留速记结果覆盖率统计。因此任务文本须以指向该速记的链接结尾（回执以标记前最后一个链接为来源），并由同一提案用列表合并的 `set-property` 把任务目标同时登记进速记的 `tangrow_capture_results` 和 `tangrow_capture_task_results`（与手动处理相同），按标记去重。落地 `add-connection` 时，`knowledge-index.ts` 的 `connectionAnnotation` 须先剥离行尾的 Tangrow HTML 注释，避免标记混入理由或破坏无理由连接的关系词解析。
+   - `append-section`、`add-connection`、`add-task`：追加内容带该变更项的稳定标记，沿用仓库既有的 HTML 注释格式（`<!-- tangrow:change:<id> -->`，会被 `markdown-stats.ts` 剥离、不计入字数；单行的任务和连接把标记放在行尾，`append-section` 的块内容把标记另起一行，避免破坏末尾的代码块围栏或表格）。来自速记的 `add-task` 不另写旧标记：`report-source.ts` 把任务行上的 `tangrow:change` 标记与手动处理的 `tangrow-capture` 标记同等识别为任务回执，以保留速记结果覆盖率统计。因此任务文本须以指向该速记的链接结尾（回执以标记前最后一个链接为来源），并由同一提案用列表合并的 `set-property` 把任务目标同时登记进速记的 `tangrow_capture_results` 和 `tangrow_capture_task_results`（与手动处理相同），按标记去重。落地 `add-connection` 时，`knowledge-index.ts` 的 `connectionAnnotation` 须先剥离行尾的 Tangrow HTML 注释，避免标记混入理由或破坏无理由连接的关系词解析。
    - `set-property`：标量属性值已等于目标值，或列表属性已包含本次合并写入的项（保留既有项与顺序，见第 5 节），即视为完成。
    - `mark-processed`：`tangrow_processed_at` 已等于凭据中固定的处理时间戳（或已存在有效处理时间）即视为完成。
    - `update-managed-block`：起始标记中记录的内容摘要已等于本次内容即视为完成。

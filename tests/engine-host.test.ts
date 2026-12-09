@@ -107,7 +107,7 @@ test('the host reads the unsaved editor buffer first and keeps context and execu
   const result = await runtime.apply(stored.proposal.id, new Set(['echo']));
   assert.deepEqual(result.summary, { done: ['echo'], paused: [] });
   assert.equal(journal.content, '# 2026-12-09\n', 'unsaved Journal is written through the editor, not disk');
-  assert.match(journalView.editor.getValue(), /Morning notes\.\n\n## Echo\n\nThe main point, echoed\. <!-- tangrow:change:/u);
+  assert.match(journalView.editor.getValue(), /Morning notes\.\n\n## Echo\n\nThe main point, echoed\.\n<!-- tangrow:change:/u);
   const undo = await runtime.undo(result.changeSetId);
   assert.deepEqual(undo, { undone: ['echo'], skipped: [] });
   assert.equal(journalView.editor.getValue(), '# 2026-12-09\n\nMorning notes.\n');
