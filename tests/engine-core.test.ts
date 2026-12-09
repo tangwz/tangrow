@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyChangeSet, canUndo, ChangeSetError, prepareChangeSet, undoChangeSet, UNDO_WINDOW_MS } from '../src/engine/apply';
+import { applyChangeSet, canUndo, ChangeSetError, prepareChangeSet, retryFailedItems, undoChangeSet, UNDO_WINDOW_MS } from '../src/engine/apply';
 import { looksLikeInstructions } from '../src/engine/injection';
 import { appendToSection, removeInserted } from '../src/engine/markdown-edit';
 import { readChangeSetRecord } from '../src/engine/record';
@@ -33,7 +33,10 @@ class MemoryHost implements EngineHost {
     this.files.set(path, content);
     this.afterWrite?.(path);
   }
+  /** Paths whose next write fails with a transient error. */
+  failing = new Set<string>();
   async replace(path: string, expected: string, next: string): Promise<boolean> {
+    if (this.failing.delete(path)) throw new Error('disk busy');
     if (this.files.get(path) !== expected) return false;
     this.files.set(path, next);
     this.afterWrite?.(path);
@@ -307,8 +310,10 @@ test('undo reverts only untouched writes, newest first, and is resumable', async
   host.crashAtSave = -1;
   const resumed = readChangeSetRecord(JSON.parse(JSON.stringify(host.saved.at(-1))))!;
   const result = await undoChangeSet(resumed, host, now);
-  assert.deepEqual(result.skipped, ['t1']);
-  assert.deepEqual(result.undone.sort(), ['a1', 'c1', 'k1', 'k2', 'm1', 'p1']);
+  // The user's own task line elsewhere in the file does not block undoing the engine's line.
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(result.undone.sort(), ['a1', 'c1', 'k1', 'k2', 'm1', 'p1', 't1']);
+  assert.equal(host.files.get('Tasks.md'), `${before.get('Tasks.md')}- [ ] user added later\n`);
   assert.equal(host.files.has('Cards/Retries need ids.md'), false);
   assert.ok(host.trashed.has('Cards/Retries need ids.md'));
   for (const path of ['Journal/2026-12-09.md', 'Cards/Existing.md']) assert.equal(host.files.get(path), before.get(path), path);
@@ -328,6 +333,10 @@ test('persisted records reject anything malformed', () => {
   assert.equal(readChangeSetRecord({ ...record, items: { ...record.items, p1: { status: 'exploded' } } }), null);
   assert.equal(readChangeSetRecord({ ...record, changes: [...record.changes, { id: 'x', kind: 'delete-note' }] }), null);
   assert.equal(readChangeSetRecord({ ...record, chain: {} }), null);
+  const { sources: _omitted, ...legacy } = JSON.parse(JSON.stringify(record)) as ChangeSetRecord;
+  const upgraded = readChangeSetRecord(legacy);
+  assert.ok(upgraded, 'records without source revisions stay readable');
+  assert.deepEqual(upgraded.sources, {});
 });
 
 test('undo restores notes without properties and new sections exactly', async () => {
@@ -368,7 +377,7 @@ test('new notes that link to each other are all created', async () => {
   ];
   const result = validateChanges(raw, plan(host), validationHost(host));
   assert.deepEqual(result.changes.map((change) => change.requires), [['c2'], ['c1']]);
-  const proposal: Proposal = { id: 'p', taskId: 'distill-cards', taskVersion: 1, createdAt: NOW, changes: result.changes, revisions: {}, dropped: [] };
+  const proposal: Proposal = { id: 'p', taskId: 'distill-cards', taskVersion: 1, createdAt: NOW, changes: result.changes, revisions: { '00-Inbox/idea.md': revisionOf(host, host.files.get('00-Inbox/idea.md')!) }, dropped: [] };
   const record = prepareChangeSet(proposal, new Set(['c1', 'c2']), { id: 'set-10', now: NOW, locale: 'en' });
   assert.deepEqual((await applyChangeSet(record, host)).done, ['c1', 'c2']);
 });
@@ -378,4 +387,50 @@ test('selection closes prerequisites transitively in both directions', () => {
   const chain = [make('A', ['B']), make('B', ['C']), make('C')];
   assert.deepEqual([...closeSelection(chain, new Set(), { id: 'A', on: true })].sort(), ['A', 'B', 'C']);
   assert.deepEqual([...closeSelection(chain, new Set(['A', 'B', 'C']), { id: 'C', on: false })], []);
+});
+
+test('a source edited after context selection pauses the changes based on it', async () => {
+  const host = new MemoryHost(INITIAL);
+  const proposal = fullProposal(host);
+  host.files.set('00-Inbox/idea.md', `${INITIAL['00-Inbox/idea.md']}Actually, ids are not enough.\n`);
+  const record = prepareChangeSet(proposal, new Set(['k2', 't1']), { id: 'set-11', now: NOW, locale: 'en' });
+  const result = await applyChangeSet(record, host);
+  assert.deepEqual(result.paused, [{ id: 'k2', reason: 'source-changed' }, { id: 't1', reason: 'source-changed' }]);
+  assert.equal(host.files.get('Cards/Existing.md'), INITIAL['Cards/Existing.md']);
+  assert.equal(host.files.get('Tasks.md'), INITIAL['Tasks.md']);
+});
+
+test('the change set marking its own source processed last is not treated as a stale source', async () => {
+  const host = new MemoryHost(INITIAL);
+  const proposal = fullProposal(host);
+  const record = prepareChangeSet(proposal, new Set(['t1', 'm1']), { id: 'set-12', now: NOW, locale: 'en' });
+  assert.deepEqual((await applyChangeSet(record, host)).paused, []);
+});
+
+test('a transient write error can be retried from the fixed content', async () => {
+  const host = new MemoryHost(INITIAL);
+  const proposal = fullProposal(host);
+  const record = prepareChangeSet(proposal, new Set(['k2', 't1']), { id: 'set-13', now: NOW, locale: 'en' });
+  host.failing.add('Tasks.md');
+  const first = await applyChangeSet(record, host);
+  assert.deepEqual(first.paused, [{ id: 't1', reason: 'error' }]);
+  assert.equal(record.state, 'applied');
+  assert.equal(retryFailedItems(record), true);
+  const again = readChangeSetRecord(JSON.parse(JSON.stringify(record)))!;
+  const second = await applyChangeSet(again, host);
+  assert.deepEqual(second.paused, []);
+  assert.equal(host.files.get('Tasks.md')!.split('tangrow:change:set-13.t1').length - 1, 1);
+  assert.equal(retryFailedItems(again), false);
+});
+
+test('a record without source revisions pauses unstarted items instead of running them unchecked', async () => {
+  const host = new MemoryHost(INITIAL);
+  const proposal = fullProposal(host);
+  const record = prepareChangeSet(proposal, new Set(['t1']), { id: 'set-14', now: NOW, locale: 'en' });
+  const { sources: _omitted, ...legacy } = JSON.parse(JSON.stringify(record)) as ChangeSetRecord;
+  const upgraded = readChangeSetRecord(legacy)!;
+  assert.deepEqual((await applyChangeSet(upgraded, host)).paused, [{ id: 't1', reason: 'source-changed' }]);
+  // Saved again after the upgrade, it still reads back.
+  assert.ok(readChangeSetRecord(JSON.parse(JSON.stringify(upgraded))));
+  assert.equal(host.files.get('Tasks.md'), INITIAL['Tasks.md']);
 });
