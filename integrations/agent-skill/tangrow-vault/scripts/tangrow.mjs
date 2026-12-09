@@ -229,6 +229,15 @@ class Vault {
     return target;
   }
 
+  /** The vault-relative path a write to `relative` really lands on, after following links in the parts that exist. */
+  async resolved(relative) {
+    const target = await this.abs(relative);
+    let probe = target;
+    while (!(await exists(probe))) probe = path.dirname(probe);
+    const real = path.join(await fs.realpath(probe), path.relative(probe, target));
+    return path.relative(this.real, real).split(path.sep).join('/');
+  }
+
   async read(relative) { return fs.readFile(await this.abs(relative), 'utf8'); }
 
   /** Every Markdown file outside hidden folders, with its size. Links are not followed. */
@@ -301,9 +310,19 @@ function excluded(settings) {
   return (relative) => within(relative, settings.archiveFolder) || within(relative, settings.supportFolder);
 }
 
-function writableFolder(settings, folder, name) {
-  if (excluded(settings)(folder)) throw new Failure('config_conflict', `The ${name} folder is inside the archive or companion folder. Fix the folder settings in Tangrow.`);
-  return folder;
+/**
+ * Refuses a write target inside the archive, the companion folder or a hidden folder, checked both
+ * as written and after following links, so a linked folder cannot smuggle writes into them.
+ */
+async function assertWritable(vault, settings, relative, message) {
+  const skip = excluded(settings);
+  const real = await vault.resolved(relative);
+  if (skip(relative) || skip(real) || real.split('/').some((part) => part.startsWith('.'))) throw new Failure('config_conflict', message);
+  return relative;
+}
+
+function writableFolder(vault, settings, folder, name) {
+  return assertWritable(vault, settings, folder, `The ${name} folder is inside the archive, companion or a hidden folder. Fix the folder settings in Tangrow.`);
 }
 
 // ---------- PARA entities (same rules as src/report-metrics.ts collectReportEntities) ----------
@@ -419,6 +438,33 @@ async function plannedPath(vault, folder, title) {
   throw new Failure('exists', `Too many notes named ${title}.`);
 }
 
+const LOCK_WAIT_MS = 5000;
+const LOCK_STALE_MS = 30000;
+
+/**
+ * Holds a lock file next to `target` while `work` runs, so two runs of this script (several tasks
+ * from one message, or two agents) never replace each other's copy of the same note. A lock older
+ * than LOCK_STALE_MS is left over from a crashed run and is taken over.
+ */
+async function withLock(target, work) {
+  const lock = path.join(path.dirname(target), `.${path.basename(target)}.tangrow-lock`);
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      await fs.writeFile(lock, String(process.pid), { flag: 'wx' });
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const stat = await fs.stat(lock).catch(() => null);
+      if (stat && Date.now() - stat.mtimeMs > LOCK_STALE_MS) { await fs.rm(lock, { force: true }); continue; }
+      if (Date.now() > deadline) return null;
+      await new Promise((resolve) => setTimeout(resolve, 50 + Math.floor(Math.random() * 100)));
+    }
+  }
+  try { return { value: await work() }; }
+  finally { await fs.rm(lock, { force: true }); }
+}
+
 /**
  * Appends to an existing note without touching what is already there. The note is re-read just
  * before the swap; if it changed in the meantime (Obsidian or a sync client wrote to it), the
@@ -426,6 +472,12 @@ async function plannedPath(vault, folder, title) {
  */
 async function appendToNote(vault, relative, transform) {
   const target = await vault.abs(relative);
+  const held = await withLock(target, () => appendUnlocked(target, relative, transform));
+  if (!held) throw new Failure('busy', `${relative} is being updated by another run. Try again later, or keep the item as a capture.`);
+  return held.value;
+}
+
+async function appendUnlocked(target, relative, transform) {
   for (let attempt = 0; attempt < 3; attempt++) {
     let stat;
     try { stat = await fs.lstat(target); }
@@ -509,7 +561,7 @@ const COMMANDS = {
     if (body.length > MAX_TEXT) throw new Failure('invalid', 'This message is too long for one capture.');
     const ctx = await context(options, env);
     const { vault, settings } = ctx;
-    const folder = writableFolder(settings, settings.inboxFolder, 'inbox');
+    const folder = await writableFolder(vault, settings, settings.inboxFolder, 'inbox');
     const existing = await existingFor(vault, id, 'capture');
     if (existing) return { created: false, kind: 'capture', path: existing.path };
     const time = zoned(ctx.now, ctx.timeZone);
@@ -526,7 +578,7 @@ const COMMANDS = {
     const ctx = await context(options, env);
     const { vault, settings } = ctx;
     const overview = settings.taskOverviewPath;
-    if (excluded(settings)(overview)) throw new Failure('config_conflict', 'The task overview is inside the archive or companion folder. Fix it in Tangrow settings.');
+    await assertWritable(vault, settings, overview, 'The task overview is inside the archive, companion or a hidden folder. Fix it in Tangrow settings.');
     const project = options.project ? await resolveEntity(vault, settings, 'project', options.project) : null;
     const area = options.area ? await resolveEntity(vault, settings, 'area', options.area) : null;
     const marker = `<!-- tangrow-agent:${uuidv5(`task:${id}`)} -->`;
@@ -551,11 +603,11 @@ const COMMANDS = {
     const body = String(await readBody(options, stdin));
     const ctx = await context(options, env);
     const { vault, settings } = ctx;
-    const root = writableFolder(settings, settings.projectFolder, 'project');
+    const root = await writableFolder(vault, settings, settings.projectFolder, 'project');
     const existing = await existingFor(vault, id, 'project');
     if (existing) return { created: false, kind: 'project', path: existing.path };
     const folder = `${root}/${name}`;
-    if (excluded(settings)(folder)) throw new Failure('config_conflict', 'That project folder would be inside the archive or companion folder.');
+    await assertWritable(vault, settings, folder, 'That project folder would be inside the archive, companion or a hidden folder.');
     // An empty folder is what an interrupted earlier attempt leaves behind; anything else is a real project.
     const reuse = await emptyFolder(await vault.abs(folder));
     if (!reuse && await exists(await vault.abs(folder))) throw new Failure('project_exists', `A project folder named ${name} already exists. Link to it instead of creating it again.`, { path: folder });

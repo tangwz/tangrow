@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -219,6 +219,52 @@ test('writes refuse folders that lead outside the vault or into the archive and 
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
   }
+});
+
+test('writes refuse links inside the vault that alias the archive, companion or config folders', () => {
+  const root = sampleVault();
+  try {
+    mkdirSync(join(root, 'Tangrow'), { recursive: true });
+    symlinkSync(join(root, 'Tangrow'), join(root, 'Inbox'));
+    assert.equal(run(root, ['capture', '--id', 'x1', '--text', 'x']).code, 'config_conflict');
+    assert.deepEqual(readdirSync(join(root, 'Tangrow')), []);
+    symlinkSync(join(root, '.obsidian'), join(root, 'Hidden'));
+    write(root, '.obsidian/Tasks.md', '# Tasks\n');
+    const data = join(root, '.obsidian', 'plugins', 'tangrow', 'data.json');
+    const json = JSON.parse(readFileSync(data, 'utf8'));
+    json.settings.taskOverviewPath = 'Hidden/Tasks.md';
+    writeFileSync(data, JSON.stringify(json));
+    assert.equal(run(root, ['add-task', '--id', 'x2', '--text', 'x']).code, 'config_conflict');
+    assert.equal(readFileSync(join(root, '.obsidian', 'Tasks.md'), 'utf8'), '# Tasks\n');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('concurrent add-task runs keep every line, and a stale lock from a crashed run is taken over', async () => {
+  const root = sampleVault();
+  try {
+    const runAsync = (id: string) => new Promise<Result>((resolve, reject) => {
+      const child = spawn(process.execPath, [SCRIPT, 'add-task', '--id', id, '--text', `Task ${id}`], {
+        env: { PATH: process.env.PATH ?? '', TANGROW_VAULT: root, TANGROW_TZ: 'Asia/Shanghai', TANGROW_NOW: NOW }
+      });
+      let out = '';
+      child.stdout.on('data', (chunk) => { out += chunk; });
+      child.on('error', reject);
+      child.on('close', () => { try { resolve(JSON.parse(out) as Result); } catch (error) { reject(error); } });
+    });
+    const ids = Array.from({ length: 8 }, (_, index) => `m-${index}#1`);
+    const results = await Promise.all(ids.map(runAsync));
+    assert.ok(results.every((result) => result.ok && result.created === true), JSON.stringify(results));
+    const content = readFileSync(join(root, 'Tasks.md'), 'utf8');
+    for (const id of ids) assert.ok(content.includes(`- [ ] Task ${id}`), `missing ${id}`);
+    assert.ok(!readdirSync(root).some((name) => name.includes('tangrow-lock') || name.includes('tangrow-tmp')));
+
+    const lock = join(root, '.Tasks.md.tangrow-lock');
+    writeFileSync(lock, '1');
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    assert.equal(run(root, ['add-task', '--id', 'after-crash', '--text', 'After crash']).created, true);
+    assert.ok(!existsSync(lock));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('usage errors explain the missing id and the vault', () => {
