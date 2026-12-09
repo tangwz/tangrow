@@ -108,6 +108,8 @@ export interface ItemState {
   bare?: true;
   /** Entries a list merge added (absent before), removed one by one on undo so later additions stay. */
   added?: unknown[];
+  /** Order in which items finished writing; undo runs in reverse of it. */
+  seq?: number;
   /** Fixed Markdown fragment for body changes, rendered when the change set was confirmed. */
   fragment?: string;
   /** Exact text inserted into the body for undo. */
@@ -143,8 +145,11 @@ export interface EngineHost {
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
   replace(path: string, expected: string, next: string): Promise<boolean>;
   processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void): Promise<void>;
-  /** Move to the vault trash (`.trash`), never a permanent delete. */
-  trash(path: string): Promise<void>;
+  /**
+   * Move to the vault trash (`.trash`), never a permanent delete, only if the file's content still equals
+   * `expected` at that moment. Returns false (and leaves the file) when it changed.
+   */
+  trash(path: string, expected: string): Promise<boolean>;
   split(content: string): { fields: Record<string, unknown> | null; body: string };
   serialize(fields: Record<string, unknown>, body: string): string;
   saveRecord(record: ChangeSetRecord): Promise<void>;
