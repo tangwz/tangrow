@@ -195,7 +195,7 @@ export class AiPanel {
       row.createSpan({ cls: 'tangrow-ai-mark', text: mark, attr: { 'aria-hidden': 'true' } });
       return row.createSpan({ text });
     };
-    const head = line('›', `${this.t(TASK_LABELS[run.task] ?? run.task)}  ${run.path ? '@' : ''}${run.name}`, 'muted');
+    const head = line('›', `${this.t(TASK_LABELS[run.task] ?? run.task)}  ${run.path ? '@' : ''}${run.name}`.trimEnd(), 'muted');
     if (run.path) head.setAttribute('title', run.path);
     if (run.notes !== undefined) line('✓', this.t('Read {count} notes · about {tokens} tokens', { count: run.notes, tokens: compactTokens(run.tokens ?? 0) }), 'done');
     else if (run.state === 'context') line('●', this.t('Choosing notes to send…'), 'active');
@@ -366,7 +366,8 @@ export class AiPanel {
   /** What a one-click task runs on, or null when the note it needs is not open. */
   private actionTarget(action: OrganizeAction, note: NoteFocus | null): { path: string | null; label: string; name: string; focus?: string; section?: string } | null {
     if (action.target === 'inbox') return { path: null, label: this.t('Inbox'), name: '' };
-    if (action.target === 'none') return { path: null, label: this.t(action.task === 'daily-review' ? 'Today' : action.label), name: '' };
+    // The run header already names the task; only the review adds what it covers.
+    if (action.target === 'none') return { path: null, label: action.task === 'daily-review' ? this.t('Today') : '', name: '' };
     if (!note || (action.target === 'card' && note.kind !== 'card')) return null;
     if (action.target === 'note' && note.focus) {
       return { path: note.path, label: this.t('{name} · selection', { name: note.name }), name: note.name, focus: note.focus, ...(note.section ? { section: note.section } : {}) };

@@ -333,6 +333,56 @@ test('the Wiki entry previews both sends and reopens a pending proposal without 
   dispose();
 });
 
+test('the panel\'s Wiki button runs the same compile through organize, reports its steps and records usage', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  const opened: string[] = [];
+  plugin.openEngineReview = async (id) => { if (id) opened.push(id); };
+  await assert.rejects(plugin.organize('wiki-compile', null), /No materials are waiting for the Wiki/u);
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  const original = app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === path.replace(/\.md$/u, '') ? original : null;
+  let calls = 0;
+  plugin.providerFactory = () => ({
+    id: 'anthropic', async generate() {
+      const json = calls++ === 0
+        ? { topics: [{ topicId: '', newTitle: 'Research methods', sources: [path], reason: 'Useful topic', confidence: 'high' }] }
+        : { summary: { text: 'A cited summary', sources: [path] }, points: [], disagreements: [], relatedTopics: [], reason: 'Evidence', confidence: 'high' };
+      return { json, usage: { input: 20, output: 5 } };
+    }
+  });
+  const button = (text: string) => {
+    const control = Modal.current?.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === text);
+    assert.ok(control, `Wiki modal shows ${text}`);
+    return control;
+  };
+  const steps: string[] = [];
+  const run = plugin.organize('wiki-compile', null, { onStep: (step) => steps.push(step.step) });
+  await settleOnboardingWrites();
+  button('Send').click();
+  await settleOnboardingWrites();
+  const source = Modal.current?.contentEl.querySelector('input');
+  assert.ok(source);
+  source.checked = true;
+  source.dispatchEvent(new Event('change'));
+  button('Continue to send preview').click();
+  await settleOnboardingWrites();
+  button('Send').click();
+  const outcome = await run;
+  assert.equal(outcome.state, 'proposal');
+  assert.deepEqual(opened, [], 'the panel shows the proposal itself');
+  assert.deepEqual(steps, ['context', 'generating', 'context', 'generating']);
+  // Each request is in the usage history under the Wiki task, with the connection's service and tier.
+  const byTask = plugin.engine.usageSummary().byTask;
+  assert.deepEqual(byTask.map((group) => [group.key, group.runs, group.input, group.output]), [['wiki-compile', 2, 40, 10]]);
+  assert.equal(plugin.wikiStatus().tokens, 50);
+  // A second press reopens the waiting proposal without asking the model again.
+  assert.deepEqual(await plugin.organize('wiki-compile', null), outcome);
+  assert.equal(calls, 2);
+  dispose();
+});
+
 test('opting out of AI after the Wiki preview was shown prevents the send', async () => {
   const { app, plugin, dispose } = fixture();
   const source = app.vault.seedFile(`${plugin.settings.resourcesFolder}/Research.md`, 'Source evidence.');

@@ -57,6 +57,21 @@ function sameConnection(original: ConnectionConfig, current: ConnectionConfig): 
     && original.apiKey === current.apiKey && original.effort === current.effort;
 }
 
+/** How a compile started from the AI panel follows along (docs/AI-ENGINE.md 16.7); the same steps as other tasks. */
+export interface WikiRunOptions {
+  /** Stops the compile like "Pause Wiki compilation". */
+  signal?: AbortSignal;
+  onStep?: (step: { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string }) => void;
+  /** False leaves the review to the caller, which shows the proposal itself. */
+  openReview?: boolean;
+}
+
+/**
+ * `proposal`: a proposal is waiting (new or earlier); `nothing`: no material is waiting; `empty`: the model
+ * suggested no changes; `cancelled`: nothing was sent, or the compile was paused.
+ */
+export interface WikiRunOutcome { state: 'proposal' | 'nothing' | 'empty' | 'cancelled'; proposalId: string | null }
+
 /** Coordinates the vault queue and one explicitly started compile across all Tangrow views. */
 export class WikiWorkbench {
   private revision = 0;
@@ -117,15 +132,24 @@ export class WikiWorkbench {
     finally { if (this.dialog === modal) this.dialog = undefined; }
   }
 
-  async run(): Promise<void> {
-    if (this.disposed || this.controller) return;
+  async run(options: WikiRunOptions = {}): Promise<WikiRunOutcome> {
+    const cancelled: WikiRunOutcome = { state: 'cancelled', proposalId: null };
+    const open = options.openReview ?? true;
+    if (this.disposed) return cancelled;
+    // The command and today page ignore a second start; the panel says why nothing happened.
+    if (this.controller) { if (open) return cancelled; throw new Error('The Wiki compilation is already running.'); }
     const { app, engine, host } = this.deps;
     const controller = new AbortController();
     this.controller = controller;
     const { signal } = controller;
+    const outside = options.signal;
+    const follow = (): void => controller.abort();
+    if (outside?.aborted) controller.abort();
+    else outside?.addEventListener('abort', follow, { once: true });
     this.deps.refresh();
+    // Called from the panel, results show in its feed rather than as notices.
     const notice = (key: string, values?: Record<string, number | string>) => {
-      if (!this.disposed) new Notice(translate(this.deps.settings().language, key, values));
+      if (!this.disposed && open) new Notice(translate(this.deps.settings().language, key, values));
     };
     try {
       // A concurrent apply can remove a pending entry before its files land. Wait for that local operation.
@@ -133,8 +157,8 @@ export class WikiWorkbench {
       signal.throwIfAborted();
       const proposal = engine.proposals().find((entry) => entry.proposal.taskId === 'wiki-compile' && !engine.expired(entry));
       if (proposal) {
-        await this.deps.openReview(proposal.proposal.id);
-        return;
+        if (open) await this.deps.openReview(proposal.proposal.id);
+        return { state: 'proposal', proposalId: proposal.proposal.id };
       }
       const settings = { ...this.deps.settings() };
       if (!settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
@@ -144,7 +168,7 @@ export class WikiWorkbench {
       const context = { loader: new ContextLoader(host), index: this.deps.index(), exclusions, budget: WIKI_COMPILE_BUDGET };
       const queue = await scanWikiQueue(this.paths(), settings, context, engine.wikiState());
       signal.throwIfAborted();
-      if (!queue.count) { notice('No materials are waiting for the Wiki.'); return; }
+      if (!queue.count) { notice('No materials are waiting for the Wiki.'); return { state: 'nothing', proposalId: null }; }
       const config = this.deps.config();
       const service = this.deps.service(config);
       const checkSettings = () => {
@@ -162,7 +186,14 @@ export class WikiWorkbench {
       const result = await runWikiBatch({
         engine, context, provider: this.deps.provider(config), usageContext: this.deps.usageContext?.(config), queue, locale: settings.language, signal,
         id: () => crypto.randomUUID(), now: () => new Date().toISOString(), exists: (path) => host.exists(path),
-        preview: (preview) => this.ask(new SendPreviewModal(app, preview, service, settings.language), signal),
+        preview: async (preview) => {
+          const answer = await this.ask(new SendPreviewModal(app, preview, service, settings.language), signal);
+          if (answer.send) {
+            options.onStep?.({ step: 'context', notes: preview.notes.length, tokens: preview.estimatedTokens });
+            options.onStep?.({ step: 'generating', service });
+          }
+          return answer;
+        },
         confirm: (assignments) => this.ask(new WikiAssignmentModal(app, assignments, settings.language), signal),
         check: async (plan: ContextPlan) => {
           checkSettings();
@@ -179,18 +210,28 @@ export class WikiWorkbench {
       });
       signal.throwIfAborted();
       if (result.skipped.length) notice('Could not prepare these Wiki materials or topics: {paths}', { paths: result.skipped.join(', ') });
-      if (result.proposal) await this.deps.openReview(result.proposal.proposal.id);
-      else if (result.status === 'no-changes' && !result.skipped.length) notice('The model suggested no changes.');
+      if (result.proposal) {
+        if (open) await this.deps.openReview(result.proposal.proposal.id);
+        return { state: 'proposal', proposalId: result.proposal.proposal.id };
+      }
+      if (result.status === 'no-changes' && !result.skipped.length) notice('The model suggested no changes.');
+      return result.status === 'cancelled' ? cancelled : { state: 'empty', proposalId: null };
     } catch (error) {
       if (signal.aborted) {
         notice('Wiki compilation paused.');
-      } else if (error instanceof ContextError && error.code === 'over-budget') {
+        return cancelled;
+      }
+      if (error instanceof ContextError && error.code === 'over-budget') {
+        // The panel shows this as the run's error; the command and today page show it as a notice.
+        if (!open) throw new Error(translate(this.deps.settings().language, 'The note data is too large for this run: about {needed} tokens, limit {available}.',
+          { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
         notice('The note data is too large for this run: about {needed} tokens, limit {available}.',
           { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 });
-      } else {
-        throw error;
+        return cancelled;
       }
+      throw error;
     } finally {
+      outside?.removeEventListener('abort', follow);
       this.controller = undefined;
       this.dialog = undefined;
       if (!this.disposed) this.deps.refresh();

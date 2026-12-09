@@ -20,5 +20,7 @@
   "Wiki compilation paused.": "主题百科编译已暂停。",
   "Wiki subfolder": "主题百科子目录",
   "Wiki usage · {tokens} tokens": "主题百科累计 · {tokens} token",
-  "{count} materials waiting for the Wiki": "{count} 篇素材待编入主题百科"
+  "{count} materials waiting for the Wiki": "{count} 篇素材待编入主题百科",
+  "Compiling the Wiki…": "正在编译主题百科…",
+  "The Wiki compilation is already running.": "主题百科正在编译中。"
 }

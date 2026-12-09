@@ -79,7 +79,7 @@ import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerSt
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
 export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string };
-export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review';
+export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review' | 'wiki-compile';
 /** The open note for a one-click task: its kind, and the selected passage with its section when there is one. */
 export interface NoteFocus extends OrganizeFocus { path: string; name: string; kind: string }
 /** Narrows a distilling run to one section, or to a passage the user selected (with its section). */
@@ -91,7 +91,7 @@ declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 const LOCAL_AGENT_KIT: LocalAgentKit | null = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true ? localAgentKit : null;
 if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
 
-const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong' };
+const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong', 'wiki-compile': 'strong' };
 /** Vault-local marker of the day the review was last prepared on startup. */
 const PREPARED_REVIEW_KEY = 'tangrow-daily-review-prepared';
 /** Inbox items sent in one filing run; the rest wait for the next. */
@@ -250,8 +250,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   readonly knowledge = new ObsidianKnowledgeIndex(this.app);
   private readonly wiki = new WikiWorkbench({
     app: this.app, engine: this.engine, host: this.engineHost, index: () => this.knowledge.ready(),
-    settings: () => this.settings, exclusions: () => this.engineExclusions(), config: () => this.aiProviderConfig('strong'),
-    usageContext: (config) => ({ provider: isAgentConfig(config) ? config.agent : config.preset, tier: 'strong' }),
+    settings: () => this.settings, exclusions: () => this.engineExclusions(), config: () => this.aiProviderConfig(TASK_TIERS['wiki-compile']),
+    usageContext: (config) => ({ provider: isAgentConfig(config) ? config.agent : config.preset, tier: TASK_TIERS['wiki-compile'] }),
     service: (config) => this.serviceLabel(config), provider: (config) => this.providerFactory(config),
     openReview: (id) => this.openEngineReview(id), refresh: () => this.notify()
   });
@@ -963,7 +963,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * to work on; filing without one sorts the inbox, and the daily review takes none.
    */
   async runOrganizeTask(taskId: OrganizeTaskId, path: string | null, target: OrganizeFocus = {}): Promise<boolean> {
-    const working = taskId === 'para-file' ? (path ? 'Filing the capture…' : 'Sorting the inbox…') : taskId === 'distill-cards' ? 'Distilling cards…' : 'Drafting today\'s review…';
+    const working = taskId === 'para-file' ? (path ? 'Filing the capture…' : 'Sorting the inbox…')
+      : taskId === 'distill-cards' ? 'Distilling cards…' : taskId === 'wiki-compile' ? 'Compiling the Wiki…' : 'Drafting today\'s review…';
     const outcome = await this.organize(taskId, path, { ...target, onStep: (step) => { if (step.step === 'generating') new Notice(this.t(working)); } });
     if (outcome.state === 'cancelled') return false;
     if (!this.alive) return true;
@@ -980,6 +981,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const cancelled: OrganizeOutcome = { state: 'cancelled', proposalId: null };
     if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    if (taskId === 'wiki-compile') {
+      // The Wiki runs its own batch (queue, topic confirmation, several requests); the panel follows its steps.
+      const outcome = await this.wiki.run({ ...(options.signal ? { signal: options.signal } : {}), ...(options.onStep ? { onStep: options.onStep } : {}), openReview: false });
+      if (outcome.state === 'nothing') throw new Error('No materials are waiting for the Wiki.');
+      return outcome.state === 'proposal' && outcome.proposalId ? { state: 'proposal', proposalId: outcome.proposalId } : { state: outcome.state === 'empty' ? 'empty' : 'cancelled', proposalId: null };
+    }
     const tier = TASK_TIERS[taskId];
     const config = this.aiProviderConfig(tier);
     const run = taskId === 'daily-review' ? await this.prepareReviewRun()
