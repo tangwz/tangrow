@@ -18,7 +18,8 @@ function relativePath(segments: readonly string[], targetPath: string): string {
   return relative.startsWith('.') ? relative : `./${relative}`;
 }
 
-function destinationAt(text: string, offset: number): Destination | null {
+/** Reads a link destination starting at `offset` (after `](` or `]:`): angle-bracketed, or bare with balanced parentheses. */
+export function destinationAt(text: string, offset: number): Destination | null {
   let start = offset + /^[ \t]*(?:\r?\n[ \t]*)?/.exec(text.slice(offset))![0].length;
   if (text[start] === '\r' || text[start] === '\n') return null;
   const angle = text[start] === '<';
