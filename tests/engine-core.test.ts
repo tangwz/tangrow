@@ -377,6 +377,13 @@ test('new notes that link to each other are all created', async () => {
   ];
   const result = validateChanges(raw, plan(host), validationHost(host));
   assert.deepEqual(result.changes.map((change) => change.requires), [['c2'], ['c1']]);
+  const relative = validateChanges([
+    base('r1', 'create-note', 'Cards/Deep/A.md', { objectId: 'ra', fields: {}, body: 'see [B](../B.md) and [C](./C.md)' }),
+    base('r2', 'create-note', 'Cards/B.md', { objectId: 'rb', fields: {}, body: 'x' }),
+    base('r3', 'create-note', 'Cards/Deep/C.md', { objectId: 'rc', fields: {}, body: 'x' })
+  ], plan(host), validationHost(host));
+  assert.deepEqual(relative.dropped, []);
+  assert.deepEqual(relative.changes[0]!.requires, ['r2', 'r3']);
   const proposal: Proposal = { id: 'p', taskId: 'distill-cards', taskVersion: 1, createdAt: NOW, changes: result.changes, revisions: { '00-Inbox/idea.md': revisionOf(host, host.files.get('00-Inbox/idea.md')!) }, dropped: [] };
   const record = prepareChangeSet(proposal, new Set(['c1', 'c2']), { id: 'set-10', now: NOW, locale: 'en' });
   assert.deepEqual((await applyChangeSet(record, host)).done, ['c1', 'c2']);

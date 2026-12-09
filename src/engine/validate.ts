@@ -23,6 +23,18 @@ export function normalizePath(path: string): string {
   return path.replace(/\\/gu, '/').replace(/\/{2,}/gu, '/').replace(/^\/+|\/+$/gu, '');
 }
 
+/** Resolves `./x` and `../x` against the folder of `from`; null when the link is not relative or escapes the vault. */
+function resolveRelative(from: string, linkpath: string): string | null {
+  if (!/^\.\.?\//u.test(linkpath)) return null;
+  const parts = from.split('/').slice(0, -1);
+  for (const segment of linkpath.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') { if (!parts.length) return null; parts.pop(); }
+    else parts.push(segment);
+  }
+  return parts.join('/');
+}
+
 function insideFolder(path: string, folder: string): boolean {
   const base = normalizePath(folder);
   return base !== '' && path.startsWith(`${base}/`);
@@ -165,10 +177,12 @@ export function validateChanges(raw: readonly unknown[], plan: ContextPlan, host
         const path = normalizePath(resolved);
         return contextPaths.has(path) ? '' : creatorOf.get(path) ?? null;
       }
-      const wanted = normalizePath(linkpath).replace(/\.md$/u, '').toLowerCase();
+      const bareOf = (path: string): string => path.replace(/\.md$/u, '').toLowerCase();
+      const wanted = bareOf(normalizePath(linkpath));
+      const relative = resolveRelative(from, linkpath);
       for (const path of createdPaths) {
-        const bare = path.replace(/\.md$/u, '').toLowerCase();
-        if (bare === wanted || bare.endsWith(`/${wanted}`)) return creatorOf.get(path)!;
+        const bare = bareOf(path);
+        if (bare === wanted || bare.endsWith(`/${wanted}`) || (relative !== null && bare === bareOf(relative))) return creatorOf.get(path)!;
       }
       return null;
     };
