@@ -91,8 +91,9 @@ export function linkPaths(markdown: string): string[] {
   for (const match of markdown.matchAll(/!?\[\[([^\]|#^]*)(?:[#^][^\]|]*)?(?:\|[^\]]*)?\]\]/gu)) {
     if (match[1]?.trim()) found.push(match[1].trim());
   }
-  for (const match of markdown.matchAll(/!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/gu)) {
-    const target = match[1] ?? '';
+  // Destinations are bare (no spaces) or wrapped in angle brackets, which may contain spaces.
+  for (const match of markdown.matchAll(/!?\[[^\]]*\]\(\s*(?:<([^<>\r\n]+)>|([^)\s<>]+))(?:\s+"[^"]*")?\s*\)/gu)) {
+    const target = (match[1] ?? match[2] ?? '').trim();
     if (!target || /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(target)) continue;
     let decoded = target;
     try { decoded = decodeURIComponent(target); } catch { /* keep raw */ }

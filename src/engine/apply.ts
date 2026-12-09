@@ -186,6 +186,12 @@ function summary(record: ChangeSetRecord): ApplySummary {
   return result;
 }
 
+function nextSeq(record: ChangeSetRecord): number {
+  let max = -1;
+  for (const item of Object.values(record.items)) if (item.seq !== undefined && item.seq > max) max = item.seq;
+  return max + 1;
+}
+
 /** Executes or resumes a change set (steps 2–4). Safe to call again after any interruption. */
 export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost): Promise<ApplySummary> {
   if (record.state !== 'applying') return summary(record);
@@ -217,6 +223,8 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     const sourcesStale = async (): Promise<boolean> => {
       for (const source of change.sources) {
         if (source === change.target) continue;
+        // A source whose chain broke was edited by someone else after this set wrote it: its content is not what the model saw.
+        if (record.broken.includes(source)) return true;
         if (!(source in record.chain) && !(source in record.sources)) return true;
         const want = source in record.chain ? record.chain[source] : record.sources[source];
         if (revisionOf(host, await host.read(source)) !== want) return true;
@@ -231,6 +239,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     if (item.status === 'writing') {
       if (item.predicted !== undefined && revision === item.predicted) {
         item.status = 'done';
+        item.seq = nextSeq(record);
         item.after = revision ?? undefined;
         record.chain[change.target] = revision;
         await host.saveRecord(record);
@@ -241,6 +250,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
           // Written, then possibly edited, or interrupted before read-back: keep it, stop this file's chain.
           // Undo only matches the untouched predicted result, so later user edits are never reverted.
           item.status = 'done';
+          item.seq = nextSeq(record);
           item.after = item.predicted;
           record.broken.push(change.target);
           await host.saveRecord(record);
@@ -275,6 +285,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     }
     const after = revisionOf(host, await host.read(change.target));
     item.status = 'done';
+    item.seq = nextSeq(record);
     // Undo compares against the predicted result: a raced or normalized write is not "untouched".
     item.after = item.predicted ?? after ?? undefined;
     record.chain[change.target] = after;
@@ -322,7 +333,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
   if (!canUndo(record, now)) throw new Error('This change set can no longer be undone.');
   record.state = 'undoing';
   await host.saveRecord(record);
-  for (const change of [...record.changes].reverse()) {
+  // Reverse of the order writes actually finished (a retried item may finish after later ones); records from before
+  // the order was kept fall back to the proposal order.
+  const position = new Map(record.changes.map((change, index) => [change.id, index]));
+  const finished = (change: Change): number => record.items[change.id]?.seq ?? position.get(change.id)!;
+  for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
     const item = record.items[change.id]!;
     if (item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped') continue;
     const current = await host.read(change.target);
@@ -336,7 +351,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       // A new note is trashed only when the whole file is exactly what this change set left there.
       if (current === null) { if (resuming) await finish(); else await skip(); continue; }
       if (item.after === undefined || revisionOf(host, current) !== item.after) { await skip(); continue; }
-      run = () => host.trash(change.target);
+      run = async () => { if (!await host.trash(change.target, current)) throw new Conflict(); };
     } else if (current === null) {
       await skip();
       continue;
