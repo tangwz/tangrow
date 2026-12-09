@@ -227,25 +227,27 @@ export class EngineRuntime {
 
   /**
    * Keeps the user's edits to a proposed note or appended text; applying then fixes the edited content.
-   * Editing is local data only, so it is allowed without access, like saving a draft.
+   * Editing is local data only, so it is allowed without access, like saving a draft. The edit takes effect in
+   * memory at once, so a save queued afterwards (including the final one on unload) carries it; a failed save
+   * keeps the text rather than discarding what the user typed.
    */
   edit(proposalId: string, changeId: string, patch: ProposalEdit): Promise<void> {
-    return this.exclusive(async () => {
+    try {
       const stored = this.runs.proposals.find((entry) => entry.proposal.id === proposalId);
       const change = stored?.proposal.changes.find((item) => item.id === changeId);
       if (!stored || !change) throw new Error('This proposal is no longer available.');
-      const previous = clone(change);
       if (change.kind === 'create-note') {
+        const target = patch.title !== undefined ? this.renamedTarget(stored, change.id, change.target, patch.title) : change.target;
         if (patch.body !== undefined) change.body = patch.body;
-        if (patch.title !== undefined) change.target = this.renamedTarget(stored, change.id, change.target, patch.title);
+        change.target = target;
       } else if ((change.kind === 'append-section' || change.kind === 'add-task') && patch.text !== undefined) {
         const text = change.kind === 'add-task' ? patch.text.replace(/\s+/gu, ' ').trim() : patch.text;
         if (!text.trim()) throw new Error('Enter some text first.');
         change.text = text;
       } else throw new Error('This change cannot be edited.');
-      try { await this.deps.persist(); }
-      catch (error) { Object.assign(change, previous); throw error; }
-    });
+    } catch (error) { return Promise.reject(error); }
+    this.deps.notify();
+    return this.exclusive(() => this.deps.persist());
   }
 
   private renamedTarget(stored: StoredProposal, id: string, target: string, title: string): string {

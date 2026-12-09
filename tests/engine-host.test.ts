@@ -375,3 +375,18 @@ test('proposals apply in batches: an unchecked append waits, then applies agains
   assert.deepEqual((await runtime.apply('two', new Set(['b']))).summary, { done: ['b'], paused: [] });
   assert.match(note.content, /- \[ \] First .*\n- \[ \] Second /u);
 });
+
+test('a proposal edit is kept in memory at once, so a failed or later save never loses the text', async () => {
+  const { app, host } = setup();
+  const { runtime, deps: d } = runtimeFor(host);
+  const stored = await echoProposal(app, host, runtime);
+  (d as unknown as { persist: () => Promise<void> }).persist = async () => { throw new Error('Simulated settings write failure'); };
+  const saving = runtime.edit(stored.proposal.id, 'echo', { text: 'Typed before unload.' });
+  const echo = runtime.toJSON().proposals[0]!.proposal.changes.find((change) => change.id === 'echo');
+  assert.ok(echo?.kind === 'append-section');
+  assert.equal(echo.text, 'Typed before unload.', 'the next snapshot already carries the edit');
+  await assert.rejects(saving, /Simulated/u);
+  const kept = runtime.proposal(stored.proposal.id)!.proposal.changes.find((change) => change.id === 'echo');
+  assert.ok(kept?.kind === 'append-section');
+  assert.equal(kept.text, 'Typed before unload.');
+});
