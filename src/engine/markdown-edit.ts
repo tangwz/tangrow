@@ -34,12 +34,18 @@ function headings(lines: readonly string[]): Heading[] {
   const found: Heading[] = [];
   let fence: string | null = null;
   lines.forEach((line, index) => {
-    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/u.exec(line);
+    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
     if (fenceMatch) {
       const marker = fenceMatch[1]!;
-      if (fence === null) fence = marker;
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-      return;
+      const rest = fenceMatch[2]!;
+      if (fence === null) {
+        // A backtick fence's info string cannot contain backticks; such a line is ordinary text.
+        if (marker[0] !== '`' || !rest.includes('`')) { fence = marker; return; }
+      } else {
+        // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block.
+        if (marker[0] === fence[0] && marker.length >= fence.length && !rest.trim()) fence = null;
+        return;
+      }
     }
     if (fence !== null) return;
     const match = /^(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
