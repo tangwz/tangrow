@@ -2,7 +2,7 @@
 // `buildProposal` enforces that declaration through validation, whatever the model returned.
 
 import type { EngineMessage, JsonSchema } from './providers/types';
-import type { ChangeKind, ContextPlan, Proposal } from './types';
+import type { Change, ChangeKind, ContextPlan, Proposal } from './types';
 import { validateChanges, type ValidationHost } from './validate';
 
 /** `dev-echo` is a read-only test task registered only in owner and development builds. */
@@ -15,6 +15,24 @@ export interface EnginePrompt {
   maxTokens: number;
 }
 
+/** Review hints for one change: shown next to it, never written. */
+export interface ChangeHint {
+  /** Existing notes (context sources) this new note may duplicate. */
+  duplicateOf?: string[];
+}
+
+/** A suggestion to start another task on a source, e.g. para-file handing a capture to distill-cards. */
+export interface FollowUp {
+  task: 'distill-cards';
+  path: string;
+  reason: string;
+}
+
+export interface ProposalNotes {
+  hints?: Record<string, ChangeHint>;
+  followUps?: FollowUp[];
+}
+
 export interface TaskSpec<Output = unknown> {
   id: TaskId;
   /** Bumped whenever the prompt or schema changes; written into change set records. */
@@ -23,6 +41,28 @@ export interface TaskSpec<Output = unknown> {
   buildPrompt(plan: ContextPlan, locale: 'zh-CN' | 'en'): EnginePrompt;
   /** Pure mapping from model output to candidate changes; never reads or writes files. */
   toChanges(output: Output, plan: ContextPlan): unknown[];
+  /**
+   * Optional review notes for the changes that survived validation (duplicate hints, follow-up tasks).
+   * Pure like `toChanges`; the runtime keeps only notes that refer to kept changes and context sources.
+   */
+  annotate?(output: Output, plan: ContextPlan, changes: readonly Change[]): ProposalNotes;
+}
+
+/** Keeps only notes that refer to kept changes and to notes that were sent to the model. */
+export function scopeNotes(notes: ProposalNotes, plan: ContextPlan, changes: readonly Change[]): ProposalNotes {
+  const ids = new Set(changes.map((change) => change.id));
+  const sources = new Set(plan.sources.map((source) => source.path));
+  const hints: Record<string, ChangeHint> = {};
+  for (const [id, hint] of Object.entries(notes.hints ?? {})) {
+    if (!ids.has(id)) continue;
+    const duplicateOf = [...new Set((hint.duplicateOf ?? []).filter((path) => typeof path === 'string' && sources.has(path)))];
+    if (duplicateOf.length) hints[id] = { duplicateOf };
+  }
+  const seen = new Set<string>();
+  const followUps = (notes.followUps ?? []).filter((entry) => entry.task === 'distill-cards' && sources.has(entry.path)
+    && typeof entry.reason === 'string' && !seen.has(entry.path) && !!seen.add(entry.path))
+    .map((entry) => ({ task: entry.task, path: entry.path, reason: entry.reason }));
+  return { ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {}) };
 }
 
 const tasks = new Map<TaskId, TaskSpec>();

@@ -841,7 +841,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const config = this.aiProviderConfig();
     const service = `${this.t(PROVIDER_PRESETS[this.settings.aiProvider].label)} · ${config.model}`;
     // Section 9.1: nothing leaves the vault until the user has seen what goes where.
-    if (!await new SendPreviewModal(this.app, context.selection.preview, service, this.settings.language).ask()) return;
+    if (!(await new SendPreviewModal(this.app, context.selection.preview, service, this.settings.language).ask()).send) return;
     if (!this.alive || !this.requireAccess()) return;
     const provider = this.providerFactory(config);
     new Notice(this.t('Running the echo test…'));

@@ -1,0 +1,92 @@
+// Helpers shared by the E1a organizing tasks (docs/AI-ENGINE.md 8.2, 8.3). Pure: no Obsidian imports.
+
+import type { ContextPlan, Confidence } from '../types';
+import { normalizePath } from '../validate';
+
+const UNSAFE_TITLE = /[\\/:*?"<>|#^[\]\r\n\t]/gu;
+export const TITLE_LIMIT = 80;
+
+/** A file-name-safe title on one line, or '' when nothing usable is left. */
+export function cleanTitle(value: unknown, limit = TITLE_LIMIT): string {
+  if (typeof value !== 'string') return '';
+  const text = value.replace(UNSAFE_TITLE, ' ').replace(/\s+/gu, ' ').trim().replace(/^\.+/u, '').trim();
+  return Array.from(text).slice(0, limit).join('').trim();
+}
+
+/** Plain one-line text, capped. */
+export function oneLine(value: unknown, limit = 240): string {
+  if (typeof value !== 'string') return '';
+  return Array.from(value.replace(/\s+/gu, ' ').trim()).slice(0, limit).join('').trim();
+}
+
+export function readConfidence(value: unknown): Confidence {
+  return value === 'high' || value === 'medium' || value === 'low' ? value : 'low';
+}
+
+export function text(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function bare(path: string): string {
+  return normalizePath(path).replace(/\.md$/iu, '');
+}
+
+/** Vault wikilink to a note by its full path, shown with its title, so it resolves the same from any folder. */
+export function noteLink(path: string, title?: string): string {
+  const target = bare(path);
+  const label = (title ?? target.slice(target.lastIndexOf('/') + 1)).replace(/[|\]\r\n]/gu, ' ').trim();
+  return label && label !== target ? `[[${target}|${label}]]` : `[[${target}]]`;
+}
+
+/**
+ * Finds a context note the model referred to by path (with or without `.md`) or by title. Only sent notes and
+ * registered targets count; anything else returns null.
+ */
+export function contextResolver(plan: Pick<ContextPlan, 'sources' | 'targets'>, titles: ReadonlyMap<string, string> = new Map()): (reference: string) => string | null {
+  const byPath = new Map<string, string>();
+  const byTitle = new Map<string, string | null>();
+  for (const entry of [...plan.sources, ...plan.targets]) {
+    const path = normalizePath(entry.path);
+    byPath.set(bare(path).toLowerCase(), path);
+    const names = new Set([bare(path).slice(bare(path).lastIndexOf('/') + 1), titles.get(path) ?? ''].filter(Boolean).map((name) => name.toLowerCase()));
+    for (const name of names) byTitle.set(name, byTitle.has(name) && byTitle.get(name) !== path ? null : path);
+  }
+  return (reference) => {
+    const wanted = bare(reference.trim()).toLowerCase();
+    if (!wanted) return null;
+    return byPath.get(wanted) ?? byTitle.get(wanted) ?? null;
+  };
+}
+
+/**
+ * Rewrites the links in model-written Markdown so every link points at a context note: known wikilinks are
+ * rewritten to full-path links, unknown wikilinks, embeds and relative Markdown links become their plain text.
+ * Validation would otherwise drop the whole note for one stray link (section 4 "结果校验").
+ */
+export function keepContextLinks(markdown: string, resolve: (reference: string) => string | null): string {
+  // Anchors are dropped: the model only saw note text, not stable heading or block ids.
+  const wiki = markdown.replace(/(!?)\[\[([^\]|#^]*)(?:[#^][^\]|]*)?(?:\|([^\]]*))?\]\]/gu, (_match, embed: string, target: string, alias: string | undefined) => {
+    const path = embed ? null : resolve(target);
+    const label = (alias ?? target).trim() || target.trim();
+    if (!path) return label;
+    return noteLink(path, label);
+  });
+  return wiki.replace(/(!?)\[([^\]]*)\]\(\s*(?:<([^<>\r\n]+)>|([^)\s<>]+))(?:\s+"[^"]*")?\s*\)/gu, (match, embed: string, label: string, angled?: string, plain?: string) => {
+    const target = (angled ?? plain ?? '').trim();
+    if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(target)) return match;
+    let decoded = target;
+    try { decoded = decodeURIComponent(target); } catch { /* keep raw */ }
+    const path = embed ? null : resolve(decoded.split('#')[0]!);
+    if (!path) return label;
+    return noteLink(path, label.trim() || undefined);
+  });
+}
+
+/** `folder/title.md`, numbered `title (2).md`, … past paths that exist or are already taken in this proposal. */
+export function uniqueTarget(folder: string, title: string, taken: Set<string>, exists: (path: string) => boolean): string {
+  const base = normalizePath(folder);
+  let path = `${base}/${title}.md`;
+  for (let n = 2; taken.has(path.toLowerCase()) || exists(path); n++) path = `${base}/${title} (${n}).md`;
+  taken.add(path.toLowerCase());
+  return path;
+}

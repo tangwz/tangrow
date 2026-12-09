@@ -5,6 +5,7 @@ import { UNDO_WINDOW_MS } from './apply';
 import { readChangeSetRecord } from './record';
 import { readChange } from './validate';
 import type { ProviderUsage } from './providers/types';
+import type { ChangeHint, FollowUp } from './registry';
 import type { ChangeSetRecord, ContextSource, DropReason, DroppedChange, Proposal } from './types';
 
 export const ENGINE_RUNS_VERSION = 1;
@@ -21,6 +22,10 @@ export interface StoredProposal {
   usage: ProviderUsage | null;
   /** Today's Journal at run time; appends there are low risk. */
   todayJournal?: string;
+  /** Review hints per change id (e.g. possible duplicates); display only. */
+  hints?: Record<string, ChangeHint>;
+  /** Other tasks the run suggests starting (e.g. distill a capture); the proposal stays while any are left. */
+  followUps?: FollowUp[];
 }
 
 export interface StoredChangeSet {
@@ -95,13 +100,41 @@ function readSources(value: unknown): ContextSource[] | null {
   return sources;
 }
 
+function readHints(value: unknown): Record<string, ChangeHint> {
+  const hints: Record<string, ChangeHint> = {};
+  if (!isRecord(value)) return hints;
+  for (const [id, hint] of Object.entries(value)) {
+    if (!isRecord(hint) || !Array.isArray(hint.duplicateOf)) continue;
+    const duplicateOf = hint.duplicateOf.filter((path): path is string => typeof path === 'string' && path !== '');
+    if (duplicateOf.length) hints[id] = { duplicateOf };
+  }
+  return hints;
+}
+
+function readFollowUps(value: unknown): FollowUp[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => isRecord(entry) && entry.task === 'distill-cards' && typeof entry.path === 'string' && entry.path
+    && typeof entry.reason === 'string' ? [{ task: entry.task, path: entry.path, reason: entry.reason }] : []);
+}
+
 function readStoredProposal(value: unknown): StoredProposal | null {
   if (!isRecord(value)) return null;
   const proposal = readProposal(value.proposal);
   const sources = readSources(value.sources);
   if (!proposal || !sources) return null;
   const usage = isRecord(value.usage) ? { input: count(value.usage.input), output: count(value.usage.output) } : null;
-  return { proposal, sources, usage, ...(typeof value.todayJournal === 'string' ? { todayJournal: value.todayJournal } : {}) };
+  const hints = readHints(value.hints);
+  const followUps = readFollowUps(value.followUps);
+  if (!proposal.changes.length && !followUps.length) return null;
+  return {
+    proposal, sources, usage, ...(typeof value.todayJournal === 'string' ? { todayJournal: value.todayJournal } : {}),
+    ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {})
+  };
+}
+
+/** A proposal stays while it has changes to confirm or follow-up tasks to start. */
+export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUps'>): boolean {
+  return stored.proposal.changes.length > 0 || (stored.followUps?.length ?? 0) > 0;
 }
 
 function readStoredChangeSet(value: unknown): StoredChangeSet | null {
@@ -181,7 +214,8 @@ export function compactRecord(record: ChangeSetRecord): ChangeSetRecord {
 /** What stays in a proposal once part of it is fixed into a change set: every change that was not selected. */
 export function remainingProposal(stored: StoredProposal, applied: ReadonlySet<string>): StoredProposal | null {
   const left = stored.proposal.changes.filter((change) => !applied.has(change.id));
-  return left.length ? { ...stored, proposal: { ...stored.proposal, changes: left } } : null;
+  const next = { ...stored, proposal: { ...stored.proposal, changes: left } };
+  return proposalOpen(next) ? next : null;
 }
 
 /**
@@ -215,7 +249,8 @@ export function settleProposal(stored: StoredProposal, record: ChangeSetRecord):
     changed = kept.length !== changes.length;
     changes = kept;
   }
-  return changes.length ? { ...stored, proposal: { ...stored.proposal, changes, revisions } } : null;
+  const next = { ...stored, proposal: { ...stored.proposal, changes, revisions } };
+  return proposalOpen(next) ? next : null;
 }
 
 export function addUsage(runs: EngineRuns, usage: ProviderUsage, now: number): void {

@@ -59,6 +59,7 @@ const PREVIEW: ContextPreview = {
   titleOnly: [{ path: '90-Archive/Old.md', title: 'Old', reason: 'archive-folder' }],
   trimmed: [{ path: 'Notes/Long.md', title: 'Long', role: 'similar-card', tokens: 9000 }],
   missing: [],
+  omitted: [],
   targets: [{ path: 'Journal/2026-12-09.md', role: 'journal' }],
   estimatedTokens: 180,
   available: 14500
@@ -75,16 +76,16 @@ test('the send preview lists what goes where and sends only on confirm', async (
   const send = modal.contentEl.buttons.find((button) => button.cta)!;
   assert.equal(send.label, '发送');
   send.handler();
-  assert.equal(await answer, true);
+  assert.deepEqual(await answer, { send: true, omit: new Set() });
   assert.equal(modal.isOpen, false);
 });
 
 test('cancelling or closing the send preview never sends', async () => {
   const cancelled = new SendPreviewModal({} as never, PREVIEW, 'Kimi', 'en').ask();
   lastModal().contentEl.buttons.find((button) => button.label === 'Cancel')!.handler();
-  assert.equal(await cancelled, false);
+  assert.deepEqual(await cancelled, { send: false });
 
   const dismissed = new SendPreviewModal({} as never, PREVIEW, 'Kimi', 'en').ask();
   lastModal().close();
-  assert.equal(await dismissed, false);
+  assert.deepEqual(await dismissed, { send: false });
 });
