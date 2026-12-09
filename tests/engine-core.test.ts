@@ -755,3 +755,20 @@ test('a write that lands before the host reports an error is kept as done, with 
   assert.deepEqual(undone.undone, ['t1']);
   assert.equal(host.files.get('Tasks.md'), `${INITIAL['Tasks.md']}- [ ] typed by the user\n`);
 });
+
+test('an HTML block left open counts as an open block for validation and for where text is added', () => {
+  const host = new MemoryHost(INITIAL);
+  const append = (id: string, text: string) => base(id, 'append-section', 'Journal/2026-12-09.md', { heading: 'Review', text });
+  const result = validateChanges([append('pre', '<pre>\nexample'), append('div', 'Note:\n<div>\nboxed'), append('closed', '<pre>example</pre>\n\nDone.'),
+    append('div-closed', '<div>boxed</div>\n\nDone.')], plan(host), validationHost(host));
+  assert.deepEqual(result.changes.map((change) => change.id), ['closed', 'div-closed']);
+  assert.deepEqual(Object.fromEntries(result.dropped.map((item) => [item.id, item.reason])), { pre: 'malformed', div: 'malformed' });
+
+  const section = appendToSection('## Review\n\nA\n\n<pre>\nexample\n', 'Review', 'X');
+  assert.equal(section.body, '## Review\n\nA\nX\n\n<pre>\nexample\n');
+  const task = appendLine('# Tasks\n\n- [ ] a\n\n<div>boxed</div>\n', '- [ ] t');
+  assert.equal(task.body, '# Tasks\n\n- [ ] a\n\n- [ ] t\n<div>boxed</div>\n');
+  assert.equal(removeInserted(task.body, task.inserted), '# Tasks\n\n- [ ] a\n\n<div>boxed</div>\n');
+  // A block closed by a blank line before the end is not open.
+  assert.equal(appendLine('<div>boxed</div>\n\nText\n', '- [ ] t').body, '<div>boxed</div>\n\nText\n- [ ] t\n');
+});
