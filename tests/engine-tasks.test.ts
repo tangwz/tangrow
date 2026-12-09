@@ -15,15 +15,35 @@ import { createParaFileTask, type ParaOutput } from '../src/engine/tasks/para-fi
 import { keepContextLinks } from '../src/engine/tasks/shared';
 import type { Change, CreateNoteChange } from '../src/engine/types';
 import type { ValidationHost } from '../src/engine/validate';
-import { getFrontMatterInfo, parseYaml } from './obsidian-mock';
+import { getFrontMatterInfo, parseYaml, stringifyYaml } from './obsidian-mock';
+import { EngineRuntime } from '../src/engine/runtime';
+import type { ChangeSetRecord, EngineHost } from '../src/engine/types';
 
 function split(content: string): { fields: Record<string, unknown> | null; body: string } {
   const info = getFrontMatterInfo(content);
   return info.exists ? { fields: parseYaml(info.frontmatter) as Record<string, unknown>, body: content.slice(info.contentStart) } : { fields: null, body: content };
 }
 
-class Vault implements ContextReader, ValidationHost {
+class Vault implements ContextReader, ValidationHost, EngineHost {
   files = new Map<string, string>();
+  async create(path: string, content: string): Promise<void> { if (this.files.has(path)) throw new Error('exists'); this.files.set(path, content); }
+  async replace(path: string, expected: string, next: string): Promise<boolean> {
+    if (this.files.get(path) !== expected) return false;
+    this.files.set(path, next);
+    return true;
+  }
+  async processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void): Promise<void> {
+    const content = this.files.get(path);
+    if (content === undefined) throw new Error('missing');
+    const { fields, body } = this.split(content);
+    const next = { ...(fields ?? {}) };
+    update(next);
+    this.files.set(path, this.serialize(next, body));
+  }
+  async trash(path: string, expected: string): Promise<boolean> { if (this.files.get(path) !== expected) return false; this.files.delete(path); return true; }
+  serialize(fields: Record<string, unknown>, body: string): string { return `---\n${stringifyYaml(fields)}---\n${body}`; }
+  records: ChangeSetRecord[] = [];
+  async saveRecord(record: ChangeSetRecord): Promise<void> { this.records.push(structuredClone(record)); }
   constructor(files: Record<string, string>) { for (const [path, content] of Object.entries(files)) this.files.set(path, content); }
   async read(path: string): Promise<string | null> { return this.files.get(path) ?? null; }
   split = split;
@@ -218,6 +238,28 @@ test('a task\'s receipts and processed status go with the task, in validation an
   assert.deepEqual([...toggleSelection(items, new Set(), 'processed-1', true)].sort(), ['processed-1', 'task-1']);
   // A task rejected by validation takes its receipts with it.
   assert.deepEqual(pruneNeeds(proposal.changes.filter((change) => change.id !== 'task-1'), hints), []);
+});
+
+test('a task write that fails keeps its receipts and processed status from being written', async () => {
+  const files = vault();
+  const { selection, task } = await para(files);
+  let n = 0;
+  const runtime: EngineRuntime = new EngineRuntime({
+    host: files, persist: async () => undefined, canUse: () => true, device: () => 'd', now: () => Date.parse(NOW),
+    id: () => `id${++n}`, locale: () => 'en', notify: () => undefined
+  });
+  files.saveRecord = (record) => runtime.saveRecord(record);
+  const provider = { id: 'fake', generate: async () => ({ json: { items: [item({ action: 'task', title: 'Write it' })] }, text: '', usage: { input: 1, output: 1 } }) };
+  const stored = await runtime.run({ task: task as TaskSpec, plan: selection.plan, provider: provider as never });
+  // The task overview changes after the context was read: the task pauses as a conflict.
+  files.files.set('10-Life/Tasks.md', '# Tasks\n\n- [ ] edited meanwhile\n');
+  const before = files.files.get(CAPTURE);
+  const result = await runtime.apply(stored!.proposal.id, new Set(stored!.proposal.changes.map((change) => change.id)));
+  const record = runtime.changeSet(result.changeSetId)!.record;
+  assert.deepEqual(record.changes.find((change) => change.id === 'result-1')?.requires, ['task-1']);
+  assert.equal(record.items['task-1']?.pause, 'conflict');
+  for (const id of ['result-1', 'task-result-1', 'processed-1']) assert.equal(record.items[id]?.pause, 'dependency', id);
+  assert.equal(files.files.get(CAPTURE), before, 'the capture is untouched');
 });
 
 test('a folder shared by several projects is still a valid note destination', async () => {

@@ -3,7 +3,6 @@
 
 import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
 import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
-import { closeSelection } from './risk';
 import { revisionOf } from './revision';
 import {
   addUsage, compactRecord, emptyRuns, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
@@ -153,9 +152,10 @@ export class EngineRuntime {
       if (!stored) throw new Error('This proposal is no longer available.');
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
       const now = this.deps.now();
-      // The selection is closed over prerequisites here too, so a receipt never goes without its task.
-      selected = closeSelection(withNeeds(stored.proposal.changes, stored.hints), selected);
-      const record = prepareChangeSet(clone(stored.proposal), selected, { id: this.deps.id(), now: new Date(now).toISOString(), locale: this.deps.locale() });
+      // Companions from hints become prerequisites in the fixed change set, so selection, execution, retry and
+      // recovery all keep a receipt from being written without its task.
+      const fixed = { ...clone(stored.proposal), changes: withNeeds(clone(stored.proposal.changes), stored.hints) };
+      const record = prepareChangeSet(fixed, selected, { id: this.deps.id(), now: new Date(now).toISOString(), locale: this.deps.locale() });
       // Sources edited since the context was read make their suggestions outdated: those items pause, the rest go ahead.
       // Source revisions travel in the record: the executor pauses items whose source changed, now and on recovery.
       const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record) };
