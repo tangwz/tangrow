@@ -740,6 +740,12 @@ test('sections end at Setext headings too, and a Setext section can be appended 
   // Markdown headings inside an HTML block are raw HTML, not sections.
   check('## Review\n\nA\n\n<div>\n## Log\n</div>\n\n## Log\n', 'Log', '## Review\n\nA\n\n<div>\n## Log\n</div>\n\n## Log\nX\n');
   check('## Review\n\n<pre>\n\n## Log\n</pre>\n\nB\n', 'Review', '## Review\n\n<pre>\n\n## Log\n</pre>\n\nB\nX\n');
+  // The blank line that ends an HTML block stays before the fragment, so the fragment is Markdown, not part of the block.
+  check('## Review\n\n<div>existing HTML</div>\n\n## Log\n', 'Review', '## Review\n\n<div>existing HTML</div>\n\nX\n\n## Log\n');
+  check('## Review\n\n<div>\nboxed\n</div>\n\n\n## Log\n', 'Review', '## Review\n\n<div>\nboxed\n</div>\n\nX\n\n## Log\n');
+  check('## Review\n\n<div>existing HTML</div>\n\n', 'Review', '## Review\n\n<div>existing HTML</div>\n\nX\n');
+  // A raw HTML block ends at its closing tag, so nothing extra is needed after it.
+  check('## Review\n\n<pre>x</pre>\n\n## Log\n', 'Review', '## Review\n\n<pre>x</pre>\nX\n\n## Log\n');
 });
 
 test('a write that lands before the host reports an error is kept as done, with its undo information', async () => {

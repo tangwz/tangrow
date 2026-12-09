@@ -70,8 +70,10 @@ const RAW_HTML_BLOCK = /^ {0,3}<(pre|script|style|textarea)(?:[ \t>]|$)/iu;
  * Visible headings (outside code fences, comments and HTML blocks), and the line where a fence, comment or HTML block
  * that never closes begins: anything appended after that line would land in it.
  */
-function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number | null } {
+function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number | null; htmlClosers: Set<number> } {
   const found: Heading[] = [];
+  // Blank lines that end an HTML block: text right before one of them would still be part of the block.
+  const htmlClosers = new Set<number>();
   let fence: { marker: string; from: number } | null = null;
   let comment: OpenComment | null = null;
   // The paragraph a Setext underline (`===` or `---`) would turn into a heading.
@@ -89,7 +91,10 @@ function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number
     if (comment) { comment = commentAfter(line, comment, index); paragraph = null; return; }
     if (html) {
       const end: string = html.end;
-      if (end === 'blank' ? !line.trim() : line.toLowerCase().includes(`</${end}>`)) html = null;
+      if (end === 'blank' ? !line.trim() : line.toLowerCase().includes(`</${end}>`)) {
+        if (end === 'blank') htmlClosers.add(index);
+        html = null;
+      }
       paragraph = null;
       afterBlank = !line.trim();
       return;
@@ -153,7 +158,7 @@ function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number
   // Still open at the end: a comment, a fence, or an HTML block (raw HTML until its closing tag, or until a blank line
   // that has not come yet), so text appended right after it would land inside.
   const open = (comment as OpenComment | null) ?? (fence as { from: number } | null) ?? (html as { from: number } | null);
-  return { headings: found, openFrom: open ? open.from : null };
+  return { headings: found, openFrom: open ? open.from : null, htmlClosers };
 }
 
 /** Text that leaves a code fence, comment or HTML block open would swallow everything written after it in the target note. */
@@ -174,7 +179,7 @@ function splitAt(lines: readonly string[], at: number): { head: string; tail: st
 export function appendToSection(body: string, heading: string, fragment: string, aliases: readonly string[] = []): { body: string; inserted: string } {
   const names = new Set([heading, ...aliases].map((name) => name.trim().toLowerCase()));
   const lines = body.split('\n');
-  const { headings: all, openFrom } = scan(lines);
+  const { headings: all, openFrom, htmlClosers } = scan(lines);
   const index = all.findIndex((item) => names.has(item.text.toLowerCase()) && (openFrom === null || item.line < openFrom));
   if (index < 0) {
     if (openFrom !== null) {
@@ -192,10 +197,14 @@ export function appendToSection(body: string, heading: string, fragment: string,
   const next = all.slice(index + 1).find((item) => item.level <= section.level);
   let end = Math.min(next ? next.line : lines.length, openFrom ?? lines.length);
   while (end > section.end + 1 && lines[end - 1]!.trim() === '') end--;
+  // An HTML block runs until a blank line: keep the one that ends it, or the fragment would become raw HTML.
+  if (htmlClosers.has(end)) end++;
   const before = lines.slice(0, end).join('\n');
   const after = lines.slice(end).join('\n');
   // A Setext heading's text is paragraph text: right before it, keep a blank line so the fragment does not join it.
-  const inserted = next && next.end > next.line && end === next.line ? `\n${fragment}\n` : `\n${fragment}`;
+  // After an HTML block, the same blank line keeps the following content apart from the fragment.
+  const separate = end < lines.length && lines[end]!.trim() !== '' && (htmlClosers.has(end - 1) || (next !== undefined && next.end > next.line && end === next.line));
+  const inserted = separate ? `\n${fragment}\n` : `\n${fragment}`;
   return { body: `${before}${inserted}${end < lines.length ? `\n${after}` : ''}`, inserted };
 }
 
