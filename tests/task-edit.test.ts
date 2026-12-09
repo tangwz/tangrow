@@ -53,6 +53,10 @@ test('tags are added before fields, removed exactly, and never duplicated', () =
   const code = 'Run ``a ` b 📅 2026-12-11`` now';
   assert.equal(editTaskLabel(code, { kind: 'date', marker: '📅', date: '2026-12-12' }), `${code} 📅 2026-12-12`);
   assert.equal(editTaskLabel(code, { kind: 'date', marker: '📅', date: null }), code);
+  // A date in the title of a link whose destination has parentheses is part of the link.
+  const link = 'Read [docs](https://example.com/(x) "📅 2026-12-11")';
+  assert.equal(editTaskLabel(link, { kind: 'date', marker: '📅', date: '2026-12-12' }), `${link} 📅 2026-12-12`);
+  assert.equal(editTaskLabel(link, { kind: 'date', marker: '📅', date: null }), link);
   // Canonically equal spellings are one tag: the note keeps its own spelling, and no duplicate is added.
   const decomposed = 'Visit #cafe\u0301 soon';
   assert.equal(editTaskLabel(decomposed, { kind: 'tag', tag: 'caf\u00e9', present: false }), 'Visit soon');
