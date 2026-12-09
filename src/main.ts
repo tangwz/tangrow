@@ -39,6 +39,7 @@ import { createDistillCardsTask, DISTILL_CARDS_BUDGET, DISTILL_CARDS_VERSION } f
 import { createParaFileTask, PARA_FILE_BUDGET, PARA_FILE_VERSION } from './engine/tasks/para-file';
 import { dailyReviewContext, distillCardsContext, paraFileContext, type DailyReviewInput, type ParaDestination, type ReviewTask } from './engine/context-rules';
 import { createDailyReviewTask, DAILY_REVIEW_BUDGET, DAILY_REVIEW_VERSION } from './engine/tasks/daily-review';
+import { connectCardContext, createConnectCardTask, CONNECT_CARD_BUDGET } from './engine/tasks/connect-card';
 import { ContextLoader, type ContextDeps, type ContextExclusions, type ContextSelection } from './engine/context';
 import { confirmContext } from './engine/launch';
 import type { TaskSpec } from './engine/registry';
@@ -77,7 +78,7 @@ import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerSt
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
 export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string };
-export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review';
+export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review' | 'connect-card';
 /** The open note for a one-click task: its kind, and the selected passage with its section when there is one. */
 export interface NoteFocus extends OrganizeFocus { path: string; name: string; kind: string }
 /** Narrows a distilling run to one section, or to a passage the user selected (with its section). */
@@ -89,7 +90,7 @@ declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 const LOCAL_AGENT_KIT: LocalAgentKit | null = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true ? localAgentKit : null;
 if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
 
-const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong' };
+const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong', 'connect-card': 'strong' };
 /** Vault-local marker of the day the review was last prepared on startup. */
 const PREPARED_REVIEW_KEY = 'tangrow-daily-review-prepared';
 /** Inbox items sent in one filing run; the rest wait for the next. */
@@ -933,13 +934,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return [...projects, ...filing];
   }
   /**
-   * Runs an organizing task (docs/AI-ENGINE.md 8.1–8.3): context, send preview (or a trusted run), model, proposal,
+   * Runs an organizing task (docs/AI-ENGINE.md 8.1–8.4): context, send preview (or a trusted run), model, proposal,
    * review. Needs access and AI settings; never writes notes before the user applies. `path` is the capture or note
    * to work on; filing without one sorts the inbox, and the daily review takes none.
    */
   async runOrganizeTask(taskId: OrganizeTaskId, path: string | null, target: OrganizeFocus = {}): Promise<boolean> {
-    const working = taskId === 'para-file' ? (path ? 'Filing the capture…' : 'Sorting the inbox…') : taskId === 'distill-cards' ? 'Distilling cards…' : 'Drafting today\'s review…';
-    const outcome = await this.organize(taskId, path, { ...target, onStep: (step) => { if (step.step === 'generating') new Notice(this.t(working)); } });
+    const working: Record<OrganizeTaskId, string> = {
+      'para-file': path ? 'Filing the capture…' : 'Sorting the inbox…', 'distill-cards': 'Distilling cards…',
+      'daily-review': 'Drafting today\'s review…', 'connect-card': 'Finding card connections…'
+    };
+    const outcome = await this.organize(taskId, path, { ...target, onStep: (step) => { if (step.step === 'generating') new Notice(this.t(working[taskId])); } });
     if (outcome.state === 'cancelled') return false;
     if (!this.alive) return true;
     if (outcome.state === 'empty') { new Notice(this.t('The model suggested no changes.')); return true; }
@@ -958,6 +962,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const config = this.aiProviderConfig(TASK_TIERS[taskId]);
     const run = taskId === 'daily-review' ? await this.prepareReviewRun()
       : taskId === 'para-file' ? await this.prepareFiling(path)
+      : taskId === 'connect-card' ? this.prepareConnectCard(path)
       : await this.prepareDistill(path, options);
     const service = this.serviceLabel(config);
     let selection: ContextSelection | null;
@@ -972,9 +977,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     } catch (error) {
       if (!(error instanceof ContextError)) throw error;
       if (error.code === 'source-excluded') throw new Error('This note is excluded from AI features.');
+      if (error.code === 'source-missing' && taskId === 'connect-card') throw new Error('The note no longer exists.');
       if (error.code === 'index-not-ready') throw new Error('The note index is still loading. Try again in a moment.');
       if (error.code === 'section-missing') throw new Error('The selected passage is no longer in this note.');
-      if (error.code === 'empty') throw new Error('There is nothing to send for this task yet.');
+      if (error.code === 'empty') throw new Error(taskId === 'connect-card' ? 'No related cards or hubs are available for this card.' : 'There is nothing to send for this task yet.');
       if (error.code === 'over-budget') {
         new Notice(this.t('The note data is too large for this run: about {needed} tokens, limit {available}.',
           { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
@@ -1052,6 +1058,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         ...(focus.section ? { section: focus.section } : {}), ...(passage ? { focus: passage } : {})
       }, { ...deps, budget: DISTILL_CARDS_BUDGET }),
       task: (common) => createDistillCardsTask({ ...common, source: file.path, cardFolder }) as TaskSpec
+    };
+  }
+  private prepareConnectCard(path: string | null): PreparedRun {
+    if (!path) throw new Error('Open a card first.');
+    const source = this.markdownFile(path).path;
+    return {
+      select: (deps) => connectCardContext({ path: source, resolveLink: (link, from) => this.engineHost.resolveLink(link, from) }, { ...deps, budget: CONNECT_CARD_BUDGET }),
+      task: ({ selection, locale }) => createConnectCardTask({ selection, source, locale }) as TaskSpec
     };
   }
   /** Daily review (8.1): today's material, the persisted card review queue and due tasks; writes only into today's Journal. */

@@ -168,6 +168,29 @@ export function leavesBlockOpen(markdown: string): boolean {
   return scan(markdown.split(/\r?\n/u)).openFrom !== null;
 }
 
+/** Visible heading titles, parsed the same way as appendToSection. */
+export function sectionTitles(body: string): string[] {
+  const { headings, openFrom } = scan(body.split('\n'));
+  return headings.filter(({ line }) => openFrom === null || line < openFrom).map(({ text }) => text);
+}
+
+/** Omit sections and their subheadings while checking the links in the rest of a note. */
+export function withoutSections(body: string, excluded: ReadonlySet<string>): string {
+  const lines = body.split('\n');
+  const { headings } = scan(lines);
+  let next = 0;
+  let excludedLevel = 0;
+  return lines.filter((_line, index) => {
+    const heading = headings[next];
+    if (heading?.line === index) {
+      next++;
+      if (heading.level <= excludedLevel) excludedLevel = 0;
+      if (!excludedLevel && excluded.has(heading.text.toLowerCase())) excludedLevel = heading.level;
+    }
+    return excludedLevel === 0;
+  }).join('\n');
+}
+
 /** The lines before `at` (each with its newline) and the rest, so text inserted between them starts a line. */
 function splitAt(lines: readonly string[], at: number): { head: string; tail: string } {
   return { head: lines.slice(0, at).map((line) => `${line}\n`).join(''), tail: lines.slice(at).join('\n') };

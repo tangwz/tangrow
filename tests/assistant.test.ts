@@ -13,10 +13,12 @@ import { appendTaskLine, completeTaskLine, taskLine } from '../src/task-tools';
 import type { ProviderConfig } from '../src/engine/providers/factory';
 import type { ProviderPresetId } from '../src/engine/providers/presets';
 import type { Provider } from '../src/engine/providers/types';
+import type { PreviewAnswer, SendPreviewModal } from '../src/engine/send-preview';
 import type { Settings, Snapshot, WritingDraft } from '../src/types';
 import type { FileView as MockFileView, MockApp, Plugin as MockPlugin, TFile as MockFile, createMockApp as MockAppFactory } from './obsidian-mock';
 
 interface TestPlugin extends MockPlugin {
+  readonly access: { canUse(): boolean };
   settings: Settings;
   providerFactory: (config: ProviderConfig) => Provider;
   setAiKey(value: string, id?: ProviderPresetId): Promise<void>;
@@ -57,6 +59,7 @@ interface Harness {
   TangrowPlugin: new (app: MockApp) => TestPlugin;
   FileView: typeof MockFileView;
   AiPanel: new (host: TestPlugin, component: object) => TestAiPanel;
+  SendPreviewModal: typeof SendPreviewModal;
   createMockApp: typeof MockAppFactory;
   notices: string[];
 }
@@ -110,7 +113,12 @@ async function click(root: Element, label: string): Promise<void> {
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bundled = await build({
   absWorkingDir: repository,
-  stdin: { contents: "export { default as TangrowPlugin } from './src/main'; export { AiPanel } from './src/ai-panel'; export * from './tests/obsidian-mock';", resolveDir: repository, sourcefile: 'assistant-entry.ts', loader: 'ts' },
+  stdin: { contents: `
+    export { default as TangrowPlugin } from './src/main';
+    export { AiPanel } from './src/ai-panel';
+    export { SendPreviewModal } from './src/engine/send-preview';
+    export * from './tests/obsidian-mock';
+  `, resolveDir: repository, sourcefile: 'assistant-entry.ts', loader: 'ts' },
   bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22',
   plugins: [{ name: 'mock-obsidian', setup(builder) {
     builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: path.join(repository, 'tests/obsidian-mock.ts') }));
@@ -1236,9 +1244,64 @@ test('one-click tasks stay visible, gather their own context and wait for what t
   }
 });
 
+test('the live card connection button previews and reviews a proposal for the open card', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  plugin.settings.showComingSoon = false;
+  await plugin.setAiKey('test-card-connection-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const note = app.vault.seedFile('Ideas/Ordinary note.md', '# Ordinary note\n');
+  const original = '---\ntangrow_kind: card\n---\n# Operation identity in retries\n\nA stable operation identity makes retries idempotent.\n';
+  const companion = '---\ntangrow_kind: card\n---\n# Operation identity in recovery\n\nKeep that identity to recover a partially written operation.\n';
+  const card = app.vault.seedFile('Cards/Operation identity in retries.md', original);
+  const candidate = app.vault.seedFile('Cards/Operation identity in recovery.md', companion);
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => link.replace(/\.md$/u, '') === candidate.path.slice(0, -3) ? candidate : null);
+  let answerPreview: ((answer: PreviewAnswer) => void) | undefined;
+  const preview = t.mock.method(harness.SendPreviewModal.prototype, 'ask', () => new Promise<PreviewAnswer>((resolve) => { answerPreview = resolve; }));
+  const prompts: SentPrompt[] = [];
+  useRunner(plugin, async (_config, prompt) => {
+    prompts.push(prompt);
+    return JSON.stringify({
+      connections: [{ path: candidate.path, relation: 'supports', reason: 'Recovery preserves the identity that lets retries detect prior writes.', confidence: 'high' }],
+      hub: null
+    });
+  });
+  app.workspace.setActiveFile(note);
+  const { root, panel } = mountPanel(plugin);
+  try {
+    assert.equal(byLabel(root, 'Connect this card · Open a card first')?.disabled, true);
+    app.workspace.setActiveFile(card);
+    panel.refresh();
+    const buttons = root.querySelectorAll('button').filter((button) => button.getAttribute('aria-label')?.startsWith('Connect this card · '));
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0]!.disabled, false);
+    buttons[0]!.dispatchEvent(new Event('click'));
+    await flush();
+    assert.ok(texts(root).includes('Connect card  @Operation identity in retries'));
+    assert.ok(texts(root).includes('Choosing notes to send…'));
+    assert.equal(preview.mock.callCount(), 1);
+    assert.equal(prompts.length, 0);
+    assert.ok(answerPreview);
+    answerPreview({ send: true, omit: new Set() });
+    await flush();
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0]!.user.includes(card.path));
+    assert.ok(prompts[0]!.user.includes(candidate.path));
+    assert.ok(!prompts[0]!.user.includes(note.path));
+    assert.equal(content(app, card.path), original);
+    assert.equal(content(app, candidate.path), companion);
+    assert.ok(root.byClass('tangrow-ai-proposal')[0]?.querySelectorAll('input')
+      .some((box) => box.getAttribute('aria-label') === 'Add connection · Operation identity in retries' && box.checked));
+    await click(root, 'Apply checked');
+    assert.match(content(app, card.path), /\[\[Cards\/Operation identity in recovery(?:\.md)?(?:\|[^\]]*)?\]\].*supports/u);
+    assert.equal(content(app, candidate.path), companion);
+  } finally { panel.destroy(); }
+});
+
 test('the action catalogue covers every Claudian workflow it replaces, and only while its task runs', async () => {
   const { ORGANIZE_ACTIONS, remainingWorkflows } = await import('../src/engine/actions');
   assert.deepEqual(ORGANIZE_ACTIONS.map((action) => action.task), ['para-file', 'distill-cards', 'daily-review', 'connect-card', 'wiki-compile']);
-  assert.deepEqual(remainingWorkflows(WORKFLOWS, new Set(['para-file'])).map((item) => item.id), ['weekly', 'tasks', 'project-brief', 'project-plan', 'connect']);
+  assert.deepEqual(remainingWorkflows(WORKFLOWS, new Set(['para-file', 'connect-card'])).map((item) => item.id), ['weekly', 'tasks', 'project-brief', 'project-plan', 'connect']);
   assert.equal(remainingWorkflows(WORKFLOWS, new Set()).length, WORKFLOWS.length);
 });
