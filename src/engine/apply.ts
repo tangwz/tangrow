@@ -5,6 +5,7 @@
 import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment, removeInserted } from './markdown-edit';
 import { revisionOf, revisionOfParts } from './revision';
 import { closeSelection } from './risk';
+import { isSafeId } from './validate';
 import type { Change, ChangeKind, ChangeSetRecord, EngineHost, ItemState, PauseReason, Proposal } from './types';
 
 export const MAX_CREATED_PER_APPLY = 8;
@@ -17,7 +18,7 @@ const ORDER: Record<ChangeKind, number> = {
 };
 
 export class ChangeSetError extends Error {
-  constructor(readonly code: 'too-many-created' | 'nothing-selected' | 'unknown-revision') {
+  constructor(readonly code: 'too-many-created' | 'nothing-selected' | 'unknown-revision' | 'invalid-id') {
     super(code);
     this.name = 'ChangeSetError';
   }
@@ -39,6 +40,7 @@ function same(left: unknown, right: unknown): boolean {
 export function prepareChangeSet(
   proposal: Proposal, selected: ReadonlySet<string>, options: { id: string; now: string; locale: 'zh-CN' | 'en' }
 ): ChangeSetRecord {
+  if (!isSafeId(options.id)) throw new ChangeSetError('invalid-id');
   const closed = closeSelection(proposal.changes, selected);
   const changes = proposal.changes.filter((change) => closed.has(change.id))
     .map((change, index) => ({ change: clone(change), index }))

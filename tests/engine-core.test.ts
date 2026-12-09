@@ -146,7 +146,8 @@ test('validation keeps whitelisted changes inside the context and wires dependen
     base('src', 'append-section', 'Journal/2026-12-09.md', { heading: 'Review', text: 'x', sources: ['Private/diary.md'] }),
     base('task', 'update-managed-block', 'Cards/Existing.md', { content: 'x' }),
     base('head', 'append-section', 'Journal/2026-12-09.md', { heading: 'See [[Secret plan]]', text: 'x' }),
-    { id: 'junk', kind: 'delete-note', target: 'Cards/Existing.md' }
+    { id: 'junk', kind: 'delete-note', target: 'Cards/Existing.md' },
+    base('x -->\n[[Secret plan]]<!--', 'append-section', 'Journal/2026-12-09.md', { heading: 'Review', text: 'x' })
   ];
   const result = validateChanges(raw, plan(host), validationHost(host));
   assert.deepEqual(result.changes.map((change) => change.id), ['c1', 'p1']);
@@ -164,7 +165,7 @@ test('validation keeps whitelisted changes inside the context and wires dependen
   assert.deepEqual([...closeSelection(linked.changes, new Set(['c1', 'a3', 'm3']), { id: 'c1', on: false })], []);
   assert.deepEqual(Object.fromEntries(result.dropped.map((item) => [item.id, item.reason])), {
     'bad-key': 'property-not-allowed', outside: 'target-outside-context', escape: 'create-outside-folder', dots: 'create-outside-folder',
-    exists: 'create-exists', link: 'link-outside-context', src: 'source-outside-context', task: 'kind-not-allowed', head: 'malformed', junk: 'malformed'
+    exists: 'create-exists', link: 'link-outside-context', src: 'source-outside-context', task: 'kind-not-allowed', head: 'malformed', junk: 'malformed', '': 'malformed'
   });
   const dangling = validateChanges([
     base('c2', 'create-note', 'Cards/Bad.md', { objectId: 'o5', fields: {}, body: 'x', sources: ['Private/diary.md'] }),
