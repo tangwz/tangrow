@@ -75,48 +75,83 @@ function isUnsupportedParameter(message: string): boolean {
   return (namesOption && rejectsOption) || /\b(?:unsupported|unknown|unrecognized) (?:request )?(?:parameter|field)\b/i.test(message);
 }
 
+export interface ClaudeRequest {
+  system: string;
+  messages: readonly { role: 'user' | 'assistant'; content: string }[];
+  maxTokens: number;
+  effort: 'low' | 'medium';
+  schema?: Record<string, unknown>;
+}
+export interface ClaudeReply { text: string; usage: { input: number; output: number } }
+
+const REPLY_ERROR_MESSAGES = {
+  refusal: 'The assistant declined this request.',
+  truncated: 'The reply was cut off because it was too long. Try a shorter passage.',
+  empty: 'The assistant returned an empty reply. Try again.'
+} as const;
+
+/** A reply that arrived but cannot be used. */
+export class ClaudeReplyError extends Error {
+  constructor(readonly code: keyof typeof REPLY_ERROR_MESSAGES) {
+    super(REPLY_ERROR_MESSAGES[code]);
+    this.name = 'ClaudeReplyError';
+  }
+}
+
+export { Anthropic };
+
 /**
- * Sends one prompt to the Claude API with the user's own key and streams the reply.
+ * Sends one request to the Claude API with the user's own key and streams the reply.
  * The key stays on this device; the request goes straight to the API from Obsidian.
+ * Throws SDK errors, {@link AiModelError} and {@link ClaudeReplyError} unchanged so each caller can map them.
  */
-export async function runPrompt(config: AiConfig, prompt: AiPrompt, onText?: (text: string) => void, signal?: AbortSignal): Promise<string> {
+export async function sendClaudeRequest(config: AiConfig, request: ClaudeRequest, onText?: (text: string) => void, signal?: AbortSignal): Promise<ClaudeReply> {
   const client = new Anthropic({ apiKey: config.apiKey, dangerouslyAllowBrowser: true, maxRetries: 1 });
   const fallback = FALLBACK_MODELS.test(config.model);
+  const capabilities = await resolveModelCapabilities(client, config.model, signal);
+  if (signal?.aborted) throw new Anthropic.APIUserAbortError();
+  if (request.schema && !capabilities.structuredOutputs) {
+    throw new AiModelError(capabilities.structuredOutputs === false ? 'structuredOutputUnsupported' : 'structuredOutputUnverified');
+  }
+  const outputConfig = {
+    ...(capabilities.effort.includes(request.effort) ? { effort: request.effort } : {}),
+    ...(request.schema ? { format: { type: 'json_schema' as const, schema: request.schema } } : {})
+  };
+  const stream = client.beta.messages.stream({
+    model: config.model,
+    max_tokens: request.maxTokens,
+    ...(fallback ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
+    ...(capabilities.adaptiveThinking ? { thinking: { type: 'adaptive' as const } } : {}),
+    ...(outputConfig.effort || outputConfig.format ? { output_config: outputConfig } : {}),
+    system: request.system,
+    messages: request.messages.map(({ role, content }) => ({ role, content }))
+  }, { signal });
+  if (onText) stream.on('text', (_delta, snapshot) => onText(snapshot));
+  const message = await stream.finalMessage();
+  if (message.stop_reason === 'refusal') throw new ClaudeReplyError('refusal');
+  const text = message.content.flatMap((block) => block.type === 'text' ? [block.text] : []).join('').trim();
+  if (message.stop_reason === 'max_tokens') throw new ClaudeReplyError('truncated');
+  if (!text) throw new ClaudeReplyError('empty');
+  return { text, usage: { input: message.usage.input_tokens ?? 0, output: message.usage.output_tokens ?? 0 } };
+}
+
+export function isUnsupportedParameterError(error: unknown): boolean {
+  return error instanceof Anthropic.APIError && error.status === 400 && isUnsupportedParameter(error.apiMessage ?? error.message);
+}
+
+/** Sends one prompt and returns the reply text, with errors rewritten as user-facing messages. */
+export async function runPrompt(config: AiConfig, prompt: AiPrompt, onText?: (text: string) => void, signal?: AbortSignal): Promise<string> {
   try {
-    const capabilities = await resolveModelCapabilities(client, config.model, signal);
-    if (signal?.aborted) throw new Anthropic.APIUserAbortError();
-    if (prompt.schema && !capabilities.structuredOutputs) {
-      throw new AiModelError(capabilities.structuredOutputs === false ? 'structuredOutputUnsupported' : 'structuredOutputUnverified');
-    }
-    const outputConfig = {
-      ...(capabilities.effort.includes(prompt.effort) ? { effort: prompt.effort } : {}),
-      ...(prompt.schema ? { format: { type: 'json_schema' as const, schema: prompt.schema } } : {})
-    };
-    const stream = client.beta.messages.stream({
-      model: config.model,
-      max_tokens: prompt.maxTokens,
-      ...(fallback ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
-      ...(capabilities.adaptiveThinking ? { thinking: { type: 'adaptive' as const } } : {}),
-      ...(outputConfig.effort || outputConfig.format ? { output_config: outputConfig } : {}),
-      system: prompt.system,
-      messages: [{ role: 'user', content: prompt.user }]
-    }, { signal });
-    if (onText) stream.on('text', (_delta, snapshot) => onText(snapshot));
-    const message = await stream.finalMessage();
-    if (message.stop_reason === 'refusal') throw new Error('The assistant declined this request.');
-    const text = message.content.flatMap((block) => block.type === 'text' ? [block.text] : []).join('').trim();
-    if (message.stop_reason === 'max_tokens') throw new Error('The reply was cut off because it was too long. Try a shorter passage.');
-    if (!text) throw new Error('The assistant returned an empty reply. Try again.');
-    return text;
+    const request: ClaudeRequest = { system: prompt.system, messages: [{ role: 'user', content: prompt.user }], maxTokens: prompt.maxTokens, effort: prompt.effort, ...(prompt.schema ? { schema: prompt.schema } : {}) };
+    return (await sendClaudeRequest(config, request, onText, signal)).text;
   } catch (error) {
+    if (error instanceof ClaudeReplyError) throw new Error(error.message);
     if (error instanceof Anthropic.APIUserAbortError) throw new Error('Request stopped.');
     if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) throw new Error('The API key was rejected. Check it in Tangrow settings.');
     if (error instanceof Anthropic.NotFoundError) throw new Error('The model was not found. Check the model name in Tangrow settings.');
     if (error instanceof Anthropic.RateLimitError) throw new Error('The API rate limit was reached. Wait a moment and try again.');
     if (error instanceof Anthropic.APIConnectionError) throw new Error('Could not reach the Claude API. Check your connection and try again.');
-    if (error instanceof Anthropic.APIError && error.status === 400 && isUnsupportedParameter(error.apiMessage ?? error.message)) {
-      throw new AiModelError('modelParameterUnsupported');
-    }
+    if (isUnsupportedParameterError(error)) throw new AiModelError('modelParameterUnsupported');
     if (error instanceof Anthropic.APIError) throw new Error(`Claude API error ${error.status ?? ''}: ${error.message}`.trim());
     throw error;
   }

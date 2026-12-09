@@ -5,6 +5,7 @@ import type { CardReviewQueue } from './card-review';
 import type { JournalPeriod } from './periodic-notes';
 import type { WorkbenchArea, WorkbenchLinkCandidate, WorkbenchProject, WorkbenchProjectType } from './project-workbench-data';
 import type { CaptureSuggestion, QuickKind } from './ai';
+import type { ProviderPresetId } from './engine/providers/presets';
 import type { DraftSubmission, RecoveryDraft, RecoveryLabel } from './draft-submissions';
 import type { AgentStatus, WorkflowId, WorkflowRun } from './claudian';
 
@@ -37,12 +38,20 @@ export interface Settings extends ReportPreferences {
   habits: Habit[];
   aiEnabled: boolean;
   aiModel: string;
+  /** Model service for AI features; Anthropic keeps using aiModel and the original key ID. */
+  aiProvider: ProviderPresetId;
+  /** Model per OpenAI-compatible service, kept when switching services. */
+  aiProviderModels: Partial<Record<Exclude<ProviderPresetId, 'anthropic'>, string>>;
+  /** Base URL for the custom OpenAI-compatible service. */
+  aiCustomBaseUrl: string;
   showComingSoon: boolean;
   prepareDailyReview: boolean;
   /** Accept `obsidian://tangrow-capture` requests. Off by default because any page or app can open the URI. */
   externalCapture: boolean;
   /** Used only when the host has no secret storage. */
   aiApiKey: string;
+  /** Keys for other services, used only when the host has no secret storage. */
+  aiProviderKeys: Partial<Record<Exclude<ProviderPresetId, 'anthropic'>, string>>;
 }
 export const DEFAULT_SETTINGS: Settings = {
   language: 'zh-CN',
@@ -68,10 +77,14 @@ export const DEFAULT_SETTINGS: Settings = {
   habits: [],
   aiEnabled: false,
   aiModel: 'claude-opus-5-5',
+  aiProvider: 'anthropic',
+  aiProviderModels: {},
+  aiCustomBaseUrl: '',
   showComingSoon: true,
   prepareDailyReview: false,
   externalCapture: false,
   aiApiKey: '',
+  aiProviderKeys: {},
   reportExcludedFolders: [],
   trackEditingActivity: true,
   activityGoalMinutes: 60

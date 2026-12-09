@@ -136,8 +136,8 @@ export class AiPanel {
   private renderBuiltIn(root: HTMLElement): void {
     const section = root.createDiv({ cls: 'tangrow-ai-guide' });
     this.ui.sectionHeading(section, 'Instant suggestions', this.host.aiReady()
-      ? 'On. Quick add and capture processing can suggest a type, title, date and project with your own Anthropic API key.'
-      : 'Off. Quick add and capture processing can suggest a type, title, date and project once you add your own Anthropic API key.');
+      ? 'On. Quick add and capture processing can suggest a type, title, date and project with the model service you chose.'
+      : 'Off. Quick add and capture processing can suggest a type, title, date and project once you choose a model service and add its key.');
     const actions = section.createDiv({ cls: 'tangrow-actions' });
     this.ui.button(actions, 'Quick add', () => this.host.openQuickAdd(), { icon: 'plus' });
     this.ui.button(actions, 'Open AI settings', () => this.host.action('settings'), { icon: 'settings-2' });

@@ -69,7 +69,7 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
   const list = container.createEl('ul', { cls: 'tangrow-settings-devices' });
   const limitHelp = container.createEl('p', { text: t('Device limit reached. Release one of your old devices, wait until it has gone 45 days without renewal, or contact the seller.') });
 
-  container.createEl('p', { text: t('One purchase includes free updates to local features. Anthropic API fees and Claudian are separate.') });
+  container.createEl('p', { text: t('One purchase includes free updates to local features. Model service API fees and Claudian are separate.') });
   container.createEl('p', { text: t('A code covers up to 3 devices. Go online to activate and at least once every 30 days to renew.') });
   renderVersion();
 

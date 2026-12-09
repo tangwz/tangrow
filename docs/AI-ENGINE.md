@@ -273,15 +273,18 @@ interface Provider {
 
   | 预设 | 默认地址 | 说明 |
   | --- | --- | --- |
-  | DeepSeek | `https://api.deepseek.com/v1` | — |
-  | Kimi（月之暗面） | `https://api.moonshot.cn/v1` | — |
-  | 通义千问（阿里云百炼） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | — |
-  | OpenAI | `https://api.openai.com/v1` | — |
+  | OpenAI | `https://api.openai.com/v1` | 用 `max_completion_tokens` |
+  | Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | — |
+  | DeepSeek | `https://api.deepseek.com` | 文档只写 JSON 模式，直接用 `json_object` |
+  | 通义千问（阿里云百炼） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 旧域名，文档说明仍可用；新域名需要工作空间 ID |
+  | Kimi（月之暗面） | `https://api.moonshot.cn/v1` | 文档只写 JSON 模式，直接用 `json_object` |
+  | 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | 文档只写 JSON 模式，直接用 `json_object` |
+  | 硅基流动 | `https://api.siliconflow.cn/v1` | 托管开源模型 |
   | Ollama（本机） | `http://localhost:11434/v1` | 不需要密钥 |
   | LM Studio（本机） | `http://localhost:1234/v1` | 不需要密钥 |
   | 自定义 | 用户填写 | — |
 
-  端点规则：远程地址必须是 `https://`；`http://` 只允许回环地址（`localhost`、`127.0.0.1`、`[::1]`）；不跟随跨主机重定向。结构化输出优先用 `response_format: { type: 'json_schema' }`，服务商不支持时退回 `json_object` 并在提示中附上 schema，结果仍经第 4 节的结果校验。预设地址只是默认值，以各服务商的公开文档为准，实现时核对一次并写进测试夹具。
+  端点规则：远程地址必须是 `https://`；`http://` 只允许回环地址（`localhost`、`127.0.0.1`、`[::1]`）；不跟随跨主机重定向（`requestUrl` 不暴露最终地址，适配层对 3xx 响应和传输层报告的跨主机最终地址报错，宿主内部自动跟随的重定向无法拦截）。结构化输出优先用 `response_format: { type: 'json_schema' }`，服务商不支持时退回 `json_object` 并在提示中附上 schema，结果仍经第 4 节的结果校验。预设地址只是默认值，以各服务商的公开文档为准，实现时核对一次并写进测试夹具。
 
   调用方式：通过 Obsidian 的 `requestUrl` 调用，以避开移动端的跨域限制。`requestUrl` 不支持流式输出，对结构化任务可以接受，界面只显示「生成中」。它也不接受 `AbortSignal`：取消只是逻辑取消，即请求照常完成，但结果被丢弃，不进入提案，用量仍计入。
 - **移动端**：需要实测 Anthropic SDK 在 iOS / Android 上的 `fetch` 行为；不可用时，Anthropic 也改走 `requestUrl`。

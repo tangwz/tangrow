@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import { AnthropicProvider } from '../src/engine/providers/anthropic';
+import { createProvider } from '../src/engine/providers/factory';
+import { OpenAiCompatibleProvider, rejectsJsonSchema, validateEndpoint, type HttpRequest, type HttpResponse, type OpenAiCompatibleOptions } from '../src/engine/providers/openai-compatible';
+import { PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecretId, readProviderModel } from '../src/engine/providers/presets';
+import { ProviderError, type GenerateRequest, type ProviderErrorCode } from '../src/engine/providers/types';
+
+const schema = {
+  type: 'object', additionalProperties: false, required: ['title', 'tags'],
+  properties: { title: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } }
+};
+const answer = { title: 'Call Ana', tags: ['phone'] };
+
+function request(overrides: Partial<GenerateRequest> = {}): GenerateRequest {
+  return { system: 'Sort the capture.', messages: [{ role: 'user', content: 'Call Ana on Friday' }], schema, maxTokens: 500, signal: new AbortController().signal, ...overrides };
+}
+
+function completion(content: string, extra: object = {}): HttpResponse {
+  return { status: 200, text: JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop', ...extra }], usage: { prompt_tokens: 12, completion_tokens: 7 } }) };
+}
+
+function stubTransport(...responses: (HttpResponse | Error | ((request: HttpRequest) => HttpResponse | Promise<HttpResponse>))[]) {
+  const sent: HttpRequest[] = [];
+  const transport = async (req: HttpRequest): Promise<HttpResponse> => {
+    sent.push(req);
+    const next = responses.length > 1 ? responses.shift()! : responses[0]!;
+    if (next instanceof Error) throw next;
+    return typeof next === 'function' ? next(req) : next;
+  };
+  return { sent, transport, body: (index: number) => JSON.parse(sent[index]!.body) as Record<string, unknown> };
+}
+
+function openAi(options: Partial<OpenAiCompatibleOptions> & Pick<OpenAiCompatibleOptions, 'transport'>): OpenAiCompatibleProvider {
+  return new OpenAiCompatibleProvider({ baseUrl: 'https://api.example.com/v1', apiKey: 'test-key', model: `model-${Math.random()}`, ...options });
+}
+
+async function rejectsWith(promise: Promise<unknown>, code: ProviderErrorCode, retryable?: boolean): Promise<void> {
+  await assert.rejects(promise, (error: unknown) => {
+    assert.ok(error instanceof ProviderError, String(error));
+    assert.equal(error.code, code, error.message);
+    if (retryable !== undefined) assert.equal(error.retryable, retryable);
+    return true;
+  });
+}
+
+test('both adapters return the same result shape for the same stand-in reply', async () => {
+  const text = JSON.stringify(answer);
+  const anthropic = new AnthropicProvider({ apiKey: 'test-key', model: 'claude-opus-5-5', send: async () => ({ text, usage: { input: 12, output: 7 } }) });
+  const { transport } = stubTransport(completion(text));
+  const compatible = openAi({ transport });
+  const expected = { json: answer, usage: { input: 12, output: 7 } };
+  assert.deepEqual(await anthropic.generate(request()), expected);
+  assert.deepEqual(await compatible.generate(request()), expected);
+  assert.equal(anthropic.id, 'anthropic');
+  assert.equal(compatible.id, 'openai-compatible');
+});
+
+test('the Anthropic adapter passes the conversation, schema and effort to the SDK call and reports progress', async () => {
+  const seen: unknown[] = [];
+  const progress: number[] = [];
+  const provider = new AnthropicProvider({
+    apiKey: 'test-key', model: 'claude-sonnet-5-5', effort: 'low',
+    send: async (config, req, onText) => { seen.push(config, req); onText?.('{"ti'); return { text: '```json\n{"title":"x","tags":[]}\n```', usage: { input: 1, output: 2 } }; }
+  });
+  const result = await provider.generate(request({ messages: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }, { role: 'user', content: 'c' }], onProgress: (chars) => progress.push(chars) }));
+  assert.deepEqual(result.json, { title: 'x', tags: [] });
+  assert.deepEqual(seen[0], { apiKey: 'test-key', model: 'claude-sonnet-5-5' });
+  assert.deepEqual(seen[1], { system: 'Sort the capture.', messages: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }, { role: 'user', content: 'c' }], maxTokens: 500, effort: 'low', schema });
+  assert.deepEqual(progress, [4]);
+});
+
+test('an OpenAI-compatible request posts one chat completion with the schema and bearer key', async () => {
+  const { sent, transport, body } = stubTransport(completion(JSON.stringify(answer)));
+  const provider = openAi({ baseUrl: 'https://api.example.com/v1', model: 'demo-model', transport });
+  await provider.generate(request());
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.url, 'https://api.example.com/v1/chat/completions');
+  assert.equal(sent[0]!.method, 'POST');
+  assert.equal(sent[0]!.headers.Authorization, 'Bearer test-key');
+  assert.deepEqual(body(0), {
+    model: 'demo-model',
+    messages: [{ role: 'system', content: 'Sort the capture.' }, { role: 'user', content: 'Call Ana on Friday' }],
+    max_tokens: 500,
+    stream: false,
+    response_format: { type: 'json_schema', json_schema: { name: 'tangrow_output', strict: true, schema } }
+  });
+});
+
+test('local services without a key send no Authorization header, and OpenAI uses max_completion_tokens', async () => {
+  const { sent, transport } = stubTransport(completion(JSON.stringify(answer)));
+  await createProvider({ preset: 'ollama', baseUrl: '', model: 'qwen3:8b', apiKey: '' }, { transport }).generate(request());
+  assert.equal(sent[0]!.url, 'http://localhost:11434/v1/chat/completions');
+  assert.equal(sent[0]!.headers.Authorization, undefined);
+
+  const openai = stubTransport(completion(JSON.stringify(answer)));
+  await createProvider({ preset: 'openai', baseUrl: '', model: 'gpt-5.5', apiKey: 'test-key' }, { transport: openai.transport }).generate(request());
+  assert.equal(openai.body(0).max_completion_tokens, 500);
+  assert.equal('max_tokens' in openai.body(0), false);
+});
+
+test('endpoint rules reject non-loopback http and unsafe URLs before any request', async () => {
+  for (const url of ['http://api.example.com/v1', 'http://192.168.1.20:11434/v1', 'http://localhost.example.com/v1', 'ftp://localhost/v1', 'https://user:pass@api.example.com/v1', 'https://api.example.com/v1?key=1', 'https://api.example.com/v1#x', 'not a url', '']) {
+    assert.throws(() => validateEndpoint(url), (error: unknown) => error instanceof ProviderError && error.code === 'invalid-endpoint', url);
+    const { sent, transport } = stubTransport(completion('{}'));
+    await rejectsWith(openAi({ baseUrl: url, transport }).generate(request()), 'invalid-endpoint');
+    assert.equal(sent.length, 0);
+    assert.throws(() => createProvider({ preset: 'custom', baseUrl: url, model: 'm', apiKey: 'test-key' }, { transport }), ProviderError);
+  }
+  assert.equal(validateEndpoint('http://localhost:11434/v1/'), 'http://localhost:11434/v1');
+  assert.equal(validateEndpoint('http://127.0.0.1:1234/v1'), 'http://127.0.0.1:1234/v1');
+  assert.equal(validateEndpoint('http://[::1]:8080/v1'), 'http://[::1]:8080/v1');
+  assert.equal(validateEndpoint(' https://API.example.com/v1// '), 'https://api.example.com/v1');
+});
+
+test('json_schema falls back to json_object with the schema in the prompt and remembers the fallback', async () => {
+  const unsupported: HttpResponse = { status: 400, text: JSON.stringify({ error: { message: "Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model." } }) };
+  const { sent, transport, body } = stubTransport(unsupported, completion(JSON.stringify(answer)));
+  const model = 'fallback-model';
+  const first = openAi({ model, transport });
+  assert.deepEqual((await first.generate(request())).json, answer);
+  assert.equal(sent.length, 2);
+  assert.deepEqual((body(0).response_format as { type: string }).type, 'json_schema');
+  assert.deepEqual(body(1).response_format, { type: 'json_object' });
+  const system = (body(1).messages as { content: string }[])[0]!.content;
+  assert.match(system, /^Sort the capture\.\n\n/);
+  assert.ok(system.includes(JSON.stringify(schema)));
+  assert.match(system, /JSON object/);
+
+  // A later request to the same service and model goes straight to JSON mode.
+  await openAi({ model, transport }).generate(request());
+  assert.equal(sent.length, 3);
+  assert.deepEqual(body(2).response_format, { type: 'json_object' });
+});
+
+test('services that document only JSON mode never try json_schema', async () => {
+  for (const preset of ['deepseek', 'kimi', 'glm'] as const) {
+    const { sent, transport, body } = stubTransport(completion(JSON.stringify(answer)));
+    await createProvider({ preset, baseUrl: '', model: PROVIDER_PRESETS[preset].defaultModel, apiKey: 'test-key' }, { transport }).generate(request());
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.url, `${PROVIDER_PRESETS[preset].baseUrl}/chat/completions`);
+    assert.deepEqual(body(0).response_format, { type: 'json_object' });
+  }
+});
+
+test('only a response_format rejection triggers the JSON mode fallback', () => {
+  assert.equal(rejectsJsonSchema(400, 'response_format.type json_schema is unsupported'), true);
+  assert.equal(rejectsJsonSchema(422, 'Unknown field: json_schema'), true);
+  assert.equal(rejectsJsonSchema(400, 'Model not found'), false);
+  assert.equal(rejectsJsonSchema(401, 'response_format not supported'), false);
+});
+
+test('OpenAI-compatible errors map to provider error codes', async () => {
+  const error = (status: number, message = 'failure'): HttpResponse => ({ status, text: JSON.stringify({ error: { message } }) });
+  const cases: [HttpResponse | Error | ((req: HttpRequest) => HttpResponse), ProviderErrorCode, boolean][] = [
+    [error(401), 'auth', false],
+    [error(403), 'auth', false],
+    [error(402, 'Insufficient Balance'), 'auth', false],
+    [error(404), 'unsupported-model', false],
+    [error(429), 'rate-limit', true],
+    [error(500), 'network', true],
+    [error(503), 'network', true],
+    [error(400, 'messages too long'), 'network', false],
+    [{ status: 302, text: '' }, 'invalid-endpoint', false],
+    [(req) => ({ ...completion('{}'), url: req.url.replace('api.example.com', 'evil.example.net') }), 'invalid-endpoint', false],
+    [new Error('net::ERR_CONNECTION_REFUSED'), 'network', true],
+    [{ status: 200, text: '<html>' }, 'invalid-output', false],
+    [completion('not json at all'), 'invalid-output', false],
+    [completion('   '), 'invalid-output', false],
+    [completion('{"title":"cut', { finish_reason: 'length' }), 'invalid-output', false],
+    [{ status: 200, text: JSON.stringify({ choices: [{ message: { content: null, refusal: 'I cannot help.' }, finish_reason: 'stop' }] }) }, 'invalid-output', false]
+  ];
+  for (const [response, code, retryable] of cases) {
+    const { transport } = stubTransport(response);
+    await rejectsWith(openAi({ transport }).generate(request()), code, retryable);
+  }
+  const sameHost = stubTransport((req) => ({ ...completion(JSON.stringify(answer)), url: req.url }));
+  assert.deepEqual((await openAi({ transport: sameHost.transport }).generate(request())).json, answer);
+});
+
+test('aborting discards a pending OpenAI-compatible result without waiting for the request', async () => {
+  let finish!: (response: HttpResponse) => void;
+  const { transport } = stubTransport(() => new Promise<HttpResponse>((resolve) => { finish = resolve; }));
+  const controller = new AbortController();
+  const pending = openAi({ transport }).generate(request({ signal: controller.signal }));
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort();
+  await rejectsWith(pending, 'aborted');
+  finish(completion(JSON.stringify(answer)));
+
+  const before = stubTransport(completion('{}'));
+  await rejectsWith(openAi({ transport: before.transport }).generate(request({ signal: AbortSignal.abort() })), 'aborted');
+  assert.equal(before.sent.length, 0);
+});
+
+function intercept(t: TestContext, respond: () => Response): void {
+  t.mock.method(globalThis, 'fetch', async () => respond());
+}
+// The SDK retries some statuses once; the header keeps these cases to a single request.
+const apiError = (status: number, type: string) => Response.json({ type: 'error', error: { type, message: 'failure' } }, { status, headers: { 'x-should-retry': 'false' } });
+
+test('Anthropic SDK errors map to provider error codes', async (t) => {
+  const provider = new AnthropicProvider({ apiKey: 'test-key', model: 'claude-opus-5-5' });
+  const cases: [Response, ProviderErrorCode, boolean][] = [
+    [apiError(401, 'authentication_error'), 'auth', false],
+    [apiError(403, 'permission_error'), 'auth', false],
+    [apiError(404, 'not_found_error'), 'unsupported-model', false],
+    [apiError(429, 'rate_limit_error'), 'rate-limit', true],
+    [apiError(529, 'overloaded_error'), 'network', true],
+    [Response.json({ type: 'error', error: { type: 'invalid_request_error', message: 'output_config.effort is not supported by this model.' } }, { status: 400, headers: { 'x-should-retry': 'false' } }), 'unsupported-model', false]
+  ];
+  for (const [response, code, retryable] of cases) {
+    intercept(t, () => response.clone());
+    await rejectsWith(provider.generate(request()), code, retryable);
+    t.mock.restoreAll();
+  }
+  await rejectsWith(provider.generate(request({ signal: AbortSignal.abort() })), 'aborted');
+  await rejectsWith(new AnthropicProvider({ apiKey: '', model: 'claude-opus-5-5' }).generate(request()), 'missing-key');
+});
+
+test('the factory requires keys for remote services only', async () => {
+  const { transport } = stubTransport(completion('{}'));
+  for (const preset of PROVIDER_PRESET_IDS) {
+    const baseUrl = preset === 'custom' ? 'https://api.example.com/v1' : '';
+    const config = { preset, baseUrl, model: 'some-model', apiKey: '' };
+    if (PROVIDER_PRESETS[preset].needsKey) {
+      assert.throws(() => createProvider(config, { transport }), (error: unknown) => error instanceof ProviderError && error.code === 'missing-key', preset);
+    } else {
+      assert.equal(createProvider(config, { transport }).id, 'openai-compatible');
+    }
+  }
+  assert.equal(createProvider({ preset: 'custom', baseUrl: 'http://127.0.0.1:8000/v1', model: 'm', apiKey: '' }, { transport }).id, 'openai-compatible');
+  assert.equal(createProvider({ preset: 'anthropic', baseUrl: 'http://ignored', model: 'claude-opus-5-5', apiKey: 'k' }, { transport }).id, 'anthropic');
+  assert.throws(() => createProvider({ preset: 'deepseek', baseUrl: '', model: '', apiKey: 'k' }, { transport }), ProviderError);
+});
+
+// Base URLs checked against each service's public documentation on 2026-12-09.
+test('preset base URLs match the documented OpenAI-compatible endpoints', () => {
+  const documented: Record<string, string> = {
+    anthropic: 'https://api.anthropic.com',
+    openai: 'https://api.openai.com/v1',
+    gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    deepseek: 'https://api.deepseek.com',
+    qwen: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    kimi: 'https://api.moonshot.cn/v1',
+    glm: 'https://open.bigmodel.cn/api/paas/v4',
+    siliconflow: 'https://api.siliconflow.cn/v1',
+    ollama: 'http://localhost:11434/v1',
+    lmstudio: 'http://localhost:1234/v1',
+    custom: ''
+  };
+  assert.deepEqual(Object.fromEntries(PROVIDER_PRESET_IDS.map((id) => [id, PROVIDER_PRESETS[id].baseUrl])), documented);
+  for (const id of PROVIDER_PRESET_IDS) {
+    const preset = PROVIDER_PRESETS[id];
+    assert.equal(preset.id, id);
+    if (preset.baseUrl) assert.equal(validateEndpoint(preset.baseUrl), preset.baseUrl);
+    if (preset.defaultModel) assert.ok(preset.models.includes(preset.defaultModel), id);
+    for (const model of preset.models) assert.equal(readProviderModel(model), model);
+  }
+});
+
+test('each service keeps its own secret ID and Anthropic keeps the original one', () => {
+  assert.equal(providerSecretId('anthropic', 'tangrow-anthropic-api-key'), 'tangrow-anthropic-api-key');
+  assert.equal(providerSecretId('deepseek', 'tangrow-anthropic-api-key'), 'tangrow-provider-deepseek-api-key');
+  assert.equal(new Set(PROVIDER_PRESET_IDS.map((id) => providerSecretId(id, 'legacy'))).size, PROVIDER_PRESET_IDS.length);
+  assert.equal(readProviderModel('qwen3:8b'), 'qwen3:8b');
+  assert.equal(readProviderModel('Pro/zai-org/GLM-5.2'), 'Pro/zai-org/GLM-5.2');
+  assert.equal(readProviderModel('bad model'), '');
+});

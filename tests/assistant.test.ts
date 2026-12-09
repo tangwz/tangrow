@@ -5,26 +5,29 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import type { WorkspaceLeaf } from 'obsidian';
-import { AI_INPUT_LIMIT, AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestion, readAiModel, type AiPrompt, type CaptureSuggestion } from '../src/ai';
+import { AI_INPUT_LIMIT, AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestion, readAiModel, type CaptureSuggestion } from '../src/ai';
 import { CLAUDIAN_ID, CLAUDIAN_OPEN_COMMAND, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type SendStatus, type WorkflowId, type WorkflowRun } from '../src/claudian';
 import { readSettings } from '../src/model';
 import { appendTaskLine, completeTaskLine, taskLine } from '../src/task-tools';
+import type { ProviderConfig } from '../src/engine/providers/factory';
+import type { ProviderPresetId } from '../src/engine/providers/presets';
+import type { Provider } from '../src/engine/providers/types';
 import type { Settings, Snapshot, WritingDraft } from '../src/types';
 import type { FileView as MockFileView, MockApp, Plugin as MockPlugin, TFile as MockFile, createMockApp as MockAppFactory } from './obsidian-mock';
 
 interface TestPlugin extends MockPlugin {
   settings: Settings;
-  aiRunner: (config: { apiKey: string; model: string }, prompt: AiPrompt) => Promise<string>;
+  providerFactory: (config: ProviderConfig) => Provider;
+  setAiKey(value: string, id?: ProviderPresetId): Promise<void>;
+  hasAiKey(id?: ProviderPresetId): boolean;
+  aiKeyProtected(id?: ProviderPresetId): boolean;
+  updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiCustomBaseUrl?: string }): Promise<void>;
   onload(): Promise<void>;
   onunload(): void;
   snapshot(): Snapshot;
   addTask(text: string, options?: { due?: string; target?: 'overview' | 'daily' }): Promise<string>;
   completeTask(path: string, line: number): Promise<void>;
   aiReady(): boolean;
-  hasAiKey(): boolean;
-  aiKeyProtected(): boolean;
-  setAiKey(value: string): Promise<void>;
-  updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string }): Promise<void>;
   agentStatus(): AgentStatus;
   agentBusy(): boolean;
   agentRun(): WorkflowRun | null;
@@ -102,15 +105,26 @@ new Function('module', 'exports', 'require', bundled.outputFiles[0]!.text)(modul
 const harness = moduleObject.exports as Harness;
 
 const TASKS = '10-Life(Meta)/12-Tasks.md';
-async function loaded(): Promise<{ plugin: TestPlugin; app: MockApp; calls: { config: { apiKey: string; model: string }; prompt: AiPrompt }[] }> {
+interface SentPrompt { system: string; user: string; maxTokens: number }
+/** Replaces the provider with a stand-in that records the resolved service settings and returns a canned reply. */
+function useRunner(plugin: TestPlugin, run: (config: { apiKey: string; model: string }, prompt: SentPrompt, service: ProviderConfig) => Promise<string>): void {
+  plugin.providerFactory = (config) => ({
+    id: config.preset === 'anthropic' ? 'anthropic' : 'openai-compatible',
+    generate: async (req) => ({
+      json: JSON.parse(await run({ apiKey: config.apiKey, model: config.model }, { system: req.system, user: req.messages[0]!.content, maxTokens: req.maxTokens }, config)),
+      usage: { input: 0, output: 0 }
+    })
+  });
+}
+async function loaded(): Promise<{ plugin: TestPlugin; app: MockApp; calls: { config: { apiKey: string; model: string }; prompt: SentPrompt }[] }> {
   const app = harness.createMockApp();
   const plugin = new harness.TangrowPlugin(app);
   const globals = globalThis as unknown as { window?: unknown };
   // Inert timers: these tests never wait on debounced saves, and live intervals would keep the process open.
   globals.window ??= { setTimeout: () => 0, clearTimeout: () => undefined, setInterval: () => 0, clearInterval: () => undefined };
   await plugin.onload();
-  const calls: { config: { apiKey: string; model: string }; prompt: AiPrompt }[] = [];
-  plugin.aiRunner = async (config, prompt) => { calls.push({ config, prompt }); return '{"kind":"capture","title":"","due":null,"project":null,"reason":""}'; };
+  const calls: { config: { apiKey: string; model: string }; prompt: SentPrompt }[] = [];
+  useRunner(plugin, async (config, prompt) => { calls.push({ config, prompt }); return '{"kind":"capture","title":"","due":null,"project":null,"reason":""}'; });
   return { plugin, app, calls };
 }
 function content(app: MockApp, file: string): string { return (app.vault.getAbstractFileByPath(file) as MockFile).content; }
@@ -298,7 +312,7 @@ test('nothing is sent until AI is enabled and a key exists', async () => {
   assert.equal(calls.length, 0);
   await plugin.setAiKey('test-key-123');
   assert.equal(plugin.aiReady(), true);
-  plugin.aiRunner = async (config, prompt) => { calls.push({ config, prompt }); return '{"kind":"task","title":"Try it","due":null,"project":null,"reason":"r"}'; };
+  useRunner(plugin, async (config, prompt) => { calls.push({ config, prompt }); return '{"kind":"task","title":"Try it","due":null,"project":null,"reason":"r"}'; });
   assert.equal((await plugin.suggestCapture('idea')).kind, 'task');
   assert.deepEqual(calls[0]!.config, { apiKey: 'test-key-123', model: 'claude-opus-5-5' });
   assert.match(calls[0]!.prompt.user, /idea/);
@@ -438,7 +452,7 @@ test('suggestions can only point at project notes that exist', async () => {
   app.vault.seedFile('20-Project/Book/Book.md', '---\ntangrow_kind: "project"\n---\n# Book\n');
   await plugin.updateAiSettings({ aiEnabled: true });
   await plugin.setAiKey('test-key-123');
-  plugin.aiRunner = async () => '{"kind":"note","title":"Chapter notes","due":null,"project":"20-Project/Other/Other.md","reason":"r"}';
+  useRunner(plugin, async () => '{"kind":"note","title":"Chapter notes","due":null,"project":"20-Project/Other/Other.md","reason":"r"}');
   assert.equal((await plugin.suggestCapture('notes on chapter three')).project, null);
 });
 
@@ -764,4 +778,86 @@ test('the agent guide is created once and an edited copy is left alone', async (
   await plugin.openAiGuide();
   assert.equal(guide.content, 'my own rules');
   assert.deepEqual(app.workspace.rootOpenedFiles.slice(-1), ['99-Tangrow/AGENTS.md']);
+});
+
+test('an upgraded install keeps using its Anthropic model and key', () => {
+  const settings = readSettings({ aiEnabled: true, aiModel: 'claude-sonnet-5-5', aiApiKey: 'test-legacy-key' });
+  assert.equal(settings.aiProvider, 'anthropic');
+  assert.equal(settings.aiModel, 'claude-sonnet-5-5');
+  assert.equal(settings.aiApiKey, 'test-legacy-key');
+  assert.deepEqual([settings.aiProviderModels, settings.aiProviderKeys, settings.aiCustomBaseUrl], [{}, {}, '']);
+  const unsafe = readSettings({ aiProvider: 'nope', aiCustomBaseUrl: 'http://example.com/v1', aiProviderModels: { deepseek: 'bad model', ollama: 'qwen3:8b' }, aiProviderKeys: { kimi: 'test-kimi-key', anthropic: 'x' } });
+  assert.equal(unsafe.aiProvider, 'anthropic');
+  assert.equal(unsafe.aiCustomBaseUrl, '');
+  assert.deepEqual(unsafe.aiProviderModels, { ollama: 'qwen3:8b' });
+  assert.deepEqual(unsafe.aiProviderKeys, { kimi: 'test-kimi-key' });
+});
+
+test('each service keeps its own key in secret storage and switching services loses none', async () => {
+  const { plugin, app } = await loaded();
+  const secrets = new Map<string, string>([[AI_SECRET_ID, 'test-anthropic-key']]);
+  (app as unknown as { secretStorage: unknown }).secretStorage = { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => { secrets.set(id, value); } };
+  const services: ProviderConfig[] = [];
+  useRunner(plugin, async (_config, _prompt, service) => { services.push(service); return '{"kind":"task","title":"Try it","due":null,"project":null,"reason":"r"}'; });
+  await plugin.updateAiSettings({ aiEnabled: true });
+  await plugin.suggestCapture('idea');
+  assert.deepEqual(services.at(-1), { preset: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-opus-5-5', apiKey: 'test-anthropic-key', effort: 'low' });
+
+  await plugin.updateAiSettings({ aiProvider: 'deepseek' });
+  assert.equal(plugin.aiReady(), false);
+  await assert.rejects(plugin.suggestCapture('idea'), /API key for this model service/);
+  await plugin.setAiKey('test-deepseek-key');
+  assert.equal(secrets.get('tangrow-provider-deepseek-api-key'), 'test-deepseek-key');
+  assert.equal(secrets.get(AI_SECRET_ID), 'test-anthropic-key');
+  await plugin.updateAiSettings({ aiProviderModel: 'deepseek-flash' });
+  assert.equal(plugin.settings.aiModel, 'claude-opus-5-5');
+  await plugin.suggestCapture('idea');
+  assert.deepEqual(services.at(-1), { preset: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', apiKey: 'test-deepseek-key', effort: 'low' });
+  assert.equal(JSON.stringify(plugin.savedData).includes('test-deepseek-key'), false);
+
+  await plugin.updateAiSettings({ aiProvider: 'anthropic' });
+  await plugin.suggestCapture('idea');
+  assert.equal(services.at(-1)!.apiKey, 'test-anthropic-key');
+  assert.equal(plugin.hasAiKey('deepseek'), true);
+});
+
+test('without secret storage each service key falls back to its own plugin data entry', async () => {
+  const { plugin } = await loaded();
+  await plugin.setAiKey('test-legacy-key');
+  await plugin.updateAiSettings({ aiEnabled: true, aiProvider: 'kimi' });
+  await plugin.setAiKey('test-kimi-key');
+  assert.equal(plugin.settings.aiApiKey, 'test-legacy-key');
+  assert.deepEqual(plugin.settings.aiProviderKeys, { kimi: 'test-kimi-key' });
+  const reloaded = readSettings((plugin.savedData as { settings: unknown }).settings);
+  assert.equal(reloaded.aiApiKey, 'test-legacy-key');
+  assert.deepEqual(reloaded.aiProviderKeys, { kimi: 'test-kimi-key' });
+  assert.equal(reloaded.aiProvider, 'kimi');
+  await plugin.setAiKey('');
+  assert.deepEqual(plugin.settings.aiProviderKeys, {});
+  assert.equal(plugin.hasAiKey('anthropic'), true);
+});
+
+test('local services need no key and the custom service needs a valid address', async () => {
+  const { plugin } = await loaded();
+  const services: ProviderConfig[] = [];
+  useRunner(plugin, async (_config, _prompt, service) => { services.push(service); return '{"kind":"note","title":"Idea","due":null,"project":null,"reason":"r"}'; });
+  await plugin.updateAiSettings({ aiEnabled: true, aiProvider: 'ollama' });
+  assert.equal(plugin.aiReady(), false);
+  await assert.rejects(plugin.suggestCapture('idea'), /Choose a model/);
+  await plugin.updateAiSettings({ aiProviderModel: 'qwen3:8b' });
+  assert.equal(plugin.aiReady(), true);
+  await plugin.suggestCapture('idea');
+  assert.deepEqual(services.at(-1), { preset: 'ollama', baseUrl: 'http://localhost:11434/v1', model: 'qwen3:8b', apiKey: '', effort: 'low' });
+
+  await plugin.updateAiSettings({ aiProvider: 'custom', aiProviderModel: 'my-model' });
+  await assert.rejects(plugin.suggestCapture('idea'), /address of the model service/);
+  await assert.rejects(plugin.updateAiSettings({ aiCustomBaseUrl: 'http://models.example.com/v1' }), /https:\/\//);
+  await plugin.updateAiSettings({ aiCustomBaseUrl: 'http://127.0.0.1:8000/v1/' });
+  assert.equal(plugin.settings.aiCustomBaseUrl, 'http://127.0.0.1:8000/v1');
+  assert.equal(plugin.aiReady(), true);
+  await plugin.updateAiSettings({ aiCustomBaseUrl: 'https://models.example.com/v1' });
+  assert.equal(plugin.aiReady(), false);
+  await plugin.setAiKey('test-custom-key');
+  await plugin.suggestCapture('idea');
+  assert.deepEqual(services.at(-1), { preset: 'custom', baseUrl: 'https://models.example.com/v1', model: 'my-model', apiKey: 'test-custom-key', effort: 'low' });
 });
