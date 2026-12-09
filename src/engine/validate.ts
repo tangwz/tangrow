@@ -17,6 +17,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 function text(value: unknown): value is string { return typeof value === 'string'; }
+/** Ids end up inside Markdown comments and file properties, so they are plain tokens. */
+export function isSafeId(value: unknown): value is string { return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(value); }
 function nonEmpty(value: unknown): value is string { return typeof value === 'string' && value.trim() !== ''; }
 
 export function normalizePath(path: string): string {
@@ -51,12 +53,12 @@ function heading(value: unknown): value is string {
 
 /** Shape check: turns model-mapped values into typed changes or null. */
 export function readChange(value: unknown): Change | null {
-  if (!isRecord(value) || !nonEmpty(value.id) || !nonEmpty(value.target) || !text(value.reason)) return null;
+  if (!isRecord(value) || !isSafeId(value.id) || !nonEmpty(value.target) || !text(value.reason)) return null;
   if (!(CHANGE_KINDS as readonly unknown[]).includes(value.kind)) return null;
   if (!Array.isArray(value.sources) || !value.sources.every(nonEmpty)) return null;
   const confidence = CONFIDENCE.includes(value.confidence as Confidence) ? value.confidence as Confidence : 'low';
-  if (value.dependsOn !== undefined && !nonEmpty(value.dependsOn)) return null;
-  if (value.requires !== undefined && !(Array.isArray(value.requires) && value.requires.every(nonEmpty))) return null;
+  if (value.dependsOn !== undefined && !isSafeId(value.dependsOn)) return null;
+  if (value.requires !== undefined && !(Array.isArray(value.requires) && value.requires.every(isSafeId))) return null;
   const requires = [...new Set([...(value.requires as string[] | undefined ?? []), ...(value.dependsOn ? [value.dependsOn] : [])])];
   const base = {
     id: value.id, target: normalizePath(value.target), reason: value.reason, sources: value.sources.map(normalizePath),
@@ -64,7 +66,7 @@ export function readChange(value: unknown): Change | null {
   };
   switch (value.kind as ChangeKind) {
     case 'create-note':
-      return nonEmpty(value.objectId) && isRecord(value.fields) && text(value.body)
+      return isSafeId(value.objectId) && isRecord(value.fields) && text(value.body)
         ? { ...base, kind: 'create-note', objectId: value.objectId, fields: value.fields, body: value.body } : null;
     case 'append-section':
       return heading(value.heading) && nonEmpty(value.text) ? { ...base, kind: 'append-section', heading: value.heading.trim(), text: value.text } : null;
@@ -117,7 +119,7 @@ export function validateChanges(raw: readonly unknown[], plan: ContextPlan, host
   const dropped: DroppedChange[] = [];
   const drop = (value: unknown, reason: DropReason): void => {
     const record = isRecord(value) ? value : {};
-    dropped.push({ id: text(record.id) ? record.id : '', kind: text(record.kind) ? record.kind : '', reason });
+    dropped.push({ id: isSafeId(record.id) ? record.id : '', kind: typeof record.kind === 'string' && (CHANGE_KINDS as readonly string[]).includes(record.kind) ? record.kind : '', reason });
   };
   const sourcePaths = new Set(plan.sources.map((source) => normalizePath(source.path)));
   const contextPaths = new Set([...sourcePaths, ...plan.targets.map((target) => normalizePath(target.path))]);

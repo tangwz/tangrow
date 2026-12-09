@@ -1,7 +1,7 @@
 // Reading persisted change set records back from plugin data. Anything malformed is rejected whole:
 // a half-understood recovery credential must not drive writes.
 
-import { readChange } from './validate';
+import { isSafeId, readChange } from './validate';
 import type { ChangeSetRecord, ChangeSetState, ItemState, ItemStatus, PauseReason, UndoStatus } from './types';
 
 const STATES: readonly ChangeSetState[] = ['applying', 'applied', 'undoing', 'undone'];
@@ -43,7 +43,7 @@ function readItem(value: unknown): ItemState | null {
 
 export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
   if (!isRecord(value) || value.version !== 1) return null;
-  if (typeof value.id !== 'string' || !value.id || typeof value.taskId !== 'string' || typeof value.taskVersion !== 'number') return null;
+  if (!isSafeId(value.id) || typeof value.taskId !== 'string' || typeof value.taskVersion !== 'number') return null;
   if (typeof value.appliedAt !== 'string' || !STATES.includes(value.state as ChangeSetState)) return null;
   if (!Array.isArray(value.changes) || !isRecord(value.items) || !isRecord(value.chain) || !Array.isArray(value.broken)) return null;
   const changes = value.changes.map(readChange);
