@@ -1,0 +1,654 @@
+#!/usr/bin/env node
+// tangrow-vault: the only way the tangrow-vault skill writes into a Tangrow vault.
+// Every command here is on the whitelist in docs/AGENT-SKILL.md section 6: it can create
+// notes and append task lines, and it cannot move, rename, delete or rewrite anything.
+// Node 18.3+ with no dependencies. Output is one JSON object on stdout.
+//
+// Copyright (C) 2026 Tangrow contributors. GPL-3.0-or-later.
+
+import { createHash, randomBytes } from 'node:crypto';
+import { promises as fs, realpathSync } from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const VERSION = '0.1.0';
+const PLUGIN_ID = 'tangrow';
+// Fixed namespace so that the same --id always derives the same task marker.
+const UUID_NAMESPACE = 'c0369bf4-79d2-45ac-a12c-3b5aef669c6b';
+const MAX_SCAN_BYTES = 512 * 1024;
+const MAX_TEXT = 100_000;
+
+const DEFAULTS = Object.freeze({
+  language: 'zh-CN',
+  supportFolder: '99-Tangrow',
+  inboxFolder: '00-Inbox',
+  projectFolder: '20-Project',
+  areaFolder: '30-Area',
+  resourcesFolder: '40-Resources',
+  archiveFolder: '90-Archive',
+  journalFolder: '10-Life(Meta)/13-Journal',
+  cardFolder: '50-Zettel',
+  taskOverviewPath: '10-Life(Meta)/12-Tasks.md'
+});
+const FOLDER_KEYS = ['supportFolder', 'inboxFolder', 'projectFolder', 'areaFolder', 'resourcesFolder', 'archiveFolder', 'journalFolder', 'cardFolder'];
+
+class Failure extends Error {
+  constructor(code, message, details = {}) {
+    super(message);
+    this.code = code;
+    this.details = details;
+  }
+}
+
+// ---------- validation shared with the plugin (src/model.ts, src/task-tools.ts) ----------
+
+export function safeFolder(value) {
+  const folder = String(value).trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!folder || folder.startsWith('/') || /[\u0000-\u001f:*?"<>|]/.test(folder) || folder.split('/').some((part) => !part || part.startsWith('.'))) {
+    throw new Failure('invalid', `Not a relative vault folder: ${value}`);
+  }
+  return folder;
+}
+
+function safeNotePath(value) {
+  const file = safeFolder(value);
+  if (!/\.md$/i.test(file)) throw new Failure('invalid', `Not a Markdown path: ${value}`);
+  return file;
+}
+
+export function safeTitle(value) {
+  const title = String(value).trim().replace(/\.md$/i, '');
+  if (!title || title.startsWith('.') || title.length > 140 || /[\u0000-\u001f/\\:*?"<>|#[\]^]/.test(title) || /[. ]$/.test(title)) {
+    throw new Failure('invalid', 'Use a title of 1-140 characters without path or link punctuation.');
+  }
+  return title;
+}
+
+function taskText(value) {
+  const text = String(value).replace(/\s*\r?\n\s*/g, ' ').trim();
+  if (!text || text.length > 240) throw new Failure('invalid', 'Use a task of 1-240 characters.');
+  if (/<!--|-->/.test(text)) throw new Failure('invalid', 'A task cannot contain HTML comments.');
+  return text;
+}
+
+function taskDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Failure('invalid', 'Use an ISO calendar date such as 2026-12-31.');
+  const date = new Date(`${value}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) throw new Failure('invalid', 'Use an ISO calendar date such as 2026-12-31.');
+  return value;
+}
+
+function messageId(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:#@-]{0,127}$/.test(value)) {
+    throw new Failure('usage', 'Pass --id: the channel, chat and message id, such as tg-5531-88172 (letters, digits and . _ : # @ -).');
+  }
+  return value;
+}
+
+function viaName(value) {
+  const via = String(value || 'agent').trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(via)) throw new Failure('usage', 'TANGROW_VIA must be a short name such as openclaw or hermes.');
+  return via;
+}
+
+const inFolder = (file, folder) => file.startsWith(`${folder}/`);
+const within = (file, folder) => file === folder || inFolder(file, folder);
+const key = (value) => String(value).trim().normalize('NFC').toLowerCase();
+
+// ---------- time ----------
+
+function timeZoneName(value) {
+  const zone = value || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); }
+  catch { throw new Failure('usage', `Unknown time zone: ${zone}`); }
+  return zone;
+}
+
+function clock(env) {
+  if (!env.TANGROW_NOW) return new Date();
+  const date = new Date(env.TANGROW_NOW);
+  if (!Number.isFinite(date.getTime())) throw new Failure('usage', 'TANGROW_NOW must be an ISO time.');
+  return date;
+}
+
+/** Wall-clock parts in the user's time zone, plus the matching offset. */
+export function zoned(date, timeZone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'long'
+  }).formatToParts(date).map((part) => [part.type, part.value]));
+  const seconds = Math.floor(date.getTime() / 1000) * 1000;
+  const wall = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
+  const offset = Math.round((wall - seconds) / 60000);
+  const sign = offset < 0 ? '-' : '+';
+  const abs = Math.abs(offset);
+  const day = `${parts.year}-${parts.month}-${parts.day}`;
+  return {
+    day,
+    weekday: parts.weekday,
+    stamp: `${day} ${parts.hour}${parts.minute}${parts.second}`,
+    iso: `${day}T${parts.hour}:${parts.minute}:${parts.second}${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`
+  };
+}
+
+// ---------- ids ----------
+
+export function uuidv5(name) {
+  const hash = createHash('sha1').update(Buffer.from(UUID_NAMESPACE.replace(/-/g, ''), 'hex')).update(name, 'utf8').digest();
+  const bytes = Buffer.from(hash.subarray(0, 16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+// ---------- Markdown and properties ----------
+
+/** Reads simple top-level `key: value` properties. Lists and nested values are skipped. */
+export function frontmatter(content) {
+  const lines = content.replace(/^﻿/, '').split(/\r?\n/);
+  if (lines[0]?.trim() !== '---') return {};
+  const fields = {};
+  for (let index = 1; index < lines.length; index++) {
+    const line = lines[index];
+    if (line.trim() === '---' || line.trim() === '...') return fields;
+    const match = /^([A-Za-z0-9_-]+):[ \t]*(.*?)[ \t]*$/.exec(line);
+    if (!match || !match[2]) continue;
+    let value = match[2];
+    if (value.startsWith('"')) { try { value = JSON.parse(value); } catch { continue; } }
+    else if (value.startsWith("'")) {
+      if (!value.endsWith("'") || value.length < 2) continue;
+      value = value.slice(1, -1).replace(/''/g, "'");
+    } else value = value.replace(/\s+#.*$/, '');
+    fields[match[1]] = value;
+  }
+  return {};
+}
+
+function yamlValue(value) {
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/.test(value)) return value;
+  if (/^[A-Za-z][A-Za-z0-9_.+-]*$/.test(value) && !/^(?:true|false|null|yes|no|on|off|y|n)$/i.test(value)) return value;
+  return JSON.stringify(value);
+}
+
+/** Same shape as the plugin's newNoteContent(): properties, a level-one title, then the body. */
+function noteContent(title, body, fields) {
+  const properties = Object.entries(fields).filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .map(([name, value]) => `${name}: ${yamlValue(String(value))}`).join('\n');
+  const text = body.trim();
+  return `---\n${properties}\n---\n\n# ${title}\n\n${text}${text ? '\n' : ''}`;
+}
+
+function appendTaskLine(content, line) {
+  const newline = content.includes('\r\n') ? '\r\n' : '\n';
+  if (!content) return `${line}${newline}`;
+  return `${content}${content.endsWith('\n') ? '' : newline}${line}${newline}`;
+}
+
+// ---------- vault access ----------
+
+async function exists(file) {
+  try { await fs.lstat(file); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+
+async function emptyFolder(folder) {
+  try {
+    const stat = await fs.lstat(folder);
+    return stat.isDirectory() && (await fs.readdir(folder)).length === 0;
+  } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+
+class Vault {
+  constructor(root, real, configDir) {
+    this.root = root;
+    this.real = real;
+    this.configDir = configDir;
+    this.files = null;
+  }
+
+  static async open(value, configDir) {
+    if (!value) throw new Failure('usage', 'Set TANGROW_VAULT (or pass --vault) to the vault folder.');
+    const root = path.resolve(value);
+    let real;
+    try { real = await fs.realpath(root); }
+    catch { throw new Failure('no_vault', `Vault folder not found: ${value}`); }
+    if (!(await fs.stat(real)).isDirectory()) throw new Failure('no_vault', `Not a folder: ${value}`);
+    return new Vault(root, real, configDir);
+  }
+
+  /** Absolute path for a vault-relative path; refuses anything that resolves outside the vault. */
+  async abs(relative) {
+    const target = path.resolve(this.real, ...relative.split('/'));
+    if (target !== this.real && !target.startsWith(`${this.real}${path.sep}`)) throw new Failure('outside', `Path leaves the vault: ${relative}`);
+    let probe = target;
+    while (!(await exists(probe))) probe = path.dirname(probe);
+    const real = await fs.realpath(probe);
+    if (real !== this.real && !real.startsWith(`${this.real}${path.sep}`)) throw new Failure('outside', `Path leaves the vault through a link: ${relative}`);
+    return target;
+  }
+
+  async read(relative) { return fs.readFile(await this.abs(relative), 'utf8'); }
+
+  /** Every Markdown file outside hidden folders, with its size. Links are not followed. */
+  async markdown() {
+    if (this.files) return this.files;
+    const files = [];
+    const walk = async (folder, prefix) => {
+      let entries;
+      try { entries = await fs.readdir(folder, { withFileTypes: true }); }
+      catch { return; }
+      for (const entry of entries) {
+        if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+        const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const full = path.join(folder, entry.name);
+        if (entry.isDirectory()) await walk(full, relative);
+        else if (entry.isFile() && /\.md$/i.test(entry.name)) {
+          const stat = await fs.stat(full);
+          files.push({ path: relative, size: stat.size, modified: stat.mtimeMs });
+        }
+      }
+    };
+    await walk(this.real, '');
+    this.files = files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+    return this.files;
+  }
+
+  /** Shortest link text, as Obsidian writes it: the base name when unique, else the full path. */
+  async linkText(relative) {
+    const withoutExtension = relative.replace(/\.md$/i, '');
+    const base = withoutExtension.split('/').at(-1);
+    const same = (await this.markdown()).filter((file) => key(file.path.replace(/\.md$/i, '').split('/').at(-1)) === key(base));
+    return same.length === 1 ? base : withoutExtension;
+  }
+}
+
+// ---------- settings ----------
+
+/** Reads only the folder settings from Tangrow's data.json. Nothing else in that file is parsed or returned. */
+export async function loadSettings(vault) {
+  const warnings = [];
+  const settings = { ...DEFAULTS };
+  const file = `${vault.configDir}/plugins/${PLUGIN_ID}/data.json`;
+  let stored;
+  try {
+    const parsed = JSON.parse(await fs.readFile(path.join(vault.real, vault.configDir, 'plugins', PLUGIN_ID, 'data.json'), 'utf8'));
+    stored = parsed && typeof parsed === 'object' ? parsed.settings : undefined;
+    if (!stored || typeof stored !== 'object') warnings.push(`No settings in ${file}; using the default folders.`);
+  } catch (error) {
+    warnings.push(error.code === 'ENOENT'
+      ? `Tangrow settings not found at ${file}; using the default folders. Install Tangrow or check TANGROW_CONFIG_DIR.`
+      : `Could not read ${file}; using the default folders.`);
+  }
+  if (stored && typeof stored === 'object') {
+    if (stored.language === 'en' || stored.language === 'zh-CN') settings.language = stored.language;
+    for (const name of FOLDER_KEYS) {
+      if (typeof stored[name] !== 'string') continue;
+      try { settings[name] = safeFolder(stored[name]); }
+      catch { warnings.push(`Ignored an invalid ${name}; using ${DEFAULTS[name]}.`); }
+    }
+    if (typeof stored.taskOverviewPath === 'string') {
+      try { settings.taskOverviewPath = safeNotePath(stored.taskOverviewPath); }
+      catch { warnings.push(`Ignored an invalid taskOverviewPath; using ${DEFAULTS.taskOverviewPath}.`); }
+    }
+  }
+  return { settings, warnings };
+}
+
+/** Folders the skill may never write into or list from. */
+function excluded(settings) {
+  return (relative) => within(relative, settings.archiveFolder) || within(relative, settings.supportFolder);
+}
+
+function writableFolder(settings, folder, name) {
+  if (excluded(settings)(folder)) throw new Failure('config_conflict', `The ${name} folder is inside the archive or companion folder. Fix the folder settings in Tangrow.`);
+  return folder;
+}
+
+// ---------- PARA entities (same rules as src/report-metrics.ts collectReportEntities) ----------
+
+async function noteFields(vault, relative) {
+  try { return frontmatter(await vault.read(relative)); }
+  catch { return {}; }
+}
+
+function canonicalNote(notes, folder) {
+  const names = [folder.split('/').at(-1).toLowerCase(), 'readme', 'index', 'overview'];
+  return notes.filter((note) => note.path.slice(0, note.path.lastIndexOf('/')) === folder && names.includes(note.path.slice(note.path.lastIndexOf('/') + 1, -3).toLowerCase()))
+    .sort((left, right) => names.indexOf(left.path.slice(left.path.lastIndexOf('/') + 1, -3).toLowerCase())
+      - names.indexOf(right.path.slice(right.path.lastIndexOf('/') + 1, -3).toLowerCase()) || (left.path < right.path ? -1 : 1))[0];
+}
+
+async function entities(vault, settings, root, role) {
+  const skip = excluded(settings);
+  if (skip(root)) return [];
+  const files = (await vault.markdown()).filter((file) => inFolder(file.path, root) && !skip(file.path));
+  let entries = [];
+  try { entries = await fs.readdir(await vault.abs(root), { withFileTypes: true }); }
+  catch { return []; }
+  const found = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+    const relative = `${root}/${entry.name}`;
+    if (skip(relative)) continue;
+    if (entry.isDirectory()) {
+      const notes = files.filter((file) => inFolder(file.path, relative));
+      const note = canonicalNote(notes, relative) ?? [...notes].sort((left, right) => right.modified - left.modified)[0];
+      found.push({ name: entry.name, path: relative, note: note?.path ?? null });
+    } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
+      found.push({ name: entry.name.slice(0, -3), path: relative, note: relative });
+    }
+  }
+  const result = [];
+  for (const item of found.sort((left, right) => left.path < right.path ? -1 : 1)) {
+    const fields = item.note ? await noteFields(vault, item.note) : {};
+    if (fields.tangrow_ai === 'false') continue;
+    // A note at the area root that names its area is a member, not an area of its own.
+    if (role === 'area' && item.path === item.note && fields.tangrow_kind === 'note' && fields.tangrow_area_member) continue;
+    const status = fields.tangrow_status ?? fields.status;
+    result.push({
+      name: item.name,
+      path: item.path,
+      note: item.note,
+      ...(role !== 'resource' && status ? { status } : {}),
+      ...(role === 'project' && fields.tangrow_project_type ? { type: fields.tangrow_project_type } : {}),
+      ...(role === 'project' && fields.tangrow_area ? { area: fields.tangrow_area } : {})
+    });
+  }
+  return result;
+}
+
+async function resolveEntity(vault, settings, role, query) {
+  const root = role === 'project' ? settings.projectFolder : settings.areaFolder;
+  const list = await entities(vault, settings, root, role);
+  const wanted = key(String(query).replace(/^\[\[|\]\]$/g, '').replace(/\|.*$/, '').replace(/\.md$/i, ''));
+  const matches = list.filter((item) => [item.name, item.path, item.note?.replace(/\.md$/i, '')].some((value) => value && key(value) === wanted));
+  const names = list.map((item) => item.name);
+  if (matches.length > 1) throw new Failure('ambiguous', `More than one ${role} matches "${query}".`, { candidates: matches.map((item) => item.path) });
+  const match = matches[0];
+  if (!match) throw new Failure(`${role}_not_found`, `No existing ${role} named "${query}". Do not guess another one: ask the user.`, { [`${role}s`]: names });
+  if (!match.note) throw new Failure(`${role}_without_note`, `The ${role} "${match.name}" has no Markdown note to link to.`);
+  return match;
+}
+
+// ---------- idempotency ----------
+
+async function findByExternalId(vault, id) {
+  for (const file of await vault.markdown()) {
+    if (file.size > MAX_SCAN_BYTES) continue;
+    let content;
+    try { content = await vault.read(file.path); }
+    catch { continue; }
+    if (!content.includes(id)) continue;
+    const fields = frontmatter(content);
+    if (fields.tangrow_external_id === id) return { path: file.path, kind: fields.tangrow_kind };
+  }
+  return null;
+}
+
+async function existingFor(vault, id, kind) {
+  const found = await findByExternalId(vault, id);
+  if (found && found.kind !== kind) throw new Failure('id_in_use', `The id ${id} already belongs to ${found.path} (${found.kind ?? 'no kind'}). Use a different --id.`, { path: found.path });
+  return found;
+}
+
+// ---------- writes ----------
+
+async function createExclusive(vault, folder, title, content) {
+  const folderPath = await vault.abs(folder);
+  await fs.mkdir(folderPath, { recursive: true });
+  for (let suffix = 1; suffix < 1000; suffix++) {
+    const name = suffix === 1 ? `${title}.md` : `${title} (${suffix}).md`;
+    const relative = `${folder}/${name}`;
+    try {
+      await fs.writeFile(await vault.abs(relative), content, { flag: 'wx' });
+      return relative;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  }
+  throw new Failure('exists', `Too many notes named ${title}.`);
+}
+
+async function plannedPath(vault, folder, title) {
+  for (let suffix = 1; suffix < 1000; suffix++) {
+    const relative = `${folder}/${suffix === 1 ? `${title}.md` : `${title} (${suffix}).md`}`;
+    if (!(await exists(await vault.abs(relative)))) return relative;
+  }
+  throw new Failure('exists', `Too many notes named ${title}.`);
+}
+
+/**
+ * Appends to an existing note without touching what is already there. The note is re-read just
+ * before the swap; if it changed in the meantime (Obsidian or a sync client wrote to it), the
+ * append starts over. A temporary dot file keeps Obsidian from indexing the half-written copy.
+ */
+async function appendToNote(vault, relative, transform) {
+  const target = await vault.abs(relative);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let stat;
+    try { stat = await fs.lstat(target); }
+    catch (error) { if (error.code === 'ENOENT') throw new Failure('no_task_overview', `The task overview ${relative} does not exist. Choose an existing note in Tangrow settings.`); throw error; }
+    if (!stat.isFile()) throw new Failure('no_task_overview', `The task overview ${relative} is not a regular file.`);
+    const before = await fs.readFile(target, 'utf8');
+    const next = transform(before);
+    if (next === null) return false;
+    const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${randomBytes(6).toString('hex')}.tangrow-tmp`);
+    await fs.writeFile(temporary, next, { flag: 'wx', mode: stat.mode });
+    try {
+      const again = await fs.readFile(target, 'utf8');
+      if (again !== before) continue;
+      await fs.rename(temporary, target);
+      return true;
+    } finally {
+      await fs.rm(temporary, { force: true });
+    }
+  }
+  throw new Failure('busy', `${relative} kept changing while appending. Try again later, or keep the item as a capture.`);
+}
+
+// ---------- commands ----------
+
+async function context(options, env) {
+  const vault = await Vault.open(options.vault ?? env.TANGROW_VAULT, configDir(options, env));
+  const { settings, warnings } = await loadSettings(vault);
+  return { vault, settings, warnings, via: viaName(options.via ?? env.TANGROW_VIA), timeZone: timeZoneName(options.tz ?? env.TANGROW_TZ), now: clock(env) };
+}
+
+function configDir(options, env) {
+  const dir = options['config-dir'] ?? env.TANGROW_CONFIG_DIR ?? '.obsidian';
+  if (!/^\.[^/\\]+$/.test(dir) || dir === '..') throw new Failure('usage', 'The Obsidian config folder must be a single hidden folder name such as .obsidian.');
+  return dir;
+}
+
+async function readBody(options, stdin) {
+  if (options.stdin) return stdin();
+  return options.text ?? options.body ?? '';
+}
+
+const COMMANDS = {
+  async config(options, env) {
+    const ctx = await context(options, env);
+    const time = zoned(ctx.now, ctx.timeZone);
+    return {
+      vault: ctx.vault.root,
+      settings: ctx.settings,
+      via: ctx.via,
+      mode: ['capture', 'suggest', 'auto'].includes(env.TANGROW_MODE) ? env.TANGROW_MODE : 'suggest',
+      timeZone: ctx.timeZone,
+      today: time.day,
+      weekday: time.weekday,
+      now: time.iso,
+      warnings: ctx.warnings
+    };
+  },
+
+  async context(options, env) {
+    const ctx = await context(options, env);
+    const { vault, settings } = ctx;
+    const projects = await entities(vault, settings, settings.projectFolder, 'project');
+    const overview = settings.taskOverviewPath;
+    let overviewExists = false;
+    try { overviewExists = (await fs.lstat(await vault.abs(overview))).isFile(); } catch { overviewExists = false; }
+    return {
+      inbox: settings.inboxFolder,
+      taskOverview: { path: overview, exists: overviewExists },
+      projects,
+      projectTypes: [...new Set(projects.map((project) => project.type).filter(Boolean))].sort(),
+      areas: await entities(vault, settings, settings.areaFolder, 'area'),
+      resources: (await entities(vault, settings, settings.resourcesFolder, 'resource')).map(({ name, path: entry }) => ({ name, path: entry })),
+      warnings: ctx.warnings
+    };
+  },
+
+  async capture(options, env, stdin) {
+    const id = messageId(options.id);
+    const body = String(await readBody(options, stdin)).trim();
+    if (!body) throw new Failure('invalid', 'Nothing to capture. Pass --text or --stdin.');
+    if (body.length > MAX_TEXT) throw new Failure('invalid', 'This message is too long for one capture.');
+    const ctx = await context(options, env);
+    const { vault, settings } = ctx;
+    const folder = writableFolder(settings, settings.inboxFolder, 'inbox');
+    const existing = await existingFor(vault, id, 'capture');
+    if (existing) return { created: false, kind: 'capture', path: existing.path };
+    const time = zoned(ctx.now, ctx.timeZone);
+    const title = `${settings.language === 'en' ? 'Capture' : '速记'} ${time.stamp}`;
+    const content = noteContent(title, body, { tangrow_kind: 'capture', created: time.iso, tangrow_via: ctx.via, tangrow_external_id: id });
+    if (options['dry-run']) return { created: false, dryRun: true, kind: 'capture', path: await plannedPath(vault, folder, title) };
+    return { created: true, kind: 'capture', path: await createExclusive(vault, folder, title, content) };
+  },
+
+  async 'add-task'(options, env) {
+    const id = messageId(options.id);
+    const text = taskText(options.text ?? '');
+    const due = options.due ? taskDate(options.due) : undefined;
+    const ctx = await context(options, env);
+    const { vault, settings } = ctx;
+    const overview = settings.taskOverviewPath;
+    if (excluded(settings)(overview)) throw new Failure('config_conflict', 'The task overview is inside the archive or companion folder. Fix it in Tangrow settings.');
+    const project = options.project ? await resolveEntity(vault, settings, 'project', options.project) : null;
+    const area = options.area ? await resolveEntity(vault, settings, 'area', options.area) : null;
+    const marker = `<!-- tangrow-agent:${uuidv5(`task:${id}`)} -->`;
+    const links = [project, area].filter(Boolean).map((item) => item.note);
+    const linkTexts = [];
+    for (const note of links) linkTexts.push(`[[${await vault.linkText(note)}]]`);
+    const line = [`- [ ] ${text}`, due ? `📅 ${due}` : '', ...linkTexts, marker].filter(Boolean).join(' ');
+    const result = { kind: 'task', path: overview, line, ...(project ? { project: project.note } : {}), ...(area ? { area: area.note } : {}) };
+    if (options['dry-run']) {
+      const current = await vault.read(overview).catch(() => { throw new Failure('no_task_overview', `The task overview ${overview} does not exist. Choose an existing note in Tangrow settings.`); });
+      return { ...result, created: false, dryRun: true, duplicate: current.includes(marker) };
+    }
+    const created = await appendToNote(vault, overview, (content) => content.includes(marker) ? null : appendTaskLine(content, line));
+    return { ...result, created };
+  },
+
+  async 'new-project'(options, env, stdin) {
+    const id = messageId(options.id);
+    const name = safeTitle(options.name ?? '');
+    const type = options.type?.trim() || undefined;
+    if (type && (type.length > 60 || /[\r\n]/.test(type))) throw new Failure('invalid', 'Use a project type of 1-60 characters on one line.');
+    const body = String(await readBody(options, stdin));
+    const ctx = await context(options, env);
+    const { vault, settings } = ctx;
+    const root = writableFolder(settings, settings.projectFolder, 'project');
+    const existing = await existingFor(vault, id, 'project');
+    if (existing) return { created: false, kind: 'project', path: existing.path };
+    const folder = `${root}/${name}`;
+    if (excluded(settings)(folder)) throw new Failure('config_conflict', 'That project folder would be inside the archive or companion folder.');
+    // An empty folder is what an interrupted earlier attempt leaves behind; anything else is a real project.
+    const reuse = await emptyFolder(await vault.abs(folder));
+    if (!reuse && await exists(await vault.abs(folder))) throw new Failure('project_exists', `A project folder named ${name} already exists. Link to it instead of creating it again.`, { path: folder });
+    const area = options.area ? await resolveEntity(vault, settings, 'area', options.area) : null;
+    const time = zoned(ctx.now, ctx.timeZone);
+    const file = `${folder}/${name}.md`;
+    const fields = {
+      tangrow_kind: 'project',
+      tangrow_status: 'open',
+      created: time.iso,
+      tangrow_project_type: type,
+      tangrow_area: area ? `[[${await vault.linkText(area.note)}]]` : undefined,
+      tangrow_via: ctx.via,
+      tangrow_external_id: id
+    };
+    if (options['dry-run']) return { created: false, dryRun: true, kind: 'project', path: file };
+    await fs.mkdir(await vault.abs(root), { recursive: true });
+    try { if (!reuse) await fs.mkdir(await vault.abs(folder)); }
+    catch (error) {
+      if (error.code === 'EEXIST') throw new Failure('project_exists', `A project folder named ${name} already exists. Link to it instead of creating it again.`, { path: folder });
+      throw error;
+    }
+    await fs.writeFile(await vault.abs(file), noteContent(name, body, fields), { flag: 'wx' });
+    return { created: true, kind: 'project', path: file, ...(area ? { area: area.note } : {}) };
+  }
+};
+
+const OPTIONS = {
+  vault: { type: 'string' },
+  'config-dir': { type: 'string' },
+  tz: { type: 'string' },
+  via: { type: 'string' },
+  id: { type: 'string' },
+  text: { type: 'string' },
+  body: { type: 'string' },
+  stdin: { type: 'boolean' },
+  due: { type: 'string' },
+  project: { type: 'string' },
+  area: { type: 'string' },
+  name: { type: 'string' },
+  type: { type: 'string' },
+  'dry-run': { type: 'boolean' },
+  help: { type: 'boolean' },
+  version: { type: 'boolean' }
+};
+
+const USAGE = `tangrow.mjs ${VERSION}: whitelisted writes into a Tangrow vault.
+
+Commands:
+  config                                   Folder settings, today's date and warnings
+  context                                  Existing projects, areas, resources and the task overview
+  capture     --id ID (--text T | --stdin) Save a capture in the inbox
+  add-task    --id ID --text T [--due YYYY-MM-DD] [--project P] [--area A]
+                                           Append one task to the task overview
+  new-project --id ID --name N [--type T] [--area A] [--body B | --stdin]
+                                           Create a project folder and project note
+
+Common: --vault (TANGROW_VAULT), --tz (TANGROW_TZ), --via (TANGROW_VIA),
+        --config-dir (TANGROW_CONFIG_DIR, default .obsidian), --dry-run
+`;
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export async function run(argv, env = process.env, stdin = readStdin) {
+  let parsed;
+  try { parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true }); }
+  catch (error) { return { ok: false, code: 'usage', error: error.message }; }
+  const { values, positionals } = parsed;
+  if (values.version) return { ok: true, version: VERSION };
+  const command = positionals[0];
+  if (values.help || !command) return { ok: true, usage: USAGE };
+  const handler = COMMANDS[command];
+  if (!handler || positionals.length > 1) return { ok: false, code: 'usage', error: `Unknown command. ${USAGE}` };
+  try { return { ok: true, ...(await handler(values, env, stdin)) }; }
+  catch (error) {
+    if (error instanceof Failure) return { ok: false, code: error.code, error: error.message, ...error.details };
+    return { ok: false, code: 'io', error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+}
+const invoked = isMain();
+if (invoked) {
+  const result = await run(process.argv.slice(2));
+  if (result.usage) process.stdout.write(result.usage);
+  else process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  process.exitCode = result.ok ? 0 : 1;
+}

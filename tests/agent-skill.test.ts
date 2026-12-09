@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'integrations', 'agent-skill', 'tangrow-vault', 'scripts', 'tangrow.mjs');
+const NOW = '2026-12-08T01:41:07Z';
+
+interface Result { ok: boolean; code?: string; error?: string; [key: string]: unknown }
+
+function vault(settings: Record<string, unknown> | null = {}): string {
+  const root = mkdtempSync(join(tmpdir(), 'tangrow-skill-'));
+  if (settings) {
+    mkdirSync(join(root, '.obsidian', 'plugins', 'tangrow'), { recursive: true });
+    writeFileSync(join(root, '.obsidian', 'plugins', 'tangrow', 'data.json'), JSON.stringify({
+      settings: { inboxFolder: 'Inbox', projectFolder: 'Projects', areaFolder: 'Areas', resourcesFolder: 'Resources', archiveFolder: 'Archive', supportFolder: 'Tangrow', taskOverviewPath: 'Tasks.md', ...settings },
+      license: { token: 'must-not-leak' },
+      aiApiKey: 'sk-must-not-leak'
+    }));
+  }
+  return root;
+}
+
+function write(root: string, file: string, content: string): void {
+  mkdirSync(dirname(join(root, file)), { recursive: true });
+  writeFileSync(join(root, file), content);
+}
+
+function run(root: string, args: string[], input?: string, env: Record<string, string> = {}): Result {
+  const child = spawnSync(process.execPath, [SCRIPT, ...args], {
+    input,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH ?? '', TANGROW_VAULT: root, TANGROW_TZ: 'Asia/Shanghai', TANGROW_NOW: NOW, TANGROW_VIA: 'openclaw', ...env }
+  });
+  const result = JSON.parse(child.stdout) as Result;
+  assert.equal(child.status, result.ok ? 0 : 1, child.stderr);
+  return result;
+}
+
+function sampleVault(): string {
+  const root = vault();
+  write(root, 'Tasks.md', '# Tasks\n\n```tasks\nnot done\n```\n');
+  write(root, 'Projects/Retry and idempotency/Retry and idempotency.md', '---\ntangrow_kind: project\ntangrow_status: open\ntangrow_project_type: 写作\n---\n# Retry\n');
+  write(root, 'Projects/Retry and idempotency/draft.md', 'body');
+  write(root, 'Projects/Home network.md', '---\ntangrow_kind: project\nstatus: done\n---\n');
+  write(root, 'Projects/Private/README.md', '---\ntangrow_ai: false\n---\n');
+  write(root, 'Areas/Health/Health.md', '---\ntangrow_kind: area\n---\n');
+  write(root, 'Areas/Sleep log.md', '---\ntangrow_kind: note\ntangrow_area_member: "[[Health]]"\n---\n');
+  write(root, 'Resources/Distributed systems/index.md', 'notes');
+  write(root, 'Archive/Old project/Old project.md', '---\ntangrow_kind: project\n---\n');
+  return root;
+}
+
+test('config reads only the folder settings and reports the user\'s date', () => {
+  const root = sampleVault();
+  try {
+    const result = run(root, ['config']);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.settings, {
+      language: 'zh-CN', supportFolder: 'Tangrow', inboxFolder: 'Inbox', projectFolder: 'Projects', areaFolder: 'Areas', resourcesFolder: 'Resources',
+      archiveFolder: 'Archive', journalFolder: '10-Life(Meta)/13-Journal', cardFolder: '50-Zettel', taskOverviewPath: 'Tasks.md'
+    });
+    assert.equal(result.today, '2026-12-08');
+    assert.equal(result.now, '2026-12-08T09:41:07+08:00');
+    assert.equal(result.mode, 'suggest');
+    assert.doesNotMatch(JSON.stringify(result), /must-not-leak/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('config falls back to the default folders and warns when Tangrow settings are missing or invalid', () => {
+  const missing = vault(null);
+  const invalid = vault({ inboxFolder: '../outside', taskOverviewPath: 'Tasks.txt' });
+  try {
+    const fallback = run(missing, ['config']);
+    assert.equal((fallback.settings as Record<string, string>).inboxFolder, '00-Inbox');
+    assert.match(String((fallback.warnings as string[])[0]), /not found/);
+    const repaired = run(invalid, ['config']);
+    assert.equal((repaired.settings as Record<string, string>).inboxFolder, '00-Inbox');
+    assert.equal((repaired.settings as Record<string, string>).taskOverviewPath, '10-Life(Meta)/12-Tasks.md');
+    assert.equal((repaired.warnings as string[]).length, 2);
+  } finally {
+    rmSync(missing, { recursive: true, force: true });
+    rmSync(invalid, { recursive: true, force: true });
+  }
+});
+
+test('context lists PARA entries with the plugin\'s entity rules and skips archived and opted-out notes', () => {
+  const root = sampleVault();
+  try {
+    const result = run(root, ['context']);
+    assert.deepEqual(result.projects, [
+      { name: 'Home network', path: 'Projects/Home network.md', note: 'Projects/Home network.md', status: 'done' },
+      { name: 'Retry and idempotency', path: 'Projects/Retry and idempotency', note: 'Projects/Retry and idempotency/Retry and idempotency.md', status: 'open', type: '写作' }
+    ]);
+    assert.deepEqual(result.projectTypes, ['写作']);
+    assert.deepEqual(result.areas, [{ name: 'Health', path: 'Areas/Health', note: 'Areas/Health/Health.md' }]);
+    assert.deepEqual(result.resources, [{ name: 'Distributed systems', path: 'Resources/Distributed systems' }]);
+    assert.deepEqual(result.taskOverview, { path: 'Tasks.md', exists: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('capture writes a capture note like the plugin and is idempotent per message id', () => {
+  const root = sampleVault();
+  try {
+    const text = '重试必须绑定操作身份\n\nhttps://example.com/a "quoted" #tag';
+    const first = run(root, ['capture', '--id', 'tg-5531-88172', '--stdin'], text);
+    assert.deepEqual(first, { ok: true, created: true, kind: 'capture', path: 'Inbox/速记 2026-12-08 094107.md' });
+    assert.equal(readFileSync(join(root, 'Inbox/速记 2026-12-08 094107.md'), 'utf8'), [
+      '---', 'tangrow_kind: capture', 'created: 2026-12-08T09:41:07+08:00', 'tangrow_via: openclaw', 'tangrow_external_id: tg-5531-88172', '---', '',
+      '# 速记 2026-12-08 094107', '', text, ''
+    ].join('\n'));
+    const again = run(root, ['capture', '--id', 'tg-5531-88172', '--text', 'rephrased']);
+    assert.deepEqual(again, { ok: true, created: false, kind: 'capture', path: first.path });
+    const second = run(root, ['capture', '--id', 'tg-5531-88173', '--text', 'another']);
+    assert.equal(second.path, 'Inbox/速记 2026-12-08 094107 (2).md');
+    assert.deepEqual(readdirSync(join(root, 'Inbox')).sort(), ['速记 2026-12-08 094107 (2).md', '速记 2026-12-08 094107.md']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('capture uses the English title in an English vault and quotes ids that YAML would misread', () => {
+  const root = vault({ language: 'en' });
+  try {
+    const result = run(root, ['capture', '--id', '12345', '--text', 'idea']);
+    assert.equal(result.path, 'Inbox/Capture 2026-12-08 094107.md');
+    assert.match(readFileSync(join(root, String(result.path)), 'utf8'), /^tangrow_external_id: "12345"$/m);
+    assert.equal(run(root, ['capture', '--id', '12345', '--text', 'idea']).created, false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('add-task appends one plugin-format line, links an existing project, and never duplicates', () => {
+  const root = sampleVault();
+  try {
+    const before = readFileSync(join(root, 'Tasks.md'), 'utf8');
+    const result = run(root, ['add-task', '--id', 'tg-1-2#1', '--text', '给张三回电话', '--due', '2026-12-09', '--project', 'retry and idempotency']);
+    assert.equal(result.ok, true);
+    assert.equal(result.created, true);
+    const line = String(result.line);
+    assert.match(line, /^- \[ \] 给张三回电话 📅 2026-12-09 \[\[Retry and idempotency\]\] <!-- tangrow-agent:[\da-f]{8}-[\da-f]{4}-5[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12} -->$/);
+    assert.equal(readFileSync(join(root, 'Tasks.md'), 'utf8'), `${before}${line}\n`);
+    assert.equal(run(root, ['add-task', '--id', 'tg-1-2#1', '--text', '给张三回电话']).created, false);
+    assert.equal(readFileSync(join(root, 'Tasks.md'), 'utf8'), `${before}${line}\n`);
+    const area = run(root, ['add-task', '--id', 'tg-1-2#2', '--text', 'Book a checkup', '--area', 'Health']);
+    assert.match(String(area.line), /^- \[ \] Book a checkup \[\[Health\]\] <!-- tangrow-agent:/);
+    assert.deepEqual(readdirSync(root).filter((name) => name.includes('tangrow-tmp')), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('add-task refuses projects that do not exist, archived projects, and a missing task overview', () => {
+  const root = sampleVault();
+  try {
+    const missing = run(root, ['add-task', '--id', 'a', '--text', 'x', '--project', 'Quantum computing']);
+    assert.equal(missing.code, 'project_not_found');
+    assert.deepEqual(missing.projects, ['Home network', 'Retry and idempotency']);
+    assert.equal(run(root, ['add-task', '--id', 'a', '--text', 'x', '--project', 'Old project']).code, 'project_not_found');
+    assert.equal(run(root, ['add-task', '--id', 'a', '--text', 'x', '--due', '2026-02-30']).code, 'invalid');
+    assert.equal(run(root, ['add-task', '--id', 'a', '--text', 'x <!-- y -->']).code, 'invalid');
+    rmSync(join(root, 'Tasks.md'));
+    assert.equal(run(root, ['add-task', '--id', 'a', '--text', 'x']).code, 'no_task_overview');
+    assert.equal(existsSync(join(root, 'Tasks.md')), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('new-project creates the folder and note, links an area, and never takes over an existing folder', () => {
+  const root = sampleVault();
+  try {
+    const result = run(root, ['new-project', '--id', 'tg-9', '--name', '家里的网络改造', '--type', 'DIY', '--area', 'Health', '--body', '年底前完成']);
+    assert.deepEqual(result, { ok: true, created: true, kind: 'project', path: 'Projects/家里的网络改造/家里的网络改造.md', area: 'Areas/Health/Health.md' });
+    assert.equal(readFileSync(join(root, String(result.path)), 'utf8'), [
+      '---', 'tangrow_kind: project', 'tangrow_status: open', 'created: 2026-12-08T09:41:07+08:00', 'tangrow_project_type: DIY', 'tangrow_area: "[[Health]]"',
+      'tangrow_via: openclaw', 'tangrow_external_id: tg-9', '---', '', '# 家里的网络改造', '', '年底前完成', ''
+    ].join('\n'));
+    assert.equal(run(root, ['new-project', '--id', 'tg-9', '--name', '家里的网络改造']).created, false);
+    const clash = run(root, ['new-project', '--id', 'tg-10', '--name', 'Retry and idempotency']);
+    assert.equal(clash.code, 'project_exists');
+    assert.equal(readFileSync(join(root, 'Projects/Retry and idempotency/draft.md'), 'utf8'), 'body');
+    assert.equal(run(root, ['new-project', '--id', 'tg-11', '--name', '../escape']).code, 'invalid');
+    assert.equal(run(root, ['new-project', '--id', 'tg-9', '--name', 'Other']).created, false);
+    assert.equal(run(root, ['capture', '--id', 'tg-9', '--text', 'x']).code, 'id_in_use');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('new-project finishes an interrupted attempt that left an empty folder', () => {
+  const root = sampleVault();
+  try {
+    mkdirSync(join(root, 'Projects', 'Garden'));
+    const result = run(root, ['new-project', '--id', 'tg-12', '--name', 'Garden']);
+    assert.equal(result.created, true);
+    assert.ok(existsSync(join(root, 'Projects/Garden/Garden.md')));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('dry runs report the target without writing anything', () => {
+  const root = sampleVault();
+  try {
+    const before = readFileSync(join(root, 'Tasks.md'), 'utf8');
+    assert.equal(run(root, ['capture', '--id', 'd1', '--text', 'x', '--dry-run']).path, 'Inbox/速记 2026-12-08 094107.md');
+    assert.equal(run(root, ['add-task', '--id', 'd2', '--text', 'x', '--dry-run']).dryRun, true);
+    assert.equal(run(root, ['new-project', '--id', 'd3', '--name', 'P', '--dry-run']).path, 'Projects/P/P.md');
+    assert.equal(existsSync(join(root, 'Inbox')), false);
+    assert.equal(existsSync(join(root, 'Projects/P')), false);
+    assert.equal(readFileSync(join(root, 'Tasks.md'), 'utf8'), before);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('writes refuse folders that lead outside the vault or into the archive and companion folders', () => {
+  const root = sampleVault();
+  const outside = mkdtempSync(join(tmpdir(), 'tangrow-outside-'));
+  try {
+    symlinkSync(outside, join(root, 'Inbox'));
+    assert.equal(run(root, ['capture', '--id', 'x1', '--text', 'x']).code, 'outside');
+    assert.deepEqual(readdirSync(outside), []);
+    const archived = vault({ inboxFolder: 'Archive/Inbox' });
+    try { assert.equal(run(archived, ['capture', '--id', 'x2', '--text', 'x']).code, 'config_conflict'); }
+    finally { rmSync(archived, { recursive: true, force: true }); }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('usage errors explain the missing id and the vault', () => {
+  const root = sampleVault();
+  try {
+    assert.equal(run(root, ['capture', '--text', 'x']).code, 'usage');
+    assert.equal(run(root, ['capture', '--id', 'bad id', '--text', 'x']).code, 'usage');
+    assert.equal(run(root, ['delete', '--id', 'x']).code, 'usage');
+    assert.equal(run(root, ['config'], undefined, { TANGROW_VAULT: join(root, 'missing') }).code, 'no_vault');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

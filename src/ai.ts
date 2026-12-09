@@ -125,6 +125,8 @@ Tangrow 的专用属性使用 \`tangrow_\` 前缀。整理笔记时保留用户�
 | \`tangrow_reviewed_at\` | 最近一次明确完成卡片回顾的时间，ISO 格式 |
 | \`tangrow_materials\` | 稿件的候选素材链接列表，按添加顺序排列 |
 | \`tangrow_processed_at\` | 速记已处理的时间；没有这个属性就是待处理 |
+| \`tangrow_via\` | 由外部代理写入时的来源名称，如 \`openclaw\`、\`hermes\` |
+| \`tangrow_external_id\` | 外部代理写入时对应的消息标识，用于避免重复写入 |
 | \`created\` | 创建时间，ISO 格式 |
 
 新建笔记时写上 \`tangrow_kind\` 和 \`created\`，正文以一级标题开头。处理一条速记时保留原文，把结果链接写进 \`tangrow_capture_result\`，再写 \`tangrow_processed_at\`。
@@ -174,6 +176,8 @@ Tangrow prefixes its own properties with \`tangrow_\`. Preserve existing \`type\
 | \`tangrow_reviewed_at\` | ISO timestamp of the last explicitly completed card review |
 | \`tangrow_materials\` | List of links to a manuscript's candidate materials, in the order they were added |
 | \`tangrow_processed_at\` | When a capture was processed; a capture without it is pending |
+| \`tangrow_via\` | Name of the outside agent that wrote the note, such as \`openclaw\` or \`hermes\` |
+| \`tangrow_external_id\` | The message id an outside agent wrote the note for, used to avoid writing it twice |
 | \`created\` | Creation time in ISO format |
 
 Give a new note \`tangrow_kind\` and \`created\`, and start its body with a level-one heading. When you process a capture, keep the original, write the result link to \`tangrow_capture_result\`, then set \`tangrow_processed_at\`.
