@@ -106,6 +106,8 @@ export interface ItemState {
   previous?: { absent: true } | { value: unknown };
   /** The target had no properties block before this item; undo removes the block again if it ends up empty. */
   bare?: true;
+  /** Entries a list merge added (absent before), removed one by one on undo so later additions stay. */
+  added?: unknown[];
   /** Fixed Markdown fragment for body changes, rendered when the change set was confirmed. */
   fragment?: string;
   /** Exact text inserted into the body for undo. */
