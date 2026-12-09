@@ -38,6 +38,11 @@ export function noteLink(path: string, title?: string): string {
   return label && label !== target ? `[[${target}|${label}]]` : `[[${target}]]`;
 }
 
+/** Plain full-path wikilink without alias, the shape capture receipts use (`[[folder/note]]`). */
+export function plainLink(path: string): string {
+  return `[[${bare(path)}]]`;
+}
+
 /**
  * Finds a context note the model referred to by path (with or without `.md`) or by title. Only sent notes and
  * registered targets count; anything else returns null.

@@ -1,6 +1,6 @@
 # Tangrow 整理引擎设计
 
-状态：设计提案，E0 的引擎核心线已落地（`src/engine/`：变更项类型、结果校验、风险分档、来源提示规则、变更集执行、恢复与撤销，见 `tests/engine-core.test.ts`），服务商层已落地（`src/engine/providers/`），上下文选择与可查询的知识索引已落地（`src/engine/context.ts`、`context-rules.ts`、`knowledge-query.ts`，含卡片提炼与 PARA 归位两套上下文规则，见 `tests/engine-context.test.ts`）；宿主接入、运行记录、确认界面与发送前预览已接通（`src/engine/obsidian-host.ts`、`obsidian-knowledge.ts`、`runtime.ts`、`review-view.ts`、`send-preview.ts`），目前只通过开发构建中的测试任务跑通全链路，普通用户仍不可见；发送预览中勾掉笔记、「信任的任务直接运行」和设置里的 AI 排除目录随 E1a 的多笔记任务提供。更新于 2026-12-09（第 15 节重排分期：OpenAI 兼容服务商提前到 E0，E1 先交付「速记 → 归位 / 提炼 → 回顾」最小闭环；新增第 6 节的置信度与来源提示、第 7 节的撤销本次应用、第 10 节的服务商预设与端点规则）。
+状态：设计提案，E0 的引擎核心线已落地（`src/engine/`：变更项类型、结果校验、风险分档、来源提示规则、变更集执行、恢复与撤销，见 `tests/engine-core.test.ts`），服务商层已落地（`src/engine/providers/`），上下文选择与可查询的知识索引已落地（`src/engine/context.ts`、`context-rules.ts`、`knowledge-query.ts`，含卡片提炼与 PARA 归位两套上下文规则，见 `tests/engine-context.test.ts`）；宿主接入、运行记录、确认界面与发送前预览已接通（`src/engine/obsidian-host.ts`、`obsidian-knowledge.ts`、`runtime.ts`、`review-view.ts`、`send-preview.ts`）。E1a 已落地：卡片提炼（`src/engine/tasks/distill-cards.ts`）与 PARA 归位（`src/engine/tasks/para-file.ts`）两个任务，来源均限速记；速记时间线上的「整理」「提炼卡片」入口对普通用户开放，沿用授权检查和 AI 设置；今天页的「待确认 N 条」包含这两个任务的提案；发送预览可勾掉非必选笔记并按剩余笔记重新选择上下文（`src/engine/launch.ts`）；设置中提供「信任的任务直接运行」（每个任务首次运行仍展示预览，记录持久化）和「AI 排除目录」，见 `tests/engine-tasks.test.ts`。真实模型调用与真实 Obsidian 验收尚未进行。更新于 2026-12-09（第 15 节重排分期：OpenAI 兼容服务商提前到 E0，E1 先交付「速记 → 归位 / 提炼 → 回顾」最小闭环；新增第 6 节的置信度与来源提示、第 7 节的撤销本次应用、第 10 节的服务商预设与端点规则）。
 
 本文说明 Tangrow 如何在插件内部实现 AI 整理能力：每日回顾、卡片提炼、PARA 归位、卡片连接和主题百科（llm-wiki）；以及它和现有 Claudian 工作流、即时建议的关系。当前已实现的 AI 边界见 [设计边界](DESIGN.md#ai-功能的边界)，内容角色、关系和写入恢复约定见 [统一设计方案](ZETTELKASTEN.md)，术语见 [领域语言](../CONTEXT.md)。第 13 节的已定决策已同步进统一设计方案和领域语言；除此之外，本文与上述三份文档冲突时，在本提案被接受并更新它们之前，以它们为准。
 
@@ -133,6 +133,8 @@ interface TaskSpec<Output> {
    | 中 | `add-connection`、`mark-processed`、`append-section`（写入已有的其他笔记） | 仅置信度为「高」时勾选 |
    | 高 | `set-property`（修改已有笔记）、`update-managed-block` | 从不默认勾选 |
 
+   例外：PARA 归位写入速记回执列表（`tangrow_capture_results`、`tangrow_capture_task_results`）的列表合并 `set-property` 与手动处理速记的记账一致，只追加一项、撤销时移除，按中风险处理，与 `mark-processed` 同档。
+
    模型为每条建议给出置信度（高 / 中 / 低），它只影响默认勾选和排序，不放宽白名单、不跳过确认。默认未勾选的项归入「需要你判断」分组，排在清单下方。
 9. **来源提示。** 依据的来源被第 9 节第 4 条的启发式规则标记为「含疑似指令」时，所有依赖它的变更项显示提示、取消默认勾选，并且该运行不能走「信任的任务直接运行」。提示只说明原因，不阻止用户手动勾选应用。
 
@@ -194,7 +196,8 @@ interface TaskSpec<Output> {
   - 新卡片带 `tangrow_origin: ai`，`tangrow_stage: seed`。
   - 卡片回顾队列优先抽取「AI 起草且未被用户修改过」的卡片，引导用户用自己的话改写。用户「标记已回顾」时询问是否已用自己的话改写，选「是」才清除 `tangrow_origin`；不根据文件修改时间推断。
   - 报表可以区分「AI 起草」和「已改写」的卡片数量。
-- **源笔记状态**：提炼不改变速记的处理状态（ZETTELKASTEN 5.2）。速记提炼后仍待处理，用户可以在同一个确认界面里一并勾选 `mark-processed`。
+- **源笔记状态**：提炼不改变速记的处理状态（ZETTELKASTEN 5.2）。速记提炼后仍待处理，用户可以在同一个确认界面里一并勾选 `mark-processed`（默认不勾）。
+- **E1a 实现**：建议连接写进新卡片自己的「关联」小节，不修改已有卡片；可能重复的卡片在确认界面标为「可能重复」并给出已有卡片链接，默认不勾选；模型正文里指向上下文以外的链接改为纯文本。
 
 ### 8.3 PARA 归位（para-file）
 
@@ -210,6 +213,7 @@ interface TaskSpec<Output> {
   - 已有笔记**不移动**。「转为笔记」是新建一篇普通笔记并链接原速记（ZETTELKASTEN 5.2）；收件箱里的普通笔记只建议设置 `tangrow_project`，不搬文件。
   - 建议的目录和项目必须是现有的；指向不存在的项目时丢弃该建议，与现有即时建议的规则一致。
 - PARA 目录与设置的对应、本任务与手动速记处理的落点对照见 [PARA 设计](PARA.md) 第 4 节。
+- **E1a 实现**：「转为笔记」「转为任务」同时用列表合并的 `set-property` 把结果链接写进速记的 `tangrow_capture_results`（任务另写 `tangrow_capture_task_results`），与手动处理一致；任务行以原速记链接结尾，报表据此识别来源。「提炼卡片」作为确认界面里的「建议的后续步骤」，由用户点击后单独运行卡片提炼。
 
 ### 8.4 卡片连接（connect-card）
 

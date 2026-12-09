@@ -294,6 +294,13 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       syncHint();
       toggle('prepareDailyReview', () => plugin.settings.prepareDailyReview, (prepareDailyReview) => plugin.updateOrganizingPreferences({ prepareDailyReview }), planning);
       toggle('showComingSoon', () => plugin.settings.showComingSoon, (showComingSoon) => plugin.updateOrganizingPreferences({ showComingSoon }), planning);
+      toggle('engineTrustedRuns', () => plugin.settings.engineTrustedRuns, (engineTrustedRuns) => plugin.updateOrganizingPreferences({ engineTrustedRuns }), planning);
+      const excluded = addRow('aiExcludedFolders', planning);
+      const excludedArea = excluded.controlEl.createEl('textarea', { attr: { rows: '3', 'aria-label': excluded.nameEl.textContent ?? '' } });
+      excludedArea.value = plugin.settings.aiExcludedFolders.join('\n');
+      button(excluded, 'Apply', () => plugin.updateOrganizingPreferences({
+        aiExcludedFolders: excludedArea.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean)
+      }));
       const ai = fields.createDiv();
       ai.createEl('h3', { text: t(AI_SUGGESTIONS) });
       toggle('aiEnabled', () => plugin.settings.aiEnabled, (aiEnabled) => plugin.updateAiSettings({ aiEnabled }), ai);

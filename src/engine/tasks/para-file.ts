@@ -11,7 +11,11 @@ import type { ParaDestination } from '../context-rules';
 import type { FollowUp, TaskSpec } from '../registry';
 import type { ContextPlan } from '../types';
 import { normalizePath } from '../validate';
-import { cleanTitle, contextResolver, keepContextLinks, noteLink, oneLine, readConfidence, text, uniqueTarget } from './shared';
+import { cleanTitle, contextResolver, keepContextLinks, noteLink, oneLine, plainLink, readConfidence, text, uniqueTarget } from './shared';
+
+/** Receipt lists on the capture, written like manual capture processing (src/capture-processing.ts). */
+export const RESULTS_FIELD = 'tangrow_capture_results';
+export const TASK_RESULTS_FIELD = 'tangrow_capture_task_results';
 
 export const PARA_FILE_VERSION = 1;
 export const PARA_FILE_BUDGET: TokenBudget = { limit: 24000, reserved: 2500 };
@@ -84,7 +88,7 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
   return {
     id: 'para-file',
     version: PARA_FILE_VERSION,
-    allowedChanges: ['create-note', 'add-task', 'mark-processed'],
+    allowedChanges: ['create-note', 'add-task', 'set-property', 'mark-processed'],
     buildPrompt(_plan, locale) {
       const language = locale === 'zh-CN' ? 'Simplified Chinese' : 'English';
       const data = renderContextData(options.selection, locale);
@@ -140,6 +144,11 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
         const confidence = readConfidence(item.confidence);
         const reason = oneLine(item.reason, 400);
         const capture = noteLink(path, titles.get(path));
+        /** List-merge receipt on the capture, so reports and the timeline see the result like a manual one. */
+        const receipt = (key: string, suffix: string, link: string, requires?: string): Record<string, unknown> => ({
+          id: `${suffix}-${n}`, kind: 'set-property', target: path, key, value: [link], merge: true, sources: [path], confidence, reason,
+          ...(requires ? { requires: [requires] } : {})
+        });
         const processed = (requires?: string): Record<string, unknown> => ({
           id: `processed-${n}`, kind: 'mark-processed', target: path, at: options.now, sources: [path], confidence, reason,
           ...(requires ? { requires: [requires] } : {})
@@ -151,23 +160,28 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
           const draft = keepContextLinks(text(item.body).trim(), () => null);
           const project = destination.kind === 'project' && destination.notePath ? destination.notePath : null;
           const id = `note-${n}`;
+          const target = uniqueTarget(destination.folder, title, taken, options.exists);
           changes.push({
-            id, kind: 'create-note', target: uniqueTarget(destination.folder, title, taken, options.exists), objectId: options.id(),
+            id, kind: 'create-note', target, objectId: options.id(),
             fields: {
               tangrow_kind: 'note', created: options.now, tangrow_source: capture,
               ...(project ? { tangrow_project: noteLink(project) } : {})
             },
             body: `${[`# ${title}`, ...(draft ? [draft] : [])].join('\n\n')}\n`, reason, sources: [path], confidence
           });
+          changes.push(receipt(RESULTS_FIELD, 'result', plainLink(target), id));
           changes.push(processed(id));
         } else if (action === 'task') {
           const title = oneLine(item.title).replace(/\[\[|\]\]|<!--|-->/gu, ' ').replace(/\s+/gu, ' ').trim();
           const wantsProject = typeof item.project === 'string' && item.project.trim() !== '';
           const project = wantsProject ? findDestination(destinations, item.project, projects) : null;
           // A project that does not exist (or is not a link target) drops the suggestion, like instant suggestions.
+          // The capture link comes last: reports take the last link before the change marker as the task's source.
           if (!title || !targets.has(overview) || (wantsProject && !project?.notePath)) continue;
           const links = [...(project?.notePath ? [noteLink(project.notePath, project.title)] : []), capture].join(' ');
           changes.push({ id: `task-${n}`, kind: 'add-task', target: overview, text: `${title} ${links}`, reason, sources: [path], confidence });
+          changes.push(receipt(RESULTS_FIELD, 'result', plainLink(overview)));
+          changes.push(receipt(TASK_RESULTS_FIELD, 'task-result', plainLink(overview)));
           changes.push(processed());
         } else if (action === 'processed') changes.push(processed());
       }

@@ -52,7 +52,7 @@ export function streak(days: ReadonlySet<string>, time = Date.now()): number {
 
 export function readSettings(value: unknown): Settings {
   const raw = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-  const result = { ...DEFAULT_SETTINGS, journalFormats: { ...DEFAULT_SETTINGS.journalFormats }, journalTemplates: { ...DEFAULT_SETTINGS.journalTemplates }, habits: [], reportExcludedFolders: [] } as Settings;
+  const result = { ...DEFAULT_SETTINGS, journalFormats: { ...DEFAULT_SETTINGS.journalFormats }, journalTemplates: { ...DEFAULT_SETTINGS.journalTemplates }, habits: [], reportExcludedFolders: [], enginePreviewedTasks: [], aiExcludedFolders: [] } as Settings;
   if (raw.language === 'en' || raw.language === 'zh-CN') result.language = raw.language;
   const folders = ['supportFolder', 'inboxFolder', 'projectFolder', 'areaFolder', 'resourcesFolder', 'archiveFolder', 'journalFolder', 'cardFolder'] as const;
   for (const key of folders) {
@@ -85,6 +85,19 @@ export function readSettings(value: unknown): Settings {
   if (typeof raw.showComingSoon === 'boolean') result.showComingSoon = raw.showComingSoon;
   if (typeof raw.prepareDailyReview === 'boolean') result.prepareDailyReview = raw.prepareDailyReview;
   if (typeof raw.externalCapture === 'boolean') result.externalCapture = raw.externalCapture;
+  if (typeof raw.engineTrustedRuns === 'boolean') result.engineTrustedRuns = raw.engineTrustedRuns;
+  if (Array.isArray(raw.enginePreviewedTasks)) {
+    result.enginePreviewedTasks = [...new Set(raw.enginePreviewedTasks.filter((id): id is string => typeof id === 'string' && /^[a-z][a-z0-9-]{0,40}$/u.test(id)))].slice(0, 20);
+  }
+  if (Array.isArray(raw.aiExcludedFolders)) {
+    for (const folder of raw.aiExcludedFolders) {
+      if (typeof folder !== 'string') continue;
+      try {
+        const path = safeFolder(folder);
+        if (!result.aiExcludedFolders.includes(path) && result.aiExcludedFolders.length < 100) result.aiExcludedFolders.push(path);
+      } catch { /* Ignore invalid AI exclusions. */ }
+    }
+  }
   result.aiModel = readAiModel(raw.aiModel);
   if (typeof raw.aiApiKey === 'string' && raw.aiApiKey.length <= 400) result.aiApiKey = raw.aiApiKey.trim();
   if (isProviderPresetId(raw.aiProvider)) result.aiProvider = raw.aiProvider;

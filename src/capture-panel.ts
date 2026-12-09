@@ -664,7 +664,6 @@ export class CapturePanel {
     const activePath = this.timeline.contains(active) ? active?.dataset.captureSource : undefined;
     this.timeline.empty();
     this.footer.empty();
-    if (this.surface === 'sidebar' && captures.length) this.ui.comingSoon(this.timeline, 'AI suggests where each capture goes');
     if (!filtered.length) {
       const hasCaptures = captures.length > 0;
       if (hasCaptures && this.captureFilter === 'pending' && this.selectedDay === null) {
@@ -707,10 +706,19 @@ export class CapturePanel {
           actions.createSpan({ cls: 'tangrow-muted', text: this.t('Processed') });
           const pending = this.button(actions, 'Move back to pending', async () => { await this.host.processCapture(capture.path, { action: 'pending' }); }, 'undo-2', 'tangrow-text-button');
           setTooltip(pending, this.t('Saved results are kept.'));
-        } else this.button(actions, capture.processing ? 'Continue processing' : 'Process capture', async () => {
-          if (capture.processing) await this.host.processCapture(capture.path, { action: 'resume' });
-          else new CaptureProcessingModal(this.host, capture).open();
-        }, 'check-check', 'tangrow-text-button');
+        } else {
+          this.button(actions, capture.processing ? 'Continue processing' : 'Process capture', async () => {
+            if (capture.processing) await this.host.processCapture(capture.path, { action: 'resume' });
+            else new CaptureProcessingModal(this.host, capture).open();
+          }, 'check-check', 'tangrow-text-button');
+          // Organizing tasks (docs/AI-ENGINE.md 8.2, 8.3): suggestions only, applied in the review.
+          if (!capture.processing) {
+            const organize = this.button(actions, 'Organize', async () => { await this.host.runOrganizeTask('para-file', capture.path); }, 'sparkles', 'tangrow-text-button');
+            setTooltip(organize, this.t('AI suggests where this capture goes. Nothing is written until you confirm.'));
+            const distill = this.button(actions, 'Distill into cards', async () => { await this.host.runOrganizeTask('distill-cards', capture.path); }, 'layers', 'tangrow-text-button');
+            setTooltip(distill, this.t('AI drafts cards from this capture. Nothing is written until you confirm.'));
+          }
+        }
       }
     }
     this.footer.createSpan({ cls: 'tangrow-muted', text: this.t('Showing {shown} of {total} captures', { shown: this.number(visible.length), total: this.number(filtered.length) }) });
