@@ -1,8 +1,9 @@
 import { MarkdownRenderer, Notice, Scope, type ItemView, type KeymapEventHandler } from 'obsidian';
 import { CLAUDIAN_ID, WORKFLOWS, type Workflow } from './claudian';
+import { ORGANIZE_ACTIONS, remainingWorkflows, type OrganizeAction } from './engine/actions';
 import { describeError } from './i18n';
 import type { CaptureSummary, NoteSummary, SidebarHost } from './types';
-import type { OrganizeTaskId } from './main';
+import type { NoteFocus, OrganizeFocus, OrganizeTaskId } from './main';
 import { SidebarUI, icon } from './ui';
 import { CHANGE_KIND_LABELS, TASK_LABELS } from './engine/review-view';
 import { initialSelection, reviewItems, selectionScale, toggleSelection, type ReviewItem } from './engine/review-model';
@@ -43,6 +44,8 @@ interface PanelRun {
   controller: AbortController;
   /** Runs a follow-up suggested by another run's proposal. */
   followUpOf?: string;
+  /** The selected passage a one-click distill works on. */
+  focus?: OrganizeFocus;
 }
 
 type Menu = { kind: 'command'; items: typeof COMMANDS[number][]; index: number } | { kind: 'note'; items: CaptureSummary[]; index: number; start: number };
@@ -58,14 +61,15 @@ function seconds(ms: number): string { return `${Math.max(0, Math.round(ms / 100
 function compactTokens(value: number): string { return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value); }
 
 /**
- * The AI panel (docs/AI-ENGINE.md 16.4): a status bar, an activity feed of this session's runs with their proposals
- * inline, and a composer. Runs use the organizing engine; nothing is written until the user applies. Claudian
- * workflows stay available under "More".
+ * The AI panel (docs/AI-ENGINE.md 16.4, 16.7): a status bar, one-click tasks, an activity feed of this session's
+ * runs with their proposals inline, and a composer. Runs use the organizing engine; nothing is written until the
+ * user applies. Claudian workflows have buttons too; their replies, skills and the agent guide sit under "More".
  */
 export class AiPanel {
   private readonly ui: SidebarUI;
   private root?: HTMLElement;
   private status?: HTMLElement;
+  private tasks?: HTMLElement;
   private feed?: HTMLElement;
   private composer?: { input: HTMLTextAreaElement; chips: HTMLElement; menu: HTMLElement; send: HTMLButtonElement; error: HTMLElement };
   private more?: HTMLElement;
@@ -106,6 +110,7 @@ export class AiPanel {
       scope.register(['Mod'], 'k', () => { if (!this.shown()) return undefined; this.composer?.input.focus(); return false; })
     ];
     this.status = root.createDiv({ cls: 'tangrow-ai-status' });
+    this.tasks = root.createDiv({ cls: 'tangrow-ai-tasks' });
     this.feed = root.createDiv({ cls: 'tangrow-ai-feed', attr: { 'aria-live': 'polite' } });
     // The composer comes last so that, pinned to the bottom, nothing of the panel sits below it.
     this.more = root.createDiv({ cls: 'tangrow-ai-more' });
@@ -147,6 +152,7 @@ export class AiPanel {
     if (!feed) return;
     feed.empty();
     this.elapsed.clear();
+    this.renderTasks();
     if (!this.host.aiReady()) { this.renderConnect(feed); return; }
     if (!this.runs.length) { this.renderSuggestions(feed); return; }
     for (const run of this.runs) this.renderRun(feed, run);
@@ -166,15 +172,12 @@ export class AiPanel {
   private renderSuggestions(feed: HTMLElement): void {
     const box = feed.createDiv({ cls: 'tangrow-ai-suggestions' });
     box.createEl('strong', { text: this.t('What should AI sort out?') });
-    this.ui.paragraph(box, 'Write a thought below and AI saves it as a capture and suggests where it belongs. Type / for tasks and @ to pick a capture.');
+    this.ui.paragraph(box, 'Pick a task above, or write a thought below and AI saves it as a capture and suggests where it belongs. Type / for tasks and @ to pick a capture.');
     const list = box.createDiv({ cls: 'tangrow-ai-suggestion-list' });
     const pending = this.pendingCaptures();
     const latest = pending[0];
     if (latest) this.ui.userButton(list, this.t('File the latest capture · {name}', { name: latest.name }), () => this.start('para-file', latest.path, latest.name), { icon: 'folder-input', cls: 'tangrow-ai-suggestion' });
-    if (pending.length > 1) this.ui.userButton(list, this.t('Sort the inbox · {count} captures', { count: pending.length }), () => this.start('para-file', null, this.t('Inbox')), { icon: 'inbox', cls: 'tangrow-ai-suggestion' });
-    const current = this.activeNote();
-    if (current) this.ui.userButton(list, this.t('Distill cards from the open note · {name}', { name: current.name }), () => this.start('distill-cards', current.path, current.name), { icon: 'layers', cls: 'tangrow-ai-suggestion' });
-    this.ui.userButton(list, this.t('Start today\'s review'), () => this.start('daily-review', null, this.t('Today')), { icon: 'calendar-check', cls: 'tangrow-ai-suggestion' });
+    if (pending.length > 1) this.ui.userButton(list, this.t('{count} captures wait to be sorted', { count: pending.length }), () => this.host.openBase('captures'), { icon: 'inbox', cls: 'tangrow-ai-suggestion' });
     const proposals = this.host.engine.pendingCount();
     if (proposals) this.ui.userButton(list, this.t('{count} proposals to confirm', { count: proposals }), () => this.host.openEngineReview(), { icon: 'list-checks', cls: 'tangrow-ai-suggestion' });
   }
@@ -310,17 +313,88 @@ export class AiPanel {
     this.renderFeed();
   }
 
+  // One-click tasks (16.7) ---------------------------------------------------------------------------------------
+
+  /**
+   * One button per organizing task, then one per Claudian workflow no task covers. Each gathers its own context
+   * (inbox, open note and its selection, open card) and runs like the matching command, so no prompt is needed.
+   */
+  private renderTasks(): void {
+    const box = this.tasks;
+    if (!box) return;
+    box.empty();
+    const runnable = this.host.organizeTasks();
+    const note = this.host.noteFocus(this.view.leaf);
+    const busy = Boolean(this.active) || this.sending;
+    const ready = this.host.aiReady();
+    box.createDiv({ cls: 'tangrow-ai-tasks-title', text: this.t('One-click tasks') });
+    const engine = box.createDiv({ cls: 'tangrow-ai-task-grid' });
+    for (const action of ORGANIZE_ACTIONS) {
+      const live = runnable.has(action.task);
+      if (!live && !this.host.settings.showComingSoon) continue;
+      const target = this.actionTarget(action, note);
+      const reason = !live ? 'Coming soon' : !ready ? 'Connect AI first'
+        : target ? '' : action.target === 'card' ? 'Open a card first' : 'Open a Markdown note first';
+      const hint = target?.focus ? this.t('Uses the selected text in {name}.', { name: target.name }) : this.t(action.hint);
+      const detail = !reason && target?.path ? { text: target.label, title: target.path } : undefined;
+      this.taskButton(engine, action.label, hint, action.icon, reason, busy, detail, () => {
+        // The selection may have changed since the panel was drawn, so the target is read again on click.
+        const now = this.actionTarget(action, this.host.noteFocus(this.view.leaf));
+        if (!now) { this.renderTasks(); return; }
+        void this.start(action.task as TaskId, now.path, now.label, undefined, now.focus ? { focus: now.focus, ...(now.section ? { section: now.section } : {}) } : undefined);
+      });
+    }
+    const status = this.host.agentStatus();
+    const workflows = remainingWorkflows(WORKFLOWS, runnable);
+    if (!workflows.length) return;
+    box.createDiv({ cls: 'tangrow-ai-tasks-title', text: this.t('Claudian workflows') });
+    const agent = box.createDiv({ cls: 'tangrow-ai-task-grid' });
+    const agentBusy = this.sending || this.host.agentBusy();
+    for (const item of workflows) {
+      const reason = status === 'missing' ? 'Needs Claudian' : status === 'incompatible' ? 'Update Claudian'
+        : item.needsNote && !note ? 'Open a Markdown note first' : '';
+      const detail = !reason && item.needsNote && note ? { text: this.t('Reference note · {name}', { name: note.name }), title: note.path } : undefined;
+      this.taskButton(agent, item.label, this.t(item.description), item.icon, reason, agentBusy, detail, () => { void this.runWorkflow(item); });
+    }
+    if (status === 'missing') this.ui.button(box, 'Find Claudian in Community plugins', () => { window.open(`obsidian://show-plugin?id=${CLAUDIAN_ID}`); }, { level: 'text', icon: 'external-link', cls: 'tangrow-ai-tasks-link' });
+    else if (status === 'incompatible') this.ui.paragraph(box, 'Tangrow uses version 1 of Claudian\'s plugin API. Update Claudian and Tangrow, then reopen this panel.', 'tangrow-muted tangrow-ai-tasks-note');
+  }
+
+  /** What a one-click task runs on, or null when the note it needs is not open. */
+  private actionTarget(action: OrganizeAction, note: NoteFocus | null): { path: string | null; label: string; name: string; focus?: string; section?: string } | null {
+    if (action.target === 'inbox') return { path: null, label: this.t('Inbox'), name: '' };
+    if (action.target === 'none') return { path: null, label: this.t(action.task === 'daily-review' ? 'Today' : action.label), name: '' };
+    if (!note || (action.target === 'card' && note.kind !== 'card')) return null;
+    if (action.target === 'note' && note.focus) {
+      return { path: note.path, label: this.t('{name} · selection', { name: note.name }), name: note.name, focus: note.focus, ...(note.section ? { section: note.section } : {}) };
+    }
+    return { path: note.path, label: note.name, name: note.name };
+  }
+
+  /** A compact task button; the second line names why it is unavailable, or the note it will work on. */
+  private taskButton(grid: HTMLElement, label: string, hint: string, iconName: string, reason: string, busy: boolean, detail: { text: string; title: string } | undefined, run: () => void): void {
+    const button = grid.createEl('button', { cls: 'tangrow-ai-task', attr: { type: 'button', title: reason ? this.t(reason) : hint } });
+    button.disabled = busy || Boolean(reason);
+    icon(button, iconName);
+    button.createSpan({ cls: 'tangrow-ai-task-label', text: this.t(label) });
+    if (reason) button.createSpan({ cls: 'tangrow-ai-task-note', text: this.t(reason) });
+    else if (detail) button.createSpan({ cls: 'tangrow-ai-task-note', text: detail.text, attr: { title: detail.title } });
+    button.setAttribute('aria-label', `${this.t(label)} · ${reason ? this.t(reason) : hint}`);
+    button.addEventListener('click', run);
+  }
+
   // Runs ---------------------------------------------------------------------------------------------------------
 
-  private async start(task: TaskId, path: string | null, name: string, followUpOf?: string): Promise<void> {
+  private async start(task: TaskId, path: string | null, name: string, followUpOf?: string, focus?: OrganizeFocus): Promise<void> {
     if (this.active) return;
-    const run: PanelRun = { id: this.nextId++, task, path, name, state: 'context', started: Date.now(), controller: new AbortController(), ...(followUpOf ? { followUpOf } : {}) };
+    const run: PanelRun = { id: this.nextId++, task, path, name, state: 'context', started: Date.now(), controller: new AbortController(), ...(followUpOf ? { followUpOf } : {}), ...(focus ? { focus } : {}) };
     this.runs.push(run);
     this.active = run;
     this.renderFeed();
     this.syncComposer();
     try {
       const outcome = await this.host.organize(task, path, {
+        ...run.focus,
         signal: run.controller.signal,
         onStep: (step) => {
           if (step.step === 'context') { run.notes = step.notes; run.tokens = step.tokens; }
@@ -584,28 +658,19 @@ export class AiPanel {
     more.empty();
     const details = more.createEl('details', { cls: 'tangrow-ai-more-details' });
     if (wasOpen || this.host.agentRun()) details.setAttribute('open', '');
-    details.createEl('summary', { text: this.t('More · Claudian workflows') });
+    details.createEl('summary', { text: this.t('More · Claudian') });
     this.renderWorkflows(details);
   }
 
   private renderWorkflows(root: HTMLElement): void {
-    this.ui.sectionHeading(root, 'Vault workflows', 'Multi-step jobs that Claudian\'s agent carries out with this vault\'s folders and properties.');
+    this.ui.sectionHeading(root, 'Vault workflows', 'Multi-step jobs that Claudian\'s agent carries out with this vault\'s folders and properties. Their buttons are under One-click tasks.');
     const status = this.host.agentStatus();
     if (status === 'missing' || status === 'incompatible') {
-      const box = root.createDiv({ cls: 'tangrow-empty' });
-      icon(box, 'bot');
-      box.createEl('strong', { text: this.t(status === 'missing' ? 'Claudian is not installed or enabled' : 'This Claudian version is not supported') });
-      this.ui.paragraph(box, status === 'missing'
+      this.ui.paragraph(root, status === 'missing'
         ? 'Workflows run in Claudian, a separate community plugin that embeds Claude Code and other agents in Obsidian. It is desktop only.'
-        : 'Tangrow uses version 1 of Claudian\'s plugin API. Update Claudian and Tangrow, then reopen this panel.');
-      if (status === 'missing') this.ui.button(box, 'Find Claudian in Community plugins', () => { window.open(`obsidian://show-plugin?id=${CLAUDIAN_ID}`); }, { icon: 'external-link', cls: 'mod-cta' });
+        : 'Tangrow uses version 1 of Claudian\'s plugin API. Update Claudian and Tangrow, then reopen this panel.', 'tangrow-muted');
     } else {
       this.renderWorkflowRun(root);
-      const active = this.host.snapshot(this.view.leaf).active;
-      const markdown = active?.path.toLowerCase().endsWith('.md') ? active : null;
-      const busy = this.sending || this.host.agentBusy();
-      const list = root.createDiv({ cls: 'tangrow-workflows' });
-      for (const item of WORKFLOWS) if (!item.replaced) this.renderWorkflow(list, item, busy, markdown);
       this.ui.paragraph(root, status === 'idle'
         ? 'No Claudian chat is focused. Running a workflow opens Claudian; pick or start a chat there, then run it again.'
         : 'Jobs go to the chat that is focused in Claudian. Its agent edits files under Claudian\'s own permission settings, and each job that writes shows its plan and waits for your reply first.', 'tangrow-muted tangrow-ai-privacy');
@@ -618,21 +683,6 @@ export class AiPanel {
     const guide = root.createDiv({ cls: 'tangrow-ai-guide' });
     this.ui.sectionHeading(guide, 'Agent guide', 'A plain description of this vault\'s folders and properties. Every workflow tells the agent to read it first.');
     this.ui.button(guide, 'Open agent guide', () => this.host.openAiGuide(), { icon: 'book-open', cls: 'tangrow-full-width' });
-  }
-
-  private renderWorkflow(list: HTMLElement, item: Workflow, busy: boolean, markdown: NoteSummary | null): void {
-    const blocked = item.needsNote && !markdown;
-    const button = list.createEl('button', { cls: 'tangrow-workflow', attr: { type: 'button' } });
-    button.disabled = busy || blocked;
-    icon(button, item.icon);
-    const copy = button.createDiv({ cls: 'tangrow-workflow-copy' });
-    copy.createEl('strong', { text: this.t(item.label) });
-    copy.createSpan({ text: this.t(blocked ? 'Open a Markdown note first.' : item.description) });
-    if (item.needsNote && markdown) {
-      copy.createSpan({ text: this.t('Reference note · {name}', { name: markdown.name }), attr: { title: markdown.path } });
-    }
-    button.createSpan({ cls: 'tangrow-workflow-tag', text: this.t(item.writes ? 'Asks before writing' : 'Read only') });
-    button.addEventListener('click', () => { void this.runWorkflow(item); });
   }
 
   private renderWorkflowRun(root: HTMLElement): void {
@@ -673,9 +723,9 @@ export class AiPanel {
   private async runWorkflow(item: Workflow): Promise<void> {
     if (this.sending) return;
     this.sending = true;
-    this.renderMore();
+    this.renderTasks();
     try { await this.host.runWorkflow(item.id, this.view.leaf); }
     catch (error) { new Notice(describeError(this.host.settings.language, error)); }
-    finally { this.sending = false; this.renderMore(); this.syncComposer(); }
+    finally { this.sending = false; this.renderTasks(); this.renderMore(); this.syncComposer(); }
   }
 }

@@ -194,6 +194,8 @@ export interface SidebarHost {
   openCardFromCapture(path: string, beforeOpen?: () => boolean): Promise<boolean>;
   openNewHub(): void;
   aiReady(): boolean;
+  organizeTasks(): ReadonlySet<string>;
+  noteFocus(origin?: import('obsidian').WorkspaceLeaf): import('./main').NoteFocus | null;
   /** Organizing engine run records (proposals, change sets) and its vault host. */
   engine: import('./engine/runtime').EngineRuntime;
   engineHost: Pick<import('./engine/types').EngineHost, 'read' | 'split'>;

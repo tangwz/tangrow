@@ -78,6 +78,8 @@ import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerSt
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
 export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string };
 export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review';
+/** The open note for a one-click task: its kind, and the selected passage with its section when there is one. */
+export interface NoteFocus extends OrganizeFocus { path: string; name: string; kind: string }
 /** Narrows a distilling run to one section, or to a passage the user selected (with its section). */
 export interface OrganizeFocus { section?: string; focus?: string }
 export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null };
@@ -355,8 +357,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       add('Tangrow: capture selection', 'inbox', () => this.openQuickAdd('capture', selection));
       if (this.settings.knowledgeEnabled && info?.file?.extension === 'md') {
         const file = info.file;
-        const line = editor.getCursor('from').line;
-        const heading = this.app.metadataCache.getFileCache(file)?.headings?.filter((entry) => entry.position.start.line <= line).at(-1);
+        const heading = this.headingAbove(file, editor.getCursor('from').line);
         // Raw heading text can contain `|`, `#` or `]]`, which would split or end the generated link.
         const anchor = heading ? stripHeadingForLink(heading.heading) : '';
         const source: CardSource = { path: file.path, anchor: anchor ? `#${anchor}` : undefined };
@@ -1571,6 +1572,29 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       // A detached or unavailable window has no current note for this sidebar.
       return null;
     }
+  }
+  /** The nearest heading at or above a line, for sending a selected passage with its section. */
+  private headingAbove(file: TFile, line: number): { heading: string } | undefined {
+    return this.app.metadataCache.getFileCache(file)?.headings?.filter((entry) => entry.position.start.line <= line).at(-1);
+  }
+  /** Organizing tasks this build can run; the AI panel's one-click buttons light up for these (docs/AI-ENGINE.md 16.7). */
+  organizeTasks(): ReadonlySet<string> {
+    return new Set(Object.keys(TASK_TIERS));
+  }
+  /**
+   * The open Markdown note in the sidebar's window, with the text selected in it and that text's section, for a
+   * one-click task to work on.
+   */
+  noteFocus(origin?: WorkspaceLeaf): NoteFocus | null {
+    const view = origin ? this.fileViewInWindow(origin) : this.app.workspace.getMostRecentLeaf()?.view;
+    const file = view instanceof FileView ? view.file : null;
+    if (!file || file.extension !== 'md') return null;
+    const kind = String(this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind ?? '');
+    const editor = view instanceof MarkdownView && view.getMode() === 'source' ? view.editor : null;
+    const focus = editor?.getSelection().trim() ?? '';
+    if (!editor || !focus) return { path: file.path, name: file.basename, kind };
+    const heading = this.headingAbove(file, editor.getCursor('from').line);
+    return { path: file.path, name: file.basename, kind, focus, ...(heading ? { section: heading.heading } : {}) };
   }
   private activeMarkdown(origin?: WorkspaceLeaf): TFile | null {
     const file = this.activeFile(origin);

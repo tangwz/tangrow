@@ -23,14 +23,12 @@ export type AgentStatus = 'missing' | 'incompatible' | 'idle' | 'ready';
 export type WorkflowId = 'inbox' | 'weekly' | 'tasks' | 'project-brief' | 'project-plan' | 'connect';
 export interface Workflow {
   id: WorkflowId; label: string; description: string; icon: string; needsNote: boolean; writes: boolean;
-  /** An organizing task covers it (docs/AI-ENGINE.md 11): left out of the panel, still exported as a vault skill. */
-  replaced?: true;
 }
 export interface WorkflowRun { workflow: WorkflowId; sessionId: string; state: 'running' | 'delegated' | 'done'; reply: string }
 export interface WorkflowContext { today: string; weeklyNote: string; activeNote?: string }
 
 export const WORKFLOWS: readonly Workflow[] = [
-  { id: 'inbox', label: 'Sort the inbox', description: 'Turns pending captures into notes, tasks or project material.', icon: 'inbox', needsNote: false, writes: true, replaced: true },
+  { id: 'inbox', label: 'Sort the inbox', description: 'Turns pending captures into notes, tasks or project material.', icon: 'inbox', needsNote: false, writes: true },
   { id: 'weekly', label: 'Write the weekly review', description: 'Reads this week\'s notes and tasks, then drafts the review in your weekly note.', icon: 'calendar-check', needsNote: false, writes: true },
   { id: 'tasks', label: 'Review open tasks', description: 'Finds stale and duplicate tasks and proposes what to do today.', icon: 'list-checks', needsNote: false, writes: false },
   { id: 'project-brief', label: 'Brief me on this project', description: 'Where the open project stands, what is stuck, and the next steps.', icon: 'folder-kanban', needsNote: true, writes: false },
