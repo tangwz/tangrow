@@ -2,15 +2,16 @@
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
 
 import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
-import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
+import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type EnginePrompt, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
 import { revisionOf } from './revision';
 import {
   addUsage, compactRecord, emptyRuns, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
   type EngineRuns, type StoredChangeSet, type StoredProposal
 } from './runs';
-import type { Provider } from './providers/types';
+import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import type { ValidationHost } from './validate';
+import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState } from './wiki-state';
 
 export const ACCESS_REQUIRED = 'Activate Tangrow to use this feature.';
 
@@ -111,29 +112,73 @@ export class EngineRuntime {
    * outside the queue so a slow reply never holds up an apply, undo or recovery.
    */
   async run(input: RunInput): Promise<StoredProposal | null> {
+    const result = await this.generate(input.task.buildPrompt(input.plan, this.deps.locale()), input.provider, input.signal);
+    return this.storeProposal(input, result.json, result.usage, true);
+  }
+
+  wikiState(): WikiState { return clone(this.runs.wiki ?? emptyWikiState()); }
+
+  saveWikiQueue(materials: Readonly<Record<string, WikiMaterialState>>, cursor: WikiCursor): Promise<void> {
+    return this.gated(async () => {
+      const previous = this.runs.wiki;
+      const next = { ...this.wikiState(), ...cursor };
+      Object.assign(next.materials, clone(materials));
+      this.runs.wiki = next;
+      try { await this.deps.persist(); }
+      catch (error) {
+        if (previous) this.runs.wiki = previous; else delete this.runs.wiki;
+        throw error;
+      }
+    });
+  }
+
+  /** Each Wiki request counts even when the user stops before a proposal is generated. */
+  async generateWikiPrompt(prompt: EnginePrompt, provider: Provider, signal: AbortSignal) {
+    const result = await this.generate(prompt, provider, signal);
+    await this.exclusive(async () => {
+      const now = this.deps.now();
+      addUsage(this.runs, result.usage, now);
+      const wiki = this.runs.wiki ??= emptyWikiState();
+      wiki.usage.input += result.usage.input;
+      wiki.usage.output += result.usage.output;
+      await this.deps.persist();
+    });
+    return result;
+  }
+
+  proposeWiki(task: TaskSpec, plan: ContextPlan, output: unknown, usage: ProviderUsage, signal: AbortSignal): Promise<StoredProposal | null> {
+    return this.storeProposal({ task, plan }, output, usage, false, signal);
+  }
+
+  private async generate(prompt: EnginePrompt, provider: Provider, signal?: AbortSignal) {
     this.requireAccess();
-    const prompt = input.task.buildPrompt(input.plan, this.deps.locale());
+    signal?.throwIfAborted();
     this.running++;
     this.deps.notify();
-    let result: Awaited<ReturnType<RunInput['provider']['generate']>>;
     try {
-      result = await input.provider.generate({
+      return await provider.generate({
         system: prompt.system, messages: prompt.messages, schema: prompt.schema, maxTokens: prompt.maxTokens,
-        signal: input.signal ?? new AbortController().signal
+        signal: signal ?? new AbortController().signal
       });
     } finally { this.running--; this.deps.notify(); }
+  }
+
+  private storeProposal(
+    input: Pick<RunInput, 'task' | 'plan' | 'todayJournal'>, output: unknown, usage: ProviderUsage, countUsage: boolean, signal?: AbortSignal
+  ): Promise<StoredProposal | null> {
     return this.exclusive(async () => {
+      signal?.throwIfAborted();
       const now = this.deps.now();
       // Usage is the user's cost even if access lapsed during the request; the proposal is kept either way.
-      addUsage(this.runs, result.usage, now);
-      const proposal = buildProposal(input.task, result.json, input.plan, this.deps.host, { id: this.deps.id(), now: new Date(now).toISOString() });
+      if (countUsage) addUsage(this.runs, usage, now);
+      const proposal = buildProposal(input.task, output, input.plan, this.deps.host, { id: this.deps.id(), now: new Date(now).toISOString() });
       let notes: ProposalNotes = {};
-      try { notes = scopeNotes(input.task.annotate?.(result.json, input.plan, proposal.changes) ?? {}, input.plan, proposal.changes); }
+      try { notes = scopeNotes(input.task.annotate?.(output, input.plan, proposal.changes) ?? {}, input.plan, proposal.changes); }
       catch { notes = {}; }
       // A change whose companion was rejected (a receipt without its task) goes too.
       proposal.changes = pruneNeeds(proposal.changes, notes.hints);
       const stored: StoredProposal = {
-        proposal, sources: clone([...input.plan.sources]), usage: result.usage,
+        proposal, sources: clone([...input.plan.sources]), usage,
         ...(input.todayJournal ? { todayJournal: input.todayJournal } : {}),
         ...(notes.hints ? { hints: notes.hints } : {}), ...(notes.followUps ? { followUps: notes.followUps } : {})
       };
@@ -290,7 +335,7 @@ export class EngineRuntime {
       const stored = this.runs.proposals.find((entry) => entry.proposal.id === proposalId);
       const change = stored?.proposal.changes.find((item) => item.id === changeId);
       if (!stored || !change) throw new Error('This proposal is no longer available.');
-      if (change.kind === 'create-note') {
+      if (change.kind === 'create-note' && stored.proposal.taskId !== 'wiki-compile') {
         const target = patch.title !== undefined ? this.renamedTarget(stored, change.id, change.target, patch.title) : change.target;
         if (patch.body !== undefined) change.body = patch.body;
         change.target = target;

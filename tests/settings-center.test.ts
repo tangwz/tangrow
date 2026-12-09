@@ -133,14 +133,17 @@ class Setting {
   addButton(buildButton: (button: {
     setButtonText(text: string): unknown;
     setCta(): unknown;
+    setDisabled(disabled: boolean): unknown;
     onClick(click: () => void | Promise<void>): unknown;
-  }) => void): void {
+  }) => void): this {
     const control = this.controlEl.createEl('button', { type: 'button' });
     buildButton({
       setButtonText(text) { control.textContent = text; return this; },
       setCta() { return this; },
+      setDisabled(disabled) { control.disabled = disabled; return this; },
       onClick(click) { control.onclick = click; return this; }
     });
+    return this;
   }
   addDropdown(buildDropdown: (dropdown: {
     selectEl: Element;
@@ -250,6 +253,103 @@ test('every existing preference and maintenance action renders once in its assig
   for (const id of [...expectedSettings, ...periodic, 'setup', 'migration', 'agentGuide']) {
     assert.equal(rendered.filter((entry) => entry === id).length, 1, id);
   }
+  dispose();
+});
+
+test('Wiki folder settings keep existing files in place and reject an excluded or occupied path', async () => {
+  const { app, plugin, navigate, row, dispose } = fixture();
+  const resources = plugin.settings.resourcesFolder;
+  const original = app.vault.seedFile(`${resources}/Wiki/Existing.md`, '# Existing\n');
+  navigate('Vault structure');
+  const setting = row('wikiFolder');
+  assert.equal(setting.querySelector('input')?.value, 'Wiki');
+  const input = setting.querySelector('input')!;
+  const apply = setting.querySelector('button')!;
+  input.value = 'Encyclopedia/Topics';
+  await apply.onclick?.();
+  assert.equal(plugin.settings.wikiFolder, 'Encyclopedia/Topics');
+  assert.equal(original.path, `${resources}/Wiki/Existing.md`);
+  assert.deepEqual(app.vault.createdPaths, []);
+
+  plugin.settings.aiExcludedFolders = [`${resources}/Private`];
+  await assert.rejects(plugin.updateWikiFolder('private/Topics'), /excluded from AI/u);
+  app.vault.seedFile(`${resources}/Occupied`, 'File');
+  await assert.rejects(plugin.updateWikiFolder('Occupied/Topics'), /blocks the Wiki folder/u);
+  assert.equal(plugin.settings.wikiFolder, 'Encyclopedia/Topics');
+  dispose();
+});
+
+test('the Wiki entry previews both sends and reopens a pending proposal without using the model again', async () => {
+  const { app, plugin, dispose } = fixture();
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  const original = app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === path.replace(/\.md$/u, '') ? original : null;
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  const opened: string[] = [];
+  plugin.openEngineReview = async (id) => { if (id) opened.push(id); };
+  let calls = 0;
+  plugin.providerFactory = () => ({
+    id: 'anthropic', async generate() {
+      const json = calls++ === 0
+        ? { topics: [{ topicId: '', newTitle: 'Research methods', sources: [path], reason: 'Useful topic', confidence: 'high' }] }
+        : { summary: { text: 'A cited summary', sources: [path] }, points: [], disagreements: [], relatedTopics: [], reason: 'Evidence', confidence: 'high' };
+      return { json, usage: { input: 20, output: 5 } };
+    }
+  });
+  const button = (text: string) => {
+    const control = Modal.current?.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === text);
+    assert.ok(control, `Wiki modal shows ${text}`);
+    return control;
+  };
+  assert.equal(await plugin.wikiPendingCount(), 1);
+  const run = plugin.runWikiCompile();
+  await settleOnboardingWrites();
+  assert.equal(calls, 0);
+  button('Send').click();
+  await settleOnboardingWrites();
+  assert.equal(calls, 1);
+  assert.equal(Modal.current?.title, 'Choose materials to compile');
+  const source = Modal.current?.contentEl.querySelector('input');
+  assert.ok(source);
+  assert.equal(source.checked, false);
+  assert.equal(button('Continue to send preview').disabled, true);
+  source.checked = true;
+  source.dispatchEvent(new Event('change'));
+  button('Continue to send preview').click();
+  await settleOnboardingWrites();
+  assert.equal(calls, 1);
+  button('Send').click();
+  await run;
+  assert.equal(calls, 2);
+  assert.equal(plugin.wikiStatus().tokens, 50);
+  assert.equal(opened.length, 1);
+  assert.equal(app.vault.createdPaths.length, 0);
+  assert.equal(original.content, '# Research\n\nSource evidence.\n');
+  await plugin.runWikiCompile();
+  assert.deepEqual(opened, [opened[0], opened[0]]);
+  assert.equal(calls, 2);
+  dispose();
+});
+
+test('opting out of AI after the Wiki preview was shown prevents the send', async () => {
+  const { app, plugin, dispose } = fixture();
+  const source = app.vault.seedFile(`${plugin.settings.resourcesFolder}/Research.md`, 'Source evidence.');
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  plugin.providerFactory = () => ({
+    id: 'anthropic', async generate() { throw new Error('Unexpected model call'); }
+  });
+  const run = plugin.runWikiCompile();
+  const rejected = assert.rejects(run, /changed during the Wiki compilation/u);
+  await settleOnboardingWrites();
+  source.content = '---\ntangrow_ai: false\n---\nSource evidence.';
+  const send = Modal.current?.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === 'Send');
+  assert.ok(send);
+  send.click();
+  await rejected;
+  assert.equal(plugin.wikiStatus().running, false);
+  assert.equal(plugin.wikiStatus().tokens, 0);
   dispose();
 });
 

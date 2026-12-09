@@ -25,6 +25,7 @@ export interface Settings extends ReportPreferences {
   projectFolder: string;
   areaFolder: string;
   resourcesFolder: string;
+  wikiFolder?: string;
   archiveFolder: string;
   journalFolder: string;
   cardFolder: string;
@@ -73,6 +74,7 @@ export const DEFAULT_SETTINGS: Settings = {
   projectFolder: '20-Project',
   areaFolder: '30-Area',
   resourcesFolder: '40-Resources',
+  wikiFolder: 'Wiki',
   archiveFolder: '90-Archive',
   journalFolder: '10-Life(Meta)/13-Journal',
   cardFolder: '50-Zettel',
@@ -198,6 +200,10 @@ export interface SidebarHost {
   engine: import('./engine/runtime').EngineRuntime;
   engineHost: Pick<import('./engine/types').EngineHost, 'read' | 'split'>;
   openEngineReview(proposalId?: string): Promise<void>;
+  wikiPendingCount(): Promise<number>;
+  wikiStatus(): { running: boolean; tokens: number };
+  runWikiCompile(): Promise<void>;
+  stopWikiCompile(): void;
   /** Runs PARA filing or card distilling on one capture; resolves true once the model was asked. */
   runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean>;
   startFollowUp(proposalId: string, path: string): Promise<void>;

@@ -1,0 +1,543 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ContextLoader, type ContextDeps } from '../src/engine/context';
+import { KnowledgeIndex } from '../src/engine/knowledge-query';
+import { readManagedBlock } from '../src/engine/managed-block';
+import type { GenerateRequest, Provider } from '../src/engine/providers/types';
+import { initialSelection, reviewItems } from '../src/engine/review-model';
+import { revisionOf } from '../src/engine/revision';
+import { EngineRuntime } from '../src/engine/runtime';
+import type { StoredProposal } from '../src/engine/runs';
+import { classifyWikiTopics } from '../src/engine/tasks/wiki-compile';
+import type { ChangeSetRecord, EngineHost } from '../src/engine/types';
+import { scanWikiQueue } from '../src/engine/wiki-queue';
+import { readWikiReceipt } from '../src/engine/wiki-receipt';
+import { runWikiBatch, type WikiBatchInput } from '../src/engine/wiki-run';
+import { DEFAULT_SETTINGS } from '../src/types';
+import { getFrontMatterInfo, parseYaml, stringifyYaml } from './obsidian-mock';
+
+const SETTINGS = { ...DEFAULT_SETTINGS, resourcesFolder: 'Resources', wikiFolder: 'Topics' };
+const WIKI = 'Resources/Topics';
+const NOW = '2026-12-09T08:00:00.000Z';
+const USAGE = { input: 20, output: 5 };
+
+class WikiVault implements EngineHost {
+  files = new Map<string, string>();
+  writes = 0;
+  saveRecord: (record: ChangeSetRecord) => Promise<void> = async () => {};
+
+  async read(path: string): Promise<string | null> { return this.files.get(path) ?? null; }
+  exists(path: string): boolean { return this.files.has(path); }
+  resolveLink(linkpath: string): string | null {
+    const wanted = linkpath.replace(/\.md$/u, '');
+    for (const path of this.files.keys()) {
+      const bare = path.replace(/\.md$/u, '');
+      if (bare === wanted || bare.endsWith(`/${wanted}`)) return path;
+    }
+    return null;
+  }
+  split(content: string) {
+    const info = getFrontMatterInfo(content);
+    return info.exists
+      ? { fields: parseYaml(info.frontmatter), body: content.slice(info.contentStart) }
+      : { fields: null, body: content };
+  }
+  serialize(fields: Record<string, unknown>, body: string): string {
+    return `---\n${stringifyYaml(fields)}---\n${body}`;
+  }
+  async create(path: string, content: string): Promise<void> {
+    assert.equal(this.exists(path), false);
+    this.files.set(path, content);
+    this.writes++;
+  }
+  async replace(path: string, expected: string, next: string): Promise<boolean> {
+    if (this.files.get(path) !== expected) return false;
+    this.files.set(path, next);
+    this.writes++;
+    return true;
+  }
+  async processFrontMatter(): Promise<boolean> { throw new Error('Unexpected wiki frontmatter write'); }
+  async trash(path: string, expected: string): Promise<boolean> {
+    return this.files.get(path) === expected && this.files.delete(path);
+  }
+}
+
+function wikiFixture() {
+  const vault = new WikiVault();
+  const settings = { ...SETTINGS };
+  let persisted: ReturnType<EngineRuntime['toJSON']> | undefined;
+  let ids = 0;
+  const id = () => `id-${++ids}`;
+  const makeEngine = () => new EngineRuntime({
+    host: vault, persist: async () => { persisted = engine.toJSON(); },
+    canUse: () => true, device: () => 'device', now: () => Date.parse(NOW), id, locale: () => 'en', notify: () => {}
+  });
+  let engine = makeEngine();
+  vault.saveRecord = (record) => engine.saveRecord(record);
+
+  async function load() {
+    const index = new KnowledgeIndex();
+    index.build([...vault.files].map(([path, content]) => ({
+      path, title: path.slice(path.lastIndexOf('/') + 1, -3), fields: vault.split(content).fields,
+      links: [], excerpt: ''
+    })));
+    const context: ContextDeps = {
+      index, loader: new ContextLoader(vault), budget: { limit: 24000, reserved: 3000 },
+      exclusions: { supportFolder: settings.supportFolder, archiveFolder: settings.archiveFolder, aiExcludedFolders: ['Private'] }
+    };
+    const queue = await scanWikiQueue([...vault.files.keys()], settings, context, engine.wikiState());
+    return { context, queue };
+  }
+
+  return {
+    vault, load, settings,
+    get engine() { return engine; },
+    restart() { assert.ok(persisted); engine = makeEngine(); engine.load(persisted); },
+    addMaterial(path: string, fields: Record<string, unknown> = { tangrow_kind: 'literature' }): void {
+      vault.files.set(path, vault.serialize(fields, `Evidence in ${path}.\n`));
+    },
+    async run(provider: Provider, overrides: Partial<WikiBatchInput> = {}) {
+      return runWikiBatch({
+        ...(await load()), engine, provider, locale: 'en', signal: new AbortController().signal, id, now: () => NOW,
+        exists: (path) => vault.exists(path), preview: async () => ({ send: true, omit: new Set() }),
+        confirm: async (assignments) => assignments,
+        check: async (plan) => {
+          for (const { path, revision } of [...plan.sources, ...plan.targets]) {
+            assert.equal(revisionOf(vault, await vault.read(path)), revision, path);
+          }
+        },
+        ...overrides
+      });
+    }
+  };
+}
+
+function classifier(sources: string[], destination: { topicId: string } | { newTitle: string }) {
+  return { topicId: '', newTitle: '', sources, reason: 'Shared subject', confidence: 'high', ...destination };
+}
+
+function compiled(sources: string[], text: string, relatedTopics: string[] = []) {
+  return { summary: { text, sources }, points: [], disagreements: [], relatedTopics, reason: 'Cited synthesis', confidence: 'high' };
+}
+
+function scriptedProvider(...replies: Array<(data: string, request: GenerateRequest) => unknown>) {
+  let calls = 0;
+  const provider: Provider = {
+    id: 'openai-compatible',
+    async generate(request) {
+      const reply = replies[calls++];
+      assert.ok(reply, 'Unexpected provider request');
+      return { json: reply(request.messages.map(({ content }) => content).join('\n'), request), usage: USAGE };
+    }
+  };
+  return { provider, get calls() { return calls; } };
+}
+
+async function applyAll(engine: EngineRuntime, stored: StoredProposal | undefined) {
+  assert.ok(stored);
+  const { proposal } = stored;
+  const ids = proposal.changes.map(({ id }) => id);
+  const result = await engine.apply(proposal.id, new Set(ids));
+  assert.deepEqual(result.summary.paused, []);
+  assert.deepEqual(new Set(result.summary.done), new Set(ids));
+  return result.changeSetId;
+}
+
+function managedParts(vault: WikiVault, path: string) {
+  const file = vault.files.get(path);
+  assert.ok(file, path);
+  const { body } = vault.split(file);
+  const block = readManagedBlock(body);
+  assert.ok(block?.intact, path);
+  const start = file.length - body.length + block.start;
+  return {
+    prefix: file.slice(0, start), suffix: file.slice(start + block.raw.length),
+    ...readWikiReceipt(block.content)
+  };
+}
+
+test('ten new materials update existing wiki topics incrementally and preserve the user area through undo', async () => {
+  const fixture = wikiFixture();
+  const { vault } = fixture;
+  const seeds = ['Resources/Seed alpha.md', 'Resources/Seed beta.md'];
+  const topics = [`${WIKI}/Alpha.md`, `${WIKI}/Beta.md`];
+  for (const path of seeds) fixture.addMaterial(path);
+  const first = scriptedProvider(
+    () => ({ topics: [classifier([seeds[0]!], { newTitle: 'Alpha' }), classifier([seeds[1]!], { newTitle: 'Beta' })] }),
+    () => compiled([seeds[0]!], 'Existing Alpha finding'),
+    () => compiled([seeds[1]!], 'Existing Beta finding')
+  );
+  const created = await fixture.run(first.provider);
+  assert.equal(created.status, 'ready');
+  assert.equal(vault.writes, 0);
+  assert.deepEqual(created.proposal?.proposal.changes.map(({ kind, target }) => [kind, target]),
+    topics.map((path) => ['create-note', path]));
+  await applyAll(fixture.engine, created.proposal);
+  assert.equal(first.calls, 3);
+  assert.equal((await fixture.load()).queue.count, 0);
+
+  for (const path of topics) {
+    const file = vault.files.get(path)!;
+    vault.files.set(path, `${file.replace('<!-- tangrow:wiki:start', '私有前言  \r\n\r\n<!-- tangrow:wiki:start')}\r\n我的私有注记 📝\t \r\n`);
+  }
+  const previous = topics.map((path) => managedParts(vault, path));
+  const newSources = Array.from({ length: 10 }, (_, index) => `Resources/New source ${String(index + 1).padStart(2, '0')}.md`);
+  for (const path of newSources) fixture.addMaterial(path);
+  const originalMaterials = new Map([...seeds, ...newSources].map((path) => [path, vault.files.get(path)]));
+  fixture.restart();
+  const { queue } = await fixture.load();
+  assert.deepEqual(queue.unclassified.map(({ path }) => path), newSources);
+  assert.deepEqual([...queue.topics.keys()], topics);
+
+  const second = scriptedProvider(
+    (data) => {
+      assert.match(data, /"id":"topic-1","title":"Alpha"/u);
+      assert.match(data, /"id":"topic-2","title":"Beta"/u);
+      for (const path of topics) assert.equal(data.includes(path), false, 'classification knows existing titles only');
+      for (const path of seeds) assert.equal(data.includes(`Evidence in ${path}`), false, 'unchanged materials are not sent again');
+      for (const path of newSources) assert.ok(data.includes(`Evidence in ${path}`));
+      assert.doesNotMatch(data, /私有|Existing (Alpha|Beta) finding/u);
+      return { topics: [classifier(newSources.slice(0, 5), { topicId: 'topic-1' }), classifier(newSources.slice(5), { topicId: 'topic-2' })] };
+    },
+    (data) => {
+      assert.match(data, /role="wiki-block" sent="section"/u);
+      assert.match(data, /Existing Alpha finding/u);
+      assert.doesNotMatch(data, /私有|Existing Beta finding|tangrow:wiki-sources/u);
+      assert.equal(data.includes(`Evidence in ${seeds[0]!}`), false);
+      return compiled([seeds[0]!, ...newSources.slice(0, 5)], 'Updated Alpha finding', ['topic-2']);
+    },
+    (data) => {
+      assert.match(data, /Existing Beta finding/u);
+      assert.doesNotMatch(data, /私有|Existing Alpha finding|tangrow:wiki-sources/u);
+      return compiled([seeds[1]!, ...newSources.slice(5)], 'Updated Beta finding', ['topic-1']);
+    }
+  );
+  const updated = await fixture.run(second.provider);
+  assert.equal(updated.status, 'ready');
+  assert.equal(vault.writes, 2, 'generation and confirmations did not change notes');
+  assert.ok(updated.proposal);
+  assert.deepEqual(updated.proposal.proposal.changes.map(({ kind, target }) => [kind, target]),
+    topics.map((path) => ['update-managed-block', path]));
+  assert.equal(initialSelection(reviewItems(updated.proposal)).size, 0, 'existing managed-block changes require explicit selection');
+  const changeSetId = await applyAll(fixture.engine, updated.proposal);
+  for (const [index, path] of topics.entries()) {
+    const { prefix, suffix, content, revisions } = managedParts(vault, path);
+    assert.equal(prefix, previous[index]!.prefix);
+    assert.equal(suffix, previous[index]!.suffix);
+    assert.match(content, /Updated (Alpha|Beta) finding/u);
+    assert.ok(content.includes(`[[${topics[1 - index]!.slice(0, -3)}|`), 'verified link to the related topic');
+    const sources = [seeds[index]!, ...newSources.slice(index * 5, index * 5 + 5)];
+    assert.deepEqual(Object.keys(revisions).sort(), sources.sort());
+    for (const source of sources) assert.equal(revisions[source], revisionOf(vault, originalMaterials.get(source)!));
+  }
+  for (const [path, content] of originalMaterials) assert.equal(vault.files.get(path), content);
+  assert.deepEqual(fixture.engine.wikiState().usage, { input: 120, output: 30 });
+  assert.equal((await fixture.load()).queue.count, 0);
+  assert.equal((await fixture.run(second.provider)).status, 'empty');
+  assert.equal(second.calls, 3);
+
+  const userEdit = '\r\n确认后自己补的一句  ';
+  vault.files.set(topics[0]!, vault.files.get(topics[0]!) + userEdit);
+  fixture.restart();
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.equal(undo.undone.length, 2);
+  assert.deepEqual(undo.skipped, []);
+  assert.deepEqual(managedParts(vault, topics[0]!), { ...previous[0], suffix: previous[0]!.suffix + userEdit });
+  assert.deepEqual(managedParts(vault, topics[1]!), previous[1]);
+  const requeued = (await fixture.load()).queue;
+  assert.equal(requeued.count, 10);
+  assert.deepEqual(requeued.unclassified, []);
+  assert.deepEqual(requeued.ready.flatMap(({ sources }) => sources).sort(), [...newSources].sort());
+});
+
+test('confirmed wiki assignments survive cancellation and restart, and overflow stays queued', async () => {
+  const fixture = wikiFixture();
+  const paths = Array.from({ length: 11 }, (_, index) => `Resources/Material ${String(index + 1).padStart(2, '0')}.md`);
+  for (const path of paths) fixture.addMaterial(path);
+  const groups = Array.from({ length: 6 }, (_, index) => index === 0 ? [paths[0]!, ...paths.slice(6, 10)] : [paths[index]!]);
+  const assignments = groups.map((sources, index) => classifier(sources, { newTitle: `Topic ${index + 1}` }));
+  const first = scriptedProvider((data) => {
+    assert.equal(data.includes(paths[10]!), false);
+    return { topics: assignments };
+  });
+  let previews = 0;
+  const cancelled = await fixture.run(first.provider, {
+    preview: async ({ notes }) => {
+      previews++;
+      if (previews === 1) {
+        assert.deepEqual(notes.map(({ path }) => path), paths.slice(0, 10));
+        return { send: true, omit: new Set() };
+      }
+      return { send: false };
+    }
+  });
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(previews, 2);
+  assert.equal(first.calls, 1);
+  assert.equal(fixture.vault.writes, 0);
+  fixture.restart();
+  const persisted = (await fixture.load()).queue;
+  assert.equal(persisted.count, 11);
+  assert.equal(persisted.ready.length, 6);
+  assert.deepEqual(persisted.unclassified.map(({ path }) => path), [paths[10]]);
+  assert.deepEqual(fixture.engine.wikiState().usage, USAGE);
+
+  const second = scriptedProvider(...groups.slice(0, 5).map((sources, index) => () => compiled(sources, `Compiled topic ${index + 1}`)));
+  const result = await fixture.run(second.provider);
+  assert.equal(result.proposal?.proposal.changes.length, 5);
+  await applyAll(fixture.engine, result.proposal);
+  assert.equal(second.calls, 5, 'confirmed topics compile without another classifier request');
+  let remaining = (await fixture.load()).queue;
+  assert.equal(remaining.count, 2);
+  assert.deepEqual(remaining.ready.map(({ sources }) => sources), [groups[5]]);
+  assert.deepEqual(remaining.unclassified.map(({ path }) => path), [paths[10]]);
+
+  const third = scriptedProvider(() => compiled(groups[5]!, 'Compiled topic 6'));
+  await applyAll(fixture.engine, (await fixture.run(third.provider)).proposal);
+  remaining = (await fixture.load()).queue;
+  assert.equal(remaining.count, 1);
+  assert.deepEqual(remaining.ready, []);
+  assert.deepEqual(remaining.unclassified.map(({ path }) => path), [paths[10]]);
+});
+
+test('a classifier batch with no assignments leaves later material reachable after restart', async () => {
+  const fixture = wikiFixture();
+  const paths = Array.from({ length: 11 }, (_, index) => `Resources/Material ${String(index + 1).padStart(2, '0')}.md`);
+  for (const path of paths) fixture.addMaterial(path);
+  const first = scriptedProvider((data) => {
+    for (const path of paths.slice(0, 10)) assert.ok(data.includes(path));
+    assert.equal(data.includes(paths[10]!), false);
+    return { topics: [] };
+  });
+  assert.equal((await fixture.run(first.provider)).status, 'no-changes');
+  assert.equal((await fixture.load()).queue.count, 11);
+  fixture.restart();
+
+  const later = paths[10]!;
+  const second = scriptedProvider(
+    (data) => {
+      assert.ok(data.includes(later));
+      return { topics: [classifier([later], { newTitle: 'Later material' })] };
+    },
+    () => compiled([later], 'Finding from the later material')
+  );
+  await applyAll(fixture.engine, (await fixture.run(second.provider)).proposal);
+  assert.match(managedParts(fixture.vault, `${WIKI}/Later material.md`).content, /Finding from the later material/u);
+  assert.equal((await fixture.load()).queue.count, 10);
+});
+
+test('rejected compilations leave later confirmed pages reachable after restart', async () => {
+  const fixture = wikiFixture();
+  const paths = Array.from({ length: 6 }, (_, index) => `Resources/Material ${index + 1}.md`);
+  for (const path of paths) fixture.addMaterial(path);
+  const invalid = Array.from({ length: 5 }, () => () => null);
+  const first = scriptedProvider(
+    () => ({ topics: paths.map((path, index) => classifier([path], { newTitle: `Topic ${index + 1}` })) }),
+    ...invalid
+  );
+  assert.equal((await fixture.run(first.provider)).status, 'no-changes');
+  assert.equal(first.calls, 6);
+  assert.equal((await fixture.load()).queue.count, 6);
+  fixture.restart();
+
+  const later = paths[5]!;
+  const second = scriptedProvider((data) => {
+    assert.ok(data.includes(later));
+    return compiled([later], 'Finding from the later confirmed page');
+  }, ...invalid.slice(1));
+  const result = await fixture.run(second.provider);
+  assert.deepEqual(result.proposal?.proposal.changes.map(({ target }) => target), [`${WIKI}/Topic 6.md`]);
+  await applyAll(fixture.engine, result.proposal);
+  assert.equal((await fixture.load()).queue.count, 5);
+});
+
+test('the wiki queue and classifier omit excluded notes and unapproved materials', async () => {
+  const fixture = wikiFixture();
+  const allowed = 'Resources/Allowed.md';
+  const unchecked = 'Resources/Unchecked.md';
+  const excluded = [
+    'Resources/Opted out.md', `${SETTINGS.archiveFolder}/Archived.md`, `${SETTINGS.supportFolder}/Support.md`,
+    'Private/Filtered.md', `${WIKI}/Ordinary occupant.md`, 'Resources/Moved wiki.md'
+  ];
+  fixture.addMaterial(allowed);
+  fixture.addMaterial(unchecked);
+  fixture.addMaterial(excluded[0]!, { tangrow_kind: 'literature', tangrow_ai: false });
+  for (const path of excluded.slice(1, 5)) fixture.addMaterial(path);
+  fixture.addMaterial(excluded[5]!, { tangrow_kind: 'wiki' });
+  assert.deepEqual([...(await fixture.load()).queue.materials.keys()], [allowed, unchecked]);
+
+  const fake = scriptedProvider(
+    (data) => {
+      assert.ok(data.includes(allowed));
+      for (const path of [...excluded, unchecked]) assert.equal(data.includes(path), false, path);
+      return { topics: [classifier([allowed], { newTitle: 'Approved' })] };
+    },
+    (data) => {
+      assert.ok(data.includes(allowed));
+      for (const path of [...excluded, unchecked]) assert.equal(data.includes(path), false, path);
+      return compiled([allowed, 'Unseen.md'], 'Unverified finding');
+    }
+  );
+  const result = await fixture.run(fake.provider, {
+    preview: async ({ notes }) => ({ send: true, omit: new Set(notes.filter(({ path }) => path === unchecked).map(({ path }) => path)) })
+  });
+  assert.equal(result.status, 'no-changes');
+  assert.equal(fixture.vault.writes, 0);
+  assert.deepEqual(fixture.engine.proposals(), []);
+  const queue = (await fixture.load()).queue;
+  assert.deepEqual(queue.unclassified.map(({ path }) => path), [unchecked]);
+  assert.deepEqual(queue.ready.map(({ sources }) => sources), [[allowed]]);
+});
+
+test('changed material can refresh its previous topic even when the classifier suggests a different topic', async () => {
+  const fixture = wikiFixture();
+  const source = 'Resources/Mutable.md';
+  const oldTopic = `${WIKI}/Original.md`;
+  fixture.addMaterial(source);
+  const seed = scriptedProvider(
+    () => ({ topics: [classifier([source], { newTitle: 'Original' })] }),
+    () => compiled([source], 'Finding in the original material')
+  );
+  await applyAll(fixture.engine, (await fixture.run(seed.provider)).proposal);
+  const previous = managedParts(fixture.vault, oldTopic);
+
+  fixture.vault.files.set(source, fixture.vault.files.get(source)! + 'The evidence changed.\n');
+  assert.deepEqual((await fixture.load()).queue.unclassified.map(({ path }) => path), [source]);
+  const revised = scriptedProvider(
+    (data) => {
+      assert.match(data, /The evidence changed/u);
+      return { topics: [classifier([source], { newTitle: 'Another topic' })] };
+    },
+    (data) => {
+      assert.match(data, /Finding in the original material/u);
+      return compiled([source], 'Finding after revision');
+    }
+  );
+  const newResult = await fixture.run(revised.provider, {
+    confirm: async (suggested) => {
+      assert.deepEqual(suggested.map(({ path }) => path), [`${WIKI}/Another topic.md`, oldTopic]);
+      return suggested.filter(({ path }) => path === oldTopic);
+    }
+  });
+  assert.deepEqual(newResult.proposal?.proposal.changes.map(({ target }) => target), [oldTopic]);
+  await applyAll(fixture.engine, newResult.proposal);
+  const current = managedParts(fixture.vault, oldTopic);
+  assert.notEqual(current.revisions[source], previous.revisions[source]);
+  assert.match(current.content, /Finding after revision/u);
+  assert.equal((await fixture.load()).queue.count, 0);
+});
+
+test('changing the Wiki directory preserves existing topics and places only new topics in the new directory', async () => {
+  const fixture = wikiFixture();
+  const source = 'Resources/Mutable.md';
+  const newSource = 'Resources/Other.md';
+  const oldTopic = `${WIKI}/Original.md`;
+  const newFolder = 'Resources/New topics';
+  const newTopic = `${newFolder}/Other.md`;
+  fixture.addMaterial(source);
+  const seed = scriptedProvider(
+    () => ({ topics: [classifier([source], { newTitle: 'Original' })] }),
+    () => compiled([source], 'Finding in the original material')
+  );
+  await applyAll(fixture.engine, (await fixture.run(seed.provider)).proposal);
+
+  fixture.settings.wikiFolder = 'New topics';
+  fixture.restart();
+  const reconfigured = (await fixture.load()).queue;
+  assert.equal(reconfigured.folder, newFolder);
+  assert.equal(reconfigured.count, 0, 'a folder-setting change does not make a compiled source pending');
+  assert.deepEqual([...reconfigured.topics.keys()], [oldTopic]);
+
+  fixture.vault.files.set(source, fixture.vault.files.get(source)! + 'The evidence changed.\n');
+  fixture.addMaterial(newSource);
+  const revised = scriptedProvider(
+    (data) => {
+      assert.match(data, /"id":"topic-1","title":"Original"/u);
+      return { topics: [classifier([source], { topicId: 'topic-1' }), classifier([newSource], { newTitle: 'Other' })] };
+    },
+    (data) => {
+      assert.match(data, /Finding in the original material/u);
+      return compiled([source], 'Finding after revision');
+    },
+    () => compiled([newSource], 'Finding from new material')
+  );
+  const result = await fixture.run(revised.provider);
+  assert.deepEqual(new Map(result.proposal?.proposal.changes.map(({ target, kind }) => [target, kind])),
+    new Map([[oldTopic, 'update-managed-block'], [newTopic, 'create-note']]));
+  await applyAll(fixture.engine, result.proposal);
+  assert.match(managedParts(fixture.vault, oldTopic).content, /Finding after revision/u);
+  assert.match(managedParts(fixture.vault, newTopic).content, /Finding from new material/u);
+  const updated = (await fixture.load()).queue;
+  assert.deepEqual([...updated.topics.keys()].sort(), [oldTopic, newTopic].sort());
+  assert.equal(updated.count, 0);
+});
+
+test('wiki compilation does not resend a synthesis of material that has since opted out', async () => {
+  const fixture = wikiFixture();
+  const prior = 'Resources/Past evidence.md';
+  const next = 'Resources/New evidence.md';
+  const topic = `${WIKI}/History.md`;
+  fixture.addMaterial(prior);
+  const seed = scriptedProvider(
+    () => ({ topics: [classifier([prior], { newTitle: 'History' })] }),
+    () => compiled([prior], 'Distinctive private finding')
+  );
+  await applyAll(fixture.engine, (await fixture.run(seed.provider)).proposal);
+  const before = fixture.vault.files.get(topic);
+
+  fixture.addMaterial(prior, { tangrow_kind: 'literature', tangrow_ai: false });
+  fixture.addMaterial(next);
+  const fake = scriptedProvider((data) => {
+    assert.doesNotMatch(data, /Distinctive private finding|Past evidence/u);
+    return { topics: [classifier([next], { topicId: 'topic-1' })] };
+  });
+  const protectedTopic = await fixture.run(fake.provider);
+  assert.equal(protectedTopic.status, 'no-changes');
+  assert.deepEqual(protectedTopic.skipped, [topic]);
+  assert.equal(fake.calls, 1);
+  assert.equal(fixture.vault.files.get(topic), before);
+  assert.equal((await fixture.load()).queue.count, 1);
+});
+
+test('wiki compilation rechecks the privacy of every prior source after the send preview', async () => {
+  const fixture = wikiFixture();
+  const prior = 'Resources/Reclassified evidence.md';
+  const next = 'Resources/New evidence.md';
+  fixture.addMaterial(prior);
+  const seed = scriptedProvider(
+    () => ({ topics: [classifier([prior], { newTitle: 'History' })] }),
+    () => compiled([prior], 'Distinctive private finding')
+  );
+  await applyAll(fixture.engine, (await fixture.run(seed.provider)).proposal);
+
+  fixture.addMaterial(prior, { tangrow_kind: 'card' });
+  fixture.addMaterial(next);
+  assert.deepEqual([...(await fixture.load()).queue.materials.keys()], [next]);
+  const fake = scriptedProvider(() => ({ topics: [classifier([next], { topicId: 'topic-1' })] }));
+  await assert.rejects(fixture.run(fake.provider, {
+    preview: async ({ notes }) => {
+      if (notes.some(({ role }) => role === 'wiki-block')) fixture.addMaterial(prior, { tangrow_kind: 'card', tangrow_ai: false });
+      return { send: true, omit: new Set() };
+    }
+  }), /Reclassified evidence/u);
+  assert.equal(fake.calls, 1, 'the private synthesis did not reach the provider');
+});
+
+test('wiki classification scopes model output to supplied materials and safe topic destinations', () => {
+  const material = 'Resources/Material.md';
+  const existing = { title: 'Existing', path: `${WIKI}/Existing.md` };
+  const output = { topics: [
+    classifier([material], { topicId: 'topic-1' }),
+    classifier([material], { topicId: 'topic-99' }),
+    classifier([material], { newTitle: '../Outside' }),
+    classifier([material], { newTitle: 'existing' }),
+    classifier([material], { newTitle: 'Occupied' }),
+    classifier(['Outside.md'], { newTitle: 'Unknown source' }),
+    classifier([material, material], { newTitle: 'New topic' })
+  ] };
+  const assignments = classifyWikiTopics(output, [material], [existing], WIKI, (path) => path === `${WIKI}/Occupied.md`);
+  assert.deepEqual(assignments.map(({ path, sources, existing }) => ({ path, sources, existing })), [
+    { path: existing.path, sources: [material], existing: true },
+    { path: `${WIKI}/New topic.md`, sources: [material], existing: false }
+  ]);
+});

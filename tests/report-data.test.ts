@@ -257,6 +257,30 @@ test('resource note gains use a fixed 90 local-day window rather than entry date
   assert.equal(report.resources.find((entry) => entry.path === 'Library/Topic')?.created, beforeWindow);
 });
 
+test('wiki pages do not create resource entries or contribute dates and note counts', () => {
+  const settings = { ...DEFAULT_SETTINGS, resourcesFolder: 'Library', wikiFolder: 'Encyclopedia' };
+  const reference = record('Library/Topic/Reference.md');
+  const oldReference = record('Library/Wiki/Existing note.md');
+  const rootWiki = record('Library/Moved topic.md', { tangrow_kind: 'wiki' });
+  const wiki = { ...rootWiki, path: 'Library/Encyclopedia/New topic.md' };
+  const movedWiki = { ...rootWiki, path: 'Library/Topic/README.md', created: 1, modified: NOW };
+  const notes = [reference, oldReference, rootWiki, wiki, movedWiki];
+  const report = aggregateReport(notes, settings, NOW, {
+    folders: ['Library', 'Library/Empty', 'Library/Topic', 'Library/Wiki', 'Library/Encyclopedia', 'Library/Encyclopedia/Child']
+  });
+
+  assert.deepEqual(report.resources.map(({ path, notePath, noteCount }) => [path, notePath, noteCount]), [
+    ['Library/Empty', null, 0],
+    ['Library/Topic', reference.path, 1],
+    ['Library/Wiki', oldReference.path, 1]
+  ]);
+  assert.equal(report.resources[1]?.created, reference.created);
+  assert.equal(report.resources[1]?.modified, reference.modified);
+  assert.equal(report.counts.resourceNotes, 2);
+  assert.equal(report.gains90.resourceNotes, 2);
+  assert.equal(report.counts.notes, notes.length);
+});
+
 test('clip detection distinguishes external sources and clip tags from internal related-note links', () => {
   const rows: ReportRecord[] = [
     record('00-Inbox/URL.md', { source: 'https://example.com', status: 'done' }),

@@ -4311,10 +4311,12 @@ test('every registered command and editor menu item has a purchase-scope classif
     const restricted = [
       'quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'quick-capture', 'open-capture-window',
       'open-immersive-capture', 'open-assistant', 'open-report', 'pin-note', 'setup-bases', 'migrate-companion-folder',
-      'open-daily-note', 'open-weekly-note', 'open-monthly-note', 'open-quarterly-note', 'open-yearly-note', 'engine-dev-echo'
+      'open-daily-note', 'open-weekly-note', 'open-monthly-note', 'open-quarterly-note', 'open-yearly-note',
+      'engine-dev-echo', 'engine-wiki-compile'
     ];
     // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
-    assert.deepEqual([...commands.keys()].sort(), [...restricted, 'open-companion', 'open-engine-review', 'toggle-note-immersion'].sort());
+    assert.deepEqual([...commands.keys()].sort(), [...restricted, 'open-companion', 'open-engine-review', 'engine-wiki-pause', 'toggle-note-immersion'].sort());
+    assert.equal(commands.get('engine-wiki-pause')!.checkCallback!(true), false);
     // Note commands are only offered with an open note, locked or not.
     const open = new harness.MarkdownView();
     open.file = app.vault.seedFile('Open note.md', '# Open note\n');

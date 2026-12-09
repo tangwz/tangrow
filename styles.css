@@ -1715,3 +1715,4 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-send-preview .tangrow-send-preview-check input:disabled {
   cursor: not-allowed;
 }
+.tangrow-wiki-assignments { overflow-wrap: anywhere; }

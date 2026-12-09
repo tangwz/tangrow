@@ -4,6 +4,7 @@
 import type { EngineMessage, JsonSchema } from './providers/types';
 import type { Change, ChangeKind, ContextPlan, Proposal } from './types';
 import { validateChanges, type ValidationHost } from './validate';
+import { createWikiCompileTask } from './tasks/wiki-compile';
 
 /** `dev-echo` is a read-only test task registered only in owner and development builds. */
 export type TaskId = 'daily-review' | 'distill-cards' | 'para-file' | 'connect-card' | 'wiki-compile' | 'dev-echo';
@@ -94,6 +95,9 @@ export function pruneNeeds(changes: readonly Change[], hints: Record<string, Cha
 }
 
 const tasks = new Map<TaskId, TaskSpec>();
+
+/** Factories for tasks whose prompts are bound to a selected context. */
+export const taskFactories = { 'wiki-compile': createWikiCompileTask } as const satisfies Partial<Record<TaskId, unknown>>;
 
 export function registerTask(task: TaskSpec): void {
   if (tasks.has(task.id)) throw new Error(`Task ${task.id} is already registered.`);

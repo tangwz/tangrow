@@ -10,6 +10,7 @@ import type { EngineRuntime as RuntimeClass, EngineRuntimeDeps } from '../src/en
 import type { createEchoTask as CreateEchoTask, selectEchoContext as SelectEchoContext } from '../src/engine/tasks/dev-echo';
 import type { applyChangeSet as ApplyChangeSet, prepareChangeSet as PrepareChangeSet, undoChangeSet as UndoChangeSet } from '../src/engine/apply';
 import { revisionOf } from '../src/engine/revision';
+import { formatManagedBlock, readManagedBlock } from '../src/engine/managed-block';
 import { PROPOSAL_TTL_MS } from '../src/engine/runs';
 import type { Provider } from '../src/engine/providers/types';
 import type { ChangeSetRecord, Proposal } from '../src/engine/types';
@@ -111,6 +112,37 @@ test('the host reads the unsaved editor buffer first and keeps context and execu
   const undo = await runtime.undo(result.changeSetId);
   assert.deepEqual(undo, { undone: ['echo'], skipped: [] });
   assert.equal(journalView.editor.getValue(), '# 2026-12-09\n\nMorning notes.\n');
+});
+
+test('wiki changes read back editor normalization and undo without changing unsaved user text', async () => {
+  const { app, host, records } = setup();
+  const path = 'Resources/Wiki/Topic.md';
+  const prefix = '---\ntangrow_kind: wiki\n---\n# Topic\n\n';
+  const block = formatManagedBlock('Original', '\r\n');
+  const suffix = '\n\n## My notes\n\nUnsaved user text  \nLast line';
+  const original = `${prefix}${block}\n\n## My notes\n`;
+  const buffer = `${prefix}${block}${suffix}`;
+  const file = app.vault.seedFile(path, original);
+  const view = openEditor(app, file, buffer);
+  const replace = view.editor.replaceRange.bind(view.editor);
+  view.editor.replaceRange = (text, from, to) => replace(text.replace(/\r\n/gu, '\n'), from, to);
+  const change = { kind: 'update-managed-block', target: path, reason: '', sources: [], confidence: 'high' } as const;
+  const proposal: Proposal = {
+    id: 'wiki-proposal', taskId: 'wiki-compile', taskVersion: 1, createdAt: new Date(NOW).toISOString(), dropped: [],
+    changes: [{ ...change, id: 'first', content: 'First new text' }, { ...change, id: 'second', content: 'Second new text' }],
+    revisions: { [path]: revisionOf(host, buffer) }
+  };
+  const record = harness.prepareChangeSet(proposal, new Set(['first', 'second']), { id: 'wiki-set', now: proposal.createdAt, locale: 'en' });
+  assert.deepEqual(await harness.applyChangeSet(record, host), { done: ['first', 'second'], paused: [] });
+  assert.equal(records[0]?.items.first?.status, 'writing');
+  assert.equal(records[0]?.items.first?.predicted, undefined);
+  assert.equal(record.chain[path], revisionOf(host, view.editor.getValue()));
+  assert.equal(file.content, original);
+  assert.equal(readManagedBlock(host.split(view.editor.getValue()).body)?.content, 'Second new text');
+  assert.deepEqual(await harness.undoChangeSet(record, host, NOW), { undone: ['first', 'second'], skipped: [] });
+  assert.equal(view.editor.getValue().replace(/\r\n/gu, '\n'), buffer.replace(/\r\n/gu, '\n'));
+  assert.ok(view.editor.getValue().startsWith(prefix) && view.editor.getValue().endsWith(suffix));
+  assert.equal(file.content, original);
 });
 
 test('a compare-and-write that finds other content reports a conflict and pauses only that item', async () => {

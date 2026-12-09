@@ -4,6 +4,7 @@
 import { CHANGE_KINDS, type Change, type ChangeKind, type Confidence, type ContextPlan, type DropReason, type DroppedChange } from './types';
 import { CONNECTION_HEADINGS, type CardRelation } from '../knowledge-index';
 import { leavesBlockOpen } from './markdown-edit';
+import { validManagedContent } from './managed-block';
 import { destinationAt, readMarkdownLinkTarget } from '../markdown-links';
 
 export interface ValidationHost {
@@ -101,7 +102,7 @@ export function readChange(value: unknown): Change | null {
     case 'add-task':
       return nonEmpty(value.text) && !value.text.includes('\n') && closed(value.text) ? { ...base, kind: 'add-task', text: value.text } : null;
     case 'update-managed-block':
-      return text(value.content) && closed(value.content) ? { ...base, kind: 'update-managed-block', content: value.content } : null;
+      return text(value.content) && validManagedContent(value.content) ? { ...base, kind: 'update-managed-block', content: value.content } : null;
     case 'set-property':
       return text(value.key) && value.value !== undefined && (value.merge !== true || mergeable(value.value))
         ? { ...base, kind: 'set-property', key: value.key as `tangrow_${string}`, value: value.value, ...(value.merge === true ? { merge: true } : {}) } : null;
@@ -162,6 +163,7 @@ export function validateChanges(raw: readonly unknown[], plan: ContextPlan, host
   };
   const sourcePaths = new Set(plan.sources.map((source) => normalizePath(source.path)));
   const contextPaths = new Set([...sourcePaths, ...plan.targets.map((target) => normalizePath(target.path))]);
+  const wikiTargets = new Set(plan.targets.filter((target) => target.role === 'wiki').map((target) => normalizePath(target.path)));
   const ids = new Set<string>();
   const typed: Change[] = [];
   for (const value of raw) {
@@ -190,6 +192,7 @@ export function validateChanges(raw: readonly unknown[], plan: ContextPlan, host
     if (change.kind !== 'create-note') {
       if (!plan.allowedChanges.includes(change.kind)) { drop(change, 'kind-not-allowed'); continue; }
       if (change.kind === 'set-property' && !/^tangrow_[a-z0-9_]+$/u.test(change.key)) { drop(change, 'property-not-allowed'); continue; }
+      if (change.kind === 'update-managed-block' && !wikiTargets.has(change.target)) { drop(change, 'target-outside-context'); continue; }
       const creator = [...created.entries()].find(([, path]) => path === change.target)?.[0];
       if (!contextPaths.has(change.target) && !creator) { drop(change, 'target-outside-context'); continue; }
       if (creator) change.dependsOn = creator;

@@ -450,6 +450,21 @@ test('resource updates are relative to the report snapshot while empty folders k
   assert.equal(emptyLink?.disabled, true);
 });
 
+test('resource note drilldown excludes wiki pages while All notes still includes them', async () => {
+  const { app, plugin } = setup();
+  const reference = note(app, '40-Resources/Topic/Reference.md');
+  const topic = note(app, '40-Resources/Topic/Wiki page.md', { tangrow_kind: 'wiki' });
+  const view = mountReport(plugin, await plugin.loadReport(30), 'resources');
+  const hasNote = (path: string) => view.contentEl.querySelectorAll('button').some((button) => button.dataset.reportFocus === `note-${path}`);
+
+  await clickReportControl(view, 'note-count-40-Resources/Topic');
+  assert.equal(view.page, 'notes');
+  assert.equal(hasNote(reference.path), true);
+  assert.equal(hasNote(topic.path), false);
+  view.selectPage('notes');
+  assert.equal(hasNote(topic.path), true);
+});
+
 test('a late today load cannot replace overview data and each page restores its own range', async () => {
   const { plugin } = setup();
   const month = await plugin.loadReport(30);
