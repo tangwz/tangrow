@@ -131,6 +131,18 @@ test('external changes cannot supply protected fields or incomplete capture fili
   ]));
 });
 
+test('a capture is not marked processed when its write was rejected before validation', async () => {
+  for (const rejected of [
+    change('filed', 'Projects/Launch/Filed.md', { kind: 'create-note', fields: {}, body: 'Kept <!-- tangrow:change:reserved -->' }, [CAPTURE]),
+    change('filed', 'Projects/Launch/Filed.md', { kind: 'update-managed-block', content: 'Wiki' }, [CAPTURE]),
+    change('filed', 'Projects/Launch/Filed.md', { kind: 'create-note', fields: {} }, [CAPTURE])
+  ]) {
+    const result = await intake(vault(), submission([rejected, change('processed', CAPTURE, { kind: 'mark-processed' })]));
+    assert.deepEqual(result.proposal.changes, []);
+    assert.deepEqual(result.proposal.dropped.map(({ id }) => id).sort(), ['filed', 'processed']);
+  }
+});
+
 test('malformed submission envelope is reportable without reading a note', async () => {
   const host = vault();
   const raw = { ...submission([change('review', OUTSIDE, { kind: 'append-section', heading: 'Notes', text: 'draft' })]), taskVersion: 99 };

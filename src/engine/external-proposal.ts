@@ -148,17 +148,26 @@ export async function prepareExternalProposal(raw: unknown, host: IntakeHost, sc
     const kind = candidate?.kind;
     dropped.push({ id: isSafeId(id) ? id : '', kind: typeof kind === 'string' && (EXTERNAL_CHANGE_KINDS as readonly string[]).includes(kind) ? kind : '', reason });
   };
+  // Sources of writes rejected before validation; a capture whose result was rejected must not be marked processed.
+  const rejectedSources = new Set<string>();
+  const reject = (value: unknown, reason: DropReason): void => {
+    drop(value, reason);
+    const candidate = record(value);
+    if (candidate?.kind !== 'mark-processed' && Array.isArray(candidate?.sources)) {
+      for (const source of candidate.sources) if (typeof source === 'string') rejectedSources.add(normalizePath(source));
+    }
+  };
   const changes: Change[] = [];
   const seen = new Set<string>();
   for (const value of envelope.changes) {
     const candidate = record(value);
     if (!candidate || !vaultNote(candidate.target) || !Array.isArray(candidate.sources)
-      || candidate.sources.length > EXTERNAL_MAX_SOURCES || !candidate.sources.every(vaultNote)) { drop(candidate, 'malformed'); continue; }
-    if (!(EXTERNAL_CHANGE_KINDS as readonly unknown[]).includes(candidate.kind)) { drop(candidate, 'kind-not-allowed'); continue; }
+      || candidate.sources.length > EXTERNAL_MAX_SOURCES || !candidate.sources.every(vaultNote)) { reject(candidate, 'malformed'); continue; }
+    if (!(EXTERNAL_CHANGE_KINDS as readonly unknown[]).includes(candidate.kind)) { reject(candidate, 'kind-not-allowed'); continue; }
     const change = readChange({ ...candidate, ...(candidate.kind === 'create-note' ? { objectId: local.newObjectId() } : {}),
       ...(candidate.kind === 'mark-processed' ? { at: local.now } : {}) });
-    if (!change || changeText(change).some((text) => RESERVED_MARKER.test(text))) { drop(candidate, 'malformed'); continue; }
-    if (seen.has(change.id)) { drop(candidate, 'duplicate-id'); continue; }
+    if (!change || changeText(change).some((text) => RESERVED_MARKER.test(text))) { reject(candidate, 'malformed'); continue; }
+    if (seen.has(change.id)) { reject(candidate, 'duplicate-id'); continue; }
     changes.push(change);
     seen.add(change.id);
   }
@@ -200,8 +209,8 @@ export async function prepareExternalProposal(raw: unknown, host: IntakeHost, sc
     allowedChanges: EXTERNAL_CHANGE_KINDS, createFolders: [scope.inboxFolder, scope.projectFolder, scope.areaFolder, scope.resourcesFolder, scope.cardFolder] };
   const validated = validateChanges(candidates, plan, host);
   const kept = new Set(validated.changes.map(({ id }) => id));
-  const failedSources = new Set(changes.filter((change) => change.kind !== 'mark-processed' && !kept.has(change.id))
-    .flatMap(({ sources }) => sources));
+  const failedSources = new Set([...rejectedSources, ...changes.filter((change) => change.kind !== 'mark-processed' && !kept.has(change.id))
+    .flatMap(({ sources }) => sources)]);
   proposal.changes = validated.changes.filter((change) => {
     if (change.kind !== 'mark-processed' || !failedSources.has(change.target)) return true;
     drop(change, 'target-outside-context');
