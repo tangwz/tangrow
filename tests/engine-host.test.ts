@@ -1,3 +1,4 @@
+import { addBatchUsage } from '../src/engine/wiki-run';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -382,6 +383,24 @@ test('clearing usage persists while locked and preserves proposals and change se
   assert.equal(reloaded.usageSummary().legacy, null);
   assert.deepEqual(reloaded.proposal(stored.proposal.id), { ...stored, usage: null });
   assert.deepEqual(reloaded.changeSets(), changes);
+});
+
+test('clearing usage also resets the Wiki running total, and a failed clear restores it', async () => {
+  const { host } = setup();
+  const { runtime } = runtimeFor(host, { failAt: 1 });
+  const wiki = { materials: {}, usage: { input: 40, output: 10 } };
+  runtime.load({ ...runtime.toJSON(), wiki });
+  await assert.rejects(runtime.clearUsage(), /Simulated settings write failure/u);
+  assert.deepEqual(runtime.wikiState().usage, { input: 40, output: 10 });
+  await runtime.clearUsage();
+  assert.deepEqual(runtime.wikiState().usage, { input: 0, output: 0 });
+});
+
+test('a Wiki batch keeps unreported counts unknown and adds up agent costs', () => {
+  const total: { input: number; output: number; inputReported?: false; outputReported?: false; costUsd?: number } = { input: 0, output: 0 };
+  addBatchUsage(total, { input: 20, output: 5, costUsd: 0.01 });
+  addBatchUsage(total, { input: 0, output: 7, inputReported: false, costUsd: 0.02 });
+  assert.deepEqual(total, { input: 20, output: 12, inputReported: false, costUsd: 0.03 });
 });
 
 test('a failed clear restores usage and a later clear can retry', async () => {

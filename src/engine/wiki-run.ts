@@ -112,6 +112,15 @@ export interface WikiBatchResult {
   skipped: string[];
 }
 
+/** Adds one request to the batch total; a count any request left unreported stays unknown, and costs add up. */
+export function addBatchUsage(total: ProviderUsage, usage: ProviderUsage): void {
+  total.input += usage.input;
+  total.output += usage.output;
+  if (usage.inputReported === false) total.inputReported = false;
+  if (usage.outputReported === false) total.outputReported = false;
+  if (usage.costUsd !== undefined) total.costUsd = (total.costUsd ?? 0) + usage.costUsd;
+}
+
 export async function runWikiBatch(input: WikiBatchInput): Promise<WikiBatchResult> {
   const { queue, signal, locale, engine } = input;
   const skipped: string[] = [];
@@ -121,8 +130,7 @@ export async function runWikiBatch(input: WikiBatchInput): Promise<WikiBatchResu
     await input.check(plan);
     signal.throwIfAborted();
     const result = await engine.generateWikiPrompt(prompt, input.provider, signal, input.usageContext);
-    usage.input += result.usage.input;
-    usage.output += result.usage.output;
+    addBatchUsage(usage, result.usage);
     signal.throwIfAborted();
     return result.json;
   };

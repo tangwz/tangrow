@@ -102,18 +102,21 @@ export class EngineRuntime {
     return this.exclusive(async () => { this.requireAccess(); return operation(); });
   }
 
-  /** Removes local usage history and the usage displayed on existing proposals. */
+  /** Removes local usage history, the Wiki's running total and the usage displayed on existing proposals. */
   clearUsage(): Promise<void> {
     return this.exclusive(async () => {
       const { usage, usageLedger } = this.runs;
+      const wikiUsage = this.runs.wiki?.usage;
       const proposals = this.runs.proposals.map((entry) => ({ entry, usage: entry.usage }));
       this.runs.usage = null;
       this.runs.usageLedger = [];
+      if (this.runs.wiki) this.runs.wiki.usage = { input: 0, output: 0 };
       for (const { entry } of proposals) entry.usage = null;
       try { await this.deps.persist(); }
       catch (error) {
         this.runs.usage = usage;
         this.runs.usageLedger = usageLedger;
+        if (this.runs.wiki && wikiUsage) this.runs.wiki.usage = wikiUsage;
         for (const proposal of proposals) proposal.entry.usage = proposal.usage;
         throw error;
       }
