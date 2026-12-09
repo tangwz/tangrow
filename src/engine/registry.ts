@@ -28,8 +28,10 @@ export interface ChangeHint {
 }
 
 /** A suggestion to start another task on a source, e.g. para-file handing a capture to distill-cards. */
+/** Tasks a proposal may suggest as a next step; each runs on its own, with its own preview and review. */
+export const FOLLOW_UP_TASKS = ['distill-cards', 'para-file'] as const;
 export interface FollowUp {
-  task: 'distill-cards';
+  task: (typeof FOLLOW_UP_TASKS)[number];
   path: string;
   reason: string;
 }
@@ -66,7 +68,7 @@ export function scopeNotes(notes: ProposalNotes, plan: ContextPlan, changes: rea
     if (duplicateOf.length || needs.length) hints[id] = { ...(duplicateOf.length ? { duplicateOf } : {}), ...(needs.length ? { needs } : {}) };
   }
   const seen = new Set<string>();
-  const followUps = (notes.followUps ?? []).filter((entry) => entry.task === 'distill-cards' && sources.has(entry.path)
+  const followUps = (notes.followUps ?? []).filter((entry) => (FOLLOW_UP_TASKS as readonly string[]).includes(entry.task) && sources.has(entry.path)
     && typeof entry.reason === 'string' && !seen.has(entry.path) && !!seen.add(entry.path))
     .map((entry) => ({ task: entry.task, path: entry.path, reason: entry.reason }));
   return { ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {}) };

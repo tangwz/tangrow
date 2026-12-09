@@ -764,9 +764,12 @@ test('the panel offers workflows only when Claudian can take them and reports a 
   const fake = withClaudian(app);
   panel.refresh();
   const workflows = (): Element[] => root.querySelectorAll('button').filter((button) => button.getAttribute('aria-label') === null);
-  assert.equal(workflows().length, WORKFLOWS.length);
-  assert.deepEqual(workflows().map((button) => button.disabled), WORKFLOWS.map((item) => item.needsNote));
-  workflows()[2]!.dispatchEvent(new Event('click'));
+  // Workflows an organizing task replaced (docs/AI-ENGINE.md 11) stay out of the panel but remain vault skills.
+  const listed = WORKFLOWS.filter((item) => !item.replaced);
+  assert.deepEqual(WORKFLOWS.filter((item) => item.replaced).map((item) => item.id), ['inbox']);
+  assert.equal(workflows().length, listed.length);
+  assert.deepEqual(workflows().map((button) => button.disabled), listed.map((item) => item.needsNote));
+  workflows()[listed.findIndex((item) => item.id === 'tasks')]!.dispatchEvent(new Event('click'));
   await flush();
   await flush();
   assert.equal(fake.sent.length, 1);
@@ -774,7 +777,7 @@ test('the panel offers workflows only when Claudian can take them and reports a 
   assert.ok(workflows().every((button) => button.disabled));
   await endTurn(app, 'session-1');
   panel.refresh();
-  assert.equal(workflows().filter((button) => button.disabled).length, WORKFLOWS.filter((item) => item.needsNote).length);
+  assert.equal(workflows().filter((button) => button.disabled).length, listed.filter((item) => item.needsNote).length);
   panel.destroy();
 });
 
@@ -1077,7 +1080,7 @@ test('free text becomes a capture that is filed; /distill works on the @ capture
   assert.equal(input.value, 'Buy seeds', 'Up brings back the last message');
   input.value = '/distill';
   input.dispatchEvent(new Event('input'));
-  assert.ok(texts(root).some((text) => text === '/distill · Draft cards from a capture'));
+  assert.ok(texts(root).some((text) => text === '/distill · Draft cards from a capture or the open note'));
   input.dispatchEvent(keyEvent('Enter'));
   assert.equal(input.value, '/distill ');
   input.dispatchEvent(keyEvent('Enter'));
@@ -1161,4 +1164,24 @@ test('⌘↵ and ⌘K reach the panel through the view scope, and each change sa
   assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['task']]);
   panel.destroy();
   assert.equal(view.scope!.handleEvent(keyEvent('k', { metaKey: true }) as KeyboardEvent), false, 'destroy removes the keys');
+});
+
+test('/review runs the daily review without a note, and /file with no capture sorts the whole inbox', async () => {
+  const { host, calls } = panelHost();
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/review';
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await flush();
+  assert.deepEqual(calls.at(-1), ['organize', 'daily-review', null]);
+  assert.ok(texts(root).some((text) => text === 'Daily review  Today'));
+  byLabel(root, 'Remove Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  input.value = '/file';
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await flush();
+  assert.deepEqual(calls.at(-1), ['organize', 'para-file', null]);
+  panel.destroy();
 });

@@ -4314,7 +4314,10 @@ test('every registered command and editor menu item has a purchase-scope classif
       'open-daily-note', 'open-weekly-note', 'open-monthly-note', 'open-quarterly-note', 'open-yearly-note', 'engine-dev-echo'
     ];
     // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
-    assert.deepEqual([...commands.keys()].sort(), [...restricted, 'open-companion', 'open-engine-review', 'toggle-note-immersion'].sort());
+    // Organizing commands are restricted too, and listed only while AI features are on.
+    const organizing = ['ai-daily-review', 'ai-sort-inbox', 'ai-distill-note'];
+    assert.deepEqual([...commands.keys()].sort(), [...restricted, ...organizing, 'open-companion', 'open-engine-review', 'toggle-note-immersion'].sort());
+    for (const id of organizing) assert.equal(commands.get(id)!.checkCallback!(true), false, id);
     // Note commands are only offered with an open note, locked or not.
     const open = new harness.MarkdownView();
     open.file = app.vault.seedFile('Open note.md', '# Open note\n');

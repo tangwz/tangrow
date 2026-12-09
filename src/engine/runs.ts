@@ -5,7 +5,7 @@ import { UNDO_WINDOW_MS } from './apply';
 import { readChangeSetRecord } from './record';
 import { readChange } from './validate';
 import type { ProviderUsage } from './providers/types';
-import type { ChangeHint, FollowUp } from './registry';
+import { FOLLOW_UP_TASKS, type ChangeHint, type FollowUp } from './registry';
 import type { ChangeSetRecord, ContextSource, DropReason, DroppedChange, Proposal } from './types';
 
 export const ENGINE_RUNS_VERSION = 1;
@@ -115,8 +115,8 @@ function readHints(value: unknown): Record<string, ChangeHint> {
 
 function readFollowUps(value: unknown): FollowUp[] {
   if (!Array.isArray(value)) return [];
-  return value.flatMap((entry) => isRecord(entry) && entry.task === 'distill-cards' && typeof entry.path === 'string' && entry.path
-    && typeof entry.reason === 'string' ? [{ task: entry.task, path: entry.path, reason: entry.reason }] : []);
+  return value.flatMap((entry) => isRecord(entry) && (FOLLOW_UP_TASKS as readonly unknown[]).includes(entry.task) && typeof entry.path === 'string' && entry.path
+    && typeof entry.reason === 'string' ? [{ task: entry.task as FollowUp['task'], path: entry.path, reason: entry.reason }] : []);
 }
 
 function readStoredProposal(value: unknown): StoredProposal | null {

@@ -19,6 +19,8 @@ export interface DistillCardsInput {
   path: string;
   /** Distill only this section (heading text) instead of the whole note. */
   section?: string;
+  /** Text the user selected in the note; sent as its own block so the cards stay with it. */
+  focus?: string;
   /** Card folder from settings; new cards are created there. */
   cardFolder: string;
   /** Keyword-similar existing cards to include by title and excerpt. Default 8. */
@@ -26,6 +28,9 @@ export interface DistillCardsInput {
   /** Excerpt length per existing card. Default 300 characters. */
   excerptChars?: number;
 }
+
+/** Characters of a selected passage sent as its own block. */
+export const FOCUS_LIMIT = 6000;
 
 /** Query text for similarity: the part of the source that will be sent, capped to keep scoring cheap. */
 function queryText(title: string, body: string, section: string | undefined): string {
@@ -56,7 +61,7 @@ export async function distillCardsContext(input: DistillCardsInput, deps: Contex
       sourceFields = loaded.fields;
       const derived = deps.index.derivedFrom(path, { kind: 'card', filter: (snapshot) => allowed(snapshot.path) });
       derived.forEach((card, rank) => notes.push({ path: card, role: 'derived-card', priority: 60 - rank * 0.01, send: 'excerpt', excerptChars }));
-      const similar = deps.index.similarToText(queryText(deps.index.titleOf(path), loaded.body, input.section), {
+      const similar = deps.index.similarToText(input.focus?.trim() ? `${deps.index.titleOf(path)}\n${input.focus.slice(0, 4000)}` : queryText(deps.index.titleOf(path), loaded.body, input.section), {
         kind: 'card', exclude: [path, ...derived], filter: (snapshot) => allowed(snapshot.path), limit: input.similarLimit ?? 8
       });
       similar.forEach((card, rank) => notes.push({ path: card.path, role: 'similar-card', priority: 50 - rank * 0.01, send: 'excerpt', excerptChars }));
@@ -65,9 +70,11 @@ export async function distillCardsContext(input: DistillCardsInput, deps: Contex
   const allowedChanges: ChangeKind[] = ['create-note', 'add-connection'];
   // Distilling leaves a capture pending; the user may tick "mark processed" in the same review (ZETTELKASTEN 5.2).
   if (sourceFields?.tangrow_kind === 'capture' && !processed(sourceFields)) allowedChanges.push('mark-processed');
+  const focus = input.focus?.trim();
   return selectContext({
     taskId: 'distill-cards', taskVersion: input.taskVersion, allowedChanges,
-    createFolders: [input.cardFolder], notes
+    createFolders: [input.cardFolder], notes,
+    blocks: focus ? [{ id: 'selection', label: 'Selected passage', text: Array.from(focus).slice(0, FOCUS_LIMIT).join('') }] : []
   }, deps);
 }
 
@@ -96,6 +103,8 @@ export interface ParaFileInput {
   taskVersion: number;
   /** Pending captures and plain inbox notes, in the order the user picked them. */
   items: readonly string[];
+  /** Which of `items` are plain notes rather than captures; they are sent with role `inbox-note`. */
+  plainNotes?: readonly string[];
   destinations: readonly ParaDestination[];
   /** `taskOverviewPath` from settings: registered for `add-task`, never sent. */
   taskOverviewPath: string;
@@ -134,8 +143,9 @@ export function destinationCatalogue(destinations: readonly ParaDestination[], d
  */
 export async function paraFileContext(input: ParaFileInput, deps: ContextDeps): Promise<ContextSelection> {
   const items = [...new Set(input.items.map(normalizePath))];
+  const plain = new Set((input.plainNotes ?? []).map(normalizePath));
   const notes: NoteRequest[] = items.map((path, order) => ({
-    path, role: 'inbox-item', priority: 100 - order * 0.01, send: 'full', ...(order === 0 ? { required: true } : {})
+    path, role: plain.has(path) ? 'inbox-note' : 'inbox-item', priority: 100 - order * 0.01, send: 'full', ...(order === 0 ? { required: true } : {})
   }));
   // Destinations in excluded folders (archive, companion, ...) are not offered.
   const destinations: ParaDestination[] = [];
@@ -161,5 +171,69 @@ export async function paraFileContext(input: ParaFileInput, deps: ContextDeps): 
     createFolders: destinations.map((destination) => destination.folder),
     notes, targets,
     blocks: destinations.length ? [{ id: 'destinations', label: 'Existing PARA destinations', text: destinationCatalogue(destinations, deps, input.memberLimit) }] : []
+  }, deps);
+}
+
+// ---------------------------------------------------------------------------
+// daily-review (8.1)
+
+/** An open task the host found due today or earlier; sent as one line of a data block, never as a note. */
+export interface ReviewTask { text: string; due: string; overdue: boolean; path: string }
+
+export interface DailyReviewInput {
+  taskVersion: number;
+  /** Today's daily Journal path; `exists: false` when the review would create it. */
+  journal: { path: string; exists: boolean };
+  /** Yesterday's daily Journal, when it exists. */
+  yesterday: string | null;
+  /** Captures created today (processed or not), newest first. */
+  newCaptures: readonly string[];
+  /** Other pending captures, newest first. */
+  pendingCaptures: readonly string[];
+  tasks: readonly ReviewTask[];
+  /** Today's card review queue, as persisted by `card-review.ts` (not sampled again). */
+  reviewCards: readonly string[];
+  /** Cards from the last 7 days without connections. */
+  recentCards: readonly string[];
+  /** Captures sent as excerpts past this many. Default 12. */
+  pendingLimit?: number;
+}
+
+const TASK_BLOCK_LIMIT = 30;
+
+/**
+ * Today's and yesterday's Journal in full, today's captures in full, other pending captures, the review queue and
+ * recent unconnected cards as excerpts, and due tasks as a data block. Nothing is required: the budget trims by
+ * priority, and an empty day is reported as `empty`.
+ */
+export async function dailyReviewContext(input: DailyReviewInput, deps: ContextDeps): Promise<ContextSelection> {
+  const journal = normalizePath(input.journal.path);
+  const notes: NoteRequest[] = [];
+  if (input.journal.exists) notes.push({ path: journal, role: 'today-journal', priority: 95, send: 'full' });
+  if (input.yesterday) notes.push({ path: input.yesterday, role: 'yesterday-journal', priority: 70, send: 'full' });
+  input.newCaptures.forEach((path, rank) => notes.push({ path, role: 'new-capture', priority: 90 - rank * 0.01, send: 'full' }));
+  const limit = input.pendingLimit ?? 12;
+  input.pendingCaptures.slice(0, limit).forEach((path, rank) => notes.push({ path, role: 'pending-capture', priority: 60 - rank * 0.01, send: 'excerpt', excerptChars: 300 }));
+  input.reviewCards.forEach((path, rank) => notes.push({ path, role: 'review-card', priority: 55 - rank * 0.01, send: 'excerpt', excerptChars: 300 }));
+  input.recentCards.forEach((path, rank) => notes.push({ path, role: 'unconnected-card', priority: 50 - rank * 0.01, send: 'excerpt', excerptChars: 200 }));
+  // Task lines carry note text, so the notes they come from follow the same exclusions as notes sent whole.
+  const allowed = new Map<string, boolean>();
+  for (const path of new Set(input.tasks.map((task) => normalizePath(task.path)))) {
+    const excluded = folderExclusion(path, deps.exclusions) !== null
+      || optedOut(deps.index.get(path)?.fields) || optedOut((await deps.loader.load(path)).fields);
+    allowed.set(path, !excluded);
+  }
+  const due = input.tasks.filter((task) => allowed.get(normalizePath(task.path)));
+  const tasks = due.slice(0, TASK_BLOCK_LIMIT).map((task) =>
+    `- [${task.overdue ? 'overdue' : 'due today'} ${task.due}] ${oneLine(task.text)} (in ${normalizePath(task.path)})`);
+  const folder = journal.includes('/') ? journal.slice(0, journal.lastIndexOf('/')) : '';
+  return selectContext({
+    taskId: 'daily-review', taskVersion: input.taskVersion,
+    allowedChanges: input.journal.exists ? ['append-section'] : ['create-note', 'append-section'],
+    // A Journal at the vault root cannot be created by the engine (create-note needs a folder).
+    createFolders: !input.journal.exists && folder ? [folder] : [],
+    notes,
+    targets: input.journal.exists ? [{ path: journal, role: 'today-journal' }] : [],
+    blocks: tasks.length ? [{ id: 'tasks', label: 'Open tasks due today or overdue', text: `${tasks.join('\n')}${due.length > tasks.length ? `\n- … ${due.length - tasks.length} more` : ''}` }] : []
   }, deps);
 }

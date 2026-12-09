@@ -1,10 +1,13 @@
-// PARA filing (docs/AI-ENGINE.md 8.3, PARA.md 4.3). E1a accepts captures only: the host checks the role.
-// One of four destinations per capture:
+// PARA filing (docs/AI-ENGINE.md 8.3, PARA.md 4.3). One of four destinations per capture (role `inbox-item`):
 //   note      → a new plain note in an existing project, area or resource folder, linking the capture;
 //   task      → `add-task` to the task overview, optionally linking an existing project;
 //   distill   → a follow-up that starts distill-cards on the capture (no write here);
 //   processed → `mark-processed` only.
-// Existing notes are never moved. A destination or project that is not in the context is dropped.
+// Plain notes in the inbox (role `inbox-note`, E1b) are never moved or rewritten; they get one of:
+//   project   → `set-property` `tangrow_project` linking an existing project note;
+//   distill   → the same follow-up as for a capture;
+//   keep      → nothing.
+// A destination or project that is not in the context is dropped.
 
 import { renderContextData, type ContextSelection, type TokenBudget } from '../context';
 import type { ParaDestination } from '../context-rules';
@@ -17,10 +20,12 @@ import { cleanTitle, contextResolver, keepContextLinks, noteLink, oneLine, plain
 export const RESULTS_FIELD = 'tangrow_capture_results';
 export const TASK_RESULTS_FIELD = 'tangrow_capture_task_results';
 
-export const PARA_FILE_VERSION = 1;
+export const PARA_FILE_VERSION = 2;
 export const PARA_FILE_BUDGET: TokenBudget = { limit: 24000, reserved: 2500 };
-const ACTIONS = ['note', 'task', 'distill', 'processed'] as const;
+const ACTIONS = ['note', 'task', 'distill', 'processed', 'project', 'keep'] as const;
 type Action = (typeof ACTIONS)[number];
+const CAPTURE_ACTIONS: ReadonlySet<Action> = new Set(['note', 'task', 'distill', 'processed']);
+const NOTE_ACTIONS: ReadonlySet<Action> = new Set(['project', 'distill', 'keep']);
 
 export interface ParaFileOptions {
   selection: ContextSelection;
@@ -81,7 +86,9 @@ function findDestination(destinations: readonly ParaDestination[], reference: un
 
 export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutput> {
   const titles = new Map(options.selection.notes.map((note) => [note.path, note.title]));
-  const inbox = (plan: ContextPlan): Set<string> => new Set(plan.sources.filter((source) => source.role === 'inbox-item').map((source) => source.path));
+  /** Inbox paths with the actions their kind allows. */
+  const inbox = (plan: ContextPlan): Map<string, ReadonlySet<Action>> => new Map(plan.sources.flatMap((source) =>
+    source.role === 'inbox-item' ? [[source.path, CAPTURE_ACTIONS] as const] : source.role === 'inbox-note' ? [[source.path, NOTE_ACTIONS] as const] : []));
   const overview = normalizePath(options.taskOverviewPath);
 
   /** One decision per capture, first one wins; shared by `toChanges` and `annotate`. */
@@ -94,7 +101,7 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
       if (!item || typeof item !== 'object' || typeof item.path !== 'string') continue;
       const path = resolve(item.path);
       const action = ACTIONS.find((value) => value === item.action);
-      if (!path || !allowed.has(path) || !action || seen.has(path)) continue;
+      if (!path || !action || !allowed.get(path)?.has(action) || seen.has(path)) continue;
       seen.add(path);
       result.push({ path, action, item });
     }
@@ -111,12 +118,16 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
       return {
         system: [
           'You help the user file quick captures from the inbox of their Obsidian vault, organized with PARA (projects, areas, resources).',
-          'Notes with role "inbox-item" are the captures. The block "Existing PARA destinations" lists every destination that exists; nothing else exists.',
-          'For each capture choose exactly one action:',
+          'Notes with role "inbox-item" are captures. Notes with role "inbox-note" are plain notes that sit in the inbox. The block "Existing PARA destinations" lists every destination that exists; nothing else exists.',
+          'For each capture choose exactly one of "note", "task", "distill" or "processed":',
           '- "note": the capture is reference material or a thought that belongs to a project, area or resource. Give a title and a body for a new note; keep the capture\'s own wording in the body, lightly tidied, without links. Set destination to the folder of one listed destination, or to its note path when several destinations share that folder.',
           '- "task": the capture is something to do. Give the task text as title, one line. Set project to the note path of a listed project when the task clearly belongs to it, otherwise "".',
           '- "distill": the capture holds an idea worth turning into permanent cards. Nothing else is needed.',
           '- "processed": the capture needs nothing more (already done, obsolete, or a duplicate).',
+          'Plain notes are never moved or rewritten. For each plain note choose exactly one of "project", "distill" or "keep":',
+          '- "project": the note belongs to a listed project. Set project to that project\'s note path.',
+          '- "distill": the note holds ideas worth turning into permanent cards.',
+          '- "keep": none of the above fits, or the note already says where it belongs.',
           'Write links only as [[wikilinks]] to notes in the data region. Never write reference-style links ([label]: target) or lines that start with a bracketed label followed by a colon, such as [Note]: …; footnotes like [^1]: are fine.',
           'Never invent a destination or project; if none fits a note, prefer "distill" or "processed". Fields that do not apply are "".',
           'confidence is high when the choice is clear, medium when the user should judge, low when it is a guess.',
@@ -133,12 +144,12 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
                 type: 'object', additionalProperties: false,
                 required: ['path', 'action', 'title', 'body', 'destination', 'project', 'reason', 'confidence'],
                 properties: {
-                  path: { type: 'string', description: 'Path of the capture' },
+                  path: { type: 'string', description: 'Path of the capture or plain inbox note' },
                   action: { type: 'string', enum: [...ACTIONS] },
                   title: { type: 'string', description: 'Note title or task text; "" otherwise' },
                   body: { type: 'string', description: 'Body of the new note; "" otherwise' },
                   destination: { type: 'string', description: 'Folder (or note path, when the folder is shared) of a listed destination for "note"; "" otherwise' },
-                  project: { type: 'string', description: 'Note path of a listed project for "task", or ""' },
+                  project: { type: 'string', description: 'Note path of a listed project for "task" or "project", or ""' },
                   reason: { type: 'string', description: 'One sentence on why' },
                   confidence: { type: 'string', enum: ['high', 'medium', 'low'] }
                 }
@@ -202,6 +213,15 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
           changes.push(receipt(TASK_RESULTS_FIELD, 'task-result', plainLink(overview)));
           changes.push(processed());
         } else if (action === 'processed') changes.push(processed());
+        else if (action === 'project') {
+          // Only a link to an existing project note; the plain note stays where it is.
+          const project = findDestination(destinations, item.project, projects);
+          if (!project?.notePath) continue;
+          changes.push({
+            id: `project-${n}`, kind: 'set-property', target: path, key: 'tangrow_project', value: noteLink(project.notePath, project.title),
+            sources: [path], confidence, reason
+          });
+        }
       }
       return changes;
     },

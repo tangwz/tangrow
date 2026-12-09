@@ -2,17 +2,22 @@ import { MarkdownRenderer, Notice, Scope, type ItemView, type KeymapEventHandler
 import { CLAUDIAN_ID, WORKFLOWS, type Workflow } from './claudian';
 import { describeError } from './i18n';
 import type { CaptureSummary, NoteSummary, SidebarHost } from './types';
+import type { OrganizeTaskId } from './main';
 import { SidebarUI, icon } from './ui';
 import { CHANGE_KIND_LABELS, TASK_LABELS } from './engine/review-view';
 import { initialSelection, reviewItems, selectionScale, toggleSelection, type ReviewItem } from './engine/review-model';
 import type { StoredProposal } from './engine/runs';
 
-type TaskId = 'para-file' | 'distill-cards';
+type TaskId = OrganizeTaskId;
 
-/** Slash commands for the tasks that are live (docs/AI-ENGINE.md 16.4); later tasks join as they ship. */
+/**
+ * Slash commands for the tasks that are live (docs/AI-ENGINE.md 16.4); later tasks join as they ship. `/file` with
+ * no capture sorts the inbox; `/distill` with none uses the open note; `/review` needs none.
+ */
 const COMMANDS: ReadonlyArray<{ id: TaskId; names: readonly string[]; en: string; zh: string; hint: string }> = [
   { id: 'para-file', names: ['file', '归位'], en: 'file', zh: '归位', hint: 'Suggest where a capture belongs' },
-  { id: 'distill-cards', names: ['distill', '提炼'], en: 'distill', zh: '提炼', hint: 'Draft cards from a capture' }
+  { id: 'distill-cards', names: ['distill', '提炼'], en: 'distill', zh: '提炼', hint: 'Draft cards from a capture or the open note' },
+  { id: 'daily-review', names: ['review', '回顾'], en: 'review', zh: '回顾', hint: 'Draft today\'s review into your journal' }
 ];
 
 type RunState = 'context' | 'generating' | 'proposal' | 'empty' | 'applied' | 'undone' | 'cancelled' | 'stopped' | 'error';
@@ -20,7 +25,8 @@ type RunState = 'context' | 'generating' | 'proposal' | 'empty' | 'applied' | 'u
 interface PanelRun {
   id: number;
   task: TaskId;
-  path: string;
+  /** The capture or note; null for the daily review and for sorting the whole inbox. */
+  path: string | null;
   name: string;
   state: RunState;
   started: number;
@@ -165,9 +171,10 @@ export class AiPanel {
     const pending = this.pendingCaptures();
     const latest = pending[0];
     if (latest) this.ui.userButton(list, this.t('File the latest capture · {name}', { name: latest.name }), () => this.start('para-file', latest.path, latest.name), { icon: 'folder-input', cls: 'tangrow-ai-suggestion' });
-    if (pending.length > 1) this.ui.userButton(list, this.t('{count} captures wait to be sorted', { count: pending.length }), () => this.host.openBase('captures'), { icon: 'inbox', cls: 'tangrow-ai-suggestion' });
-    const current = this.activeCapture();
-    if (current) this.ui.userButton(list, this.t('Distill cards from the current capture · {name}', { name: current.name }), () => this.start('distill-cards', current.path, current.name), { icon: 'layers', cls: 'tangrow-ai-suggestion' });
+    if (pending.length > 1) this.ui.userButton(list, this.t('Sort the inbox · {count} captures', { count: pending.length }), () => this.start('para-file', null, this.t('Inbox')), { icon: 'inbox', cls: 'tangrow-ai-suggestion' });
+    const current = this.activeNote();
+    if (current) this.ui.userButton(list, this.t('Distill cards from the open note · {name}', { name: current.name }), () => this.start('distill-cards', current.path, current.name), { icon: 'layers', cls: 'tangrow-ai-suggestion' });
+    this.ui.userButton(list, this.t('Start today\'s review'), () => this.start('daily-review', null, this.t('Today')), { icon: 'calendar-check', cls: 'tangrow-ai-suggestion' });
     const proposals = this.host.engine.pendingCount();
     if (proposals) this.ui.userButton(list, this.t('{count} proposals to confirm', { count: proposals }), () => this.host.openEngineReview(), { icon: 'list-checks', cls: 'tangrow-ai-suggestion' });
   }
@@ -182,8 +189,8 @@ export class AiPanel {
       row.createSpan({ cls: 'tangrow-ai-mark', text: mark, attr: { 'aria-hidden': 'true' } });
       return row.createSpan({ text });
     };
-    const head = line('›', `${this.t(TASK_LABELS[run.task] ?? run.task)}  @${run.name}`, 'muted');
-    head.setAttribute('title', run.path);
+    const head = line('›', `${this.t(TASK_LABELS[run.task] ?? run.task)}  ${run.path ? '@' : ''}${run.name}`, 'muted');
+    if (run.path) head.setAttribute('title', run.path);
     if (run.notes !== undefined) line('✓', this.t('Read {count} notes · about {tokens} tokens', { count: run.notes, tokens: compactTokens(run.tokens ?? 0) }), 'done');
     else if (run.state === 'context') line('●', this.t('Choosing notes to send…'), 'active');
     if (run.state === 'context') return;
@@ -225,7 +232,7 @@ export class AiPanel {
       const follow = box.createDiv({ cls: 'tangrow-ai-followups' });
       for (const followUp of stored.followUps) {
         this.ui.userButton(follow, this.t('Next: {task} · {name}', { task: this.t(TASK_LABELS[followUp.task] ?? followUp.task), name: noteName(followUp.path) }),
-          () => this.start(followUp.task as TaskId, followUp.path, noteName(followUp.path), id), { icon: 'arrow-right', level: 'text', disabled: Boolean(this.active) || engine.expired(stored) });
+          () => this.start(followUp.task, followUp.path, noteName(followUp.path), id), { icon: 'arrow-right', level: 'text', disabled: Boolean(this.active) || engine.expired(stored) });
       }
     }
   }
@@ -305,7 +312,7 @@ export class AiPanel {
 
   // Runs ---------------------------------------------------------------------------------------------------------
 
-  private async start(task: TaskId, path: string, name: string, followUpOf?: string): Promise<void> {
+  private async start(task: TaskId, path: string | null, name: string, followUpOf?: string): Promise<void> {
     if (this.active) return;
     const run: PanelRun = { id: this.nextId++, task, path, name, state: 'context', started: Date.now(), controller: new AbortController(), ...(followUpOf ? { followUpOf } : {}) };
     this.runs.push(run);
@@ -325,7 +332,7 @@ export class AiPanel {
       if (run.controller.signal.aborted) run.state = 'stopped';
       else if (outcome.state === 'proposal') { run.state = 'proposal'; run.proposalId = outcome.proposalId; }
       else run.state = outcome.state;
-      if (followUpOf && outcome.state !== 'cancelled') await this.host.engine.takeFollowUp(followUpOf, path).catch(() => null);
+      if (followUpOf && path && outcome.state !== 'cancelled') await this.host.engine.takeFollowUp(followUpOf, path).catch(() => null);
     } catch (error) {
       run.ended = Date.now();
       run.state = run.controller.signal.aborted ? 'stopped' : 'error';
@@ -397,6 +404,12 @@ export class AiPanel {
 
   private pendingCaptures(): CaptureSummary[] {
     return this.host.snapshot(this.view.leaf).captures.filter((capture) => !capture.processed && !capture.processing).sort((a, b) => b.created - a.created);
+  }
+
+  /** The open Markdown note, for distilling; not the review's own Journal or a Bases file. */
+  private activeNote(): NoteSummary | null {
+    const active = this.host.snapshot(this.view.leaf).active;
+    return active?.path.toLowerCase().endsWith('.md') ? active : null;
   }
 
   private activeCapture(): NoteSummary | null {
@@ -530,15 +543,24 @@ export class AiPanel {
       task = entry.id;
       text = raw.slice(command[0].length).trim();
     }
-    let target = this.context;
-    if (command && !text && !target) { composer.error.textContent = this.t('Pick a capture with @, or write the text to work on.'); return; }
+    let target: { path: string | null; name: string } | null = this.context;
+    if (command && !text && !target) {
+      // `/file` alone sorts the inbox, `/review` needs no note, `/distill` alone works on the open note.
+      const open = task === 'distill-cards' ? this.activeNote() : null;
+      if (task === 'para-file') target = { path: null, name: this.t('Inbox') };
+      else if (task === 'daily-review') target = { path: null, name: this.t('Today') };
+      else if (open) target = { path: open.path, name: open.name };
+      else { composer.error.textContent = this.t('Pick a capture with @, open a note, or write the text to work on.'); return; }
+    }
+    // The review reads today's material itself; text after `/review` is saved as a capture first and included.
+    if (task === 'daily-review') target = { path: null, name: this.t('Today') };
     const submitted = composer.input.value;
     this.sending = true;
     this.syncComposer();
     try {
       if (text) {
         const path = await this.host.captureText(text);
-        target = { path, name: noteName(path) };
+        if (task !== 'daily-review') target = { path, name: noteName(path) };
       }
       this.history.push(raw);
       // Typing that continued while the capture was saved is not part of it, so it stays in the composer.
@@ -583,7 +605,7 @@ export class AiPanel {
       const markdown = active?.path.toLowerCase().endsWith('.md') ? active : null;
       const busy = this.sending || this.host.agentBusy();
       const list = root.createDiv({ cls: 'tangrow-workflows' });
-      for (const item of WORKFLOWS) this.renderWorkflow(list, item, busy, markdown);
+      for (const item of WORKFLOWS) if (!item.replaced) this.renderWorkflow(list, item, busy, markdown);
       this.ui.paragraph(root, status === 'idle'
         ? 'No Claudian chat is focused. Running a workflow opens Claudian; pick or start a chat there, then run it again.'
         : 'Jobs go to the chat that is focused in Claudian. Its agent edits files under Claudian\'s own permission settings, and each job that writes shows its plan and waits for your reply first.', 'tangrow-muted tangrow-ai-privacy');

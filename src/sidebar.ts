@@ -770,6 +770,11 @@ export class TangrowSidebar extends ItemView {
     row('Create', next ? this.ui.t('Move {project} forward', { project: next.project.name }) : this.ui.t('Start your first project'),
       next ? next.nextTask?.title ? this.ui.t('Next: {title}', { title: next.nextTask.title }) : this.ui.t('No open tasks yet')
         : this.ui.t('A project keeps the notes and tasks for an outcome together.'), () => this.showProject(next?.project.path ?? null));
+    // The daily review (docs/AI-ENGINE.md 8.1) only shows once AI is connected; it opens the review, never writes.
+    if (this.host.aiReady()) {
+      row('Close the day', this.ui.t('Start today\'s review'), this.ui.t('AI drafts a review into today\'s journal. Nothing is written until you apply it.'),
+        () => { void this.host.runOrganizeTask('daily-review', null).catch((error) => new Notice(describeError(this.host.settings.language, error))); });
+    }
     const proposals = this.host.engine.pendingCount();
     if (proposals) {
       row('Confirm', this.ui.t('Proposals to confirm · {count}', { count: this.ui.number(proposals) }),
