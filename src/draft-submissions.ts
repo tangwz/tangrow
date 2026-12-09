@@ -1,16 +1,19 @@
 import { getFrontMatterInfo, parseYaml, TFile, type App } from 'obsidian';
+import { captureSourceUrl } from './capture-uri';
 import { safeFolder } from './model';
 
 export interface DraftSubmission { id: string; path: string | null; project?: { path: string; notePath: string } }
 export interface DraftSubmissions { capture: DraftSubmission | null; writing: DraftSubmission | null }
 export type SubmissionKind = 'capture' | 'draft' | 'note';
-const recoveryLabels = ['Quick capture', 'Quick add', 'Welcome guide', 'New task'] as const;
+const recoveryLabels = ['Quick capture', 'Quick add', 'Welcome guide', 'New task', 'External capture'] as const;
 export type RecoveryLabel = typeof recoveryLabels[number];
 export interface RecoveryDraft { id: string; label: RecoveryLabel; text: string }
 export interface StoredRecoveryDraft extends RecoveryDraft {
   submission: DraftSubmission | null;
   /** The original Quick Add note can already exist before a recovery capture is requested. */
   noteSubmission?: DraftSubmission;
+  /** The http(s) address an external capture came with; written as the capture's `source`. */
+  source?: string;
 }
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -44,7 +47,9 @@ export function readRecoveryDrafts(value: unknown): Map<string, StoredRecoveryDr
       || !recoveryLabels.some(value => value === label)
       || typeof text !== 'string' || !text) throw new Error('Saved recovery drafts are invalid.');
     const noteSubmission = readSubmission(entry.noteSubmission);
-    drafts.set(id, { id, label, text, submission: readSubmission(submission), ...(noteSubmission && { noteSubmission }) });
+    if (entry.source !== undefined && captureSourceUrl(entry.source) !== entry.source) throw new Error('Saved recovery drafts are invalid.');
+    const source = entry.source as string | undefined;
+    drafts.set(id, { id, label, text, submission: readSubmission(submission), ...(noteSubmission && { noteSubmission }), ...(source && { source }) });
   }
   return drafts;
 }
