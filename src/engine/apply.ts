@@ -111,7 +111,8 @@ function asList(value: unknown): unknown[] {
 function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown {
   if (!merge) return clone(value);
   const list = Array.isArray(existing) ? clone(existing) : existing === undefined || existing === null ? [] : [clone(existing)];
-  for (const entry of Array.isArray(value) ? value : [value]) if (!list.some((item) => same(item, entry))) list.push(clone(entry));
+  // Same normalization as the undo record (`asList`), so every written entry is one undo can remove.
+  for (const entry of asList(value)) if (!list.some((item) => same(item, entry))) list.push(clone(entry));
   return list;
 }
 
