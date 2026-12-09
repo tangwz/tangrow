@@ -5,7 +5,7 @@ import { ClaudeCodeProvider, CodexProvider, detectAgent, dropAddedNulls, strictS
 import { createProvider } from '../src/engine/providers/factory';
 import { localAgentKit } from '../src/engine/providers/local-agents';
 import { nodeAgentHost } from '../src/engine/providers/node-agent-host';
-import { ProviderError, type GenerateRequest, type ProviderErrorCode } from '../src/engine/providers/types';
+import { ProviderError, type GenerateRequest, type ProviderErrorCode, type ProviderUsage } from '../src/engine/providers/types';
 
 const schema = {
   type: 'object', additionalProperties: false, required: ['title', 'tags'],
@@ -96,6 +96,27 @@ test('Claude Code failures map to the shared error codes', async () => {
   await rejectsWith(new ClaudeCodeProvider({ host: fakeHost([claudeReply({})], null).host, model: '' }).generate(request()), 'agent-missing');
 });
 
+test('Claude Code reports its USD cost even if a token count is missing', async () => {
+  const structured_output = { title: 'Call Ana', tags: [] };
+  const fixture = fakeHost([
+    claudeReply({ structured_output, usage: { input_tokens: 0 }, total_cost_usd: 0.0125 }),
+    claudeReply({ structured_output, total_cost_usd: 0 }),
+    claudeReply({ structured_output, total_cost_usd: -1 }),
+  ]);
+  const provider = new ClaudeCodeProvider({ host: fixture.host, model: '' });
+  assert.deepEqual((await provider.generate(request())).usage, { input: 0, output: 0, outputReported: false, costUsd: 0.0125 });
+  assert.deepEqual((await provider.generate(request())).usage, { input: 30, output: 9, costUsd: 0 });
+  assert.deepEqual((await provider.generate(request())).usage, { input: 30, output: 9 });
+});
+
+test('Claude Code usage includes cache writes and reads in total input', async () => {
+  const { host } = fakeHost([claudeReply({
+    structured_output: { title: 'Call Ana', tags: [] },
+    usage: { input_tokens: 0, cache_creation_input_tokens: 12, cache_read_input_tokens: 2000, output_tokens: 2 }
+  })]);
+  assert.deepEqual((await new ClaudeCodeProvider({ host, model: '' }).generate(request())).usage, { input: 2012, output: 2 });
+});
+
 test('an abort during an agent run reports aborted rather than the killed process', async () => {
   const controller = new AbortController();
   const { host } = fakeHost([() => { controller.abort(); return { code: null, stdout: '', stderr: '' }; }]);
@@ -105,6 +126,24 @@ test('an abort during an agent run reports aborted rather than the killed proces
   const unused = fakeHost([claudeReply({})]);
   await rejectsWith(new CodexProvider({ host: unused.host, model: '' }).generate(request({ signal: early.signal })), 'aborted');
   assert.equal(unused.runs.length, 0);
+});
+
+test('a stopped local agent can still report completed usage buffered before process exit', async () => {
+  const claude = new AbortController();
+  const codex = new AbortController();
+  const recorded: ProviderUsage[] = [];
+  const onUsage = (usage: ProviderUsage) => recorded.push(usage);
+  const claudeHost = fakeHost([() => {
+    claude.abort();
+    return { ...claudeReply({ total_cost_usd: 0.01 }), code: null };
+  }]).host;
+  const codexHost = fakeHost([() => {
+    codex.abort();
+    return { code: null, stdout: events({ type: 'turn.completed', usage: { input_tokens: 12, output_tokens: 3 } }), stderr: '' };
+  }]).host;
+  await rejectsWith(new ClaudeCodeProvider({ host: claudeHost, model: '' }).generate(request({ signal: claude.signal, onUsage })), 'aborted');
+  await rejectsWith(new CodexProvider({ host: codexHost, model: '' }).generate(request({ signal: codex.signal, onUsage })), 'aborted');
+  assert.deepEqual(recorded, [{ input: 30, output: 9, costUsd: 0.01 }, { input: 12, output: 3 }]);
 });
 
 const events = (...lines: object[]) => lines.map((line) => JSON.stringify(line)).join('\n');
@@ -150,6 +189,27 @@ test('Codex failures map to the shared error codes', async () => {
   // So is one with a tool this version does not know about yet.
   const unknown = events({ type: 'item.started', item: { type: 'future_tool_call' } }, { type: 'item.completed', item: { type: 'agent_message', text: '{"title":"x","tags":[]}' } });
   await rejectsWith(new CodexProvider({ host: fakeHost([{ code: 0, stdout: unknown, stderr: '' }]).host, model: '' }).generate(request()), 'invalid-output');
+});
+
+test('Codex uses only completed-turn usage and preserves missing counts', async () => {
+  const message = { type: 'item.completed', item: { type: 'agent_message', text: '{"title":"Call Ana","tags":[]}' } };
+  const fixture = fakeHost([
+    { code: 0, stdout: events(message, { type: 'turn.started', usage: { input_tokens: 35, output_tokens: 8 } }), stderr: '' },
+    { code: 0, stdout: events(message, { type: 'turn.completed', usage: { input_tokens: '35', output_tokens: 0 } }), stderr: '' },
+  ]);
+  const provider = new CodexProvider({ host: fixture.host, model: '' });
+  assert.deepEqual((await provider.generate(request())).usage, { input: 0, output: 0, inputReported: false, outputReported: false });
+  assert.deepEqual((await provider.generate(request())).usage, { input: 0, output: 0, inputReported: false });
+});
+
+test('completed agent results report usage before validating their structured output', async () => {
+  const claude = fakeHost([claudeReply({ result: 'No structured output.', total_cost_usd: 0.0125 })]);
+  const codex = fakeHost([{ code: 0, stdout: events({ type: 'turn.completed', usage: { input_tokens: 42 } }), stderr: '' }]);
+  const recorded: ProviderUsage[] = [];
+  for (const provider of [new ClaudeCodeProvider({ host: claude.host, model: '' }), new CodexProvider({ host: codex.host, model: '' })]) {
+    await rejectsWith(provider.generate(request({ onUsage: (usage) => recorded.push(usage) })), 'invalid-output');
+  }
+  assert.deepEqual(recorded, [{ input: 30, output: 9, costUsd: 0.0125 }, { input: 42, output: 0, outputReported: false }]);
 });
 
 test('strict schemas keep nested shapes and null removal only touches optional fields', () => {

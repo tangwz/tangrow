@@ -1,6 +1,7 @@
 // OpenAI-compatible adapter: one non-streaming POST to `<base>/chat/completions` through the host's request function.
 import { parseJsonReply } from './json';
 import { ProviderError, type GenerateRequest, type GenerateResult, type JsonSchema, type Provider } from './types';
+import { providerUsage } from './usage';
 
 export interface HttpRequest {
   url: string;
@@ -100,7 +101,7 @@ function statusError(status: number, message: string): ProviderError {
 
 /** Resolves with the transport's result, or rejects as soon as the signal aborts. The request itself keeps running. */
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  // Requests cannot be cancelled through `requestUrl`; a late result or failure is discarded.
+  // `requestUrl` keeps running. The completion can still report usage after the caller stops waiting.
   promise.catch(() => undefined);
   if (signal.aborted) return Promise.reject(new ProviderError('aborted', 'Request stopped.'));
   return new Promise<T>((resolve, reject) => {
@@ -124,26 +125,32 @@ export class OpenAiCompatibleProvider implements Provider {
     const baseUrl = validateEndpoint(this.baseUrl);
     if (!this.options.model.trim()) throw new ProviderError('unsupported-model', 'Choose a model in Tangrow settings first.');
     if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
+    return untilAborted(this.complete(baseUrl, req), req.signal);
+  }
+
+  private async complete(baseUrl: string, req: GenerateRequest): Promise<GenerateResult> {
     const cacheKey = `${baseUrl}\n${this.options.model}`;
-    let mode: StructuredOutputMode = this.options.structuredOutput === 'json_object' || jsonSchemaUnsupported.has(cacheKey) ? 'json_object' : 'json_schema';
+    const mode: StructuredOutputMode = this.options.structuredOutput === 'json_object' || jsonSchemaUnsupported.has(cacheKey) ? 'json_object' : 'json_schema';
     let response = await this.send(baseUrl, req, mode);
     if (mode === 'json_schema' && rejectsJsonSchema(response.status, errorMessage(response.text))) {
+      if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
       jsonSchemaUnsupported.add(cacheKey);
-      mode = 'json_object';
-      response = await this.send(baseUrl, req, mode);
+      response = await this.send(baseUrl, req, 'json_object');
     }
     if (response.status < 200 || response.status >= 300) throw statusError(response.status, errorMessage(response.text));
-    let completion: ChatCompletion;
-    try { completion = JSON.parse(response.text) as ChatCompletion; }
+    let completion: ChatCompletion | null;
+    try { completion = JSON.parse(response.text) as ChatCompletion | null; }
     catch { throw new ProviderError('invalid-output', 'The assistant reply could not be read. Try again.'); }
-    const choice = completion.choices?.[0];
+    const choice = completion?.choices?.[0];
+    const counts = completion?.usage;
+    const usage = providerUsage(counts?.prompt_tokens, counts?.completion_tokens);
+    if (choice || counts) req.onUsage?.(usage);
+    if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
     if (typeof choice?.message?.refusal === 'string' && choice.message.refusal) throw new ProviderError('invalid-output', 'The assistant declined this request.');
     if (choice?.finish_reason === 'length') throw new ProviderError('invalid-output', 'The reply was cut off because it was too long. Try a shorter passage.');
     const content = typeof choice?.message?.content === 'string' ? choice.message.content : '';
     req.onProgress?.(content.length);
-    const json = parseJsonReply(content);
-    const tokens = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : 0;
-    return { json, usage: { input: tokens(completion.usage?.prompt_tokens), output: tokens(completion.usage?.completion_tokens) } };
+    return { json: parseJsonReply(content), usage };
   }
 
   private async send(baseUrl: string, req: GenerateRequest, mode: StructuredOutputMode): Promise<HttpResponse> {
@@ -162,12 +169,11 @@ export class OpenAiCompatibleProvider implements Provider {
     if (this.options.apiKey) headers.Authorization = `Bearer ${this.options.apiKey}`;
     let response: HttpResponse;
     try {
-      response = await untilAborted(this.options.transport({ url, method: 'POST', headers, body: JSON.stringify(body) }), req.signal);
+      response = await this.options.transport({ url, method: 'POST', headers, body: JSON.stringify(body) });
     } catch (error) {
       if (error instanceof ProviderError) throw error;
       throw new ProviderError('network', 'Could not reach the model service. Check the address and your connection, then try again.', true);
     }
-    if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
     if (response.url && response.url !== url) {
       let sameHost = false;
       try { sameHost = new URL(response.url).host === new URL(url).host; } catch { /* Treated as another host. */ }

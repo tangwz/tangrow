@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import type { TangrowEngineReview as ReviewClass, EngineReviewHost } from '../src/engine/review-view';
 import type { StoredChangeSet, StoredProposal } from '../src/engine/runs';
 import type { ApplySummary } from '../src/engine/apply';
+import type { UsageTotals } from '../src/engine/usage';
 
 interface Options { cls?: string; text?: string; attr?: Record<string, string> }
 
@@ -101,6 +102,7 @@ function setup(canUse = true) {
   const applied: Array<Set<string>> = [];
   const edits: unknown[] = [];
   const listeners = new Set<() => void>();
+  let monthly: UsageTotals = { runs: 2, input: 5000, output: 1000, costUsd: null, unknownRuns: 0 };
   let detached = 0;
   let changeSet: StoredChangeSet | undefined;
   const engine = {
@@ -108,7 +110,7 @@ function setup(canUse = true) {
     proposals: () => current ? [structuredClone(current)] : [],
     proposal: (id: string) => current?.proposal.id === id ? structuredClone(current) : undefined,
     expired: () => false,
-    usage: () => ({ month: '2026-12', input: 5000, output: 1000 }),
+    usage: () => monthly,
     changeSets: () => changeSet ? [changeSet] : [],
     changeSet: () => changeSet,
     ownDevice: () => true,
@@ -143,7 +145,13 @@ function setup(canUse = true) {
     leaf: { detach: () => { detached++; } },
     registerDomEvent: (element: FakeElement, type: string, callback: (event: Event) => void) => element.addEventListener(type, callback)
   });
-  return { view, root, document, applied, detached: () => detached, edits, notify: () => listeners.forEach((listener) => listener()) };
+  const notify = () => listeners.forEach((listener) => listener());
+  const setUsage = (run: StoredProposal['usage'], month: UsageTotals) => {
+    current!.usage = run;
+    monthly = month;
+    notify();
+  };
+  return { view, root, document, applied, detached: () => detached, edits, notify, setUsage };
 }
 
 function key(target: FakeElement, name: string, extra: Partial<KeyboardEvent> = {}): void {
@@ -211,6 +219,24 @@ test('keyboard: J/K move between items, E edits, Esc closes the view and keeps t
   body.focus();
   await view.onClose();
   assert.deepEqual(edits, [['journal', { body: '# Typed\n' }]]);
+});
+
+test('review distinguishes unknown and zero token counts and refreshes when usage is cleared', async () => {
+  const { view, root, setUsage } = setup();
+  await view.onOpen();
+  await settle();
+  setUsage({ input: 0, output: 0, inputReported: false, costUsd: 0.00123 }, {
+    runs: 2, input: 12, output: 0, costUsd: 0.00123, unknownRuns: 1
+  });
+  assert.match(root.text, /This run · Unknown in, 0 out tokens/u);
+  assert.match(root.text, /This month · 12\+ tokens/u);
+  assert.match(root.text, /Reported cost · USD 0\.00123/u);
+
+  setUsage(null, { runs: 0, input: null, output: null, costUsd: null, unknownRuns: 0 });
+  assert.match(root.text, /This run · Unknown usage/u);
+  assert.match(root.text, /This month · No runs/u);
+  assert.doesNotMatch(root.text, /Reported cost/u);
+  assert.ok(root.querySelectorAll('input.tangrow-engine-check').length, 'the proposal remains in the review');
 });
 
 test('applying shows done and paused items with "Undo these changes"', async () => {

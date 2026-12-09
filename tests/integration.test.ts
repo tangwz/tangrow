@@ -139,7 +139,7 @@ interface TestSidebar {
   contentEl: { empty(): void };
   onOpen(): Promise<void>;
   onClose(): Promise<void>;
-  showSection(entry: 'studio' | 'more'): void;
+  showSection(entry: 'studio' | 'more' | 'more/assistant'): void;
   renderShell(): void;
   observeStatusBar(): void;
   refresh(): void;
@@ -2834,6 +2834,7 @@ class GateElement extends StudioElement {
   remove(): void { if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); }
   setAttribute(key: string, value: string): void { this.attributes.set(key, value); }
   getAttribute(key: string): string | null { return this.attributes.get(key) ?? null; }
+  hasAttribute(key: string): boolean { return this.attributes.has(key); }
   removeAttribute(key: string): void { this.attributes.delete(key); }
   all(): GateElement[] { return [this, ...this.children.flatMap(child => child.all())]; }
   get lastElementChild(): GateElement | null { return this.children.at(-1) ?? null; }
@@ -2876,6 +2877,39 @@ test('task tooltip keeps the raw text separate from the accessible row name', ()
   assert.deepEqual(names, ['Complete: Publish', 'Publish, Highest priority, Weekly, #QA', 'Complete: Outline', 'Outline']);
   assert.deepEqual(targets.map(button => button.getAttribute('aria-label')),
     ['Mark done in the note', tasks[0]?.text, 'Mark done in the note', tasks[1]?.text]);
+});
+
+test('clearing local usage refreshes the mounted AI sidebar and keeps the composer', async (t) => {
+  const logError = t.mock.method(console, 'error', () => undefined);
+  await withWindow(async () => {
+    const { plugin } = createPlugin();
+    plugin.savedData = { settings: { language: 'en', autoOpen: false }, onboardingCompleted: true, engine: {
+      version: 1, proposals: [], changeSets: [], usage: null,
+      usageLedger: [{ at: Date.now(), provider: 'openai', tier: 'fast', taskId: 'para-file', input: 9, output: 2, costUsd: null }]
+    } };
+    await plugin.onload();
+    assert.ok(plugin.access.startTrial().ok);
+    const view = new harness.TangrowSidebar({}, plugin);
+    const root = new GateElement();
+    Object.assign(view, { contentEl: root, workspacePane: root.createDiv(), noteLabel: root.createDiv(), renderShell() {}, registerInterval() {} });
+    await view.onOpen();
+    try {
+      view.showSection('more/assistant');
+      const composer = root.querySelector('textarea');
+      assert.ok(composer);
+      composer.value = 'Unsent draft';
+      const usage = () => root.all().find((element) => element.classes.includes('tangrow-ai-usage'))?.textContent;
+      assert.equal(usage(), 'This month · 11 tokens');
+      await plugin.engine.clearUsage();
+      assert.equal(usage(), 'This month · No runs');
+      assert.equal(root.querySelector('textarea'), composer);
+      assert.equal(composer.value, 'Unsent draft');
+      assert.equal(logError.mock.callCount(), 0);
+    } finally {
+      await view.onClose();
+      plugin.onunload();
+    }
+  });
 });
 
 test('sidebar captures start with the composer and a week, with an expandable month and a date-specific journal', async () => {

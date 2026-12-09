@@ -48,8 +48,10 @@ export class AnthropicProvider implements Provider {
         req.signal
       );
     } catch (error) {
+      if (error instanceof ClaudeReplyError && error.usage) req.onUsage?.(error.usage);
       throw anthropicError(error);
     }
+    req.onUsage?.(reply.usage);
     if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
     return { json: parseJsonReply(reply.text), usage: reply.usage };
   }

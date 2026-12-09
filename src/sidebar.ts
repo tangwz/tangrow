@@ -600,7 +600,7 @@ export class TangrowSidebar extends ItemView {
             this.aiPanel.mount(this.pane);
             let signature = '';
             this.refreshSection = (snapshot) => {
-              const next = JSON.stringify([snapshot.active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentBusy(), this.host.agentRun()]);
+              const next = JSON.stringify([snapshot.active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentBusy(), this.host.agentRun(), this.host.engine.usage()]);
               if (signature && next !== signature) this.preserveFocus(() => this.aiPanel.refresh());
               signature = next;
             };

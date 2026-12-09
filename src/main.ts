@@ -880,7 +880,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.alive || !this.requireAccess()) return;
     const provider = this.providerFactory(config);
     new Notice(this.t('Running the echo test…'));
-    const stored = await this.engine.run({ task: createEchoTask(context), plan: context.plan, provider, todayJournal: journal });
+    const stored = await this.engine.run({
+      task: createEchoTask(context), plan: context.plan, provider, todayJournal: journal,
+      usageContext: { provider: isAgentConfig(config) ? config.agent : config.preset, tier: 'fast' }
+    });
     if (!this.alive) return;
     if (!stored) { new Notice(this.t('The model suggested no changes.')); return; }
     await this.openEngineReview(stored.proposal.id);
@@ -925,7 +928,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const cancelled: OrganizeOutcome = { state: 'cancelled', proposalId: null };
     if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
-    const config = this.aiProviderConfig(TASK_TIERS[taskId]);
+    const tier = TASK_TIERS[taskId];
+    const config = this.aiProviderConfig(tier);
     const capture = this.captureFile(capturePath);
     const content = await this.engineHost.read(capture.path);
     const fields = content === null ? null : this.engineHost.split(content).fields;
@@ -967,7 +971,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       ? createParaFileTask({ ...common, items: [capture.path], destinations, taskOverviewPath: this.settings.taskOverviewPath }) as TaskSpec
       : createDistillCardsTask({ ...common, source: capture.path, cardFolder: this.settings.cardFolder }) as TaskSpec;
     options.onStep?.({ step: 'generating', service });
-    const stored = await this.engine.run({ task, plan: selection.plan, provider: this.providerFactory(config), ...(options.signal ? { signal: options.signal } : {}) });
+    const stored = await this.engine.run({
+      task, plan: selection.plan, provider: this.providerFactory(config), signal: options.signal,
+      usageContext: { provider: isAgentConfig(config) ? config.agent : config.preset, tier }
+    });
     return stored ? { state: 'proposal', proposalId: stored.proposal.id } : { state: 'empty', proposalId: null };
   }
   /** Starts a follow-up a proposal suggested (para-file handing a capture to distill-cards). */

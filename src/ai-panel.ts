@@ -6,6 +6,7 @@ import { SidebarUI, icon } from './ui';
 import { CHANGE_KIND_LABELS, TASK_LABELS } from './engine/review-view';
 import { initialSelection, reviewItems, selectionScale, toggleSelection, type ReviewItem } from './engine/review-model';
 import type { StoredProposal } from './engine/runs';
+import { monthlyUsageLabel } from './engine/usage-display';
 
 type TaskId = 'para-file' | 'distill-cards';
 
@@ -129,7 +130,9 @@ export class AiPanel {
     const service = this.ui.userButton(bar, label, () => this.host.action('settings'), { level: 'text', cls: 'tangrow-ai-connection-button', icon: 'circle', title: 'Change the connection in AI settings' });
     service.setAttribute('data-state', connection ? 'ready' : 'off');
     const usage = this.host.engine.usage();
-    bar.createSpan({ cls: 'tangrow-ai-usage', text: this.t('This month · {total} tokens', { total: compactTokens(usage.input + usage.output) }) });
+    const t = this.t.bind(this);
+    const number = this.ui.number.bind(this.ui);
+    bar.createSpan({ cls: 'tangrow-ai-usage', text: monthlyUsageLabel(usage, t, number, compactTokens), attr: { title: monthlyUsageLabel(usage, t, number) } });
     const pending = this.host.engine.pendingCount();
     this.ui.userButton(bar, this.t(pending ? 'Records · {count} to confirm' : 'Records', { count: pending }), () => this.host.openEngineReview(), { level: 'text', icon: 'history', cls: 'tangrow-ai-records' });
   }

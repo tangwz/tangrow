@@ -15,6 +15,11 @@ export interface EngineMessage {
 export interface ProviderUsage {
   input: number;
   output: number;
+  /** A zero in the corresponding count is a placeholder when its flag is false. */
+  inputReported?: false;
+  outputReported?: false;
+  /** USD cost reported by the agent, if available. */
+  costUsd?: number;
 }
 
 export interface GenerateRequest {
@@ -24,6 +29,8 @@ export interface GenerateRequest {
   maxTokens: number;
   signal: AbortSignal;
   onProgress?(chars: number): void;
+  /** Once on a completed reply, even if its output is unusable or the caller stopped waiting. */
+  onUsage?(usage: ProviderUsage): void;
 }
 
 export interface GenerateResult {
