@@ -6,7 +6,7 @@ import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type FollowUp, type P
 import { revisionOf } from './revision';
 import {
   addUsage, compactRecord, emptyRuns, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
-  type EngineRuns, type StoredChangeSet, type StoredProposal
+  type EngineRuns, type ExternalBatch, type ExternalSubmission, type StoredChangeSet, type StoredProposal
 } from './runs';
 import type { Provider } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
@@ -24,6 +24,8 @@ export interface EngineRuntimeDeps {
   id(): string;
   locale(): 'zh-CN' | 'en';
   notify(): void;
+  externalChanged?(): void;
+  externalScope?(): string;
 }
 
 export interface RunInput {
@@ -37,6 +39,8 @@ export interface RunInput {
 export interface ApplyResult { changeSetId: string; summary: ApplySummary }
 
 export interface ProposalEdit { title?: string; body?: string; text?: string }
+
+type NewExternalSubmission = Pick<ExternalSubmission, 'key' | 'submissionId' | 'path' | 'digest' | 'scope'>;
 
 function clone<T>(value: T): T { return structuredClone(value); }
 
@@ -144,6 +148,75 @@ export class EngineRuntime {
     });
   }
 
+  knowsExternal(key: string): boolean {
+    const state = this.runs.external;
+    return !!state && (state.archived.includes(key) || state.submissions.some((entry) => entry.key === key));
+  }
+
+  /** Stores locally validated changes and their inbox identity together, before any archival or vault writes. */
+  importExternal(input: NewExternalSubmission, proposal: StoredProposal['proposal'], sources: StoredProposal['sources']): Promise<boolean> {
+    if (this.knowsExternal(input.key)) return Promise.resolve(false);
+    return this.exclusive(async () => {
+      if (this.knowsExternal(input.key) || input.scope !== this.deps.externalScope?.()) return false;
+      const stored: StoredProposal = { proposal: clone(proposal), sources: clone(sources), usage: null };
+      if (proposal.source !== 'external' || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
+        || this.runs.changeSets.some((entry) => entry.proposalId === proposal.id)) return false;
+      const previous = this.runs.external;
+      const open = proposalOpen(stored);
+      const submission: ExternalSubmission = { ...input, proposalId: proposal.id, createdAt: proposal.createdAt,
+        batches: [], dropped: clone(proposal.dropped), ...(open ? {} : { decision: 'rejected' }) };
+      this.runs.external = { submissions: [...previous?.submissions ?? [], submission], archived: previous?.archived ?? [] };
+      if (open) this.runs.proposals.push(stored);
+      try { await this.deps.persist(); }
+      catch (error) {
+        this.restoreExternal(previous);
+        if (open) this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1);
+        throw error;
+      }
+      this.deps.externalChanged?.();
+      return true;
+    });
+  }
+
+  private restoreExternal(state: EngineRuns['external']): void {
+    if (state) this.runs.external = state;
+    else delete this.runs.external;
+  }
+
+  /** Expired inbox submissions can be archived, while the expired proposal remains visible as history. */
+  expireExternal(): Promise<void> {
+    const expired = (entry: ExternalSubmission) => !entry.decision
+      && proposalExpired(entry, this.deps.now()) && !this.externalUnsettled(entry);
+    if (!this.runs.external?.submissions.some(expired)) return Promise.resolve();
+    return this.exclusive(async () => {
+      const state = this.runs.external;
+      if (!state?.submissions.some(expired)) return;
+      this.runs.external = { ...state, submissions: state.submissions.map((entry) => expired(entry) ? { ...entry, decision: 'expired' } : entry) };
+      try { await this.deps.persist(); }
+      catch (error) { this.runs.external = state; throw error; }
+      this.deps.externalChanged?.();
+    });
+  }
+
+  private externalUnsettled(intake: ExternalSubmission): boolean {
+    return this.runs.changeSets.some(({ proposalId, record }) => proposalId === intake.proposalId
+      && (record.state === 'applying' || !intake.batches.some(({ changeSetId }) => changeSetId === record.id)));
+  }
+
+  externalForArchive(): ExternalSubmission[] {
+    return clone(this.runs.external?.submissions.filter((entry) => entry.decision && !this.externalUnsettled(entry)) ?? []);
+  }
+
+  externalArchived(key: string): Promise<void> {
+    return this.exclusive(async () => {
+      const state = this.runs.external;
+      if (!state?.submissions.some((entry) => entry.key === key && entry.decision)) return;
+      this.runs.external = { submissions: state.submissions.filter((entry) => entry.key !== key), archived: [...state.archived, key] };
+      try { await this.deps.persist(); }
+      catch (error) { this.runs.external = state; throw error; }
+    });
+  }
+
   /** Fixes the selection into a change set and executes it (section 7). Needs access. */
   apply(proposalId: string, selected: ReadonlySet<string>): Promise<ApplyResult> {
     return this.gated(async () => {
@@ -151,6 +224,10 @@ export class EngineRuntime {
       const stored = this.runs.proposals[index];
       if (!stored) throw new Error('This proposal is no longer available.');
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
+      if (stored.proposal.source === 'external') {
+        const intake = this.runs.external?.submissions.find((entry) => entry.proposalId === proposalId);
+        if (!intake || intake.decision || intake.scope !== this.deps.externalScope?.()) throw new Error('The collaboration contract changed. Submit a new proposal.');
+      }
       const now = this.deps.now();
       // Companions from hints become prerequisites in the fixed change set, so selection, execution, retry and
       // recovery all keep a receipt from being written without its task.
@@ -186,6 +263,8 @@ export class EngineRuntime {
       if (!entry) throw new Error('This change set is no longer available.');
       if (!this.ownDevice(entry)) throw new Error('Only the device that applied these changes can undo them.');
       if (!canUndo(entry.record, this.deps.now())) throw new Error('These changes can no longer be undone.');
+      // An apply that reached the vault before its result save failed still needs its decision recorded.
+      if (this.runs.external?.submissions.some(({ proposalId }) => proposalId === entry.proposalId)) await this.settle(entry.proposalId, entry.record);
       return undoChangeSet(clone(entry.record), this.deps.host, this.deps.now());
     });
   }
@@ -240,12 +319,35 @@ export class EngineRuntime {
   private async settle(proposalId: string, record: ChangeSetRecord): Promise<void> {
     const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);
     const stored = this.runs.proposals[index];
-    if (!stored) return;
-    const next = settleProposal(stored, record);
-    if (next && JSON.stringify(next) === JSON.stringify(stored)) return;
-    if (next) this.runs.proposals[index] = next;
-    else this.runs.proposals.splice(index, 1);
-    await this.deps.persist();
+    const next = stored ? settleProposal(stored, record) : null;
+    const changed = !!stored && JSON.stringify(next) !== JSON.stringify(stored);
+    const external = this.runs.external;
+    const intake = external?.submissions.find((entry) => entry.proposalId === proposalId);
+    let updated: ExternalSubmission | undefined;
+    if (intake && record.state === 'applied') {
+      const batch: ExternalBatch = { changeSetId: record.id, applied: [], paused: [] };
+      for (const change of record.changes) {
+        const item = record.items[change.id];
+        if (item?.status === 'done') batch.applied.push(change.id);
+        else if (item?.status === 'paused') batch.paused.push({ id: change.id, reason: item.pause ?? 'conflict' });
+      }
+      const previous = intake.batches.find((entry) => entry.changeSetId === record.id);
+      if ((!previous || !intake.decision && JSON.stringify(previous) !== JSON.stringify(batch)) || (!next && !intake.decision)) {
+        const batches = previous ? intake.batches.map((entry) => entry === previous ? batch : entry) : [...intake.batches, batch];
+        updated = { ...intake, batches, ...(!next && !intake.decision ? { decision: 'applied' } : {}) };
+      }
+    }
+    if (!changed && !updated) return;
+    if (changed && next) this.runs.proposals[index] = next;
+    else if (changed) this.runs.proposals.splice(index, 1);
+    if (external && updated) this.runs.external = { ...external, submissions: external.submissions.map((entry) => entry === intake ? updated! : entry) };
+    try { await this.deps.persist(); }
+    catch (error) {
+      if (changed && stored) this.runs.proposals.splice(index, next ? 1 : 0, stored);
+      this.restoreExternal(external);
+      throw error;
+    }
+    if (updated) this.deps.externalChanged?.();
   }
 
   /**
@@ -274,8 +376,12 @@ export class EngineRuntime {
       const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);
       if (index < 0) return;
       const [removed] = this.runs.proposals.splice(index, 1);
+      const external = this.runs.external;
+      const intake = external?.submissions.find((entry) => entry.proposalId === proposalId && !entry.decision);
+      if (external && intake) this.runs.external = { ...external, submissions: external.submissions.map((entry) => entry === intake ? { ...entry, decision: 'dismissed' } : entry) };
       try { await this.deps.persist(); }
-      catch (error) { this.runs.proposals.splice(index, 0, removed!); throw error; }
+      catch (error) { this.runs.proposals.splice(index, 0, removed!); this.restoreExternal(external); throw error; }
+      if (intake) this.deps.externalChanged?.();
     });
   }
 

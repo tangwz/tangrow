@@ -94,10 +94,10 @@ function proposal(): StoredProposal {
   };
 }
 
-function setup(canUse = true) {
+function setup(canUse = true, incoming = proposal()) {
   const document = new FakeDocument();
   const root = new FakeElement('div', document);
-  let current: StoredProposal | undefined = proposal();
+  let current: StoredProposal | undefined = incoming;
   const applied: Array<Set<string>> = [];
   const edits: unknown[] = [];
   const listeners = new Set<() => void>();
@@ -178,6 +178,19 @@ test('the review shows scale, usage and groups, and checks by risk with dependen
   echo.dispatchEvent(new Event('change'));
   assert.deepEqual(boxes().map((box) => box.checked), [true, true, false]);
   assert.match(root.text, /Create 1 · modify 0/u);
+});
+
+test('external proposals explain rejected changes in the shared review pane', async () => {
+  const incoming = proposal();
+  incoming.proposal = { ...incoming.proposal, taskId: 'external', source: 'external',
+    dropped: [{ id: 'foreign', kind: 'set-property', reason: 'property-not-allowed' }] };
+  incoming.usage = null;
+  const { view, root } = setup(true, incoming);
+  await view.onOpen();
+  await settle();
+  assert.match(root.text, /External proposal/u);
+  assert.match(root.text, /Rejected changes foreign · Property is outside the collaboration contract/u);
+  assert.deepEqual(root.querySelectorAll('input.tangrow-engine-check').map((box) => box.dataset.changeId), ['journal', 'echo', 'prop']);
 });
 
 test('keyboard: J/K move between items, E edits, Esc closes the view and keeps the proposal', async () => {

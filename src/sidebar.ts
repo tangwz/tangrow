@@ -507,7 +507,8 @@ export class TangrowSidebar extends ItemView {
           const pending = snapshot.captures.filter((capture) => !capture.processed);
           const activity = this.workbenchCards.todayActivity;
           const next = JSON.stringify([snapshot.tasks, pending.length, pending.at(-1)?.created, snapshot.captures.length,
-            projects, today.toDateString(), this.taskDraft.saving, this.host.settings.language, this.host.settings.knowledgeEnabled, this.host.settings.showComingSoon, activity]);
+            projects, today.toDateString(), this.taskDraft.saving, this.host.settings.language, this.host.settings.knowledgeEnabled,
+            this.host.settings.showComingSoon, this.host.engine.pendingCount(), activity]);
           if (next === signature) return;
           signature = next;
           this.preserveFocus(() => this.renderToday(header, content, snapshot, projects, today));
