@@ -9,11 +9,13 @@ export function changeMarker(id: string): string {
 /**
  * Adds the change marker. Single-line tasks and connections keep it at the end of their line (reports read task
  * receipts there); block text gets it on a line of its own, so it cannot break a closing fence, table row or other
- * construct on the text's last line.
+ * construct on the text's last line. Text ending in an HTML block keeps a blank line before the marker: that block
+ * runs until a blank line, and without one the marker and the note's following content would become part of it.
  */
 export function markedFragment(text: string, id: string, block = false): string {
   const trimmed = text.replace(/\s+$/u, '');
-  return block ? `${trimmed}\n${changeMarker(id)}` : `${trimmed} ${changeMarker(id)}`;
+  if (!block) return `${trimmed} ${changeMarker(id)}`;
+  return `${trimmed}${leavesBlockOpen(trimmed) ? '\n\n' : '\n'}${changeMarker(id)}`;
 }
 
 const RELATION_LABELS: Record<AddConnectionChange['relation'], { 'zh-CN': string; en: string }> = {
