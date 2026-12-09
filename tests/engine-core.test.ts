@@ -582,3 +582,61 @@ test('list merges need real entries, and what a merge writes is what its undo re
   await undoChangeSet(record, host, Date.parse(NOW) + 1000);
   assert.deepEqual(host.split(host.files.get('Cards/Merge.md')!).fields?.tangrow_sources, ['[[A]]']);
 });
+
+test('ids that are not plain record keys are rejected', () => {
+  const host = new MemoryHost(INITIAL);
+  const result = validateChanges(['__proto__', 'constructor', 'prototype', 'proto'].map((id) => base(id, 'add-task', 'Tasks.md', { text: 'x [[idea]]' })),
+    plan(host), validationHost(host));
+  assert.deepEqual(result.changes.map((change) => change.id), ['proto']);
+  assert.throws(() => prepareChangeSet(fullProposal(host), new Set(['t1']), { id: '__proto__', now: NOW, locale: 'en' }), /invalid-id/u);
+});
+
+test('a resumed undo of a merge that only turned a value into a list restores the value', async () => {
+  const card = '---\ntangrow_kind: "card"\ntangrow_tags: "existing"\n---\n# Card\n';
+  const host = new MemoryHost({ ...INITIAL, 'Cards/Merge.md': card });
+  const proposal: Proposal = {
+    id: 'p', taskId: 'connect-card', taskVersion: 1, createdAt: NOW, dropped: [],
+    revisions: { 'Cards/Merge.md': revisionOf(host, card), '00-Inbox/idea.md': revisionOf(host, INITIAL['00-Inbox/idea.md']) },
+    changes: [{ id: 'p1', kind: 'set-property', target: 'Cards/Merge.md', reason: 'r', sources: ['00-Inbox/idea.md'], confidence: 'high', key: 'tangrow_tags', value: ['existing'], merge: true }]
+  };
+  const record = prepareChangeSet(proposal, new Set(['p1']), { id: 'set-20', now: NOW, locale: 'en' });
+  await applyChangeSet(record, host);
+  assert.deepEqual(record.items.p1!.added, []);
+  assert.deepEqual(host.split(host.files.get('Cards/Merge.md')!).fields?.tangrow_tags, ['existing']);
+  // Interrupted after the undo was recorded as started, before the property was restored.
+  record.items.p1!.undo = 'writing';
+  const undone = await undoChangeSet(readChangeSetRecord(JSON.parse(JSON.stringify(record)))!, host, Date.parse(NOW) + 1000);
+  assert.deepEqual(undone.undone, ['p1']);
+  assert.equal(host.split(host.files.get('Cards/Merge.md')!).fields?.tangrow_tags, 'existing');
+});
+
+test('a fence line with trailing text does not close a code block', () => {
+  const body = '# T\n\n```markdown\n```not-a-closing-fence\n## Review\n## Other\n```\n\n## Review\n\nA\n';
+  const { body: next, inserted } = appendToSection(body, 'Review', 'X');
+  assert.equal(next, '# T\n\n```markdown\n```not-a-closing-fence\n## Review\n## Other\n```\n\n## Review\n\nA\nX\n');
+  assert.equal(removeInserted(next, inserted), body);
+  const info = appendToSection('# T\n\n```js `x`\n## Review\n', 'Review', 'X');
+  assert.equal(info.body, '# T\n\n```js `x`\n## Review\nX\n');
+});
+
+test('reference-style link definitions are checked like inline links', () => {
+  assert.deepEqual(engineLinkPaths([
+    '[New card][new] and [B][b]', '', '[new]: Cards/New.md', '> - [b]: <Cards/B card.md> "B"', '[^1]: A footnote, not a link.',
+    '[site]: https://example.com', '[t]: Cards/T.md "Two', 'line title"', '[multi', 'line]: Cards/M.md',
+    "[x](Cards/X.md 'single') [y](", '  Cards/Y(1).md (paren title)) [z](Cards/Z\\_1.md)'
+  ].join('\n')), ['Cards/X.md', 'Cards/Y(1).md', 'Cards/Z_1.md', 'Cards/New.md', 'Cards/B card.md', 'Cards/T.md', 'Cards/M.md']);
+  const host = new MemoryHost(INITIAL);
+  const create = base('c1', 'create-note', 'Cards/New.md', { objectId: 'o1', fields: {}, body: 'x' });
+  const append = (id: string, text: string) => base(id, 'append-section', 'Journal/2026-12-09.md', { heading: 'Review', text });
+  const result = validateChanges([
+    create, append('a1', 'See [New card][new].\n\n[new]: Cards/New.md'), append('a2', 'See [diary][d].\n\n[d]: <Private/diary.md>'),
+    append('a3', 'Noted.[^1]\n\n[^1]: Said in passing.'),
+    append('a4', 'See [New card][new].\n\n[new]:\n  Cards/New.md'), append('a5', 'See [diary][d].\n\n> [d]:\n> Private/diary.md \"Diary\"'),
+    append('a6', 'See [diary][d].\n\n- > [d]: Private/diary.md'), append('a7', 'See [New card][n].\n\n> 1. > - [n]: Cards/New.md'),
+    append('a8', 'See [diary][d].\n\n[d]: Private/diary.md "Diary\nnotes"'), append('a9', "See [diary](Private/diary.md 'Diary')")
+  ], plan(host), validationHost(host));
+  assert.deepEqual(result.changes.map((change) => [change.id, change.requires]), [['c1', undefined], ['a1', ['c1']], ['a3', undefined], ['a4', ['c1']], ['a7', ['c1']]]);
+  assert.deepEqual(result.dropped.map((item) => [item.id, item.reason]), [
+    ['a2', 'link-outside-context'], ['a5', 'link-outside-context'], ['a6', 'link-outside-context'], ['a8', 'link-outside-context'], ['a9', 'link-outside-context']
+  ]);
+});

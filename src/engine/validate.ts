@@ -3,7 +3,7 @@
 
 import { CHANGE_KINDS, type Change, type ChangeKind, type Confidence, type ContextPlan, type DropReason, type DroppedChange } from './types';
 import type { CardRelation } from '../knowledge-index';
-import { readMarkdownLinkTarget } from '../markdown-links';
+import { destinationAt, readMarkdownLinkTarget } from '../markdown-links';
 
 export interface ValidationHost {
   exists(path: string): boolean;
@@ -18,8 +18,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 function text(value: unknown): value is string { return typeof value === 'string'; }
-/** Ids end up inside Markdown comments and file properties, so they are plain tokens. */
-export function isSafeId(value: unknown): value is string { return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(value); }
+/** Names that would not become plain own keys of the record's item and revision maps. */
+const RESERVED_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+/** Ids end up inside Markdown comments, file properties and record keys, so they are plain tokens. */
+export function isSafeId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(value) && !RESERVED_IDS.has(value);
+}
 function nonEmpty(value: unknown): value is string { return typeof value === 'string' && value.trim() !== ''; }
 
 export function normalizePath(path: string): string {
@@ -99,20 +103,33 @@ export function readChange(value: unknown): Change | null {
   }
 }
 
-/** Link paths written in a piece of Markdown: wikilinks and relative Markdown links. */
+/** Block-container markers that may precede a line's content: quotes and list items, nested in any order. */
+const CONTAINERS = String.raw`(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*`;
+/** `[label]:` at the start of a line (labels may span lines; `[^1]:` footnotes are not links), up to where the destination may start. */
+const REFERENCE_LABEL = new RegExp(String.raw`^${CONTAINERS}\[(?!\^)(?:\\.|[^\[\]\\]){1,999}\]:[ \t]*(?:\r?\n${CONTAINERS})?`, 'gmu');
+
+/**
+ * Link paths written in a piece of Markdown: wikilinks, inline Markdown links and reference definitions.
+ * Validation drops a change whose links do not resolve inside the context, so this errs on the side of reading
+ * too much: destinations are read wherever `](` or a line-start `[label]:` appears (code blocks included), and
+ * titles or other text after a destination are not checked.
+ */
 export function linkPaths(markdown: string): string[] {
   const found: string[] = [];
   for (const match of markdown.matchAll(/!?\[\[([^\]|#^]*)(?:[#^][^\]|]*)?(?:\|[^\]]*)?\]\]/gu)) {
     if (match[1]?.trim()) found.push(match[1].trim());
   }
-  // Destinations are bare (no spaces) or wrapped in angle brackets, which may contain spaces.
-  for (const match of markdown.matchAll(/!?\[[^\]]*\]\(\s*(?:<([^<>\r\n]+)>|([^)\s<>]+))(?:\s+"[^"]*")?\s*\)/gu)) {
-    const target = (match[1] ?? match[2] ?? '').trim();
-    if (!target || /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(target)) continue;
+  const read = (offset: number): void => {
+    const range = destinationAt(markdown, offset);
+    if (!range) return;
+    const target = markdown.slice(range.start, range.end).replace(/\\([!-/:-@[-`{-~])/gu, '$1').trim();
+    if (!target || /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(target)) return;
     let decoded = target;
     try { decoded = decodeURIComponent(target); } catch { /* keep raw */ }
     found.push(decoded.split('#')[0]!);
-  }
+  };
+  for (const match of markdown.matchAll(/\]\(/gu)) read(match.index + match[0].length);
+  for (const match of markdown.matchAll(REFERENCE_LABEL)) read(match.index + match[0].length);
   return found;
 }
 
