@@ -473,3 +473,13 @@ test('undoing a list merge removes only its own entries', async () => {
   assert.deepEqual(undone.undone, ['p1']);
   assert.deepEqual(host.split(host.files.get('Cards/Merge.md')!).fields?.tangrow_sources, ['[[A]]', '[[C]]']);
 });
+
+test('an interrupted, unwritten item rechecks its sources before running', async () => {
+  const host = new MemoryHost(INITIAL);
+  const proposal = fullProposal(host);
+  const record = prepareChangeSet(proposal, new Set(['t1']), { id: 'set-17', now: NOW, locale: 'en' });
+  record.items.t1!.status = 'writing';
+  host.files.set('00-Inbox/idea.md', `${INITIAL['00-Inbox/idea.md']}Changed while the plugin was closed.\n`);
+  assert.deepEqual((await applyChangeSet(record, host)).paused, [{ id: 't1', reason: 'source-changed' }]);
+  assert.equal(host.files.get('Tasks.md'), INITIAL['Tasks.md']);
+});

@@ -214,16 +214,16 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
 
     // A source edited since the model read it makes this change stale. A source this change set writes itself
     // (such as a capture marked processed last) is compared with its own registered revision instead.
-    if (item.status === 'pending') {
-      let stale = false;
+    const sourcesStale = async (): Promise<boolean> => {
       for (const source of change.sources) {
         if (source === change.target) continue;
-        if (!(source in record.chain) && !(source in record.sources)) { stale = true; break; }
+        if (!(source in record.chain) && !(source in record.sources)) return true;
         const want = source in record.chain ? record.chain[source] : record.sources[source];
-        if (revisionOf(host, await host.read(source)) !== want) { stale = true; break; }
+        if (revisionOf(host, await host.read(source)) !== want) return true;
       }
-      if (stale) { await pause('source-changed'); continue; }
-    }
+      return false;
+    };
+    if (item.status === 'pending' && await sourcesStale()) { await pause('source-changed'); continue; }
 
     const current = await host.read(change.target);
     const revision = revisionOf(host, current);
@@ -247,6 +247,8 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
         } else await pause(current === null && expected !== null ? 'missing' : 'conflict');
         continue;
       }
+      // Interrupted before the write happened: check the sources again before running the saved plan.
+      if (await sourcesStale()) { await pause('source-changed'); continue; }
     } else if (revision !== expected) {
       await pause(current === null && expected !== null ? 'missing' : 'conflict');
       continue;
