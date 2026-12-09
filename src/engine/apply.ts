@@ -3,6 +3,7 @@
 // resumes from fixed content without calling the model again.
 
 import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment, removeInserted } from './markdown-edit';
+import { CONNECTION_HEADINGS } from '../knowledge-index';
 import { revisionOf, revisionOfParts } from './revision';
 import { closeSelection } from './risk';
 import { isSafeId } from './validate';
@@ -10,7 +11,7 @@ import type { Change, ChangeKind, ChangeSetRecord, EngineHost, ItemState, PauseR
 
 export const MAX_CREATED_PER_APPLY = 8;
 export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-const CONNECTION_ALIASES = ['connection', 'connections', '关联', '观点连接'];
+const CONNECTION_ALIASES = [...CONNECTION_HEADINGS];
 
 const ORDER: Record<ChangeKind, number> = {
   'create-note': 0, 'append-section': 1, 'add-connection': 1, 'add-task': 1,
@@ -65,7 +66,7 @@ export function prepareChangeSet(
       sources[source] = proposal.revisions[source] ?? null;
     }
     const item: ItemState = { status: 'pending' };
-    if (change.kind === 'append-section') item.fragment = markedFragment(change.text, markerId(options.id, change.id));
+    if (change.kind === 'append-section') item.fragment = markedFragment(change.text, markerId(options.id, change.id), true);
     if (change.kind === 'add-connection') item.fragment = markedFragment(connectionLine(change, options.locale), markerId(options.id, change.id));
     if (change.kind === 'add-task') item.fragment = markedFragment(`- [ ] ${change.text}`, markerId(options.id, change.id));
     items[change.id] = item;
