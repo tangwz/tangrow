@@ -766,8 +766,7 @@ export class CapturePanel {
     if (this.tagFilter) {
       const chip = this.timeline.createDiv({ cls: 'tangrow-tag-filter' });
       chip.createSpan({ text: `#${this.tagFilter}` });
-      const clear = this.ui.button(chip, 'Clear tag filter', () => this.setTagFilter(null), { icon: 'x', cls: 'tangrow-capture-icon-button' });
-      clear.setAttribute('aria-label', this.t('Clear tag filter'));
+      this.button(chip, 'Clear tag filter', () => this.setTagFilter(null), 'x', 'tangrow-capture-icon-button');
     }
     if (this.surface === 'sidebar' && captures.length) this.ui.comingSoon(this.timeline, 'AI suggests where each capture goes');
     if (!filtered.length) {

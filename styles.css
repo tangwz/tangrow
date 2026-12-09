@@ -307,7 +307,7 @@
 }
 /* Pills: tool groups, sources, dates. */
 .tangrow-chips { display: flex; flex-wrap: wrap; gap: 5px; }
-.tangrow-chip, .tangrow-button.tangrow-chip {
+.tangrow-chip, button.tangrow-chip, .tangrow-button.tangrow-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1611,9 +1611,11 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 }
 .tangrow-tasks-nav-heading { margin: 14px 8px 4px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
 .tangrow-tasks-nav-group { position: relative; }
-.tangrow-tasks-nav-item {
+/* Obsidian's `button:not(.clickable-icon)` paints buttons grey and centres them; `button.` keeps these flat. */
+button.tangrow-tasks-nav-item {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 8px;
   width: 100%;
   min-height: 30px;
@@ -1633,7 +1635,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-tasks-nav-item .tangrow-icon svg { width: 15px; height: 15px; }
 .tangrow-tasks-nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tangrow-tasks-count { color: var(--text-faint); font-size: var(--font-ui-smaller); font-variant-numeric: tabular-nums; }
-.tangrow-tasks-nav-toggle {
+button.tangrow-tasks-nav-toggle {
   position: absolute;
   left: 2px;
   top: 7px;
@@ -1653,8 +1655,10 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-tasks-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .tangrow-tasks-heading { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .tangrow-tasks-heading h2 { margin: 0; font-size: var(--h3-size); }
-.tangrow-tasks-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.tangrow-tasks-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
 .tangrow-tasks-tags .tangrow-chip { gap: 5px; }
+/* `.tangrow-muted` carries paragraph margins; inline counts and dates must not grow their row. */
+:is(.tangrow-chip, .tangrow-tasks-heading, .tangrow-tag-tree-label) > .tangrow-muted { margin: 0; line-height: inherit; }
 .tangrow-tasks-group { margin-top: 14px; }
 .tangrow-tasks-group-title { margin: 0 0 2px; font-size: var(--font-ui-small); }
 .tangrow-tasks-group-title button {
@@ -1683,8 +1687,9 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-tasks-row.is-done .tangrow-task-check { border-color: var(--interactive-accent); background: var(--interactive-accent); }
 .tangrow-tasks-row.is-done .tangrow-tasks-title { color: var(--text-faint); text-decoration: line-through; }
 .tangrow-tasks-row.is-doing .tangrow-task-check { border-color: var(--interactive-accent); border-style: dashed; }
-.tangrow-tasks-text {
+button.tangrow-tasks-text {
   display: grid;
+  justify-content: stretch;
   gap: 3px;
   flex: 1;
   min-width: 0;
@@ -1703,7 +1708,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-task-meta > .is-late { color: var(--text-warning); }
 .tangrow-task-meta > .is-tag { color: var(--text-accent); }
 .tangrow-task-meta > .is-later { color: var(--text-faint); }
-.tangrow-tasks-source {
+button.tangrow-tasks-source {
   flex: 0 1 auto;
   max-width: 30%;
   margin-top: 6px;
@@ -1747,7 +1752,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 /* Tag tree on the captures page. */
 .tangrow-tag-tree { margin: 12px 0 6px; }
 .tangrow-tag-tree[hidden] { display: none; }
-.tangrow-tag-tree-heading {
+button.tangrow-tag-tree-heading {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1762,7 +1767,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-tag-tree-heading .tangrow-icon svg { width: 12px; height: 12px; }
 .tangrow-tag-tree ul { margin: 0; padding: 0; list-style: none; }
 .tangrow-tag-tree-row { display: flex; align-items: center; gap: 2px; padding-left: calc(var(--tangrow-tag-depth, 0) * 14px); }
-.tangrow-tag-tree-toggle {
+.tangrow-tag-tree-toggle, button.tangrow-tag-tree-toggle {
   flex: 0 0 20px;
   width: 20px;
   height: 22px;
@@ -1773,9 +1778,10 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
   color: var(--text-faint);
 }
 .tangrow-tag-tree-toggle svg { width: 12px; height: 12px; }
-.tangrow-tag-tree-label {
+button.tangrow-tag-tree-label {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 6px;
   flex: 1;
   min-width: 0;
