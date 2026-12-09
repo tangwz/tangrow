@@ -407,3 +407,30 @@ test('recovery pauses items not yet written when their source changed before the
   assert.deepEqual(record.items.echo, { status: 'paused', pause: 'conflict' });
   assert.doesNotMatch((app.vault.getAbstractFileByPath(JOURNAL) as MockFile).content, /The main point/u);
 });
+
+test('recovery accepts a source that sits at this change set\'s own earlier write', async () => {
+  const { app, host } = setup();
+  const note = app.vault.seedFile('Notes/Self.md', '# Self\n');
+  const revision = revisionOf(host, '# Self\n');
+  const base = { reason: '', confidence: 'high' as const };
+  const proposal: Proposal = {
+    id: 'p', taskId: 'dev-echo', taskVersion: 1, createdAt: new Date(NOW).toISOString(), dropped: [], revisions: { 'Notes/Self.md': revision, 'Tasks.md': revisionOf(host, '') },
+    changes: [
+      { ...base, id: 'a', kind: 'add-task', target: 'Notes/Self.md', text: 'First', sources: [] },
+      { ...base, id: 'b', kind: 'add-task', target: 'Tasks.md', text: 'Based on Self', sources: ['Notes/Self.md'] }
+    ]
+  };
+  app.vault.seedFile('Tasks.md', '');
+  const record = harness.prepareChangeSet(proposal, new Set(['a', 'b']), { id: 'cs', now: new Date(NOW).toISOString(), locale: 'en' });
+  // Interrupted after "a" was written and registered: Self.md now sits at the change set's own revision.
+  const partial = structuredClone(record);
+  partial.changes = partial.changes.filter((change) => change.id === 'a');
+  await harness.applyChangeSet(partial, Object.assign(Object.create(host) as HostClass, { saveRecord: async () => {} }));
+  record.items.a = partial.items.a!;
+  record.chain['Notes/Self.md'] = partial.chain['Notes/Self.md']!;
+  const { runtime } = runtimeFor(host);
+  runtime.load({ version: 1, proposals: [], changeSets: [{ device: 'this-device', proposalId: 'p', sources: { 'Notes/Self.md': revision }, record }], usage: { month: '2026-12', input: 0, output: 0 } });
+  await runtime.recover();
+  assert.deepEqual(Object.values(runtime.changeSets()[0]!.record.items).map((item) => item.status), ['done', 'done']);
+  assert.match(note.content, /First/u);
+});

@@ -273,7 +273,9 @@ export class EngineRuntime {
   private async pauseChangedSources(record: ChangeSetRecord, sources: Record<string, string | null>): Promise<void> {
     const changed = new Set<string>();
     for (const [path, revision] of Object.entries(sources)) {
-      if (revisionOf(this.deps.host, await this.deps.host.read(path)) !== revision) changed.add(path);
+      const current = revisionOf(this.deps.host, await this.deps.host.read(path));
+      // A source this change set already wrote may sit at the revision of that write; anything else is an outside edit.
+      if (current !== revision && !(path in record.chain && current === record.chain[path])) changed.add(path);
     }
     for (const change of record.changes) {
       const item = record.items[change.id]!;

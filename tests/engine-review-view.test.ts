@@ -201,6 +201,10 @@ test('keyboard: J/K move between items, E edits, Esc closes the view and keeps t
   key(boxes[0]!, 'e');
   const body = root.querySelector('textarea');
   assert.ok(body, 'the new note opens for editing');
+  // Saving an edit notifies every view; while editing, the form and its buttons are not rebuilt under the click.
+  const done = root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === 'Done');
+  notify();
+  assert.equal(root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === 'Done'), done);
   // Closing the pane while the field still has focus keeps what was typed.
   body.value = '# Typed\n';
   body.focus();

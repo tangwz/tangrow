@@ -160,7 +160,7 @@ export class TangrowEngineReview extends ItemView {
     this.root = this.contentEl;
     this.registerDomEvent(this.contentEl, 'keydown', (event) => this.onKey(event));
     // The plugin refreshes views for any vault change; rebuild only when engine state did change.
-    this.unsubscribe = this.host.subscribe(() => { if (this.signature() !== this.rendered) this.render(); });
+    this.unsubscribe = this.host.subscribe(() => this.refresh());
     this.render();
   }
 
@@ -210,12 +210,22 @@ export class TangrowEngineReview extends ItemView {
     if (generation !== this.loadGeneration) return;
     this.previews = previews;
     this.stale = stale;
-    this.render();
+    this.deferred = true;
+    this.refresh();
   }
 
   private editingFocused(): boolean {
     const active = this.contentEl.ownerDocument?.activeElement ?? null;
     return !!this.editing && isTextField(active) && this.contentEl.contains(active);
+  }
+
+  /**
+   * Background refresh. While a change is being edited nothing is rebuilt: a rebuild between a field's blur and the
+   * click that caused it would remove the clicked Done or Apply button. Done, Esc and Apply render explicitly.
+   */
+  private refresh(): void {
+    if (this.editing) { this.deferred = true; return; }
+    if (this.deferred || this.signature() !== this.rendered) this.render();
   }
 
   private signature(): string {
@@ -421,9 +431,6 @@ export class TangrowEngineReview extends ItemView {
       text.value = change.text;
       text.addEventListener('change', () => save({ text: text.value }));
       fields.push(() => { if (text.value !== change.text) save({ text: text.value }); });
-    }
-    for (const field of Array.from(form.querySelectorAll<HTMLElement>('input, textarea'))) {
-      field.addEventListener('blur', () => { if (this.deferred) setTimeout(() => this.render(), 0); });
     }
     this.ui.button(form, 'Done', () => this.finishEdit(change.id), { icon: 'check', level: 'text' });
     setTimeout(() => form.querySelector<HTMLElement>('input:not([disabled]), textarea')?.focus(), 0);
