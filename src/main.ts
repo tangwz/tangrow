@@ -19,7 +19,7 @@ import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWi
 import { CapturePanel } from './capture-panel';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
-import { captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
+import { captureFilingEntries, captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
 import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestionValue, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
 import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type ClaudianAPI, type WorkflowId, type WorkflowRun } from './claudian';
 import { createProvider, missingKeyMessage, type ProviderConfig } from './engine/providers/factory';
@@ -32,6 +32,12 @@ import { EngineRuntime } from './engine/runtime';
 import type { EngineRuns } from './engine/runs';
 import { ENGINE_REVIEW_VIEW_TYPE, TangrowEngineReview } from './engine/review-view';
 import { createEchoTask, selectEchoContext } from './engine/tasks/dev-echo';
+import { createDistillCardsTask, DISTILL_CARDS_BUDGET, DISTILL_CARDS_VERSION } from './engine/tasks/distill-cards';
+import { createParaFileTask, PARA_FILE_BUDGET, PARA_FILE_VERSION } from './engine/tasks/para-file';
+import { distillCardsContext, paraFileContext, type ParaDestination } from './engine/context-rules';
+import { ContextLoader, type ContextExclusions, type ContextSelection } from './engine/context';
+import { confirmContext } from './engine/launch';
+import type { TaskSpec } from './engine/registry';
 import { ContextError } from './engine/context';
 import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
 import { SendPreviewModal } from './engine/send-preview';
@@ -823,10 +829,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return { fields: parts.fields ?? {}, body: parts.body };
       }, {
         index: this.knowledge.ready(),
-        exclusions: {
-          supportFolder: this.settings.supportFolder, archiveFolder: this.settings.archiveFolder,
-          reportExcludedFolders: this.settings.reportExcludedFolders
-        }
+        exclusions: this.engineExclusions()
       });
     } catch (error) {
       if (!(error instanceof ContextError)) throw error;
@@ -841,7 +844,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const config = this.aiProviderConfig();
     const service = `${this.t(PROVIDER_PRESETS[this.settings.aiProvider].label)} · ${config.model}`;
     // Section 9.1: nothing leaves the vault until the user has seen what goes where.
-    if (!await new SendPreviewModal(this.app, context.selection.preview, service, this.settings.language).ask()) return;
+    if (!(await new SendPreviewModal(this.app, context.selection.preview, service, this.settings.language).ask()).send) return;
     if (!this.alive || !this.requireAccess()) return;
     const provider = this.providerFactory(config);
     new Notice(this.t('Running the echo test…'));
@@ -849,6 +852,84 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.alive) return;
     if (!stored) { new Notice(this.t('The model suggested no changes.')); return; }
     await this.openEngineReview(stored.proposal.id);
+  }
+  /** Section 9.2: companion, archive, report exclusions and the folders excluded from AI in settings. */
+  private engineExclusions(): ContextExclusions {
+    return {
+      supportFolder: this.settings.supportFolder, archiveFolder: this.settings.archiveFolder,
+      reportExcludedFolders: this.settings.reportExcludedFolders, aiExcludedFolders: this.settings.aiExcludedFolders
+    };
+  }
+  /** Existing projects, areas and resources for PARA filing (PARA 4.2): only folders and notes that exist. */
+  private paraDestinations(): ParaDestination[] {
+    const projects = captureProjectFiles(this.app, this.settings).flatMap((file): ParaDestination[] => file.parent
+      ? [{ kind: 'project', title: file.basename, folder: file.parent.path, notePath: file.path }] : []);
+    const filing = captureFilingEntries(this.app, this.settings).map((entry): ParaDestination => ({
+      kind: entry.kind, title: entry.path.replace(/^.*\//u, '').replace(/\.md$/iu, ''), folder: entry.folder, notePath: entry.notePath,
+      ...(entry.kind === 'area' && entry.entryType === 'note' ? { areaMember: true } : {})
+    }));
+    return [...projects, ...filing];
+  }
+  /**
+   * Runs an E1a organizing task on one capture (docs/AI-ENGINE.md 8.2, 8.3): context, send preview (or a trusted
+   * run), model, proposal, review. Needs access and AI settings; never writes notes before the user applies.
+   */
+  async runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean> {
+    if (!this.alive || !this.requireAccess()) return false;
+    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    const config = this.aiProviderConfig();
+    const capture = this.captureFile(capturePath);
+    const content = await this.engineHost.read(capture.path);
+    const fields = content === null ? null : this.engineHost.split(content).fields;
+    if (fields?.tangrow_kind !== 'capture') throw new Error('This capture no longer exists.');
+    if (fields.tangrow_capture_processing) throw new Error('Continue the unfinished capture action first.');
+    if (taskId === 'para-file' && captureIsProcessed(fields)) throw new Error('This capture is already processed.');
+    const destinations = taskId === 'para-file' ? this.paraDestinations() : [];
+    const select = (omit: ReadonlySet<string>): Promise<ContextSelection> => {
+      const deps = { loader: new ContextLoader(this.engineHost), index: this.knowledge.ready(), exclusions: this.engineExclusions(), omit };
+      return taskId === 'para-file'
+        ? paraFileContext({ taskVersion: PARA_FILE_VERSION, items: [capture.path], destinations, taskOverviewPath: this.settings.taskOverviewPath }, { ...deps, budget: PARA_FILE_BUDGET })
+        : distillCardsContext({ taskVersion: DISTILL_CARDS_VERSION, path: capture.path, cardFolder: this.settings.cardFolder }, { ...deps, budget: DISTILL_CARDS_BUDGET });
+    };
+    const service = `${this.t(PROVIDER_PRESETS[this.settings.aiProvider].label)} · ${config.model}`;
+    let selection: ContextSelection | null;
+    try {
+      selection = await confirmContext({
+        select,
+        preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(),
+        trusted: this.settings.engineTrustedRuns,
+        previewed: this.settings.enginePreviewedTasks.includes(taskId),
+        markPreviewed: () => this.markTaskPreviewed(taskId)
+      });
+    } catch (error) {
+      if (!(error instanceof ContextError)) throw error;
+      if (error.code === 'source-excluded') throw new Error('This note is excluded from AI features.');
+      if (error.code === 'index-not-ready') throw new Error('The note index is still loading. Try again in a moment.');
+      if (error.code === 'over-budget') {
+        new Notice(this.t('The note data is too large for this run: about {needed} tokens, limit {available}.',
+          { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
+        return false;
+      }
+      throw error;
+    }
+    if (!selection || !this.alive || !this.requireAccess()) return false;
+    const common = { selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (path: string) => this.engineHost.exists(path) };
+    const task: TaskSpec = taskId === 'para-file'
+      ? createParaFileTask({ ...common, items: [capture.path], destinations, taskOverviewPath: this.settings.taskOverviewPath }) as TaskSpec
+      : createDistillCardsTask({ ...common, source: capture.path, cardFolder: this.settings.cardFolder }) as TaskSpec;
+    new Notice(this.t(taskId === 'para-file' ? 'Filing the capture…' : 'Distilling cards…'));
+    const stored = await this.engine.run({ task, plan: selection.plan, provider: this.providerFactory(config) });
+    if (!this.alive) return true;
+    if (!stored) { new Notice(this.t('The model suggested no changes.')); return true; }
+    await this.openEngineReview(stored.proposal.id);
+    return true;
+  }
+  /** Starts a follow-up a proposal suggested (para-file handing a capture to distill-cards). */
+  async startFollowUp(proposalId: string, path: string): Promise<void> {
+    const followUp = this.engine.proposal(proposalId)?.followUps?.find((entry) => entry.path === path);
+    if (!followUp) return;
+    // The suggestion stays until the run actually went to the model, so a cancelled preview keeps it.
+    if (await this.runOrganizeTask(followUp.task, followUp.path)) await this.engine.takeFollowUp(proposalId, path);
   }
   private persist(finalFlush = false, settle?: Promise<unknown>): Promise<void> {
     if (!this.alive && !finalFlush) return Promise.resolve();
@@ -1976,20 +2057,37 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.notify();
     });
   }
-  async updateOrganizingPreferences(patch: { showComingSoon?: boolean; prepareDailyReview?: boolean }): Promise<void> {
+  async updateOrganizingPreferences(patch: { showComingSoon?: boolean; prepareDailyReview?: boolean; engineTrustedRuns?: boolean; aiExcludedFolders?: string[] }): Promise<void> {
     await this.exclusive(async () => {
       if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
       const previous = this.settings;
+      let aiExcludedFolders = previous.aiExcludedFolders;
+      if (patch.aiExcludedFolders !== undefined) {
+        if (!Array.isArray(patch.aiExcludedFolders) || patch.aiExcludedFolders.length > 100 || patch.aiExcludedFolders.some((path) => typeof path !== 'string')) throw new Error('Use at most 100 relative folder exclusions.');
+        aiExcludedFolders = [...new Set(patch.aiExcludedFolders.map(safeFolder))];
+      }
       const next = {
         ...previous,
         showComingSoon: patch.showComingSoon ?? previous.showComingSoon,
-        prepareDailyReview: patch.prepareDailyReview ?? previous.prepareDailyReview
+        prepareDailyReview: patch.prepareDailyReview ?? previous.prepareDailyReview,
+        engineTrustedRuns: patch.engineTrustedRuns ?? previous.engineTrustedRuns,
+        aiExcludedFolders
       };
-      if (next.showComingSoon === previous.showComingSoon && next.prepareDailyReview === previous.prepareDailyReview) return;
+      if (JSON.stringify(next) === JSON.stringify(previous)) return;
       this.settings = next;
       try { await this.persist(); }
       catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
       this.notify();
+    });
+  }
+  /** Records that a task's send preview was shown and confirmed (section 9.1); trusted runs need it once per task. */
+  private async markTaskPreviewed(taskId: string): Promise<void> {
+    await this.exclusive(async () => {
+      const previous = this.settings;
+      if (previous.enginePreviewedTasks.includes(taskId)) return;
+      this.settings = { ...previous, enginePreviewedTasks: [...previous.enginePreviewedTasks, taskId] };
+      try { await this.persist(); }
+      catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
     });
   }
   aiReady(): boolean {

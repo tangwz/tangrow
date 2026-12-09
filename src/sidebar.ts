@@ -774,7 +774,7 @@ export class TangrowSidebar extends ItemView {
     if (proposals) {
       row('Confirm', this.ui.t('Proposals to confirm · {count}', { count: this.ui.number(proposals) }),
         this.ui.t('Check, edit and apply what the organizing tasks suggest.'), () => { void this.host.openEngineReview().catch((error) => new Notice(describeError(this.host.settings.language, error))); });
-    } else this.ui.comingSoon(loop, 'AI proposals to confirm');
+    }
     this.renderTaskPreview(content, state, projects, today);
   }
 

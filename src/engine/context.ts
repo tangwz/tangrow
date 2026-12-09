@@ -193,6 +193,8 @@ export interface ContextDeps {
   index: KnowledgeIndex;
   exclusions: ContextExclusions;
   budget: TokenBudget;
+  /** Notes the user unchecked in the send preview (section 9.1): never read or sent. Required notes cannot be omitted. */
+  omit?: ReadonlySet<string>;
 }
 
 export interface SentNote {
@@ -206,7 +208,11 @@ export interface SentNote {
   revision: string | null;
 }
 
-export interface PreviewNote { path: string; title: string; role: string; sent: SendMode; tokens: number; suspicious: boolean }
+export interface PreviewNote {
+  path: string; title: string; role: string; sent: SendMode; tokens: number; suspicious: boolean;
+  /** The run needs this note; the send preview does not let the user uncheck it. */
+  required?: boolean;
+}
 export interface PreviewTrimmed { path: string; title: string; role: string; tokens: number }
 
 /** Send preview data (section 9.1): what goes out, what was left out and why. */
@@ -217,6 +223,8 @@ export interface ContextPreview {
   trimmed: PreviewTrimmed[];
   /** Requested notes that do not exist. */
   missing: string[];
+  /** Notes the user unchecked in an earlier preview of this run. */
+  omitted: Array<{ path: string; title: string; role: string }>;
   targets: Array<{ path: string; role: string }>;
   estimatedTokens: number;
   /** Tokens available for note data (limit minus reserved). */
@@ -286,7 +294,8 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
 
   const titleOnly: ContextTitle[] = [];
   const missing: string[] = [];
-  const candidates: Array<{ request: NoteRequest; note: SentNote }> = [];
+  const omitted: ContextPreview['omitted'] = [];
+  const candidates: Array<{ request: NoteRequest; note: SentNote & { required: boolean } }> = [];
   const titleOf = (path: string): string => deps.index.get(path)?.title ?? titleFromPath(path);
   const exclude = (request: NoteRequest, reason: ContextExclusionReason): void => {
     if (request.required) throw new ContextError('source-excluded', { path: request.path });
@@ -294,6 +303,7 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
   };
 
   for (const { request } of requests) {
+    if (!request.required && deps.omit?.has(request.path)) { omitted.push({ path: request.path, title: titleOf(request.path), role: request.role }); continue; }
     // Check what the index already knows first, so excluded notes are never read.
     const known = exclusionReason(request.path, deps.index.get(request.path)?.fields, deps.exclusions);
     if (known) { exclude(request, known); continue; }
@@ -310,7 +320,7 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
     candidates.push({
       request,
       note: {
-        path: request.path, title, role: request.role, sent: request.send, text,
+        path: request.path, title, role: request.role, sent: request.send, text, required: !!request.required,
         tokens: estimateTokens(text) + estimateTokens(title) + estimateTokens(request.path) + NOTE_OVERHEAD,
         suspicious: looksLikeInstructions(`${title}\n${text}`), revision: loaded.revision
       }
@@ -343,11 +353,11 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
   const targetTokens = allowedTargets.reduce((sum, target) => sum + estimateTokens(target.path) + estimateTokens(target.role) + 8, 0);
   let used = blockTokens.reduce((sum, block) => sum + block.tokens, 0) + titleTokens + targetTokens;
 
-  const sent: SentNote[] = [];
+  const sent: Array<SentNote & { required: boolean }> = [];
   const trimmed: PreviewTrimmed[] = [];
   const preview = (): ContextPreview => ({
-    notes: sent.map(({ path, title, role, sent: mode, tokens, suspicious }) => ({ path, title, role, sent: mode, tokens, suspicious })),
-    blocks: blockTokens, titleOnly: [...titleOnly], trimmed: [...trimmed], missing: [...missing],
+    notes: sent.map(({ path, title, role, sent: mode, tokens, suspicious, required }) => ({ path, title, role, sent: mode, tokens, suspicious, ...(required ? { required } : {}) })),
+    blocks: blockTokens, titleOnly: [...titleOnly], trimmed: [...trimmed], missing: [...missing], omitted: [...omitted],
     targets: allowedTargets.filter((target) => !sent.some((note) => note.path === target.path)).map(({ path, role }) => ({ path, role })),
     estimatedTokens: used, available
   });
@@ -379,7 +389,8 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
     ...(trimmed.length ? { trimmed: trimmed.map((entry) => entry.path) } : {}),
     estimatedTokens: used
   };
-  return { plan, notes: sent, titleOnly, blocks, preview: preview() };
+  const notes: SentNote[] = sent.map(({ required: _required, ...note }) => note);
+  return { plan, notes, titleOnly, blocks, preview: preview() };
 }
 
 // ---------------------------------------------------------------------------

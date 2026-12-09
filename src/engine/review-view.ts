@@ -21,6 +21,8 @@ export interface EngineReviewHost {
   access: { canUse(): boolean };
   requireAccess(): boolean;
   openNote(path: string): Promise<void>;
+  /** Starts a follow-up task the proposal suggests (e.g. distill a capture). */
+  startFollowUp(proposalId: string, path: string): Promise<void>;
   subscribe(listener: () => void): () => void;
 }
 
@@ -317,6 +319,13 @@ export class TangrowEngineReview extends ItemView {
     if (this.stale.size) this.notice(root, 'file-warning', 'Some notes changed after this proposal was made. Changes to them will pause instead of overwriting.');
     if (locked) this.notice(root, 'lock', 'Activate Tangrow to apply proposals. Undo and recovery stay available.');
 
+    if (stored.followUps?.length) this.renderFollowUps(root, stored, expired);
+    if (!items.length) {
+      const footer = root.createDiv({ cls: 'tangrow-engine-footer' });
+      this.ui.button(footer, 'Dismiss proposal', () => this.dismiss(stored), { icon: 'x', level: 'text' });
+      return;
+    }
+
     const suggested = items.filter((item) => item.group === 'suggested');
     const judge = items.filter((item) => item.group === 'judge');
     const list = root.createDiv({ cls: 'tangrow-engine-list' });
@@ -328,14 +337,31 @@ export class TangrowEngineReview extends ItemView {
       icon: 'check', level: 'primary', disabled: expired || selected.size === 0
     });
     apply.dataset.tangrowAction = 'engine-apply';
-    this.ui.button(footer, 'Dismiss proposal', async () => {
-      await this.host.engine.dismiss(stored.proposal.id);
-      this.selections.delete(stored.proposal.id);
-      this.proposalId = null;
-      this.editing = null;
-      this.render();
-    }, { icon: 'x', level: 'text' });
+    this.ui.button(footer, 'Dismiss proposal', () => this.dismiss(stored), { icon: 'x', level: 'text' });
     this.ui.paragraph(root, 'J/K to move · Space to check · E to edit · ⌘/Ctrl+Enter to apply · Esc to close and keep the proposal', 'tangrow-muted tangrow-engine-keys');
+  }
+
+  private async dismiss(stored: StoredProposal): Promise<void> {
+    await this.host.engine.dismiss(stored.proposal.id);
+    this.selections.delete(stored.proposal.id);
+    this.proposalId = null;
+    this.editing = null;
+    this.render();
+  }
+
+  /** Other tasks this run suggests starting; nothing runs until the user presses the button. */
+  private renderFollowUps(root: HTMLElement, stored: StoredProposal, expired: boolean): void {
+    const section = root.createDiv({ cls: 'tangrow-engine-group tangrow-engine-followups' });
+    this.ui.sectionHeading(section, 'Suggested next steps', 'Each one starts its own run, with its own send preview and review.');
+    const rows = section.createDiv({ attr: { role: 'list' } });
+    for (const followUp of stored.followUps ?? []) {
+      const row = rows.createDiv({ cls: 'tangrow-engine-item', attr: { role: 'listitem' } });
+      const top = row.createDiv({ cls: 'tangrow-engine-item-top' });
+      top.createEl('strong', { cls: 'tangrow-engine-kind', text: this.ui.t(TASK_LABELS[followUp.task] ?? followUp.task) });
+      this.ui.userButton(top, noteName(followUp.path), () => this.host.openNote(followUp.path), { level: 'text', cls: 'tangrow-engine-path', title: followUp.path });
+      if (followUp.reason) row.createEl('p', { cls: 'tangrow-engine-reason', text: followUp.reason });
+      this.ui.button(row, 'Start', () => this.host.startFollowUp(stored.proposal.id, followUp.path), { icon: 'play', level: 'text', disabled: expired });
+    }
   }
 
   private notice(root: HTMLElement, iconName: string, text: string): void {
@@ -366,6 +392,7 @@ export class TangrowEngineReview extends ItemView {
     badges.createSpan({ cls: `tangrow-engine-badge is-${item.risk}`, text: this.ui.t(RISK_LABELS[item.risk]) });
     badges.createSpan({ cls: 'tangrow-engine-badge', text: this.ui.t(CONFIDENCE_LABELS[change.confidence]) });
     if (item.suspicious) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Suspicious source') });
+    if (stored.hints?.[change.id]?.duplicateOf?.length) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Possible duplicate') });
     if (this.stale.has(change.target) || change.sources.some((source) => this.stale.has(source))) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Note changed') });
 
     const target = row.createDiv({ cls: 'tangrow-engine-target' });
@@ -374,6 +401,12 @@ export class TangrowEngineReview extends ItemView {
     if (creates) target.createSpan({ cls: 'tangrow-engine-path', text: change.target, attr: { title: change.target } });
     else this.ui.userButton(target, change.target, () => this.host.openNote(change.target), { level: 'text', cls: 'tangrow-engine-path', title: change.target });
     if (change.reason) row.createEl('p', { cls: 'tangrow-engine-reason', text: change.reason });
+    const duplicates = stored.hints?.[change.id]?.duplicateOf ?? [];
+    if (duplicates.length) {
+      const similar = row.createDiv({ cls: 'tangrow-engine-sources tangrow-engine-duplicate' });
+      similar.createSpan({ cls: 'tangrow-muted', text: this.ui.t('May duplicate') });
+      for (const path of duplicates) this.ui.userButton(similar, noteName(path), () => this.host.openNote(path), { level: 'text', title: path });
+    }
     if (change.requires?.length) {
       const needs = change.requires.map((id) => stored.proposal.changes.find((other) => other.id === id)?.target).filter((path): path is string => !!path).map(noteName);
       if (needs.length) row.createDiv({ cls: 'tangrow-muted tangrow-engine-needs', text: this.ui.t('Needs new note · {names}', { names: needs.join(', ') }) });
