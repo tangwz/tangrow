@@ -1,0 +1,168 @@
+// OpenAI-compatible adapter: one non-streaming POST to `<base>/chat/completions` through the host's request function.
+import { parseJsonReply } from './json';
+import { ProviderError, type GenerateRequest, type GenerateResult, type JsonSchema, type Provider } from './types';
+
+export interface HttpRequest {
+  url: string;
+  method: 'POST';
+  headers: Record<string, string>;
+  body: string;
+}
+export interface HttpResponse {
+  status: number;
+  text: string;
+  /** Final URL after redirects, when the transport can report it. */
+  url?: string;
+}
+/** Sends one request without throwing on HTTP error statuses. Obsidian's `requestUrl` in the plugin, a stub in tests. */
+export type HttpTransport = (request: HttpRequest) => Promise<HttpResponse>;
+
+export type StructuredOutputMode = 'json_schema' | 'json_object';
+
+export interface OpenAiCompatibleOptions {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  transport: HttpTransport;
+  /** Mode to try first. `json_object` skips the `json_schema` attempt for services that only document JSON mode. */
+  structuredOutput?: StructuredOutputMode;
+  /** OpenAI's current models take `max_completion_tokens`; most compatible services take `max_tokens`. */
+  maxTokensField?: 'max_tokens' | 'max_completion_tokens';
+}
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const INVALID_ENDPOINT = 'Use an https:// address, or http:// only for localhost, 127.0.0.1 or [::1].';
+
+/**
+ * Checks a base URL against the endpoint rules: remote addresses must use https, plain http is allowed only for
+ * loopback hosts, and the URL may not carry credentials, a query or a fragment. Returns the normalized base URL.
+ */
+export function validateEndpoint(baseUrl: string): string {
+  let url: URL;
+  try { url = new URL(baseUrl.trim()); }
+  catch { throw new ProviderError('invalid-endpoint', INVALID_ENDPOINT); }
+  const secure = url.protocol === 'https:';
+  const loopback = url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
+  if ((!secure && !loopback) || !url.hostname || url.username || url.password || url.search || url.hash) {
+    throw new ProviderError('invalid-endpoint', INVALID_ENDPOINT);
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+}
+
+export function isLoopbackEndpoint(baseUrl: string): boolean {
+  try { return LOOPBACK_HOSTS.has(new URL(baseUrl).hostname.toLowerCase()); } catch { return false; }
+}
+
+function jsonObjectInstructions(schema: JsonSchema): string {
+  return `Reply with exactly one JSON object and nothing else: no Markdown fences, no commentary. The object must match this JSON Schema:\n${JSON.stringify(schema)}`;
+}
+
+interface ChatCompletion {
+  choices?: { message?: { content?: unknown; refusal?: unknown }; finish_reason?: unknown }[];
+  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
+}
+
+function errorMessage(text: string): string {
+  try {
+    const body = JSON.parse(text) as { error?: { message?: unknown } | string; message?: unknown };
+    const value = typeof body.error === 'string' ? body.error : body.error?.message ?? body.message;
+    if (typeof value === 'string') return value;
+  } catch { /* Plain-text error body. */ }
+  return text;
+}
+
+/** True when a 400/422 says the service or model does not accept `response_format: json_schema`. */
+export function rejectsJsonSchema(status: number, message: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  return /response_format|json_schema|structured[ _-]?outputs?/i.test(message)
+    && /not supported|unsupported|does not support|doesn't support|not available|invalid|unknown|unrecognized|must be|only supports|not allowed/i.test(message);
+}
+
+function statusError(status: number, message: string): ProviderError {
+  if (status >= 300 && status < 400) return new ProviderError('invalid-endpoint', 'The service redirected the request. Tangrow does not follow redirects; check the address in Tangrow settings.');
+  if (status === 401 || status === 403) return new ProviderError('auth', 'The API key was rejected. Check it in Tangrow settings.');
+  if (status === 402) return new ProviderError('auth', 'The service refused this account. Check your balance and API key.');
+  if (status === 404) return new ProviderError('unsupported-model', 'The model or address was not found. Check the model name and address in Tangrow settings.');
+  if (status === 429) return new ProviderError('rate-limit', 'The API rate limit was reached. Wait a moment and try again.', true);
+  const detail = message.replace(/\s+/g, ' ').trim().slice(0, 300);
+  return new ProviderError('network', `Model service error ${status}${detail ? `: ${detail}` : ''}`, status >= 500 || status === 408);
+}
+
+/** Resolves with the transport's result, or rejects as soon as the signal aborts. The request itself keeps running. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  // Requests cannot be cancelled through `requestUrl`; a late result or failure is discarded.
+  promise.catch(() => undefined);
+  if (signal.aborted) return Promise.reject(new ProviderError('aborted', 'Request stopped.'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new ProviderError('aborted', 'Request stopped.'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+// Base URL and model pairs known to reject json_schema, so later requests go straight to JSON mode.
+const jsonSchemaUnsupported = new Set<string>();
+
+export class OpenAiCompatibleProvider implements Provider {
+  readonly id = 'openai-compatible' as const;
+  private readonly baseUrl: string;
+  constructor(private readonly options: OpenAiCompatibleOptions) {
+    this.baseUrl = options.baseUrl;
+  }
+
+  async generate(req: GenerateRequest): Promise<GenerateResult> {
+    const baseUrl = validateEndpoint(this.baseUrl);
+    if (!this.options.model.trim()) throw new ProviderError('unsupported-model', 'Choose a model in Tangrow settings first.');
+    if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
+    const cacheKey = `${baseUrl}\n${this.options.model}`;
+    let mode: StructuredOutputMode = this.options.structuredOutput === 'json_object' || jsonSchemaUnsupported.has(cacheKey) ? 'json_object' : 'json_schema';
+    let response = await this.send(baseUrl, req, mode);
+    if (mode === 'json_schema' && rejectsJsonSchema(response.status, errorMessage(response.text))) {
+      jsonSchemaUnsupported.add(cacheKey);
+      mode = 'json_object';
+      response = await this.send(baseUrl, req, mode);
+    }
+    if (response.status < 200 || response.status >= 300) throw statusError(response.status, errorMessage(response.text));
+    let completion: ChatCompletion;
+    try { completion = JSON.parse(response.text) as ChatCompletion; }
+    catch { throw new ProviderError('invalid-output', 'The assistant reply could not be read. Try again.'); }
+    const choice = completion.choices?.[0];
+    if (typeof choice?.message?.refusal === 'string' && choice.message.refusal) throw new ProviderError('invalid-output', 'The assistant declined this request.');
+    if (choice?.finish_reason === 'length') throw new ProviderError('invalid-output', 'The reply was cut off because it was too long. Try a shorter passage.');
+    const content = typeof choice?.message?.content === 'string' ? choice.message.content : '';
+    req.onProgress?.(content.length);
+    const json = parseJsonReply(content);
+    const tokens = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    return { json, usage: { input: tokens(completion.usage?.prompt_tokens), output: tokens(completion.usage?.completion_tokens) } };
+  }
+
+  private async send(baseUrl: string, req: GenerateRequest, mode: StructuredOutputMode): Promise<HttpResponse> {
+    const system = mode === 'json_object' ? `${req.system}\n\n${jsonObjectInstructions(req.schema)}` : req.system;
+    const body = {
+      model: this.options.model,
+      messages: [{ role: 'system', content: system }, ...req.messages.map(({ role, content }) => ({ role, content }))],
+      [this.options.maxTokensField ?? 'max_tokens']: req.maxTokens,
+      stream: false,
+      response_format: mode === 'json_schema'
+        ? { type: 'json_schema', json_schema: { name: 'tangrow_output', strict: true, schema: req.schema } }
+        : { type: 'json_object' }
+    };
+    const url = `${baseUrl}/chat/completions`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.options.apiKey) headers.Authorization = `Bearer ${this.options.apiKey}`;
+    let response: HttpResponse;
+    try {
+      response = await untilAborted(this.options.transport({ url, method: 'POST', headers, body: JSON.stringify(body) }), req.signal);
+    } catch (error) {
+      if (error instanceof ProviderError) throw error;
+      throw new ProviderError('network', 'Could not reach the model service. Check the address and your connection, then try again.', true);
+    }
+    if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
+    if (response.url && response.url !== url) {
+      let sameHost = false;
+      try { sameHost = new URL(response.url).host === new URL(url).host; } catch { /* Treated as another host. */ }
+      if (!sameHost) throw new ProviderError('invalid-endpoint', 'The service redirected the request. Tangrow does not follow redirects; check the address in Tangrow settings.');
+    }
+    return response;
+  }
+}

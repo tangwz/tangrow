@@ -1,4 +1,6 @@
 import { readAiModel } from './ai';
+import { validateEndpoint } from './engine/providers/openai-compatible';
+import { isProviderPresetId, PROVIDER_PRESET_IDS, readProviderModel } from './engine/providers/presets';
 import { DEFAULT_SETTINGS, type FocusSession, type Settings } from './types';
 
 export function safeFolder(value: string): string {
@@ -84,6 +86,19 @@ export function readSettings(value: unknown): Settings {
   if (typeof raw.prepareDailyReview === 'boolean') result.prepareDailyReview = raw.prepareDailyReview;
   result.aiModel = readAiModel(raw.aiModel);
   if (typeof raw.aiApiKey === 'string' && raw.aiApiKey.length <= 400) result.aiApiKey = raw.aiApiKey.trim();
+  if (isProviderPresetId(raw.aiProvider)) result.aiProvider = raw.aiProvider;
+  result.aiProviderModels = {};
+  result.aiProviderKeys = {};
+  for (const id of PROVIDER_PRESET_IDS) {
+    if (id === 'anthropic') continue;
+    const model = readProviderModel((raw.aiProviderModels as Record<string, unknown> | undefined)?.[id]);
+    if (model) result.aiProviderModels[id] = model;
+    const key = (raw.aiProviderKeys as Record<string, unknown> | undefined)?.[id];
+    if (typeof key === 'string' && key.trim() && key.length <= 400) result.aiProviderKeys[id] = key.trim();
+  }
+  if (typeof raw.aiCustomBaseUrl === 'string' && raw.aiCustomBaseUrl.length <= 500) {
+    try { result.aiCustomBaseUrl = validateEndpoint(raw.aiCustomBaseUrl); } catch { /* Ignore an address that breaks the endpoint rules. */ }
+  }
   if (typeof raw.trackEditingActivity === 'boolean') result.trackEditingActivity = raw.trackEditingActivity;
   if (Number.isInteger(raw.activityGoalMinutes) && Number(raw.activityGoalMinutes) >= 1 && Number(raw.activityGoalMinutes) <= 1440) result.activityGoalMinutes = Number(raw.activityGoalMinutes);
   if (Array.isArray(raw.reportExcludedFolders)) {
