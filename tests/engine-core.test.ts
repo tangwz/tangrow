@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { applyChangeSet, canUndo, ChangeSetError, prepareChangeSet, retryFailedItems, undoChangeSet, UNDO_WINDOW_MS } from '../src/engine/apply';
 import { looksLikeInstructions } from '../src/engine/injection';
-import { appendLine, appendToSection, removeInserted } from '../src/engine/markdown-edit';
+import { appendLine, appendToSection, markedFragment, removeInserted } from '../src/engine/markdown-edit';
 import { readChangeSetRecord } from '../src/engine/record';
 import { buildProposal, type TaskSpec } from '../src/engine/registry';
 import { revisionOf } from '../src/engine/revision';
@@ -665,6 +665,31 @@ test('headings inside comments do not capture a section write, and nothing is ap
   assert.equal(task.body, '# Tasks\n\n- [ ] a\n- [ ] t\n```\n');
   assert.equal(removeInserted(task.body, task.inserted), '# Tasks\n\n- [ ] a\n```\n');
   assert.equal(appendLine('# Tasks\n\n- [ ] a <!-- tangrow:change:s.t -->\n', '- [ ] t').body, '# Tasks\n\n- [ ] a <!-- tangrow:change:s.t -->\n- [ ] t\n');
+});
+
+test('block text ending in an HTML block keeps the blank line that ends it, so the note after it still renders', async () => {
+  const host = new MemoryHost(INITIAL);
+  const proposal = buildProposal({
+    id: 'daily-review', version: 1, allowedChanges: ['append-section'],
+    buildPrompt: () => ({ system: '', messages: [], schema: {}, maxTokens: 1 }),
+    toChanges: () => [base('a1', 'append-section', 'Journal/2026-12-09.md', { heading: 'Review', text: '<div>new HTML</div>\n\n' })]
+  }, null, plan(host), validationHost(host), { id: 'proposal-html', now: NOW });
+  assert.deepEqual(proposal.changes.map((change) => change.id), ['a1']);
+  const record = prepareChangeSet(proposal, new Set(['a1']), { id: 'set-24', now: NOW, locale: 'en' });
+  await applyChangeSet(record, host);
+  const journal = host.files.get('Journal/2026-12-09.md')!;
+  assert.match(journal, /<div>new HTML<\/div>\n\n<!-- tangrow:change:set-24\.a1 -->\n\n## Log/u);
+  // The Log section is still a section: text appended to it lands at its end.
+  assert.equal(appendToSection(journal, 'Log', 'X').body.endsWith('- 09:00 start\nX\n'), true);
+  await undoChangeSet(record, host, Date.parse(NOW) + 1000);
+  assert.equal(host.files.get('Journal/2026-12-09.md'), INITIAL['Journal/2026-12-09.md']);
+
+  const fragment = markedFragment('<div>new HTML</div>\n\n', 'set.c', true);
+  assert.equal(fragment, '<div>new HTML</div>\n\n<!-- tangrow:change:set.c -->');
+  const appended = appendToSection('## Review\n\nold\n## Log\nkeep\n', 'Review', fragment);
+  assert.equal(appended.body, '## Review\n\nold\n<div>new HTML</div>\n\n<!-- tangrow:change:set.c -->\n## Log\nkeep\n');
+  assert.equal(appendToSection(appended.body, 'Log', 'Y').body, `${appended.body}Y\n`);
+  assert.equal(markedFragment('Plain text\n', 'set.c', true), 'Plain text\n<!-- tangrow:change:set.c -->');
 });
 
 test('a block append keeps its last construct intact, and text that leaves a block open is rejected', async () => {

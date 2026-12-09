@@ -147,7 +147,7 @@ interface TaskSpec<Output> {
    写入成功后登记该项已完成，并把登记的修订作为同一文件下一项的预期修订（第 5 节）。
 3. 中断后从运行记录恢复：先读实际文件核对身份，再补齐未完成项。**恢复过程不调用模型、不重新读取源文生成内容**，只使用已固定的内容。写入与登记之间可能中断，所以每类写操作都能识别自己已经写入的结果：
    - `create-note`：按产物携带的操作 ID 和对象 ID 识别（ZETTELKASTEN 7.2）。
-   - `append-section`、`add-connection`、`add-task`：追加内容带该变更项的稳定标记，沿用仓库既有的 HTML 注释格式（`<!-- tangrow:change:<id> -->`，会被 `markdown-stats.ts` 剥离、不计入字数；单行的任务和连接把标记放在行尾，`append-section` 的块内容把标记另起一行，避免破坏末尾的代码块围栏或表格）。来自速记的 `add-task` 不另写旧标记：`report-source.ts` 把任务行上的 `tangrow:change` 标记与手动处理的 `tangrow-capture` 标记同等识别为任务回执，以保留速记结果覆盖率统计。因此任务文本须以指向该速记的链接结尾（回执以标记前最后一个链接为来源），并由同一提案用列表合并的 `set-property` 把任务目标同时登记进速记的 `tangrow_capture_results` 和 `tangrow_capture_task_results`（与手动处理相同），按标记去重。落地 `add-connection` 时，`knowledge-index.ts` 的 `connectionAnnotation` 须先剥离行尾的 Tangrow HTML 注释，避免标记混入理由或破坏无理由连接的关系词解析。
+   - `append-section`、`add-connection`、`add-task`：追加内容带该变更项的稳定标记，沿用仓库既有的 HTML 注释格式（`<!-- tangrow:change:<id> -->`，会被 `markdown-stats.ts` 剥离、不计入字数；单行的任务和连接把标记放在行尾，`append-section` 的块内容把标记另起一行，避免破坏末尾的代码块围栏或表格；块内容以 HTML 块结尾时，标记前保留一个空行来结束这个 HTML 块，否则标记和笔记后面的内容都会被当成 HTML）。来自速记的 `add-task` 不另写旧标记：`report-source.ts` 把任务行上的 `tangrow:change` 标记与手动处理的 `tangrow-capture` 标记同等识别为任务回执，以保留速记结果覆盖率统计。因此任务文本须以指向该速记的链接结尾（回执以标记前最后一个链接为来源），并由同一提案用列表合并的 `set-property` 把任务目标同时登记进速记的 `tangrow_capture_results` 和 `tangrow_capture_task_results`（与手动处理相同），按标记去重。落地 `add-connection` 时，`knowledge-index.ts` 的 `connectionAnnotation` 须先剥离行尾的 Tangrow HTML 注释，避免标记混入理由或破坏无理由连接的关系词解析。
    - `set-property`：标量属性值已等于目标值，或列表属性已包含本次合并写入的项（保留既有项与顺序，见第 5 节），即视为完成。
    - `mark-processed`：`tangrow_processed_at` 已等于凭据中固定的处理时间戳（或已存在有效处理时间）即视为完成。
    - `update-managed-block`：起始标记中记录的内容摘要已等于本次内容即视为完成。
