@@ -114,6 +114,7 @@ export function createDistillCardsTask(options: DistillCardsOptions): TaskSpec<D
           'If an existing card already states the same idea, still propose the card only if it adds something, and set duplicateOf to the path of that existing card; otherwise set duplicateOf to "".',
           `Suggest up to ${MAX_CONNECTIONS} connections per card, only to existing cards in the data region, by their exact path. relation is one of supports, challenges, extends, exemplifies, contrasts, related; note is one short sentence on why.`,
           'Do not put links in the body; connections are written separately.',
+          'Write links only as [[wikilinks]] to notes in the data region. Never write reference-style links ([label]: target) or lines that start with a bracketed label followed by a colon, such as [Note]: …; footnotes like [^1]: are fine.',
           'confidence is high when the idea is clearly in the capture and well formed, medium when it needs the user\'s judgment, low when it is a guess.',
           data.notice,
           `Write titles, bodies, notes and reasons in ${language}. Reply with JSON only.`

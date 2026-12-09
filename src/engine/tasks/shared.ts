@@ -65,7 +65,8 @@ export function contextResolver(plan: Pick<ContextPlan, 'sources' | 'targets'>, 
 
 /**
  * Rewrites the links in model-written Markdown so every link points at a context note: known wikilinks are
- * rewritten to full-path links, unknown wikilinks, embeds and relative Markdown links become their plain text.
+ * rewritten to full-path links, unknown wikilinks, embeds and relative Markdown links become their plain text,
+ * and reference definitions (`[label]: target` at a line start) lose their brackets.
  * Validation would otherwise drop the whole note for one stray link (section 4 "结果校验").
  */
 export function keepContextLinks(markdown: string, resolve: (reference: string) => string | null): string {
@@ -76,7 +77,7 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
     if (!path) return label;
     return noteLink(path, label);
   });
-  return wiki.replace(/(!?)\[([^\]]*)\]\(\s*(?:<([^<>\r\n]+)>|([^)\s<>]+))(?:\s+"[^"]*")?\s*\)/gu, (match, embed: string, label: string, angled?: string, plain?: string) => {
+  const inline = wiki.replace(/(!?)\[([^\]]*)\]\(\s*(?:<([^<>\r\n]+)>|([^)\s<>]+))(?:\s+"[^"]*")?\s*\)/gu, (match, embed: string, label: string, angled?: string, plain?: string) => {
     const target = (angled ?? plain ?? '').trim();
     if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(target)) return match;
     let decoded = target;
@@ -85,6 +86,11 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
     if (!path) return label;
     return noteLink(path, label.trim() || undefined);
   });
+  // What is left that validation would still read as a link destination (it reads generously): a `](` not
+  // followed by an external address, and a line-start reference definition `[label]:` (footnotes `[^1]:` stay).
+  return inline
+    .replace(/\]\((?!\s*<?(?:[a-z][a-z\d+.-]*:|\/\/|#))/giu, '] (')
+    .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)\[(?!\^)((?:\\.|[^[\]\\\n]){1,999})\]:/gmu, '$1$2:');
 }
 
 /** `folder/title.md`, numbered `title (2).md`, … past paths that exist or are already taken in this proposal. */

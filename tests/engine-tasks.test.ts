@@ -14,7 +14,7 @@ import { createDistillCardsTask, type DistillOutput } from '../src/engine/tasks/
 import { createParaFileTask, type ParaOutput } from '../src/engine/tasks/para-file';
 import { keepContextLinks } from '../src/engine/tasks/shared';
 import type { Change, CreateNoteChange } from '../src/engine/types';
-import type { ValidationHost } from '../src/engine/validate';
+import { linkPaths, type ValidationHost } from '../src/engine/validate';
 import { getFrontMatterInfo, parseYaml, stringifyYaml } from './obsidian-mock';
 import { EngineRuntime } from '../src/engine/runtime';
 import type { ChangeSetRecord, EngineHost } from '../src/engine/types';
@@ -412,4 +412,14 @@ test('model-written links keep only context notes', () => {
   const resolve = (reference: string): string | null => reference === 'Known' ? 'Cards/Known.md' : null;
   assert.equal(keepContextLinks('[[Known]] [[Other|alias]] ![[img.png]] [x](Other.md) [y](https://example.com) [k](Known)', resolve),
     '[[Cards/Known|Known]] alias img.png x [y](https://example.com) [[Cards/Known|k]]');
+});
+
+test('reference-style definitions and stray link syntax never reach validation as links', async () => {
+  const cleaned = keepContextLinks('Intro.\n[注]: 补充说明\n> - [Ref]: ../elsewhere.md "t"\n[a](b c) and [x](https://example.com)\n[^1]: Footnote.', () => null);
+  assert.equal(cleaned, 'Intro.\n注: 补充说明\n> - Ref: ../elsewhere.md "t"\n[a] (b c) and [x](https://example.com)\n[^1]: Footnote.');
+  assert.deepEqual(linkPaths(cleaned), []);
+  const files = vault();
+  const selection = await distill(files);
+  const proposal = buildProposal(distillTask(files, selection) as TaskSpec, { cards: [card('Idea', { body: 'Body.\n[Note]: see later' })] }, selection.plan, files, { id: 'p', now: NOW });
+  assert.equal(proposal.changes.filter((change) => change.kind === 'create-note').length, 1, 'the card survives validation');
 });

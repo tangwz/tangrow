@@ -117,6 +117,7 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
           '- "task": the capture is something to do. Give the task text as title, one line. Set project to the note path of a listed project when the task clearly belongs to it, otherwise "".',
           '- "distill": the capture holds an idea worth turning into permanent cards. Nothing else is needed.',
           '- "processed": the capture needs nothing more (already done, obsolete, or a duplicate).',
+          'Write links only as [[wikilinks]] to notes in the data region. Never write reference-style links ([label]: target) or lines that start with a bracketed label followed by a colon, such as [Note]: …; footnotes like [^1]: are fine.',
           'Never invent a destination or project; if none fits a note, prefer "distill" or "processed". Fields that do not apply are "".',
           'confidence is high when the choice is clear, medium when the user should judge, low when it is a guess.',
           data.notice,
