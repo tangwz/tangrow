@@ -3,6 +3,7 @@
 
 import { CHANGE_KINDS, type Change, type ChangeKind, type Confidence, type ContextPlan, type DropReason, type DroppedChange } from './types';
 import type { CardRelation } from '../knowledge-index';
+import { readMarkdownLinkTarget } from '../markdown-links';
 
 export interface ValidationHost {
   exists(path: string): boolean;
@@ -51,6 +52,19 @@ function heading(value: unknown): value is string {
   return nonEmpty(value) && value.length <= 120 && !/[\n\r[\]()<>!`|#*_]/u.test(value);
 }
 
+/** A connection destination is exactly one note link (wikilink or relative Markdown link): not plain text, an embed or a URL. */
+function noteLink(value: unknown): value is string {
+  if (!nonEmpty(value) || /[\r\n]/u.test(value)) return false;
+  const link = value.trim();
+  return !link.startsWith('!') && readMarkdownLinkTarget(link) !== null && linkPaths(link).length === 1;
+}
+
+/** List merges add the given entries; null or empty entries would be written but could not be told apart on undo. */
+function mergeable(value: unknown): boolean {
+  const entries = Array.isArray(value) ? value : [value];
+  return entries.length > 0 && entries.every((entry) => entry !== null && entry !== undefined);
+}
+
 /** Shape check: turns model-mapped values into typed changes or null. */
 export function readChange(value: unknown): Change | null {
   if (!isRecord(value) || !isSafeId(value.id) || !nonEmpty(value.target) || !text(value.reason)) return null;
@@ -71,14 +85,14 @@ export function readChange(value: unknown): Change | null {
     case 'append-section':
       return heading(value.heading) && nonEmpty(value.text) ? { ...base, kind: 'append-section', heading: value.heading.trim(), text: value.text } : null;
     case 'add-connection':
-      return heading(value.heading) && nonEmpty(value.link) && !value.link.includes('\n') && RELATIONS.includes(value.relation as CardRelation) && text(value.note)
-        ? { ...base, kind: 'add-connection', heading: value.heading.trim(), link: value.link, relation: value.relation as CardRelation, note: value.note } : null;
+      return heading(value.heading) && noteLink(value.link) && RELATIONS.includes(value.relation as CardRelation) && text(value.note)
+        ? { ...base, kind: 'add-connection', heading: value.heading.trim(), link: value.link.trim(), relation: value.relation as CardRelation, note: value.note } : null;
     case 'add-task':
       return nonEmpty(value.text) && !value.text.includes('\n') ? { ...base, kind: 'add-task', text: value.text } : null;
     case 'update-managed-block':
       return text(value.content) ? { ...base, kind: 'update-managed-block', content: value.content } : null;
     case 'set-property':
-      return text(value.key) && value.value !== undefined
+      return text(value.key) && value.value !== undefined && (value.merge !== true || mergeable(value.value))
         ? { ...base, kind: 'set-property', key: value.key as `tangrow_${string}`, value: value.value, ...(value.merge === true ? { merge: true } : {}) } : null;
     case 'mark-processed':
       return nonEmpty(value.at) && !Number.isNaN(Date.parse(value.at)) ? { ...base, kind: 'mark-processed', at: value.at } : null;
