@@ -155,6 +155,26 @@ test('property writes save an unsaved editor first and pause when it cannot be s
   assert.equal(other.content, 'Plain\n');
 });
 
+test('a guarded property write runs only while the whole note is still what was planned', async () => {
+  const { app, host } = setup();
+  const planned = '---\ntangrow_kind: "capture"\n---\nIdea\n';
+  const file = app.vault.seedFile('Inbox/C.md', planned);
+  const same = (content: string): boolean => revisionOf(host, content) === revisionOf(host, planned);
+  assert.equal(await host.processFrontMatter('Inbox/C.md', (fields) => { fields.tangrow_processed_at = 'now'; }, same), true);
+  assert.deepEqual(host.split(file.content), { fields: { tangrow_kind: 'capture', tangrow_processed_at: 'now' }, body: 'Idea\n' });
+
+  const edited = app.vault.seedFile('Inbox/D.md', '---\ntangrow_kind: "capture"\n---\nIdea, and a new thought\n');
+  assert.equal(await host.processFrontMatter('Inbox/D.md', (fields) => { fields.tangrow_processed_at = 'now'; }, same), false);
+  assert.equal(edited.content, '---\ntangrow_kind: "capture"\n---\nIdea, and a new thought\n');
+
+  // Unsaved editor text that matches the plan is saved first, then written under the same guard.
+  const open = app.vault.seedFile('Inbox/E.md', '---\ntangrow_kind: "capture"\n---\nOld\n');
+  const view = openEditor(app, open, planned);
+  assert.equal(await host.processFrontMatter('Inbox/E.md', (fields) => { fields.tangrow_processed_at = 'now'; }, same), true);
+  assert.equal(view.saves, 1);
+  assert.deepEqual(host.split(open.content).fields, { tangrow_kind: 'capture', tangrow_processed_at: 'now' });
+});
+
 test('the host splits and serializes notes, trashes into the vault trash and creates missing folders', async () => {
   const { app, host } = setup();
   assert.deepEqual(host.split('No properties\n'), { fields: null, body: 'No properties\n' });

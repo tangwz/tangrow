@@ -163,7 +163,12 @@ export interface EngineHost {
   create(path: string, content: string): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
   replace(path: string, expected: string, next: string): Promise<boolean>;
-  processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void): Promise<void>;
+  /**
+   * Update properties through the host's properties API in one atomic step. When `unchanged` is given, the update
+   * runs only if it holds for the note's content at that moment (unsaved editor text included); returns false,
+   * writing nothing, when it does not.
+   */
+  processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void, unchanged?: (content: string) => boolean): Promise<boolean>;
   /**
    * Move to the vault trash (`.trash`), never a permanent delete, only if the file's content still equals
    * `expected` at that moment. Returns false (and leaves the file) when it changed.

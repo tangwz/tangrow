@@ -118,7 +118,7 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     return matched;
   }
 
-  async processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void): Promise<void> {
+  async processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void, unchanged?: (content: string) => boolean): Promise<boolean> {
     const file = this.file(path);
     if (!file) throw new WriteConflict();
     const state = await this.unsaved(file);
@@ -128,7 +128,24 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
       const after = await this.unsaved(file);
       if (after.view || after.disk !== state.content) throw new WriteConflict();
     }
-    await this.app.fileManager.processFrontMatter(file, update);
+    if (!unchanged) {
+      await this.app.fileManager.processFrontMatter(file, update);
+      return true;
+    }
+    // The properties API cannot see the body, so the guarded update does the same property rewrite (the whole block
+    // through `stringifyYaml`, body kept byte for byte) inside one atomic vault update that also checks the guard.
+    let written = false;
+    await this.app.vault.process(file, (content) => {
+      if (!unchanged(content) || this.views(file).some((view) => view.getViewData() !== content)) return content;
+      const info = getFrontMatterInfo(content);
+      const fields: unknown = info.exists ? parseYaml(info.frontmatter) ?? {} : {};
+      // Unreadable properties are never rewritten; the properties API refuses them too.
+      if (!isRecord(fields)) throw new WriteConflict();
+      update(fields);
+      written = true;
+      return `---\n${stringifyYaml(fields)}---\n${info.exists ? content.slice(info.contentStart) : content}`;
+    });
+    return written;
   }
 
   async trash(path: string, expected: string): Promise<boolean> {

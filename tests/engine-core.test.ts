@@ -42,10 +42,11 @@ class MemoryHost implements EngineHost {
     this.afterWrite?.(path);
     return true;
   }
-  async processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void): Promise<void> {
+  async processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void, unchanged?: (content: string) => boolean): Promise<boolean> {
     if (this.failing.delete(path)) throw new Error('disk busy');
     const content = this.files.get(path);
     if (content === undefined) throw new Error('missing');
+    if (unchanged && !unchanged(content)) return false;
     const { fields, body } = this.split(content);
     const next = { ...(fields ?? {}) };
     this.beforeFrontMatter?.(next);
@@ -54,6 +55,7 @@ class MemoryHost implements EngineHost {
     const reordered = Object.fromEntries(Object.entries(next).reverse());
     this.files.set(path, this.serialize(reordered, body));
     this.afterWrite?.(path);
+    return true;
   }
   /** Runs right before a trash takes effect, to simulate an edit racing the undo. */
   beforeTrash?: (path: string) => void;
@@ -73,7 +75,10 @@ class MemoryHost implements EngineHost {
   serialize(fields: Record<string, unknown>, body: string): string {
     return `---\n${stringifyYaml(fields)}---\n${body}`;
   }
+  /** Runs on every record save, to simulate an edit landing while the executor persists its write intent. */
+  onSave?: (record: ChangeSetRecord) => void;
   async saveRecord(record: ChangeSetRecord): Promise<void> {
+    this.onSave?.(record);
     if (this.saves++ === this.crashAtSave) throw new Error('crash');
     this.saved.push(JSON.parse(JSON.stringify(record)) as ChangeSetRecord);
   }
@@ -691,4 +696,18 @@ test('connections are written only under section titles the knowledge index read
   const result = validateChanges([connection('en', 'Connections'), connection('zh', '关联'), connection('other', 'Related ideas')], plan(host), validationHost(host));
   assert.deepEqual(result.changes.map((change) => change.id), ['en', 'zh']);
   assert.deepEqual(result.dropped.map((item) => [item.id, item.reason]), [['other', 'malformed']]);
+});
+
+test('a property write is refused when the note changed while the write intent was being saved', async () => {
+  for (const [id, edit] of [
+    ['m1', (content: string) => `${content}A new thought typed just now.\n`],
+    ['m1', (content: string) => content.replace('tangrow_kind: "capture"', 'tangrow_kind: "capture"\ntangrow_project: "[[Other]]"')]
+  ] as const) {
+    const host = new MemoryHost(INITIAL);
+    const record = prepareChangeSet(fullProposal(host), new Set([id]), { id: 'set-22', now: NOW, locale: 'en' });
+    const edited = edit(INITIAL['00-Inbox/idea.md']);
+    host.onSave = (saved) => { if (saved.items[id]?.status === 'writing') host.files.set('00-Inbox/idea.md', edited); };
+    assert.deepEqual((await applyChangeSet(record, host)).paused, [{ id, reason: 'conflict' }]);
+    assert.equal(host.files.get('00-Inbox/idea.md'), edited);
+  }
 });

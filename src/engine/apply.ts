@@ -134,13 +134,18 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
       ? asList(property.value).filter((entry, index, all) => !before.some((item) => same(item, entry)) && all.findIndex((other) => same(other, entry)) === index).map(clone)
       : undefined;
     next[property.key] = mergedValue(next[property.key], property.value, property.merge);
+    const planned = revisionOf(host, current);
     return {
       predicted: revisionOfParts(next, body, current), previous, ...(fields ? {} : { bare: true as const }), ...(added ? { added } : {}),
-      run: () => host.processFrontMatter(change.target, (latest) => {
-        // Checked inside the host's atomic update: a value changed since the revision check is never overwritten.
-        if (!matchesPrevious(latest, property.key, previous)) throw new WriteConflict();
-        latest[property.key] = mergedValue(latest[property.key], property.value, property.merge);
-      })
+      run: async () => {
+        // The whole note must still be what was checked (body and other properties too), at the moment of the
+        // host's atomic update, like the compare-and-write of body changes.
+        const written = await host.processFrontMatter(change.target, (latest) => {
+          if (!matchesPrevious(latest, property.key, previous)) throw new WriteConflict();
+          latest[property.key] = mergedValue(latest[property.key], property.value, property.merge);
+        }, (content) => revisionOf(host, content) === planned);
+        if (!written) throw new WriteConflict();
+      }
     };
   }
   const fragment = item.fragment ?? '';
@@ -400,12 +405,15 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         // The note had no properties before: drop the block entirely so the earlier text comes back.
         run = async () => { if (!await host.replace(change.target, current, parts.body)) throw new WriteConflict(); };
       } else {
-        run = () => host.processFrontMatter(change.target, (latest) => {
-          const next = restored(latest[property.key]);
-          if (!next) throw new WriteConflict();
-          if (next.value === undefined) delete latest[property.key];
-          else latest[property.key] = next.value;
-        });
+        // Undo checks only its own property, so edits elsewhere in the note do not block it.
+        run = async () => {
+          await host.processFrontMatter(change.target, (latest) => {
+            const next = restored(latest[property.key]);
+            if (!next) throw new WriteConflict();
+            if (next.value === undefined) delete latest[property.key];
+            else latest[property.key] = next.value;
+          });
+        };
       }
     } else {
       // Body insertions are found by their exact marked text, so edits elsewhere in the note do not block undo.
