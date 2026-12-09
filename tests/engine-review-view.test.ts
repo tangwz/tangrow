@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import type { TangrowEngineReview as ReviewClass, EngineReviewHost } from '../src/engine/review-view';
+import type { StoredChangeSet, StoredProposal } from '../src/engine/runs';
+import type { ApplySummary } from '../src/engine/apply';
+
+interface Options { cls?: string; text?: string; attr?: Record<string, string> }
+
+class FakeDocument { activeElement: FakeElement | null = null; }
+
+class FakeElement extends EventTarget {
+  children: FakeElement[] = [];
+  parent: FakeElement | null = null;
+  readonly classes = new Set<string>();
+  readonly attributes = new Map<string, string>();
+  dataset: Record<string, string> = {};
+  textContent = '';
+  checked = false;
+  disabled = false;
+  value = '';
+  constructor(readonly tag: string, readonly ownerDocument: FakeDocument, options: Options = {}) {
+    super();
+    options.cls?.split(' ').filter(Boolean).forEach((name) => this.classes.add(name));
+    for (const [key, value] of Object.entries(options.attr ?? {})) this.attributes.set(key, value);
+    this.textContent = options.text ?? '';
+  }
+  get tagName(): string { return this.tag.toUpperCase(); }
+  get type(): string { return this.attributes.get('type') ?? ''; }
+  createEl(tag: string, options?: Options): FakeElement {
+    const child = new FakeElement(tag, this.ownerDocument, options);
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+  createDiv(options?: Options): FakeElement { return this.createEl('div', options); }
+  createSpan(options?: Options): FakeElement { return this.createEl('span', options); }
+  prepend(child: FakeElement): void { this.children.unshift(child); }
+  empty(): void { this.children = []; }
+  addClass(name: string): void { this.classes.add(name); }
+  setAttribute(key: string, value: string): void { this.attributes.set(key, value); }
+  getAttribute(key: string): string | null { return this.attributes.get(key) ?? null; }
+  removeAttribute(key: string): void { this.attributes.delete(key); }
+  focus(): void { this.ownerDocument.activeElement = this; }
+  blur(): void { if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null; }
+  click(): void { this.dispatchEvent(new Event('click')); }
+  contains(other: FakeElement | null): boolean { return !!other && this.all().includes(other); }
+  all(): FakeElement[] { return [this, ...this.children.flatMap((child) => child.all())]; }
+  get text(): string { return [this.textContent, ...this.children.map((child) => child.text)].join(' ').replace(/\s+/gu, ' ').trim(); }
+  private matches(selector: string): boolean {
+    return selector.split(',').map((part) => part.trim()).some((part) => {
+      const attribute = /^\[([a-z-]+)="([^"]+)"\]$/u.exec(part);
+      if (attribute) return this.attributes.get(attribute[1]!) === attribute[2] || (attribute[1] === 'data-tangrow-action' && this.dataset.tangrowAction === attribute[2]);
+      const [tag, cls] = part.replace(':not([disabled])', '').split('.');
+      if (part.includes(':not([disabled])') && this.disabled) return false;
+      return (!tag || this.tag === tag) && (!cls || this.classes.has(cls));
+    });
+  }
+  querySelectorAll(selector: string): FakeElement[] { return this.all().slice(1).filter((element) => element.matches(selector)); }
+  querySelector(selector: string): FakeElement | null { return this.querySelectorAll(selector)[0] ?? null; }
+}
+
+const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const bundle = await build({
+  absWorkingDir: repository,
+  stdin: { contents: "export { TangrowEngineReview } from './src/engine/review-view'; export * from './tests/obsidian-mock';", resolveDir: repository, loader: 'ts' },
+  bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22',
+  plugins: [{ name: 'mock-obsidian', setup(builder) {
+    builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: path.join(repository, 'tests/obsidian-mock.ts') }));
+  } }]
+});
+const moduleObject: { exports: unknown } = { exports: {} };
+new Function('module', 'exports', 'require', bundle.outputFiles[0]!.text)(moduleObject, moduleObject.exports, createRequire(import.meta.url));
+const { TangrowEngineReview, notices } = moduleObject.exports as { TangrowEngineReview: typeof ReviewClass; notices: string[] };
+
+const JOURNAL = 'Journal/2026-12-09.md';
+function proposal(): StoredProposal {
+  const base = { reason: 'Worth keeping', sources: ['Notes/Idea.md'] };
+  return {
+    proposal: {
+      id: 'p', taskId: 'dev-echo', taskVersion: 1, createdAt: new Date().toISOString(), revisions: { 'Notes/Idea.md': 'r:1' }, dropped: [],
+      changes: [
+        { ...base, id: 'journal', kind: 'create-note', target: JOURNAL, objectId: 'j', fields: {}, body: '# Today\n', confidence: 'high' },
+        { ...base, id: 'echo', kind: 'append-section', target: JOURNAL, heading: 'Echo', text: 'Echoed.', confidence: 'high', dependsOn: 'journal', requires: ['journal'] },
+        { ...base, id: 'prop', kind: 'set-property', target: 'Notes/Idea.md', key: 'tangrow_project', value: '[[P]]', confidence: 'high' }
+      ]
+    },
+    sources: [{ path: 'Notes/Idea.md', revision: 'r:1' }],
+    usage: { input: 1200, output: 300 },
+    todayJournal: JOURNAL
+  };
+}
+
+function setup(canUse = true) {
+  const document = new FakeDocument();
+  const root = new FakeElement('div', document);
+  let current: StoredProposal | undefined = proposal();
+  const applied: Array<Set<string>> = [];
+  const listeners = new Set<() => void>();
+  let detached = 0;
+  let changeSet: StoredChangeSet | undefined;
+  const engine = {
+    working: false,
+    proposals: () => current ? [structuredClone(current)] : [],
+    proposal: (id: string) => current?.proposal.id === id ? structuredClone(current) : undefined,
+    expired: () => false,
+    usage: () => ({ month: '2026-12', input: 5000, output: 1000 }),
+    changeSets: () => changeSet ? [changeSet] : [],
+    changeSet: () => changeSet,
+    ownDevice: () => true,
+    undoable: () => changeSet?.record.state === 'applied',
+    staleTargets: async () => new Set<string>(),
+    whenIdle: async () => {},
+    edit: async () => {},
+    dismiss: async () => { current = undefined; },
+    undo: async () => { changeSet!.record.state = 'undone'; return { undone: ['echo', 'journal'], skipped: [] }; },
+    apply: async (_id: string, selected: Set<string>) => {
+      applied.push(new Set(selected));
+      const summary: ApplySummary = { done: ['journal'], paused: [{ id: 'echo', reason: 'conflict' }] };
+      changeSet = { device: 'd', proposalId: 'p', record: {
+        version: 1, id: 'cs', taskId: 'dev-echo', taskVersion: 1, appliedAt: new Date().toISOString(), state: 'applied', broken: [], chain: {},
+        changes: proposal().proposal.changes.slice(0, 2), items: { journal: { status: 'done' }, echo: { status: 'paused', pause: 'conflict' } }
+      } };
+      current = undefined;
+      return { changeSetId: 'cs', summary };
+    }
+  };
+  const host = {
+    app: {}, settings: { language: 'en' as const }, engine, access: { canUse: () => canUse },
+    engineHost: { read: async () => null, split: (content: string) => ({ fields: null, body: content }) },
+    requireAccess: () => canUse,
+    openNote: async () => {},
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); }
+  } as unknown as EngineReviewHost;
+  const view = new TangrowEngineReview({} as never, host);
+  Object.assign(view, {
+    contentEl: root,
+    leaf: { detach: () => { detached++; } },
+    registerDomEvent: (element: FakeElement, type: string, callback: (event: Event) => void) => element.addEventListener(type, callback)
+  });
+  return { view, root, document, applied, detached: () => detached };
+}
+
+function key(target: FakeElement, name: string, extra: Partial<KeyboardEvent> = {}): void {
+  const event = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: name, isComposing: false, keyCode: 0, metaKey: false, ctrlKey: false, altKey: false, ...extra });
+  Object.defineProperty(event, 'target', { value: target });
+  // The view listens on its content element; events from inner controls bubble there.
+  (target.parent ? rootOf(target) : target).dispatchEvent(event);
+}
+function rootOf(element: FakeElement): FakeElement { let node = element; while (node.parent) node = node.parent; return node; }
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test('the review shows scale, usage and groups, and checks by risk with dependency linkage', async () => {
+  const { view, root } = setup();
+  await view.onOpen();
+  await settle();
+  assert.match(root.text, /Proposals to confirm/u);
+  assert.match(root.text, /Create 1 · modify 0/u);
+  assert.match(root.text, /This run · 1,200 in, 300 out tokens/u);
+  assert.match(root.text, /This month · 6,000 tokens/u);
+  assert.match(root.text, /Needs your call/u);
+  const boxes = () => root.querySelectorAll('input.tangrow-engine-check');
+  assert.deepEqual(boxes().map((box) => [box.dataset.changeId, box.checked]), [['journal', true], ['echo', true], ['prop', false]]);
+  assert.match(root.text, /New section “Echo” at the end/u, 'appends into a new note preview against its proposed body');
+
+  // Unchecking the new Journal unchecks the append that needs it; checking the append brings the Journal back.
+  const journal = boxes()[0]!;
+  journal.checked = false;
+  journal.dispatchEvent(new Event('change'));
+  assert.deepEqual(boxes().map((box) => box.checked), [false, false, false]);
+  const echo = boxes()[1]!;
+  echo.checked = true;
+  echo.dispatchEvent(new Event('change'));
+  assert.deepEqual(boxes().map((box) => box.checked), [true, true, false]);
+  assert.match(root.text, /Create 1 · modify 0/u);
+});
+
+test('keyboard: J/K move between items, E edits, Esc closes the view and keeps the proposal', async () => {
+  const { view, root, document, detached } = setup();
+  await view.onOpen();
+  await settle();
+  key(root, 'j');
+  const boxes = root.querySelectorAll('input.tangrow-engine-check');
+  assert.equal(document.activeElement, boxes[0]);
+  key(boxes[0]!, 'j');
+  assert.equal(document.activeElement, boxes[1]);
+  key(boxes[1]!, 'k');
+  assert.equal(document.activeElement, boxes[0]);
+  // IME composition never triggers shortcuts.
+  key(boxes[0]!, 'j', { isComposing: true });
+  assert.equal(document.activeElement, boxes[0]);
+  key(boxes[0]!, 'e');
+  assert.ok(root.querySelector('textarea'), 'the new note opens for editing');
+  key(root, 'Escape');
+  assert.equal(detached(), 1);
+});
+
+test('applying shows done and paused items with "Undo these changes"', async () => {
+  const { view, root, applied } = setup();
+  await view.onOpen();
+  await settle();
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied.map((set) => [...set].sort()), [['echo', 'journal']]);
+  assert.match(root.text, /Applied 1, paused 1\./u);
+  assert.match(root.text, /Append to section · 2026-12-09 — The note changed after the proposal was made\./u);
+  assert.equal(notices.at(-1), 'Applied 1, paused 1.');
+  const undo = root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === 'Undo these changes');
+  assert.ok(undo);
+  undo.click();
+  await settle();
+  assert.match(root.text, /Undone · 2/u);
+});
+
+test('without access the review stays readable but apply asks for activation', async () => {
+  const { view, root, applied } = setup(false);
+  await view.onOpen();
+  await settle();
+  assert.match(root.text, /Activate Tangrow to apply proposals\. Undo and recovery stay available\./u);
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, []);
+});

@@ -1,0 +1,188 @@
+// Engine run records (docs/AI-ENGINE.md sections 4, 6 and 7): pending proposals and change set credentials,
+// kept in plugin data under their own version. Anything malformed is dropped entry by entry.
+
+import { UNDO_WINDOW_MS } from './apply';
+import { readChangeSetRecord } from './record';
+import { readChange } from './validate';
+import type { ProviderUsage } from './providers/types';
+import type { ChangeSetRecord, ContextSource, DropReason, DroppedChange, Proposal } from './types';
+
+export const ENGINE_RUNS_VERSION = 1;
+/** Proposals older than this are expired as a whole and can only be regenerated (section 6, item 6). */
+export const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Expired proposals stay visible for a while so the user sees what lapsed, then are cleaned up. */
+export const PROPOSAL_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+export const MAX_CHANGE_SETS = 50;
+
+export interface StoredProposal {
+  proposal: Proposal;
+  /** Notes that were sent, with the instruction-like text flag (section 9.4). */
+  sources: ContextSource[];
+  usage: ProviderUsage | null;
+  /** Today's Journal at run time; appends there are low risk. */
+  todayJournal?: string;
+}
+
+export interface StoredChangeSet {
+  /** Device that applied it: only that device resumes or undoes it (section 7, step 5). */
+  device: string;
+  proposalId: string;
+  record: ChangeSetRecord;
+}
+
+export interface EngineUsage { month: string; input: number; output: number }
+
+export interface EngineRuns {
+  version: typeof ENGINE_RUNS_VERSION;
+  proposals: StoredProposal[];
+  changeSets: StoredChangeSet[];
+  usage: EngineUsage;
+}
+
+const DROP_REASONS: readonly DropReason[] = [
+  'malformed', 'kind-not-allowed', 'property-not-allowed', 'target-outside-context', 'create-outside-folder',
+  'create-exists', 'duplicate-target', 'source-outside-context', 'link-outside-context', 'duplicate-id'
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+function count(value: unknown): number { return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0; }
+
+export function monthKey(now: number): string {
+  const date = new Date(now);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function emptyRuns(now: number): EngineRuns {
+  return { version: ENGINE_RUNS_VERSION, proposals: [], changeSets: [], usage: { month: monthKey(now), input: 0, output: 0 } };
+}
+
+export function readProposal(value: unknown): Proposal | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id || typeof value.taskId !== 'string' || typeof value.taskVersion !== 'number') return null;
+  if (typeof value.createdAt !== 'string' || Number.isNaN(Date.parse(value.createdAt))) return null;
+  if (!Array.isArray(value.changes) || !isRecord(value.revisions) || !Array.isArray(value.dropped)) return null;
+  const changes = value.changes.map(readChange);
+  if (changes.some((change) => change === null)) return null;
+  const revisions: Record<string, string | null> = {};
+  for (const [path, revision] of Object.entries(value.revisions)) {
+    if (revision !== null && typeof revision !== 'string') return null;
+    revisions[path] = revision;
+  }
+  const dropped: DroppedChange[] = [];
+  for (const entry of value.dropped) {
+    if (!isRecord(entry) || typeof entry.id !== 'string' || typeof entry.kind !== 'string' || !DROP_REASONS.includes(entry.reason as DropReason)) return null;
+    dropped.push({ id: entry.id, kind: entry.kind, reason: entry.reason as DropReason });
+  }
+  return {
+    id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, createdAt: value.createdAt,
+    changes: changes as Proposal['changes'], revisions, dropped
+  };
+}
+
+function readSources(value: unknown): ContextSource[] | null {
+  if (!Array.isArray(value)) return null;
+  const sources: ContextSource[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.path !== 'string' || (entry.revision !== null && typeof entry.revision !== 'string')) return null;
+    sources.push({ path: entry.path, revision: entry.revision as string | null, ...(entry.suspicious === true ? { suspicious: true } : {}) });
+  }
+  return sources;
+}
+
+function readStoredProposal(value: unknown): StoredProposal | null {
+  if (!isRecord(value)) return null;
+  const proposal = readProposal(value.proposal);
+  const sources = readSources(value.sources);
+  if (!proposal || !sources) return null;
+  const usage = isRecord(value.usage) ? { input: count(value.usage.input), output: count(value.usage.output) } : null;
+  return { proposal, sources, usage, ...(typeof value.todayJournal === 'string' ? { todayJournal: value.todayJournal } : {}) };
+}
+
+function readStoredChangeSet(value: unknown): StoredChangeSet | null {
+  if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
+  const record = readChangeSetRecord(value.record);
+  return record ? { device: value.device, proposalId: value.proposalId, record } : null;
+}
+
+/** Reads stored runs; a record that cannot be read whole is dropped, never half-used for writes. */
+export function readEngineRuns(value: unknown, now: number): EngineRuns {
+  const runs = emptyRuns(now);
+  if (!isRecord(value) || value.version !== ENGINE_RUNS_VERSION) return runs;
+  if (Array.isArray(value.proposals)) {
+    for (const entry of value.proposals) {
+      const stored = readStoredProposal(entry);
+      if (stored && !runs.proposals.some((item) => item.proposal.id === stored.proposal.id)) runs.proposals.push(stored);
+    }
+  }
+  if (Array.isArray(value.changeSets)) {
+    for (const entry of value.changeSets) {
+      const stored = readStoredChangeSet(entry);
+      if (stored && !runs.changeSets.some((item) => item.record.id === stored.record.id)) runs.changeSets.push(stored);
+    }
+  }
+  if (isRecord(value.usage) && value.usage.month === runs.usage.month) {
+    runs.usage = { month: runs.usage.month, input: count(value.usage.input), output: count(value.usage.output) };
+  }
+  return pruneRuns(runs, now);
+}
+
+export function proposalExpired(proposal: Pick<Proposal, 'createdAt'>, now: number): boolean {
+  const created = Date.parse(proposal.createdAt);
+  return !Number.isFinite(created) || now - created > PROPOSAL_TTL_MS;
+}
+
+export function changeSetFinished(record: ChangeSetRecord): boolean {
+  return record.state === 'applied' || record.state === 'undone';
+}
+
+/**
+ * Drops lapsed entries. Change sets still being applied or undone are always kept: they are recovery credentials.
+ * Finished ones are kept for the undo window only.
+ */
+export function pruneRuns(runs: EngineRuns, now: number): EngineRuns {
+  const proposals = runs.proposals.filter((entry) => {
+    const created = Date.parse(entry.proposal.createdAt);
+    return Number.isFinite(created) && now - created <= PROPOSAL_KEEP_MS;
+  });
+  const active = runs.changeSets.filter((entry) => !changeSetFinished(entry.record));
+  const finished = runs.changeSets.filter((entry) => {
+    if (!changeSetFinished(entry.record)) return false;
+    const applied = Date.parse(entry.record.appliedAt);
+    return Number.isFinite(applied) && now - applied <= UNDO_WINDOW_MS;
+  }).slice(-Math.max(0, MAX_CHANGE_SETS - active.length));
+  const keep = new Set([...active, ...finished]);
+  const usage = runs.usage.month === monthKey(now) ? runs.usage : { month: monthKey(now), input: 0, output: 0 };
+  return { version: ENGINE_RUNS_VERSION, proposals, changeSets: runs.changeSets.filter((entry) => keep.has(entry)), usage };
+}
+
+/**
+ * Once a change set has finished, keep only what undo needs (section 7, step 4): created note bodies and
+ * properties and the rendered fragments are dropped; undo matches revisions and the exact inserted text.
+ */
+export function compactRecord(record: ChangeSetRecord): ChangeSetRecord {
+  if (!changeSetFinished(record)) return record;
+  const changes = record.changes.map((change) => change.kind === 'create-note' ? { ...change, fields: {}, body: '' } : change);
+  const items = Object.fromEntries(Object.entries(record.items).map(([id, item]) => {
+    const { fragment: _fragment, ...rest } = item;
+    return [id, rest];
+  }));
+  return { ...record, changes, items };
+}
+
+/**
+ * What stays in a proposal after part of it was applied: changes that were not applied and do not depend on
+ * a creation that was. Returns null when nothing is left.
+ */
+export function remainingProposal(stored: StoredProposal, applied: ReadonlySet<string>): StoredProposal | null {
+  const left = stored.proposal.changes.filter((change) => !applied.has(change.id)
+    && !(change.requires ?? []).some((id) => applied.has(id)));
+  return left.length ? { ...stored, proposal: { ...stored.proposal, changes: left } } : null;
+}
+
+export function addUsage(runs: EngineRuns, usage: ProviderUsage, now: number): void {
+  const month = monthKey(now);
+  if (runs.usage.month !== month) runs.usage = { month, input: 0, output: 0 };
+  runs.usage.input += count(usage.input);
+  runs.usage.output += count(usage.output);
+}
