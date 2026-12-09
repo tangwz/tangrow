@@ -284,8 +284,10 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     await host.saveRecord(record);
     try { await plan.run(); }
     catch (error) {
-      const latest = await host.read(change.target);
-      if (!alreadyApplied(host, record, change, latest) || revisionOf(host, latest) !== item.predicted) {
+      // A conflict is raised only when nothing was written. Any other failure may come after the write landed:
+      // a write that can be recognized counts as done (an edit since then breaks the chain below, as in recovery),
+      // so it keeps its undo information instead of being paused as an error.
+      if (error instanceof Conflict || !alreadyApplied(host, record, change, await host.read(change.target))) {
         await pause(error instanceof Conflict ? 'conflict' : 'error');
         continue;
       }

@@ -35,11 +35,14 @@ class MemoryHost implements EngineHost {
   }
   /** Paths whose next write fails with a transient error. */
   failing = new Set<string>();
+  /** Paths whose next write lands and then reports an error, as a host can after a lost connection. */
+  failingAfterWrite = new Set<string>();
   async replace(path: string, expected: string, next: string): Promise<boolean> {
     if (this.failing.delete(path)) throw new Error('disk busy');
     if (this.files.get(path) !== expected) return false;
     this.files.set(path, next);
     this.afterWrite?.(path);
+    if (this.failingAfterWrite.delete(path)) throw new Error('connection lost');
     return true;
   }
   async processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void, unchanged?: (content: string) => boolean): Promise<boolean> {
@@ -710,4 +713,45 @@ test('a property write is refused when the note changed while the write intent w
     assert.deepEqual((await applyChangeSet(record, host)).paused, [{ id, reason: 'conflict' }]);
     assert.equal(host.files.get('00-Inbox/idea.md'), edited);
   }
+});
+
+test('sections end at Setext headings too, and a Setext section can be appended to', () => {
+  const check = (body: string, heading: string, expected: string): void => {
+    const { body: next, inserted } = appendToSection(body, heading, 'X');
+    assert.equal(next, expected);
+    assert.equal(removeInserted(next, inserted), body);
+  };
+  check('## Review\n\nA\n\nOther\n---\n\nB\n', 'Review', '## Review\n\nA\nX\n\nOther\n---\n\nB\n');
+  check('## Review\n\nA\n\nTwo line\nheading\n===\n\nB\n', 'Review', '## Review\n\nA\nX\n\nTwo line\nheading\n===\n\nB\n');
+  check('Review\n======\n\nA\n\nLog\n===\n', 'Review', 'Review\n======\n\nA\nX\n\nLog\n===\n');
+  check('Review\n------\n\n## Log\n', 'Review', 'Review\n------\nX\n\n## Log\n');
+  // A thematic break, or `---` after a list item, is not a heading.
+  check('## Review\n\nA\n\n---\n\nB\n', 'Review', '## Review\n\nA\n\n---\n\nB\nX\n');
+  check('## Review\n\n- a\n---\nB\n', 'Review', '## Review\n\n- a\n---\nB\nX\n');
+  // Continuation lines of a list item or quote, lazy or indented, are not a Setext heading's text either.
+  check('## Review\n\n- a\n  continuation\n---\nB\n', 'Review', '## Review\n\n- a\n  continuation\n---\nB\nX\n');
+  check('## Review\n\n> quote\nlazy\n---\n', 'Review', '## Review\n\n> quote\nlazy\n---\nX\n');
+  check('## Review\n\n- a\n\n  more\n---\n', 'Review', '## Review\n\n- a\n\n  more\n---\nX\n');
+  // After a blank line, unindented text leaves the list and can be a heading again.
+  check('## Review\n\n- a\n\nOther\n---\n', 'Review', '## Review\n\n- a\nX\n\nOther\n---\n');
+  // A comment line (such as an engine change marker) or an HTML block ends the paragraph before it.
+  check('## Review\n\nA\n<!-- comment -->\nOther\n---\n', 'Review', '## Review\n\nA\n<!-- comment -->\nX\n\nOther\n---\n');
+  check('## Review\n\nA\n%% note %%\nOther\n---\n', 'Review', '## Review\n\nA\n%% note %%\nX\n\nOther\n---\n');
+  // Markdown headings inside an HTML block are raw HTML, not sections.
+  check('## Review\n\nA\n\n<div>\n## Log\n</div>\n\n## Log\n', 'Log', '## Review\n\nA\n\n<div>\n## Log\n</div>\n\n## Log\nX\n');
+  check('## Review\n\n<pre>\n\n## Log\n</pre>\n\nB\n', 'Review', '## Review\n\n<pre>\n\n## Log\n</pre>\n\nB\nX\n');
+});
+
+test('a write that lands before the host reports an error is kept as done, with its undo information', async () => {
+  const host = new MemoryHost(INITIAL);
+  const record = prepareChangeSet(fullProposal(host), new Set(['t1']), { id: 'set-23', now: NOW, locale: 'en' });
+  host.failingAfterWrite.add('Tasks.md');
+  host.afterWrite = (path) => { if (path === 'Tasks.md') host.files.set(path, `${host.files.get(path)!}- [ ] typed by the user\n`); };
+  const result = await applyChangeSet(record, host);
+  assert.deepEqual([result.done, result.paused], [['t1'], []]);
+  assert.deepEqual(record.broken, ['Tasks.md']);
+  host.afterWrite = undefined;
+  const undone = await undoChangeSet(record, host, Date.parse(NOW) + 1000);
+  assert.deepEqual(undone.undone, ['t1']);
+  assert.equal(host.files.get('Tasks.md'), `${INITIAL['Tasks.md']}- [ ] typed by the user\n`);
 });
