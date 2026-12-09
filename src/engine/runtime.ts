@@ -46,6 +46,7 @@ export class EngineRuntime {
   private runs: EngineRuns;
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
+  private running = 0;
 
   constructor(private readonly deps: EngineRuntimeDeps) {
     this.runs = emptyRuns(deps.now());
@@ -55,7 +56,7 @@ export class EngineRuntime {
   toJSON(): EngineRuns { return clone(pruneRuns(this.runs, this.deps.now())); }
 
   /** True while a run, apply, undo or recovery is in progress. */
-  get working(): boolean { return this.busy > 0; }
+  get working(): boolean { return this.busy > 0 || this.running > 0; }
 
   proposals(): StoredProposal[] { return this.runs.proposals.map(clone); }
   proposal(id: string): StoredProposal | undefined {
@@ -105,15 +106,25 @@ export class EngineRuntime {
     await this.deps.persist();
   }
 
-  /** Runs a task and keeps its proposal for review. Needs access; never writes notes. */
-  run(input: RunInput): Promise<StoredProposal | null> {
-    return this.gated(async () => {
-      const prompt = input.task.buildPrompt(input.plan, this.deps.locale());
-      const result = await input.provider.generate({
+  /**
+   * Runs a task and keeps its proposal for review. Needs access; never writes notes. The model request runs
+   * outside the queue so a slow reply never holds up an apply, undo or recovery.
+   */
+  async run(input: RunInput): Promise<StoredProposal | null> {
+    this.requireAccess();
+    const prompt = input.task.buildPrompt(input.plan, this.deps.locale());
+    this.running++;
+    this.deps.notify();
+    let result: Awaited<ReturnType<RunInput['provider']['generate']>>;
+    try {
+      result = await input.provider.generate({
         system: prompt.system, messages: prompt.messages, schema: prompt.schema, maxTokens: prompt.maxTokens,
         signal: input.signal ?? new AbortController().signal
       });
+    } finally { this.running--; this.deps.notify(); }
+    return this.exclusive(async () => {
       const now = this.deps.now();
+      // Usage is the user's cost even if access lapsed during the request; the proposal is kept either way.
       addUsage(this.runs, result.usage, now);
       const proposal = buildProposal(input.task, result.json, input.plan, this.deps.host, { id: this.deps.id(), now: new Date(now).toISOString() });
       const stored: StoredProposal = {

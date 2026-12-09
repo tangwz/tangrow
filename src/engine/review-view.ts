@@ -128,6 +128,7 @@ export class TangrowEngineReview extends ItemView {
   private loaded: string | null = null;
   private loadGeneration = 0;
   private deferred = false;
+  private rendered = '';
   private unsubscribe?: () => void;
   private root?: HTMLElement;
 
@@ -156,7 +157,8 @@ export class TangrowEngineReview extends ItemView {
     this.contentEl.addClass('tangrow-engine-review');
     this.root = this.contentEl;
     this.registerDomEvent(this.contentEl, 'keydown', (event) => this.onKey(event));
-    this.unsubscribe = this.host.subscribe(() => this.render());
+    // The plugin refreshes views for any vault change; rebuild only when engine state did change.
+    this.unsubscribe = this.host.subscribe(() => { if (this.signature() !== this.rendered) this.render(); });
     this.render();
   }
 
@@ -211,13 +213,29 @@ export class TangrowEngineReview extends ItemView {
     return !!this.editing && isTextField(active) && this.contentEl.contains(active);
   }
 
+  private signature(): string {
+    const engine = this.host.engine;
+    return JSON.stringify([engine.proposals().map((entry) => entry.proposal), engine.changeSets().map((entry) => entry.record),
+      engine.working, this.host.access.canUse(), this.host.settings.language]);
+  }
+
   render(): void {
     const root = this.root;
     if (!root) return;
     // Never rebuild an edit field under the user's cursor or an IME composition; render once they leave it.
     if (this.editingFocused()) { this.deferred = true; return; }
     this.deferred = false;
+    this.rendered = this.signature();
+    const active = this.contentEl.ownerDocument?.activeElement as HTMLElement | null | undefined;
+    const focusedChange = active && this.contentEl.contains(active) ? active.dataset?.changeId : undefined;
+    const scroll = root.scrollTop;
     root.empty();
+    this.build(root);
+    root.scrollTop = scroll;
+    if (focusedChange) this.focusChange(focusedChange);
+  }
+
+  private build(root: HTMLElement): void {
     const stored = this.current();
     const fingerprint = stored ? JSON.stringify(stored.proposal.changes) : null;
     if (stored && this.loaded !== fingerprint) {
@@ -284,7 +302,7 @@ export class TangrowEngineReview extends ItemView {
 
     const footer = root.createDiv({ cls: 'tangrow-engine-footer' });
     const apply = this.ui.button(footer, 'Apply checked', () => this.apply(stored), {
-      icon: 'check', level: 'primary', disabled: expired || selected.size === 0 || this.host.engine.working
+      icon: 'check', level: 'primary', disabled: expired || selected.size === 0
     });
     apply.dataset.tangrowAction = 'engine-apply';
     this.ui.button(footer, 'Dismiss proposal', async () => {

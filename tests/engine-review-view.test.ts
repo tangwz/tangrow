@@ -141,7 +141,7 @@ function setup(canUse = true) {
     leaf: { detach: () => { detached++; } },
     registerDomEvent: (element: FakeElement, type: string, callback: (event: Event) => void) => element.addEventListener(type, callback)
   });
-  return { view, root, document, applied, detached: () => detached };
+  return { view, root, document, applied, detached: () => detached, notify: () => listeners.forEach((listener) => listener()) };
 }
 
 function key(target: FakeElement, name: string, extra: Partial<KeyboardEvent> = {}): void {
@@ -179,12 +179,15 @@ test('the review shows scale, usage and groups, and checks by risk with dependen
 });
 
 test('keyboard: J/K move between items, E edits, Esc closes the view and keeps the proposal', async () => {
-  const { view, root, document, detached } = setup();
+  const { view, root, document, detached, notify } = setup();
   await view.onOpen();
   await settle();
   key(root, 'j');
   const boxes = root.querySelectorAll('input.tangrow-engine-check');
   assert.equal(document.activeElement, boxes[0]);
+  // Unrelated plugin refreshes leave the list, and the keyboard focus in it, alone.
+  notify();
+  assert.equal(root.querySelectorAll('input.tangrow-engine-check')[0], boxes[0]);
   key(boxes[0]!, 'j');
   assert.equal(document.activeElement, boxes[1]);
   key(boxes[1]!, 'k');
