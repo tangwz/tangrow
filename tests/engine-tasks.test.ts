@@ -280,6 +280,29 @@ test('filing under a standalone area note links the new note as its member', asy
   assert.deepEqual(run({ action: 'note', title: 'Budget', destination: '30-Area' }), [], 'the shared folder does not say which area');
 });
 
+test('a task applied on its own lets its receipts be applied in a later batch', async () => {
+  const files = vault();
+  const { selection, task } = await para(files);
+  let n = 0;
+  const runtime: EngineRuntime = new EngineRuntime({
+    host: files, persist: async () => undefined, canUse: () => true, device: () => 'd', now: () => Date.parse(NOW),
+    id: () => `id${++n}`, locale: () => 'en', notify: () => undefined
+  });
+  files.saveRecord = (record) => runtime.saveRecord(record);
+  const provider = { id: 'fake', generate: async () => ({ json: { items: [item({ action: 'task', title: 'Write it', confidence: 'medium' })] }, text: '', usage: { input: 1, output: 1 } }) };
+  const stored = (await runtime.run({ task: task as TaskSpec, plan: selection.plan, provider: provider as never }))!;
+  await runtime.apply(stored.proposal.id, new Set(['task-1']));
+  const rest = runtime.proposal(stored.proposal.id)!;
+  assert.deepEqual(rest.proposal.changes.map((change) => change.id), ['result-1', 'task-result-1', 'processed-1']);
+  assert.equal(rest.hints, undefined, 'the written task satisfies its companions');
+  const second = await runtime.apply(stored.proposal.id, new Set(rest.proposal.changes.map((change) => change.id)));
+  assert.equal(second.summary.paused.length, 0);
+  const capture = split(files.files.get(CAPTURE)!).fields!;
+  assert.deepEqual(capture.tangrow_capture_task_results, ['[[10-Life/Tasks]]']);
+  assert.equal(capture.tangrow_processed_at, NOW);
+  assert.equal(runtime.proposal(stored.proposal.id), undefined);
+});
+
 test('a folder shared by several projects is still a valid note destination', async () => {
   const files = vault();
   files.files.set('20-Project/Beta.md', '# Beta\n');

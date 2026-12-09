@@ -235,8 +235,21 @@ export function settleProposal(stored: StoredProposal, record: ChangeSetRecord):
   for (const [path, revision] of Object.entries(record.chain)) {
     if (revision !== null && !record.broken.includes(path)) revisions[path] = revision;
   }
+  // Companions from hints (a receipt needing its task) follow the same rule: one written in this change set is
+  // satisfied, one that ran without finishing takes the change out.
+  const ran = new Set(record.changes.map((change) => change.id));
+  const hints: Record<string, ChangeHint> = {};
+  const unmet = new Set<string>();
+  for (const [id, hint] of Object.entries(stored.hints ?? {})) {
+    const needs = (hint.needs ?? []).filter((need) => !(ran.has(need) && record.items[need]?.status === 'done'));
+    if ((hint.needs ?? []).some((need) => ran.has(need) && record.items[need]?.status !== 'done')) unmet.add(id);
+    const next: ChangeHint = { ...hint };
+    if (needs.length) next.needs = needs; else delete next.needs;
+    if (next.duplicateOf?.length || next.needs?.length) hints[id] = next;
+  }
   let changes = stored.proposal.changes.flatMap((change) => {
     const requires = change.requires ?? [];
+    if (unmet.has(change.id)) return [];
     if (requires.some((id) => created.has(id) && !createdOk(id))) return [];
     const left = requires.filter((id) => !created.has(id));
     const next = { ...change };
@@ -251,7 +264,17 @@ export function settleProposal(stored: StoredProposal, record: ChangeSetRecord):
     changed = kept.length !== changes.length;
     changes = kept;
   }
-  const next = { ...stored, proposal: { ...stored.proposal, changes, revisions } };
+  // Hint companions still pending must stay in the proposal; otherwise the change cannot run any more.
+  for (let changed = true; changed;) {
+    const ids = new Set(changes.map((change) => change.id));
+    const kept = changes.filter((change) => (hints[change.id]?.needs ?? []).every((id) => ids.has(id)));
+    changed = kept.length !== changes.length;
+    changes = kept;
+  }
+  const left = new Set(changes.map((change) => change.id));
+  for (const id of Object.keys(hints)) if (!left.has(id)) delete hints[id];
+  const { hints: _old, ...rest } = stored;
+  const next: StoredProposal = { ...rest, ...(Object.keys(hints).length ? { hints } : {}), proposal: { ...stored.proposal, changes, revisions } };
   return proposalOpen(next) ? next : null;
 }
 
