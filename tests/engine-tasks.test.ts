@@ -32,13 +32,15 @@ class Vault implements ContextReader, ValidationHost, EngineHost {
     this.files.set(path, next);
     return true;
   }
-  async processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void): Promise<void> {
+  async processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void, unchanged?: (content: string) => boolean): Promise<boolean> {
     const content = this.files.get(path);
     if (content === undefined) throw new Error('missing');
+    if (unchanged && !unchanged(content)) return false;
     const { fields, body } = this.split(content);
     const next = { ...(fields ?? {}) };
     update(next);
     this.files.set(path, this.serialize(next, body));
+    return true;
   }
   async trash(path: string, expected: string): Promise<boolean> { if (this.files.get(path) !== expected) return false; this.files.delete(path); return true; }
   serialize(fields: Record<string, unknown>, body: string): string { return `---\n${stringifyYaml(fields)}---\n${body}`; }
