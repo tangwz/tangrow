@@ -33,7 +33,8 @@ export function connectionLine(change: Pick<AddConnectionChange, 'link' | 'relat
   return `- ${change.link} — ${label}${note ? `${separator}${note}` : ''}`;
 }
 
-interface Heading { line: number; level: number; text: string }
+/** A heading from `line` to `end` (a Setext heading spans its text lines and underline). */
+interface Heading { line: number; end: number; level: number; text: string }
 interface OpenComment { kind: '<!--' | '%%'; from: number }
 
 /** Comment state after `line`: HTML comments and Obsidian `%%` comments hide what they contain, across lines too. */
@@ -60,6 +61,11 @@ function commentAfter(line: string, open: OpenComment | null, index: number): Op
   }
 }
 
+/** HTML blocks that run to the next blank line (CommonMark type 6); Markdown headings inside them are raw HTML. */
+const HTML_BLOCK = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t>]|\/>|$)/iu;
+/** HTML blocks that run to their closing tag (CommonMark type 1). */
+const RAW_HTML_BLOCK = /^ {0,3}<(pre|script|style|textarea)(?:[ \t>]|$)/iu;
+
 /**
  * Visible headings (outside code fences and comments), and the line where a fence or comment that never closes
  * begins: anything appended after that line would be hidden in it.
@@ -68,8 +74,24 @@ function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number
   const found: Heading[] = [];
   let fence: { marker: string; from: number } | null = null;
   let comment: OpenComment | null = null;
+  // The paragraph a Setext underline (`===` or `---`) would turn into a heading.
+  let paragraph: { start: number; text: string[] } | null = null;
+  // Inside a list item or block quote: its lines, lazy or indented continuations included, never form a top-level
+  // Setext heading. It ends at a line after a blank line that is not indented, or at an ATX heading.
+  let container = false;
+  let afterBlank = false;
+  // An HTML block in progress: ends at a blank line, or at the named closing tag.
+  let html: 'blank' | string | null = null;
+  const visible = (text: string): string => text.replace(/<!--.*?-->|%%.*?%%/gu, '').replace(/(?:<!--|%%).*$/u, '').trim();
   lines.forEach((line, index) => {
-    if (comment) { comment = commentAfter(line, comment, index); return; }
+    if (comment) { comment = commentAfter(line, comment, index); paragraph = null; return; }
+    if (html) {
+      if (html === 'blank' ? !line.trim() : line.toLowerCase().includes(`</${html}>`)) html = null;
+      paragraph = null;
+      afterBlank = !line.trim();
+      return;
+    }
+    if (!fence && !line.trim()) { paragraph = null; afterBlank = true; return; }
     const fenceMatch = /^\s{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
     if (fence) {
       // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block.
@@ -77,11 +99,52 @@ function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number
       return;
     }
     // A backtick fence's info string cannot contain backticks; such a line is ordinary text.
-    if (fenceMatch && (fenceMatch[1]![0] !== '`' || !fenceMatch[2]!.includes('`'))) { fence = { marker: fenceMatch[1]!, from: index }; return; }
-    const match = /^(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
-    const text = match?.[2]!.replace(/<!--.*?-->|%%.*?%%/gu, '').replace(/(?:<!--|%%).*$/u, '').trim();
-    if (match && text) found.push({ line: index, level: match[1]!.length, text });
+    if (fenceMatch && (fenceMatch[1]![0] !== '`' || !fenceMatch[2]!.includes('`'))) { fence = { marker: fenceMatch[1]!, from: index }; paragraph = null; return; }
+    // Comment lines and HTML blocks interrupt a paragraph, so the text before them is never a Setext heading's.
+    const raw = RAW_HTML_BLOCK.exec(line);
+    if (raw || HTML_BLOCK.test(line)) {
+      html = raw ? (line.toLowerCase().includes(`</${raw[1]!.toLowerCase()}>`) ? null : raw[1]!.toLowerCase()) : 'blank';
+      paragraph = null;
+      afterBlank = false;
+      return;
+    }
+    if (/^ {0,3}(?:<!--|%%)/u.test(line)) {
+      paragraph = null;
+      afterBlank = false;
+      comment = commentAfter(line, null, index);
+      return;
+    }
+    const atx = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
+    const underline = /^ {0,3}(=+|-+)[ \t]*$/u.exec(line);
+    if (atx) {
+      const text = visible(atx[2]!);
+      if (text) found.push({ line: index, end: index, level: atx[1]!.length, text });
+      paragraph = null;
+      container = false;
+    } else if (underline && paragraph) {
+      const open: { start: number; text: string[] } = paragraph;
+      const text = visible(open.text.join(' '));
+      if (text) found.push({ line: open.start, end: index, level: underline[1]![0] === '=' ? 1 : 2, text });
+      paragraph = null;
+      afterBlank = false;
+      return;
+    } else if (/^ {0,3}(?:[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|>)/u.test(line)) {
+      container = true;
+      paragraph = null;
+    } else if (container && (!afterBlank || /^[ \t]/u.test(line))) {
+      paragraph = null;
+    } else if (/^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/u.test(line) || (!paragraph && /^(?: {4}|\t)/u.test(line))) {
+      // Thematic breaks and indented code do not take a Setext underline either.
+      paragraph = null;
+      container = false;
+    } else {
+      const open = paragraph as { start: number; text: string[] } | null;
+      paragraph = open ? { start: open.start, text: [...open.text, line] } : { start: index, text: [line] };
+      container = false;
+    }
+    afterBlank = false;
     comment = commentAfter(line, null, index);
+    if (comment) paragraph = null;
   });
   const open = comment as OpenComment | null;
   return { headings: found, openFrom: open ? open.from : fence ? (fence as { from: number }).from : null };
@@ -122,10 +185,11 @@ export function appendToSection(body: string, heading: string, fragment: string,
   const section = all[index]!;
   const next = all.slice(index + 1).find((item) => item.level <= section.level);
   let end = Math.min(next ? next.line : lines.length, openFrom ?? lines.length);
-  while (end > section.line + 1 && lines[end - 1]!.trim() === '') end--;
+  while (end > section.end + 1 && lines[end - 1]!.trim() === '') end--;
   const before = lines.slice(0, end).join('\n');
   const after = lines.slice(end).join('\n');
-  const inserted = `\n${fragment}`;
+  // A Setext heading's text is paragraph text: right before it, keep a blank line so the fragment does not join it.
+  const inserted = next && next.end > next.line && end === next.line ? `\n${fragment}\n` : `\n${fragment}`;
   return { body: `${before}${inserted}${end < lines.length ? `\n${after}` : ''}`, inserted };
 }
 
