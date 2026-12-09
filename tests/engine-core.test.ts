@@ -582,3 +582,39 @@ test('list merges need real entries, and what a merge writes is what its undo re
   await undoChangeSet(record, host, Date.parse(NOW) + 1000);
   assert.deepEqual(host.split(host.files.get('Cards/Merge.md')!).fields?.tangrow_sources, ['[[A]]']);
 });
+
+test('ids that are not plain record keys are rejected', () => {
+  const host = new MemoryHost(INITIAL);
+  const result = validateChanges(['__proto__', 'constructor', 'prototype', 'proto'].map((id) => base(id, 'add-task', 'Tasks.md', { text: 'x [[idea]]' })),
+    plan(host), validationHost(host));
+  assert.deepEqual(result.changes.map((change) => change.id), ['proto']);
+  assert.throws(() => prepareChangeSet(fullProposal(host), new Set(['t1']), { id: '__proto__', now: NOW, locale: 'en' }), /invalid-id/u);
+});
+
+test('a resumed undo of a merge that only turned a value into a list restores the value', async () => {
+  const card = '---\ntangrow_kind: "card"\ntangrow_tags: "existing"\n---\n# Card\n';
+  const host = new MemoryHost({ ...INITIAL, 'Cards/Merge.md': card });
+  const proposal: Proposal = {
+    id: 'p', taskId: 'connect-card', taskVersion: 1, createdAt: NOW, dropped: [],
+    revisions: { 'Cards/Merge.md': revisionOf(host, card), '00-Inbox/idea.md': revisionOf(host, INITIAL['00-Inbox/idea.md']) },
+    changes: [{ id: 'p1', kind: 'set-property', target: 'Cards/Merge.md', reason: 'r', sources: ['00-Inbox/idea.md'], confidence: 'high', key: 'tangrow_tags', value: ['existing'], merge: true }]
+  };
+  const record = prepareChangeSet(proposal, new Set(['p1']), { id: 'set-20', now: NOW, locale: 'en' });
+  await applyChangeSet(record, host);
+  assert.deepEqual(record.items.p1!.added, []);
+  assert.deepEqual(host.split(host.files.get('Cards/Merge.md')!).fields?.tangrow_tags, ['existing']);
+  // Interrupted after the undo was recorded as started, before the property was restored.
+  record.items.p1!.undo = 'writing';
+  const undone = await undoChangeSet(readChangeSetRecord(JSON.parse(JSON.stringify(record)))!, host, Date.parse(NOW) + 1000);
+  assert.deepEqual(undone.undone, ['p1']);
+  assert.equal(host.split(host.files.get('Cards/Merge.md')!).fields?.tangrow_tags, 'existing');
+});
+
+test('a fence line with trailing text does not close a code block', () => {
+  const body = '# T\n\n```markdown\n```not-a-closing-fence\n## Review\n## Other\n```\n\n## Review\n\nA\n';
+  const { body: next, inserted } = appendToSection(body, 'Review', 'X');
+  assert.equal(next, '# T\n\n```markdown\n```not-a-closing-fence\n## Review\n## Other\n```\n\n## Review\n\nA\nX\n');
+  assert.equal(removeInserted(next, inserted), body);
+  const info = appendToSection('# T\n\n```js `x`\n## Review\n', 'Review', 'X');
+  assert.equal(info.body, '# T\n\n```js `x`\n## Review\nX\n');
+});

@@ -380,8 +380,15 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         if (!same(latest, written)) return null;
         return { value: 'absent' in previous ? undefined : clone(previous.value) };
       };
+      // A merge that added no entries may still have turned a single value into a list; that is undone only once the value is back.
+      const nothingToRestore = (): boolean => {
+        const target = restored(fields[property.key]);
+        return !!target && (target.value === undefined ? !(property.key in fields) : same(target.value, fields[property.key]));
+      };
       const alreadyUndone = property.merge
-        ? (item.added ?? []).every((entry) => !asList(fields[property.key]).some((existing) => same(existing, entry)))
+        ? (item.added?.length
+          ? item.added.every((entry) => !asList(fields[property.key]).some((existing) => same(existing, entry)))
+          : nothingToRestore())
         : matchesPrevious(fields, property.key, previous);
       if (resuming && alreadyUndone) { await finish(); continue; }
       const target = restored(fields[property.key]);

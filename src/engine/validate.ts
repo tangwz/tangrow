@@ -18,8 +18,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 function text(value: unknown): value is string { return typeof value === 'string'; }
-/** Ids end up inside Markdown comments and file properties, so they are plain tokens. */
-export function isSafeId(value: unknown): value is string { return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(value); }
+/** Names that would not become plain own keys of the record's item and revision maps. */
+const RESERVED_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+/** Ids end up inside Markdown comments, file properties and record keys, so they are plain tokens. */
+export function isSafeId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(value) && !RESERVED_IDS.has(value);
+}
 function nonEmpty(value: unknown): value is string { return typeof value === 'string' && value.trim() !== ''; }
 
 export function normalizePath(path: string): string {
