@@ -5,7 +5,8 @@ import type { EngineMessage, JsonSchema } from './providers/types';
 import type { ChangeKind, ContextPlan, Proposal } from './types';
 import { validateChanges, type ValidationHost } from './validate';
 
-export type TaskId = 'daily-review' | 'distill-cards' | 'para-file' | 'connect-card' | 'wiki-compile';
+/** `dev-echo` is a read-only test task registered only in owner and development builds. */
+export type TaskId = 'daily-review' | 'distill-cards' | 'para-file' | 'connect-card' | 'wiki-compile' | 'dev-echo';
 
 export interface EnginePrompt {
   system: string;

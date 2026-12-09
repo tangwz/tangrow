@@ -85,7 +85,8 @@ interface WritePlan {
   inserted?: string;
 }
 
-class Conflict extends Error {}
+/** A write found the target changed since its revision check; the host may throw it too. */
+export class WriteConflict extends Error {}
 
 function bodyOf(host: EngineHost, content: string): { prefix: string; body: string; fields: Record<string, unknown> | null } {
   const parts = host.split(content);
@@ -116,11 +117,11 @@ function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown
 
 function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null): WritePlan {
   if (change.kind === 'create-note') {
-    if (current !== null) throw new Conflict();
+    if (current !== null) throw new WriteConflict();
     const content = host.serialize(change.fields, change.body);
     return { predicted: revisionOf(host, content), run: () => host.create(change.target, content) };
   }
-  if (current === null) throw new Conflict();
+  if (current === null) throw new WriteConflict();
   const property = propertyTarget(change);
   if (property) {
     const { body, fields } = bodyOf(host, current);
@@ -135,7 +136,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
       predicted: revisionOfParts(next, body, current), previous, ...(fields ? {} : { bare: true as const }), ...(added ? { added } : {}),
       run: () => host.processFrontMatter(change.target, (latest) => {
         // Checked inside the host's atomic update: a value changed since the revision check is never overwritten.
-        if (!matchesPrevious(latest, property.key, previous)) throw new Conflict();
+        if (!matchesPrevious(latest, property.key, previous)) throw new WriteConflict();
         latest[property.key] = mergedValue(latest[property.key], property.value, property.merge);
       })
     };
@@ -150,7 +151,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   const next = `${prefix}${edit.body}`;
   return {
     predicted: revisionOf(host, next), inserted: edit.inserted,
-    run: async () => { if (!await host.replace(change.target, current, next)) throw new Conflict(); }
+    run: async () => { if (!await host.replace(change.target, current, next)) throw new WriteConflict(); }
   };
 }
 
@@ -266,7 +267,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
 
     let plan: WritePlan;
     try { plan = planWrite(host, record, change, item, current); }
-    catch (error) { await pause(error instanceof Conflict ? 'conflict' : 'error'); continue; }
+    catch (error) { await pause(error instanceof WriteConflict ? 'conflict' : 'error'); continue; }
     item.before = expected;
     item.status = 'writing';
     if (plan.predicted !== null) item.predicted = plan.predicted;
@@ -279,7 +280,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     catch (error) {
       const latest = await host.read(change.target);
       if (!alreadyApplied(host, record, change, latest) || revisionOf(host, latest) !== item.predicted) {
-        await pause(error instanceof Conflict ? 'conflict' : 'error');
+        await pause(error instanceof WriteConflict ? 'conflict' : 'error');
         continue;
       }
     }
@@ -351,7 +352,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       // A new note is trashed only when the whole file is exactly what this change set left there.
       if (current === null) { if (resuming) await finish(); else await skip(); continue; }
       if (item.after === undefined || revisionOf(host, current) !== item.after) { await skip(); continue; }
-      run = async () => { if (!await host.trash(change.target, current)) throw new Conflict(); };
+      run = async () => { if (!await host.trash(change.target, current)) throw new WriteConflict(); };
     } else if (current === null) {
       await skip();
       continue;
@@ -388,11 +389,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       const remaining = Object.keys(fields).filter((key) => key !== property.key);
       if (item.bare && target.value === undefined && remaining.length === 0) {
         // The note had no properties before: drop the block entirely so the earlier text comes back.
-        run = async () => { if (!await host.replace(change.target, current, parts.body)) throw new Conflict(); };
+        run = async () => { if (!await host.replace(change.target, current, parts.body)) throw new WriteConflict(); };
       } else {
         run = () => host.processFrontMatter(change.target, (latest) => {
           const next = restored(latest[property.key]);
-          if (!next) throw new Conflict();
+          if (!next) throw new WriteConflict();
           if (next.value === undefined) delete latest[property.key];
           else latest[property.key] = next.value;
         });
@@ -406,7 +407,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         else await skip();
         continue;
       }
-      run = async () => { if (!await host.replace(change.target, current, next)) throw new Conflict(); };
+      run = async () => { if (!await host.replace(change.target, current, next)) throw new WriteConflict(); };
     }
     item.undo = 'writing';
     await host.saveRecord(record);

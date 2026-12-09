@@ -175,6 +175,10 @@ export interface SidebarHost {
   openCardFromCapture(path: string, beforeOpen?: () => boolean): Promise<boolean>;
   openNewHub(): void;
   aiReady(): boolean;
+  /** Organizing engine run records (proposals, change sets) and its vault host. */
+  engine: import('./engine/runtime').EngineRuntime;
+  engineHost: Pick<import('./engine/types').EngineHost, 'read' | 'split'>;
+  openEngineReview(proposalId?: string): Promise<void>;
   suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
   agentStatus(): AgentStatus;
   agentBusy(): boolean;

@@ -3,6 +3,7 @@ import { CLAUDIAN_ID, WORKFLOWS, type Workflow } from './claudian';
 import { describeError } from './i18n';
 import type { NoteSummary, SidebarHost } from './types';
 import { SidebarUI, icon } from './ui';
+import { TASK_LABELS, renderChangeSets } from './engine/review-view';
 
 /**
  * The assistant workspace. Multi-step jobs are handed to the Claudian plugin, whose agent
@@ -12,7 +13,7 @@ export class AiPanel {
   private readonly ui: SidebarUI;
   private root?: HTMLElement;
   private sending = false;
-  private page: 'workflows' | 'suggestions' = 'workflows';
+  private page: 'workflows' | 'organize' | 'suggestions' = 'workflows';
 
   constructor(private readonly host: SidebarHost, private readonly view: ItemView) {
     this.ui = new SidebarUI(() => this.host.settings.language);
@@ -36,7 +37,7 @@ export class AiPanel {
     if (!root) return;
     root.empty();
     const nav = root.createDiv({ cls: 'tangrow-chips tangrow-subnav', attr: { role: 'group', 'aria-label': this.ui.t('AI views') } });
-    for (const [page, label] of [['workflows', 'Workflows'], ['suggestions', 'Instant suggestions']] as const) {
+    for (const [page, label] of [['workflows', 'Workflows'], ['organize', 'Organizing'], ['suggestions', 'Instant suggestions']] as const) {
       this.ui.button(nav, label, () => {
         if (this.page === page) return;
         this.page = page;
@@ -46,6 +47,10 @@ export class AiPanel {
     }
     if (this.page === 'suggestions') {
       this.renderBuiltIn(root);
+      return;
+    }
+    if (this.page === 'organize') {
+      this.renderOrganizing(root);
       return;
     }
     this.ui.sectionHeading(root, 'Vault workflows', 'Multi-step jobs that Claudian\'s agent carries out with this vault\'s folders and properties.');
@@ -141,6 +146,34 @@ export class AiPanel {
     const actions = section.createDiv({ cls: 'tangrow-actions' });
     this.ui.button(actions, 'Quick add', () => this.host.openQuickAdd(), { icon: 'plus' });
     this.ui.button(actions, 'Open AI settings', () => this.host.action('settings'), { icon: 'settings-2' });
+  }
+
+  /** Pending proposals and recent change sets of the organizing engine (docs/AI-ENGINE.md section 6). */
+  private renderOrganizing(root: HTMLElement): void {
+    const engine = this.host.engine;
+    const proposals = engine.proposals();
+    this.ui.sectionHeading(root, 'Proposals to confirm', 'Organizing tasks never write on their own. Their suggestions wait here until you check and apply them.');
+    if (!proposals.length) this.ui.paragraph(root, 'Nothing to confirm.');
+    else {
+      const list = root.createDiv({ cls: 'tangrow-workflows' });
+      for (const entry of proposals) {
+        const expired = engine.expired(entry);
+        const button = list.createEl('button', { cls: 'tangrow-workflow', attr: { type: 'button' } });
+        icon(button, expired ? 'clock' : 'list-checks');
+        const copy = button.createDiv({ cls: 'tangrow-workflow-copy' });
+        copy.createEl('strong', { text: this.ui.t(TASK_LABELS[entry.proposal.taskId] ?? entry.proposal.taskId) });
+        copy.createSpan({ text: this.ui.t('Changes · {count}', { count: this.ui.number(entry.proposal.changes.length) }) });
+        copy.createSpan({ text: new Date(entry.proposal.createdAt).toLocaleString(this.host.settings.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) });
+        button.createSpan({ cls: 'tangrow-workflow-tag', text: this.ui.t(expired ? 'Expired' : 'To confirm') });
+        button.addEventListener('click', () => { void this.host.openEngineReview(entry.proposal.id).catch((error) => new Notice(describeError(this.host.settings.language, error))); });
+      }
+    }
+    const usage = engine.usage();
+    this.ui.paragraph(root, this.ui.t('This month · {total} tokens', { total: this.ui.number(usage.input + usage.output) }), 'tangrow-muted tangrow-ai-privacy');
+    const history = root.createDiv({ cls: 'tangrow-ai-guide' });
+    this.ui.sectionHeading(history, 'Run records', 'Changes applied in the last 7 days. Undo reverts only what nobody edited since.');
+    if (!engine.changeSets().length) this.ui.paragraph(history, 'No changes applied yet.');
+    renderChangeSets(history, this.host, this.ui, 10, () => this.render());
   }
 
   private async run(item: Workflow): Promise<void> {

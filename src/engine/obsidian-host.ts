@@ -1,0 +1,152 @@
+// Obsidian adapter for the organizing engine (docs/AI-ENGINE.md section 5).
+// "Current content" is the open editor buffer when it has unsaved edits, otherwise the file on disk;
+// context reads and execution checks both go through `read`, so their revisions always agree.
+
+import { MarkdownView, TFile, TFolder, getFrontMatterInfo, normalizePath, parseYaml, stringifyYaml, type App, type Editor } from 'obsidian';
+import { WriteConflict } from './apply';
+import type { ChangeSetRecord, EngineHost } from './types';
+import type { ValidationHost } from './validate';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Splits a note into parsed properties and body; unreadable properties count as plain text. */
+export function splitNote(content: string): { fields: Record<string, unknown> | null; body: string } {
+  const info = getFrontMatterInfo(content);
+  if (!info.exists) return { fields: null, body: content };
+  let fields: unknown;
+  try { fields = parseYaml(info.frontmatter); }
+  catch { return { fields: null, body: content }; }
+  if (fields === null || fields === undefined) fields = {};
+  if (!isRecord(fields)) return { fields: null, body: content };
+  return { fields, body: content.slice(info.contentStart) };
+}
+
+export function serializeNote(fields: Record<string, unknown>, body: string): string {
+  return Object.keys(fields).length ? `---\n${stringifyYaml(fields)}---\n${body}` : body;
+}
+
+/** Replaces the editor text with the smallest edit, keeping every cursor and selection in place. */
+export function replaceEditorText(editor: Editor, current: string, next: string): void {
+  if (current === next) return;
+  let from = 0;
+  while (from < current.length && from < next.length && current[from] === next[from]) from++;
+  let oldEnd = current.length;
+  let newEnd = next.length;
+  while (oldEnd > from && newEnd > from && current[oldEnd - 1] === next[newEnd - 1]) { oldEnd--; newEnd--; }
+  const delta = newEnd - oldEnd;
+  const position = (offset: number): { line: number; ch: number } => {
+    const mapped = offset < from ? offset : offset >= oldEnd ? offset + delta : newEnd;
+    const before = next.slice(0, mapped);
+    return { line: before.split('\n').length - 1, ch: before.length - before.lastIndexOf('\n') - 1 };
+  };
+  const selections = editor.listSelections().map(({ anchor, head }) => ({ anchor: position(editor.posToOffset(anchor)), head: position(editor.posToOffset(head)) }));
+  editor.replaceRange(next.slice(from, newEnd), editor.offsetToPos(from), editor.offsetToPos(oldEnd));
+  editor.setSelections(selections);
+}
+
+export class ObsidianEngineHost implements EngineHost, ValidationHost {
+  constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {}
+
+  private file(path: string): TFile | null {
+    const file = this.app.vault.getAbstractFileByPath(normalizePath(path));
+    return file instanceof TFile ? file : null;
+  }
+
+  /** Markdown views showing this file, in every window. */
+  private views(file: TFile): MarkdownView[] {
+    const views: MarkdownView[] = [];
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (leaf.view instanceof MarkdownView && leaf.view.file === file && !views.includes(leaf.view)) views.push(leaf.view);
+    });
+    return views;
+  }
+
+  /** The view holding unsaved edits, if any, with its text and the disk text it differs from. */
+  private async unsaved(file: TFile): Promise<{ view: MarkdownView; content: string; disk: string } | { view?: undefined; disk: string }> {
+    const disk = await this.app.vault.read(file);
+    for (const view of this.views(file)) {
+      const content = view.getViewData();
+      if (content !== disk) return { view, content, disk };
+    }
+    return { disk };
+  }
+
+  async read(path: string): Promise<string | null> {
+    const file = this.file(path);
+    if (!file) return null;
+    const state = await this.unsaved(file);
+    return state.view ? state.content : state.disk;
+  }
+
+  async create(path: string, content: string): Promise<void> {
+    const target = normalizePath(path);
+    const slash = target.lastIndexOf('/');
+    if (slash > 0) await this.ensureFolder(target.slice(0, slash));
+    await this.app.vault.create(target, content);
+  }
+
+  private async ensureFolder(folder: string): Promise<void> {
+    let current = '';
+    for (const part of folder.split('/')) {
+      current = current ? `${current}/${part}` : part;
+      const existing = this.app.vault.getAbstractFileByPath(current);
+      if (existing instanceof TFolder) continue;
+      if (existing) throw new WriteConflict();
+      await this.app.vault.createFolder(current);
+    }
+  }
+
+  async replace(path: string, expected: string, next: string): Promise<boolean> {
+    const file = this.file(path);
+    if (!file) return false;
+    const state = await this.unsaved(file);
+    if (state.view) {
+      // Unsaved edits: write through the editor so the buffer is never overwritten by stale disk text.
+      if (state.content !== expected || state.view.getViewData() !== expected) return false;
+      replaceEditorText(state.view.editor, expected, next);
+      return true;
+    }
+    let matched = false;
+    await this.app.vault.process(file, (content) => {
+      // Re-checked inside the atomic update: an editor that started diverging since is left alone.
+      if (content !== expected || this.views(file).some((view) => view.getViewData() !== content)) return content;
+      matched = true;
+      return next;
+    });
+    return matched;
+  }
+
+  async processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void): Promise<void> {
+    const file = this.file(path);
+    if (!file) throw new WriteConflict();
+    const state = await this.unsaved(file);
+    if (state.view) {
+      // The properties API writes the file directly: flush the buffer first, never race it.
+      await state.view.save();
+      const after = await this.unsaved(file);
+      if (after.view || after.disk !== state.content) throw new WriteConflict();
+    }
+    await this.app.fileManager.processFrontMatter(file, update);
+  }
+
+  async trash(path: string, expected: string): Promise<boolean> {
+    const file = this.file(path);
+    if (!file) return false;
+    // Same view of the content as read(): unsaved editor text counts, so a note being typed into is kept.
+    const state = await this.unsaved(file);
+    if ((state.view ? state.content : state.disk) !== expected) return false;
+    await this.app.vault.trash(file, false);
+    return true;
+  }
+
+  split(content: string): { fields: Record<string, unknown> | null; body: string } { return splitNote(content); }
+  serialize(fields: Record<string, unknown>, body: string): string { return serializeNote(fields, body); }
+  saveRecord(record: ChangeSetRecord): Promise<void> { return this.save(record); }
+
+  exists(path: string): boolean { return this.app.vault.getAbstractFileByPath(normalizePath(path)) !== null; }
+  resolveLink(linkpath: string, from: string): string | null {
+    return this.app.metadataCache.getFirstLinkpathDest(linkpath, from)?.path ?? null;
+  }
+}
