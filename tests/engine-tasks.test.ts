@@ -262,6 +262,24 @@ test('a task write that fails keeps its receipts and processed status from being
   assert.equal(files.files.get(CAPTURE), before, 'the capture is untouched');
 });
 
+test('filing under a standalone area note links the new note as its member', async () => {
+  const files = vault();
+  files.files.set('30-Area/Money.md', '# Money\n');
+  files.files.set('30-Area/Work.md', '# Work\n');
+  const destinations: ParaDestination[] = [
+    { kind: 'area', title: 'Money', folder: '30-Area', notePath: '30-Area/Money.md', areaMember: true },
+    { kind: 'area', title: 'Work', folder: '30-Area', notePath: '30-Area/Work.md', areaMember: true }
+  ];
+  const selection = await paraFileContext({ taskVersion: 1, items: [CAPTURE], destinations, taskOverviewPath: '10-Life/Tasks.md' },
+    { loader: new ContextLoader(files), index: index(files), exclusions: EXCLUSIONS, budget: BUDGET });
+  const task = createParaFileTask({ selection, items: [CAPTURE], destinations, taskOverviewPath: '10-Life/Tasks.md', locale: 'en', now: NOW, id: nextId, exists: (path) => files.exists(path) });
+  const run = (extra: Record<string, unknown>): Change[] => buildProposal(task as TaskSpec, { items: [item(extra)] }, selection.plan, files, { id: 'p', now: NOW }).changes;
+  const [note] = run({ action: 'note', title: 'Budget', destination: 'Money' }) as CreateNoteChange[];
+  assert.equal(note?.target, '30-Area/Budget.md');
+  assert.equal(note?.fields.tangrow_area_member, '[[30-Area/Money|Money]]');
+  assert.deepEqual(run({ action: 'note', title: 'Budget', destination: '30-Area' }), [], 'the shared folder does not say which area');
+});
+
 test('a folder shared by several projects is still a valid note destination', async () => {
   const files = vault();
   files.files.set('20-Project/Beta.md', '# Beta\n');

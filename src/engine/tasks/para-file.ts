@@ -46,10 +46,13 @@ export interface ParaOutput { items?: ItemOutput[] }
 export function planDestinations(destinations: readonly ParaDestination[], plan: Pick<ContextPlan, 'createFolders' | 'targets'>): ParaDestination[] {
   const folders = new Set(plan.createFolders.map(normalizePath));
   const targets = new Set(plan.targets.map((target) => normalizePath(target.path)));
-  return destinations.filter((destination) => folders.has(normalizePath(destination.folder))).map((destination) => ({
-    ...destination, folder: normalizePath(destination.folder),
-    notePath: destination.notePath && targets.has(normalizePath(destination.notePath)) ? normalizePath(destination.notePath) : null
-  }));
+  return destinations.filter((destination) => folders.has(normalizePath(destination.folder)))
+    .map((destination) => ({
+      ...destination, folder: normalizePath(destination.folder),
+      notePath: destination.notePath && targets.has(normalizePath(destination.notePath)) ? normalizePath(destination.notePath) : null
+    }))
+    // A standalone area is only reachable through its note; without the note there is nothing to file under.
+    .filter((destination) => !destination.areaMember || destination.notePath !== null);
 }
 
 /**
@@ -67,7 +70,9 @@ function findDestination(destinations: readonly ParaDestination[], reference: un
   const byFolder = pool.filter((destination) => destination.folder.toLowerCase() === wanted);
   if (byFolder.length === 1) return byFolder[0]!;
   if (byFolder.length > 1) {
-    // A shared folder is a valid place for a note, but no single project or area owns it.
+    // A shared folder is a valid place for a note, but no single project or area owns it. Standalone areas in it
+    // need their own note named, so the folder alone stays ambiguous.
+    if (byFolder.some((entry) => entry.areaMember)) return null;
     return kinds ? null : { ...byFolder[0]!, kind: byFolder.every((entry) => entry.kind === byFolder[0]!.kind) ? byFolder[0]!.kind : 'resource', notePath: null };
   }
   const byTitle = pool.filter((destination) => destination.title.trim().toLowerCase() === wanted);
@@ -108,7 +113,7 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
           'You help the user file quick captures from the inbox of their Obsidian vault, organized with PARA (projects, areas, resources).',
           'Notes with role "inbox-item" are the captures. The block "Existing PARA destinations" lists every destination that exists; nothing else exists.',
           'For each capture choose exactly one action:',
-          '- "note": the capture is reference material or a thought that belongs to a project, area or resource. Give a title and a body for a new note; keep the capture\'s own wording in the body, lightly tidied, without links. Set destination to the folder of one listed destination.',
+          '- "note": the capture is reference material or a thought that belongs to a project, area or resource. Give a title and a body for a new note; keep the capture\'s own wording in the body, lightly tidied, without links. Set destination to the folder of one listed destination, or to its note path when several destinations share that folder.',
           '- "task": the capture is something to do. Give the task text as title, one line. Set project to the note path of a listed project when the task clearly belongs to it, otherwise "".',
           '- "distill": the capture holds an idea worth turning into permanent cards. Nothing else is needed.',
           '- "processed": the capture needs nothing more (already done, obsolete, or a duplicate).',
@@ -131,7 +136,7 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
                   action: { type: 'string', enum: [...ACTIONS] },
                   title: { type: 'string', description: 'Note title or task text; "" otherwise' },
                   body: { type: 'string', description: 'Body of the new note; "" otherwise' },
-                  destination: { type: 'string', description: 'Folder of a listed destination for "note"; "" otherwise' },
+                  destination: { type: 'string', description: 'Folder (or note path, when the folder is shared) of a listed destination for "note"; "" otherwise' },
                   project: { type: 'string', description: 'Note path of a listed project for "task", or ""' },
                   reason: { type: 'string', description: 'One sentence on why' },
                   confidence: { type: 'string', enum: ['high', 'medium', 'low'] }
@@ -176,7 +181,8 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
             id, kind: 'create-note', target, objectId: options.id(),
             fields: {
               tangrow_kind: 'note', created: options.now, tangrow_source: capture,
-              ...(project ? { tangrow_project: noteLink(project) } : {})
+              ...(project ? { tangrow_project: noteLink(project) } : {}),
+              ...(destination.areaMember && destination.notePath ? { tangrow_area_member: noteLink(destination.notePath) } : {})
             },
             body: `${[`# ${title}`, ...(draft ? [draft] : [])].join('\n\n')}\n`, reason, sources: [path], confidence
           });

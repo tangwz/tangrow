@@ -865,7 +865,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const projects = captureProjectFiles(this.app, this.settings).flatMap((file): ParaDestination[] => file.parent
       ? [{ kind: 'project', title: file.basename, folder: file.parent.path, notePath: file.path }] : []);
     const filing = captureFilingEntries(this.app, this.settings).map((entry): ParaDestination => ({
-      kind: entry.kind, title: entry.path.replace(/^.*\//u, '').replace(/\.md$/iu, ''), folder: entry.folder, notePath: entry.notePath
+      kind: entry.kind, title: entry.path.replace(/^.*\//u, '').replace(/\.md$/iu, ''), folder: entry.folder, notePath: entry.notePath,
+      ...(entry.kind === 'area' && entry.entryType === 'note' ? { areaMember: true } : {})
     }));
     return [...projects, ...filing];
   }
