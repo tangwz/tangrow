@@ -29,41 +29,81 @@ export function connectionLine(change: Pick<AddConnectionChange, 'link' | 'relat
 }
 
 interface Heading { line: number; level: number; text: string }
+interface OpenComment { kind: '<!--' | '%%'; from: number }
 
-function headings(lines: readonly string[]): Heading[] {
-  const found: Heading[] = [];
-  let fence: string | null = null;
-  lines.forEach((line, index) => {
-    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!;
-      const rest = fenceMatch[2]!;
-      if (fence === null) {
-        // A backtick fence's info string cannot contain backticks; such a line is ordinary text.
-        if (marker[0] !== '`' || !rest.includes('`')) { fence = marker; return; }
-      } else {
-        // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block.
-        if (marker[0] === fence[0] && marker.length >= fence.length && !rest.trim()) fence = null;
-        return;
-      }
+/** Comment state after `line`: HTML comments and Obsidian `%%` comments hide what they contain, across lines too. */
+function commentAfter(line: string, open: OpenComment | null, index: number): OpenComment | null {
+  // Outside a comment, code spans are literal text: `<!--` inside backticks opens nothing.
+  const text = open ? line : line.replace(/(`+)(?:(?!\1)[^`]|`(?!`))*?\1/gu, (span) => ' '.repeat(span.length));
+  let state = open;
+  let at = 0;
+  for (;;) {
+    if (state) {
+      const close = state.kind === '<!--' ? '-->' : '%%';
+      const end = text.indexOf(close, at);
+      if (end < 0) return state;
+      at = end + close.length;
+      state = null;
+    } else {
+      const html = text.indexOf('<!--', at);
+      const percent = text.indexOf('%%', at);
+      if (html < 0 && percent < 0) return null;
+      const kind = percent < 0 || (html >= 0 && html < percent) ? '<!--' : '%%';
+      at = (kind === '<!--' ? html : percent) + kind.length;
+      state = { kind, from: index };
     }
-    if (fence !== null) return;
+  }
+}
+
+/**
+ * Visible headings (outside code fences and comments), and the line where a fence or comment that never closes
+ * begins: anything appended after that line would be hidden in it.
+ */
+function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number | null } {
+  const found: Heading[] = [];
+  let fence: { marker: string; from: number } | null = null;
+  let comment: OpenComment | null = null;
+  lines.forEach((line, index) => {
+    if (comment) { comment = commentAfter(line, comment, index); return; }
+    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (fence) {
+      // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block.
+      if (fenceMatch && fenceMatch[1]![0] === fence.marker[0] && fenceMatch[1]!.length >= fence.marker.length && !fenceMatch[2]!.trim()) fence = null;
+      return;
+    }
+    // A backtick fence's info string cannot contain backticks; such a line is ordinary text.
+    if (fenceMatch && (fenceMatch[1]![0] !== '`' || !fenceMatch[2]!.includes('`'))) { fence = { marker: fenceMatch[1]!, from: index }; return; }
     const match = /^(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
-    if (match) found.push({ line: index, level: match[1]!.length, text: match[2]!.trim() });
+    const text = match?.[2]!.replace(/<!--.*?-->|%%.*?%%/gu, '').replace(/(?:<!--|%%).*$/u, '').trim();
+    if (match && text) found.push({ line: index, level: match[1]!.length, text });
+    comment = commentAfter(line, null, index);
   });
-  return found;
+  const open = comment as OpenComment | null;
+  return { headings: found, openFrom: open ? open.from : fence ? (fence as { from: number }).from : null };
+}
+
+/** The lines before `at` (each with its newline) and the rest, so text inserted between them starts a line. */
+function splitAt(lines: readonly string[], at: number): { head: string; tail: string } {
+  return { head: lines.slice(0, at).map((line) => `${line}\n`).join(''), tail: lines.slice(at).join('\n') };
 }
 
 /**
  * Inserts `fragment` at the end of the section titled `heading` (any of `aliases`, case-insensitive).
  * A missing section is created at the end of the body. Returns the new body and the exact inserted text.
+ * When the body ends inside a comment or code block that never closes, the text goes just before it so it stays visible.
  */
 export function appendToSection(body: string, heading: string, fragment: string, aliases: readonly string[] = []): { body: string; inserted: string } {
   const names = new Set([heading, ...aliases].map((name) => name.trim().toLowerCase()));
   const lines = body.split('\n');
-  const all = headings(lines);
-  const index = all.findIndex((item) => names.has(item.text.toLowerCase()));
+  const { headings: all, openFrom } = scan(lines);
+  const index = all.findIndex((item) => names.has(item.text.toLowerCase()) && (openFrom === null || item.line < openFrom));
   if (index < 0) {
+    if (openFrom !== null) {
+      const { head, tail } = splitAt(lines, openFrom);
+      const separator = head.trim() === '' || head.endsWith('\n\n') ? '' : '\n';
+      const inserted = `${separator}## ${heading}\n\n${fragment}\n\n`;
+      return { body: `${head}${inserted}${tail}`, inserted };
+    }
     // Keep the original ending so removing `inserted` restores the exact previous text.
     const separator = body.trim() === '' || body.endsWith('\n\n') ? '' : body.endsWith('\n') ? '\n' : '\n\n';
     const inserted = `${separator}## ${heading}\n\n${fragment}\n`;
@@ -71,7 +111,7 @@ export function appendToSection(body: string, heading: string, fragment: string,
   }
   const section = all[index]!;
   const next = all.slice(index + 1).find((item) => item.level <= section.level);
-  let end = next ? next.line : lines.length;
+  let end = Math.min(next ? next.line : lines.length, openFrom ?? lines.length);
   while (end > section.line + 1 && lines[end - 1]!.trim() === '') end--;
   const before = lines.slice(0, end).join('\n');
   const after = lines.slice(end).join('\n');
@@ -79,8 +119,15 @@ export function appendToSection(body: string, heading: string, fragment: string,
   return { body: `${before}${inserted}${end < lines.length ? `\n${after}` : ''}`, inserted };
 }
 
-/** Appends a line at the end of the body (task overview). */
+/** Appends a line at the end of the body (task overview), or just before a comment or code block that never closes. */
 export function appendLine(body: string, fragment: string): { body: string; inserted: string } {
+  const lines = body.split('\n');
+  const { openFrom } = scan(lines);
+  if (openFrom !== null) {
+    const { head, tail } = splitAt(lines, openFrom);
+    const inserted = `${fragment}\n`;
+    return { body: `${head}${inserted}${tail}`, inserted };
+  }
   const separator = body === '' || body.endsWith('\n') ? '' : '\n';
   const inserted = `${separator}${fragment}\n`;
   return { body: `${body}${inserted}`, inserted };

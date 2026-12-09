@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { applyChangeSet, canUndo, ChangeSetError, prepareChangeSet, retryFailedItems, undoChangeSet, UNDO_WINDOW_MS } from '../src/engine/apply';
 import { looksLikeInstructions } from '../src/engine/injection';
-import { appendToSection, removeInserted } from '../src/engine/markdown-edit';
+import { appendLine, appendToSection, removeInserted } from '../src/engine/markdown-edit';
 import { readChangeSetRecord } from '../src/engine/record';
 import { buildProposal, type TaskSpec } from '../src/engine/registry';
 import { revisionOf } from '../src/engine/revision';
@@ -639,4 +639,22 @@ test('reference-style link definitions are checked like inline links', () => {
   assert.deepEqual(result.dropped.map((item) => [item.id, item.reason]), [
     ['a2', 'link-outside-context'], ['a5', 'link-outside-context'], ['a6', 'link-outside-context'], ['a8', 'link-outside-context'], ['a9', 'link-outside-context']
   ]);
+});
+
+test('headings inside comments do not capture a section write, and nothing is appended into an unclosed block', () => {
+  const check = (body: string, heading: string, expected: string): void => {
+    const { body: next, inserted } = appendToSection(body, heading, 'X');
+    assert.equal(next, expected);
+    assert.equal(removeInserted(next, inserted), body);
+  };
+  check('# T\n\n<!--\n## Review\n## Other\n-->\n\n## Review\n\nA\n', 'Review', '# T\n\n<!--\n## Review\n## Other\n-->\n\n## Review\n\nA\nX\n');
+  check('# T\n\n%%\n## Review\n%%\n\n## Review\n\nA\n', 'Review', '# T\n\n%%\n## Review\n%%\n\n## Review\n\nA\nX\n');
+  check('# T\n\nUse `<!--` to start.\n\n## Review\n\nA\n', 'Review', '# T\n\nUse `<!--` to start.\n\n## Review\n\nA\nX\n');
+  check('## Review <!-- kept -->\n\nA\n', 'Review', '## Review <!-- kept -->\n\nA\nX\n');
+  check('# T\n\nText\n\n<!-- draft\n## Review\n', 'Review', '# T\n\nText\n\n## Review\n\nX\n\n<!-- draft\n## Review\n');
+  check('## Review\n\nA\n\n```\ncode', 'Review', '## Review\n\nA\nX\n\n```\ncode');
+  const task = appendLine('# Tasks\n\n- [ ] a\n```\n', '- [ ] t');
+  assert.equal(task.body, '# Tasks\n\n- [ ] a\n- [ ] t\n```\n');
+  assert.equal(removeInserted(task.body, task.inserted), '# Tasks\n\n- [ ] a\n```\n');
+  assert.equal(appendLine('# Tasks\n\n- [ ] a <!-- tangrow:change:s.t -->\n', '- [ ] t').body, '# Tasks\n\n- [ ] a <!-- tangrow:change:s.t -->\n- [ ] t\n');
 });
