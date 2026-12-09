@@ -5,7 +5,7 @@ import { applyChangeSet, canUndo, prepareChangeSet, undoChangeSet, type ApplySum
 import { buildProposal, type TaskSpec } from './registry';
 import { revisionOf } from './revision';
 import {
-  addUsage, compactRecord, emptyRuns, proposalExpired, pruneRuns, readEngineRuns, remainingProposal,
+  addUsage, compactRecord, emptyRuns, proposalExpired, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
   type EngineRuns, type StoredChangeSet, type StoredProposal
 } from './runs';
 import type { Provider } from './providers/types';
@@ -167,6 +167,7 @@ export class EngineRuntime {
         throw error;
       }
       const summary = await applyChangeSet(record, this.deps.host);
+      await this.settle(proposalId, record);
       return { changeSetId: record.id, summary };
     });
   }
@@ -194,11 +195,24 @@ export class EngineRuntime {
         const record = clone(entry.record);
         try {
           if (record.state === 'applying') { await applyChangeSet(record, this.deps.host); resumed.push(record.id); }
+          if (record.state === 'applied') await this.settle(entry.proposalId, record);
           else if (record.state === 'undoing') { await undoChangeSet(record, this.deps.host, this.deps.now()); resumed.push(record.id); }
         } catch (error) { console.error('Tangrow could not resume an organizing change set', error); }
       }
       return resumed;
     });
+  }
+
+  /** Updates what is left of the proposal after a change set made from it has run. */
+  private async settle(proposalId: string, record: ChangeSetRecord): Promise<void> {
+    const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);
+    const stored = this.runs.proposals[index];
+    if (!stored) return;
+    const next = settleProposal(stored, record);
+    if (next && JSON.stringify(next) === JSON.stringify(stored)) return;
+    if (next) this.runs.proposals[index] = next;
+    else this.runs.proposals.splice(index, 1);
+    await this.deps.persist();
   }
 
   dismiss(proposalId: string): Promise<void> {

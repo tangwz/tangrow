@@ -350,3 +350,28 @@ test('a source edited after the context was read pauses the suggestions based on
   const journal = app.vault.getAbstractFileByPath(JOURNAL) as MockFile;
   assert.doesNotMatch(journal.content, /The main point/u);
 });
+
+test('proposals apply in batches: an unchecked append waits, then applies against the engine\'s own earlier write', async () => {
+  const { app, host } = setup();
+  const { runtime } = runtimeFor(host);
+  const stored = await echoProposal(app, host, runtime);
+  const first = await runtime.apply(stored.proposal.id, new Set(['journal']));
+  assert.deepEqual(first.summary, { done: ['journal'], paused: [] });
+  const rest = runtime.proposal(stored.proposal.id)!;
+  assert.deepEqual(rest.proposal.changes.map((change) => [change.id, change.requires]), [['echo', undefined]]);
+  const second = await runtime.apply(stored.proposal.id, new Set(['echo']));
+  assert.deepEqual(second.summary, { done: ['echo'], paused: [] });
+  assert.equal(runtime.pendingCount(), 0);
+
+  // Two independent appends to one existing note, applied one after the other, never conflict with each other.
+  const note = app.vault.seedFile('Notes/Two.md', '# Two\n');
+  const revision = revisionOf(host, '# Two\n');
+  const base = { target: 'Notes/Two.md', reason: '', sources: [], confidence: 'high' as const };
+  runtime.load({ ...runtime.toJSON(), proposals: [{ sources: [], usage: null, proposal: {
+    id: 'two', taskId: 'dev-echo', taskVersion: 1, createdAt: new Date(NOW).toISOString(), dropped: [], revisions: { 'Notes/Two.md': revision },
+    changes: [{ ...base, id: 'a', kind: 'add-task', text: 'First' }, { ...base, id: 'b', kind: 'add-task', text: 'Second' }]
+  } }] });
+  assert.deepEqual((await runtime.apply('two', new Set(['a']))).summary, { done: ['a'], paused: [] });
+  assert.deepEqual((await runtime.apply('two', new Set(['b']))).summary, { done: ['b'], paused: [] });
+  assert.match(note.content, /- \[ \] First .*\n- \[ \] Second /u);
+});

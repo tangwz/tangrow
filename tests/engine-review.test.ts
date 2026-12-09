@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { initialSelection, insertionPreview, reviewItems, selectionScale, toggleSelection } from '../src/engine/review-model';
-import { compactRecord, pruneRuns, readEngineRuns, remainingProposal, type StoredProposal } from '../src/engine/runs';
+import { compactRecord, pruneRuns, readEngineRuns, remainingProposal, settleProposal, type StoredProposal } from '../src/engine/runs';
 import type { Change } from '../src/engine/types';
 
 const JOURNAL = 'Journal/2026-12-09.md';
@@ -64,10 +64,27 @@ test('previews show where text lands: an existing section, a new section or the 
   assert.equal(insertionPreview(changes[3]!, '', 'en'), null);
 });
 
-test('after a partial apply, untouched changes stay in the proposal unless they need an applied creation', () => {
-  const rest = remainingProposal(stored(changes), new Set(['journal']));
-  assert.deepEqual(rest?.proposal.changes.map((change) => change.id), ['other', 'prop', 'task', 'tainted']);
+test('after a partial apply, unchecked changes stay; settling resolves them against what was written', () => {
+  const rest = remainingProposal(stored(changes), new Set(['journal']))!;
+  assert.deepEqual(rest.proposal.changes.map((change) => change.id), ['echo', 'other', 'prop', 'task', 'tainted']);
   assert.equal(remainingProposal(stored(changes.slice(0, 2)), new Set(['journal', 'echo'])), null);
+  const record = (status: 'done' | 'paused', broken: string[] = []) => ({
+    version: 1 as const, id: 'cs', taskId: 'dev-echo', taskVersion: 1, appliedAt: '2026-12-09T09:00:00.000Z', state: 'applied' as const, broken,
+    changes: [changes[0]!], items: { journal: { status } }, chain: { [JOURNAL]: status === 'done' ? 'p:after' : null }
+  });
+  // The Journal was created: the append no longer waits for it and checks against the created revision.
+  const settled = settleProposal(rest, record('done'))!;
+  const echo = settled.proposal.changes.find((change) => change.id === 'echo')!;
+  assert.equal(echo.dependsOn, undefined);
+  assert.equal(echo.requires, undefined);
+  assert.equal(settled.proposal.revisions[JOURNAL], 'p:after');
+  assert.deepEqual(settleProposal(settled, record('done')), settled, 'settling twice changes nothing');
+  // The creation paused: what needed it cannot be applied any more.
+  assert.deepEqual(settleProposal(rest, record('paused'))!.proposal.changes.map((change) => change.id), ['other', 'prop', 'task', 'tainted']);
+  // Someone else edited the file meanwhile: its revision is not advanced, so the rest still pauses there.
+  const raced = settleProposal(rest, record('done', [JOURNAL]))!;
+  assert.equal(raced.proposal.changes.some((change) => change.id === 'echo'), false);
+  assert.equal(raced.proposal.revisions[JOURNAL], undefined);
 });
 
 test('run records keep in-flight change sets, drop finished ones after the undo window and compact finished ones', () => {

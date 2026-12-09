@@ -170,14 +170,44 @@ export function compactRecord(record: ChangeSetRecord): ChangeSetRecord {
   return { ...record, changes, items };
 }
 
-/**
- * What stays in a proposal after part of it was applied: changes that were not applied and do not depend on
- * a creation that was. Returns null when nothing is left.
- */
+/** What stays in a proposal once part of it is fixed into a change set: every change that was not selected. */
 export function remainingProposal(stored: StoredProposal, applied: ReadonlySet<string>): StoredProposal | null {
-  const left = stored.proposal.changes.filter((change) => !applied.has(change.id)
-    && !(change.requires ?? []).some((id) => applied.has(id)));
+  const left = stored.proposal.changes.filter((change) => !applied.has(change.id));
   return left.length ? { ...stored, proposal: { ...stored.proposal, changes: left } } : null;
+}
+
+/**
+ * Brings the rest of a proposal up to date with a change set made from it (section 6, item 7: batches).
+ * A creation that succeeded satisfies the changes that needed it; one that did not takes them out.
+ * Files this change set wrote without outside edits move to their new revision, so the next batch does not
+ * conflict with the engine's own writes; files with a broken chain keep the old revision and still pause.
+ * Idempotent; returns null when nothing is left.
+ */
+export function settleProposal(stored: StoredProposal, record: ChangeSetRecord): StoredProposal | null {
+  if (record.state !== 'applied') return stored;
+  const created = new Map(record.changes.filter((change) => change.kind === 'create-note').map((change) => [change.id, change.target]));
+  const createdOk = (id: string): boolean => record.items[id]?.status === 'done' && !record.broken.includes(created.get(id)!);
+  const revisions = { ...stored.proposal.revisions };
+  for (const [path, revision] of Object.entries(record.chain)) {
+    if (revision !== null && !record.broken.includes(path)) revisions[path] = revision;
+  }
+  let changes = stored.proposal.changes.flatMap((change) => {
+    const requires = change.requires ?? [];
+    if (requires.some((id) => created.has(id) && !createdOk(id))) return [];
+    const left = requires.filter((id) => !created.has(id));
+    const next = { ...change };
+    if (next.dependsOn && created.has(next.dependsOn)) delete next.dependsOn;
+    if (left.length) next.requires = left; else delete next.requires;
+    return [next];
+  });
+  // Changes that needed a creation which is now gone from the proposal cannot be applied any more.
+  for (let changed = true; changed;) {
+    const ids = new Set(changes.map((change) => change.id));
+    const kept = changes.filter((change) => (change.requires ?? []).every((id) => ids.has(id)));
+    changed = kept.length !== changes.length;
+    changes = kept;
+  }
+  return changes.length ? { ...stored, proposal: { ...stored.proposal, changes, revisions } } : null;
 }
 
 export function addUsage(runs: EngineRuns, usage: ProviderUsage, now: number): void {
