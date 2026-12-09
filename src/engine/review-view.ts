@@ -343,7 +343,7 @@ export class TangrowEngineReview extends ItemView {
     badges.createSpan({ cls: `tangrow-engine-badge is-${item.risk}`, text: this.ui.t(RISK_LABELS[item.risk]) });
     badges.createSpan({ cls: 'tangrow-engine-badge', text: this.ui.t(CONFIDENCE_LABELS[change.confidence]) });
     if (item.suspicious) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Suspicious source') });
-    if (this.stale.has(change.target)) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Note changed') });
+    if (this.stale.has(change.target) || change.sources.some((source) => this.stale.has(source))) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Note changed') });
 
     const target = row.createDiv({ cls: 'tangrow-engine-target' });
     const creates = change.kind === 'create-note';

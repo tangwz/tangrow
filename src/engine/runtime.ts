@@ -146,18 +146,26 @@ export class EngineRuntime {
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
       const now = this.deps.now();
       const record = prepareChangeSet(clone(stored.proposal), selected, { id: this.deps.id(), now: new Date(now).toISOString(), locale: this.deps.locale() });
+      // Sources edited since the context was read make their suggestions outdated: those items pause, the rest go ahead.
+      const changedSources = await this.changedSources(stored.proposal, record.changes.flatMap((change) => change.sources));
+      for (const change of record.changes) {
+        if (change.sources.some((source) => changedSources.has(source))) record.items[change.id] = { ...record.items[change.id]!, status: 'paused', pause: 'conflict' };
+      }
       const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record) };
-      // Step 1: the credential is saved before any file is touched; a failed save writes nothing.
+      // Step 1: the credential and the trimmed proposal are saved together, before any file is touched,
+      // so a recovered change set is never left applicable again. A failed save writes nothing.
+      const applied = new Set(record.changes.map((change) => change.id));
+      const rest = remainingProposal(stored, applied);
       this.runs.changeSets.push(entry);
+      if (rest) this.runs.proposals[index] = rest;
+      else this.runs.proposals.splice(index, 1);
       try { await this.deps.persist(); }
       catch (error) {
         this.runs.changeSets.splice(this.runs.changeSets.indexOf(entry), 1);
+        if (rest) this.runs.proposals[index] = stored;
+        else this.runs.proposals.splice(index, 0, stored);
         throw error;
       }
-      const applied = new Set(record.changes.map((change) => change.id));
-      const rest = remainingProposal(stored, applied);
-      if (rest) this.runs.proposals[index] = rest;
-      else this.runs.proposals.splice(index, 1);
       const summary = await applyChangeSet(record, this.deps.host);
       return { changeSetId: record.id, summary };
     });
@@ -241,9 +249,19 @@ export class EngineRuntime {
     return next;
   }
 
-  /** Paths whose current revision no longer matches the proposal: changes there will pause when applied. */
+  private async changedSources(proposal: StoredProposal['proposal'], paths: readonly string[]): Promise<Set<string>> {
+    const changed = new Set<string>();
+    for (const path of new Set(paths)) {
+      if (!(path in proposal.revisions)) { changed.add(path); continue; }
+      const current = revisionOf(this.deps.host, await this.deps.host.read(path));
+      if (current !== proposal.revisions[path]) changed.add(path);
+    }
+    return changed;
+  }
+
+  /** Targets and sources whose current revision no longer matches the proposal: changes on them will pause. */
   async staleTargets(proposal: StoredProposal['proposal']): Promise<Set<string>> {
-    const stale = new Set<string>();
+    const stale = await this.changedSources(proposal, proposal.changes.flatMap((change) => change.sources));
     for (const change of proposal.changes) {
       if (stale.has(change.target)) continue;
       const current = revisionOf(this.deps.host, await this.deps.host.read(change.target));
@@ -252,4 +270,5 @@ export class EngineRuntime {
     }
     return stale;
   }
+
 }

@@ -269,6 +269,7 @@ test('an apply interrupted after a write resumes on startup without duplicates o
   assert.equal(created.body, '');
   assert.deepEqual(created.fields, {});
   assert.equal(calls.count, 1, 'recovery never calls the model');
+  assert.equal(restarted.runtime.pendingCount(), 0, 'the recovered changes are not left in the proposal to apply twice');
   // Undo is allowed without access too, and created notes go to the vault trash.
   const undo = await restarted.runtime.undo(record.id);
   assert.deepEqual(undo, { undone: ['journal', 'echo'], skipped: [] });
@@ -336,4 +337,16 @@ test('edited new notes are applied as edited; renames are refused when other cha
   const journal = app.vault.getAbstractFileByPath(JOURNAL) as MockFile;
   assert.match(journal.content, /^---\njournal: "Daily"\ntangrow_id: .*\ntangrow_derivation_id: .*\n---\n# My day\n\n## Echo\n\nThe main point/u);
   assert.equal(runtime.pendingCount(), 0);
+});
+
+test('a source edited after the context was read pauses the suggestions based on it', async () => {
+  const { app, host } = setup();
+  const { runtime } = runtimeFor(host);
+  const stored = await echoProposal(app, host, runtime);
+  (app.vault.getAbstractFileByPath('Notes/Idea.md') as MockFile).content = '# Idea\n\nRewritten meanwhile.\n';
+  assert.ok((await runtime.staleTargets(stored.proposal)).has('Notes/Idea.md'));
+  const result = await runtime.apply(stored.proposal.id, new Set(['journal', 'echo']));
+  assert.deepEqual(result.summary, { done: ['journal'], paused: [{ id: 'echo', reason: 'conflict' }] });
+  const journal = app.vault.getAbstractFileByPath(JOURNAL) as MockFile;
+  assert.doesNotMatch(journal.content, /The main point/u);
 });
