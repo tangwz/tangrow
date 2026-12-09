@@ -132,7 +132,7 @@
   "Enter the address of the model service in Tangrow settings first.": "请先在 Tangrow 设置中填写模型服务的地址。",
   "Choose a model service from the list.": "请从列表中选择模型服务商。",
   "Enter a model ID without spaces, such as qwen3:8b.": "请填写不含空格的模型 ID，例如 qwen3:8b。",
-  "Use an https:// address, or http:// only for localhost, 127.0.0.1 or [::1].": "请使用 https:// 地址；http:// 只允许 localhost、127.0.0.1 或 [::1]。",
+  "Use the https:// address of a hosted model service. Models on this device or the local network are not supported.": "请填写在线模型服务的 https:// 地址；不支持本机或局域网里的模型。",
   "The service redirected the request. Tangrow does not follow redirects; check the address in Tangrow settings.": "服务商重定向了请求。Tangrow 不跟随重定向，请在 Tangrow 设置中检查地址。",
   "The service refused this account. Check your balance and API key.": "服务商拒绝了该账号，请检查余额和 API 密钥。",
   "The model or address was not found. Check the model name and address in Tangrow settings.": "找不到该模型或地址，请在 Tangrow 设置中检查模型名称和地址。",

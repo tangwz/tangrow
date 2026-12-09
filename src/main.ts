@@ -22,7 +22,7 @@ import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data
 import { captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
 import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestionValue, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
 import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type ClaudianAPI, type WorkflowId, type WorkflowRun } from './claudian';
-import { createProvider, missingKeyMessage, providerNeedsKey, type ProviderConfig } from './engine/providers/factory';
+import { createProvider, missingKeyMessage, type ProviderConfig } from './engine/providers/factory';
 import { obsidianTransport } from './engine/providers/obsidian-transport';
 import { validateEndpoint } from './engine/providers/openai-compatible';
 import { isProviderPresetId, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ProviderPresetId } from './engine/providers/presets';
@@ -1893,7 +1893,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (preset === 'custom' && !baseUrl) throw new Error('Enter the address of the model service in Tangrow settings first.');
     if (!model) throw new Error('Choose a model in Tangrow settings first.');
     const apiKey = this.aiKey(preset);
-    if (!apiKey && providerNeedsKey(preset, baseUrl)) throw new Error(missingKeyMessage(preset));
+    if (!apiKey) throw new Error(missingKeyMessage(preset));
     return { preset, baseUrl, model, apiKey, ...(effort ? { effort } : {}) };
   }
   async suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion> {

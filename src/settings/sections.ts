@@ -1,5 +1,4 @@
 import { Notice, Setting } from 'obsidian';
-import { providerNeedsKey } from '../engine/providers/factory';
 import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS } from '../engine/providers/presets';
 import type TangrowPlugin from '../main';
 import { DEFAULT_SETTINGS, type Locale } from '../types';
@@ -305,10 +304,6 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       const key = addRow('aiApiKey', ai);
       key.setName(t(service === 'anthropic' ? 'Anthropic API key' : 'API key'));
       const updateKeyDescription = () => {
-        if (!plugin.hasAiKey(service) && !providerNeedsKey(service, plugin.aiProviderBaseUrl(service))) {
-          key.setDesc(t('Not needed for a model on this device. Save one only if your local server requires it.'));
-          return;
-        }
         key.setDesc(t(plugin.hasAiKey(service)
           ? (plugin.aiKeyProtected(service) ? "A key is saved in Obsidian's secret storage. Enter a new one to replace it, or save an empty value to remove it." : "A key is saved in this plugin's data.json. Enter a new one to replace it, or save an empty value to remove it.")
           : (plugin.aiKeyProtected(service) ? "Stored in Obsidian's secret storage, outside your notes." : "This Obsidian version has no secret storage, so the key is stored in this plugin's data.json. Keep that file out of shared or public sync.")));

@@ -1,10 +1,11 @@
 // Service presets for the settings and the provider factory (docs/AI-ENGINE.md section 10).
 // Base URLs follow each service's public documentation as checked on 2026-12-09; tests pin them.
+// Only hosted services are offered: AI features do not run against models on this device or the local network.
 import { AI_MODEL_PRESETS, DEFAULT_AI_MODEL } from '../../ai';
 import type { StructuredOutputMode } from './openai-compatible';
 import type { ProviderId } from './types';
 
-export const PROVIDER_PRESET_IDS = ['anthropic', 'openai', 'gemini', 'deepseek', 'qwen', 'kimi', 'glm', 'siliconflow', 'ollama', 'lmstudio', 'custom'] as const;
+export const PROVIDER_PRESET_IDS = ['anthropic', 'openai', 'gemini', 'deepseek', 'qwen', 'kimi', 'glm', 'siliconflow', 'custom'] as const;
 export type ProviderPresetId = (typeof PROVIDER_PRESET_IDS)[number];
 
 export interface ProviderPreset {
@@ -14,7 +15,6 @@ export interface ProviderPreset {
   adapter: ProviderId;
   /** Fixed base URL. Empty for the custom preset, whose address the user enters. */
   baseUrl: string;
-  needsKey: boolean;
   /** Model IDs offered in the dropdown; any other ID can be entered as a custom model. */
   models: readonly string[];
   defaultModel: string;
@@ -24,11 +24,11 @@ export interface ProviderPreset {
   modelExample: string;
 }
 
-const openAi = { adapter: 'openai-compatible', needsKey: true, structuredOutput: 'json_schema', maxTokensField: 'max_tokens', modelExample: '' } as const;
+const openAi = { adapter: 'openai-compatible', structuredOutput: 'json_schema', maxTokensField: 'max_tokens', modelExample: '' } as const;
 
 export const PROVIDER_PRESETS: Readonly<Record<ProviderPresetId, ProviderPreset>> = {
   anthropic: {
-    id: 'anthropic', label: 'Anthropic (Claude)', adapter: 'anthropic', baseUrl: 'https://api.anthropic.com', needsKey: true,
+    id: 'anthropic', label: 'Anthropic (Claude)', adapter: 'anthropic', baseUrl: 'https://api.anthropic.com',
     models: AI_MODEL_PRESETS, defaultModel: DEFAULT_AI_MODEL, structuredOutput: 'json_schema', maxTokensField: 'max_tokens', modelExample: DEFAULT_AI_MODEL
   },
   openai: { ...openAi, id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', models: ['gpt-5.5', 'gpt-5.4-mini'], defaultModel: 'gpt-5.5', maxTokensField: 'max_completion_tokens' },
@@ -40,8 +40,6 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderPresetId, ProviderPreset>
   glm: { ...openAi, id: 'glm', label: 'GLM (Zhipu AI)', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', models: ['glm-5.4', 'glm-5.3-flash'], defaultModel: 'glm-5.4', structuredOutput: 'json_object' },
   // SiliconFlow hosts open-weight models (DeepSeek, Qwen, Kimi, GLM) under organization-prefixed IDs.
   siliconflow: { ...openAi, id: 'siliconflow', label: 'SiliconFlow (open models)', baseUrl: 'https://api.siliconflow.cn/v1', models: ['deepseek-ai/DeepSeek-V4-Flash', 'Pro/zai-org/GLM-5.2'], defaultModel: 'deepseek-ai/DeepSeek-V4-Flash' },
-  ollama: { ...openAi, id: 'ollama', label: 'Ollama (this device)', baseUrl: 'http://localhost:11434/v1', needsKey: false, models: [], defaultModel: '', modelExample: 'qwen3:8b' },
-  lmstudio: { ...openAi, id: 'lmstudio', label: 'LM Studio (this device)', baseUrl: 'http://localhost:1234/v1', needsKey: false, models: [], defaultModel: '', modelExample: 'qwen/qwen3-8b' },
   custom: { ...openAi, id: 'custom', label: 'Custom (OpenAI compatible)', baseUrl: '', models: [], defaultModel: '', modelExample: 'model-id' }
 };
 
@@ -54,7 +52,7 @@ export function providerSecretId(id: ProviderPresetId, legacyAnthropicId: string
   return id === 'anthropic' ? legacyAnthropicId : `tangrow-provider-${id}-api-key`;
 }
 
-/** Model IDs for OpenAI-compatible services, which may contain `/`, `:` or `@` (for example `qwen3:8b`). */
+/** Model IDs for OpenAI-compatible services, which may contain `/`, `:` or `@` (for example `deepseek-ai/DeepSeek-V4-Flash`). */
 export function readProviderModel(value: unknown): string {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/.test(value.trim()) ? value.trim() : '';
 }

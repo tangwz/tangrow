@@ -87,7 +87,7 @@ AI 分为两层，互不依赖。
 - Claudian 的 API 标明为实验性。每次使用时重新解析接口并核对版本号为 1，不缓存实例；缺失或不兼容时不发送，只显示引导。它仅支持桌面端，因此移动端没有工作流。
 - 只调用它文档化的运行时接口、打开视图的命令和回合结束事件，不打包、不复制它的代码。
 
-**即时建议保留内置。** 快速新建和速记处理需要立刻得到结构化结果来预填表单，Claudian 的接口是异步的且回复进入聊天记录，不适合这种交互，所以这一小块仍由插件直接请求模型服务。请求经 `src/engine/providers/` 的模型适配层发出（与整理引擎共用，见 [整理引擎设计](AI-ENGINE.md#10-模型适配层)）：Anthropic 走官方 SDK；OpenAI、Google Gemini、DeepSeek、通义千问、Kimi、智谱 GLM、硅基流动、本机的 Ollama / LM Studio 以及自定义 OpenAI 兼容地址走 Obsidian 的 `requestUrl`，远程地址必须是 `https://`，`http://` 只允许回环地址。默认关闭，需要用户自己的 API 密钥（本机服务不需要）；每个服务商的密钥分开保存，Anthropic 沿用原有的密钥 ID，其余使用 `tangrow-provider-<服务商 id>-api-key`。密钥优先存入宿主密钥存储，不可用时才写入 `data.json` 并在设置中说明。
+**即时建议保留内置。** 快速新建和速记处理需要立刻得到结构化结果来预填表单，Claudian 的接口是异步的且回复进入聊天记录，不适合这种交互，所以这一小块仍由插件直接请求模型服务。请求经 `src/engine/providers/` 的模型适配层发出（与整理引擎共用，见 [整理引擎设计](AI-ENGINE.md#10-模型适配层)）：Anthropic 走官方 SDK；OpenAI、Google Gemini、DeepSeek、通义千问、Kimi、智谱 GLM、硅基流动以及自定义 OpenAI 兼容地址走 Obsidian 的 `requestUrl`，地址必须是在线服务的 `https://` 地址，不接本机或局域网里的模型。默认关闭，需要用户自己的 API 密钥；每个服务商的密钥分开保存，Anthropic 沿用原有的密钥 ID，其余使用 `tangrow-provider-<服务商 id>-api-key`。密钥优先存入宿主密钥存储，不可用时才写入 `data.json` 并在设置中说明。
 
 - 只在用户点击按钮时发送，内容限于正在整理的那段文字和项目笔记路径列表。
 - 输入超过上限时报错并要求缩小范围，不静默截断。

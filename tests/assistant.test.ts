@@ -786,10 +786,13 @@ test('an upgraded install keeps using its Anthropic model and key', () => {
   assert.equal(settings.aiModel, 'claude-sonnet-5-5');
   assert.equal(settings.aiApiKey, 'test-legacy-key');
   assert.deepEqual([settings.aiProviderModels, settings.aiProviderKeys, settings.aiCustomBaseUrl], [{}, {}, '']);
-  const unsafe = readSettings({ aiProvider: 'nope', aiCustomBaseUrl: 'http://example.com/v1', aiProviderModels: { deepseek: 'bad model', ollama: 'qwen3:8b' }, aiProviderKeys: { kimi: 'test-kimi-key', anthropic: 'x' } });
+  const unsafe = readSettings({ aiProvider: 'nope', aiCustomBaseUrl: 'http://example.com/v1', aiProviderModels: { deepseek: 'bad model', ollama: 'qwen3:8b', siliconflow: 'Pro/zai-org/GLM-5.2' }, aiProviderKeys: { kimi: 'test-kimi-key', anthropic: 'x' } });
   assert.equal(unsafe.aiProvider, 'anthropic');
   assert.equal(unsafe.aiCustomBaseUrl, '');
-  assert.deepEqual(unsafe.aiProviderModels, { ollama: 'qwen3:8b' });
+  // Former local presets are no longer services, so their saved models are dropped.
+  assert.deepEqual(unsafe.aiProviderModels, { siliconflow: 'Pro/zai-org/GLM-5.2' });
+  assert.equal(readSettings({ aiProvider: 'ollama' }).aiProvider, 'anthropic');
+  assert.equal(readSettings({ aiProvider: 'custom', aiCustomBaseUrl: 'https://127.0.0.1:8000/v1' }).aiCustomBaseUrl, '');
   assert.deepEqual(unsafe.aiProviderKeys, { kimi: 'test-kimi-key' });
 });
 
@@ -837,25 +840,18 @@ test('without secret storage each service key falls back to its own plugin data 
   assert.equal(plugin.hasAiKey('anthropic'), true);
 });
 
-test('local services need no key and the custom service needs a valid address', async () => {
+test('every service needs a key and the custom service only accepts a hosted https address', async () => {
   const { plugin } = await loaded();
   const services: ProviderConfig[] = [];
   useRunner(plugin, async (_config, _prompt, service) => { services.push(service); return '{"kind":"note","title":"Idea","due":null,"project":null,"reason":"r"}'; });
-  await plugin.updateAiSettings({ aiEnabled: true, aiProvider: 'ollama' });
-  assert.equal(plugin.aiReady(), false);
-  await assert.rejects(plugin.suggestCapture('idea'), /Choose a model/);
-  await plugin.updateAiSettings({ aiProviderModel: 'qwen3:8b' });
-  assert.equal(plugin.aiReady(), true);
-  await plugin.suggestCapture('idea');
-  assert.deepEqual(services.at(-1), { preset: 'ollama', baseUrl: 'http://localhost:11434/v1', model: 'qwen3:8b', apiKey: '', effort: 'low' });
-
-  await plugin.updateAiSettings({ aiProvider: 'custom', aiProviderModel: 'my-model' });
+  await plugin.updateAiSettings({ aiEnabled: true, aiProvider: 'custom', aiProviderModel: 'my-model' });
   await assert.rejects(plugin.suggestCapture('idea'), /address of the model service/);
-  await assert.rejects(plugin.updateAiSettings({ aiCustomBaseUrl: 'http://models.example.com/v1' }), /https:\/\//);
-  await plugin.updateAiSettings({ aiCustomBaseUrl: 'http://127.0.0.1:8000/v1/' });
-  assert.equal(plugin.settings.aiCustomBaseUrl, 'http://127.0.0.1:8000/v1');
-  assert.equal(plugin.aiReady(), true);
-  await plugin.updateAiSettings({ aiCustomBaseUrl: 'https://models.example.com/v1' });
+  for (const address of ['http://models.example.com/v1', 'http://127.0.0.1:8000/v1', 'https://localhost:11434/v1', 'https://192.168.1.20/v1']) {
+    await assert.rejects(plugin.updateAiSettings({ aiCustomBaseUrl: address }), /https:\/\//, address);
+  }
+  assert.equal(plugin.settings.aiCustomBaseUrl, '');
+  await plugin.updateAiSettings({ aiCustomBaseUrl: 'https://models.example.com/v1/' });
+  assert.equal(plugin.settings.aiCustomBaseUrl, 'https://models.example.com/v1');
   assert.equal(plugin.aiReady(), false);
   await plugin.setAiKey('test-custom-key');
   await plugin.suggestCapture('idea');

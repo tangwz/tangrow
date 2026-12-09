@@ -30,7 +30,7 @@ Tangrow 定位为开箱即用的 AI-Native Obsidian 个人工作台，由卡片�
 1. 首批五项整理任务：每日回顾、卡片提炼、PARA 归位、卡片连接、主题百科编译。
 2. 每次运行在发送前说明「会读哪些笔记、大约多少 token」，写入前列出「会改哪些文件、改什么」。
 3. 所有写入都可预览、可部分接受、可恢复，不移动、不重命名、不删除已有内容。刚应用的变更集可以撤销（第 7 节第 5 步），撤销只移除这次变更集自己写入且之后未被改动的内容。
-4. 模型服务商可替换：E0 同时提供 Anthropic 和 OpenAI 兼容接口两种适配；OpenAI 兼容接口覆盖 DeepSeek、Kimi、通义千问等常用服务和 Ollama、LM Studio 等本地服务（第 10 节）。
+4. 模型服务商可替换：E0 同时提供 Anthropic 和 OpenAI 兼容接口两种适配；OpenAI 兼容接口覆盖 DeepSeek、Kimi、通义千问等在线服务（第 10 节）。AI 功能不接本机或局域网里的模型。
 5. 移动端可以完成每日回顾和卡片提炼。
 
 **非目标**
@@ -280,11 +280,9 @@ interface Provider {
   | Kimi（月之暗面） | `https://api.moonshot.cn/v1` | 文档只写 JSON 模式，直接用 `json_object` |
   | 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | 文档只写 JSON 模式，直接用 `json_object` |
   | 硅基流动 | `https://api.siliconflow.cn/v1` | 托管开源模型 |
-  | Ollama（本机） | `http://localhost:11434/v1` | 不需要密钥 |
-  | LM Studio（本机） | `http://localhost:1234/v1` | 不需要密钥 |
   | 自定义 | 用户填写 | — |
 
-  端点规则：远程地址必须是 `https://`；`http://` 只允许回环地址（`localhost`、`127.0.0.1`、`[::1]`）；不跟随跨主机重定向（`requestUrl` 不暴露最终地址，适配层对 3xx 响应和传输层报告的跨主机最终地址报错，宿主内部自动跟随的重定向无法拦截）。结构化输出优先用 `response_format: { type: 'json_schema' }`，服务商不支持时退回 `json_object` 并在提示中附上 schema，结果仍经第 4 节的结果校验。预设地址只是默认值，以各服务商的公开文档为准，实现时核对一次并写进测试夹具。
+  端点规则：地址必须是 `https://`，且不能指向本机或局域网（`localhost`、`.local`、无点主机名、回环与私有网段的 IPv4 / IPv6 地址），AI 功能只调用在线服务，每个服务商都需要密钥；不跟随跨主机重定向（`requestUrl` 不暴露最终地址，适配层对 3xx 响应和传输层报告的跨主机最终地址报错，宿主内部自动跟随的重定向无法拦截）。结构化输出优先用 `response_format: { type: 'json_schema' }`，服务商不支持时退回 `json_object` 并在提示中附上 schema，结果仍经第 4 节的结果校验。预设地址只是默认值，以各服务商的公开文档为准，实现时核对一次并写进测试夹具。
 
   调用方式：通过 Obsidian 的 `requestUrl` 调用，以避开移动端的跨域限制。`requestUrl` 不支持流式输出，对结构化任务可以接受，界面只显示「生成中」。它也不接受 `AbortSignal`：取消只是逻辑取消，即请求照常完成，但结果被丢弃，不进入提案，用量仍计入。
 - **移动端**：需要实测 Anthropic SDK 在 iOS / Android 上的 `fetch` 行为；不可用时，Anthropic 也改走 `requestUrl`。
@@ -331,7 +329,7 @@ interface Provider {
 - 托管区块：区块外内容逐字节不变；用户改过区块后暂停更新。
 - 撤销：每类变更项在「写入后未改动」时被撤回，在「写入后被改动」时跳过并列出；撤销中途中断后恢复，不重复撤回；`create-note` 的撤回进入库内回收站而不是永久删除。
 - 风险分档：每种变更项的默认勾选符合第 6 节第 8 条；来源被标记为「含疑似指令」时依赖它的项不默认勾选。
-- 服务商：OpenAI 兼容适配拒绝非回环的 `http://` 地址；`json_schema` 不被支持时回退 `json_object`；两种适配对同一替身响应产出相同的 `generate()` 结果形状。
+- 服务商：OpenAI 兼容适配拒绝 `http://` 以及本机和局域网地址；`json_schema` 不被支持时回退 `json_object`；两种适配对同一替身响应产出相同的 `generate()` 结果形状。
 - 上下文预算：超出预算时按优先级裁剪并在预览中列出，放不下则报错。
 
 **真实宿主验收**

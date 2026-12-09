@@ -30,27 +30,37 @@ export interface OpenAiCompatibleOptions {
   maxTokensField?: 'max_tokens' | 'max_completion_tokens';
 }
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-const INVALID_ENDPOINT = 'Use an https:// address, or http:// only for localhost, 127.0.0.1 or [::1].';
+const INVALID_ENDPOINT = 'Use the https:// address of a hosted model service. Models on this device or the local network are not supported.';
+
+/** Hosts on this device or a private network: AI features only call hosted services (docs/AI-ENGINE.md section 10). */
+export function isLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.lan') || host.endsWith('.home.arpa')) return true;
+  if (!host.includes('.') && !host.includes(':')) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  }
+  if (host.includes(':')) {
+    return host === '::' || host === '::1' || /^f[cd][0-9a-f]{2}:/u.test(host) || /^fe[89ab][0-9a-f]:/u.test(host) || host.startsWith('::ffff:');
+  }
+  return false;
+}
 
 /**
- * Checks a base URL against the endpoint rules: remote addresses must use https, plain http is allowed only for
- * loopback hosts, and the URL may not carry credentials, a query or a fragment. Returns the normalized base URL.
+ * Checks a base URL against the endpoint rules: https only, a hosted (non-local) host, and no credentials,
+ * query or fragment in the URL. Returns the normalized base URL.
  */
 export function validateEndpoint(baseUrl: string): string {
   let url: URL;
   try { url = new URL(baseUrl.trim()); }
   catch { throw new ProviderError('invalid-endpoint', INVALID_ENDPOINT); }
-  const secure = url.protocol === 'https:';
-  const loopback = url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
-  if ((!secure && !loopback) || !url.hostname || url.username || url.password || url.search || url.hash) {
+  if (url.protocol !== 'https:' || !url.hostname || isLocalHost(url.hostname) || url.username || url.password || url.search || url.hash) {
     throw new ProviderError('invalid-endpoint', INVALID_ENDPOINT);
   }
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
-}
-
-export function isLoopbackEndpoint(baseUrl: string): boolean {
-  try { return LOOPBACK_HOSTS.has(new URL(baseUrl).hostname.toLowerCase()); } catch { return false; }
 }
 
 function jsonObjectInstructions(schema: JsonSchema): string {

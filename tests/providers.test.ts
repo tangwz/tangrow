@@ -87,29 +87,25 @@ test('an OpenAI-compatible request posts one chat completion with the schema and
   });
 });
 
-test('local services without a key send no Authorization header, and OpenAI uses max_completion_tokens', async () => {
-  const { sent, transport } = stubTransport(completion(JSON.stringify(answer)));
-  await createProvider({ preset: 'ollama', baseUrl: '', model: 'qwen3:8b', apiKey: '' }, { transport }).generate(request());
-  assert.equal(sent[0]!.url, 'http://localhost:11434/v1/chat/completions');
-  assert.equal(sent[0]!.headers.Authorization, undefined);
-
+test('OpenAI uses max_completion_tokens', async () => {
   const openai = stubTransport(completion(JSON.stringify(answer)));
   await createProvider({ preset: 'openai', baseUrl: '', model: 'gpt-5.5', apiKey: 'test-key' }, { transport: openai.transport }).generate(request());
   assert.equal(openai.body(0).max_completion_tokens, 500);
   assert.equal('max_tokens' in openai.body(0), false);
 });
 
-test('endpoint rules reject non-loopback http and unsafe URLs before any request', async () => {
-  for (const url of ['http://api.example.com/v1', 'http://192.168.1.20:11434/v1', 'http://localhost.example.com/v1', 'ftp://localhost/v1', 'https://user:pass@api.example.com/v1', 'https://api.example.com/v1?key=1', 'https://api.example.com/v1#x', 'not a url', '']) {
+test('endpoint rules accept only hosted https services and reject unsafe URLs before any request', async () => {
+  for (const url of ['http://api.example.com/v1', 'http://192.168.1.20:11434/v1', 'http://localhost.example.com/v1', 'ftp://localhost/v1',
+    'http://localhost:11434/v1', 'https://localhost:11434/v1', 'https://127.0.0.1:1234/v1', 'https://[::1]:8080/v1', 'https://10.0.0.5/v1',
+    'https://172.20.1.1/v1', 'https://192.168.1.20/v1', 'https://169.254.169.254/v1', 'https://my-box.local/v1', 'https://gpu/v1', 'https://[fd00::1]/v1', 'https://user:pass@api.example.com/v1', 'https://api.example.com/v1?key=1', 'https://api.example.com/v1#x', 'not a url', '']) {
     assert.throws(() => validateEndpoint(url), (error: unknown) => error instanceof ProviderError && error.code === 'invalid-endpoint', url);
     const { sent, transport } = stubTransport(completion('{}'));
     await rejectsWith(openAi({ baseUrl: url, transport }).generate(request()), 'invalid-endpoint');
     assert.equal(sent.length, 0);
     assert.throws(() => createProvider({ preset: 'custom', baseUrl: url, model: 'm', apiKey: 'test-key' }, { transport }), ProviderError);
   }
-  assert.equal(validateEndpoint('http://localhost:11434/v1/'), 'http://localhost:11434/v1');
-  assert.equal(validateEndpoint('http://127.0.0.1:1234/v1'), 'http://127.0.0.1:1234/v1');
-  assert.equal(validateEndpoint('http://[::1]:8080/v1'), 'http://[::1]:8080/v1');
+  assert.equal(validateEndpoint('https://localhost.example.com/v1'), 'https://localhost.example.com/v1');
+  assert.equal(validateEndpoint('https://172.32.0.1/v1'), 'https://172.32.0.1/v1');
   assert.equal(validateEndpoint(' https://API.example.com/v1// '), 'https://api.example.com/v1');
 });
 
@@ -218,18 +214,14 @@ test('Anthropic SDK errors map to provider error codes', async (t) => {
   await rejectsWith(new AnthropicProvider({ apiKey: '', model: 'claude-opus-5-5' }).generate(request()), 'missing-key');
 });
 
-test('the factory requires keys for remote services only', async () => {
+test('the factory requires a key for every service', async () => {
   const { transport } = stubTransport(completion('{}'));
   for (const preset of PROVIDER_PRESET_IDS) {
     const baseUrl = preset === 'custom' ? 'https://api.example.com/v1' : '';
     const config = { preset, baseUrl, model: 'some-model', apiKey: '' };
-    if (PROVIDER_PRESETS[preset].needsKey) {
-      assert.throws(() => createProvider(config, { transport }), (error: unknown) => error instanceof ProviderError && error.code === 'missing-key', preset);
-    } else {
-      assert.equal(createProvider(config, { transport }).id, 'openai-compatible');
-    }
+    assert.throws(() => createProvider(config, { transport }), (error: unknown) => error instanceof ProviderError && error.code === 'missing-key', preset);
   }
-  assert.equal(createProvider({ preset: 'custom', baseUrl: 'http://127.0.0.1:8000/v1', model: 'm', apiKey: '' }, { transport }).id, 'openai-compatible');
+  assert.throws(() => createProvider({ preset: 'custom', baseUrl: 'https://127.0.0.1:8000/v1', model: 'm', apiKey: 'k' }, { transport }), ProviderError);
   assert.equal(createProvider({ preset: 'anthropic', baseUrl: 'http://ignored', model: 'claude-opus-5-5', apiKey: 'k' }, { transport }).id, 'anthropic');
   assert.throws(() => createProvider({ preset: 'deepseek', baseUrl: '', model: '', apiKey: 'k' }, { transport }), ProviderError);
 });
@@ -245,8 +237,6 @@ test('preset base URLs match the documented OpenAI-compatible endpoints', () => 
     kimi: 'https://api.moonshot.cn/v1',
     glm: 'https://open.bigmodel.cn/api/paas/v4',
     siliconflow: 'https://api.siliconflow.cn/v1',
-    ollama: 'http://localhost:11434/v1',
-    lmstudio: 'http://localhost:1234/v1',
     custom: ''
   };
   assert.deepEqual(Object.fromEntries(PROVIDER_PRESET_IDS.map((id) => [id, PROVIDER_PRESETS[id].baseUrl])), documented);
