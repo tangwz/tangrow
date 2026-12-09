@@ -25,6 +25,7 @@ export interface Settings extends ReportPreferences {
   projectFolder: string;
   areaFolder: string;
   resourcesFolder: string;
+  wikiFolder?: string;
   archiveFolder: string;
   journalFolder: string;
   cardFolder: string;
@@ -73,6 +74,7 @@ export const DEFAULT_SETTINGS: Settings = {
   projectFolder: '20-Project',
   areaFolder: '30-Area',
   resourcesFolder: '40-Resources',
+  wikiFolder: 'Wiki',
   archiveFolder: '90-Archive',
   journalFolder: '10-Life(Meta)/13-Journal',
   cardFolder: '50-Zettel',
@@ -211,6 +213,10 @@ export interface SidebarHost {
   captureText(text: string): Promise<string>;
   /** "Service · model" of the current connection, or null when AI is off or not connected. */
   aiConnectionLabel(): string | null;
+  wikiPendingCount(): Promise<number>;
+  wikiStatus(): { running: boolean; tokens: number };
+  runWikiCompile(): Promise<void>;
+  stopWikiCompile(): void;
   startFollowUp(proposalId: string, path: string): Promise<void>;
   suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
   agentStatus(): AgentStatus;

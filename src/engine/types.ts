@@ -110,7 +110,7 @@ export type DropReason =
 
 export type ItemStatus = 'pending' | 'writing' | 'done' | 'paused';
 export type UndoStatus = 'pending' | 'writing' | 'done' | 'skipped';
-export type PauseReason = 'conflict' | 'source-changed' | 'dependency' | 'missing' | 'chain-broken' | 'unsupported' | 'error';
+export type PauseReason = 'conflict' | 'source-changed' | 'dependency' | 'missing' | 'chain-broken' | 'unsupported' | 'managed-block-changed' | 'error';
 
 export interface ItemState {
   status: ItemStatus;
@@ -133,6 +133,10 @@ export interface ItemState {
   fragment?: string;
   /** Exact text inserted into the body for undo. */
   inserted?: string;
+  /** Exact prior wiki block, including its markers, to restore on undo. */
+  previousBlock?: string;
+  /** Applied wiki content digest, retained in place of the new text after a completed write. */
+  managedRevision?: string;
   undo?: UndoStatus;
 }
 
@@ -160,6 +164,8 @@ export interface ChangeSetRecord {
 export interface EngineHost {
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;
+  /** Same current content, including whether an edit will use the editor and need a read-back revision. */
+  readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
   create(path: string, content: string): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
   replace(path: string, expected: string, next: string): Promise<boolean>;

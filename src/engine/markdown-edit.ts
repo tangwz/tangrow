@@ -67,6 +67,13 @@ function commentAfter(line: string, open: OpenComment | null, index: number): Op
 const HTML_BLOCK = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t>]|\/>|$)/iu;
 /** HTML blocks that run to their closing tag (CommonMark type 1). */
 const RAW_HTML_BLOCK = /^ {0,3}<(pre|script|style|textarea)(?:[ \t>]|$)/iu;
+/** Complete standalone HTML tags also run until a blank line when they start outside a paragraph. */
+const STANDALONE_HTML_TAG = /^ {0,3}<\/?[a-z][a-z0-9-]*(?:[ \t]+[a-z_:][a-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^ \t"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t]*\/?>[ \t]*$/iu;
+const SPECIAL_HTML = [
+  { start: /^ {0,3}<\?/u, end: '?>' },
+  { start: /^ {0,3}<!\[CDATA\[/u, end: ']]>' },
+  { start: /^ {0,3}<![A-Z]/u, end: '>' }
+] as const;
 
 /**
  * Visible headings (outside code fences, comments and HTML blocks), and the line where a fence, comment or HTML block
@@ -84,7 +91,7 @@ function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number
   // Setext heading. It ends at a line after a blank line that is not indented, or at an ATX heading.
   let container = false;
   let afterBlank = false;
-  // An HTML block in progress: ends at a blank line, or at the named closing tag.
+  // An HTML block in progress: ends at a blank line or at its specific terminator.
   let html: { end: 'blank' | string; from: number } | null = null;
   const visible = (text: string): string => text.replace(/<!--.*?-->|%%.*?%%/gu, '').replace(/(?:<!--|%%).*$/u, '').trim();
   lines.forEach((line, index) => {
@@ -93,7 +100,7 @@ function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number
     if (comment) { comment = commentAfter(line, comment, index); paragraph = null; return; }
     if (html) {
       const end: string = html.end;
-      if (end === 'blank' ? !line.trim() : line.toLowerCase().includes(`</${end}>`)) {
+      if (end === 'blank' ? !line.trim() : line.toLowerCase().includes(end)) {
         if (end === 'blank') htmlClosers.add(index);
         html = null;
       }
@@ -112,9 +119,10 @@ function scan(lines: readonly string[]): { headings: Heading[]; openFrom: number
     if (fenceMatch && (fenceMatch[1]![0] !== '`' || !fenceMatch[2]!.includes('`'))) { fence = { marker: fenceMatch[1]!, from: index }; paragraph = null; return; }
     // Comment lines and HTML blocks interrupt a paragraph, so the text before them is never a Setext heading's.
     const raw = RAW_HTML_BLOCK.exec(line);
-    if (raw || HTML_BLOCK.test(line)) {
-      const tag = raw?.[1]!.toLowerCase();
-      html = tag !== undefined && line.toLowerCase().includes(`</${tag}>`) ? null : { end: tag ?? 'blank', from: index };
+    const special = SPECIAL_HTML.find(({ start }) => start.test(line));
+    if (raw || special || HTML_BLOCK.test(line) || (paragraph === null && STANDALONE_HTML_TAG.test(line))) {
+      const end = raw ? `</${raw[1]!.toLowerCase()}>` : special?.end;
+      html = end !== undefined && line.toLowerCase().includes(end) ? null : { end: end ?? 'blank', from: index };
       paragraph = null;
       afterBlank = false;
       return;

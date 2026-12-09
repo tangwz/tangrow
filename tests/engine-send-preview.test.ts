@@ -89,3 +89,20 @@ test('cancelling or closing the send preview never sends', async () => {
   lastModal().close();
   assert.deepEqual(await dismissed, { send: false });
 });
+
+test('Wiki previews distinguish titles and link-only paths from write targets', async () => {
+  const answer = new SendPreviewModal({} as never, {
+    ...PREVIEW,
+    catalogueTitles: ['Previous topic'],
+    targets: [
+      { path: 'Resources/Wiki to update.md', role: 'wiki' },
+      { path: 'Resources/Cited note.md', role: 'wiki-citation' },
+      { path: 'Resources/Neighbor topic.md', role: 'wiki-related' }
+    ]
+  }, 'Fixture service', 'en').ask();
+  const modal = lastModal();
+  assert.match(modal.contentEl.text, /Sent by title only Old Previous topic/u);
+  assert.match(modal.contentEl.text, /Write targets \(path only\) Resources\/Wiki to update.md Link targets \(path only\) Resources\/Cited note.md Resources\/Neighbor topic.md/u);
+  modal.close();
+  assert.deepEqual(await answer, { send: false });
+});

@@ -45,6 +45,7 @@ import type { TaskSpec } from './engine/registry';
 import { ContextError } from './engine/context';
 import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
 import { SendPreviewModal } from './engine/send-preview';
+import { checkWikiFolder, WikiWorkbench } from './engine/wiki-workbench';
 import { QuickAddModal } from './quick-add';
 import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
 import { parseTaskDisplay } from './task-display';
@@ -73,6 +74,7 @@ import { readKnowledgeRecord, resolvePropertyLink } from './knowledge-index';
 import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from './markdown-links';
 import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, ReportResource, ReportSnapshot, ReportStatusChange } from './report-contract';
 import { addTranslations, translate, describeError, type TranslationValues } from './i18n';
+import { DEFAULT_WIKI_SUBFOLDER } from './wiki-path';
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TaskSummary, type WritingDraft, type WritingSaveOrigin } from './types';
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
@@ -246,6 +248,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private engineDeviceId?: string;
   /** Queryable knowledge index for context selection, rebuilt lazily from the metadata cache. */
   readonly knowledge = new ObsidianKnowledgeIndex(this.app);
+  private readonly wiki = new WikiWorkbench({
+    app: this.app, engine: this.engine, host: this.engineHost, index: () => this.knowledge.ready(),
+    settings: () => this.settings, exclusions: () => this.engineExclusions(), config: () => this.aiProviderConfig('strong'),
+    usageContext: (config) => ({ provider: isAgentConfig(config) ? config.agent : config.preset, tier: 'strong' }),
+    service: (config) => this.serviceLabel(config), provider: (config) => this.providerFactory(config),
+    openReview: (id) => this.openEngineReview(id), refresh: () => this.notify()
+  });
   private workflow: WorkflowRun | null = null;
   private workflowStarting = false;
   private workflowInterrupt?: Promise<void>;
@@ -375,7 +384,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerEvent(this.app.workspace.on('window-open', (_workspaceWindow, win) => this.watchWindow(win)));
     if (typeof window !== 'undefined' && window.document) this.watchWindow(window);
     this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.knowledge.invalidate(); this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
-    this.registerEvent(this.app.metadataCache.on('resolved', () => { this.knowledge.invalidate(); this.reportSource.markLinksResolved(); refresh(); }));
+    this.registerEvent(this.app.metadataCache.on('resolved', () => { this.knowledge.invalidate(); this.wiki.invalidate(); this.reportSource.markLinksResolved(); refresh(); }));
     this.registerEvent(this.app.vault.on('modify', (file) => {
       if (file instanceof TFile && file.extension === 'md') { this.invalidateNoteData(file.path); refresh(); }
     }));
@@ -427,6 +436,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
 
   onunload(): void {
+    this.wiki.dispose();
     const onboarding = this.onboardingModal;
     this.onboardingModal = undefined;
     onboarding?.closeForUnload();
@@ -519,7 +529,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
 
   private registerCommands(): void {
     if (this.commandsRegistered) {
-      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'engine-dev-echo']) this.removeCommand(id);
+      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'engine-wiki-compile', 'engine-wiki-pause', 'engine-dev-echo']) this.removeCommand(id);
     }
     this.registerAccessCommand({ id: 'open-companion', name: this.t('Open companion'), callback: () => { void this.openSidebar({ reveal: true }).catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'quick-add', name: this.t('Quick add'), callback: () => this.openQuickAdd() });
@@ -565,6 +575,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerAccessCommand({ id: 'ai-daily-review', name: this.t('Start today\'s review with AI'), checkCallback: organizing('daily-review', () => null) });
     this.registerAccessCommand({ id: 'ai-sort-inbox', name: this.t('Sort the inbox with AI'), checkCallback: organizing('para-file', () => null) });
     this.registerAccessCommand({ id: 'ai-distill-note', name: this.t('Distill cards from this note with AI'), checkCallback: organizing('distill-cards', () => this.activeMarkdown()?.path) });
+    this.registerAccessCommand({ id: 'engine-wiki-compile', name: this.t('Compile Wiki'), callback: () => { void this.runWikiCompile().catch((error) => new Notice(this.error(error))); } });
+    this.addCommand({ id: 'engine-wiki-pause', name: this.t('Pause Wiki compilation'), checkCallback: (checking) => {
+      if (!this.wiki.running) return false;
+      if (!checking) this.stopWikiCompile();
+      return true;
+    } });
     if (DEV_TASKS) {
       this.registerAccessCommand({ id: 'engine-dev-echo', name: this.t('Run organizing echo test on current note'), checkCallback: (checking) => {
         if (!this.activeMarkdown()) return false;
@@ -924,6 +940,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       supportFolder: this.settings.supportFolder, archiveFolder: this.settings.archiveFolder,
       reportExcludedFolders: this.settings.reportExcludedFolders, aiExcludedFolders: this.settings.aiExcludedFolders
     };
+  }
+  wikiPendingCount(): Promise<number> { return this.wiki.pendingCount(); }
+  wikiStatus(): { running: boolean; tokens: number } { return this.wiki.status(); }
+  stopWikiCompile(): void { this.wiki.stop(); }
+  async runWikiCompile(): Promise<void> {
+    if (this.alive && this.requireAccess()) await this.wiki.run();
   }
   /** Existing projects, areas and resources for PARA filing (PARA 4.2): only folders and notes that exist. */
   private paraDestinations(): ParaDestination[] {
@@ -1394,6 +1416,19 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.notify();
     });
   }
+  async updateWikiFolder(path: string): Promise<void> {
+    const wikiFolder = path.trim() ? safeFolder(path) : DEFAULT_WIKI_SUBFOLDER;
+    await this.exclusive(async () => {
+      if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+      checkWikiFolder(this.app, { ...this.settings, wikiFolder }, this.engineExclusions());
+      const previous = this.settings.wikiFolder;
+      if (previous === wikiFolder) return;
+      this.settings.wikiFolder = wikiFolder;
+      try { await this.persist(); }
+      catch (error) { this.settings.wikiFolder = previous; this.notifyAfterRollback(); throw error; }
+      this.notify();
+    });
+  }
   async updateVaultStructure(patch: VaultStructurePatch): Promise<void> {
     const requested = { ...patch };
     await this.exclusive(async () => {
@@ -1610,6 +1645,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return { path: file.path, name: file.basename, folder: file.parent?.path ?? '', modified: file.stat.mtime, kind: String(frontmatter?.tangrow_kind ?? ''), status: String(frontmatter?.tangrow_status ?? '') };
   }
   private invalidateNoteData(path?: string): void {
+    this.wiki.invalidate();
     this.reportSource.invalidate(path);
     this.cachedSnapshot = null;
     if (path === undefined) {

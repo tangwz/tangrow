@@ -3,6 +3,7 @@
 // resumes from fixed content without calling the model again.
 
 import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment, removeInserted } from './markdown-edit';
+import { formatManagedBlock, managedContentRevision, readManagedBlock, validManagedContent } from './managed-block';
 import { CONNECTION_HEADINGS } from '../knowledge-index';
 import { revisionOf, revisionOfParts } from './revision';
 import { closeSelection } from './risk';
@@ -79,20 +80,27 @@ export function prepareChangeSet(
 
 interface WritePlan {
   predicted: string | null;
+  readbackMatches?(actual: string | null): boolean;
   run(): Promise<void>;
   previous?: ItemState['previous'];
   bare?: true;
   added?: unknown[];
   inserted?: string;
+  previousBlock?: string;
 }
 
 /** A write found the target changed since its revision check; the host may throw it too. */
 export class WriteConflict extends Error {}
+class ManagedBlockChanged extends Error {}
 
 function bodyOf(host: EngineHost, content: string): { prefix: string; body: string; fields: Record<string, unknown> | null } {
   const parts = host.split(content);
   const body = content.endsWith(parts.body) ? parts.body : content;
   return { prefix: content.slice(0, content.length - body.length), body, fields: body === parts.body ? parts.fields : null };
+}
+
+function wikiBlock(parts: ReturnType<typeof bodyOf>) {
+  return parts.fields?.tangrow_kind === 'wiki' ? readManagedBlock(parts.body) : null;
 }
 
 function propertyTarget(change: Change): { key: string; value: unknown; merge: boolean } | null {
@@ -117,13 +125,26 @@ function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown
   return list;
 }
 
-function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null): WritePlan {
+function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null, fromEditor: boolean): WritePlan {
   if (change.kind === 'create-note') {
     if (current !== null) throw new WriteConflict();
     const content = host.serialize(change.fields, change.body);
     return { predicted: revisionOf(host, content), run: () => host.create(change.target, content) };
   }
   if (current === null) throw new WriteConflict();
+  if (change.kind === 'update-managed-block') {
+    const parts = bodyOf(host, current);
+    const block = wikiBlock(parts);
+    if (!block?.intact || !validManagedContent(change.content)) throw new ManagedBlockChanged();
+    const replacement = formatManagedBlock(change.content, block.newline);
+    const next = `${parts.prefix}${parts.body.slice(0, block.start)}${replacement}${parts.body.slice(block.end)}`;
+    return {
+      predicted: fromEditor ? null : revisionOf(host, next), previousBlock: block.raw,
+      // The editor can normalize line endings. Changes to any other text interrupt the revision chain.
+      ...(fromEditor ? { readbackMatches: (actual: string | null) => actual?.replace(/\r\n/gu, '\n') === next.replace(/\r\n/gu, '\n') } : {}),
+      run: async () => { if (!await host.replace(change.target, current, next)) throw new WriteConflict(); }
+    };
+  }
   const property = propertyTarget(change);
   if (property) {
     const { body, fields } = bodyOf(host, current);
@@ -168,6 +189,10 @@ function alreadyApplied(host: EngineHost, record: ChangeSetRecord, change: Chang
   if (change.kind === 'create-note') {
     const fields = bodyOf(host, current).fields;
     return fields?.tangrow_derivation_id === record.id && fields.tangrow_id === change.objectId;
+  }
+  if (change.kind === 'update-managed-block') {
+    const block = wikiBlock(bodyOf(host, current));
+    return block?.intact === true && block.revision === managedContentRevision(change.content);
   }
   const property = propertyTarget(change);
   if (property) {
@@ -224,8 +249,6 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
       continue;
     }
     if (record.broken.includes(change.target)) { await pause('chain-broken'); continue; }
-    if (change.kind === 'update-managed-block') { await pause('unsupported'); continue; }
-
     // A source edited since the model read it makes this change stale. A source this change set writes itself
     // (such as a capture marked processed last) is compared with its own registered revision instead.
     const sourcesStale = async (): Promise<boolean> => {
@@ -241,7 +264,8 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     };
     if (item.status === 'pending' && await sourcesStale()) { await pause('source-changed'); continue; }
 
-    const current = await host.read(change.target);
+    const { content: current, fromEditor } = change.kind === 'update-managed-block' && host.readForWrite
+      ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
     const revision = revisionOf(host, current);
     const expected = record.chain[change.target];
     if (item.status === 'writing') {
@@ -256,7 +280,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
       if (revision !== expected) {
         if (alreadyApplied(host, record, change, current)) {
           // Written, then possibly edited, or interrupted before read-back: keep it, stop this file's chain.
-          // Undo only matches the untouched predicted result, so later user edits are never reverted.
+          // Undo checks the exact inserted region or value and leaves later user edits alone.
           item.status = 'done';
           item.seq = nextSeq(record);
           item.after = item.predicted;
@@ -268,20 +292,28 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
       // Interrupted before the write happened: check the sources again before running the saved plan.
       if (await sourcesStale()) { await pause('source-changed'); continue; }
     } else if (revision !== expected) {
-      await pause(current === null && expected !== null ? 'missing' : 'conflict');
+      await pause(current === null && expected !== null ? 'missing'
+        : change.kind === 'update-managed-block' && current !== null && !wikiBlock(bodyOf(host, current))?.intact
+          ? 'managed-block-changed' : 'conflict');
       continue;
     }
 
     let plan: WritePlan;
-    try { plan = planWrite(host, record, change, item, current); }
-    catch (error) { await pause(error instanceof WriteConflict ? 'conflict' : 'error'); continue; }
+    try { plan = planWrite(host, record, change, item, current, fromEditor); }
+    catch (error) {
+      await pause(error instanceof WriteConflict ? 'conflict' : error instanceof ManagedBlockChanged ? 'managed-block-changed' : 'error');
+      continue;
+    }
     item.before = expected;
     item.status = 'writing';
-    if (plan.predicted !== null) item.predicted = plan.predicted;
+    if (plan.predicted === null) delete item.predicted;
+    else item.predicted = plan.predicted;
     if (plan.previous) item.previous = plan.previous;
     if (plan.bare) item.bare = true;
     if (plan.added) item.added = plan.added;
     if (plan.inserted !== undefined) item.inserted = plan.inserted;
+    if (plan.previousBlock !== undefined) item.previousBlock = plan.previousBlock;
+    if (change.kind === 'update-managed-block') item.managedRevision = managedContentRevision(change.content);
     await host.saveRecord(record);
     try { await plan.run(); }
     catch (error) {
@@ -293,14 +325,16 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
         continue;
       }
     }
-    const after = revisionOf(host, await host.read(change.target));
+    const actual = await host.read(change.target);
+    const after = revisionOf(host, actual);
     item.status = 'done';
     item.seq = nextSeq(record);
-    // Undo compares against the predicted result: a raced or normalized write is not "untouched".
+    // A predictable write must match exactly; an editor write uses the observed revision after read-back.
     item.after = item.predicted ?? after ?? undefined;
     record.chain[change.target] = after;
     // Anything other than the predicted result means another edit raced this write.
-    if (after !== item.predicted && !record.broken.includes(change.target)) record.broken.push(change.target);
+    const matched = plan.readbackMatches ? plan.readbackMatches(actual) : after === item.predicted;
+    if (!matched && !record.broken.includes(change.target)) record.broken.push(change.target);
     await host.saveRecord(record);
   }
   record.state = 'applied';
@@ -365,6 +399,15 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     } else if (current === null) {
       await skip();
       continue;
+    } else if (change.kind === 'update-managed-block') {
+      const parts = bodyOf(host, current);
+      const block = wikiBlock(parts);
+      const previous = item.previousBlock === undefined ? null : readManagedBlock(item.previousBlock);
+      if (!block?.intact || !previous?.intact || previous.raw !== item.previousBlock) { await skip(); continue; }
+      if (resuming && block.revision === previous.revision) { await finish(); continue; }
+      if (block.revision !== (item.managedRevision ?? managedContentRevision(change.content))) { await skip(); continue; }
+      const next = `${parts.prefix}${parts.body.slice(0, block.start)}${previous.raw}${parts.body.slice(block.end)}`;
+      run = async () => { if (!await host.replace(change.target, current, next)) throw new WriteConflict(); };
     } else if (property) {
       // Properties are checked by value, so unrelated edits elsewhere in the note do not block undo.
       const previous = item.previous;

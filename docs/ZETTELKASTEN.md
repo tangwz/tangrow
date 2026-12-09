@@ -1,6 +1,6 @@
 # Tangrow：记录、知识与写作的统一设计
 
-状态：设计提案，部分已实现。已实现的有五区导航、知识区列表、新建卡片与选中文本提炼为卡片、每日卡片回顾和卡片报表明细；这些没有严格按第 10 节的分期顺序落地，其余部分待实现。更新于 2026-11-28（修订速记处理：四个动作、PARA 落点、保存后标记已处理，见 5.2）。
+状态：设计提案，部分已实现。已有五区导航、知识区列表、新建卡片与选中文本提炼为卡片、每日卡片回顾和卡片报表明细。各项按实际进度落地，见第 10 节。主题百科编入的实现与验收状态见 [AI-ENGINE.md](AI-ENGINE.md) 8.5 和 15。更新于 2026-12-09。
 
 [v4 交互原型](design/zettelkasten-v4.html) 可直接打开[创作](design/zettelkasten-v4.html?scenario=compose#prototype)、[AI](design/zettelkasten-v4.html?scenario=ai#prototype)、[今天主页](design/zettelkasten-v4.html?scenario=today#prototype)、[报表总览](design/zettelkasten-v4.html?scenario=overview#prototype)或[卡片明细](design/zettelkasten-v4.html?scenario=report#prototype)。演示日期固定为 2026-11-17，便于核对日期窗口与回顾队列。[v3](design/zettelkasten-v3.html) 与 [v2](design/zettelkasten-v2.html) 保留为历史参考。
 
@@ -77,7 +77,7 @@ flowchart LR
 | 素材／文献笔记 | 外部材料或参考资料说了什么，出处在哪里？ | 观点、反例、事实依据、正文引用 | 可以多次提炼、被多篇稿件使用 |
 | 卡片 | 我能独立表达的一个观点是什么？ | 其他卡片的连接、主题结构、文章论证 | 成熟度可变，不因被使用就耗尽 |
 | 结构笔记 | 这个问题涉及哪些观点，如何组织？ | 阅读路径、论证脉络、写作提纲 | 持续演进，也可以包含普通笔记与文献 |
-| 主题百科（llm-wiki） | 关于这个主题，我收集的材料说了什么？ | 素材的汇总、分歧与相关主题链接；作为找素材和提炼卡片的入口 | 由[整理引擎](AI-ENGINE.md)增量编译，持续演进；只有托管区块会被重新生成，不算素材，也不算自己的观点（规划中，AI-ENGINE 8.5） |
+| 主题百科（llm-wiki） | 关于这个主题，我收集的材料说了什么？ | 素材的汇总、分歧与相关主题链接，可从引用找回原始素材 | [整理引擎](AI-ENGINE.md)按素材的变化增量编译，经用户确认更新托管区块。页面角色为 `wiki`，默认素材列表按角色排除主题页 |
 | 稿件 | 我要向谁说明什么，怎样展开？ | 完成的输出、写作中形成的新卡片 | 完成／发布是稿件阶段，不是卡片成熟度 |
 | 项目／领域 | 这些内容服务哪个目标或持续责任？ | 行动与跨类型内容集合 | 归属不改变内容角色 |
 
@@ -95,7 +95,7 @@ flowchart LR
 
 | 维度 | 约定 | 不应代替的含义 |
 | --- | --- | --- |
-| 内容角色 | `tangrow_kind` 沿用现有值，增加 `literature`、`card`、`hub`；整理引擎另增 `wiki`（规划中，见 [AI-ENGINE.md](AI-ENGINE.md) 8.5） | 不表达所属目录或处理进度 |
+| 内容角色 | `tangrow_kind` 沿用现有值，知识流程使用 `literature`、`card`、`hub` 和 `wiki`（见 [AI-ENGINE.md](AI-ENGINE.md) 8.5） | 不表达所属目录或处理进度 |
 | 周期上下文 | 沿用 `journal` 与日期属性；有效属性优先，路径只按明确配置识别 | 不覆盖原有 `tangrow_kind`；冲突元数据提示用户检查 |
 | 速记处理 | 沿用 `tangrow_processed_at`；未完成操作另行显示“需继续处理” | 有结果不等于已处理 |
 | 卡片成熟度 | `tangrow_stage: seed / growing / evergreen`，由用户选择 | 字数、连接数、查看次数都不自动决定成熟度 |

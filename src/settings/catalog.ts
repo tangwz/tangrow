@@ -58,6 +58,7 @@ export const ITEMS: readonly SettingItem[] = [
   { id: 'projectFolder', section: 'folders', name: 'Projects', description: folderDescription },
   { id: 'areaFolder', section: 'folders', name: 'Areas', description: folderDescription },
   { id: 'resourcesFolder', section: 'folders', name: 'Resources', description: folderDescription },
+  { id: 'wikiFolder', section: 'folders', name: 'Wiki subfolder', description: 'Path relative to Resources. Leave blank to use Wiki. Existing notes stay in place.' },
   { id: 'archiveFolder', section: 'folders', name: 'Archive', description: folderDescription },
   { id: 'cardFolder', section: 'folders', name: 'Card folder', description: folderDescription },
   { id: 'supportFolder', section: 'folders', name: 'Companion folder', description: 'New Bases and focus/habit records only. Changing this path does not move existing files.' },

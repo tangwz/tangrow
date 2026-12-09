@@ -4,7 +4,7 @@ import { dedupeKnowledgeLinks, type CardRelationship } from './knowledge-index';
 import { dayKey, inFolder, recentDays } from './model';
 import type { ReportRange, ReportRecord, ReportResource, ReportSnapshot } from './report-contract';
 import { reportPathIncluded, reportTrendDay } from './report-data';
-import { isClipRecord, reportJournalDay } from './report-metrics';
+import { isClipRecord, reportJournalDay, type MetricNote } from './report-metrics';
 import type { Settings } from './types';
 
 export type { CardRelationship } from './knowledge-index';
@@ -252,10 +252,11 @@ export function groupWorkbenchMaterials(materials: readonly MaterialReportRow[],
   return [...known.values(), clippings, other].filter((group) => group.materials.length > 0);
 }
 
-const NON_MATERIAL_KINDS = new Set(['card', 'hub', 'draft', 'capture', 'project', 'task', 'focus', 'habit']);
+const NON_MATERIAL_KINDS = new Set(['card', 'hub', 'wiki', 'draft', 'capture', 'project', 'task', 'focus', 'habit']);
 const JOURNAL_KINDS = new Set(['daily', 'weekly', 'monthly', 'quarterly', 'yearly']);
 
-export function materialReason(note: ReportRecord, settings: Settings, linksReady: boolean): MaterialReason | null {
+export function materialReason(note: MetricNote & { knowledge?: { sources: readonly CardRelationship[] } },
+  settings: Pick<Settings, 'resourcesFolder' | 'journalFolder' | 'journalFormat'>, linksReady: boolean): MaterialReason | null {
   const fields = note.frontmatter;
   const kind = fields?.tangrow_kind;
   if (NON_MATERIAL_KINDS.has(String(kind)) || JOURNAL_KINDS.has(String(fields?.journal).trim().toLowerCase()) || reportJournalDay(note, settings)) return null;

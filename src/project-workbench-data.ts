@@ -5,6 +5,7 @@ import { canonicalEntityNotes, collectReportAreas, collectReportEntities, collec
 import type { ReportRecord, ReportResource, ReportStatus } from './report-contract';
 import { parseTaskDisplay } from './task-display';
 import type { NoteSummary, Settings, TaskSummary } from './types';
+import { wikiFolderPath } from './wiki-path';
 
 export interface WorkbenchProjectTask extends TaskSummary {
   sourceKind: 'folder' | 'linked' | 'overview';
@@ -152,7 +153,8 @@ export function buildWorkbenchPara(
     for (const path of entity.linkedNotes) linkedAreas.set(path, area);
     return area;
   });
-  const resources = collectReportResources(visible, settings.resourcesFolder, visibleFolders);
+  const wikiFolder = wikiFolderPath(settings.resourcesFolder, settings.wikiFolder);
+  const resources = collectReportResources(visible, settings.resourcesFolder, visibleFolders, Date.now(), wikiFolder);
   const byProject = new Map(projects.map((project) => [project.path, project]));
   const byArea = new Map(areas.map((area) => [area.path, area]));
   const byResource = new Map(resources.map((resource) => [resource.path, resource]));

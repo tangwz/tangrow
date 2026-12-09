@@ -69,6 +69,7 @@ function httpSource(value: unknown): boolean {
 }
 
 export function isClipRecord(record: MetricNote): boolean {
+  if (record.frontmatter?.tangrow_kind === 'wiki') return false;
   if (record.frontmatter?.tangrow_kind === 'clip' || httpSource(record.frontmatter?.source)) return true;
   const tags = [...normalizedTags(record.frontmatter?.tags), ...normalizedTags(record.tags)];
   return tags.some((tag) => ['clip', 'webclip'].includes(tag.split('/')[0]!));
@@ -251,15 +252,20 @@ export function collectReportProjects(records: readonly ReportRecord[], settings
   return projects;
 }
 
-export function collectReportResources(records: readonly ReportRecord[], root: string, folders: readonly string[] = [], now = Date.now()): ReportResource[] {
+export function isReportResourceNote(note: MetricNote, root: string): boolean {
+  return note.frontmatter?.tangrow_kind !== 'wiki' && inFolder(note.path, root);
+}
+
+export function collectReportResources(records: readonly ReportRecord[], root: string, folders: readonly string[] = [], now = Date.now(), wikiFolder?: string): ReportResource[] {
   const groups = new Map<string, ReportRecord[]>();
   for (const folder of folders) {
     if (!inFolder(folder, root)) continue;
+    if (wikiFolder && (folder === wikiFolder || inFolder(folder, wikiFolder))) continue;
     const path = `${root}/${folder.slice(root.length + 1).split('/')[0]}`;
     if (!groups.has(path)) groups.set(path, []);
   }
   for (const record of records) {
-    if (!inFolder(record.path, root)) continue;
+    if (!isReportResourceNote(record, root)) continue;
     const relative = record.path.slice(root.length + 1);
     const slash = relative.indexOf('/');
     const path = slash < 0 ? record.path : `${root}/${relative.slice(0, slash)}`;

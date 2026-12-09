@@ -3,13 +3,17 @@ import test from 'node:test';
 import { applyChangeSet, canUndo, ChangeSetError, prepareChangeSet, retryFailedItems, undoChangeSet, UNDO_WINDOW_MS } from '../src/engine/apply';
 import { looksLikeInstructions } from '../src/engine/injection';
 import { appendLine, appendToSection, markedFragment, removeInserted } from '../src/engine/markdown-edit';
+import { formatManagedBlock, readManagedBlock } from '../src/engine/managed-block';
 import { readChangeSetRecord } from '../src/engine/record';
 import { buildProposal, type TaskSpec } from '../src/engine/registry';
 import { revisionOf } from '../src/engine/revision';
+import { insertionPreview } from '../src/engine/review-model';
 import { closeSelection, defaultSelected, riskOf } from '../src/engine/risk';
+import { compactRecord } from '../src/engine/runs';
 import type { Change, ChangeSetRecord, ContextPlan, EngineHost, Proposal } from '../src/engine/types';
 import { linkPaths as engineLinkPaths, validateChanges } from '../src/engine/validate';
 import { connectionAnnotation } from '../src/knowledge-index';
+import { withWikiReceipt } from '../src/engine/wiki-receipt';
 import { getFrontMatterInfo, parseYaml, stringifyYaml } from './obsidian-mock';
 
 const NOW = '2026-12-09T10:00:00.000Z';
@@ -132,6 +136,162 @@ function fullProposal(host: MemoryHost): Proposal {
   };
   return buildProposal(task, null, plan(host), validationHost(host), { id: 'proposal-1', now: NOW });
 }
+
+const TOPIC = '40-Resources/Wiki/Retry.md';
+const OLD_MANAGED = '### Retries\n\nKeep operation ids.\n';
+const NEW_MANAGED = '### Retries\n\nKeep operation ids across retries [[00-Inbox/idea]].';
+const USER_PREFIX = '---\ntangrow_kind: wiki\nmy_property:  "my value"\n---\n# Retries\n\n';
+const USER_SUFFIX = '\n\n## 我的笔记\n\n原样保留  \n\n末尾无换行';
+
+function wikiFixture(content = `${USER_PREFIX}${formatManagedBlock(OLD_MANAGED)}${USER_SUFFIX}`) {
+  const host = new MemoryHost({ ...INITIAL, [TOPIC]: content });
+  const context = plan(host, ['update-managed-block', 'set-property']);
+  context.targets = [...context.targets, { path: TOPIC, role: 'wiki', revision: revisionOf(host, content) }];
+  const raw = base('update', 'update-managed-block', TOPIC, { content: NEW_MANAGED });
+  const proposal = (changes: unknown[] = [raw]): Proposal => ({
+    ...validateChanges(changes, context, validationHost(host)), id: 'wiki-proposal', taskId: 'wiki-compile', taskVersion: 1, createdAt: NOW,
+    revisions: Object.fromEntries([...context.sources, ...context.targets].map(({ path, revision }) => [path, revision]))
+  });
+  const prepare = (changes: unknown[] = [raw]) => {
+    const proposed = proposal(changes);
+    return prepareChangeSet(proposed, new Set(proposed.changes.map((change) => change.id)), { id: 'wiki-run', now: NOW, locale: 'en' });
+  };
+  return { host, context, raw, proposal, prepare };
+}
+
+test('managed block validation requires a registered wiki target and complete Markdown with context links', () => {
+  const { context, host, raw } = wikiFixture();
+  const result = validateChanges([
+    raw,
+    { ...raw, id: 'card', target: 'Cards/Existing.md' },
+    { ...raw, id: 'code', content: '```\nopen' },
+    { ...raw, id: 'comment', content: '%% open' },
+    { ...raw, id: 'instruction', content: '<?open\nunclosed' },
+    { ...raw, id: 'forged-end', content: 'x\n<!-- tangrow:wiki:end -->' },
+    { ...raw, id: 'link', content: '[[not-in-context]]' }
+  ], context, validationHost(host));
+  assert.deepEqual(result.changes.map((change) => change.id), ['update']);
+  assert.deepEqual(result.dropped.map(({ id, reason }) => [id, reason]), [
+    ['code', 'malformed'], ['comment', 'malformed'], ['instruction', 'malformed'], ['forged-end', 'malformed'],
+    ['card', 'target-outside-context'], ['link', 'link-outside-context']
+  ]);
+});
+
+test('managed block updates and undo preserve properties, user text and CRLF byte for byte', async () => {
+  const prefix = USER_PREFIX;
+  const suffix = USER_SUFFIX.replace(/\n/gu, '\r\n');
+  const oldBlock = formatManagedBlock(OLD_MANAGED, '\r\n');
+  const original = `${prefix}${oldBlock}${suffix}`;
+  const { host, prepare } = wikiFixture(original);
+  const record = prepare();
+  assert.deepEqual(await applyChangeSet(record, host), { done: ['update'], paused: [] });
+  const newBlock = formatManagedBlock(NEW_MANAGED, '\r\n');
+  assert.equal(await host.read(TOPIC), `${prefix}${newBlock}${suffix}`);
+  const editedSuffix = `${suffix}\r\n更多自己的笔记  `;
+  host.files.set(TOPIC, `${prefix}${newBlock}${editedSuffix}`);
+  const restored = readChangeSetRecord(host.saved.at(-1))!;
+  assert.deepEqual(await undoChangeSet(restored, host, Date.parse(NOW)), { undone: ['update'], skipped: [] });
+  assert.equal(await host.read(TOPIC), `${prefix}${oldBlock}${editedSuffix}`);
+});
+
+test('managed block updates pause for edited, extra, hidden or malformed markers and non-wiki notes', async () => {
+  const block = formatManagedBlock(OLD_MANAGED);
+  for (const original of [
+    `${USER_PREFIX}${block.replace('Keep operation ids.', 'my revisions')}${USER_SUFFIX}`,
+    `${USER_PREFIX}${block}\n${block}${USER_SUFFIX}`,
+    `${USER_PREFIX}\`\`\`\n${block}\n\`\`\`${USER_SUFFIX}`,
+    `${USER_PREFIX}<?open\n${block}\n?>${USER_SUFFIX}`,
+    `${USER_PREFIX}${formatManagedBlock('').replace('\n\n', '\n')}${USER_SUFFIX}`,
+    `${USER_PREFIX}${block.replace('start rev=', 'start hash=')}${USER_SUFFIX}`,
+    `${USER_PREFIX.replace('kind: wiki', 'kind: hub')}${block}${USER_SUFFIX}`
+  ]) {
+    const { host, prepare } = wikiFixture(original);
+    const result = await applyChangeSet(prepare(), host);
+    assert.deepEqual(result, { done: [], paused: [{ id: 'update', reason: 'managed-block-changed' }] });
+    assert.equal(await host.read(TOPIC), original);
+  }
+});
+
+test('managed block updates keep a concurrent change to the target and pause on a stale source', async () => {
+  const fixture = wikiFixture();
+  const stale = fixture.prepare();
+  fixture.host.files.set('00-Inbox/idea.md', 'edited while model worked');
+  assert.deepEqual(await applyChangeSet(stale, fixture.host), { done: [], paused: [{ id: 'update', reason: 'source-changed' }] });
+
+  const { host, prepare } = wikiFixture();
+  const original = (await host.read(TOPIC))!;
+  host.onSave = (record) => {
+    if (record.items.update?.status === 'writing') host.files.set(TOPIC, `${original}\nUser edit during save`);
+  };
+  assert.deepEqual(await applyChangeSet(prepare(), host), { done: [], paused: [{ id: 'update', reason: 'conflict' }] });
+  assert.equal(await host.read(TOPIC), `${original}\nUser edit during save`);
+});
+
+test('managed block recovery registers an interrupted write once and stops the chain if the user edited the note', async () => {
+  for (const edited of [false, true]) {
+    const { host, prepare, raw } = wikiFixture();
+    const record = prepare([raw, base('property', 'set-property', TOPIC, { key: 'tangrow_marker', value: 'yes' })]);
+    host.crashAtSave = 1;
+    let writes = 0;
+    host.afterWrite = () => { writes++; };
+    await assert.rejects(applyChangeSet(record, host), /crash/u);
+    const actual = (await host.read(TOPIC))!;
+    if (edited) host.files.set(TOPIC, `${actual}\nMore of my notes.`);
+    const saved = readChangeSetRecord(host.saved.at(-1))!;
+    const summary = await applyChangeSet(saved, host);
+    assert.deepEqual(summary, edited
+      ? { done: ['update'], paused: [{ id: 'property', reason: 'chain-broken' }] }
+      : { done: ['update', 'property'], paused: [] });
+    assert.equal(writes, edited ? 1 : 2, 'the managed block was replaced only once');
+    assert.equal(readManagedBlock(host.split((await host.read(TOPIC))!).body)?.content, NEW_MANAGED);
+    if (edited) assert.equal(await host.read(TOPIC), `${actual}\nMore of my notes.`);
+  }
+});
+
+test('managed block undo resumes after an interruption and skips a hand-edited block', async () => {
+  for (const edited of [false, true]) {
+    const { host, prepare } = wikiFixture();
+    const original = (await host.read(TOPIC))!;
+    const record = prepare();
+    await applyChangeSet(record, host);
+    if (edited) {
+      const current = (await host.read(TOPIC))!.replace(NEW_MANAGED, 'My edited summary');
+      host.files.set(TOPIC, current);
+      assert.deepEqual(await undoChangeSet(record, host, Date.parse(NOW)), { undone: [], skipped: ['update'] });
+      assert.equal(await host.read(TOPIC), current);
+    } else {
+      host.crashAtSave = host.saves + 2;
+      await assert.rejects(undoChangeSet(record, host, Date.parse(NOW)), /crash/u);
+      assert.equal(await host.read(TOPIC), original);
+      const saved = readChangeSetRecord(host.saved.at(-1))!;
+      assert.deepEqual(await undoChangeSet(saved, host, Date.parse(NOW)), { undone: ['update'], skipped: [] });
+      assert.equal(await host.read(TOPIC), original);
+    }
+  }
+});
+
+test('a completed managed update keeps the old block and the applied digest for undo, without the new text', async () => {
+  const { host, prepare } = wikiFixture();
+  const original = await host.read(TOPIC);
+  const record = prepare();
+  await applyChangeSet(record, host);
+  const compact = readChangeSetRecord(compactRecord(record))!;
+  assert.equal(compact.changes[0]?.kind === 'update-managed-block' && compact.changes[0].content, '');
+  assert.deepEqual(await undoChangeSet(compact, host, Date.parse(NOW)), { undone: ['update'], skipped: [] });
+  assert.equal(await host.read(TOPIC), original);
+  assert.equal(compactRecord(compact).items.update?.previousBlock, undefined);
+});
+
+test('managed block review shows both versions without displaying user text or queue receipts', () => {
+  const old = withWikiReceipt('Earlier summary', { 'Source.md': 'before' });
+  const next = withWikiReceipt('New summary', { 'Source.md': 'after' });
+  const original = `${USER_PREFIX}${formatManagedBlock(old).replace('Earlier summary', 'My changes')}${USER_SUFFIX}`;
+  const { host, raw, proposal } = wikiFixture(original);
+  const change = proposal([{ ...raw, content: next }]).changes[0]!;
+  assert.deepEqual(insertionPreview(change, host.split(original).body, 'zh-CN'), {
+    position: 'managed-block', before: [], after: [], removed: ['My changes'], added: ['New summary'], protected: true
+  });
+});
 
 test('markdown edits append inside the section and restore exactly', () => {
   const body = '# T\n\n## Review\n\nA\n\n```\n## Review\n```\n\n## Log\n\nB\n';

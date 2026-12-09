@@ -4,6 +4,7 @@ import { PROVIDER_PRESET_IDS, PROVIDER_PRESETS, type ModelTier } from '../engine
 import type TangrowPlugin from '../main';
 import { DEFAULT_SETTINGS, type Locale } from '../types';
 import { renderAiUsage } from './ai-usage';
+import { DEFAULT_WIKI_SUBFOLDER } from '../wiki-path';
 import { ITEMS, type SectionId } from './catalog';
 import { renderPeriodicSettings } from './periodic';
 import { renderVaultStructure } from './vault-structure';
@@ -380,7 +381,14 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       toggle('autoOpen', () => plugin.settings.autoOpen, (autoOpen) => plugin.saveSettings({ autoOpen }));
       break;
     }
-    case 'folders': form = renderVaultStructure(fields, plugin, canEdit); break;
+    case 'folders': {
+      form = renderVaultStructure(fields, plugin, canEdit);
+      const row = addRow('wikiFolder');
+      const value = () => plugin.settings.wikiFolder ?? DEFAULT_WIKI_SUBFOLDER;
+      const input = text(row, value());
+      button(row, 'Apply', () => plugin.updateWikiFolder(input.value), undefined, () => { input.value = value(); });
+      break;
+    }
     case 'periodic': form = renderPeriodicSettings(fields, plugin, canEdit); break;
     case 'sidebar':
       toggle('knowledgeEnabled', () => plugin.settings.knowledgeEnabled, (enabled) => plugin.updateKnowledgeEnabled(enabled));
