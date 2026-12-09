@@ -28,6 +28,8 @@ export interface StoredChangeSet {
   device: string;
   proposalId: string;
   record: ChangeSetRecord;
+  /** Source revisions the changes were based on; recovery pauses pending items whose source changed since. */
+  sources: Record<string, string | null>;
 }
 
 export interface EngineUsage { month: string; input: number; output: number }
@@ -102,7 +104,13 @@ function readStoredProposal(value: unknown): StoredProposal | null {
 function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
   const record = readChangeSetRecord(value.record);
-  return record ? { device: value.device, proposalId: value.proposalId, record } : null;
+  if (!record || !isRecord(value.sources)) return null;
+  const sources: Record<string, string | null> = {};
+  for (const [path, revision] of Object.entries(value.sources)) {
+    if (revision !== null && typeof revision !== 'string') return null;
+    sources[path] = revision;
+  }
+  return { device: value.device, proposalId: value.proposalId, record, sources };
 }
 
 /** Reads stored runs; a record that cannot be read whole is dropped, never half-used for writes. */
@@ -162,7 +170,8 @@ export function pruneRuns(runs: EngineRuns, now: number): EngineRuns {
  */
 export function compactRecord(record: ChangeSetRecord): ChangeSetRecord {
   if (!changeSetFinished(record)) return record;
-  const changes = record.changes.map((change) => change.kind === 'create-note' ? { ...change, fields: {}, body: '' } : change);
+  // Only written notes lose their snapshot; a creation that paused keeps the confirmed (possibly edited) content.
+  const changes = record.changes.map((change) => change.kind === 'create-note' && record.items[change.id]?.status === 'done' ? { ...change, fields: {}, body: '' } : change);
   const items = Object.fromEntries(Object.entries(record.items).map(([id, item]) => {
     const { fragment: _fragment, ...rest } = item;
     return [id, rest];

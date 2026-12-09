@@ -4271,7 +4271,7 @@ test('an organizing change set interrupted before a restart finishes once the la
     const device = (plugin as unknown as { engineDevice(): string }).engineDevice();
     plugin.savedData = { settings: { language: 'en', autoOpen: false }, onboardingCompleted: true, engine: {
       version: 1, proposals: [{ proposal, sources: [], usage: { input: 1, output: 2 } }],
-      changeSets: [{ device, proposalId: 'p', record }], usage: { month: 'stale', input: 9, output: 9 }
+      changeSets: [{ device, proposalId: 'p', sources: {}, record }], usage: { month: 'stale', input: 9, output: 9 }
     } };
     await plugin.onload();
     assert.equal(plugin.access.canUse(), false);

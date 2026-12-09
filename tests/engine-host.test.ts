@@ -286,7 +286,7 @@ test('a change set from another device is neither resumed nor undone here', asyn
   };
   const record = harness.prepareChangeSet(proposal, new Set(['a']), { id: 'cs', now: new Date(NOW).toISOString(), locale: 'en' });
   const { runtime } = runtimeFor(host);
-  runtime.load({ version: 1, proposals: [], changeSets: [{ device: 'other-device', proposalId: 'p', record }], usage: { month: '2026-12', input: 0, output: 0 } });
+  runtime.load({ version: 1, proposals: [], changeSets: [{ device: 'other-device', proposalId: 'p', sources: {}, record }], usage: { month: '2026-12', input: 0, output: 0 } });
   assert.deepEqual(await runtime.recover(), []);
   assert.equal(file.content, 'Text\n');
   const entry = runtime.changeSets()[0]!;
@@ -389,4 +389,21 @@ test('a proposal edit is kept in memory at once, so a failed or later save never
   const kept = runtime.proposal(stored.proposal.id)!.proposal.changes.find((change) => change.id === 'echo');
   assert.ok(kept?.kind === 'append-section');
   assert.equal(kept.text, 'Typed before unload.');
+});
+
+test('recovery pauses items not yet written when their source changed before the restart', async () => {
+  const { app, host } = setup();
+  let saved: unknown;
+  // Persist calls: 1 run, 2 credential → the crash comes right after the credential, before any write.
+  const { runtime } = runtimeFor(host, { save: (json) => { saved = json; }, failAt: 3 });
+  const stored = await echoProposal(app, host, runtime);
+  await assert.rejects(runtime.apply(stored.proposal.id, new Set(['journal', 'echo'])), /Simulated/u);
+  (app.vault.getAbstractFileByPath('Notes/Idea.md') as MockFile).content = '# Idea\n\nEdited before the restart.\n';
+  const restarted = runtimeFor(host);
+  restarted.runtime.load(JSON.parse(JSON.stringify(saved)));
+  await restarted.runtime.recover();
+  const record = restarted.runtime.changeSets()[0]!.record;
+  assert.equal(record.items.journal!.status, 'done', 'the creation has no source and still finishes');
+  assert.deepEqual(record.items.echo, { status: 'paused', pause: 'conflict' });
+  assert.doesNotMatch((app.vault.getAbstractFileByPath(JOURNAL) as MockFile).content, /The main point/u);
 });

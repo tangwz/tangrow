@@ -147,11 +147,10 @@ export class EngineRuntime {
       const now = this.deps.now();
       const record = prepareChangeSet(clone(stored.proposal), selected, { id: this.deps.id(), now: new Date(now).toISOString(), locale: this.deps.locale() });
       // Sources edited since the context was read make their suggestions outdated: those items pause, the rest go ahead.
-      const changedSources = await this.changedSources(stored.proposal, record.changes.flatMap((change) => change.sources));
-      for (const change of record.changes) {
-        if (change.sources.some((source) => changedSources.has(source))) record.items[change.id] = { ...record.items[change.id]!, status: 'paused', pause: 'conflict' };
-      }
-      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record) };
+      const sources: Record<string, string | null> = {};
+      for (const path of record.changes.flatMap((change) => change.sources)) sources[path] = stored.proposal.revisions[path] ?? null;
+      await this.pauseChangedSources(record, sources);
+      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record), sources };
       // Step 1: the credential and the trimmed proposal are saved together, before any file is touched,
       // so a recovered change set is never left applicable again. A failed save writes nothing.
       const applied = new Set(record.changes.map((change) => change.id));
@@ -194,7 +193,12 @@ export class EngineRuntime {
         if (!this.ownDevice(entry)) continue;
         const record = clone(entry.record);
         try {
-          if (record.state === 'applying') { await applyChangeSet(record, this.deps.host); resumed.push(record.id); }
+          if (record.state === 'applying') {
+            // Pending items are checked against their sources again: a source edited before the restart pauses them.
+            await this.pauseChangedSources(record, entry.sources);
+            await applyChangeSet(record, this.deps.host);
+            resumed.push(record.id);
+          }
           if (record.state === 'applied') await this.settle(entry.proposalId, record);
           else if (record.state === 'undoing') { await undoChangeSet(record, this.deps.host, this.deps.now()); resumed.push(record.id); }
         } catch (error) { console.error('Tangrow could not resume an organizing change set', error); }
@@ -263,6 +267,20 @@ export class EngineRuntime {
       throw new Error('A note with this title already exists.');
     }
     return next;
+  }
+
+  /** Pauses not-yet-started items whose source no longer has the revision the suggestion was based on. */
+  private async pauseChangedSources(record: ChangeSetRecord, sources: Record<string, string | null>): Promise<void> {
+    const changed = new Set<string>();
+    for (const [path, revision] of Object.entries(sources)) {
+      if (revisionOf(this.deps.host, await this.deps.host.read(path)) !== revision) changed.add(path);
+    }
+    for (const change of record.changes) {
+      const item = record.items[change.id]!;
+      if (item.status === 'pending' && change.sources.some((source) => changed.has(source) || !(source in sources))) {
+        record.items[change.id] = { ...item, status: 'paused', pause: 'conflict' };
+      }
+    }
   }
 
   private async changedSources(proposal: StoredProposal['proposal'], paths: readonly string[]): Promise<Set<string>> {

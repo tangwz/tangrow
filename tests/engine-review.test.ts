@@ -96,9 +96,9 @@ test('run records keep in-flight change sets, drop finished ones after the undo 
   const runs = readEngineRuns({
     version: 1, usage: { month: '2026-11', input: 5, output: 5 }, proposals: [stored(changes)],
     changeSets: [
-      { device: 'd', proposalId: 'p', record: record('old-applying', 'applying', '2026-11-01T00:00:00.000Z') },
-      { device: 'd', proposalId: 'p', record: record('old-applied', 'applied', '2026-11-01T00:00:00.000Z') },
-      { device: 'd', proposalId: 'p', record: record('recent', 'applied', '2026-12-19T00:00:00.000Z') }
+      { device: 'd', proposalId: 'p', sources: {}, record: record('old-applying', 'applying', '2026-11-01T00:00:00.000Z') },
+      { device: 'd', proposalId: 'p', sources: {}, record: record('old-applied', 'applied', '2026-11-01T00:00:00.000Z') },
+      { device: 'd', proposalId: 'p', sources: {}, record: record('recent', 'applied', '2026-12-19T00:00:00.000Z') }
     ]
   }, now);
   assert.deepEqual(runs.changeSets.map((entry) => entry.record.id), ['old-applying', 'recent']);
@@ -106,6 +106,8 @@ test('run records keep in-flight change sets, drop finished ones after the undo 
   assert.equal(runs.proposals.length, 1);
   assert.equal(pruneRuns(runs, now + 40 * 24 * 60 * 60 * 1000).proposals.length, 0);
   const compact = compactRecord(runs.changeSets[1]!.record);
+  const paused = compactRecord({ ...runs.changeSets[1]!.record, items: { journal: { status: 'paused', pause: 'conflict' } } });
+  assert.equal((paused.changes[0] as { body: string }).body, '# Today\n', 'a creation that never happened keeps its confirmed content');
   assert.deepEqual(compact.changes[0], { ...changes[0], fields: {}, body: '' });
   assert.deepEqual(compact.items.journal, { status: 'done' });
   assert.equal(compactRecord(runs.changeSets[0]!.record), runs.changeSets[0]!.record, 'in-flight credentials keep their content');

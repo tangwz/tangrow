@@ -121,7 +121,7 @@ function setup(canUse = true) {
     apply: async (_id: string, selected: Set<string>) => {
       applied.push(new Set(selected));
       const summary: ApplySummary = { done: ['journal'], paused: [{ id: 'echo', reason: 'conflict' }] };
-      changeSet = { device: 'd', proposalId: 'p', record: {
+      changeSet = { device: 'd', proposalId: 'p', sources: {}, record: {
         version: 1, id: 'cs', taskId: 'dev-echo', taskVersion: 1, appliedAt: new Date().toISOString(), state: 'applied', broken: [], chain: {},
         changes: proposal().proposal.changes.slice(0, 2), items: { journal: { status: 'done' }, echo: { status: 'paused', pause: 'conflict' } }
       } };
