@@ -1,6 +1,6 @@
 # Tangrow 整理引擎设计
 
-状态：设计提案，E0 的引擎核心线已落地（`src/engine/`：变更项类型、结果校验、风险分档、来源提示规则、变更集执行、恢复与撤销，见 `tests/engine-core.test.ts`），服务商层已落地（`src/engine/providers/`），上下文选择与可查询的知识索引已落地（`src/engine/context.ts`、`context-rules.ts`、`knowledge-query.ts`，含卡片提炼与 PARA 归位两套上下文规则，见 `tests/engine-context.test.ts`）；尚未接入宿主与界面，对用户不可见。更新于 2026-12-09（第 15 节重排分期：OpenAI 兼容服务商提前到 E0，E1 先交付「速记 → 归位 / 提炼 → 回顾」最小闭环；新增第 6 节的置信度与来源提示、第 7 节的撤销本次应用、第 10 节的服务商预设与端点规则）。
+状态：设计提案，E0 的引擎核心线已落地（`src/engine/`：变更项类型、结果校验、风险分档、来源提示规则、变更集执行、恢复与撤销，见 `tests/engine-core.test.ts`），服务商层已落地（`src/engine/providers/`），上下文选择与可查询的知识索引已落地（`src/engine/context.ts`、`context-rules.ts`、`knowledge-query.ts`，含卡片提炼与 PARA 归位两套上下文规则，见 `tests/engine-context.test.ts`）；宿主接入、运行记录、确认界面与发送前预览已接通（`src/engine/obsidian-host.ts`、`obsidian-knowledge.ts`、`runtime.ts`、`review-view.ts`、`send-preview.ts`），目前只通过开发构建中的测试任务跑通全链路，普通用户仍不可见；发送预览中勾掉笔记、「信任的任务直接运行」和设置里的 AI 排除目录随 E1a 的多笔记任务提供。更新于 2026-12-09（第 15 节重排分期：OpenAI 兼容服务商提前到 E0，E1 先交付「速记 → 归位 / 提炼 → 回顾」最小闭环；新增第 6 节的置信度与来源提示、第 7 节的撤销本次应用、第 10 节的服务商预设与端点规则）。
 
 本文说明 Tangrow 如何在插件内部实现 AI 整理能力：每日回顾、卡片提炼、PARA 归位、卡片连接和主题百科（llm-wiki）；以及它和现有 Claudian 工作流、即时建议的关系。当前已实现的 AI 边界见 [设计边界](DESIGN.md#ai-功能的边界)，内容角色、关系和写入恢复约定见 [统一设计方案](ZETTELKASTEN.md)，术语见 [领域语言](../CONTEXT.md)。第 13 节的已定决策已同步进统一设计方案和领域语言；除此之外，本文与上述三份文档冲突时，在本提案被接受并更新它们之前，以它们为准。
 

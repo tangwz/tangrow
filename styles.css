@@ -1639,3 +1639,12 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
   .tangrow-engine-footer > .tangrow-button { flex: 1 1 100%; justify-content: center; }
   .tangrow-engine-badges { flex-basis: 100%; }
 }
+
+/* Send preview before an organizing run (docs/AI-ENGINE.md section 9.1). */
+.tangrow-send-preview .tangrow-send-preview-list {
+  margin: 0 0 var(--size-4-3);
+  padding-inline-start: var(--size-4-5);
+}
+.tangrow-send-preview .tangrow-send-preview-warning {
+  color: var(--text-warning);
+}

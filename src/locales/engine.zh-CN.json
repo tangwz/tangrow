@@ -99,5 +99,20 @@
   "Confirm": "确认",
   "A note it was based on changed after the proposal was made. Run the task again for a fresh suggestion.": "它依据的笔记在提案生成后有改动。请重新运行任务生成新建议。",
   "Retry failed writes": "重试写入失败的项",
-  "Nothing here can be retried.": "没有可以重试的项。"
+  "Nothing here can be retried.": "没有可以重试的项。",
+  "About {tokens} input tokens of note data (limit {available}).": "笔记数据约 {tokens} 个输入 token（上限 {available}）。",
+  "Contains text that looks like instructions": "含疑似指令",
+  "Excerpt": "摘要",
+  "Full text": "全文",
+  "Left out to fit the budget": "超出预算未发送",
+  "Notes sent": "将发送的笔记",
+  "One section": "单个章节",
+  "Send": "发送",
+  "Send to the model?": "发送给模型？",
+  "Sent by title only": "只发送标题",
+  "Service: {service}": "服务：{service}",
+  "The note data is too large for this run: about {needed} tokens, limit {available}.": "这次要发送的笔记数据太多：约 {needed} token，上限 {available}。",
+  "This note is excluded from AI features.": "这篇笔记已排除在 AI 功能之外。",
+  "Write targets (path only)": "写入目标（只发送路径）",
+  "{tokens} tokens": "{tokens} token"
 }

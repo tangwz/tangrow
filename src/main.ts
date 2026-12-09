@@ -32,6 +32,9 @@ import { EngineRuntime } from './engine/runtime';
 import type { EngineRuns } from './engine/runs';
 import { ENGINE_REVIEW_VIEW_TYPE, TangrowEngineReview } from './engine/review-view';
 import { createEchoTask, selectEchoContext } from './engine/tasks/dev-echo';
+import { ContextError } from './engine/context';
+import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
+import { SendPreviewModal } from './engine/send-preview';
 import { QuickAddModal } from './quick-add';
 import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
 import { parseTaskDisplay } from './task-display';
@@ -188,6 +191,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     notify: () => this.notify()
   });
   private engineDeviceId?: string;
+  /** Queryable knowledge index for context selection, rebuilt lazily from the metadata cache. */
+  readonly knowledge = new ObsidianKnowledgeIndex(this.app);
   private workflow: WorkflowRun | null = null;
   private workflowStarting = false;
   private workflowInterrupt?: Promise<void>;
@@ -312,8 +317,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       .on(CLAUDIAN_TURN_ENDED, (event) => { void this.finishWorkflow(event?.sessionId); }));
     this.registerEvent(this.app.workspace.on('window-open', (_workspaceWindow, win) => this.watchWindow(win)));
     if (typeof window !== 'undefined' && window.document) this.watchWindow(window);
-    this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
-    this.registerEvent(this.app.metadataCache.on('resolved', () => { this.reportSource.markLinksResolved(); refresh(); }));
+    this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.knowledge.invalidate(); this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
+    this.registerEvent(this.app.metadataCache.on('resolved', () => { this.knowledge.invalidate(); this.reportSource.markLinksResolved(); refresh(); }));
     this.registerEvent(this.app.vault.on('modify', (file) => {
       if (file instanceof TFile && file.extension === 'md') { this.invalidateNoteData(file.path); refresh(); }
     }));
@@ -811,11 +816,34 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!note) throw new Error('Open a Markdown note first.');
     const day = dayKey();
     const journal = journalPath(this.settings, 'daily', day, (value, pattern) => dateTime(value).format(pattern));
-    const context = await selectEchoContext(this.engineHost, note.path, journal, () => {
-      const parts = splitNote(defaultJournal(journalInterval('daily', day)));
-      return { fields: parts.fields ?? {}, body: parts.body };
-    });
-    const provider = this.providerFactory(this.aiProviderConfig());
+    let context: Awaited<ReturnType<typeof selectEchoContext>>;
+    try {
+      context = await selectEchoContext(this.engineHost, note.path, journal, () => {
+        const parts = splitNote(defaultJournal(journalInterval('daily', day)));
+        return { fields: parts.fields ?? {}, body: parts.body };
+      }, {
+        index: this.knowledge.ready(),
+        exclusions: {
+          supportFolder: this.settings.supportFolder, archiveFolder: this.settings.archiveFolder,
+          reportExcludedFolders: this.settings.reportExcludedFolders
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof ContextError)) throw error;
+      if (error.code === 'source-excluded') throw new Error('This note is excluded from AI features.');
+      if (error.code === 'over-budget') {
+        new Notice(this.t('The note data is too large for this run: about {needed} tokens, limit {available}.',
+          { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
+        return;
+      }
+      throw error;
+    }
+    const config = this.aiProviderConfig();
+    const service = `${this.t(PROVIDER_PRESETS[this.settings.aiProvider].label)} · ${config.model}`;
+    // Section 9.1: nothing leaves the vault until the user has seen what goes where.
+    if (!await new SendPreviewModal(this.app, context.selection.preview, service, this.settings.language).ask()) return;
+    if (!this.alive || !this.requireAccess()) return;
+    const provider = this.providerFactory(config);
     new Notice(this.t('Running the echo test…'));
     const stored = await this.engine.run({ task: createEchoTask(context), plan: context.plan, provider, todayJournal: journal });
     if (!this.alive) return;

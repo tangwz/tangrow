@@ -85,7 +85,12 @@ function readSources(value: unknown): ContextSource[] | null {
   const sources: ContextSource[] = [];
   for (const entry of value) {
     if (!isRecord(entry) || typeof entry.path !== 'string' || (entry.revision !== null && typeof entry.revision !== 'string')) return null;
-    sources.push({ path: entry.path, revision: entry.revision as string | null, ...(entry.suspicious === true ? { suspicious: true } : {}) });
+    sources.push({
+      path: entry.path, revision: entry.revision as string | null,
+      ...(entry.suspicious === true ? { suspicious: true } : {}),
+      ...(typeof entry.role === 'string' ? { role: entry.role } : {}),
+      ...(entry.sent === 'full' || entry.sent === 'section' || entry.sent === 'excerpt' ? { sent: entry.sent } : {})
+    });
   }
   return sources;
 }
