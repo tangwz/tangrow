@@ -104,9 +104,11 @@ function readHints(value: unknown): Record<string, ChangeHint> {
   const hints: Record<string, ChangeHint> = {};
   if (!isRecord(value)) return hints;
   for (const [id, hint] of Object.entries(value)) {
-    if (!isRecord(hint) || !Array.isArray(hint.duplicateOf)) continue;
-    const duplicateOf = hint.duplicateOf.filter((path): path is string => typeof path === 'string' && path !== '');
-    if (duplicateOf.length) hints[id] = { duplicateOf };
+    if (!isRecord(hint)) continue;
+    const list = (value: unknown): string[] => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string' && entry !== '') : [];
+    const duplicateOf = list(hint.duplicateOf);
+    const needs = list(hint.needs);
+    if (duplicateOf.length || needs.length) hints[id] = { ...(duplicateOf.length ? { duplicateOf } : {}), ...(needs.length ? { needs } : {}) };
   }
   return hints;
 }

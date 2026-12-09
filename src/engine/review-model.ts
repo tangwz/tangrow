@@ -3,6 +3,7 @@
 import { appendLine, appendToSection, connectionLine } from './markdown-edit';
 import { closeSelection, defaultSelected, riskOf, type RiskTier } from './risk';
 import type { Change, Confidence, Proposal } from './types';
+import type { ChangeHint } from './registry';
 
 export type ReviewGroup = 'suggested' | 'judge';
 
@@ -12,6 +13,8 @@ export interface ReviewItem {
   group: ReviewGroup;
   /** Depends on a source flagged as containing instruction-like text. */
   suspicious: boolean;
+  /** Changes that must be selected with this one: validation prerequisites plus companions from hints. */
+  needs: string[];
 }
 
 const CONFIDENCE_ORDER: Record<Confidence, number> = { high: 0, medium: 1, low: 2 };
@@ -20,6 +23,7 @@ export interface ReviewInput {
   proposal: Pick<Proposal, 'changes'>;
   sources: ReadonlyArray<{ path: string; suspicious?: boolean }>;
   todayJournal?: string;
+  hints?: Record<string, ChangeHint>;
 }
 
 /** Items in display order: default-checked first, then "needs your call"; confidence orders each group. */
@@ -32,7 +36,8 @@ export function reviewItems(input: ReviewInput): ReviewItem[] {
       change,
       risk: riskOf(change, context),
       group: defaultSelected(change, suspicious, context) ? 'suggested' as const : 'judge' as const,
-      suspicious: change.sources.some((source) => suspicious.has(source))
+      suspicious: change.sources.some((source) => suspicious.has(source)),
+      needs: [...new Set([...(change.requires ?? []), ...(input.hints?.[change.id]?.needs ?? [])])]
     }
   })).sort((left, right) => (left.item.group === right.item.group ? 0 : left.item.group === 'suggested' ? -1 : 1)
     || CONFIDENCE_ORDER[left.item.change.confidence] - CONFIDENCE_ORDER[right.item.change.confidence]
@@ -40,12 +45,16 @@ export function reviewItems(input: ReviewInput): ReviewItem[] {
 }
 
 /** The starting selection: risk-based defaults, closed over dependencies. */
+function linked(items: readonly ReviewItem[]): Change[] {
+  return items.map((item) => ({ ...item.change, requires: item.needs }));
+}
+
 export function initialSelection(items: readonly ReviewItem[]): Set<string> {
-  return closeSelection(items.map((item) => item.change), new Set(items.filter((item) => item.group === 'suggested').map((item) => item.change.id)));
+  return closeSelection(linked(items), new Set(items.filter((item) => item.group === 'suggested').map((item) => item.change.id)));
 }
 
 export function toggleSelection(items: readonly ReviewItem[], selected: ReadonlySet<string>, id: string, on: boolean): Set<string> {
-  return closeSelection(items.map((item) => item.change), selected, { id, on });
+  return closeSelection(linked(items), selected, { id, on });
 }
 
 /** "Create 3, modify 2" for the checked items. */

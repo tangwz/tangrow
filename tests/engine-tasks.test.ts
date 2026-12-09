@@ -7,8 +7,8 @@ import { ContextLoader, type ContextPreview, type ContextReader, type ContextSel
 import { distillCardsContext, paraFileContext, type ParaDestination } from '../src/engine/context-rules';
 import { KnowledgeIndex, type NoteSnapshot } from '../src/engine/knowledge-query';
 import { canSkipPreview, confirmContext, withinApproved } from '../src/engine/launch';
-import { buildProposal, scopeNotes, type TaskSpec } from '../src/engine/registry';
-import { initialSelection, reviewItems } from '../src/engine/review-model';
+import { buildProposal, pruneNeeds, scopeNotes, type TaskSpec } from '../src/engine/registry';
+import { initialSelection, reviewItems, toggleSelection } from '../src/engine/review-model';
 import { readEngineRuns, remainingProposal, type StoredProposal } from '../src/engine/runs';
 import { createDistillCardsTask, type DistillOutput } from '../src/engine/tasks/distill-cards';
 import { createParaFileTask, type ParaOutput } from '../src/engine/tasks/para-file';
@@ -202,6 +202,41 @@ test('para-file adds a task ending with the capture link, with both receipt list
   assert.equal(initialSelection(reviewItems({ proposal, sources: selection.plan.sources })).size, 4);
   const medium = buildProposal(task as TaskSpec, { items: [item({ action: 'task', title: 'Write it', confidence: 'medium' })] }, selection.plan, files, { id: 'q', now: NOW });
   assert.deepEqual([...initialSelection(reviewItems({ proposal: medium, sources: selection.plan.sources }))], ['task-1']);
+});
+
+test('a task\'s receipts and processed status go with the task, in validation and in the review', async () => {
+  const files = vault();
+  const { selection, task } = await para(files);
+  const output = { items: [item({ action: 'task', title: 'Write it' })] };
+  const proposal = buildProposal(task as TaskSpec, output, selection.plan, files, { id: 'p', now: NOW });
+  const { hints } = scopeNotes(task.annotate!(output, selection.plan, proposal.changes), selection.plan, proposal.changes);
+  assert.deepEqual(hints, { 'result-1': { needs: ['task-1'] }, 'task-result-1': { needs: ['task-1'] }, 'processed-1': { needs: ['task-1'] } });
+  const items = reviewItems({ proposal, sources: selection.plan.sources, hints });
+  const all = initialSelection(items);
+  assert.equal(all.size, 4);
+  assert.deepEqual([...toggleSelection(items, all, 'task-1', false)], [], 'unchecking the task unchecks its bookkeeping');
+  assert.deepEqual([...toggleSelection(items, new Set(), 'processed-1', true)].sort(), ['processed-1', 'task-1']);
+  // A task rejected by validation takes its receipts with it.
+  assert.deepEqual(pruneNeeds(proposal.changes.filter((change) => change.id !== 'task-1'), hints), []);
+});
+
+test('a folder shared by several projects is still a valid note destination', async () => {
+  const files = vault();
+  files.files.set('20-Project/Beta.md', '# Beta\n');
+  files.files.set('20-Project/Gamma.md', '# Gamma\n');
+  const destinations: ParaDestination[] = [
+    { kind: 'project', title: 'Beta', folder: '20-Project', notePath: '20-Project/Beta.md' },
+    { kind: 'project', title: 'Gamma', folder: '20-Project', notePath: '20-Project/Gamma.md' }
+  ];
+  const selection = await paraFileContext({ taskVersion: 1, items: [CAPTURE], destinations, taskOverviewPath: '10-Life/Tasks.md' },
+    { loader: new ContextLoader(files), index: index(files), exclusions: EXCLUSIONS, budget: BUDGET });
+  const task = createParaFileTask({ selection, items: [CAPTURE], destinations, taskOverviewPath: '10-Life/Tasks.md', locale: 'en', now: NOW, id: nextId, exists: (path) => files.exists(path) });
+  const run = (extra: Record<string, unknown>): Change[] => buildProposal(task as TaskSpec, { items: [item(extra)] }, selection.plan, files, { id: 'p', now: NOW }).changes;
+  const [shared] = run({ action: 'note', title: 'Plan', destination: '20-Project' }) as CreateNoteChange[];
+  assert.equal(shared?.target, '20-Project/Plan.md');
+  assert.equal(shared?.fields.tangrow_project, undefined, 'no single project owns the shared folder');
+  const [owned] = run({ action: 'note', title: 'Plan', destination: '20-Project/Gamma.md' }) as CreateNoteChange[];
+  assert.equal(owned?.fields.tangrow_project, '[[20-Project/Gamma|Gamma]]');
 });
 
 test('para-file drops destinations and projects that do not exist or are excluded', async () => {

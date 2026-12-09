@@ -19,6 +19,12 @@ export interface EnginePrompt {
 export interface ChangeHint {
   /** Existing notes (context sources) this new note may duplicate. */
   duplicateOf?: string[];
+  /**
+   * Other changes of the same proposal this one only makes sense with (e.g. a task receipt and its task).
+   * Validation's `requires` only covers creations; this covers the rest: the change is dropped when one of them
+   * did not survive validation, and the review selects and unselects them together.
+   */
+  needs?: string[];
 }
 
 /** A suggestion to start another task on a source, e.g. para-file handing a capture to distill-cards. */
@@ -56,13 +62,35 @@ export function scopeNotes(notes: ProposalNotes, plan: ContextPlan, changes: rea
   for (const [id, hint] of Object.entries(notes.hints ?? {})) {
     if (!ids.has(id)) continue;
     const duplicateOf = [...new Set((hint.duplicateOf ?? []).filter((path) => typeof path === 'string' && sources.has(path)))];
-    if (duplicateOf.length) hints[id] = { duplicateOf };
+    const needs = [...new Set((hint.needs ?? []).filter((other) => typeof other === 'string' && other !== id))];
+    if (duplicateOf.length || needs.length) hints[id] = { ...(duplicateOf.length ? { duplicateOf } : {}), ...(needs.length ? { needs } : {}) };
   }
   const seen = new Set<string>();
   const followUps = (notes.followUps ?? []).filter((entry) => entry.task === 'distill-cards' && sources.has(entry.path)
     && typeof entry.reason === 'string' && !seen.has(entry.path) && !!seen.add(entry.path))
     .map((entry) => ({ task: entry.task, path: entry.path, reason: entry.reason }));
   return { ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {}) };
+}
+
+/** Each change with its validation prerequisites plus the changes its hint says it needs. */
+export function withNeeds(changes: readonly Change[], hints: Record<string, ChangeHint> | undefined): Change[] {
+  return changes.map((change) => {
+    const needs = hints?.[change.id]?.needs ?? [];
+    if (!needs.length) return change;
+    return { ...change, requires: [...new Set([...(change.requires ?? []), ...needs])] };
+  });
+}
+
+/** Drops changes whose needed companions did not survive validation, until nothing else goes. */
+export function pruneNeeds(changes: readonly Change[], hints: Record<string, ChangeHint> | undefined): Change[] {
+  let kept = [...changes];
+  for (let changed = true; changed;) {
+    const ids = new Set(kept.map((change) => change.id));
+    const next = kept.filter((change) => (hints?.[change.id]?.needs ?? []).every((id) => ids.has(id)));
+    changed = next.length !== kept.length;
+    kept = next;
+  }
+  return kept;
 }
 
 const tasks = new Map<TaskId, TaskSpec>();

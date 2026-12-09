@@ -8,7 +8,7 @@
 
 import { renderContextData, type ContextSelection, type TokenBudget } from '../context';
 import type { ParaDestination } from '../context-rules';
-import type { FollowUp, TaskSpec } from '../registry';
+import type { ChangeHint, FollowUp, TaskSpec } from '../registry';
 import type { ContextPlan } from '../types';
 import { normalizePath } from '../validate';
 import { cleanTitle, contextResolver, keepContextLinks, noteLink, oneLine, plainLink, readConfidence, text, uniqueTarget } from './shared';
@@ -52,15 +52,26 @@ export function planDestinations(destinations: readonly ParaDestination[], plan:
   }));
 }
 
-/** Matches the model's reference to one destination by folder, note path or title; ambiguous or unknown is null. */
+/**
+ * Matches the model's reference to a destination. A note path or title must name exactly one destination. A folder
+ * may be shared (several project notes in one folder): it resolves to that folder, keeping the note only when one
+ * destination owns the folder. Unknown or ambiguous references are null.
+ */
 function findDestination(destinations: readonly ParaDestination[], reference: unknown, kinds?: ReadonlySet<ParaDestination['kind']>): ParaDestination | null {
   if (typeof reference !== 'string' || !reference.trim()) return null;
   const wanted = normalizePath(reference.trim()).replace(/\.md$/iu, '').toLowerCase();
   const pool = destinations.filter((destination) => !kinds || kinds.has(destination.kind));
-  const exact = pool.filter((destination) => destination.folder.toLowerCase() === wanted
-    || (destination.notePath ?? '').replace(/\.md$/iu, '').toLowerCase() === wanted);
-  const matches = exact.length ? exact : pool.filter((destination) => destination.title.trim().toLowerCase() === wanted);
-  return matches.length === 1 ? matches[0]! : null;
+  const byNote = pool.filter((destination) => (destination.notePath ?? '').replace(/\.md$/iu, '').toLowerCase() === wanted);
+  if (byNote.length === 1) return byNote[0]!;
+  if (byNote.length > 1) return null;
+  const byFolder = pool.filter((destination) => destination.folder.toLowerCase() === wanted);
+  if (byFolder.length === 1) return byFolder[0]!;
+  if (byFolder.length > 1) {
+    // A shared folder is a valid place for a note, but no single project or area owns it.
+    return kinds ? null : { ...byFolder[0]!, kind: byFolder.every((entry) => entry.kind === byFolder[0]!.kind) ? byFolder[0]!.kind : 'resource', notePath: null };
+  }
+  const byTitle = pool.filter((destination) => destination.title.trim().toLowerCase() === wanted);
+  return byTitle.length === 1 ? byTitle[0]! : null;
 }
 
 export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutput> {
@@ -188,9 +199,17 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
       return changes;
     },
     annotate(output, plan) {
-      const followUps: FollowUp[] = decisions(output, plan).filter((entry) => entry.action === 'distill')
+      const entries = decisions(output, plan);
+      const followUps: FollowUp[] = entries.filter((entry) => entry.action === 'distill')
         .map((entry) => ({ task: 'distill-cards', path: entry.path, reason: oneLine(entry.item.reason, 400) }));
-      return { followUps };
+      // A task's receipts and "processed" only make sense with the task itself (same numbering as toChanges).
+      const hints: Record<string, ChangeHint> = {};
+      entries.forEach((entry, index) => {
+        if (entry.action !== 'task') return;
+        const n = index + 1;
+        for (const id of [`result-${n}`, `task-result-${n}`, `processed-${n}`]) hints[id] = { needs: [`task-${n}`] };
+      });
+      return { hints, followUps };
     }
   };
 }
