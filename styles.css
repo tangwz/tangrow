@@ -1235,6 +1235,15 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-settings .tangrow-ai-service strong { font-weight: var(--font-semibold); overflow-wrap: anywhere; }
 .tangrow-settings .tangrow-ai-service span { color: var(--text-muted); font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
 .tangrow-settings .tangrow-ai-connection .setting-item:has(.tangrow-ai-services) { flex-wrap: wrap; }
+.tangrow-settings .tangrow-ai-services-title {
+  inline-size: 100%;
+  padding-block-start: var(--size-4-3);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+}
+.tangrow-settings .tangrow-ai-service span[data-state="ready"] { color: var(--color-green); }
+.tangrow-settings .tangrow-ai-service span[data-state="signed-out"] { color: var(--text-warning); }
 .tangrow-settings .tangrow-ai-key-link {
   display: inline-block;
   margin-block-start: var(--size-2-2);

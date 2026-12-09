@@ -1,7 +1,8 @@
 // Model provider contract for the organizing engine (docs/AI-ENGINE.md section 10).
 // The engine core depends only on this file; concrete adapters live next to it.
 
-export type ProviderId = 'anthropic' | 'openai-compatible';
+/** `claude-code` and `codex` are local agent CLIs, desktop and owner build only (docs/AI-ENGINE.md 16.2, 16.6). */
+export type ProviderId = 'anthropic' | 'openai-compatible' | 'claude-code' | 'codex';
 
 /** JSON Schema object passed to the model for structured output. */
 export type JsonSchema = Record<string, unknown>;
@@ -38,6 +39,8 @@ export interface Provider {
 
 export type ProviderErrorCode =
   | 'missing-key'
+  /** A local agent CLI is not installed or cannot be started. */
+  | 'agent-missing'
   | 'auth'
   | 'rate-limit'
   | 'network'

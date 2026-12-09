@@ -1,5 +1,6 @@
 import { readAiModel } from './ai';
 import { validateEndpoint } from './engine/providers/openai-compatible';
+import { AGENT_IDS, isAgentId } from './engine/providers/agent-ids';
 import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, readProviderModel } from './engine/providers/presets';
 import { DEFAULT_SETTINGS, type FocusSession, type Settings } from './types';
 
@@ -120,6 +121,18 @@ export function readSettings(value: unknown): Settings {
       const strong = id === 'anthropic' ? result.aiModel : result.aiProviderModels[id] ?? PROVIDER_PRESETS[id].defaultModel;
       if (strong) result.aiFastModels[id] = strong;
     }
+  }
+  if (isAgentId(raw.aiConnection)) result.aiConnection = raw.aiConnection;
+  result.aiAgentModels = {};
+  for (const id of AGENT_IDS) {
+    const saved = (raw.aiAgentModels as Record<string, unknown> | undefined)?.[id] as Record<string, unknown> | undefined;
+    const tiers: Partial<Record<'fast' | 'strong', string>> = {};
+    for (const tier of ['fast', 'strong'] as const) {
+      const value = saved?.[tier];
+      if (value === '') tiers[tier] = '';
+      else if (readProviderModel(value)) tiers[tier] = readProviderModel(value);
+    }
+    if (Object.keys(tiers).length) result.aiAgentModels[id] = tiers;
   }
   if (typeof raw.aiCustomBaseUrl === 'string' && raw.aiCustomBaseUrl.length <= 500) {
     try { result.aiCustomBaseUrl = validateEndpoint(raw.aiCustomBaseUrl); } catch { /* Ignore an address that breaks the endpoint rules. */ }

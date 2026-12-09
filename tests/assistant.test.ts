@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { localAgentKit } from '../src/engine/providers/local-agents';
 import test from 'node:test';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -21,9 +22,13 @@ interface TestPlugin extends MockPlugin {
   setAiKey(value: string, id?: ProviderPresetId): Promise<void>;
   hasAiKey(id?: ProviderPresetId): boolean;
   aiKeyProtected(id?: ProviderPresetId): boolean;
-  updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiFastModel?: string; aiCustomBaseUrl?: string }): Promise<void>;
+  updateAiSettings(patch: { aiEnabled?: boolean; aiConnection?: 'api' | 'claude-code' | 'codex'; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiFastModel?: string; aiCustomBaseUrl?: string }): Promise<void>;
   aiProviderModel(id?: ProviderPresetId, tier?: 'fast' | 'strong'): string;
   testAiConnection(signal?: AbortSignal): Promise<{ models: string[]; ms: number }>;
+  localAgents: boolean;
+  agentHostFactory: () => import('../src/engine/providers/agents').AgentHost | null;
+  aiAgent(): string | null;
+  aiTierModel(tier: 'fast' | 'strong'): string;
   onload(): Promise<void>;
   onunload(): void;
   snapshot(): Snapshot;
@@ -840,6 +845,55 @@ test('test connection checks both tiers without note content and works while AI 
   assert.equal(sent.length, 1);
   useRunner(plugin, async () => '{"ok":"yes"}');
   await assert.rejects(plugin.testAiConnection(), /expected format/);
+});
+
+test('local agents stay off outside the desktop owner build, and a saved agent falls back to the API key service', async () => {
+  const { plugin } = await loaded();
+  assert.equal(plugin.localAgents, false);
+  await assert.rejects(plugin.updateAiSettings({ aiConnection: 'claude-code' }), /not available/);
+  // data.json written by an owner build keeps its choice, but this build ignores it.
+  plugin.settings = { ...plugin.settings, aiConnection: 'claude-code' };
+  assert.equal(plugin.aiAgent(), null);
+  await plugin.setAiKey('test-key-123');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  const services: unknown[] = [];
+  useRunner(plugin, async (_config, _prompt, service) => { services.push(service); return '{"kind":"note","title":"Idea","due":null,"project":null,"reason":"r"}'; });
+  await plugin.suggestCapture('idea');
+  assert.equal((services[0] as { preset: string }).preset, 'anthropic');
+});
+
+test('a local agent needs no key, uses its own model tiers, and keeps the API key settings untouched', async () => {
+  const { plugin } = await loaded();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.agentHostFactory = () => null;
+  await plugin.setAiKey('test-key-123');
+  await plugin.updateAiSettings({ aiEnabled: true, aiConnection: 'claude-code' });
+  assert.equal(plugin.aiAgent(), 'claude-code');
+  assert.deepEqual([plugin.aiTierModel('fast'), plugin.aiTierModel('strong')], ['haiku', 'sonnet']);
+  const configs: unknown[] = [];
+  plugin.providerFactory = (config) => {
+    configs.push(config);
+    return { id: 'claude-code', generate: async () => ({ json: config.model === 'haiku' ? { kind: 'note', title: 'Idea', due: null, project: null, reason: 'r' } : { ok: true }, usage: { input: 0, output: 0 } }) };
+  };
+  assert.equal((await plugin.suggestCapture('idea')).title, 'Idea');
+  assert.deepEqual(configs[0], { agent: 'claude-code', model: 'haiku' });
+  // Model patches go to the agent while it is in use; the Anthropic model stays as it was.
+  await plugin.updateAiSettings({ aiProviderModel: 'opus', aiFastModel: '' });
+  assert.deepEqual(plugin.settings.aiAgentModels, { 'claude-code': { strong: 'opus', fast: '' } });
+  assert.equal(plugin.settings.aiModel, 'claude-opus-5-5');
+  await assert.rejects(plugin.updateAiSettings({ aiProviderModel: 'bad model' }), /without spaces/);
+  configs.length = 0;
+  plugin.providerFactory = (config) => { configs.push(config); return { id: 'claude-code', generate: async () => ({ json: { ok: true }, usage: { input: 0, output: 0 } }) }; };
+  assert.deepEqual((await plugin.testAiConnection()).models, ['', 'opus']);
+  assert.deepEqual(configs, [{ agent: 'claude-code', model: '' }, { agent: 'claude-code', model: 'opus' }]);
+  const reloaded = readSettings((plugin.savedData as { settings: unknown }).settings);
+  assert.deepEqual([reloaded.aiConnection, reloaded.aiAgentModels], ['claude-code', { 'claude-code': { strong: 'opus', fast: '' } }]);
+  // Choosing an API key service again uses the saved key at once.
+  await plugin.updateAiSettings({ aiConnection: 'api' });
+  assert.equal(plugin.aiAgent(), null);
+  assert.equal(plugin.aiTierModel('strong'), 'claude-opus-5-5');
+  assert.equal(readSettings({ aiConnection: 'gemini-cli', aiAgentModels: { codex: { fast: 'bad model', strong: 'gpt-6.1-sol' }, other: { fast: 'x' } } }).aiConnection, 'api');
+  assert.deepEqual(readSettings({ aiAgentModels: { codex: { fast: 'bad model', strong: 'gpt-6.1-sol' }, other: { fast: 'x' } } }).aiAgentModels, { codex: { strong: 'gpt-6.1-sol' } });
 });
 
 test('each service keeps its own key in secret storage and switching services loses none', async () => {

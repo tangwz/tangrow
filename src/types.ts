@@ -5,7 +5,8 @@ import type { CardReviewQueue } from './card-review';
 import type { JournalPeriod } from './periodic-notes';
 import type { WorkbenchArea, WorkbenchLinkCandidate, WorkbenchProject, WorkbenchProjectType } from './project-workbench-data';
 import type { CaptureSuggestion, QuickKind } from './ai';
-import type { ProviderPresetId } from './engine/providers/presets';
+import type { AgentId } from './engine/providers/agent-ids';
+import type { ModelTier, ProviderPresetId } from './engine/providers/presets';
 import type { DraftSubmission, RecoveryDraft, RecoveryLabel } from './draft-submissions';
 import type { AgentStatus, WorkflowId, WorkflowRun } from './claudian';
 
@@ -42,6 +43,10 @@ export interface Settings extends ReportPreferences {
   aiProvider: ProviderPresetId;
   /** Model per OpenAI-compatible service, kept when switching services. */
   aiProviderModels: Partial<Record<Exclude<ProviderPresetId, 'anthropic'>, string>>;
+  /** API key service or local agent (docs/AI-ENGINE.md 16.2); agents apply only in the desktop owner build. */
+  aiConnection: 'api' | AgentId;
+  /** Model per tier for each local agent; unset means the agent's recommended model. */
+  aiAgentModels: Partial<Record<AgentId, Partial<Record<ModelTier, string>>>>;
   /** Fast-tier model per service (docs/AI-ENGINE.md 16.3); unset means the service's recommended fast model. */
   aiFastModels: Partial<Record<ProviderPresetId, string>>;
   /** Base URL for the custom OpenAI-compatible service. */
@@ -88,6 +93,8 @@ export const DEFAULT_SETTINGS: Settings = {
   aiProvider: 'anthropic',
   aiProviderModels: {},
   aiFastModels: {},
+  aiConnection: 'api',
+  aiAgentModels: {},
   aiCustomBaseUrl: '',
   showComingSoon: true,
   prepareDailyReview: false,

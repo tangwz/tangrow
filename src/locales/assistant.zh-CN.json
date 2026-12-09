@@ -137,5 +137,6 @@
   "The model or address was not found. Check the model name and address in Tangrow settings.": "找不到该模型或地址，请在 Tangrow 设置中检查模型名称和地址。",
   "Could not reach the model service. Check the address and your connection, then try again.": "无法连接模型服务，请检查地址和网络后重试。",
   "Off by default. When on, quick add, capture processing and organizing tasks can use the model service you connect, with your own key, and only when you press an AI button. Organizing tasks show what they send first. Claudian workflows do not use this key.": "默认关闭。开启后，快速新建、速记处理和整理任务可以使用你连接的模型服务商（用你自己的密钥），并且只在你点击 AI 按钮时发送。整理任务会先展示要发送的内容。Claudian 工作流不使用这个密钥。",
-  "The model answered, but not in the expected format. Choose another model.": "模型有回应，但格式不符合要求，请换一个模型。"
+  "The model answered, but not in the expected format. Choose another model.": "模型有回应，但格式不符合要求，请换一个模型。",
+  "Local agents are not available in this version.": "这个版本不支持本机代理。"
 }
