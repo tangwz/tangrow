@@ -367,7 +367,7 @@ E0 内部按依赖拆成三条可以并行的线，接口在动手前固定：
 
 与 E0 并行、不依赖整理引擎的配套项：外部速记入口（[CAPTURE-URI.md](CAPTURE-URI.md)）。E2 之后评估外部助手协作契约（[AGENT-CONTRACT.md](AGENT-CONTRACT.md)）。
 
-## 16. 连接方式与 AI 面板（修订提案，待确认）
+## 16. 连接方式与 AI 面板（已确认，C1～C3 已实现）
 
 状态：2026-12-09 提出，等待确认，尚未实现。界面原型见 [`docs/design/ai-panel-v1.html`](design/ai-panel-v1.html)（静态原型，不是宿主实测）。本节被接受后，再同步第 1、2、10、11、15 节和 DESIGN.md、POSITIONING.md、CONTEXT.md。
 
