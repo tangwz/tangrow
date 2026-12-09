@@ -129,6 +129,8 @@ export class TangrowEngineReview extends ItemView {
   private loadGeneration = 0;
   private deferred = false;
   private rendered = '';
+  /** Saves what the open edit fields hold; set while a change is being edited. */
+  private flushEdit?: () => void;
   private unsubscribe?: () => void;
   private root?: HTMLElement;
 
@@ -163,6 +165,9 @@ export class TangrowEngineReview extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    // A pane closed by command removes a focused field without blur or change events: keep what was typed.
+    this.flushEdit?.();
+    this.flushEdit = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.root = undefined;
@@ -394,6 +399,8 @@ export class TangrowEngineReview extends ItemView {
 
   private renderEditor(row: HTMLElement, stored: StoredProposal, change: Change): void {
     const form = row.createDiv({ cls: 'tangrow-engine-editor' });
+    const fields: Array<() => void> = [];
+    this.flushEdit = () => fields.forEach((flush) => flush());
     const save = (patch: { title?: string; body?: string; text?: string }): void => {
       void this.host.engine.edit(stored.proposal.id, change.id, patch).catch((error) => new Notice(describeError(this.host.settings.language, error)));
     };
@@ -404,13 +411,16 @@ export class TangrowEngineReview extends ItemView {
       title.disabled = dependents;
       if (dependents) form.createDiv({ cls: 'tangrow-muted', text: this.ui.t('Other changes depend on this note, so its title cannot change.') });
       title.addEventListener('change', () => save({ title: title.value }));
+      fields.push(() => { if (!title.disabled && title.value !== noteName(change.target)) save({ title: title.value }); });
       const body = form.createEl('textarea', { cls: 'tangrow-engine-body-input', attr: { rows: '8', 'aria-label': this.ui.t('Body') } });
       body.value = change.body;
       body.addEventListener('change', () => save({ body: body.value }));
+      fields.push(() => { if (body.value !== change.body) save({ body: body.value }); });
     } else if (change.kind === 'append-section' || change.kind === 'add-task') {
       const text = form.createEl('textarea', { cls: 'tangrow-engine-body-input', attr: { rows: change.kind === 'add-task' ? '2' : '6', 'aria-label': this.ui.t('Text') } });
       text.value = change.text;
       text.addEventListener('change', () => save({ text: text.value }));
+      fields.push(() => { if (text.value !== change.text) save({ text: text.value }); });
     }
     for (const field of Array.from(form.querySelectorAll<HTMLElement>('input, textarea'))) {
       field.addEventListener('blur', () => { if (this.deferred) setTimeout(() => this.render(), 0); });
@@ -425,6 +435,7 @@ export class TangrowEngineReview extends ItemView {
   }
 
   private finishEdit(id: string): void {
+    this.flushEdit = undefined;
     (this.contentEl.ownerDocument?.activeElement as HTMLElement | null)?.blur?.();
     this.editing = null;
     this.render();

@@ -99,6 +99,7 @@ function setup(canUse = true) {
   const root = new FakeElement('div', document);
   let current: StoredProposal | undefined = proposal();
   const applied: Array<Set<string>> = [];
+  const edits: unknown[] = [];
   const listeners = new Set<() => void>();
   let detached = 0;
   let changeSet: StoredChangeSet | undefined;
@@ -114,7 +115,7 @@ function setup(canUse = true) {
     undoable: () => changeSet?.record.state === 'applied',
     staleTargets: async () => new Set<string>(),
     whenIdle: async () => {},
-    edit: async () => {},
+    edit: async (_id: string, change: string, patch: unknown) => { edits.push([change, patch]); },
     dismiss: async () => { current = undefined; },
     undo: async () => { changeSet!.record.state = 'undone'; return { undone: ['echo', 'journal'], skipped: [] }; },
     apply: async (_id: string, selected: Set<string>) => {
@@ -141,7 +142,7 @@ function setup(canUse = true) {
     leaf: { detach: () => { detached++; } },
     registerDomEvent: (element: FakeElement, type: string, callback: (event: Event) => void) => element.addEventListener(type, callback)
   });
-  return { view, root, document, applied, detached: () => detached, notify: () => listeners.forEach((listener) => listener()) };
+  return { view, root, document, applied, detached: () => detached, edits, notify: () => listeners.forEach((listener) => listener()) };
 }
 
 function key(target: FakeElement, name: string, extra: Partial<KeyboardEvent> = {}): void {
@@ -179,7 +180,7 @@ test('the review shows scale, usage and groups, and checks by risk with dependen
 });
 
 test('keyboard: J/K move between items, E edits, Esc closes the view and keeps the proposal', async () => {
-  const { view, root, document, detached, notify } = setup();
+  const { view, root, document, detached, notify, edits } = setup();
   await view.onOpen();
   await settle();
   key(root, 'j');
@@ -195,10 +196,16 @@ test('keyboard: J/K move between items, E edits, Esc closes the view and keeps t
   // IME composition never triggers shortcuts.
   key(boxes[0]!, 'j', { isComposing: true });
   assert.equal(document.activeElement, boxes[0]);
-  key(boxes[0]!, 'e');
-  assert.ok(root.querySelector('textarea'), 'the new note opens for editing');
   key(root, 'Escape');
-  assert.equal(detached(), 1);
+  assert.equal(detached(), 1, 'Esc closes the pane; the proposal stays in the run records');
+  key(boxes[0]!, 'e');
+  const body = root.querySelector('textarea');
+  assert.ok(body, 'the new note opens for editing');
+  // Closing the pane while the field still has focus keeps what was typed.
+  body.value = '# Typed\n';
+  body.focus();
+  await view.onClose();
+  assert.deepEqual(edits, [['journal', { body: '# Typed\n' }]]);
 });
 
 test('applying shows done and paused items with "Undo these changes"', async () => {
