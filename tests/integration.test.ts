@@ -4351,7 +4351,7 @@ test('every registered command and editor menu item has a purchase-scope classif
     // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
     // Organizing commands are restricted too, and listed only while AI features are on.
     const organizing = ['ai-daily-review', 'ai-sort-inbox', 'ai-distill-note'];
-    assert.deepEqual([...commands.keys()].sort(), [...restricted, ...organizing, 'open-companion', 'open-engine-review', 'engine-wiki-pause', 'toggle-note-immersion'].sort());
+    assert.deepEqual([...commands.keys()].sort(), [...restricted, ...organizing, 'open-companion', 'open-engine-review', 'engine-wiki-pause', 'export-agent-contract', 'toggle-note-immersion'].sort());
     for (const id of organizing) assert.equal(commands.get(id)!.checkCallback!(true), false, id);
     assert.equal(commands.get('engine-wiki-pause')!.checkCallback!(true), false);
     // Note commands are only offered with an open note, locked or not.
@@ -4387,6 +4387,10 @@ test('every registered command and editor menu item has a purchase-scope classif
     const prompts = shown;
     commands.get('open-engine-review')!.callback!();
     assert.equal(reviews, 1);
+    assert.equal(shown, prompts);
+    commands.get('export-agent-contract')!.callback!();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.ok(app.vault.getAbstractFileByPath('tangrow-agent-contract.json'));
     assert.equal(shown, prompts);
     const actions = new Map<string, () => void>();
     const menu = { addItem(build: (item: unknown) => void) {

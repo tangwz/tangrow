@@ -39,6 +39,12 @@ import { createDistillCardsTask, DISTILL_CARDS_BUDGET, DISTILL_CARDS_VERSION } f
 import { createParaFileTask, PARA_FILE_BUDGET, PARA_FILE_VERSION } from './engine/tasks/para-file';
 import { dailyReviewContext, distillCardsContext, paraFileContext, type DailyReviewInput, type ParaDestination, type ReviewTask } from './engine/context-rules';
 import { createDailyReviewTask, DAILY_REVIEW_BUDGET, DAILY_REVIEW_VERSION } from './engine/tasks/daily-review';
+import { connectCardContext, createConnectCardTask, CONNECT_CARD_BUDGET } from './engine/tasks/connect-card';
+import { AGENT_CONTRACT_PATH, agentContractPaths, buildAgentContract } from './engine/agent-contract';
+import { ExternalInbox, isExternalProposalPath } from './engine/external-inbox';
+import { prepareExternalProposal } from './engine/external-proposal';
+import { AgentContractFile } from './engine/obsidian-agent-contract';
+import { ObsidianExternalProposalFiles } from './engine/obsidian-external-proposals';
 import { ContextLoader, type ContextDeps, type ContextExclusions, type ContextSelection } from './engine/context';
 import { confirmContext } from './engine/launch';
 import type { TaskSpec } from './engine/registry';
@@ -79,7 +85,7 @@ import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerSt
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
 export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string };
-export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review' | 'wiki-compile';
+export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review' | 'connect-card' | 'wiki-compile';
 /** The open note for a one-click task: its kind, and the selected passage with its section when there is one. */
 export interface NoteFocus extends OrganizeFocus { path: string; name: string; kind: string }
 /** Narrows a distilling run to one section, or to a passage the user selected (with its section). */
@@ -91,7 +97,7 @@ declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 const LOCAL_AGENT_KIT: LocalAgentKit | null = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true ? localAgentKit : null;
 if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
 
-const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong', 'wiki-compile': 'strong' };
+const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong', 'connect-card': 'strong', 'wiki-compile': 'strong' };
 /** Vault-local marker of the day the review was last prepared on startup. */
 const PREPARED_REVIEW_KEY = 'tangrow-daily-review-prepared';
 /** Inbox items sent in one filing run; the rest wait for the next. */
@@ -243,8 +249,22 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     now: () => Date.now(),
     id: () => crypto.randomUUID(),
     locale: () => this.settings.language,
-    notify: () => this.notify()
+    notify: () => this.notify(),
+    externalChanged: () => this.scanExternalProposals(),
+    externalScope: () => this.externalProposalScope()
   });
+  private readonly agentContractFile = new AgentContractFile(this.app.vault, () => this.alive);
+  private readonly externalProposalFiles = new ObsidianExternalProposalFiles(this.app.vault, () => this.externalProposalFolder(), (path) => this.ensureFolder(path));
+  private readonly externalInbox = new ExternalInbox({
+    runtime: this.engine, folder: () => this.externalProposalFolder(), scope: () => this.externalProposalScope(),
+    list: (folder) => this.externalProposalFiles.list(folder), read: (path) => this.externalProposalFiles.read(path),
+    validate: (raw) => prepareExternalProposal(raw, this.engineHost, this.settings,
+      { id: uid(), now: new Date().toISOString(), newObjectId: uid }),
+    archive: (submission, outcome) => this.externalProposalFiles.archive(submission, outcome)
+  });
+  private externalInboxReady = false;
+  private externalLinksReady = false;
+  private lastContractPaths?: string;
   private engineDeviceId?: string;
   /** Queryable knowledge index for context selection, rebuilt lazily from the metadata cache. */
   readonly knowledge = new ObsidianKnowledgeIndex(this.app);
@@ -384,12 +404,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerEvent(this.app.workspace.on('window-open', (_workspaceWindow, win) => this.watchWindow(win)));
     if (typeof window !== 'undefined' && window.document) this.watchWindow(window);
     this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.knowledge.invalidate(); this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
-    this.registerEvent(this.app.metadataCache.on('resolved', () => { this.knowledge.invalidate(); this.wiki.invalidate(); this.reportSource.markLinksResolved(); refresh(); }));
+    this.registerEvent(this.app.metadataCache.on('resolved', () => {
+      this.knowledge.invalidate(); this.wiki.invalidate(); this.reportSource.markLinksResolved(); refresh();
+      this.externalLinksReady = true;
+      this.scanExternalProposals();
+    }));
     this.registerEvent(this.app.vault.on('modify', (file) => {
       if (file instanceof TFile && file.extension === 'md') { this.invalidateNoteData(file.path); refresh(); }
+      this.scanExternalProposals(file.path);
     }));
     this.registerEvent(this.app.vault.on('create', (file) => {
       if (file instanceof TFile && file.extension === 'md') { this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); }
+      this.scanExternalProposals(file.path);
       refresh();
     }));
     this.registerEvent(this.app.vault.on('delete', (file) => {
@@ -404,6 +430,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if ((file instanceof TFile && (file.extension === 'md' || oldPath.endsWith('.md'))) || (file instanceof TFolder && this.app.vault.getMarkdownFiles().some((note) => inFolder(note.path, file.path)))) this.reportSource.markLinksDirty();
       if (this.widePages.delete(oldPath)) this.widePages.add(file.path);
       this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
+      this.scanExternalProposals(file.path);
       refresh();
     }));
     this.registerMarkdownPostProcessor((element, context) => {
@@ -418,7 +445,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       element.prepend(banner);
     });
     this.registerInterval(window.setInterval(() => {
-      if (this.cachedDay !== dayKey()) { this.cachedDay = dayKey(); this.notify(); }
+      if (this.cachedDay !== dayKey()) { this.cachedDay = dayKey(); this.notify(); this.scanExternalProposals(); }
       if (this.focus?.endsAt !== null && this.focus && remainingMs(this.focus, Date.now()) <= 0 && !this.finishing && hasValidSupportFolder(this.settings)) {
         void this.finishFocus().catch((error) => new Notice(this.t('Could not save focus session: {error}', { error: this.error(error) })));
       }
@@ -427,6 +454,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!this.alive) return;
       // Interrupted change sets finish from their fixed content once the vault is indexed, whatever the access state.
       void this.recoverEngine();
+      this.externalInboxReady = true;
+      const metadata = this.app.metadataCache;
+      this.externalLinksReady ||= (metadata as typeof metadata & { resolved?: boolean }).resolved === true;
+      this.scanExternalProposals();
+      this.refreshAgentContract();
       this.bindNoteImmersionAction();
       this.applyWidths();
       if (!this.onboardingCompleted) this.openOnboarding(true);
@@ -437,6 +469,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
 
   onunload(): void {
     this.wiki.dispose();
+    this.externalInbox.dispose();
     const onboarding = this.onboardingModal;
     this.onboardingModal = undefined;
     onboarding?.closeForUnload();
@@ -529,7 +562,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
 
   private registerCommands(): void {
     if (this.commandsRegistered) {
-      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'engine-wiki-compile', 'engine-wiki-pause', 'engine-dev-echo']) this.removeCommand(id);
+      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'export-agent-contract', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'engine-wiki-compile', 'engine-wiki-pause', 'engine-dev-echo']) this.removeCommand(id);
     }
     this.registerAccessCommand({ id: 'open-companion', name: this.t('Open companion'), callback: () => { void this.openSidebar({ reveal: true }).catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'quick-add', name: this.t('Quick add'), callback: () => this.openQuickAdd() });
@@ -565,6 +598,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       return true;
     } });
     this.registerAccessCommand({ id: 'open-engine-review', name: this.t('Open proposals to confirm'), callback: () => { void this.openEngineReview().catch((error) => new Notice(this.error(error))); } });
+    this.addCommand({ id: 'export-agent-contract', name: this.t('Export collaboration contract'), callback: () => {
+      void this.exportAgentContract().then((path) => new Notice(this.t('Collaboration contract exported to {path}.', { path })))
+        .catch((error) => new Notice(this.error(error)));
+    } });
     const organizing = (task: OrganizeTaskId, path: () => string | null | undefined) => (checking: boolean): boolean => {
       if (!this.settings.aiEnabled) return false;
       const target = path();
@@ -839,6 +876,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   private notify(): void {
     if (!this.alive) return;
+    this.refreshAgentContract();
     this.cachedSnapshot = null;
     this.applyWidths();
     // One view failing to refresh must not leave the others showing stale state.
@@ -947,6 +985,58 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async runWikiCompile(): Promise<void> {
     if (this.alive && this.requireAccess()) await this.wiki.run();
   }
+  /** Current collaboration description, with no side effects or connection details. */
+  getAgentContract(): ReturnType<typeof buildAgentContract> { return buildAgentContract(this.settings); }
+
+  private externalProposalScope(): string {
+    return JSON.stringify([agentContractPaths(this.settings), this.settings.reportExcludedFolders, this.settings.aiExcludedFolders]);
+  }
+
+  private externalProposalFolder(): string | null {
+    return this.alive && hasValidSupportFolder(this.settings) ? `${this.settings.supportFolder}/proposals` : null;
+  }
+
+  private scanExternalProposals(path?: string): void {
+    if (!this.externalInboxReady || !this.externalLinksReady || !this.alive) return;
+    const folder = this.externalProposalFolder();
+    if (!folder || (path && path !== folder && !isExternalProposalPath(folder, path))) return;
+    void this.externalInbox.scan().catch(() => console.warn('Tangrow could not scan external proposals.'));
+  }
+
+  private refreshAgentContract(): void {
+    const paths = JSON.stringify(agentContractPaths(this.settings));
+    if (paths === this.lastContractPaths) return;
+    this.lastContractPaths = paths;
+    if (this.app.vault.getAbstractFileByPath(AGENT_CONTRACT_PATH) && hasValidSupportFolder(this.settings)) {
+      void this.agentContractFile.sync(this.settings).then(async (published) => {
+        const folder = this.externalProposalFolder();
+        if (published && folder && this.lastContractPaths === paths) await this.ensureFolder(folder);
+        this.scanExternalProposals();
+      }).catch(() => {
+        if (this.lastContractPaths === paths) this.lastContractPaths = undefined;
+        console.warn('Tangrow could not update the collaboration contract.');
+      });
+    }
+    this.scanExternalProposals();
+  }
+
+  private async publishAgentContract(): Promise<boolean> {
+    validateFolderSettings(this.settings);
+    const published = await this.agentContractFile.sync(this.settings, true);
+    if (published && this.alive) {
+      const folder = this.externalProposalFolder();
+      if (folder) await this.ensureFolder(folder);
+      this.scanExternalProposals();
+    }
+    return published;
+  }
+
+  async exportAgentContract(): Promise<string> {
+    return this.exclusive(async () => {
+      if (!(await this.publishAgentContract())) throw new Error('The collaboration contract path is occupied by a file Tangrow did not generate.');
+      return AGENT_CONTRACT_PATH;
+    });
+  }
   /** Existing projects, areas and resources for PARA filing (PARA 4.2): only folders and notes that exist. */
   private paraDestinations(): ParaDestination[] {
     const projects = captureProjectFiles(this.app, this.settings).flatMap((file): ParaDestination[] => file.parent
@@ -958,14 +1048,17 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return [...projects, ...filing];
   }
   /**
-   * Runs an organizing task (docs/AI-ENGINE.md 8.1–8.3): context, send preview (or a trusted run), model, proposal,
+   * Runs an organizing task (docs/AI-ENGINE.md 8.1–8.4): context, send preview (or a trusted run), model, proposal,
    * review. Needs access and AI settings; never writes notes before the user applies. `path` is the capture or note
    * to work on; filing without one sorts the inbox, and the daily review takes none.
    */
   async runOrganizeTask(taskId: OrganizeTaskId, path: string | null, target: OrganizeFocus = {}): Promise<boolean> {
-    const working = taskId === 'para-file' ? (path ? 'Filing the capture…' : 'Sorting the inbox…')
-      : taskId === 'distill-cards' ? 'Distilling cards…' : taskId === 'wiki-compile' ? 'Compiling the Wiki…' : 'Drafting today\'s review…';
-    const outcome = await this.organize(taskId, path, { ...target, onStep: (step) => { if (step.step === 'generating') new Notice(this.t(working)); } });
+    const working: Record<OrganizeTaskId, string> = {
+      'para-file': path ? 'Filing the capture…' : 'Sorting the inbox…', 'distill-cards': 'Distilling cards…',
+      'daily-review': 'Drafting today\'s review…', 'connect-card': 'Finding card connections…',
+      'wiki-compile': 'Compiling the Wiki…'
+    };
+    const outcome = await this.organize(taskId, path, { ...target, onStep: (step) => { if (step.step === 'generating') new Notice(this.t(working[taskId])); } });
     if (outcome.state === 'cancelled') return false;
     if (!this.alive) return true;
     if (outcome.state === 'empty') { new Notice(this.t('The model suggested no changes.')); return true; }
@@ -991,6 +1084,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const config = this.aiProviderConfig(tier);
     const run = taskId === 'daily-review' ? await this.prepareReviewRun()
       : taskId === 'para-file' ? await this.prepareFiling(path)
+      : taskId === 'connect-card' ? this.prepareConnectCard(path)
       : await this.prepareDistill(path, options);
     const service = this.serviceLabel(config);
     let selection: ContextSelection | null;
@@ -1005,9 +1099,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     } catch (error) {
       if (!(error instanceof ContextError)) throw error;
       if (error.code === 'source-excluded') throw new Error('This note is excluded from AI features.');
+      if (error.code === 'source-missing' && taskId === 'connect-card') throw new Error('The note no longer exists.');
       if (error.code === 'index-not-ready') throw new Error('The note index is still loading. Try again in a moment.');
       if (error.code === 'section-missing') throw new Error('The selected passage is no longer in this note.');
-      if (error.code === 'empty') throw new Error('There is nothing to send for this task yet.');
+      if (error.code === 'empty') throw new Error(taskId === 'connect-card' ? 'No related cards or hubs are available for this card.' : 'There is nothing to send for this task yet.');
       if (error.code === 'over-budget') {
         new Notice(this.t('The note data is too large for this run: about {needed} tokens, limit {available}.',
           { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
@@ -1086,6 +1181,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         ...(focus.section ? { section: focus.section } : {}), ...(passage ? { focus: passage } : {})
       }, { ...deps, budget: DISTILL_CARDS_BUDGET }),
       task: (common) => createDistillCardsTask({ ...common, source: file.path, cardFolder }) as TaskSpec
+    };
+  }
+  private prepareConnectCard(path: string | null): PreparedRun {
+    if (!path) throw new Error('Open a card first.');
+    const source = this.markdownFile(path).path;
+    return {
+      select: (deps) => connectCardContext({ path: source, resolveLink: (link, from) => this.engineHost.resolveLink(link, from) }, { ...deps, budget: CONNECT_CARD_BUDGET }),
+      task: ({ selection, locale }) => createConnectCardTask({ selection, source, locale }) as TaskSpec
     };
   }
   /** Daily review (8.1): today's material, the persisted card review queue and due tasks; writes only into today's Journal. */
@@ -2577,7 +2680,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   /** Writes the workflows as vault skills. A skill file that already exists is never overwritten. */
   async installAgentSkills(): Promise<void> {
     const adapter = this.app.vault.adapter;
-    await this.ensureAiGuide();
+    await this.ensureAiGuide(true);
+    if (!this.alive) return;
     let created = 0;
     let kept = 0;
     for (const file of skillFiles(this.settings)) {
@@ -2592,16 +2696,20 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     new Notice(this.t(kept ? 'Installed {created} skills; {kept} already existed and were left unchanged.' : 'Installed {created} skills. Type / in Claudian to use them.', { created, kept }));
   }
-  private async ensureAiGuide(): Promise<string> {
-    const path = `${this.settings.supportFolder}/AGENTS.md`;
-    await this.exclusive(async () => {
+  private async ensureAiGuide(requireContract = false): Promise<string> {
+    return this.exclusive(async () => {
+      const path = `${this.settings.supportFolder}/AGENTS.md`;
+      if (!this.alive) return path;
       validateFolderSettings(this.settings);
-      if (this.app.vault.getAbstractFileByPath(path)) return;
+      const published = await this.publishAgentContract();
+      if (this.alive && requireContract && !published) throw new Error('The collaboration contract path is occupied by a file Tangrow did not generate.');
+      if (!this.alive || this.app.vault.getAbstractFileByPath(path)) return path;
       await this.ensureFolder(this.settings.supportFolder);
+      if (!this.alive) return path;
       await this.app.vault.create(path, agentGuide(this.settings));
       new Notice(this.t('Agent guide created at {path}.', { path }));
+      return path;
     });
-    return path;
   }
   async openAiGuide(): Promise<void> { await this.openNote(await this.ensureAiGuide()); }
 

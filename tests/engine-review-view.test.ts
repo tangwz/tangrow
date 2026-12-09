@@ -215,6 +215,19 @@ test('wiki review refreshes the diff after a manual edit and protects the edited
   assert.ok(root.querySelectorAll('button').some((button) => button.text === 'Resources/Wiki/Topic.md'));
 });
 
+test('external proposals explain rejected changes in the shared review pane', async () => {
+  const incoming = proposal();
+  incoming.proposal = { ...incoming.proposal, taskId: 'external', source: 'external',
+    dropped: [{ id: 'foreign', kind: 'set-property', reason: 'property-not-allowed' }] };
+  incoming.usage = null;
+  const { view, root } = setup(true, incoming);
+  await view.onOpen();
+  await settle();
+  assert.match(root.text, /External proposal/u);
+  assert.match(root.text, /Rejected changes foreign · Property is outside the collaboration contract/u);
+  assert.deepEqual(root.querySelectorAll('input.tangrow-engine-check').map((box) => box.dataset.changeId), ['journal', 'echo', 'prop']);
+});
+
 test('keyboard: J/K move between items, E edits, Esc closes the view and keeps the proposal', async () => {
   const { view, root, document, detached, notify, edits } = setup();
   await view.onOpen();

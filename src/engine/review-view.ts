@@ -11,7 +11,7 @@ import { readManagedBlock } from './managed-block';
 import { readWikiReceipt } from './wiki-receipt';
 import type { EngineRuntime } from './runtime';
 import type { StoredChangeSet, StoredProposal } from './runs';
-import type { Change, ChangeKind, EngineHost, PauseReason } from './types';
+import type { Change, ChangeKind, DropReason, EngineHost, PauseReason } from './types';
 import { monthlyUsageLabel, reportedCostLabel, runUsageLabel } from './usage-display';
 
 export const ENGINE_REVIEW_VIEW_TYPE = 'tangrow-engine-review';
@@ -44,8 +44,22 @@ export const TASK_LABELS: Record<string, string> = {
   'distill-cards': 'Distill cards',
   'para-file': 'PARA filing',
   'connect-card': 'Connect card',
+  external: 'External proposal',
   'wiki-compile': 'Wiki compile',
   'dev-echo': 'Echo test'
+};
+
+const DROP_LABELS: Record<DropReason, string> = {
+  malformed: 'Invalid change format',
+  'kind-not-allowed': 'Change type is outside the collaboration contract',
+  'property-not-allowed': 'Property is outside the collaboration contract',
+  'target-outside-context': 'Target or dependency is outside the proposal scope',
+  'create-outside-folder': 'New note is outside an allowed folder',
+  'create-exists': 'The new note already exists',
+  'duplicate-target': 'Duplicate new note target',
+  'source-outside-context': 'Source is outside the proposal scope',
+  'link-outside-context': 'Link is outside the proposal scope',
+  'duplicate-id': 'Duplicate change ID'
 };
 
 export const PAUSE_LABELS: Record<PauseReason, string> = {
@@ -346,6 +360,15 @@ export class TangrowEngineReview extends ItemView {
     if (items.some((item) => item.suspicious)) this.notice(root, 'shield-alert', 'A source contains text that looks like instructions to the model. Changes based on it start unchecked; check them yourself before applying.');
     if (this.stale.size) this.notice(root, 'file-warning', 'Some notes changed after this proposal was made. Changes to them will pause instead of overwriting.');
     if (locked) this.notice(root, 'lock', 'Activate Tangrow to apply proposals. Undo and recovery stay available.');
+    if (stored.proposal.taskId === 'external' && stored.proposal.dropped.length) {
+      const group = root.createDiv({ cls: 'tangrow-engine-group' });
+      this.ui.sectionHeading(group, 'Rejected changes');
+      const list = group.createEl('ul');
+      for (const { id, reason } of stored.proposal.dropped) {
+        const label = this.ui.t(DROP_LABELS[reason]);
+        list.createEl('li', { text: id ? this.ui.t('{id} · {reason}', { id, reason: label }) : label });
+      }
+    }
 
     if (stored.followUps?.length) this.renderFollowUps(root, stored, expired);
     if (!items.length) {

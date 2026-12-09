@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { localAgentKit } from '../src/engine/providers/local-agents';
+import { AGENT_CONTRACT_PATH } from '../src/engine/agent-contract';
 import test from 'node:test';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -13,10 +14,13 @@ import { appendTaskLine, completeTaskLine, taskLine } from '../src/task-tools';
 import type { ProviderConfig } from '../src/engine/providers/factory';
 import type { ProviderPresetId } from '../src/engine/providers/presets';
 import type { Provider } from '../src/engine/providers/types';
+import type { PreviewAnswer, SendPreviewModal } from '../src/engine/send-preview';
 import type { Settings, Snapshot, WritingDraft } from '../src/types';
 import type { FileView as MockFileView, MockApp, Plugin as MockPlugin, TFile as MockFile, createMockApp as MockAppFactory } from './obsidian-mock';
 
 interface TestPlugin extends MockPlugin {
+  readonly access: { canUse(): boolean };
+  readonly engine: import('../src/engine/runtime').EngineRuntime;
   settings: Settings;
   providerFactory: (config: ProviderConfig) => Provider;
   setAiKey(value: string, id?: ProviderPresetId): Promise<void>;
@@ -47,6 +51,9 @@ interface TestPlugin extends MockPlugin {
   submitWritingDraft(expectedRevision: number): Promise<void>;
   suggestCapture(text: string): Promise<CaptureSuggestion>;
   openAiGuide(): Promise<void>;
+  getAgentContract(): ReturnType<typeof import('../src/engine/agent-contract')['buildAgentContract']>;
+  exportAgentContract(): Promise<string>;
+  updateFolderSetting(key: import('../src/folders').FolderSettingKey, path: string): Promise<void>;
 }
 interface TestAiPanel {
   mount(container: Element): void;
@@ -57,6 +64,7 @@ interface Harness {
   TangrowPlugin: new (app: MockApp) => TestPlugin;
   FileView: typeof MockFileView;
   AiPanel: new (host: TestPlugin, component: object) => TestAiPanel;
+  SendPreviewModal: typeof SendPreviewModal;
   createMockApp: typeof MockAppFactory;
   notices: string[];
 }
@@ -110,7 +118,12 @@ async function click(root: Element, label: string): Promise<void> {
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bundled = await build({
   absWorkingDir: repository,
-  stdin: { contents: "export { default as TangrowPlugin } from './src/main'; export { AiPanel } from './src/ai-panel'; export * from './tests/obsidian-mock';", resolveDir: repository, sourcefile: 'assistant-entry.ts', loader: 'ts' },
+  stdin: { contents: `
+    export { default as TangrowPlugin } from './src/main';
+    export { AiPanel } from './src/ai-panel';
+    export { SendPreviewModal } from './src/engine/send-preview';
+    export * from './tests/obsidian-mock';
+  `, resolveDir: repository, sourcefile: 'assistant-entry.ts', loader: 'ts' },
   bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22',
   plugins: [{ name: 'mock-obsidian', setup(builder) {
     builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: path.join(repository, 'tests/obsidian-mock.ts') }));
@@ -226,31 +239,16 @@ test('AI stays off by default and unsafe persisted values fall back', () => {
   assert.equal(readAiModel(' claude-haiku-5-5 '), 'claude-haiku-5-5');
 });
 
-test('the agent guide describes the configured folders in the interface language', () => {
-  const settings = readSettings({ inboxFolder: 'Inbox', projectFolder: 'Work' });
-  assert.match(agentGuide(settings), /协作约定[\s\S]*`Inbox`[\s\S]*`Work`/);
-  assert.match(agentGuide({ ...settings, language: 'en' }), /Working with Tangrow[\s\S]*`Inbox`/);
-});
-
-test('both agent guides describe the card folder and supported knowledge and project properties', () => {
-  const locales = [
-    ['zh-CN', '卡片目录（新建卡片和结构笔记）'],
-    ['en', 'Card folder (new cards and hubs)']
-  ] as const;
-  for (const [language, cardFolderLabel] of locales) {
-    const settings = readSettings({ language });
+test('both generated agent guides use one stable contract pointer across folder changes', () => {
+  for (const [language, heading] of [['zh-CN', '协作约定'], ['en', 'Working with Tangrow']] as const) {
+    const settings = readSettings({ language, inboxFolder: 'Initial Inbox', cardFolder: 'Initial Cards' });
+    const moved = { ...settings, inboxFolder: 'Second Inbox', cardFolder: 'Second Cards', supportFolder: 'New Companion' };
     const guide = agentGuide(settings);
-    assert.ok(guide.includes(`| ${cardFolderLabel} | \`50-Zettel\` |`));
-    const customGuide = agentGuide({ ...settings, cardFolder: 'Knowledge/Cards' });
-    assert.ok(customGuide.includes(`| ${cardFolderLabel} | \`Knowledge/Cards\` |`));
-    assert.doesNotMatch(customGuide, /`50-Zettel`/);
-
-    const kindRow = guide.split('\n').find((line) => line.startsWith('| `tangrow_kind` | ')) ?? '';
-    for (const kind of ['area', 'card', 'hub', 'literature']) assert.ok(kindRow.includes(`\`${kind}\``), `${language}: ${kind}`);
-    assert.doesNotMatch(kindRow, /`wiki`/);
-    for (const property of ['project', 'area', 'project_type', 'id', 'sources', 'stage', 'reviewed_at', 'materials']) {
-      assert.ok(guide.includes(`\n| \`tangrow_${property}\` | `), `${language}: tangrow_${property}`);
-    }
+    assert.ok(guide.includes(heading));
+    assert.ok(guide.includes(`\`${AGENT_CONTRACT_PATH}\``));
+    assert.match(guide, /`proposal\.schema`[\s\S]*`proposal\.inbox`[\s\S]*`proposal\.done`/);
+    assert.doesNotMatch(guide, /Initial Inbox|Initial Cards|tangrow_kind/);
+    assert.equal(agentGuide(moved), guide);
   }
 });
 
@@ -569,15 +567,22 @@ test('a queued workflow shows chat follow-up instead of completion or a stop con
 });
 
 test('vault skills cover every workflow with valid front matter and no session-specific paths', () => {
-  const files = skillFiles(readSettings({ language: 'en' }));
+  const settings = readSettings({ language: 'en', inboxFolder: 'Initial Inbox', taskOverviewPath: 'Initial Tasks.md' });
+  const files = skillFiles(settings);
   assert.deepEqual(files.map((file) => file.path), WORKFLOWS.map((item) => `.claude/skills/tangrow-${item.id}/SKILL.md`));
   for (const file of files) {
     assert.match(file.content, /^---\nname: tangrow-[a-z-]+\ndescription: ".+"\n---\n/);
     assert.match(file.content, /## Ground rules/);
+    assert.ok(file.content.includes(`\`${AGENT_CONTRACT_PATH}\``));
+    assert.doesNotMatch(file.content, /Initial Inbox|Initial Tasks\.md/);
     assert.equal(file.content.includes('undefined'), false);
   }
+  assert.deepEqual(skillFiles({ ...settings, inboxFolder: 'Second Inbox', taskOverviewPath: 'Second Tasks.md', supportFolder: 'New Companion' }), files);
+  assert.match(files.find((file) => file.path.includes('inbox'))!.content, /`proposal\.schema`[\s\S]*`proposal\.inbox`[\s\S]*`add-task`/);
+  assert.doesNotMatch(files.find((file) => file.path.includes('inbox'))!.content, /Once I confirm|`tangrow_capture_result`/);
+  assert.match(files.find((file) => file.path.includes('tasks'))!.content, /This job is read-only/);
   assert.match(files.find((file) => file.path.includes('connect'))!.content, /the note I name/);
-  assert.match(skillFiles(readSettings({}))[0]!.content, /## 步骤/);
+  assert.match(skillFiles(readSettings({}))[0]!.content, /## 步骤[\s\S]*`paths\.taskOverviewPath`/);
 });
 
 test('the bridge reports a missing, incompatible, idle or ready Claudian', async () => {
@@ -751,7 +756,7 @@ test('installing skills writes each file once and leaves an existing skill uncha
   assert.match(fake.files.get('.claude/skills/tangrow-weekly/SKILL.md')!, /name: tangrow-weekly/);
   assert.ok(fake.folders.has('.claude') && fake.folders.has('.claude/skills/tangrow-weekly'));
   assert.match(harness.notices.at(-1)!, /5.*1/);
-  assert.equal(app.vault.getFiles().map((file) => file.path).join(), '99-Tangrow/AGENTS.md');
+  assert.deepEqual(app.vault.getFiles().map((file) => file.path).sort(), ['99-Tangrow/AGENTS.md', 'tangrow-agent-contract.json']);
 });
 
 test('Claudian workflows are one-click buttons; the inbox one is covered by the engine; a run is reported', async () => {
@@ -790,12 +795,129 @@ test('the agent guide is created once and an edited copy is left alone', async (
   await plugin.openAiGuide();
   const guide = app.vault.getAbstractFileByPath('99-Tangrow/AGENTS.md') as MockFile;
   assert.match(guide.content, /协作约定/);
-  assert.match(guide.content, /\| `50-Zettel` \|/);
+  assert.match(guide.content, /tangrow-agent-contract\.json/);
   guide.content = 'my own rules';
   plugin.settings.cardFolder = 'Knowledge/Cards';
   await plugin.openAiGuide();
   assert.equal(guide.content, 'my own rules');
   assert.deepEqual(app.workspace.rootOpenedFiles.slice(-1), ['99-Tangrow/AGENTS.md']);
+});
+
+test('an exported collaboration contract follows folder settings without reinstalling the guide or skills', async () => {
+  const { plugin, app } = await loaded();
+  const assistant = withClaudian(app);
+  assert.equal(plugin.getAgentContract().paths.cardFolder, '50-Zettel');
+  assert.equal(app.vault.getFiles().length, 0, 'reading the contract has no side effects');
+  const exported = await plugin.exportAgentContract();
+  await plugin.installAgentSkills();
+  const guide = content(app, '99-Tangrow/AGENTS.md');
+  const installed = [...assistant.files];
+  await plugin.updateFolderSetting('cardFolder', 'Knowledge/Cards');
+  await plugin.updateFolderSetting('supportFolder', 'Companion');
+  await flush();
+  const current = JSON.parse(content(app, exported));
+  assert.equal(current.paths.cardFolder, 'Knowledge/Cards');
+  assert.equal(current.proposal.inbox, 'Companion/proposals');
+  assert.equal(content(app, '99-Tangrow/AGENTS.md'), guide);
+  assert.deepEqual([...assistant.files], installed);
+  assert.ok(guide.includes(exported) && installed.every(([, skill]) => skill.includes(exported)));
+  const file = app.vault.getAbstractFileByPath(exported) as MockFile;
+  file.content = '{"myContract":true}';
+  await plugin.updateFolderSetting('cardFolder', 'Personal/Cards');
+  await flush();
+  assert.equal(file.content, '{"myContract":true}');
+  await assert.rejects(plugin.exportAgentContract(), /occupied/u);
+});
+
+test('a contract refresh cannot overwrite a snapshot moved out of the managed export path', async (t) => {
+  const { plugin, app } = await loaded();
+  const path = await plugin.exportAgentContract();
+  const previous = content(app, path);
+  const savedCopy = 'Saved contract.json';
+  const process = app.vault.process.bind(app.vault);
+  t.mock.method(app.vault, 'process', async (file: MockFile, transform: (data: string) => string) => {
+    if (file.path === path) await app.vault.rename(file, savedCopy);
+    return process(file, transform);
+  });
+  await plugin.updateFolderSetting('cardFolder', 'Personal/Cards');
+  await flush();
+  assert.equal(content(app, savedCopy), previous);
+  assert.equal(app.vault.getAbstractFileByPath(path), null);
+});
+
+test('the vault watcher queues an external three-capture filing for gated confirmation, archives it and supports undo', async (t) => {
+  const { plugin, app, calls } = await loaded();
+  let access = false;
+  t.mock.method(plugin.access, 'canUse', () => access);
+  const contract = plugin.getAgentContract();
+  const project = app.vault.seedFile(`${plugin.settings.projectFolder}/Launch/Launch.md`, '---\ntangrow_kind: project\n---\n# Launch\n');
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => link === project.path.slice(0, -3) ? project : null);
+  const captures = [1, 2, 3].map((index) => app.vault.seedFile(`${plugin.settings.inboxFolder}/Capture ${index}.md`,
+    `---\ntangrow_kind: "capture"\n---\n# Thought ${index}\n`));
+  const originals = captures.map((file) => file.content);
+  const changes = captures.flatMap(({ path: target }, index) => {
+    const base = { target, reason: 'For the launch project', sources: [target], confidence: 'high' };
+    return [
+      { ...base, id: `file-${index}`, kind: 'set-property', key: 'tangrow_project', value: `[[${project.path.slice(0, -3)}]]` },
+      { ...base, id: `done-${index}`, kind: 'mark-processed', at: '2026-12-10T00:00:00.000Z' }
+    ];
+  });
+  await plugin.exportAgentContract();
+  Object.assign(plugin, { onboardingCompleted: true });
+  plugin.settings.autoOpen = false;
+  app.workspace.emitLayoutReady();
+  const path = `${contract.proposal.inbox}/file-three.json`;
+  const submitted = JSON.stringify({ id: 'file-three', source: 'external', taskVersion: 1, linkNotes: [project.path], changes: [
+    ...changes, { ...changes[0], id: 'internal', target: project.path, sources: [project.path], key: 'tangrow_derivation', value: 'not-allowed' }
+  ] });
+  const file = app.vault.seedFile(path, submitted);
+  app.vault.trigger('create', file);
+  await flush();
+  assert.equal(plugin.engine.pendingCount(), 0, 'intake waits for the initial link index');
+  app.metadataCache.trigger('resolved');
+  await flush();
+  assert.equal(plugin.engine.pendingCount(), 1);
+  const stored = plugin.engine.proposals()[0]!;
+  assert.equal(stored.proposal.source, 'external');
+  assert.deepEqual(stored.proposal.dropped.map(({ id }) => id), ['internal']);
+  assert.equal(stored.proposal.changes.length, 6);
+  assert.deepEqual(captures.map((capture) => capture.content), originals);
+  const pick = new Set(stored.proposal.changes.map(({ id }) => id));
+  await assert.rejects(plugin.engine.apply(stored.proposal.id, pick), /Activate Tangrow/u);
+  access = true;
+  const applied = await plugin.engine.apply(stored.proposal.id, pick);
+  assert.equal(applied.summary.done.length, 6);
+  for (const capture of captures) {
+    assert.match(capture.content, /tangrow_project:/u);
+    assert.match(capture.content, /tangrow_processed_at:/u);
+  }
+  await flush();
+  assert.equal(app.vault.getAbstractFileByPath(path), null);
+  assert.equal(content(app, `${contract.proposal.done}/${stored.proposal.id}.json`), submitted);
+  const result = JSON.parse(content(app, `${contract.proposal.done}/${stored.proposal.id}.result.json`));
+  assert.equal(result.status, 'applied');
+  assert.equal(result.archived, true);
+  assert.equal((await plugin.engine.undo(applied.changeSetId)).undone.length, 6);
+  assert.deepEqual(captures.map((capture) => capture.content), originals);
+  assert.equal(calls.length, 0, 'external proposals never call a model');
+
+  const racedPath = `${contract.proposal.inbox}/interrupted-replacement.json`;
+  const raced = app.vault.seedFile(racedPath, JSON.stringify({ id: 'bad-version', source: 'external', taskVersion: 0, changes: [] }));
+  const rename = app.vault.rename.bind(app.vault);
+  t.mock.method(app.vault, 'rename', async (entry: Parameters<typeof rename>[0], target: string) => {
+    if (entry === raced && target.startsWith(`${contract.proposal.done}/`)) {
+      raced.content = '{"id":"still-writing"';
+      await rename(entry, target);
+      app.vault.seedFile(racedPath, '{"id":"new-submission"');
+      return;
+    }
+    await rename(entry, target);
+  });
+  app.vault.trigger('create', raced);
+  await flush();
+  assert.ok(raced.path.startsWith(`${contract.proposal.inbox}/recovered-`));
+  assert.equal(raced.content, '{"id":"still-writing"');
+  assert.equal(content(app, racedPath), '{"id":"new-submission"');
 });
 
 test('an upgraded install keeps using its Anthropic model and key', () => {
@@ -1241,9 +1363,64 @@ test('one-click tasks stay visible, gather their own context and wait for what t
   }
 });
 
+test('the live card connection button previews and reviews a proposal for the open card', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  plugin.settings.showComingSoon = false;
+  await plugin.setAiKey('test-card-connection-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const note = app.vault.seedFile('Ideas/Ordinary note.md', '# Ordinary note\n');
+  const original = '---\ntangrow_kind: card\n---\n# Operation identity in retries\n\nA stable operation identity makes retries idempotent.\n';
+  const companion = '---\ntangrow_kind: card\n---\n# Operation identity in recovery\n\nKeep that identity to recover a partially written operation.\n';
+  const card = app.vault.seedFile('Cards/Operation identity in retries.md', original);
+  const candidate = app.vault.seedFile('Cards/Operation identity in recovery.md', companion);
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => link.replace(/\.md$/u, '') === candidate.path.slice(0, -3) ? candidate : null);
+  let answerPreview: ((answer: PreviewAnswer) => void) | undefined;
+  const preview = t.mock.method(harness.SendPreviewModal.prototype, 'ask', () => new Promise<PreviewAnswer>((resolve) => { answerPreview = resolve; }));
+  const prompts: SentPrompt[] = [];
+  useRunner(plugin, async (_config, prompt) => {
+    prompts.push(prompt);
+    return JSON.stringify({
+      connections: [{ path: candidate.path, relation: 'supports', reason: 'Recovery preserves the identity that lets retries detect prior writes.', confidence: 'high' }],
+      hub: null
+    });
+  });
+  app.workspace.setActiveFile(note);
+  const { root, panel } = mountPanel(plugin);
+  try {
+    assert.equal(byLabel(root, 'Connect this card · Open a card first')?.disabled, true);
+    app.workspace.setActiveFile(card);
+    panel.refresh();
+    const buttons = root.querySelectorAll('button').filter((button) => button.getAttribute('aria-label')?.startsWith('Connect this card · '));
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0]!.disabled, false);
+    buttons[0]!.dispatchEvent(new Event('click'));
+    await flush();
+    assert.ok(texts(root).includes('Connect card  @Operation identity in retries'));
+    assert.ok(texts(root).includes('Choosing notes to send…'));
+    assert.equal(preview.mock.callCount(), 1);
+    assert.equal(prompts.length, 0);
+    assert.ok(answerPreview);
+    answerPreview({ send: true, omit: new Set() });
+    await flush();
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0]!.user.includes(card.path));
+    assert.ok(prompts[0]!.user.includes(candidate.path));
+    assert.ok(!prompts[0]!.user.includes(note.path));
+    assert.equal(content(app, card.path), original);
+    assert.equal(content(app, candidate.path), companion);
+    assert.ok(root.byClass('tangrow-ai-proposal')[0]?.querySelectorAll('input')
+      .some((box) => box.getAttribute('aria-label') === 'Add connection · Operation identity in retries' && box.checked));
+    await click(root, 'Apply checked');
+    assert.match(content(app, card.path), /\[\[Cards\/Operation identity in recovery(?:\.md)?(?:\|[^\]]*)?\]\].*supports/u);
+    assert.equal(content(app, candidate.path), companion);
+  } finally { panel.destroy(); }
+});
+
 test('the action catalogue covers every Claudian workflow it replaces, and only while its task runs', async () => {
   const { ORGANIZE_ACTIONS, remainingWorkflows } = await import('../src/engine/actions');
   assert.deepEqual(ORGANIZE_ACTIONS.map((action) => action.task), ['para-file', 'distill-cards', 'daily-review', 'connect-card', 'wiki-compile']);
-  assert.deepEqual(remainingWorkflows(WORKFLOWS, new Set(['para-file'])).map((item) => item.id), ['weekly', 'tasks', 'project-brief', 'project-plan', 'connect']);
+  assert.deepEqual(remainingWorkflows(WORKFLOWS, new Set(['para-file', 'connect-card'])).map((item) => item.id), ['weekly', 'tasks', 'project-brief', 'project-plan', 'connect']);
   assert.equal(remainingWorkflows(WORKFLOWS, new Set()).length, WORKFLOWS.length);
 });

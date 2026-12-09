@@ -96,6 +96,8 @@ export interface Proposal {
   id: string;
   taskId: string;
   taskVersion: number;
+  /** Present on proposals admitted from the external collaboration inbox. */
+  source?: 'external';
   createdAt: string;
   changes: Change[];
   /** Revisions of every source and target, fixed at context selection. */
