@@ -95,7 +95,9 @@ export function dedupeKnowledgeLinks(links: readonly CardRelationship[]): CardRe
 }
 
 export function connectionAnnotation(suffix: string): Pick<CardRelationship, 'relation' | 'reason'> | null {
-  const match = /^\s*(?:[-\u2013\u2014]|\u00b7)\s*([^:\uff1a]+?)(?:\s*[:\uff1a]\s*(.*))?\s*$/u.exec(suffix);
+  // Engine-written connections end with a change marker; it is not part of the relation or reason.
+  const text = suffix.replace(/\s*<!--\s*tangrow[:-][^>]*-->\s*$/u, '');
+  const match = /^\s*(?:[-\u2013\u2014]|\u00b7)\s*([^:\uff1a]+?)(?:\s*[:\uff1a]\s*(.*))?\s*$/u.exec(text);
   const relation = RELATIONS.get(match?.[1]?.trim().toLowerCase() ?? '');
   return relation ? { relation, reason: match?.[2]?.trim() || undefined } : null;
 }

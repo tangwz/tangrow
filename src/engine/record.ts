@@ -1,0 +1,68 @@
+// Reading persisted change set records back from plugin data. Anything malformed is rejected whole:
+// a half-understood recovery credential must not drive writes.
+
+import { readChange } from './validate';
+import type { ChangeSetRecord, ChangeSetState, ItemState, ItemStatus, PauseReason, UndoStatus } from './types';
+
+const STATES: readonly ChangeSetState[] = ['applying', 'applied', 'undoing', 'undone'];
+const STATUSES: readonly ItemStatus[] = ['pending', 'writing', 'done', 'paused'];
+const UNDO: readonly UndoStatus[] = ['pending', 'writing', 'done', 'skipped'];
+const PAUSES: readonly PauseReason[] = ['conflict', 'dependency', 'missing', 'chain-broken', 'unsupported', 'error'];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+function optionalString(value: unknown): value is string | undefined { return value === undefined || typeof value === 'string'; }
+
+function readItem(value: unknown): ItemState | null {
+  if (!isRecord(value) || !STATUSES.includes(value.status as ItemStatus)) return null;
+  if (value.pause !== undefined && !PAUSES.includes(value.pause as PauseReason)) return null;
+  if (value.undo !== undefined && !UNDO.includes(value.undo as UndoStatus)) return null;
+  if (value.before !== undefined && value.before !== null && typeof value.before !== 'string') return null;
+  if (!optionalString(value.predicted) || !optionalString(value.after) || !optionalString(value.fragment) || !optionalString(value.inserted)) return null;
+  let previous: ItemState['previous'];
+  if (value.previous !== undefined) {
+    if (!isRecord(value.previous)) return null;
+    if (value.previous.absent === true) previous = { absent: true };
+    else if ('value' in value.previous) previous = { value: value.previous.value };
+    else return null;
+  }
+  return {
+    status: value.status as ItemStatus,
+    ...(value.pause !== undefined ? { pause: value.pause as PauseReason } : {}),
+    ...(value.before !== undefined ? { before: value.before as string | null } : {}),
+    ...(value.predicted !== undefined ? { predicted: value.predicted } : {}),
+    ...(value.after !== undefined ? { after: value.after } : {}),
+    ...(previous ? { previous } : {}),
+    ...(value.bare === true ? { bare: true as const } : {}),
+    ...(value.fragment !== undefined ? { fragment: value.fragment } : {}),
+    ...(value.inserted !== undefined ? { inserted: value.inserted } : {}),
+    ...(value.undo !== undefined ? { undo: value.undo as UndoStatus } : {})
+  };
+}
+
+export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
+  if (!isRecord(value) || value.version !== 1) return null;
+  if (typeof value.id !== 'string' || !value.id || typeof value.taskId !== 'string' || typeof value.taskVersion !== 'number') return null;
+  if (typeof value.appliedAt !== 'string' || !STATES.includes(value.state as ChangeSetState)) return null;
+  if (!Array.isArray(value.changes) || !isRecord(value.items) || !isRecord(value.chain) || !Array.isArray(value.broken)) return null;
+  const changes = value.changes.map(readChange);
+  if (changes.some((change) => change === null)) return null;
+  const items: Record<string, ItemState> = {};
+  for (const change of changes) {
+    const item = readItem(value.items[change!.id]);
+    if (!item) return null;
+    items[change!.id] = item;
+  }
+  const chain: Record<string, string | null> = {};
+  for (const [path, revision] of Object.entries(value.chain)) {
+    if (revision !== null && typeof revision !== 'string') return null;
+    chain[path] = revision;
+  }
+  if (!value.broken.every((path) => typeof path === 'string')) return null;
+  if (changes.some((change) => !(change!.target in chain))) return null;
+  return {
+    version: 1, id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, appliedAt: value.appliedAt,
+    state: value.state as ChangeSetState, changes: changes as ChangeSetRecord['changes'], items, chain, broken: value.broken as string[]
+  };
+}
