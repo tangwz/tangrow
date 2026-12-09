@@ -1,7 +1,7 @@
 // Engine runtime inside the plugin: run → proposal → confirm → write → recover → undo.
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
 
-import { applyChangeSet, canUndo, prepareChangeSet, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
+import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
 import { buildProposal, type TaskSpec } from './registry';
 import { revisionOf } from './revision';
 import {
@@ -147,10 +147,8 @@ export class EngineRuntime {
       const now = this.deps.now();
       const record = prepareChangeSet(clone(stored.proposal), selected, { id: this.deps.id(), now: new Date(now).toISOString(), locale: this.deps.locale() });
       // Sources edited since the context was read make their suggestions outdated: those items pause, the rest go ahead.
-      const sources: Record<string, string | null> = {};
-      for (const path of record.changes.flatMap((change) => change.sources)) sources[path] = stored.proposal.revisions[path] ?? null;
-      await this.pauseChangedSources(record, sources);
-      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record), sources };
+      // Source revisions travel in the record: the executor pauses items whose source changed, now and on recovery.
+      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record) };
       // Step 1: the credential and the trimmed proposal are saved together, before any file is touched,
       // so a recovered change set is never left applicable again. A failed save writes nothing.
       const applied = new Set(record.changes.map((change) => change.id));
@@ -182,6 +180,29 @@ export class EngineRuntime {
     });
   }
 
+  /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
+  retryable(entry: StoredChangeSet): boolean {
+    return this.ownDevice(entry) && entry.record.state === 'applied'
+      && Object.values(entry.record.items).some((item) => item.status === 'paused' && item.pause === 'error');
+  }
+
+  /**
+   * Retries the items of a started change set that stopped on a write error, from the fixed content.
+   * Like recovery it finishes an operation already in flight, so it needs no access (section 12).
+   */
+  retry(changeSetId: string): Promise<ApplySummary> {
+    return this.exclusive(async () => {
+      const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
+      if (!entry || !this.ownDevice(entry)) throw new Error('This change set is no longer available.');
+      const record = clone(entry.record);
+      if (!retryFailedItems(record)) throw new Error('Nothing here can be retried.');
+      await this.saveRecord(record);
+      const summary = await applyChangeSet(record, this.deps.host);
+      await this.settle(entry.proposalId, record);
+      return summary;
+    });
+  }
+
   /**
    * Finishes change sets interrupted while applying or undoing, from their fixed content only:
    * no model call, no access check. Returns the ids that were resumed.
@@ -194,8 +215,6 @@ export class EngineRuntime {
         const record = clone(entry.record);
         try {
           if (record.state === 'applying') {
-            // Pending items are checked against their sources again: a source edited before the restart pauses them.
-            await this.pauseChangedSources(record, entry.sources);
             await applyChangeSet(record, this.deps.host);
             resumed.push(record.id);
           }
@@ -267,22 +286,6 @@ export class EngineRuntime {
       throw new Error('A note with this title already exists.');
     }
     return next;
-  }
-
-  /** Pauses not-yet-started items whose source no longer has the revision the suggestion was based on. */
-  private async pauseChangedSources(record: ChangeSetRecord, sources: Record<string, string | null>): Promise<void> {
-    const changed = new Set<string>();
-    for (const [path, revision] of Object.entries(sources)) {
-      const current = revisionOf(this.deps.host, await this.deps.host.read(path));
-      // A source this change set already wrote may sit at the revision of that write; anything else is an outside edit.
-      if (current !== revision && !(path in record.chain && current === record.chain[path])) changed.add(path);
-    }
-    for (const change of record.changes) {
-      const item = record.items[change.id]!;
-      if (item.status === 'pending' && change.sources.some((source) => changed.has(source) || !(source in sources))) {
-        record.items[change.id] = { ...item, status: 'paused', pause: 'conflict' };
-      }
-    }
   }
 
   private async changedSources(proposal: StoredProposal['proposal'], paths: readonly string[]): Promise<Set<string>> {

@@ -69,7 +69,7 @@ test('after a partial apply, unchecked changes stay; settling resolves them agai
   assert.deepEqual(rest.proposal.changes.map((change) => change.id), ['echo', 'other', 'prop', 'task', 'tainted']);
   assert.equal(remainingProposal(stored(changes.slice(0, 2)), new Set(['journal', 'echo'])), null);
   const record = (status: 'done' | 'paused', broken: string[] = []) => ({
-    version: 1 as const, id: 'cs', taskId: 'dev-echo', taskVersion: 1, appliedAt: '2026-12-09T09:00:00.000Z', state: 'applied' as const, broken,
+    version: 1 as const, id: 'cs', taskId: 'dev-echo', taskVersion: 1, appliedAt: '2026-12-09T09:00:00.000Z', state: 'applied' as const, broken, sources: {},
     changes: [changes[0]!], items: { journal: { status } }, chain: { [JOURNAL]: status === 'done' ? 'p:after' : null }
   });
   // The Journal was created: the append no longer waits for it and checks against the created revision.

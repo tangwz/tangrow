@@ -96,5 +96,8 @@
   "Proposals from organizing tasks wait here until you apply or dismiss them.": "整理任务的提案会留在这里，直到你应用或丢弃。",
   "Organizing tasks never write on their own. Their suggestions wait here until you check and apply them.": "整理任务不会自行写入。建议会留在这里，等你核对后应用。",
   "Changes applied in the last 7 days. Undo reverts only what nobody edited since.": "最近 7 天应用的变更。撤销只撤回之后没有被改动的内容。",
-  "Confirm": "确认"
+  "Confirm": "确认",
+  "A note it was based on changed after the proposal was made. Run the task again for a fresh suggestion.": "它依据的笔记在提案生成后有改动。请重新运行任务生成新建议。",
+  "Retry failed writes": "重试写入失败的项",
+  "Nothing here can be retried.": "没有可以重试的项。"
 }

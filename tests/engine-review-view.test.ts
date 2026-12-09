@@ -113,6 +113,7 @@ function setup(canUse = true) {
     changeSet: () => changeSet,
     ownDevice: () => true,
     undoable: () => changeSet?.record.state === 'applied',
+    retryable: () => false,
     staleTargets: async () => new Set<string>(),
     whenIdle: async () => {},
     edit: async (_id: string, change: string, patch: unknown) => { edits.push([change, patch]); },
@@ -121,7 +122,7 @@ function setup(canUse = true) {
     apply: async (_id: string, selected: Set<string>) => {
       applied.push(new Set(selected));
       const summary: ApplySummary = { done: ['journal'], paused: [{ id: 'echo', reason: 'conflict' }] };
-      changeSet = { device: 'd', proposalId: 'p', sources: {}, record: {
+      changeSet = { device: 'd', proposalId: 'p', record: { sources: {},
         version: 1, id: 'cs', taskId: 'dev-echo', taskVersion: 1, appliedAt: new Date().toISOString(), state: 'applied', broken: [], chain: {},
         changes: proposal().proposal.changes.slice(0, 2), items: { journal: { status: 'done' }, echo: { status: 'paused', pause: 'conflict' } }
       } };

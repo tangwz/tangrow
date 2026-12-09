@@ -28,8 +28,6 @@ export interface StoredChangeSet {
   device: string;
   proposalId: string;
   record: ChangeSetRecord;
-  /** Source revisions the changes were based on; recovery pauses pending items whose source changed since. */
-  sources: Record<string, string | null>;
 }
 
 export interface EngineUsage { month: string; input: number; output: number }
@@ -104,13 +102,7 @@ function readStoredProposal(value: unknown): StoredProposal | null {
 function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
   const record = readChangeSetRecord(value.record);
-  if (!record || !isRecord(value.sources)) return null;
-  const sources: Record<string, string | null> = {};
-  for (const [path, revision] of Object.entries(value.sources)) {
-    if (revision !== null && typeof revision !== 'string') return null;
-    sources[path] = revision;
-  }
-  return { device: value.device, proposalId: value.proposalId, record, sources };
+  return record ? { device: value.device, proposalId: value.proposalId, record } : null;
 }
 
 /** Reads stored runs; a record that cannot be read whole is dropped, never half-used for writes. */
@@ -165,14 +157,16 @@ export function pruneRuns(runs: EngineRuns, now: number): EngineRuns {
 }
 
 /**
- * Once a change set has finished, keep only what undo needs (section 7, step 4): created note bodies and
- * properties and the rendered fragments are dropped; undo matches revisions and the exact inserted text.
+ * Once a change set has finished, keep only what undo needs (section 7, step 4): bodies and properties of created
+ * notes and rendered fragments of written items are dropped; undo matches revisions and the exact inserted text.
  */
 export function compactRecord(record: ChangeSetRecord): ChangeSetRecord {
   if (!changeSetFinished(record)) return record;
   // Only written notes lose their snapshot; a creation that paused keeps the confirmed (possibly edited) content.
   const changes = record.changes.map((change) => change.kind === 'create-note' && record.items[change.id]?.status === 'done' ? { ...change, fields: {}, body: '' } : change);
+  // Items that did not run keep their fixed content, so a retry writes exactly what was confirmed.
   const items = Object.fromEntries(Object.entries(record.items).map(([id, item]) => {
+    if (item.status !== 'done') return [id, item];
     const { fragment: _fragment, ...rest } = item;
     return [id, rest];
   }));

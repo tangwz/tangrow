@@ -45,6 +45,7 @@ export const TASK_LABELS: Record<string, string> = {
 
 export const PAUSE_LABELS: Record<PauseReason, string> = {
   conflict: 'The note changed after the proposal was made.',
+  'source-changed': 'A note it was based on changed after the proposal was made. Run the task again for a fresh suggestion.',
   dependency: 'A note it needs was not created.',
   missing: 'The note no longer exists.',
   'chain-broken': 'An earlier change to this note was edited afterwards.',
@@ -69,14 +70,15 @@ function isTextField(target: EventTarget | null): boolean {
 
 type Outcome =
   | { kind: 'applied'; changeSetId: string; summary: ApplySummary }
+  | { kind: 'retried'; changeSetId: string; summary: ApplySummary }
   | { kind: 'undone'; changeSetId: string; summary: UndoSummary };
 
 /** Recent change sets with their result and "Undo"; shared with the AI page. */
-export function renderChangeSets(parent: HTMLElement, host: EngineReviewHost, ui: SidebarUI, limit: number, onUndone?: (outcome: Outcome) => void): void {
+export function renderChangeSets(parent: HTMLElement, host: EngineReviewHost, ui: SidebarUI, limit: number, onResult?: (outcome: Outcome) => void): void {
   const entries = host.engine.changeSets().slice(0, limit);
   if (!entries.length) return;
   const list = parent.createDiv({ cls: 'tangrow-engine-history', attr: { role: 'list' } });
-  for (const entry of entries) renderChangeSet(list, entry, host, ui, onUndone);
+  for (const entry of entries) renderChangeSet(list, entry, host, ui, onResult);
 }
 
 function changeSetState(entry: StoredChangeSet): string {
@@ -88,7 +90,7 @@ function changeSetState(entry: StoredChangeSet): string {
   }
 }
 
-function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: EngineReviewHost, ui: SidebarUI, onUndone?: (outcome: Outcome) => void): void {
+function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: EngineReviewHost, ui: SidebarUI, onResult?: (outcome: Outcome) => void): void {
   const record = entry.record;
   const row = list.createDiv({ cls: 'tangrow-engine-history-row', attr: { role: 'listitem' } });
   const heading = row.createDiv({ cls: 'tangrow-engine-history-heading' });
@@ -108,11 +110,17 @@ function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: Engine
     row.createDiv({ cls: 'tangrow-muted', text: ui.t('Applied on another device; undo it there.') });
     return;
   }
+  if (host.engine.retryable(entry)) {
+    ui.button(row, 'Retry failed writes', async () => {
+      const summary = await host.engine.retry(record.id);
+      onResult?.({ kind: 'retried', changeSetId: record.id, summary });
+    }, { icon: 'rotate-ccw', level: 'text', cls: 'tangrow-engine-undo' });
+  }
   if (host.engine.undoable(entry)) {
     ui.button(row, record.state === 'undoing' ? 'Finish undo' : 'Undo these changes', async () => {
       const summary = await host.engine.undo(record.id);
       new Notice(ui.t('Undone · {count}', { count: ui.number(summary.undone.length) }));
-      onUndone?.({ kind: 'undone', changeSetId: record.id, summary });
+      onResult?.({ kind: 'undone', changeSetId: record.id, summary });
     }, { icon: 'undo-2', level: 'text', cls: 'tangrow-engine-undo' });
   }
 }
@@ -490,13 +498,20 @@ export class TangrowEngineReview extends ItemView {
       const change = targets.get(id);
       return change ? `${this.ui.t(CHANGE_KIND_LABELS[change.kind])} · ${noteName(change.target)}` : id;
     };
-    if (outcome.kind === 'applied') {
+    if (outcome.kind === 'applied' || outcome.kind === 'retried') {
       const { done, paused } = outcome.summary;
       box.createEl('strong', { text: this.ui.t(paused.length ? 'Applied {done}, paused {paused}.' : 'Applied {done}.', { done: this.ui.number(done.length), paused: this.ui.number(paused.length) }) });
       if (paused.length) {
         const list = box.createEl('ul', { cls: 'tangrow-engine-outcome-list' });
         for (const item of paused) list.createEl('li', { text: `${describe(item.id)} — ${this.ui.t(PAUSE_LABELS[item.reason])}` });
         this.ui.paragraph(box, 'Nothing was overwritten. Run the task again or make these changes by hand.');
+      }
+      if (entry && this.host.engine.retryable(entry)) {
+        this.ui.button(box, 'Retry failed writes', async () => {
+          const summary = await this.host.engine.retry(outcome.changeSetId);
+          this.outcome = { kind: 'retried', changeSetId: outcome.changeSetId, summary };
+          this.render();
+        }, { icon: 'rotate-ccw' });
       }
       if (entry && this.host.engine.undoable(entry)) {
         this.ui.button(box, 'Undo these changes', async () => {

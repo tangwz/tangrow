@@ -86,7 +86,7 @@ export function createEchoTask(context: EchoContext): TaskSpec<EchoOutput> {
       const changes: unknown[] = [];
       if (journal.create) {
         changes.push({
-          id: 'journal', kind: 'create-note', target: journal.path, objectId: `journal-${journal.path}`,
+          id: 'journal', kind: 'create-note', target: journal.path, objectId: `journal-${journal.path.replace(/\.md$/u, '').replace(/[^A-Za-z0-9_-]+/gu, '-')}`.slice(0, 64),
           fields: journal.create.fields, body: journal.create.body, reason: '', sources: [], confidence: 'high'
         });
       }

@@ -91,7 +91,7 @@ export type DropReason =
 
 export type ItemStatus = 'pending' | 'writing' | 'done' | 'paused';
 export type UndoStatus = 'pending' | 'writing' | 'done' | 'skipped';
-export type PauseReason = 'conflict' | 'dependency' | 'missing' | 'chain-broken' | 'unsupported' | 'error';
+export type PauseReason = 'conflict' | 'source-changed' | 'dependency' | 'missing' | 'chain-broken' | 'unsupported' | 'error';
 
 export interface ItemState {
   status: ItemStatus;
@@ -106,6 +106,8 @@ export interface ItemState {
   previous?: { absent: true } | { value: unknown };
   /** The target had no properties block before this item; undo removes the block again if it ends up empty. */
   bare?: true;
+  /** Entries a list merge added (absent before), removed one by one on undo so later additions stay. */
+  added?: unknown[];
   /** Fixed Markdown fragment for body changes, rendered when the change set was confirmed. */
   fragment?: string;
   /** Exact text inserted into the body for undo. */
@@ -129,6 +131,8 @@ export interface ChangeSetRecord {
   chain: Record<string, string | null>;
   /** Files whose revision chain was broken during recovery. */
   broken: string[];
+  /** Revisions of every source the changes are based on, fixed at context selection. */
+  sources: Record<string, string | null>;
 }
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */

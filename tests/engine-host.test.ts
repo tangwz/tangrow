@@ -346,7 +346,7 @@ test('a source edited after the context was read pauses the suggestions based on
   (app.vault.getAbstractFileByPath('Notes/Idea.md') as MockFile).content = '# Idea\n\nRewritten meanwhile.\n';
   assert.ok((await runtime.staleTargets(stored.proposal)).has('Notes/Idea.md'));
   const result = await runtime.apply(stored.proposal.id, new Set(['journal', 'echo']));
-  assert.deepEqual(result.summary, { done: ['journal'], paused: [{ id: 'echo', reason: 'conflict' }] });
+  assert.deepEqual(result.summary, { done: ['journal'], paused: [{ id: 'echo', reason: 'source-changed' }] });
   const journal = app.vault.getAbstractFileByPath(JOURNAL) as MockFile;
   assert.doesNotMatch(journal.content, /The main point/u);
 });
@@ -404,7 +404,9 @@ test('recovery pauses items not yet written when their source changed before the
   await restarted.runtime.recover();
   const record = restarted.runtime.changeSets()[0]!.record;
   assert.equal(record.items.journal!.status, 'done', 'the creation has no source and still finishes');
-  assert.deepEqual(record.items.echo, { status: 'paused', pause: 'conflict' });
+  assert.equal(record.items.echo!.status, 'paused');
+  assert.equal(record.items.echo!.pause, 'source-changed');
+  assert.match(record.items.echo!.fragment ?? '', /^The main point/u, 'an item that did not run keeps its fixed content');
   assert.doesNotMatch((app.vault.getAbstractFileByPath(JOURNAL) as MockFile).content, /The main point/u);
 });
 
@@ -433,4 +435,22 @@ test('recovery accepts a source that sits at this change set\'s own earlier writ
   await runtime.recover();
   assert.deepEqual(Object.values(runtime.changeSets()[0]!.record.items).map((item) => item.status), ['done', 'done']);
   assert.match(note.content, /First/u);
+});
+
+test('a write that failed is retried from the fixed content, without access and without the model', async () => {
+  const { app, host } = setup();
+  let usable = true;
+  const { runtime } = runtimeFor(host, { canUse: () => usable });
+  const stored = await echoProposal(app, host, runtime);
+  app.vault.failCreates = 1;
+  const result = await runtime.apply(stored.proposal.id, new Set(['journal', 'echo']));
+  assert.deepEqual(result.summary, { done: [], paused: [{ id: 'journal', reason: 'error' }, { id: 'echo', reason: 'dependency' }] });
+  const entry = runtime.changeSets()[0]!;
+  assert.equal(runtime.retryable(entry), true);
+  usable = false;
+  const retried = await runtime.retry(entry.record.id);
+  assert.deepEqual(retried, { done: ['journal', 'echo'], paused: [] });
+  assert.match((app.vault.getAbstractFileByPath(JOURNAL) as MockFile).content, /The main point/u);
+  assert.equal(runtime.retryable(runtime.changeSets()[0]!), false);
+  await assert.rejects(runtime.retry(entry.record.id), /Nothing here can be retried/u);
 });
