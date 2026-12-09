@@ -146,6 +146,7 @@
 | 侧栏五区、报表视图 | 显示门禁页；有未保存草稿时同时显示只读草稿和保存、复制出口 |
 | `quick-add`、`new-note`、`new-task`、`new-project`、`new-card` | 受限 |
 | `quick-capture`、`open-capture-window`、`open-immersive-capture` | 受限；已打开的独立速记或沉浸速记转为只读，保留保存和复制出口 |
+| 协议处理器 `obsidian://tangrow-capture`（外部速记，见 [CAPTURE-URI.md](CAPTURE-URI.md)） | 受限；正文存为「外部速记」未保存草稿并打开侧栏门禁页，沿用只读展示和保存、复制出口；不写入笔记 |
 | `open-daily-note` 等五个周期笔记命令 | 受限；已有的周期笔记仍可从文件树照常打开 |
 | `open-assistant`、`open-report`、`pin-note` | 受限 |
 | `toggle-note-immersion` | 进入受限；已在沉浸中时，退出始终放行 |

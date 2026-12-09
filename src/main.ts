@@ -17,6 +17,7 @@ import { TangrowSidebar, VIEW_TYPE } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
 import { CapturePanel } from './capture-panel';
+import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
 import { captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
 import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestion, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
@@ -54,7 +55,7 @@ import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerSt
 
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
 
-interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[] }
+interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; captureUriIds: CaptureUriId[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[] }
 interface PersistenceCoordinator { owner?: symbol; tail: Promise<void> }
 type WorkbenchCards = Awaited<ReturnType<SidebarHost['loadWorkbenchCards']>>;
 const PERSISTENCE_COORDINATOR = Symbol.for('tangrow.persistence-coordinator');
@@ -99,7 +100,7 @@ function uid(): string { return crypto.randomUUID(); }
 function newNoteContent(title: string, body: string, fields: Record<string, unknown>): string {
   return `---\n${stringifyYaml(fields)}---\n\n# ${title}\n\n${body.trim()}\n`;
 }
-type LocalSettingsPatch = Partial<Pick<Settings, 'autoOpen' | 'focusMinutes' | 'taskOverviewPath' | 'wideByDefault'>>;
+type LocalSettingsPatch = Partial<Pick<Settings, 'autoOpen' | 'focusMinutes' | 'taskOverviewPath' | 'wideByDefault' | 'externalCapture'>>;
 type SecretAccess = { getSecret(id: string): string | null; setSecret(id: string, value: string): void };
 
 export default class TangrowPlugin extends Plugin implements SidebarHost {
@@ -120,6 +121,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private sourceDraftSaves = new Set<string>();
   private inlineTaskSettlements = new Set<Promise<void>>();
   private recoverySaves = new Map<StoredRecoveryDraft, Promise<void>>();
+  /** External capture request IDs from the last 7 days; never their text. */
+  private captureUriIds: CaptureUriId[] = [];
+  private readonly captureUriRate = new CaptureRateLimiter();
   private recentOpened: string[] = [];
   private listeners = new Set<() => void>();
   private writes: Promise<void> = Promise.resolve();
@@ -192,6 +196,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     };
     this.submissions = readDraftSubmissions(stored?.submissions);
     this.recoveryDrafts = readRecoveryDrafts(stored?.recoveryDrafts);
+    this.captureUriIds = readCaptureUriIds(stored?.captureUriIds, Date.now());
     const hasHistory = stored !== null && Object.hasOwn(stored, 'recentOpened');
     this.recentOpened = normalizeRecentOpened(hasHistory ? stored.recentOpened : this.app.workspace.getLastOpenFiles(), (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile);
     this.dataLoaded = true;
@@ -244,6 +249,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.alive) return;
     this.ribbon = this.addRibbonIcon('sprout', this.t('Open Tangrow'), () => { void this.openSidebar({ reveal: true }).catch((error) => new Notice(this.error(error))); });
     this.registerCommands();
+    this.registerObsidianProtocolHandler(CAPTURE_URI_ACTION, params => { void this.captureFromUri(params).catch(error => new Notice(this.error(error))); });
     this.addSettingTab(new TangrowSettings(this));
     const refresh = (): void => this.scheduleRefresh();
     this.registerEvent(this.app.workspace.on('file-open', (file) => {
@@ -727,7 +733,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return app[PERSISTENCE_COORDINATOR] ??= { tail: Promise.resolve() };
   }
   private persistenceSnapshot(): SavedData {
-    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()] });
+    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()] });
   }
   private persist(finalFlush = false, settle?: Promise<unknown>): Promise<void> {
     if (!this.alive && !finalFlush) return Promise.resolve();
@@ -1037,7 +1043,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       id: draft.id, label: draft.label, text: draft.text, saving: this.sourceDraftSaves.has(draft.id) || this.recoverySaves.has(draft)
     }));
   }
-  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving = false, submission?: DraftSubmission | null, noteSubmission?: DraftSubmission): void | Promise<void> {
+  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving = false, submission?: DraftSubmission | null, noteSubmission?: DraftSubmission, source?: string): void | Promise<void> {
     if (!this.alive) return;
     const previous = this.recoveryDrafts.get(id);
     const receiptChanged = !!text && ((submission !== undefined && previous?.submission !== submission) || previous?.noteSubmission !== noteSubmission);
@@ -1048,7 +1054,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     else this.sourceDraftSaves.delete(id);
     const persistNow = saving || wasSaving || receiptChanged || (submission != null && !text);
     if (changed) {
-      if (text) this.recoveryDrafts.set(id, { id, label, text, submission: submission ?? null, ...(noteSubmission && { noteSubmission }) });
+      const kept = source ?? previous?.source;
+      if (text) this.recoveryDrafts.set(id, { id, label, text, submission: submission ?? null, ...(noteSubmission && { noteSubmission }), ...(kept && { source: kept }) });
       else this.recoveryDrafts.delete(id);
       if (!persistNow) this.scheduleComposerSave();
     }
@@ -1965,17 +1972,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   async openAiGuide(): Promise<void> { await this.openNote(await this.ensureAiGuide()); }
 
-  private writeCaptureNote(body: string, submission?: DraftSubmission): Promise<TFile> {
+  private writeCaptureNote(body: string, submission?: DraftSubmission, source?: string): Promise<TFile> {
     if (!body) throw new Error('Write something before saving.');
     const now = dateTime();
     const title = this.t('Capture {date}', { date: now.format('YYYY-MM-DD HHmmss') });
-    const fields = { tangrow_kind: 'capture', created: now.format('YYYY-MM-DDTHH:mm:ssZ') };
+    const fields: Record<string, unknown> = { tangrow_kind: 'capture', created: now.format('YYYY-MM-DDTHH:mm:ssZ') };
+    if (source) fields.source = source;
     return submission ? this.createSubmittedNote(submission, 'capture', title, body, fields) : this.createUnique(this.settings.inboxFolder, title, body, fields);
   }
 
-  async capture(text: string, submission?: DraftSubmission, rescue = false): Promise<void> {
+  async capture(text: string, submission?: DraftSubmission, rescue = false, source?: string): Promise<void> {
     // Only a rescue keeps surrounding whitespace; ordinary saves match createUnique and trim it.
-    await this.exclusive(() => this.writeCaptureNote(rescue ? text : text.trim(), submission));
+    await this.exclusive(() => this.writeCaptureNote(rescue ? text : text.trim(), submission, source));
     if (!this.alive) return;
     this.notify();
     new Notice(this.t('Captured in your inbox.'));
@@ -1989,6 +1997,72 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     });
     this.notify();
     return file.path;
+  }
+
+  /**
+   * `obsidian://tangrow-capture` (docs/CAPTURE-URI.md). The text is staged as a recovery draft with a submission
+   * receipt before any Markdown is written, so a disabled gate, a failed write, or a crash never loses it.
+   */
+  async captureFromUri(params: Readonly<Record<string, unknown>>, now = Date.now()): Promise<void> {
+    if (!this.alive) return;
+    const rate = this.captureUriRate.take(now);
+    if (rate !== 'accept') {
+      if (rate === 'warn') new Notice(this.t('Too many external captures in a minute. Later requests were ignored.'));
+      return;
+    }
+    if (!this.settings.externalCapture) {
+      new Notice(this.t('External capture is off. Turn on Settings → Tangrow → Sidebar modules → Allow captures from system links.'));
+      return;
+    }
+    const parsed = parseCaptureUri(params);
+    if (!parsed.ok) {
+      new Notice(this.t(parsed.reason === 'empty' ? 'The external capture was empty, so nothing was saved.' : 'The external capture is longer than 20,000 characters, so nothing was saved.'));
+      return;
+    }
+    const { text, source, id, open } = parsed.request;
+    if (id && seenCaptureUriId(this.captureUriIds, id, now)) {
+      new Notice(this.t('This capture was already recorded.'));
+      return;
+    }
+    if (parsed.sourceIgnored) new Notice(this.t('The source was not an http or https address and was ignored.'));
+    if (id) this.captureUriIds = recordCaptureUriId(this.captureUriIds, id, now);
+    const draftId = uid();
+    if (!this.access.canUse()) {
+      this.access.refresh();
+      await this.preserveRecoveryDraft(draftId, 'External capture', text, false, null, undefined, source);
+      if (!this.alive) return;
+      try { await this.persist(); } catch (error) { new Notice(this.error(error)); this.scheduleComposerSave(); }
+      new Notice(this.t('Activate Tangrow to use this feature. The external capture was kept as an unsaved draft.'));
+      await this.openSidebar({ reveal: true });
+      return;
+    }
+    const submission: DraftSubmission = { id: uid(), path: null };
+    let file: TFile;
+    try {
+      await this.preserveRecoveryDraft(draftId, 'External capture', text, true, submission, undefined, source);
+      if (!this.alive || !this.recoveryDrafts.has(draftId)) throw new Error('Tangrow could not complete this action.');
+      file = await this.exclusive(() => this.writeCaptureNote(text, submission, source));
+    } catch (error) {
+      if (this.alive) {
+        void this.preserveRecoveryDraft(draftId, 'External capture', text, false, submission);
+        new Notice(this.t('{error} The external capture was kept as an unsaved draft on the captures page.', { error: this.error(error) }));
+      }
+      return;
+    }
+    if (!this.alive) return;
+    await this.preserveRecoveryDraft(draftId, 'External capture', '');
+    this.notify();
+    const notice = new Notice(this.t('Capture saved.'), 8000);
+    // The test host's Notice has no message element.
+    const button = notice.messageEl?.createEl('button', { text: this.t('Open capture'), cls: 'tangrow-notice-action' });
+    if (button) button.onclick = () => { notice.hide(); void this.openNote(file.path).catch(error => new Notice(this.error(error))); };
+    if (open) await this.showCaptures();
+  }
+  private async showCaptures(): Promise<void> {
+    const leaf = await this.app.workspace.ensureSideLeaf(VIEW_TYPE, 'right', { active: true, reveal: true });
+    if (!this.alive) return;
+    if (leaf.view instanceof TangrowSidebar) leaf.view.showSection('captures');
+    if (Platform.isMobileApp) await this.app.workspace.revealLeaf(leaf);
   }
 
   submitCaptureDraft(rescue = false): Promise<void> {
@@ -2019,7 +2093,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       // Startup verification may have failed while the vault was unreadable.
       if (draft.noteSubmission && await findSubmittedNote(this.app, draft.noteSubmission, 'note')) return;
       if (!this.alive || this.recoveryDrafts.get(id) !== draft) return;
-      await this.capture(draft.text, draft.submission ??= { id: uid(), path: null }, true);
+      await this.capture(draft.text, draft.submission ??= { id: uid(), path: null }, true, draft.source);
     };
     const saving = save().then(async () => {
       if (!this.alive || this.recoveryDrafts.get(id) !== draft) return;

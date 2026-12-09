@@ -39,6 +39,8 @@ export interface Settings extends ReportPreferences {
   aiModel: string;
   showComingSoon: boolean;
   prepareDailyReview: boolean;
+  /** Accept `obsidian://tangrow-capture` requests. Off by default because any page or app can open the URI. */
+  externalCapture: boolean;
   /** Used only when the host has no secret storage. */
   aiApiKey: string;
 }
@@ -68,6 +70,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiModel: 'claude-opus-5-5',
   showComingSoon: true,
   prepareDailyReview: false,
+  externalCapture: false,
   aiApiKey: '',
   reportExcludedFolders: [],
   trackEditingActivity: true,
