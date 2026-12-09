@@ -1074,12 +1074,12 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-status { display: flex; align-items: center; gap: 4px; min-width: 0; padding-bottom: 8px; border-bottom: 1px solid var(--background-modifier-border); font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
 .tangrow-ai-status .tangrow-button { min-height: 24px; padding: 2px 6px; gap: 5px; font-family: inherit; font-size: inherit; }
 .tangrow-ai-status .tangrow-button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tangrow-ai-status .tangrow-ai-connection-button { flex: 1 1 auto; min-width: 0; justify-content: flex-start; color: var(--text-normal); }
+.tangrow-ai-status .tangrow-ai-connection-button { flex: 0 0 auto; max-width: 60%; min-width: 0; justify-content: flex-start; color: var(--text-normal); }
 .tangrow-ai-connection-button .tangrow-icon svg { width: 8px; height: 8px; fill: currentColor; }
 .tangrow-ai-connection-button[data-state="ready"] .tangrow-icon { color: var(--color-green); }
 .tangrow-ai-connection-button[data-state="off"] .tangrow-icon { color: var(--text-faint); }
-.tangrow-ai-usage { flex: 0 1 auto; min-width: 0; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tangrow-ai-status .tangrow-ai-records { flex: 0 0 auto; color: var(--text-muted); }
+.tangrow-ai-usage { flex: 1 1 0; min-width: 0; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tangrow-ai-status .tangrow-ai-records { flex: 0 1 auto; min-width: 28px; color: var(--text-muted); }
 .tangrow-ai-feed { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .tangrow-ai-connect, .tangrow-ai-suggestions { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); }
 .tangrow-ai-connect > .tangrow-icon { color: var(--text-accent); }
@@ -1107,11 +1107,15 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-change-title { display: flex; flex-wrap: wrap; gap: 6px; font-size: var(--font-ui-small); overflow-wrap: anywhere; }
 .tangrow-ai-change-kind { color: var(--text-muted); }
 .tangrow-ai-change-flag { color: var(--text-warning); }
+.tangrow-ai-change-detail { font-family: var(--font-monospace); font-size: var(--font-ui-smaller); color: var(--text-normal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tangrow-ai-change-reason { font-size: var(--font-ui-smaller); color: var(--text-muted); overflow-wrap: anywhere; }
 .tangrow-ai-proposal-actions, .tangrow-ai-followups { display: flex; flex-wrap: wrap; gap: 6px; }
 .tangrow-ai-proposal-actions .tangrow-button, .tangrow-ai-followups .tangrow-button, .tangrow-ai-applied .tangrow-button { min-height: 28px; padding: 4px 8px; font-size: var(--font-ui-smaller); }
 .tangrow-ai-note { margin: 0; font-size: var(--font-ui-smaller); }
-.tangrow-ai-composer { position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary); }
+.tangrow-ai-composer {
+  /* Sticky stops at the sidebar's bottom padding; the shadow fills that strip so the feed does not show under it. */
+  box-shadow: 0 max(var(--safe-area-inset-bottom, 0px), calc(16px + var(--status-bar-scroll-padding, var(--tangrow-status-bar-height, 0px)))) 0 0 var(--background-primary);
+  position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary); }
 .tangrow-ai-composer:focus-within { border-color: var(--background-modifier-border-focus); }
 .tangrow-ai-input { width: 100%; min-height: 44px; max-height: 40vh; resize: vertical; border: 0; padding: 2px; background: transparent; font-size: var(--font-ui-small); box-shadow: none; }
 .tangrow-ai-input:focus, .tangrow-ai-input:focus-visible { box-shadow: none; outline: none; }

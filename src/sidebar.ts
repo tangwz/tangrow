@@ -35,7 +35,7 @@ const KNOWLEDGE_TABS: Record<KnowledgeTab, string> = {
   cards: 'Cards', hubs: 'Knowledge hubs', review: 'Card review', materials: 'Knowledge materials'
 };
 const MORE_TABS: Record<MoreTab, string> = {
-  pins: 'Pins', focus: 'Focus', habits: 'Habits', tools: 'File tools', databases: 'Your database views', assistant: 'AI workflows (Claudian)'
+  pins: 'Pins', focus: 'Focus', habits: 'Habits', tools: 'File tools', databases: 'Your database views', assistant: 'AI'
 };
 const TODAY_PERIOD_LABELS = { daily: 'Day', weekly: 'Week', monthly: 'Month', quarterly: 'Qtr', yearly: 'Year' } as const;
 

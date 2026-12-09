@@ -1,4 +1,4 @@
-import { MarkdownRenderer, Notice, type ItemView } from 'obsidian';
+import { MarkdownRenderer, Notice, Scope, type ItemView, type KeymapEventHandler } from 'obsidian';
 import { CLAUDIAN_ID, WORKFLOWS, type Workflow } from './claudian';
 import { describeError } from './i18n';
 import type { CaptureSummary, NoteSummary, SidebarHost } from './types';
@@ -41,6 +41,12 @@ interface PanelRun {
 
 type Menu = { kind: 'command'; items: typeof COMMANDS[number][]; index: number } | { kind: 'note'; items: CaptureSummary[]; index: number; start: number };
 
+/** What a change writes, in one line, so two changes to the same note can be told apart. */
+function changeDetail(change: ReviewItem['change']): string {
+  if (change.kind === 'add-task') return change.text;
+  if (change.kind === 'set-property') return `${change.key}: ${Array.isArray(change.value) ? change.value.join(', ') : typeof change.value === 'object' && change.value !== null ? JSON.stringify(change.value) : String(change.value)}`;
+  return '';
+}
 function noteName(path: string): string { return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, ''); }
 function seconds(ms: number): string { return `${Math.max(0, Math.round(ms / 1000))}s`; }
 function compactTokens(value: number): string { return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value); }
@@ -66,8 +72,9 @@ export class AiPanel {
   private contextDismissed: string | null = null;
   private menu: Menu | null = null;
   private history: string[] = [];
-  private ticker: number | null = null;
+  private ticker: ReturnType<typeof globalThis.setInterval> | null = null;
   private readonly elapsed = new Map<number, HTMLElement>();
+  private keys: KeymapEventHandler[] = [];
 
   constructor(private readonly host: SidebarHost, private readonly view: ItemView) {
     this.ui = new SidebarUI(() => this.host.settings.language);
@@ -86,14 +93,23 @@ export class AiPanel {
     const root = container.createDiv({ cls: 'tangrow-ai-panel' });
     this.root = root;
     root.addEventListener('keydown', (event) => this.onPanelKey(event as KeyboardEvent));
+    // Obsidian's keymap takes ⌘↵ and ⌘K before they reach the page, so they go through the view's scope.
+    const scope = this.view.scope ?? (this.view.scope = new Scope(this.host.app.scope));
+    this.keys = [
+      scope.register(['Mod'], 'Enter', () => (this.shown() && this.applyLatest() ? false : undefined)),
+      scope.register(['Mod'], 'k', () => { if (!this.shown()) return undefined; this.composer?.input.focus(); return false; })
+    ];
     this.status = root.createDiv({ cls: 'tangrow-ai-status' });
     this.feed = root.createDiv({ cls: 'tangrow-ai-feed', attr: { 'aria-live': 'polite' } });
-    this.renderComposer(root);
+    // The composer comes last so that, pinned to the bottom, nothing of the panel sits below it.
     this.more = root.createDiv({ cls: 'tangrow-ai-more' });
+    this.renderComposer(root);
     this.refresh();
   }
 
   destroy(): void {
+    for (const key of this.keys) this.view.scope?.unregister(key);
+    this.keys = [];
     this.stopTicker();
     this.active?.controller.abort();
     this.root?.remove();
@@ -170,6 +186,7 @@ export class AiPanel {
     head.setAttribute('title', run.path);
     if (run.notes !== undefined) line('✓', this.t('Read {count} notes · about {tokens} tokens', { count: run.notes, tokens: compactTokens(run.tokens ?? 0) }), 'done');
     else if (run.state === 'context') line('●', this.t('Choosing notes to send…'), 'active');
+    if (run.state === 'context') return;
     if (run.state === 'generating') {
       const text = line('●', '', 'active');
       this.elapsed.set(run.id, text);
@@ -252,6 +269,8 @@ export class AiPanel {
     title.createSpan({ cls: 'tangrow-ai-change-kind', text: this.t(CHANGE_KIND_LABELS[item.change.kind]) });
     title.createSpan({ text: noteName(item.change.target), attr: { title: item.change.target } });
     if (item.suspicious) title.createSpan({ cls: 'tangrow-ai-change-flag', text: this.t('Check the source') });
+    const detail = changeDetail(item.change);
+    if (detail) copy.createDiv({ cls: 'tangrow-ai-change-detail', text: detail, attr: { title: detail } });
     if (item.change.reason) copy.createDiv({ cls: 'tangrow-ai-change-reason', text: item.change.reason });
   }
 
@@ -320,7 +339,7 @@ export class AiPanel {
 
   private startTicker(): void {
     if (this.ticker !== null) return;
-    this.ticker = window.setInterval(() => {
+    this.ticker = globalThis.setInterval(() => {
       const run = this.active;
       const element = run ? this.elapsed.get(run.id) : undefined;
       if (run && element) this.updateElapsed(run, element);
@@ -328,7 +347,7 @@ export class AiPanel {
   }
 
   private stopTicker(): void {
-    if (this.ticker !== null) window.clearInterval(this.ticker);
+    if (this.ticker !== null) globalThis.clearInterval(this.ticker);
     this.ticker = null;
   }
 
@@ -474,18 +493,23 @@ export class AiPanel {
     }
   }
 
-  /** ⌘K focuses the composer, Esc stops the run, ⌘↵ applies the latest proposal's checked items. */
+  /** Esc stops the run; ⌘K and ⌘↵ arrive through the view's scope (see mount). */
   private onPanelKey(event: KeyboardEvent): void {
     if (event.isComposing || event.keyCode === 229) return;
-    const mod = event.metaKey || event.ctrlKey;
-    if (mod && event.key.toLowerCase() === 'k') { event.preventDefault(); this.composer?.input.focus(); return; }
-    if (event.key === 'Escape' && this.active) { event.preventDefault(); this.active.controller.abort(); return; }
-    if (mod && event.key === 'Enter') {
-      const run = [...this.runs].reverse().find((entry) => entry.state === 'proposal' && entry.selected?.size);
-      if (!run) return;
-      event.preventDefault();
-      void this.apply(run).catch((error) => new Notice(describeError(this.host.settings.language, error)));
-    }
+    if (event.key === 'Escape' && this.active) { event.preventDefault(); this.active.controller.abort(); }
+  }
+
+  /** The AI page is the one showing in the sidebar. */
+  private shown(): boolean {
+    return Boolean(this.root && this.root.isConnected !== false && !this.root.closest?.('[hidden]'));
+  }
+
+  /** ⌘↵: applies the latest proposal's checked items; false when there is nothing to apply. */
+  private applyLatest(): boolean {
+    const run = [...this.runs].reverse().find((entry) => entry.state === 'proposal' && entry.selected?.size);
+    if (!run) return false;
+    void this.apply(run).catch((error) => new Notice(describeError(this.host.settings.language, error)));
+    return true;
   }
 
   /**

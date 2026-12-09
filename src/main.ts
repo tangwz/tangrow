@@ -2403,7 +2403,20 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       return this.writeCaptureNote(text.trim());
     });
     this.notify();
+    await this.whenCaptureIndexed(file);
     return file.path;
+  }
+
+  /** A run on a capture written a moment ago finds it only once Obsidian has indexed its frontmatter. */
+  private whenCaptureIndexed(file: TFile): Promise<void> {
+    const ready = (): boolean => this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind === 'capture';
+    if (ready()) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const finish = (): void => { this.app.metadataCache.offref(ref); window.clearTimeout(timer); resolve(); };
+      const ref = this.app.metadataCache.on('changed', (changed) => { if (changed === file && ready()) finish(); });
+      // A slow index must not hold the composer; the run then reports the capture as missing, which is retryable.
+      const timer = window.setTimeout(finish, 3000);
+    });
   }
 
   async captureOnboardingText(text: string, receipt: DraftSubmission): Promise<string> {

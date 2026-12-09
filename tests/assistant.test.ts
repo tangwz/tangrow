@@ -975,7 +975,7 @@ function panelHost(options: { ready?: boolean } = {}) {
   ];
   let stored: Record<string, unknown> | undefined;
   const calls: unknown[][] = [];
-  let organizeImpl = async (_task: string, _path: string, options: { signal?: AbortSignal; onStep?: (step: unknown) => void }) => {
+  let organizeImpl = async (_task: string, _path: string, options: { signal?: AbortSignal; onStep?: (step: unknown) => void }): Promise<{ state: string; proposalId: string | null }> => {
     options.onStep?.({ step: 'context', notes: 3, tokens: 3100 });
     options.onStep?.({ step: 'generating', service: 'DeepSeek · deepseek-v4-pro' });
     stored = { proposal: { id: 'p1', taskId: 'para-file', changes, createdAt: '2026-12-09T00:00:00Z' }, sources: [{ path: capture.path }], usage: { input: 1, output: 1 } };
@@ -1008,11 +1008,12 @@ function panelHost(options: { ready?: boolean } = {}) {
   };
   return { host, calls, setOrganize: (impl: typeof organizeImpl) => { organizeImpl = impl; } };
 }
-function mountPanel(host: unknown): { root: Element; panel: TestAiPanel } {
+function mountPanel(host: unknown): { root: Element; panel: TestAiPanel; view: { scope?: { handleEvent(event: KeyboardEvent): boolean } } } {
   const root = new Element();
-  const panel = new harness.AiPanel(host as TestPlugin, {});
+  const view: { scope?: { handleEvent(event: KeyboardEvent): boolean } } = {};
+  const panel = new harness.AiPanel(host as TestPlugin, view);
   panel.mount(root);
-  return { root, panel };
+  return { root, panel, view };
 }
 const byLabel = (root: Element, label: string) => root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === label);
 
@@ -1124,4 +1125,40 @@ test('typing that continues while a capture is saved stays in the composer', asy
   await flush();
   assert.equal(input.value, 'First thought, and a second');
   panel.destroy();
+});
+
+test('nothing reads Done while the send preview is open', async () => {
+  const { host, setOrganize } = panelHost();
+  let release: () => void = () => undefined;
+  setOrganize(async () => { await new Promise<void>((resolve) => { release = resolve; }); return { state: 'cancelled', proposalId: null }; });
+  const { root, panel } = mountPanel(host);
+  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.ok(texts(root).includes('Choosing notes to send…'));
+  assert.equal(texts(root).some((text) => text.startsWith('Done')), false);
+  release();
+  await flush();
+  assert.ok(texts(root).includes('Cancelled. Nothing was sent.'));
+  panel.destroy();
+});
+
+test('⌘↵ and ⌘K reach the panel through the view scope, and each change says what it writes', async () => {
+  const { host, calls } = panelHost();
+  const { root, panel, view } = mountPanel(host);
+  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.ok(texts(root).includes('Plant'), texts(root).join(' | '));
+  const mod = (key: string): KeyboardEvent | null => {
+    for (const flag of ['metaKey', 'ctrlKey']) {
+      const event = keyEvent(key, { [flag]: true }) as KeyboardEvent;
+      if (view.scope!.handleEvent(event)) return event;
+    }
+    return null;
+  };
+  assert.ok(mod('k')?.defaultPrevented, '⌘K is taken by the panel');
+  assert.ok(mod('Enter')?.defaultPrevented, '⌘↵ applies');
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['task']]);
+  panel.destroy();
+  assert.equal(view.scope!.handleEvent(keyEvent('k', { metaKey: true }) as KeyboardEvent), false, 'destroy removes the keys');
 });
