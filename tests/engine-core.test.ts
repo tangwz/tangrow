@@ -545,3 +545,40 @@ test('a source whose chain broke during this set counts as changed for later cha
 test('angle-bracket Markdown destinations with spaces are read as links', () => {
   assert.deepEqual(engineLinkPaths('see [new](<Cards/New Note.md>) and [x](Cards/B.md "t") and [w](https://e.com)'), ['Cards/New Note.md', 'Cards/B.md']);
 });
+
+test('a connection destination must be a single note link', () => {
+  const host = new MemoryHost(INITIAL);
+  const connection = (id: string, link: string) => base(id, 'add-connection', 'Cards/Existing.md', { heading: 'Connections', link, relation: 'extends', note: 'x' });
+  const result = validateChanges([
+    connection('wiki', ' [[idea]] '), connection('md', '[idea](00-Inbox/idea.md)'),
+    connection('plain', '00-Inbox/idea.md'), connection('embed', '![[idea]]'), connection('url', '[site](https://example.com)'),
+    connection('extra', '[[idea]] and more'), connection('two', '[[idea]] [[Existing]]'), connection('anchor', '[[#Heading]]')
+  ], plan(host), validationHost(host));
+  assert.deepEqual(result.changes.map((change) => [change.id, change.kind === 'add-connection' ? change.link : '']), [['wiki', '[[idea]]'], ['md', '[idea](00-Inbox/idea.md)']]);
+  assert.deepEqual(Object.fromEntries(result.dropped.map((item) => [item.id, item.reason])), {
+    plain: 'malformed', embed: 'malformed', url: 'malformed', extra: 'malformed', two: 'malformed', anchor: 'malformed'
+  });
+});
+
+test('list merges need real entries, and what a merge writes is what its undo removes', async () => {
+  const host = new MemoryHost(INITIAL);
+  const merge = (id: string, value: unknown) => base(id, 'set-property', 'Cards/Existing.md', { key: 'tangrow_sources', value, merge: true });
+  const result = validateChanges([merge('list', ['[[idea]]']), merge('one', '[[idea]]'), merge('null', null), merge('holes', ['[[idea]]', null]), merge('empty', [])],
+    plan(host), validationHost(host));
+  assert.deepEqual(result.changes.map((change) => change.id), ['list', 'one']);
+  assert.deepEqual(Object.fromEntries(result.dropped.map((item) => [item.id, item.reason])), { null: 'malformed', holes: 'malformed', empty: 'malformed' });
+
+  // A record built outside validation still writes and undoes the same entries.
+  const card = '---\ntangrow_kind: "card"\ntangrow_sources: ["[[A]]"]\n---\n# Card\n';
+  host.files.set('Cards/Merge.md', card);
+  const proposal: Proposal = {
+    id: 'p', taskId: 'connect-card', taskVersion: 1, createdAt: NOW, dropped: [],
+    revisions: { 'Cards/Merge.md': revisionOf(host, card), '00-Inbox/idea.md': revisionOf(host, INITIAL['00-Inbox/idea.md']) },
+    changes: [{ id: 'p1', kind: 'set-property', target: 'Cards/Merge.md', reason: 'r', sources: ['00-Inbox/idea.md'], confidence: 'high', key: 'tangrow_sources', value: null, merge: true }]
+  };
+  const record = prepareChangeSet(proposal, new Set(['p1']), { id: 'set-19', now: NOW, locale: 'en' });
+  await applyChangeSet(record, host);
+  assert.deepEqual(host.split(host.files.get('Cards/Merge.md')!).fields?.tangrow_sources, ['[[A]]']);
+  await undoChangeSet(record, host, Date.parse(NOW) + 1000);
+  assert.deepEqual(host.split(host.files.get('Cards/Merge.md')!).fields?.tangrow_sources, ['[[A]]']);
+});
