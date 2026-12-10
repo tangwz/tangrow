@@ -10,6 +10,7 @@ import type { WorkspaceLeaf } from 'obsidian';
 import { AI_INPUT_LIMIT, AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestion, readAiModel, type CaptureSuggestion } from '../src/ai';
 import { CLAUDIAN_ID, CLAUDIAN_OPEN_COMMAND, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type SendStatus, type WorkflowId, type WorkflowRun } from '../src/claudian';
 import { readSettings } from '../src/model';
+import { translate } from '../src/i18n';
 import { appendTaskLine, completeTaskLine, taskLine } from '../src/task-tools';
 import type { ProviderConfig } from '../src/engine/providers/factory';
 import type { ProviderPresetId } from '../src/engine/providers/presets';
@@ -1225,6 +1226,37 @@ test('free text becomes a capture that is filed; /distill works on the @ capture
   await flush();
   assert.equal(calls.length, before);
   assert.ok(texts(root).includes('Unknown command. Type / to see the tasks.'));
+  panel.destroy();
+});
+
+test('a run waiting on a dialog shows waiting, not generating, and the wait is left out of its time', async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const { host, setOrganize } = panelHost();
+  let resume!: () => void;
+  setOrganize((_task, _path, options) => new Promise((resolve) => {
+    options.onStep?.({ step: 'context', notes: 2, tokens: 900 });
+    options.onStep?.({ step: 'generating', service: 'DeepSeek · deepseek-v4-pro' });
+    now += 4000;
+    options.onStep?.({ step: 'waiting' });
+    resume = () => {
+      now += 60_000;
+      options.onStep?.({ step: 'generating', service: 'DeepSeek · deepseek-v4-pro' });
+      now += 3000;
+      resolve({ state: 'empty', proposalId: null });
+    };
+  }));
+  const { root, panel } = mountPanel(host);
+  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.ok(texts(root).includes('Waiting for your choice…'));
+  assert.ok(!texts(root).some((text) => text.startsWith('Generating')));
+  assert.ok(byLabel(root, 'Stop'), 'the run can still be stopped while the dialog is open');
+  resume();
+  await flush();
+  await flush();
+  assert.ok(texts(root).includes('Done · 7s · the model suggested no changes'), texts(root).join(' | '));
+  assert.equal(translate('zh-CN', 'Waiting for your choice…'), '等待你的选择…');
   panel.destroy();
 });
 

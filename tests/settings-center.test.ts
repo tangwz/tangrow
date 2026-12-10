@@ -362,6 +362,8 @@ test('the panel\'s Wiki button runs the same compile through organize, reports i
   await settleOnboardingWrites();
   button('Send').click();
   await settleOnboardingWrites();
+  // While the topic dialog waits for the user, the run is not generating.
+  assert.deepEqual(steps, ['context', 'generating', 'waiting']);
   const source = Modal.current?.contentEl.querySelector('input');
   assert.ok(source);
   source.checked = true;
@@ -372,7 +374,7 @@ test('the panel\'s Wiki button runs the same compile through organize, reports i
   const outcome = await run;
   assert.equal(outcome.state, 'proposal');
   assert.deepEqual(opened, [], 'the panel shows the proposal itself');
-  assert.deepEqual(steps, ['context', 'generating', 'context', 'generating']);
+  assert.deepEqual(steps, ['context', 'generating', 'waiting', 'waiting', 'context', 'generating']);
   // Each request is in the usage history under the Wiki task, with the connection's service and tier.
   const byTask = plugin.engine.usageSummary().byTask;
   assert.deepEqual(byTask.map((group) => [group.key, group.runs, group.input, group.output]), [['wiki-compile', 2, 40, 10]]);
@@ -380,6 +382,36 @@ test('the panel\'s Wiki button runs the same compile through organize, reports i
   // A second press reopens the waiting proposal without asking the model again.
   assert.deepEqual(await plugin.organize('wiki-compile', null), outcome);
   assert.equal(calls, 2);
+  dispose();
+});
+
+test('stopping a Wiki compile from the panel closes the topic dialog that waits for the user', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  let calls = 0;
+  plugin.providerFactory = () => ({
+    id: 'anthropic', async generate() {
+      calls++;
+      return { json: { topics: [{ topicId: '', newTitle: 'Research methods', sources: [path], reason: 'Useful topic', confidence: 'high' }] }, usage: { input: 20, output: 5 } };
+    }
+  });
+  const controller = new AbortController();
+  const steps: string[] = [];
+  const run = plugin.organize('wiki-compile', null, { signal: controller.signal, onStep: (step) => steps.push(step.step) });
+  await settleOnboardingWrites();
+  Modal.current?.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === 'Send')?.click();
+  await settleOnboardingWrites();
+  assert.deepEqual(steps, ['context', 'generating', 'waiting']);
+  const dialog = Modal.current;
+  assert.ok(dialog?.contentEl.descendants().some((el) => el.tagName === 'BUTTON' && el.textContent === 'Continue to send preview'));
+  controller.abort();
+  assert.deepEqual(await run, { state: 'cancelled', proposalId: null });
+  assert.notEqual(Modal.current, dialog, 'the topic dialog closed');
+  assert.equal(calls, 1);
+  assert.equal(plugin.wikiStatus().running, false);
   dispose();
 });
 

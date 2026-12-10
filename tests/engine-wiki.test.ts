@@ -12,7 +12,7 @@ import { classifyWikiTopics } from '../src/engine/tasks/wiki-compile';
 import type { ChangeSetRecord, EngineHost } from '../src/engine/types';
 import { scanWikiQueue } from '../src/engine/wiki-queue';
 import { readWikiReceipt } from '../src/engine/wiki-receipt';
-import { runWikiBatch, type WikiBatchInput } from '../src/engine/wiki-run';
+import { followWikiSteps, runWikiBatch, type WikiBatchInput } from '../src/engine/wiki-run';
 import { DEFAULT_SETTINGS } from '../src/types';
 import { getFrontMatterInfo, parseYaml, stringifyYaml } from './obsidian-mock';
 
@@ -540,4 +540,32 @@ test('wiki classification scopes model output to supplied materials and safe top
     { path: existing.path, sources: [material], existing: true },
     { path: `${WIKI}/New topic.md`, sources: [material], existing: false }
   ]);
+});
+
+test('the wiki batch reports the topic dialog and the second preview as waiting for the user, not generating', async () => {
+  const fixture = wikiFixture();
+  const material = 'Resources/Seed alpha.md';
+  fixture.addMaterial(material);
+  const steps: string[] = [];
+  const follow = followWikiSteps('DeepSeek · deepseek-v4-pro', (step) => steps.push(step.step));
+  const provider = scriptedProvider(
+    () => { steps.push('request'); return { topics: [classifier([material], { newTitle: 'Alpha' })] }; },
+    () => { steps.push('request'); return compiled([material], 'Alpha finding'); }
+  );
+  const result = await fixture.run(provider.provider, {
+    preview: (preview) => follow.preview(preview, async () => { steps.push('dialog:preview'); return { send: true, omit: new Set() }; }),
+    confirm: (assignments) => follow.confirm(async () => { steps.push('dialog:topics'); return assignments; })
+  });
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(steps, [
+    'dialog:preview', 'context', 'generating', 'request',
+    'waiting', 'dialog:topics',
+    'waiting', 'dialog:preview', 'context', 'generating', 'request'
+  ]);
+
+  // Cancelling the first preview sends nothing and reports no step at all.
+  const quiet: string[] = [];
+  const cancelled = followWikiSteps('x', (step) => quiet.push(step.step));
+  assert.deepEqual(await cancelled.preview({ notes: [], estimatedTokens: 0 }, async () => ({ send: false })), { send: false });
+  assert.deepEqual(quiet, []);
 });

@@ -84,7 +84,7 @@ import { DEFAULT_WIKI_SUBFOLDER } from './wiki-path';
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TaskSummary, type WritingDraft, type WritingSaveOrigin } from './types';
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
-export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string };
+export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string } | { step: 'waiting' };
 export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review' | 'connect-card' | 'wiki-compile';
 /** The open note for a one-click task: its kind, and the selected passage with its section when there is one. */
 export interface NoteFocus extends OrganizeFocus { path: string; name: string; kind: string }

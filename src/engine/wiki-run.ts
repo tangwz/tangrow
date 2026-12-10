@@ -233,3 +233,30 @@ function includePreviousTopics(
       reason: locale === 'zh-CN' ? '这篇主题页引用了素材的旧版本。' : 'This topic cites an earlier version of the material.' });
   }
 }
+
+/** Progress of a compile as the AI panel shows it. `waiting` means a dialog is open and the user decides. */
+export type WikiRunStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string } | { step: 'waiting' };
+
+/**
+ * Reports the batch's two dialogs as waiting for the user, so the time spent choosing topics or reading the second
+ * send preview never counts as generating. The first preview comes before any request and keeps the context step.
+ */
+export function followWikiSteps(service: string, onStep?: (step: WikiRunStep) => void) {
+  let sent = false;
+  return {
+    async preview<T extends { send: boolean }>(preview: { notes: readonly unknown[]; estimatedTokens: number }, ask: () => Promise<T>): Promise<T> {
+      if (sent) onStep?.({ step: 'waiting' });
+      const answer = await ask();
+      if (answer.send) {
+        sent = true;
+        onStep?.({ step: 'context', notes: preview.notes.length, tokens: preview.estimatedTokens });
+        onStep?.({ step: 'generating', service });
+      }
+      return answer;
+    },
+    confirm<T>(ask: () => Promise<T>): Promise<T> {
+      onStep?.({ step: 'waiting' });
+      return ask();
+    }
+  };
+}

@@ -150,6 +150,7 @@
   "Done{took} · the model suggested no changes": "完成{took} · 模型没有建议改动",
   "File the latest capture · {name}": "归位最新的速记 · {name}",
   "Generating · {service} · {elapsed}": "生成中 · {service} · {elapsed}",
+  "Waiting for your choice…": "等待你的选择…",
   "Message to AI": "给 AI 的消息",
   "Next: {task} · {name}": "下一步：{task} · {name}",
   "Not connected": "未连接",

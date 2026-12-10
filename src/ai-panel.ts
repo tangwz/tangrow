@@ -22,7 +22,7 @@ const COMMANDS: ReadonlyArray<{ id: TaskId; names: readonly string[]; en: string
   { id: 'daily-review', names: ['review', '回顾'], en: 'review', zh: '回顾', hint: 'Draft today\'s review into your journal' }
 ];
 
-type RunState = 'context' | 'generating' | 'proposal' | 'empty' | 'applied' | 'undone' | 'cancelled' | 'stopped' | 'error';
+type RunState = 'context' | 'generating' | 'waiting' | 'proposal' | 'empty' | 'applied' | 'undone' | 'cancelled' | 'stopped' | 'error';
 
 interface PanelRun {
   id: number;
@@ -32,7 +32,10 @@ interface PanelRun {
   name: string;
   state: RunState;
   started: number;
+  /** Start of the current request; unset while a dialog waits for the user. */
   generating?: number;
+  /** Generation time of earlier requests in this run (the wiki batch makes several), without time spent in dialogs. */
+  spent?: number;
   ended?: number;
   notes?: number;
   tokens?: number;
@@ -59,6 +62,11 @@ function changeDetail(change: ReviewItem['change']): string {
 }
 function noteName(path: string): string { return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, ''); }
 function seconds(ms: number): string { return `${Math.max(0, Math.round(ms / 1000))}s`; }
+
+/** Time spent generating up to `at`: earlier requests plus the current one, never the time a dialog waited for the user. */
+function generationTime(run: { spent?: number; generating?: number }, at: number): number {
+  return (run.spent ?? 0) + (run.generating !== undefined ? at - run.generating : 0);
+}
 function compactTokens(value: number): string { return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value); }
 
 /**
@@ -207,7 +215,12 @@ export class AiPanel {
       this.ui.button(steps.lastElementChild as HTMLElement ?? steps, 'Stop', () => { run.controller.abort(); }, { level: 'text', cls: 'tangrow-ai-stop', icon: 'square' });
       return;
     }
-    const took = run.ended !== undefined && run.generating !== undefined ? ` · ${seconds(run.ended - run.generating)}` : '';
+    if (run.state === 'waiting') {
+      line('●', this.t('Waiting for your choice…'), 'active');
+      this.ui.button(steps.lastElementChild as HTMLElement ?? steps, 'Stop', () => { run.controller.abort(); }, { level: 'text', cls: 'tangrow-ai-stop', icon: 'square' });
+      return;
+    }
+    const took = run.ended !== undefined && (run.generating !== undefined || run.spent !== undefined) ? ` · ${seconds(generationTime(run, run.ended))}` : '';
     if (run.state === 'cancelled') { line('✕', this.t('Cancelled. Nothing was sent.'), 'muted'); return; }
     if (run.state === 'stopped') { line('✕', this.t('Stopped. Nothing was written.'), 'muted'); return; }
     if (run.state === 'error') { line('✕', run.error ?? this.t('Tangrow could not complete this action.'), 'error'); return; }
@@ -217,7 +230,7 @@ export class AiPanel {
   }
 
   private updateElapsed(run: PanelRun, element: HTMLElement): void {
-    element.textContent = this.t('Generating · {service} · {elapsed}', { service: run.service ?? '', elapsed: seconds(Date.now() - (run.generating ?? run.started)) });
+    element.textContent = this.t('Generating · {service} · {elapsed}', { service: run.service ?? '', elapsed: seconds(generationTime(run, Date.now())) });
   }
 
   /** The proposal inline: scale, changes by risk group with checkboxes, then apply or the full review. */
@@ -402,7 +415,11 @@ export class AiPanel {
         signal: run.controller.signal,
         onStep: (step) => {
           if (step.step === 'context') { run.notes = step.notes; run.tokens = step.tokens; }
-          else { run.state = 'generating'; run.service = step.service; run.generating = Date.now(); this.startTicker(); }
+          else if (step.step === 'waiting') {
+            if (run.generating !== undefined) run.spent = (run.spent ?? 0) + Date.now() - run.generating;
+            delete run.generating;
+            run.state = 'waiting';
+          } else { run.state = 'generating'; run.service = step.service; run.generating = Date.now(); this.startTicker(); }
           this.renderFeed();
         }
       });
