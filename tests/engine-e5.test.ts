@@ -401,3 +401,35 @@ test('without a task overview, or with it excluded, a plan adds its tasks to the
   assert.deepEqual(second.changes.map((change) => change.target), [PROJECT]);
   assert.deepEqual(buildProposal(fallback as TaskSpec, { tasks: [] }, hidden.plan, vault, { id: 'r', now: NOW }).changes, []);
 });
+
+test('project task lines may link the project relatively; planned tasks rest on every sent note and apply in batches', async () => {
+  const vault = projectFiles({ [OVERVIEW]: '# Tasks\n\n- [ ] Book the venue [venue](../20-Project/Launch/Launch.md)\n- [ ] Ask Ana [x](<./Launch.md>)\n' });
+  const selection = await projectContext(projectInput('project-plan'), deps(vault));
+  assert.equal(selection.notes.find((note) => note.path === OVERVIEW)!.text, '- [ ] Book the venue [venue](../20-Project/Launch/Launch.md)');
+  assert.ok(linksTo('x [l](<../20-Project/Launch/Launch.md> "title")', PROJECT, OVERVIEW));
+  assert.ok(!linksTo('x [l](../Launch.md)', PROJECT, OVERVIEW));
+  const task = createProjectPlanTask({ selection, project: { path: PROJECT, name: 'Launch' }, overview: OVERVIEW });
+  const output = { tasks: [{ text: 'book the venue', reason: 'Duplicate.', confidence: 'high' },
+    { text: 'Call the hall', reason: 'Venue.', confidence: 'high' }, { text: 'Draft the invite', reason: 'Invite.', confidence: 'high' }] };
+  let n = 0;
+  const runtime = new EngineRuntime({
+    host: vault, persist: async () => undefined, canUse: () => true, device: () => 'd', now: () => Date.parse(NOW),
+    id: () => `id${++n}`, locale: () => 'en', notify: () => undefined
+  });
+  vault.saveRecord = (record) => runtime.saveRecord(record);
+  const stored = (await runtime.run({ task: task as TaskSpec, plan: selection.plan, provider: { id: 'fake', generate: async () => ({ json: output, text: '', usage: { input: 1, output: 1 } }) } as never }))!;
+  assert.deepEqual(stored.proposal.changes.map((change) => change.sources), [[PROJECT, OVERVIEW, MEMBER], [PROJECT, OVERVIEW, MEMBER]]);
+  const first = await runtime.apply(stored.proposal.id, new Set(['task-1']));
+  assert.equal(first.summary.paused.length, 0);
+  const second = await runtime.apply(stored.proposal.id, new Set(['task-2']));
+  assert.equal(second.summary.paused.length, 0);
+  assert.match(vault.files.get(OVERVIEW)!, /Call the hall .*\n.*Draft the invite /u);
+  // A member note edited after the plan was made pauses the tasks built on it.
+  const fresh = await projectContext(projectInput('project-plan'), deps(vault));
+  const later = createProjectPlanTask({ selection: fresh, project: { path: PROJECT, name: 'Launch' }, overview: OVERVIEW });
+  const again = (await runtime.run({ task: later as TaskSpec, plan: fresh.plan, provider: { id: 'fake', generate: async () => ({ json: { tasks: [{ text: 'Print flyers', reason: 'Flyers.', confidence: 'high' }] }, text: '', usage: { input: 1, output: 1 } }) } as never }))!;
+  vault.files.set(MEMBER, '# Venue options\n\nThe hall is booked.\n');
+  const paused = await runtime.apply(again.proposal.id, new Set(['task-1']));
+  assert.equal(paused.summary.paused.length, 1);
+  assert.doesNotMatch(vault.files.get(OVERVIEW)!, /Print flyers/u);
+});

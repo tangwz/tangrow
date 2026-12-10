@@ -49,10 +49,10 @@ export function planTaskText(value: unknown): string {
  * How two tasks are compared: plain text without dates, case or links to the project itself, so an overview line
  * `Book the venue [[Launch]]` and a proposed `Book the venue` are the same task.
  */
-function comparable(text: string, project: string): string {
+function comparable(text: string, project: string, from = ''): string {
   const own = text
-    .replace(/!?\[\[[^\]]*\]\]/gu, (link) => linksTo(link, project) ? ' ' : link)
-    .replace(/!?\[[^\]]*\]\([^)]*\)/gu, (link) => linksTo(link, project) ? ' ' : link);
+    .replace(/!?\[\[[^\]]*\]\]/gu, (link) => linksTo(link, project, from) ? ' ' : link)
+    .replace(/!?\[[^\]]*\]\((?:<[^>]*>|[^)]*)\)/gu, (link) => linksTo(link, project, from) ? ' ' : link);
   return planTaskText(own).toLowerCase();
 }
 
@@ -60,7 +60,7 @@ export function createProjectPlanTask(options: ProjectPlanOptions): TaskSpec<Pro
   const project = normalizePath(options.project.path);
   const overview = options.overview ? normalizePath(options.overview) : null;
   // Tasks the project already has, in any note that was sent: a proposal never repeats one of them.
-  const existing = new Set(options.selection.notes.flatMap((note) => taskLines(note.text).map((line) => comparable(line.text, project))).filter(Boolean));
+  const existing = new Set(options.selection.notes.flatMap((note) => taskLines(note.text).map((line) => comparable(line.text, project, note.path))).filter(Boolean));
   return {
     id: 'project-plan',
     version: PROJECT_PLAN_VERSION,
@@ -104,6 +104,8 @@ export function createProjectPlanTask(options: ProjectPlanOptions): TaskSpec<Pro
       const paths = new Set([...plan.sources, ...plan.targets].map((entry) => entry.path));
       const target = overview && paths.has(overview) ? overview : project;
       const link = target === overview ? ` ${noteLink(project, options.project.name)}` : '';
+      // Every sent note may have shaped the plan, so a change to any of them pauses its tasks.
+      const sources = [project, ...plan.sources.map((source) => source.path).filter((path) => path !== project)];
       const seen = new Set(existing);
       const changes: unknown[] = [];
       for (const task of Array.isArray(output?.tasks) ? output.tasks : []) {
@@ -114,7 +116,7 @@ export function createProjectPlanTask(options: ProjectPlanOptions): TaskSpec<Pro
         seen.add(key);
         changes.push({
           id: `task-${changes.length + 1}`, kind: 'add-task', target, text: `${text}${link}`,
-          reason: oneLine(task.reason, 400), sources: [project], confidence: readConfidence(task.confidence)
+          reason: oneLine(task.reason, 400), sources, confidence: readConfidence(task.confidence)
         });
       }
       return changes;

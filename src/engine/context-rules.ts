@@ -3,7 +3,7 @@
 
 import { exclusionReason, folderExclusion, optedOut, selectContext, sectionText, type ContextDeps, type ContextSelection, type LoadedNote, type NoteRequest, type TargetRequest } from './context';
 import type { ChangeKind } from './types';
-import { normalizePath } from './validate';
+import { normalizePath, resolveRelative } from './validate';
 
 function processed(fields: Record<string, unknown> | null): boolean {
   const value = fields?.tangrow_processed_at;
@@ -429,17 +429,25 @@ export interface ProjectInput {
   memberLimit?: number;
 }
 
-/** Whether a task line links the note at `path` (wikilink or Markdown link, by full path, partial path or name). */
-export function linksTo(text: string, path: string): boolean {
+/**
+ * Whether a task line in the note at `from` links the note at `path`: a wikilink or Markdown link by full path,
+ * partial path or name, or a `./` / `../` path relative to `from`.
+ */
+export function linksTo(text: string, path: string, from = ''): boolean {
   const bare = normalizePath(path).replace(/\.md$/iu, '').toLowerCase();
   const matches = (target: string): boolean => {
     let decoded = target;
     try { decoded = decodeURIComponent(target); } catch { /* keep raw */ }
-    const wanted = normalizePath(decoded.split('#')[0]!.split('|')[0]!.trim()).replace(/\.md$/iu, '').toLowerCase();
+    const link = decoded.split('#')[0]!.split('|')[0]!.trim();
+    if (/^\.\.?\//u.test(link)) {
+      const resolved = from ? resolveRelative(from, link) : null;
+      return resolved !== null && normalizePath(resolved).replace(/\.md$/iu, '').toLowerCase() === bare;
+    }
+    const wanted = normalizePath(link).replace(/\.md$/iu, '').toLowerCase();
     return wanted !== '' && (bare === wanted || bare.endsWith(`/${wanted}`));
   };
   for (const match of text.matchAll(/\[\[([^\]]+)\]\]/gu)) if (matches(match[1]!)) return true;
-  for (const match of text.matchAll(/\]\(\s*<?([^)<>\s]+)>?\s*\)/gu)) if (matches(match[1]!)) return true;
+  for (const match of text.matchAll(/\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/gu)) if (matches(match[1] ?? match[2]!)) return true;
   return false;
 }
 
@@ -455,7 +463,7 @@ export async function projectContext(input: ProjectInput, deps: ContextDeps): Pr
     .forEach((path, rank) => notes.push({ path, role: 'project-member', priority: 80 - rank * 0.01, send: 'excerpt', excerptChars: 600 }));
   if (overview) {
     notes.push(taskLinesRequest(overview, 90, (loaded) => capLines(
-      taskLines(loaded.body).filter((line) => linksTo(line.text, notePath)).map(checkbox), 60)));
+      taskLines(loaded.body).filter((line) => linksTo(line.text, notePath, loaded.path)).map(checkbox), 60)));
   }
   const plan = input.taskId === 'project-plan';
   return selectContext({
