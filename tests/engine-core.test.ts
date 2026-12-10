@@ -545,6 +545,18 @@ test('a property edited during the write is not overwritten', async () => {
   assert.equal(host.split(host.files.get('00-Inbox/idea.md')!).fields?.tangrow_processed_at, undefined);
 });
 
+test('a property undo the host declines is not reported as undone', async () => {
+  const host = new MemoryHost(INITIAL);
+  const record = prepareChangeSet(fullProposal(host), new Set(['m1']), { id: 'set-decline', now: NOW, locale: 'en' });
+  assert.deepEqual((await applyChangeSet(record, host)).done, ['m1']);
+  const applied = host.files.get('00-Inbox/idea.md')!;
+  host.processFrontMatter = async () => false;
+  const saved = readChangeSetRecord(host.saved.at(-1))!;
+  const summary = await undoChangeSet(saved, host, Date.parse(NOW)).catch((error: unknown) => error);
+  assert.ok(summary instanceof Error || !(summary as { undone: string[] }).undone.includes('m1'), JSON.stringify(summary));
+  assert.equal(host.files.get('00-Inbox/idea.md'), applied);
+});
+
 test('new notes that link to each other are all created', async () => {
   const host = new MemoryHost(INITIAL);
   const raw = [

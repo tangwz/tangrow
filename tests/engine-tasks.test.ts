@@ -207,6 +207,15 @@ test('para-file turns a capture into a new note in an existing destination, with
   assert.deepEqual(proposal.dropped, []);
 });
 
+test('para-file offers no task while the task overview note does not exist yet', async () => {
+  const files = vault();
+  files.files.delete('10-Life/Tasks.md');
+  const { selection, task } = await para(files);
+  assert.match(task.buildPrompt(selection.plan, 'en').system, /"task" is not available/u);
+  const proposal = buildProposal(task as TaskSpec, { items: [item({ action: 'task', title: 'Write the test' })] }, selection.plan, files, { id: 'p', now: NOW });
+  assert.deepEqual(proposal.changes, []);
+});
+
 test('para-file adds a task ending with the capture link, with both receipt lists', async () => {
   const files = vault();
   const { selection, task } = await para(files);

@@ -90,6 +90,8 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
   const inbox = (plan: ContextPlan): Map<string, ReadonlySet<Action>> => new Map(plan.sources.flatMap((source) =>
     source.role === 'inbox-item' ? [[source.path, CAPTURE_ACTIONS] as const] : source.role === 'inbox-note' ? [[source.path, NOTE_ACTIONS] as const] : []));
   const overview = normalizePath(options.taskOverviewPath);
+  const overviewExists = (plan: Pick<ContextPlan, 'targets'>): boolean =>
+    plan.targets.some((target) => normalizePath(target.path) === overview && !!target.revision);
 
   /** One decision per capture, first one wins; shared by `toChanges` and `annotate`. */
   const decisions = (output: ParaOutput, plan: ContextPlan): Array<{ path: string; action: Action; item: ItemOutput }> => {
@@ -112,7 +114,7 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
     id: 'para-file',
     version: PARA_FILE_VERSION,
     allowedChanges: ['create-note', 'add-task', 'set-property', 'mark-processed'],
-    buildPrompt(_plan, locale) {
+    buildPrompt(plan, locale) {
       const language = locale === 'zh-CN' ? 'Simplified Chinese' : 'English';
       const data = renderContextData(options.selection, locale);
       return {
@@ -121,7 +123,9 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
           'Notes with role "inbox-item" are captures. Notes with role "inbox-note" are plain notes that sit in the inbox. The block "Existing PARA destinations" lists every destination that exists; nothing else exists.',
           'For each capture choose exactly one of "note", "task", "distill" or "processed":',
           '- "note": the capture is reference material or a thought that belongs to a project, area or resource. Give a title and a body for a new note; keep the capture\'s own wording in the body, lightly tidied, without links. Set destination to the folder of one listed destination, or to its note path when several destinations share that folder.',
-          '- "task": the capture is something to do. Give the task text as title, one line. Set project to the note path of a listed project when the task clearly belongs to it, otherwise "".',
+          ...(overviewExists(plan)
+            ? ['- "task": the capture is something to do. Give the task text as title, one line. Set project to the note path of a listed project when the task clearly belongs to it, otherwise "".']
+            : ['- "task" is not available: the vault has no task overview note yet. Choose "note" or leave the capture for later instead.']),
           '- "distill": the capture holds an idea worth turning into permanent cards. Nothing else is needed.',
           '- "processed": the capture needs nothing more (already done, obsolete, or a duplicate).',
           'Plain notes are never moved or rewritten. For each plain note choose exactly one of "project", "distill" or "keep":',
@@ -163,7 +167,6 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
     toChanges(output, plan) {
       const destinations = planDestinations(options.destinations, plan);
       const projects = new Set<ParaDestination['kind']>(['project']);
-      const targets = new Set(plan.targets.map((target) => normalizePath(target.path)));
       const taken = new Set<string>();
       const changes: unknown[] = [];
       let index = 0;
@@ -206,7 +209,8 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
           const project = wantsProject ? findDestination(destinations, item.project, projects) : null;
           // A project that does not exist (or is not a link target) drops the suggestion, like instant suggestions.
           // The capture link comes last: reports take the last link before the change marker as the task's source.
-          if (!title || !targets.has(overview) || (wantsProject && !project?.notePath)) continue;
+          // A task overview that does not exist yet cannot take tasks (add-task appends to an existing note).
+          if (!title || !overviewExists(plan) || (wantsProject && !project?.notePath)) continue;
           const links = [...(project?.notePath ? [noteLink(project.notePath, project.title)] : []), capture].join(' ');
           changes.push({ id: `task-${n}`, kind: 'add-task', target: overview, text: `${title} ${links}`, reason, sources: [path], confidence });
           changes.push(receipt(RESULTS_FIELD, 'result', plainLink(overview)));
