@@ -44,6 +44,33 @@ const GOOD: Record<string, Reply> = {
       { topicId: '', newTitle: '幂等键：由谁生成？', sources: [P.talk], reason: '演讲讨论幂等键的生成方。', confidence: 'medium' }
     ]
   }),
+  periodic: (system) => ({
+    review: system.includes('weekly review')
+      ? '**本周推进了什么**\n- [[Journal/2026-12-10]] 整理了发布清单。\n\n**还没完成的**\n- [[10-Life/Tasks]] 里的回滚方案还没写。\n\n**下周的三件事**\n- 写回滚方案。\n- 定发布页截图。\n- 把重试想法写成卡片。'
+      : '**本月推进了什么**\n- [[Journal/2026-12-07]] 定下了本周目标。\n\n**下个月的三件事**\n- 上线。\n- 复盘。\n- 休息。',
+    reason: '基于本周期的日记和任务。', confidence: 'high', extra: '多余字段'
+  }),
+  tasks: (_system, data) => {
+    const ids = [...data.matchAll(/\[(t\d+-\d+)\]/gu)].map((match) => match[1]!);
+    return {
+      today: [{ tasks: [ids[0]], reason: '明天到期。' }],
+      decide: [{ tasks: [ids[0], ids[2]], reason: '两条任务看起来重复。' }, { tasks: [ids.at(-2)], reason: '已经过期很久。' }],
+      drop: [{ tasks: [ids.at(-1)], reason: '很久没动过。' }]
+    };
+  },
+  brief: () => ({
+    goal: [{ text: '下周五上线新版本，发布页、回滚方案和公告都定稿。', notes: [P.project] }],
+    status: [{ text: '发布日期已定，发布页文案写完。', notes: [P.project, P.projectPage] }],
+    stuck: [{ text: '截图还在等设计组。', notes: [P.projectPage] }],
+    next: [{ text: '补写回滚方案。', notes: [P.tasks] }]
+  }),
+  plan: () => ({
+    tasks: [
+      { text: '准备发布清单', reason: '已经有了。', confidence: 'high' },
+      { text: '起草发布公告', reason: '公告还没开始。', confidence: 'high' },
+      { text: '向设计组要截图终稿的时间', reason: '截图卡住了。', confidence: 'medium' }
+    ]
+  }),
   compile: (_system, data) => {
     const sources = [P.paper, P.talk].filter((path) => data.includes(`path="${path}"`));
     return {
@@ -61,6 +88,10 @@ function route(system: string): keyof typeof GOOD {
   if (system.startsWith('You help the user close their day')) return 'review';
   if (system.startsWith('Suggest links')) return 'connect';
   if (system.startsWith('Classify')) return 'classify';
+  if (system.startsWith('You help the user look back')) return 'periodic';
+  if (system.startsWith('You help the user review the open tasks')) return 'tasks';
+  if (system.startsWith('You brief')) return 'brief';
+  if (system.startsWith('You break')) return 'plan';
   return 'compile';
 }
 
@@ -91,18 +122,26 @@ test('every task passes end to end with fenced, padded and Chinese-punctuated JS
   const code = await main(['--service', 'deepseek', '--record', 'out'],
     run.deps({ TANGROW_SMOKE_DEEPSEEK_KEY: KEY, TANGROW_SMOKE_DEEPSEEK_MODEL: 'deepseek-v4-pro, deepseek-flash' }));
   assert.equal(code, 0, run.lines.join('\n'));
-  assert.equal(run.lines.length, 12);
+  assert.equal(run.lines.length, 22);
   for (const line of run.lines) assert.match(line, /^ok {3}deepseek/u, line);
-  const tasks = run.lines.slice(0, 6).map((line) => line.split(/\s+/u)[3]);
-  assert.deepEqual(tasks, ['para-file', 'distill-cards', 'daily-review', 'connect-card', 'wiki-compile:classify', 'wiki-compile:compile']);
+  const tasks = run.lines.slice(0, 11).map((line) => line.split(/\s+/u)[3]);
+  assert.deepEqual(tasks, ['para-file', 'distill-cards', 'daily-review', 'connect-card', 'wiki-compile:classify', 'wiki-compile:compile',
+    'weekly-review', 'monthly-review', 'task-review', 'project-brief', 'project-plan']);
   assert.match(run.lines[3]!, /entries=3 proposed=3 kept=3/u);
   assert.match(run.lines[5]!, /entries=2 proposed=2 kept=2/u);
+  // The weekly note is missing, so the review creates it; the monthly one exists.
+  assert.match(run.lines[6]!, /entries=1 proposed=2 kept=2/u);
+  assert.match(run.lines[7]!, /entries=1 proposed=1 kept=1/u);
+  // Read-only results: every entry the model gave is kept as a result item; a task already in the notes is not proposed again.
+  assert.match(run.lines[8]!, /entries=4 proposed=4 kept=4/u);
+  assert.match(run.lines[9]!, /entries=4 proposed=4 kept=4/u);
+  assert.match(run.lines[10]!, /entries=3 proposed=2 kept=2/u);
   assert.match(run.lines[0]!, /in=1200 out=300/u);
   // Both models ran, every request used DeepSeek's JSON mode and went to the hosted address.
   assert.deepEqual([...new Set(run.requests.map((request) => request.parsed.model))], ['deepseek-v4-pro', 'deepseek-flash']);
   assert.ok(run.requests.every((request) => request.parsed.response_format.type === 'json_object' && request.url === 'https://api.deepseek.com/chat/completions'));
   // Records hold the raw reply and parsed JSON, never the key.
-  assert.equal(run.saved.size, 12);
+  assert.equal(run.saved.size, 22);
   const para = JSON.parse(run.saved.get('out/deepseek__deepseek-v4-pro__para-file.json')!);
   assert.equal(para.status, 'ok');
   assert.match(para.replies[0].raw[0], /```json/u);
@@ -162,4 +201,20 @@ test('redact removes the key and key-shaped tokens', () => {
   assert.equal(redact(`a ${KEY} b`, [KEY]), 'a [key] b');
   assert.equal(redact('Authorization: Bearer abc.def', []), 'Authorization: Bearer [key]');
   assert.equal(redact('Incorrect API key provided: sk-abcdefghijklmn', []), 'Incorrect API key provided: sk-abc…[key]');
+});
+
+test('read-only tasks report invented task ids and empty results as BAD', async () => {
+  const run = stub({
+    tasks: () => ({ today: [{ tasks: ['t9-99'], reason: '编造的编号。' }], decide: [], drop: [] }),
+    brief: () => ({ goal: [{ text: '上线。', notes: [P.project] }], status: [{ text: '   ', notes: [] }], stuck: [], next: [] }),
+    periodic: () => ({ review: '', reason: '', confidence: 'low' })
+  });
+  const code = await main(['--task', 'task-review,project-brief,weekly-review'], run.deps({ TANGROW_SMOKE_DEEPSEEK_KEY: KEY }));
+  assert.equal(code, 1);
+  assert.equal(run.lines.length, 3);
+  assert.match(run.lines[0]!, /^BAD .*weekly-review .*entries=0 proposed=0 kept=0 .*reply-mapped-to-no-changes/u);
+  assert.match(run.lines[1]!, /^BAD .*task-review .*entries=1 proposed=1 kept=0 .*reply-mapped-to-no-result/u);
+  assert.match(run.lines[2]!, /^BAD .*project-brief .*entries=2 proposed=2 kept=1 .*result-entry-dropped/u);
+  // Unknown task names are still refused.
+  assert.equal(await main(['--task', 'weekly'], run.deps({ TANGROW_SMOKE_DEEPSEEK_KEY: KEY })), 2);
 });
