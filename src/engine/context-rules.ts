@@ -216,10 +216,11 @@ export async function dailyReviewContext(input: DailyReviewInput, deps: ContextD
   input.pendingCaptures.slice(0, limit).forEach((path, rank) => notes.push({ path, role: 'pending-capture', priority: 60 - rank * 0.01, send: 'excerpt', excerptChars: 300 }));
   input.reviewCards.forEach((path, rank) => notes.push({ path, role: 'review-card', priority: 55 - rank * 0.01, send: 'excerpt', excerptChars: 300 }));
   input.recentCards.forEach((path, rank) => notes.push({ path, role: 'unconnected-card', priority: 50 - rank * 0.01, send: 'excerpt', excerptChars: 200 }));
-  // Task lines carry note text, so the notes they come from follow the same exclusions as notes sent whole.
+  // Task lines carry note text, so the notes they come from follow the same exclusions as notes sent whole,
+  // and a note the user unchecked in the send preview sends none of its tasks either.
   const allowed = new Map<string, boolean>();
   for (const path of new Set(input.tasks.map((task) => normalizePath(task.path)))) {
-    const excluded = folderExclusion(path, deps.exclusions) !== null
+    const excluded = deps.omit?.has(path) || folderExclusion(path, deps.exclusions) !== null
       || optedOut(deps.index.get(path)?.fields) || optedOut((await deps.loader.load(path)).fields);
     allowed.set(path, !excluded);
   }
