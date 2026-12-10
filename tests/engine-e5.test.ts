@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ContextError, ContextLoader, type ContextReader } from '../src/engine/context';
 import {
-  linksTo, periodicReviewContext, projectContext, taskDate, taskLines, taskReviewContext, TASK_LINES_ROLE,
+  linksTo, periodicReviewContext, projectContext, taskDate, taskLines, taskReviewContext, TASK_LINES_ROLE, TASK_REVIEW_LINES,
   type PeriodicReviewInput, type ProjectInput, type TaskReviewInput
 } from '../src/engine/context-rules';
 import { KnowledgeIndex, type NoteSnapshot } from '../src/engine/knowledge-query';
@@ -432,4 +432,23 @@ test('project task lines may link the project relatively; planned tasks rest on 
   const paused = await runtime.apply(again.proposal.id, new Set(['task-1']));
   assert.equal(paused.summary.paused.length, 1);
   assert.doesNotMatch(vault.files.get(OVERVIEW)!, /Print flyers/u);
+});
+
+test('a task review sends at most 300 task lines across all notes, 30 per note', async () => {
+  const files: Record<string, string> = {};
+  const notes = Array.from({ length: 12 }, (_, n) => {
+    const path = `Tasks/List ${n + 1}.md`;
+    files[path] = Array.from({ length: 40 }, (_, line) => `- [ ] Task ${n + 1}.${line + 1}`).join('\n');
+    return { path, modified: null };
+  });
+  const vault = new Vault(files);
+  const selection = await taskReviewContext({ taskVersion: 1, today: '2026-12-10', notes }, deps(vault));
+  const sent = selection.notes.map((note) => note.text.split('\n').filter((line) => line.startsWith('[t')).length);
+  assert.equal(sent.reduce((sum, count) => sum + count, 0), TASK_REVIEW_LINES);
+  assert.deepEqual(sent, [30, 30, 30, 30, 30, 30, 30, 30, 30, 30]);
+  assert.match(selection.notes[0]!.text, /- … 10 more$/u);
+  // Unchecking a note leaves its share to the next one.
+  const unchecked = await taskReviewContext({ taskVersion: 1, today: '2026-12-10', notes }, deps(vault, new Set([notes[0]!.path])));
+  assert.equal(unchecked.notes.length, 10);
+  assert.equal(unchecked.notes.at(-1)!.path, 'Tasks/List 11.md');
 });

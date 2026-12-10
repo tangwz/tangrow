@@ -384,6 +384,8 @@ export interface TaskReviewInput {
 }
 
 export const TASK_REVIEW_NOTES = 40;
+/** Task lines sent in one task review, across all notes. */
+export const TASK_REVIEW_LINES = 300;
 
 /** Stable id of a task line in a task review: the note's place in the input and the line number. */
 export function taskLineId(note: number, line: number): string { return `t${note}-${line}`; }
@@ -393,9 +395,14 @@ export function taskLineId(note: number, line: number): string { return `t${note
  * last edit day. Nothing else of the note goes out.
  */
 export async function taskReviewContext(input: TaskReviewInput, deps: ContextDeps): Promise<ContextSelection> {
+  // Notes are read in input order; each takes its lines from what is left of the shared allowance.
+  let left = TASK_REVIEW_LINES;
   const notes = input.notes.slice(0, TASK_REVIEW_NOTES).map((entry, index) => taskLinesRequest(entry.path, 100 - index * 0.01, (loaded) => {
     const lines = taskLines(loaded.body).filter(openTask).map((line) => `[${taskLineId(index + 1, line.line)}] ${checkbox(line)}`);
-    return lines.length ? `${entry.modified ? `(note last edited ${entry.modified})\n` : ''}${capLines(lines)}` : '';
+    const limit = Math.min(TASK_LINES_PER_NOTE, left);
+    if (!lines.length || limit <= 0) return '';
+    left -= Math.min(lines.length, limit);
+    return `${entry.modified ? `(note last edited ${entry.modified})\n` : ''}${capLines(lines, limit)}`;
   }));
   return selectContext({
     taskId: 'task-review', taskVersion: input.taskVersion, allowedChanges: [], createFolders: [], notes,
