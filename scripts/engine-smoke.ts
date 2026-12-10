@@ -247,12 +247,16 @@ function instrument(target: SmokeTarget, options: SmokeOptions): { provider: Pro
     async generate(request: GenerateRequest) {
       recorder.pendingRaw = [];
       const started = clock();
+      // A reply that fails (cut off, unreadable) is still billed: keep the usage it reported, like the runtime does.
+      let reported: ProviderUsage | undefined;
+      const onUsage = (usage: ProviderUsage): void => { reported ??= usage; request.onUsage?.(usage); };
       try {
-        const result = await inner.generate(request);
+        const result = await inner.generate({ ...request, onUsage });
         recorder.replies.push({ raw: recorder.pendingRaw, json: result.json, latencyMs: clock() - started, usage: result.usage });
         return result;
       } catch (error) {
-        recorder.replies.push({ raw: recorder.pendingRaw, error: describe(error, target.apiKey), latencyMs: clock() - started });
+        recorder.replies.push({ raw: recorder.pendingRaw, error: describe(error, target.apiKey), latencyMs: clock() - started,
+          usage: reported ?? { input: 0, output: 0, inputReported: false, outputReported: false } });
         throw error;
       }
     }
@@ -271,7 +275,7 @@ function totals(replies: readonly SmokeReply[]): Pick<SmokeRow, 'latencyMs' | 'u
   let output = 0;
   let reported = true;
   for (const reply of replies) {
-    if (!reply.usage) continue;
+    if (!reply.usage) { reported = false; continue; }
     input += reply.usage.input;
     output += reply.usage.output;
     if (reply.usage.inputReported === false || reply.usage.outputReported === false) reported = false;

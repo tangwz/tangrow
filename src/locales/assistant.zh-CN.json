@@ -48,6 +48,7 @@
   "The assistant reply could not be read. Try again.": "无法读取 AI 的回复，请重试。",
   "The assistant declined this request.": "AI 拒绝了这次请求。",
   "The reply was cut off because it was too long. Try a shorter passage.": "回复过长被截断，请换一段较短的内容。",
+  "The model used up its output limit while reasoning, before it answered. Try again, or choose the fast model in Tangrow settings.": "模型在思考时用完了输出上限，还没来得及作答。请重试，或在 Tangrow 设置里改用快速模型。",
   "The assistant returned an empty reply. Try again.": "AI 返回了空内容，请重试。",
   "Request stopped.": "请求已停止。",
   "The API key was rejected. Check it in Tangrow settings.": "API 密钥无效，请在 Tangrow 设置中检查。",

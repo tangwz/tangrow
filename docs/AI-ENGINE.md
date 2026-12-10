@@ -358,10 +358,12 @@ interface Provider {
   | Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | — |
   | DeepSeek | `https://api.deepseek.com` | 文档只写 JSON 模式，直接用 `json_object` |
   | 通义千问（阿里云百炼） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 旧域名，文档说明仍可用；新域名需要工作空间 ID |
-  | Kimi（月之暗面） | `https://api.moonshot.cn/v1` | 文档只写 JSON 模式，直接用 `json_object` |
+  | Kimi（月之暗面） | `https://api.moonshot.cn/v1` | 文档只写 JSON 模式，直接用 `json_object`；`max_tokens` 已弃用，用 `max_completion_tokens` |
   | 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | 文档只写 JSON 模式，直接用 `json_object` |
   | 硅基流动 | `https://api.siliconflow.cn/v1` | 托管开源模型 |
   | 自定义 | 用户填写 | — |
+
+  思考模型：DeepSeek、Kimi K3、GLM 5.3 及以上的模型默认先思考再作答，思考部分（`reasoning_content`）也计入输出上限（DeepSeek、GLM 在 `completion_tokens` 里报告它，Kimi 文档写明并建议上限不低于 16000）。真实冒烟测试中 `deepseek-v4-pro` 在 6 个任务里有 4 个把任务预算全部用在思考上、没有作答。因此 OpenAI、Gemini、DeepSeek、Kimi、GLM 预设在每个任务的输出预算之外再预留 16000 个 token 给思考（只是上限，按实际用量计费）；DeepSeek、Kimi、GLM 预设列出的模型另外发送 `reasoning_effort: "low"`（各家文档 2026-12-10 核对：DeepSeek 可选 none/low/high/max，Kimi K3 与 GLM 5.3+ 不能关闭思考，只能降低力度），预留和这个参数都只用于预设列出的模型，手填的模型 ID 两者都不加（有的旧模型输出上限只有 16K，加了预留请求会被拒）。思考内容从不当作回复解析；少数托管开源模型把思考包在回复开头的 `<think>` 块里，解析前去掉。回复因上限被截断时，若主要是思考用完了上限，提示「模型在思考时用完了输出上限」，不再建议换一段较短的内容；截断的请求照样按服务商报告的用量计入第 15 节的用量统计。
 
   端点规则：地址必须是 `https://`，且不能指向本机或局域网（`localhost`、`.local`、无点主机名、回环与私有网段的 IPv4 / IPv6 地址），AI 功能只调用在线服务，每个服务商都需要密钥；不跟随跨主机重定向（`requestUrl` 不暴露最终地址，适配层对 3xx 响应和传输层报告的跨主机最终地址报错，宿主内部自动跟随的重定向无法拦截）。结构化输出优先用 `response_format: { type: 'json_schema' }`，服务商不支持时退回 `json_object` 并在提示中附上 schema，结果仍经第 4 节的结果校验。预设地址只是默认值，以各服务商的公开文档为准，实现时核对一次并写进测试夹具。
 

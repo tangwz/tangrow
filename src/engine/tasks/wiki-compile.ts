@@ -221,7 +221,7 @@ export function createWikiCompileTask(options: WikiCompileOptions): TaskSpec {
         system: [
           'Compile only the confirmed topic in the wiki-topic data block. Notes with role wiki-block are the current managed portion of the topic page. All other notes are source materials.',
           'Synthesize supplied material with still-supported findings from the current topic block. Keep conflicting evidence visible. Where a changed source supersedes an old finding, use its current material and retain its provenance.',
-          'Return a short summary, key points, and any disagreements. Each claim must cite one or more source notes by exact path supplied as a note or listed in wiki-prior-sources. Cite every supplied source material in at least one claim. If an old citation is unavailable, do not repeat the claim as fact.',
+          'Return a short summary, key points, and any disagreements. Each claim must cite one or more source notes by exact path supplied as a note or listed in wiki-prior-sources. Never cite the topic page itself (the wiki-block note): a finding kept from its current block cites the source materials or prior sources that support it. Cite every supplied source material in at least one claim. If an old citation is unavailable, do not repeat the claim as fact.',
           'Write plain text for each claim, without Markdown, links, or headings. Related topics must be identified by the catalogued ID (e.g. topic-1), never by inventing a path or title.',
           `Write claim text and reasons in ${locale === 'zh-CN' ? 'Simplified Chinese' : 'English'}. Reply with JSON only.`,
           data.notice
@@ -263,9 +263,12 @@ export function createWikiCompileTask(options: WikiCompileOptions): TaskSpec {
       const cited = new Set<string>();
       const cite = (path: string): string => noteLink(path, literal(citations.get(path) ?? ''));
       const citation = pathMatcher(citations.keys());
+      // Models often cite the topic page itself for a finding kept from its current block. The page is not a
+      // source: that citation is dropped, and a claim left with no source has lost its provenance and is dropped too.
+      const self = pathMatcher([assignment.path]);
       const claim = (value: unknown): string | null => {
         if (!record(value) || !Array.isArray(value.sources)) return null;
-        const matched = value.sources.map(citation);
+        const matched = value.sources.filter((source) => self(source) === null).map(citation);
         if (!matched.every((path): path is string => path !== null)) return null;
         const line = oneLine(value.text, 800);
         const paths = [...new Set(matched)];
