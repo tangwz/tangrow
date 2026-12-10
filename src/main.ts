@@ -1111,6 +1111,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       throw error;
     }
     if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
+    // The preview may have stayed open while AI features were turned off; exclusions are rechecked by the last select.
+    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens });
     const task = run.task({ selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (file: string) => this.engineHost.exists(file) });
     options.onStep?.({ step: 'generating', service });

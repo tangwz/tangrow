@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ContextLoader, type ContextReader } from '../src/engine/context';
+import { ContextError, ContextLoader, type ContextReader } from '../src/engine/context';
 import { dailyReviewContext, distillCardsContext, paraFileContext, type DailyReviewInput, type ParaDestination } from '../src/engine/context-rules';
 import { KnowledgeIndex, type NoteSnapshot } from '../src/engine/knowledge-query';
 import { buildProposal, scopeNotes, type TaskSpec } from '../src/engine/registry';
@@ -127,6 +127,18 @@ test('due tasks from excluded folders or opted-out notes are not sent', async ()
     loader: new ContextLoader(vault), index: index(vault), exclusions: { ...EXCLUSIONS, aiExcludedFolders: ['Private'] }, budget: BUDGET
   });
   assert.equal(selection.blocks[0]!.text, '- [overdue 2026-12-08] Send the flyers (in 10-Life/Tasks.md)');
+});
+
+test('due tasks alone are enough for a daily review; a day without notes or due tasks is empty', async () => {
+  const vault = files(false);
+  const quiet = { journal: { path: JOURNAL, exists: false }, yesterday: null, newCaptures: [], pendingCaptures: [], reviewCards: [], recentCards: [] };
+  const { selection, task } = await review(vault, quiet, { fields: {}, body: '' });
+  assert.deepEqual(selection.notes, []);
+  assert.match(selection.blocks[0]!.text, /Send the flyers/u);
+  const proposal = buildProposal(task as TaskSpec, { review: '- 先把传单寄出去。', reason: '', confidence: 'medium', nextSteps: [] }, selection.plan, vault, { id: 'p', now: NOW });
+  assert.deepEqual(proposal.dropped, []);
+  assert.deepEqual(proposal.changes.map((change) => change.kind), ['create-note', 'append-section']);
+  await assert.rejects(review(vault, { ...quiet, tasks: [] }), (error: unknown) => error instanceof ContextError && error.code === 'empty');
 });
 
 test('the review becomes one low-risk append under a fixed heading, with links kept to context notes and no headings', async () => {

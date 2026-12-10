@@ -32,10 +32,6 @@ export function withinApproved(approved: ContextPreview, omit: ReadonlySet<strin
   return next.notes.every((note) => allowed.has(note.path));
 }
 
-function same(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
-  return left.size === right.size && [...left].every((path) => right.has(path));
-}
-
 /** Returns the context to send, or null when the user cancelled. Context errors propagate to the caller. */
 export async function confirmContext(deps: LaunchDeps): Promise<ContextSelection | null> {
   let omit: ReadonlySet<string> = new Set();
@@ -45,7 +41,8 @@ export async function confirmContext(deps: LaunchDeps): Promise<ContextSelection
     const answer = await deps.preview(selection.preview);
     if (!answer.send) return null;
     await deps.markPreviewed();
-    if (same(answer.omit, omit)) return selection;
+    // Select again even when nothing was unchecked: exclusions, `tangrow_ai` and note text may have changed while
+    // the preview was open, and what is sent must follow the settings at send time.
     const approved = selection.preview;
     omit = answer.omit;
     selection = await deps.select(omit);

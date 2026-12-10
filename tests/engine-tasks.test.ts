@@ -414,6 +414,18 @@ test('sending after unchecking uses the reselected context without a second prev
   assert.equal(await confirmContext({ select: async () => selectionOf(['A']), preview: async () => ({ send: false }), trusted: false, previewed: false, markPreviewed: async () => undefined }), null);
 });
 
+test('confirming the preview selects again, so a note excluded while the preview was open is not sent', async () => {
+  const excluded = new Set<string>();
+  const selects: string[][] = [];
+  const result = await confirmContext({
+    select: async (omit) => { selects.push([...omit]); return selectionOf(['A', 'B'].filter((path) => !omit.has(path) && !excluded.has(path))); },
+    preview: async () => { excluded.add('B'); return { send: true, omit: new Set() }; },
+    trusted: false, previewed: false, markPreviewed: async () => undefined
+  });
+  assert.deepEqual(selects, [[], []]);
+  assert.deepEqual(result!.preview.notes.map((note) => note.path), ['A']);
+});
+
 test('trusted runs still show each task\'s first preview, and always show it for suspicious sources', async () => {
   const previewed = new Set<string>();
   let shown = 0;
