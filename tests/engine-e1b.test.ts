@@ -127,6 +127,13 @@ test('due tasks from excluded folders or opted-out notes are not sent', async ()
     loader: new ContextLoader(vault), index: index(vault), exclusions: { ...EXCLUSIONS, aiExcludedFolders: ['Private'] }, budget: BUDGET
   });
   assert.equal(selection.blocks[0]!.text, '- [overdue 2026-12-08] Send the flyers (in 10-Life/Tasks.md)');
+  // Unchecking a note in the send preview also leaves out its tasks.
+  const journalTask = { text: 'Call the printer', due: '2026-12-09', overdue: false, path: JOURNAL };
+  const unchecked = await dailyReviewContext(input({ tasks: [...tasks, journalTask] }), {
+    loader: new ContextLoader(vault), index: index(vault), exclusions: EXCLUSIONS, budget: BUDGET, omit: new Set([JOURNAL])
+  });
+  assert.ok(!unchecked.notes.some((note) => note.path === JOURNAL));
+  assert.doesNotMatch(unchecked.blocks[0]!.text, /Call the printer/u);
 });
 
 test('due tasks alone are enough for a daily review; a day without notes or due tasks is empty', async () => {
