@@ -4,6 +4,7 @@
 import { UNDO_WINDOW_MS } from './apply';
 import { readChangeSetRecord } from './record';
 import { readChange } from './validate';
+import { readRunReport, type RunReport } from './run-report';
 import { readWikiState, type WikiState } from './wiki-state';
 import type { ProviderUsage } from './providers/types';
 import { FOLLOW_UP_TASKS, type ChangeHint, type FollowUp } from './registry';
@@ -28,6 +29,8 @@ export interface StoredProposal {
   hints?: Record<string, ChangeHint>;
   /** Other tasks the run suggests starting (e.g. distill a capture); the proposal stays while any are left. */
   followUps?: FollowUp[];
+  /** Read-only result (docs/AI-ENGINE.md 8.6): shown and copied, never applied; the record stays until dismissed. */
+  report?: RunReport;
 }
 
 export interface StoredChangeSet {
@@ -196,16 +199,22 @@ function readStoredProposal(value: unknown, legacy: boolean): StoredProposal | n
   const usage = readProposalUsage(value.usage, legacy);
   const hints = readHints(value.hints);
   const followUps = readFollowUps(value.followUps);
-  if (!proposal.changes.length && !followUps.length) return null;
+  const report = readRunReport(value.report);
+  if (!proposal.changes.length && !followUps.length && !report) return null;
   return {
     proposal, sources, usage, ...(typeof value.todayJournal === 'string' ? { todayJournal: value.todayJournal } : {}),
-    ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {})
+    ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {}), ...(report ? { report } : {})
   };
 }
 
-/** A proposal stays while it has changes to confirm or follow-up tasks to start. */
-export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUps'>): boolean {
+/** Something to confirm or start: changes or follow-up tasks. A read-only result alone is not. */
+export function proposalActionable(stored: Pick<StoredProposal, 'proposal' | 'followUps'>): boolean {
   return stored.proposal.changes.length > 0 || (stored.followUps?.length ?? 0) > 0;
+}
+
+/** A proposal stays while it has changes to confirm, follow-up tasks to start or a result to read. */
+export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUps' | 'report'>): boolean {
+  return proposalActionable(stored) || !!stored.report;
 }
 
 function readStoredChangeSet(value: unknown): StoredChangeSet | null {

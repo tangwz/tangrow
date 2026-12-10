@@ -4,9 +4,10 @@
 import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
 import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type EnginePrompt, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
 import { leavesBlockOpen } from './markdown-edit';
+import { scopeReport, type RunReport } from './run-report';
 import { revisionOf } from './revision';
 import {
-  compactRecord, emptyRuns, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
+  compactRecord, emptyRuns, proposalActionable, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
   type EngineRuns, type ExternalBatch, type ExternalSubmission, type StoredChangeSet, type StoredProposal
 } from './runs';
 import type { ModelTier } from './providers/presets';
@@ -71,8 +72,11 @@ export class EngineRuntime {
     const stored = this.runs.proposals.find((entry) => entry.proposal.id === id);
     return stored ? clone(stored) : undefined;
   }
-  /** Proposals that can still be applied; expired ones are listed by `proposals()` only. */
-  pendingCount(): number { return this.runs.proposals.filter((entry) => !this.expired(entry)).length; }
+  /**
+   * Proposals that can still be applied or started; expired ones are listed by `proposals()` only. A read-only result
+   * has nothing to confirm, so it is not counted (docs/AI-ENGINE.md 8.6).
+   */
+  pendingCount(): number { return this.runs.proposals.filter((entry) => !this.expired(entry) && proposalActionable(entry)).length; }
   expired(entry: StoredProposal): boolean { return proposalExpired(entry.proposal, this.deps.now()); }
   changeSets(): StoredChangeSet[] { return this.runs.changeSets.map(clone).reverse(); }
   changeSet(id: string): StoredChangeSet | undefined {
@@ -249,10 +253,14 @@ export class EngineRuntime {
       catch { notes = {}; }
       // A change whose companion was rejected (a receipt without its task) goes too.
       proposal.changes = pruneNeeds(proposal.changes, notes.hints);
+      let report: RunReport | null = null;
+      try { report = scopeReport(input.task.report?.(output, input.plan), input.plan); }
+      catch { report = null; }
       const stored: StoredProposal = {
         proposal, sources: clone([...input.plan.sources]), usage,
         ...(input.todayJournal ? { todayJournal: input.todayJournal } : {}),
-        ...(notes.hints ? { hints: notes.hints } : {}), ...(notes.followUps ? { followUps: notes.followUps } : {})
+        ...(notes.hints ? { hints: notes.hints } : {}), ...(notes.followUps ? { followUps: notes.followUps } : {}),
+        ...(report ? { report } : {})
       };
       const open = proposalOpen(stored);
       if (open) this.runs.proposals.push(stored);

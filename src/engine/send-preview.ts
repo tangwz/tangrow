@@ -3,6 +3,7 @@
 // model sees by path. Notes that are not required can be unchecked; the host then selects the context again
 // without them (src/engine/launch.ts). Nothing is sent until the user confirms.
 
+import { TASK_LINES_ROLE } from './context-rules';
 import { App, Modal, Setting } from 'obsidian';
 import { translate } from '../i18n';
 import type { Locale } from '../types';
@@ -68,7 +69,8 @@ export class SendPreviewModal extends Modal {
     }
     section(t('Notes sent'), preview.notes.map((note) => ({
       text: note.title,
-      note: `${t(SENT_LABEL[note.sent])} · ${t('{tokens} tokens', { tokens: note.tokens })}${note.required ? ` · ${t('Required')}` : ''}`,
+      // Task-line notes send only some of their task lines (docs/AI-ENGINE.md 8.7–8.10), not a section.
+      note: `${t(note.role === TASK_LINES_ROLE ? 'Task lines only' : SENT_LABEL[note.sent])} · ${t('{tokens} tokens', { tokens: note.tokens })}${note.required ? ` · ${t('Required')}` : ''}`,
       warn: note.suspicious, check: { path: note.path, checked: true, required: !!note.required }
     })));
     section(t('Left out by you'), preview.omitted.map((entry) => ({ text: entry.title, check: { path: entry.path, checked: false, required: false } })));
