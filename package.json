@@ -13,7 +13,8 @@
     "test": "tsx --test tests/*.test.ts",
     "install:vault": "node scripts/install.mjs",
     "package": "node scripts/package.mjs",
-    "smoke:providers": "tsx scripts/provider-smoke.ts"
+    "smoke:providers": "tsx scripts/provider-smoke.ts",
+    "smoke:engine": "tsx scripts/engine-smoke.ts"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",
