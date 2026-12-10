@@ -45,7 +45,9 @@ export function createProvider(config: ConnectionConfig, deps: ProviderDependenc
   return new OpenAiCompatibleProvider({
     baseUrl: validateEndpoint(baseUrl), apiKey: config.apiKey, model: config.model, transport: deps.transport,
     structuredOutput: preset.structuredOutput, maxTokensField: preset.maxTokensField,
-    ...(preset.reasoning ? { reasoning: {
+    // Only listed models are known to think and to allow the larger limit; a typed-in model ID (for example an
+    // older model with a 16K output cap) keeps the plain task budget.
+    ...(preset.reasoning && preset.models.includes(config.model.trim()) ? { reasoning: {
       reserve: preset.reasoning.reserve, ...(preset.reasoning.lowEffortModels.includes(config.model.trim()) ? { effort: 'low' as const } : {})
     } } : {})
   });

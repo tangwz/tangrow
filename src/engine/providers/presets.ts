@@ -29,8 +29,8 @@ export interface ProviderPreset {
   /** Official page where the user creates an API key, as linked from the service's own docs (checked 2026-12-09). */
   keyUrl: string;
   /**
-   * Thinking models: output tokens reserved for reasoning on top of each task's budget, and the listed models that
-   * accept `reasoning_effort: "low"` (docs checked 2026-12-10). Other model IDs get the reserve only.
+   * Thinking models: output tokens reserved for reasoning on top of each task's budget, for the models in `models`
+   * only, and those that accept `reasoning_effort: "low"` (docs checked 2026-12-10). Typed-in model IDs get neither.
    */
   reasoning?: { reserve: number; lowEffortModels: readonly string[] };
 }

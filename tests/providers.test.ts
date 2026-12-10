@@ -112,11 +112,13 @@ test('thinking models get room for reasoning on top of the task budget, and low 
   const cases: Array<[ProviderConfig, string, number, string | undefined]> = [
     [{ preset: 'deepseek', baseUrl: '', model: 'deepseek-v4-pro', apiKey: 'k' }, 'max_tokens', 16500, 'low'],
     [{ preset: 'deepseek', baseUrl: '', model: 'deepseek-flash', apiKey: 'k' }, 'max_tokens', 16500, 'low'],
-    // A model ID the preset does not list keeps the reserve but gets no effort parameter it might reject.
-    [{ preset: 'deepseek', baseUrl: '', model: 'deepseek-v5-preview', apiKey: 'k' }, 'max_tokens', 16500, undefined],
+    // A model ID the preset does not list may have a small output cap and may reject the effort parameter: neither is sent.
+    [{ preset: 'deepseek', baseUrl: '', model: 'deepseek-v5-preview', apiKey: 'k' }, 'max_tokens', 500, undefined],
+    [{ preset: 'openai', baseUrl: '', model: 'gpt-4o-mini', apiKey: 'k' }, 'max_completion_tokens', 500, undefined],
     [{ preset: 'kimi', baseUrl: '', model: 'kimi-k3.1-pro', apiKey: 'k' }, 'max_completion_tokens', 16500, 'low'],
     [{ preset: 'glm', baseUrl: '', model: 'glm-5.3-flash', apiKey: 'k' }, 'max_tokens', 16500, 'low'],
-    [{ preset: 'glm', baseUrl: '', model: 'glm-4.5-air', apiKey: 'k' }, 'max_tokens', 16500, undefined],
+    [{ preset: 'glm', baseUrl: '', model: 'glm-5.4', apiKey: 'k' }, 'max_tokens', 16500, 'low'],
+    [{ preset: 'glm', baseUrl: '', model: 'glm-4.5-air', apiKey: 'k' }, 'max_tokens', 500, undefined],
     [{ preset: 'qwen', baseUrl: '', model: 'qwen4-max', apiKey: 'k' }, 'max_tokens', 500, undefined],
     [{ preset: 'custom', baseUrl: 'https://api.example.com/v1', model: 'm', apiKey: 'k' }, 'max_tokens', 500, undefined]
   ];
