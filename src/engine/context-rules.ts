@@ -293,9 +293,12 @@ export function taskDate(text: string, marker: 'due' | 'done'): string | null {
 
 function checkbox(line: TaskLine): string { return `- [${line.status}] ${line.text}`; }
 
-/** A note sent as the task lines `pick` keeps, capped; extraction runs on the content read for this selection. */
+/**
+ * A note sent as the task lines `format` keeps, capped; extraction runs on the content read for this selection. A
+ * note with no matching lines is left out. It is one row in the send preview, so unchecking it sends none of its lines.
+ */
 function taskLinesRequest(path: string, priority: number, format: (note: LoadedNote) => string): NoteRequest {
-  return { path: normalizePath(path), role: TASK_LINES_ROLE, priority, send: 'section', extractSection: format };
+  return { path: normalizePath(path), role: TASK_LINES_ROLE, priority, send: 'section', extractSection: format, skipEmpty: true };
 }
 
 function capLines(lines: readonly string[], limit = TASK_LINES_PER_NOTE): string {
@@ -351,7 +354,9 @@ export async function periodicReviewContext(input: PeriodicReviewInput, deps: Co
   if (input.previous) notes.push({ path: input.previous, role: 'previous-period-note', priority: 50, send: 'excerpt', excerptChars: 800 });
   input.captures.slice(0, limits.captures).forEach((path, rank) => notes.push({ path, role: 'new-capture', priority: 60 - rank * 0.01, send: 'excerpt', excerptChars: 300 }));
   input.cards.slice(0, limits.cards).forEach((path, rank) => notes.push({ path, role: 'new-card', priority: 55 - rank * 0.01, send: 'excerpt', excerptChars: 300 }));
-  input.taskNotes.slice(0, limits.taskNotes).forEach((path, rank) => notes.push(taskLinesRequest(path, 70 - rank * 0.01, (loaded) => capLines(
+  // A note already sent in another role keeps that role: merging would replace its excerpt with task lines only.
+  const requested = new Set(notes.map((request) => normalizePath(request.path)));
+  input.taskNotes.filter((path) => !requested.has(normalizePath(path))).slice(0, limits.taskNotes).forEach((path, rank) => notes.push(taskLinesRequest(path, 70 - rank * 0.01, (loaded) => capLines(
     taskLines(loaded.body).filter((line) => {
       if (openTask(line)) { const due = taskDate(line.text, 'due'); return due !== null && due <= input.end; }
       const done = doneTask(line) ? taskDate(line.text, 'done') : null;
@@ -390,7 +395,7 @@ export function taskLineId(note: number, line: number): string { return `t${note
 export async function taskReviewContext(input: TaskReviewInput, deps: ContextDeps): Promise<ContextSelection> {
   const notes = input.notes.slice(0, TASK_REVIEW_NOTES).map((entry, index) => taskLinesRequest(entry.path, 100 - index * 0.01, (loaded) => {
     const lines = taskLines(loaded.body).filter(openTask).map((line) => `[${taskLineId(index + 1, line.line)}] ${checkbox(line)}`);
-    return `${entry.modified ? `(note last edited ${entry.modified})\n` : ''}${capLines(lines)}`;
+    return lines.length ? `${entry.modified ? `(note last edited ${entry.modified})\n` : ''}${capLines(lines)}` : '';
   }));
   return selectContext({
     taskId: 'task-review', taskVersion: input.taskVersion, allowedChanges: [], createFolders: [], notes,

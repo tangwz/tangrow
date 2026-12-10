@@ -3,7 +3,7 @@
 // the task overview with a link to the project note, or to the end of the project note when there is no overview.
 
 import { renderContextData, type ContextSelection } from '../context';
-import { taskLines } from '../context-rules';
+import { linksTo, taskLines } from '../context-rules';
 import type { TaskSpec } from '../registry';
 import { normalizePath } from '../validate';
 import { projectDataDescription } from './project-brief';
@@ -24,26 +24,43 @@ export interface ProjectPlanOptions {
   overview: string | null;
 }
 
-/** One line of plain task text: no checkbox, links, comments or markers that would change what the line is. */
+/** Tasks plugin date markers (due, scheduled, start, created, done, cancelled) with their dates. */
+const DATE_MARKERS = /[📅⏳🛫➕✅❌]\uFE0F?\s*\d{4}-\d{2}-\d{2}/gu;
+
+/**
+ * One line of plain task text: no checkbox, links, comments, dates or markers that would change what the line is.
+ * Comments go with their content, links keep their visible text.
+ */
 export function planTaskText(value: unknown): string {
-  const text = oneLine(value, TASK_TEXT_LIMIT * 2)
+  const text = (typeof value === 'string' ? value : '')
+    .replace(/<!--[\s\S]*?(?:-->|$)/gu, ' ')
+    .replace(/%%[\s\S]*?(?:%%|$)/gu, ' ');
+  const line = oneLine(text, TASK_TEXT_LIMIT * 2)
     .replace(/^(?:[-*+]\s+)?\[.\]\s+/u, '')
     .replace(/!?\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/gu, (_match, target: string, alias?: string) => (alias ?? target).trim())
     .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, '$1')
-    .replace(/<!--|-->|\[\[|\]\]|%%/gu, ' ')
+    .replace(DATE_MARKERS, ' ')
+    .replace(/\[\[|\]\]/gu, ' ')
     .replace(/\s+/gu, ' ').trim();
-  return Array.from(text).slice(0, TASK_TEXT_LIMIT).join('').trim();
+  return Array.from(line).slice(0, TASK_TEXT_LIMIT).join('').trim();
 }
 
-function comparable(text: string): string {
-  return planTaskText(text).replace(/[📅⏳🛫➕✅❌]️?\s*\d{4}-\d{2}-\d{2}/gu, '').replace(/\s+/gu, ' ').trim().toLowerCase();
+/**
+ * How two tasks are compared: plain text without dates, case or links to the project itself, so an overview line
+ * `Book the venue [[Launch]]` and a proposed `Book the venue` are the same task.
+ */
+function comparable(text: string, project: string): string {
+  const own = text
+    .replace(/!?\[\[[^\]]*\]\]/gu, (link) => linksTo(link, project) ? ' ' : link)
+    .replace(/!?\[[^\]]*\]\([^)]*\)/gu, (link) => linksTo(link, project) ? ' ' : link);
+  return planTaskText(own).toLowerCase();
 }
 
 export function createProjectPlanTask(options: ProjectPlanOptions): TaskSpec<ProjectPlanOutput> {
   const project = normalizePath(options.project.path);
   const overview = options.overview ? normalizePath(options.overview) : null;
   // Tasks the project already has, in any note that was sent: a proposal never repeats one of them.
-  const existing = new Set(options.selection.notes.flatMap((note) => taskLines(note.text).map((line) => comparable(line.text))).filter(Boolean));
+  const existing = new Set(options.selection.notes.flatMap((note) => taskLines(note.text).map((line) => comparable(line.text, project))).filter(Boolean));
   return {
     id: 'project-plan',
     version: PROJECT_PLAN_VERSION,
@@ -92,7 +109,7 @@ export function createProjectPlanTask(options: ProjectPlanOptions): TaskSpec<Pro
       for (const task of Array.isArray(output?.tasks) ? output.tasks : []) {
         if (changes.length >= MAX_PLAN_TASKS || !task || typeof task !== 'object') continue;
         const text = planTaskText(task.text);
-        const key = comparable(text);
+        const key = comparable(text, project);
         if (!text || !key || seen.has(key)) continue;
         seen.add(key);
         changes.push({

@@ -55,6 +55,7 @@ interface TestPlugin extends MockPlugin {
   getAgentContract(): ReturnType<typeof import('../src/engine/agent-contract')['buildAgentContract']>;
   exportAgentContract(): Promise<string>;
   updateFolderSetting(key: import('../src/folders').FolderSettingKey, path: string): Promise<void>;
+  organize(task: string, path: string | null, options?: object): Promise<{ state: string; proposalId: string | null }>;
 }
 interface TestAiPanel {
   mount(container: Element): void;
@@ -1133,6 +1134,7 @@ function panelHost(options: { ready?: boolean; note?: Record<string, string> | n
     },
     captureText: async (text: string) => { calls.push(['capture', text]); return '00-Inbox/New capture.md'; },
     openEngineReview: async (id?: string) => { calls.push(['review', id]); },
+    openNote: async (path: string) => { calls.push(['open', path]); },
     openBase: async () => undefined,
     action: async (id: string) => { calls.push(['action', id]); },
     agentStatus: () => 'missing', agentRun: () => null, agentBusy: () => false,
@@ -1515,4 +1517,134 @@ test('the action catalogue covers every Claudian workflow it replaces, and only 
   assert.equal(remainingWorkflows(WORKFLOWS, new Set()).length, WORKFLOWS.length);
   const { READ_ONLY_TASKS } = await import('../src/engine/actions');
   assert.deepEqual([...READ_ONLY_TASKS].sort(), ['project-brief', 'task-review']);
+});
+
+// E5 organizing tasks through the real plugin (docs/AI-ENGINE.md 8.6–8.10) -----------------------------------------
+
+function localDay(offset = 0): string {
+  const at = new Date(Date.now() + offset * 86_400_000);
+  return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
+}
+/** Seeds a note and reports it changed, as Obsidian does once it indexes a new file. */
+function seed(app: MockApp, path: string, text: string): MockFile {
+  const file = app.vault.seedFile(path, text);
+  app.metadataCache.trigger('changed', file);
+  return file;
+}
+async function organizingPlugin(t: import('node:test').TestContext, omit: string[] = []) {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-e5-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const previews: string[][] = [];
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', function (this: { preview?: { notes: { path: string }[] } }) {
+    previews.push(this.preview?.notes.map((note) => note.path) ?? []);
+    return Promise.resolve<PreviewAnswer>({ send: true, omit: new Set(omit) });
+  });
+  const prompts: SentPrompt[] = [];
+  let reply: unknown = {};
+  useRunner(plugin, async (_config, prompt) => { prompts.push(prompt); return JSON.stringify(reply); });
+  return { plugin, app, prompts, previews, reply: (value: unknown) => { reply = value; } };
+}
+
+test('the weekly review proposes to create a missing weekly note and never sends task lines of an unchecked note', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t, ['Notes/Errands.md']);
+  const overview = plugin.settings.taskOverviewPath;
+  seed(app, overview, `# Tasks\n\n- [ ] Send the flyers 📅 ${localDay()}\n- [ ] Someday maybe\n`);
+  seed(app, 'Notes/Errands.md', `# Errands\n\n- [ ] Secret errand 📅 ${localDay()}\n`);
+  reply({ review: '## Week\n- Sent the flyers.', reason: 'From the task lines.', confidence: 'high' });
+  const before = app.vault.getMarkdownFiles().length;
+  const outcome = await plugin.organize('weekly-review', null);
+  assert.equal(outcome.state, 'proposal');
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0]!.user.includes('Send the flyers'));
+  assert.ok(!prompts[0]!.user.includes('Someday maybe'), 'undated open tasks are not part of a week');
+  assert.ok(!prompts[0]!.user.includes('Secret errand'), 'an unchecked note sends none of its task lines');
+  const stored = plugin.engine.proposal(outcome.proposalId!)!;
+  const [note, review] = stored.proposal.changes;
+  assert.equal(note?.kind, 'create-note');
+  assert.ok(note!.target.startsWith(`${plugin.settings.journalFolder}/`), note!.target);
+  assert.deepEqual([review?.kind, review?.target, (review as { heading?: string }).heading, review?.requires], ['append-section', note!.target, 'Weekly review', [note!.id]]);
+  assert.equal(stored.todayJournal, note!.target);
+  assert.equal(app.vault.getMarkdownFiles().length, before, 'nothing is created before the user confirms');
+  // A reply with nothing to write keeps no proposal.
+  reply({ review: '' });
+  assert.deepEqual(await plugin.organize('weekly-review', null), { state: 'empty', proposalId: null });
+});
+
+test('reviewing open tasks keeps a read-only result, sends no lines of unchecked notes and reports an empty vault', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t, ['Notes/Private errands.md']);
+  await assert.rejects(plugin.organize('task-review', null), /There are no open tasks to review\./u);
+  const overview = plugin.settings.taskOverviewPath;
+  seed(app, overview, '# Tasks\n\nProse that never goes out.\n\n- [ ] Renew the passport\n- [x] Done\n');
+  seed(app, 'Notes/Private errands.md', '- [ ] Secret errand\n');
+  reply({ today: [{ tasks: ['t1-5'], reason: 'It takes ten minutes.' }], decide: [{ tasks: ['t2-1'], reason: 'Not sent.' }], drop: [] });
+  const outcome = await plugin.organize('task-review', null);
+  assert.equal(outcome.state, 'proposal');
+  assert.ok(prompts[0]!.user.includes('[t1-5] - [ ] Renew the passport'));
+  assert.ok(!prompts[0]!.user.includes('Prose that never goes out') && !prompts[0]!.user.includes('Secret errand'));
+  const stored = plugin.engine.proposal(outcome.proposalId!)!;
+  assert.deepEqual(stored.proposal.changes, []);
+  assert.deepEqual(stored.report, { sections: [{ id: 'today', items: [{ text: 'Renew the passport', reason: 'It takes ten minutes.', notes: [overview] }] }] });
+  assert.equal(plugin.engine.pendingCount(), 0, 'a result is not waiting for confirmation');
+  assert.equal(content(app, overview), '# Tasks\n\nProse that never goes out.\n\n- [ ] Renew the passport\n- [x] Done\n');
+});
+
+test('project tasks run on the open note\'s project: a read-only brief and a plan that adds accepted tasks to the overview', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t);
+  const overview = plugin.settings.taskOverviewPath;
+  seed(app, '20-Project/Launch/Launch.md', '---\ntangrow_kind: project\n---\n# Launch\n\nGoal: ship the beta.\n');
+  const member = seed(app, '20-Project/Launch/Venue options.md', '# Venue options\n\nThe hall or the café.\n');
+  seed(app, overview, '# Tasks\n\n- [ ] Book the venue [[Launch]]\n- [ ] Buy milk\n');
+  seed(app, 'Notes/Loose.md', '# Loose\n');
+  // Obsidian resolves the project link the plan adds; the mock cache resolves full paths only.
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => app.vault.getAbstractFileByPath(`${link.replace(/\.md$/u, '')}.md`) as MockFile | null);
+  await assert.rejects(plugin.organize('project-brief', null), /Open a note in a project first\./u);
+  await assert.rejects(plugin.organize('project-brief', 'Notes/Loose.md'), /This note does not belong to a project\./u);
+  reply({ goal: [{ text: 'Ship the beta.', notes: ['20-Project/Launch/Launch.md'] }], status: [], stuck: [{ text: 'The venue is open.', notes: [member.path] }], next: [] });
+  const brief = await plugin.organize('project-brief', member.path);
+  assert.ok(prompts[0]!.user.includes('Goal: ship the beta.') && prompts[0]!.user.includes('Book the venue') && !prompts[0]!.user.includes('Buy milk'));
+  const report = plugin.engine.proposal(brief.proposalId!)!.report!;
+  assert.deepEqual(report.sections.map((section) => section.id), ['goal', 'stuck']);
+  reply({ tasks: [{ text: 'Book the venue', reason: 'Already there.', confidence: 'high' }, { text: 'Ask the hall for dates', reason: 'The venue is open.', confidence: 'high' }] });
+  const plan = await plugin.organize('project-plan', member.path);
+  const stored = plugin.engine.proposal(plan.proposalId!)!;
+  assert.deepEqual(stored.proposal.changes.map((change) => [change.kind, change.target, (change as { text?: string }).text]), [
+    ['add-task', overview, 'Ask the hall for dates [[20-Project/Launch/Launch|Launch]]']
+  ]);
+  await plugin.engine.apply(plan.proposalId!, new Set(stored.proposal.changes.map((change) => change.id)));
+  assert.match(content(app, overview), /^# Tasks\n\n- \[ \] Book the venue \[\[Launch\]\]\n- \[ \] Buy milk\n- \[ \] Ask the hall for dates \[\[20-Project\/Launch\/Launch\|Launch\]\] <!-- tangrow:change:[^>]+ -->\n$/u);
+});
+
+test('a read-only result shows in the panel with its notes, copies as Markdown and can be dismissed', async (t) => {
+  const { host, calls, setOrganize } = panelHost({ note: null, tasks: ['task-review'] });
+  let stored: Record<string, unknown> | undefined = {
+    proposal: { id: 'r1', taskId: 'task-review', changes: [], createdAt: '2026-12-10T00:00:00Z' }, sources: [{ path: '10-Life/Tasks.md' }], usage: null,
+    report: { sections: [{ id: 'today', items: [{ text: 'Renew the passport', reason: 'It takes ten minutes.', notes: ['10-Life/Tasks.md'] }] }, { id: 'drop', items: [{ text: 'Learn the harp', notes: [] }] }] }
+  };
+  Object.assign(host.engine, {
+    proposal: (id: string) => stored && (stored.proposal as { id: string }).id === id ? stored : undefined,
+    dismiss: async (id: string) => { calls.push(['dismiss', id]); stored = undefined; }
+  });
+  setOrganize(async () => ({ state: 'proposal', proposalId: 'r1' }));
+  const written: string[] = [];
+  const clipboard = Object.getOwnPropertyDescriptor(globalThis.navigator, 'clipboard');
+  Object.defineProperty(globalThis.navigator, 'clipboard', { value: { writeText: async (text: string) => { written.push(text); } }, configurable: true });
+  t.after(() => { if (clipboard) Object.defineProperty(globalThis.navigator, 'clipboard', clipboard); else delete (globalThis.navigator as unknown as { clipboard?: unknown }).clipboard; });
+  const { root, panel } = mountPanel(host);
+  byLabel(root, 'Review open tasks · Finds stale and duplicate tasks and suggests what to do today. Changes nothing.')!.dispatchEvent(new Event('click'));
+  await flush();
+  await flush();
+  const shown = texts(root);
+  for (const text of ['Do today', 'Renew the passport', 'It takes ten minutes.', 'Can be dropped', 'Learn the harp', 'Read-only: nothing in your notes was changed.']) assert.ok(shown.includes(text), text);
+  assert.ok(!shown.includes('Apply checked'));
+  await click(root, 'Tasks');
+  assert.deepEqual(calls.at(-1), ['open', '10-Life/Tasks.md']);
+  await click(root, 'Copy as Markdown');
+  assert.deepEqual(written, ['## Open task review\n\n### Do today\n\n- Renew the passport — It takes ten minutes. [[10-Life/Tasks|Tasks]]\n\n### Can be dropped\n\n- Learn the harp\n']);
+  await click(root, 'Dismiss');
+  assert.deepEqual(calls.at(-1), ['dismiss', 'r1']);
+  assert.ok(!texts(root).includes('Renew the passport'));
+  panel.destroy();
 });

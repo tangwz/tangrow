@@ -1298,7 +1298,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       taskVersion: PERIODIC_REVIEW_VERSION, period, start: interval.start, end: interval.end, today, title: interval.title,
       note: { path: note, exists: Boolean(existing) },
       previous: previousPath !== note && this.app.vault.getAbstractFileByPath(previousPath) instanceof TFile ? previousPath : null,
-      journals, captures, cards, taskNotes: this.taskNotePaths(true)
+      journals, captures, cards, taskNotes: this.taskNotePaths({ dueBy: interval.end, doneSince: startMs })
     };
     return {
       select: (deps) => periodicReviewContext(input, { ...deps, budget: PERIODIC_REVIEW_BUDGETS[period] }),
@@ -1308,14 +1308,22 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     };
   }
   /**
-   * Notes with open tasks (from the task index), and with `done` also notes with checked tasks; the task overview
-   * first, then by how many tasks they hold.
+   * Notes with open tasks (from the task index), the task overview first, then by how many tasks they hold. For a
+   * periodic review only open tasks due by `dueBy` count, plus checked tasks in notes edited since `doneSince` (a task
+   * marked done in the period changed its note); the context sends only the lines that fall in the period.
    */
-  private taskNotePaths(done: boolean): string[] {
+  private taskNotePaths(period?: { dueBy: string; doneSince: number }): string[] {
     const counts = new Map<string, number>();
-    for (const task of this.snapshot().tasks) if (!task.done) counts.set(task.path, (counts.get(task.path) ?? 0) + 1);
-    if (done) {
+    for (const task of this.snapshot().tasks) {
+      if (task.done) continue;
+      // A label still being read may hold a due date; the context reads the note and keeps only the lines in the period.
+      const due = period && !task.labelPending ? parseTaskDisplay(task.text).due : null;
+      if (period && !task.labelPending && (!due || due.toISOString().slice(0, 10) > period.dueBy)) continue;
+      counts.set(task.path, (counts.get(task.path) ?? 0) + 1);
+    }
+    if (period) {
       for (const file of this.app.vault.getMarkdownFiles()) {
+        if (file.stat.mtime < period.doneSince) continue;
         const checked = (this.app.metadataCache.getFileCache(file)?.listItems ?? []).filter((item) => item.task === 'x' || item.task === 'X').length;
         if (checked) counts.set(file.path, (counts.get(file.path) ?? 0) + checked);
       }
@@ -1325,7 +1333,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   /** Review open tasks (8.8): each note with open tasks sends only those lines and its last edit day. */
   private prepareTaskReview(): PreparedRun {
-    const paths = this.taskNotePaths(false).slice(0, TASK_REVIEW_NOTES);
+    const paths = this.taskNotePaths().slice(0, TASK_REVIEW_NOTES);
     if (!paths.length) throw new Error('There are no open tasks to review.');
     const notes = paths.map((path) => {
       const file = this.app.vault.getAbstractFileByPath(path);
