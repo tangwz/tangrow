@@ -34,6 +34,8 @@ interface PanelRun {
   started: number;
   /** Start of the current request; unset while a dialog waits for the user. */
   generating?: number;
+  /** Items the last undo left alone because they were edited after writing. */
+  undoSkipped?: number;
   /** Generation time of earlier requests in this run (the wiki batch makes several), without time spent in dialogs. */
   spent?: number;
   ended?: number;
@@ -240,7 +242,12 @@ export class AiPanel {
     const stored = engine.proposal(id);
     const box = block.createDiv({ cls: 'tangrow-ai-proposal' });
     if (run.state === 'applied') this.renderApplied(box, run);
-    if (run.state === 'undone') box.createDiv({ cls: 'tangrow-ai-applied', text: this.t('Undone. The notes are back as they were.') });
+    if (run.state === 'undone') {
+      // Items edited after they were written are left alone by undo; say so instead of claiming a full restore.
+      box.createDiv({ cls: 'tangrow-ai-applied', text: run.undoSkipped
+        ? this.t('Undone, except {count} edited after writing (left as they are).', { count: run.undoSkipped })
+        : this.t('Undone. The notes are back as they were.') });
+    }
     if (!stored) {
       if (run.state === 'proposal') this.ui.paragraph(box, 'This proposal was handled elsewhere.');
       return;
@@ -308,7 +315,8 @@ export class AiPanel {
     const entry = run.changeSetId ? engine.changeSet(run.changeSetId) : undefined;
     if (entry && engine.undoable(entry)) {
       this.ui.button(row, 'Undo', async () => {
-        await engine.undo(entry.record.id);
+        const summary = await engine.undo(entry.record.id);
+        run.undoSkipped = summary.skipped.length;
         run.state = 'undone';
         run.changeSetId = undefined;
         run.applied = undefined;
