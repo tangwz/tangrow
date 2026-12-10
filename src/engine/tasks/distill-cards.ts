@@ -83,7 +83,8 @@ export function createDistillCardsTask(options: DistillCardsOptions): TaskSpec<D
           tangrow_kind: 'card', tangrow_stage: 'seed', tangrow_origin: 'ai', created: options.now,
           tangrow_sources: [noteLink(source, sourceTitle)]
         },
-        body: `${body}\n`, reason: oneLine(card.reason, 400), sources: [source],
+        // Connected cards are sources too: an edit to one before applying pauses the card whose rationale it informed.
+        body: `${body}\n`, reason: oneLine(card.reason, 400), sources: [source, ...linked],
         // A possible duplicate never starts checked (section 6, item 8: the tier decides, confidence only lowers it).
         confidence: duplicates.has(id) ? 'low' : readConfidence(card.confidence)
       });

@@ -146,6 +146,7 @@ test('distill-cards keeps connections to context cards only and flags possible d
   assert.ok(connected!.body.includes('## 关联\n\n- [[50-Zettel/Idempotent writes|Idempotent writes]] — 支撑：Same mechanism.'));
   assert.ok(!connected!.body.includes('Secret') && !connected!.body.includes('Ghost.md'));
   assert.ok(connected!.body.includes('See Ghost note and Idempotent writes.'), 'links in the draft become plain text');
+  assert.deepEqual(connected!.sources, [CAPTURE, '50-Zettel/Idempotent writes.md'], 'a connected card is a source, so editing it pauses the new card');
   const notes = scopeNotes(task.annotate!(output, selection.plan, proposal.changes), selection.plan, proposal.changes);
   assert.deepEqual(notes.hints, { 'card-1': { duplicateOf: ['50-Zettel/Stable operation ids.md'] } });
 });
