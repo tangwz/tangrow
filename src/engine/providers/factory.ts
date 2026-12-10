@@ -44,6 +44,9 @@ export function createProvider(config: ConnectionConfig, deps: ProviderDependenc
   }
   return new OpenAiCompatibleProvider({
     baseUrl: validateEndpoint(baseUrl), apiKey: config.apiKey, model: config.model, transport: deps.transport,
-    structuredOutput: preset.structuredOutput, maxTokensField: preset.maxTokensField
+    structuredOutput: preset.structuredOutput, maxTokensField: preset.maxTokensField,
+    ...(preset.reasoning ? { reasoning: {
+      reserve: preset.reasoning.reserve, ...(preset.reasoning.lowEffortModels.includes(config.model.trim()) ? { effort: 'low' as const } : {})
+    } } : {})
   });
 }

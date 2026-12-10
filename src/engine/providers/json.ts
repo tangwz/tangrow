@@ -5,7 +5,8 @@ import { ProviderError } from './types';
  * object, which some OpenAI-compatible models add in JSON mode. Schema validation stays with the engine.
  */
 export function parseJsonReply(text: string): unknown {
-  const trimmed = text.trim();
+  // Some hosted open models put their reasoning in the content, wrapped in a leading <think> block.
+  const trimmed = text.trim().replace(/^<think>[\s\S]*?<\/think>/u, '').trim();
   if (!trimmed) throw new ProviderError('invalid-output', 'The assistant returned an empty reply. Try again.');
   try { return JSON.parse(trimmed); } catch { /* Try the outermost object below. */ }
   const start = trimmed.indexOf('{');

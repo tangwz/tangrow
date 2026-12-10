@@ -29,6 +29,11 @@ export interface OpenAiCompatibleOptions {
   structuredOutput?: StructuredOutputMode;
   /** OpenAI's current models take `max_completion_tokens`; most compatible services take `max_tokens`. */
   maxTokensField?: 'max_tokens' | 'max_completion_tokens';
+  /**
+   * Thinking models count their reasoning against the output limit, so the request adds `reserve` tokens on top of
+   * the task's own budget (a cap, not a charge). `effort` is sent as `reasoning_effort` where the service documents it.
+   */
+  reasoning?: { reserve: number; effort?: 'low' };
 }
 
 const INVALID_ENDPOINT = 'Use the https:// address of a hosted model service. Models on this device or the local network are not supported.';
@@ -69,8 +74,20 @@ function jsonObjectInstructions(schema: JsonSchema): string {
 }
 
 interface ChatCompletion {
-  choices?: { message?: { content?: unknown; refusal?: unknown }; finish_reason?: unknown }[];
-  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
+  choices?: { message?: { content?: unknown; refusal?: unknown; reasoning_content?: unknown }; finish_reason?: unknown }[];
+  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; completion_tokens_details?: { reasoning_tokens?: unknown } };
+}
+
+const CUT_OFF = 'The reply was cut off because it was too long. Try a shorter passage.';
+const REASONING_CUT_OFF = 'The model used up its output limit while reasoning, before it answered. Try again, or choose the fast model in Tangrow settings.';
+
+/** A reply cut off at the limit mostly while thinking: no answer text yet, or reasoning took at least half of the output. */
+function reasoningUsedLimit(completion: ChatCompletion | null, content: string): boolean {
+  const message = completion?.choices?.[0]?.message;
+  const reasoning = completion?.usage?.completion_tokens_details?.reasoning_tokens;
+  const output = completion?.usage?.completion_tokens;
+  if (typeof reasoning === 'number' && typeof output === 'number' && output > 0 && reasoning * 2 >= output) return true;
+  return !content.trim() && typeof message?.reasoning_content === 'string' && message.reasoning_content.trim() !== '';
 }
 
 function errorMessage(text: string): string {
@@ -147,8 +164,9 @@ export class OpenAiCompatibleProvider implements Provider {
     if (choice || counts) req.onUsage?.(usage);
     if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
     if (typeof choice?.message?.refusal === 'string' && choice.message.refusal) throw new ProviderError('invalid-output', 'The assistant declined this request.');
-    if (choice?.finish_reason === 'length') throw new ProviderError('invalid-output', 'The reply was cut off because it was too long. Try a shorter passage.');
+    // Reasoning (`reasoning_content`) is never part of the answer; only `content` is parsed.
     const content = typeof choice?.message?.content === 'string' ? choice.message.content : '';
+    if (choice?.finish_reason === 'length') throw new ProviderError('invalid-output', reasoningUsedLimit(completion, content) ? REASONING_CUT_OFF : CUT_OFF);
     req.onProgress?.(content.length);
     return { json: parseJsonReply(content), usage };
   }
@@ -158,7 +176,8 @@ export class OpenAiCompatibleProvider implements Provider {
     const body = {
       model: this.options.model,
       messages: [{ role: 'system', content: system }, ...req.messages.map(({ role, content }) => ({ role, content }))],
-      [this.options.maxTokensField ?? 'max_tokens']: req.maxTokens,
+      [this.options.maxTokensField ?? 'max_tokens']: req.maxTokens + (this.options.reasoning?.reserve ?? 0),
+      ...(this.options.reasoning?.effort ? { reasoning_effort: this.options.reasoning.effort } : {}),
       stream: false,
       response_format: mode === 'json_schema'
         ? { type: 'json_schema', json_schema: { name: 'tangrow_output', strict: true, schema: req.schema } }

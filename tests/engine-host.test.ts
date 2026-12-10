@@ -14,6 +14,7 @@ import { revisionOf } from '../src/engine/revision';
 import { formatManagedBlock, readManagedBlock } from '../src/engine/managed-block';
 import { PROPOSAL_TTL_MS } from '../src/engine/runs';
 import type { Provider } from '../src/engine/providers/types';
+import { createProvider } from '../src/engine/providers/factory';
 import type { ChangeSetRecord, Proposal } from '../src/engine/types';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -442,6 +443,22 @@ test('unsuccessful runs save reported usage exactly once, including a response r
   assert.deepEqual(runtime.usage(), { runs: 1, input: null, output: null, costUsd: null, unknownRuns: 1 });
   assert.deepEqual(runtime.proposals(), []);
   assert.equal(deps.saves, 3, 'invalid result, clear, and late report each save once');
+});
+
+test('a DeepSeek reply cut off while reasoning still counts its billed tokens in the usage history', async () => {
+  const { app, host } = setup();
+  const { runtime } = runtimeFor(host);
+  app.vault.seedFile('Notes/Idea.md', '# Idea\n');
+  const context = await harness.selectEchoContext(host, 'Notes/Idea.md', JOURNAL, () => ({ fields: {}, body: '' }));
+  // Excerpt of a recorded deepseek-v4-pro reply (engine smoke): no answer, the reasoning used the whole limit.
+  const reply = JSON.stringify({
+    choices: [{ index: 0, message: { role: 'assistant', content: '', reasoning_content: 'We need answer JSON only…' }, finish_reason: 'length' }],
+    usage: { prompt_tokens: 1281, completion_tokens: 2500, completion_tokens_details: { reasoning_tokens: 2500 } }
+  });
+  const provider = createProvider({ preset: 'deepseek', baseUrl: '', model: 'deepseek-v4-pro', apiKey: 'test-key' }, { transport: async () => ({ status: 200, text: reply }) });
+  await assert.rejects(runtime.run({ task: harness.createEchoTask(context), plan: context.plan, provider }), /used up its output limit while reasoning/u);
+  await runtime.whenIdle();
+  assert.deepEqual(runtime.usage(), { runs: 1, input: 1281, output: 2500, costUsd: null, unknownRuns: 0 });
 });
 
 test('an apply interrupted after a write resumes on startup without duplicates or a model call', async () => {

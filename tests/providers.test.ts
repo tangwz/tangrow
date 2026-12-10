@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { AnthropicProvider } from '../src/engine/providers/anthropic';
-import { createProvider } from '../src/engine/providers/factory';
+import { createProvider, type ProviderConfig } from '../src/engine/providers/factory';
 import { OpenAiCompatibleProvider, rejectsJsonSchema, validateEndpoint, type HttpRequest, type HttpResponse, type OpenAiCompatibleOptions } from '../src/engine/providers/openai-compatible';
 import { PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecretId, readProviderModel } from '../src/engine/providers/presets';
 import { ProviderError, type GenerateRequest, type ProviderErrorCode, type ProviderUsage } from '../src/engine/providers/types';
@@ -103,8 +103,65 @@ test('an OpenAI-compatible request posts one chat completion with the schema and
 test('OpenAI uses max_completion_tokens', async () => {
   const openai = stubTransport(completion(JSON.stringify(answer)));
   await createProvider({ preset: 'openai', baseUrl: '', model: 'gpt-5.5', apiKey: 'test-key' }, { transport: openai.transport }).generate(request());
-  assert.equal(openai.body(0).max_completion_tokens, 500);
+  assert.equal(openai.body(0).max_completion_tokens, 500 + 16000, 'reasoning counts against the limit, so room is reserved for it');
   assert.equal('max_tokens' in openai.body(0), false);
+  assert.equal('reasoning_effort' in openai.body(0), false);
+});
+
+test('thinking models get room for reasoning on top of the task budget, and low effort where the service documents it', async () => {
+  const cases: Array<[ProviderConfig, string, number, string | undefined]> = [
+    [{ preset: 'deepseek', baseUrl: '', model: 'deepseek-v4-pro', apiKey: 'k' }, 'max_tokens', 16500, 'low'],
+    [{ preset: 'deepseek', baseUrl: '', model: 'deepseek-flash', apiKey: 'k' }, 'max_tokens', 16500, 'low'],
+    // A model ID the preset does not list keeps the reserve but gets no effort parameter it might reject.
+    [{ preset: 'deepseek', baseUrl: '', model: 'deepseek-v5-preview', apiKey: 'k' }, 'max_tokens', 16500, undefined],
+    [{ preset: 'kimi', baseUrl: '', model: 'kimi-k3.1-pro', apiKey: 'k' }, 'max_completion_tokens', 16500, 'low'],
+    [{ preset: 'glm', baseUrl: '', model: 'glm-5.3-flash', apiKey: 'k' }, 'max_tokens', 16500, 'low'],
+    [{ preset: 'glm', baseUrl: '', model: 'glm-4.5-air', apiKey: 'k' }, 'max_tokens', 16500, undefined],
+    [{ preset: 'qwen', baseUrl: '', model: 'qwen4-max', apiKey: 'k' }, 'max_tokens', 500, undefined],
+    [{ preset: 'custom', baseUrl: 'https://api.example.com/v1', model: 'm', apiKey: 'k' }, 'max_tokens', 500, undefined]
+  ];
+  for (const [config, field, limit, effort] of cases) {
+    const stub = stubTransport(completion(JSON.stringify(answer)));
+    await createProvider(config, { transport: stub.transport }).generate(request());
+    const body = stub.body(0);
+    assert.equal(body[field], limit, `${config.preset}/${config.model}`);
+    assert.equal(body.reasoning_effort, effort, `${config.preset}/${config.model}`);
+  }
+});
+
+// Excerpt of a recorded deepseek-v4-pro reply (engine smoke, connect-card): the reasoning used the whole limit.
+const REASONING_ONLY = {
+  status: 200,
+  text: JSON.stringify({
+    id: 'x', object: 'chat.completion', model: 'deepseek-v4-pro',
+    choices: [{ index: 0, message: { role: 'assistant', content: '', reasoning_content: 'We need answer JSON only. Need suggest links from source card path…' }, finish_reason: 'length' }],
+    usage: { prompt_tokens: 874, completion_tokens: 1200, total_tokens: 2074, completion_tokens_details: { reasoning_tokens: 1200 } }
+  })
+};
+
+test('a reply cut off while reasoning says so, never suggests a shorter passage, and still reports its usage', async () => {
+  const usage: ProviderUsage[] = [];
+  const { transport } = stubTransport(REASONING_ONLY);
+  await assert.rejects(openAi({ transport }).generate(request({ onUsage: (value) => usage.push(value) })), (error: unknown) => {
+    assert.ok(error instanceof ProviderError && error.code === 'invalid-output');
+    assert.match(error.message, /used up its output limit while reasoning/u);
+    return true;
+  });
+  assert.deepEqual(usage, [{ input: 874, output: 1200 }]);
+  // Partial JSON after a long reasoning pass (deepseek-v4-pro wiki compile: 2870 of 3000 output tokens were reasoning).
+  const partial = completion('{"summary":{"text":"可靠写入', { finish_reason: 'length', message: { role: 'assistant', content: '{"summary":{"text":"可靠写入', reasoning_content: '…' } },
+    { prompt_tokens: 972, completion_tokens: 3000, completion_tokens_details: { reasoning_tokens: 2870 } });
+  await assert.rejects(openAi({ transport: stubTransport(partial).transport }).generate(request()), /used up its output limit while reasoning/u);
+  // An answer that really is too long keeps the original advice.
+  const long = completion('{"title":"' + 'x'.repeat(50), { finish_reason: 'length' }, { prompt_tokens: 10, completion_tokens: 500, completion_tokens_details: { reasoning_tokens: 0 } });
+  await assert.rejects(openAi({ transport: stubTransport(long).transport }).generate(request()), /Try a shorter passage/u);
+});
+
+test('reasoning is never read as the answer: reasoning_content is ignored and a leading <think> block is stripped', async () => {
+  const withReasoning = completion(JSON.stringify(answer), { message: { role: 'assistant', content: JSON.stringify(answer), reasoning_content: '{"title":"wrong"}' } });
+  assert.deepEqual((await openAi({ transport: stubTransport(withReasoning).transport }).generate(request())).json, answer);
+  const inline = completion(`<think>Maybe {"title":"wrong"} first.</think>\n${JSON.stringify(answer)}`);
+  assert.deepEqual((await openAi({ transport: stubTransport(inline).transport }).generate(request())).json, answer);
 });
 
 test('endpoint rules accept only hosted https services and reject unsafe URLs before any request', async () => {

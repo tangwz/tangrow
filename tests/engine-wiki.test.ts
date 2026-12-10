@@ -250,6 +250,46 @@ test('ten new materials update existing wiki topics incrementally and preserve t
   assert.deepEqual(requeued.ready.flatMap(({ sources }) => sources).sort(), [...newSources].sort());
 });
 
+test('a compile reply that cites the topic page itself keeps its cited claims and drops only the self-citation', async () => {
+  const fixture = wikiFixture();
+  const { vault } = fixture;
+  const seed = 'Resources/Seed alpha.md';
+  const topic = `${WIKI}/Alpha.md`;
+  fixture.addMaterial(seed);
+  await applyAll(fixture.engine, (await fixture.run(scriptedProvider(
+    () => ({ topics: [classifier([seed], { newTitle: 'Alpha' })] }),
+    () => compiled([seed], 'Existing Alpha finding')
+  ).provider)).proposal);
+  const paper = 'Resources/Retry paper.md';
+  fixture.addMaterial(paper);
+  fixture.restart();
+  // Shape of a recorded deepseek-flash reply (engine smoke): the summary and one point cite the topic page,
+  // which the model was given as its current managed block.
+  const update = await fixture.run(scriptedProvider(
+    () => ({ topics: [classifier([paper], { topicId: 'topic-1' })] }),
+    (_data, request) => {
+      assert.match(request.system, /Never cite the topic page itself/u);
+      return {
+        summary: { text: 'Retries need server-side deduplication.', sources: [topic, paper] },
+        points: [
+          { text: 'Writes should be repeatable.', sources: [topic] },
+          { text: 'Receipts expire to bound storage.', sources: [paper.replace(/\.md$/u, '')] }
+        ],
+        disagreements: [], relatedTopics: ['topic-1'], reason: 'Kept the still-supported finding.', confidence: 'medium'
+      };
+    }
+  ).provider);
+  assert.equal(update.status, 'ready');
+  const [change] = update.proposal!.proposal.changes;
+  assert.equal(change?.kind, 'update-managed-block');
+  const content = (change as { content: string }).content;
+  assert.match(content, /Retries need server-side deduplication\./u);
+  assert.match(content, /Receipts expire to bound storage\./u);
+  assert.doesNotMatch(content, /Writes should be repeatable/u, 'a claim citing only the topic page has no source left');
+  assert.equal(content.includes(`[[${topic.slice(0, -3)}|`), false, 'the page never cites itself');
+  assert.ok(vault.files.has(topic));
+});
+
 test('confirmed wiki assignments survive cancellation and restart, and overflow stays queued', async () => {
   const fixture = wikiFixture();
   const paths = Array.from({ length: 11 }, (_, index) => `Resources/Material ${String(index + 1).padStart(2, '0')}.md`);

@@ -163,3 +163,51 @@ test('redact removes the key and key-shaped tokens', () => {
   assert.equal(redact('Authorization: Bearer abc.def', []), 'Authorization: Bearer [key]');
   assert.equal(redact('Incorrect API key provided: sk-abcdefghijklmn', []), 'Incorrect API key provided: sk-abc…[key]');
 });
+
+test('a reply cut off while reasoning is a FAIL that names the reasoning and still counts the billed tokens', async () => {
+  const run = stub();
+  const deps = run.deps({ TANGROW_SMOKE_DEEPSEEK_KEY: KEY, TANGROW_SMOKE_DEEPSEEK_MODEL: 'deepseek-v4-pro' });
+  const good = deps.transport;
+  // Shape of the recorded deepseek-v4-pro distill-cards reply: empty content, reasoning up to the limit.
+  deps.transport = async (request) => {
+    const parsed = JSON.parse(request.body);
+    if (!String(parsed.messages[0].content).startsWith('You help the user distill')) return good(request);
+    run.requests.push({ ...request, parsed });
+    return { status: 200, text: JSON.stringify({
+      choices: [{ index: 0, message: { role: 'assistant', content: '', reasoning_content: 'We need to output JSON with cards…' }, finish_reason: 'length' }],
+      usage: { prompt_tokens: 1200, completion_tokens: 3000, completion_tokens_details: { reasoning_tokens: 3000 } }
+    }) };
+  };
+  const code = await main(['--task', 'distill-cards,para-file'], deps);
+  assert.equal(code, 1);
+  assert.match(run.lines[0]!, /^ok .*para-file/u);
+  assert.match(run.lines[1]!, /^FAIL .*distill-cards .*in=1200 out=3000 .*used up its output limit while reasoning/u);
+  assert.doesNotMatch(run.lines[1]!, /partly unreported|shorter passage/u);
+  // Each request leaves room for reasoning on top of the task budget and asks for low effort.
+  for (const request of run.requests) {
+    const body = request.parsed as unknown as { max_tokens: number; reasoning_effort?: string };
+    assert.ok(body.max_tokens > 16000, String(body.max_tokens));
+    assert.equal(body.reasoning_effort, 'low');
+  }
+});
+
+test('a compile reply citing the topic page itself still produces the page update', async () => {
+  // Shape of the recorded deepseek-flash compile reply that mapped to no changes before.
+  const run = stub({
+    compile: (_system, data) => {
+      const sources = [P.paper, P.talk].filter((path) => data.includes(`path="${path}"`));
+      // The existing topic page is in the data as its current block; the model cites it like a source.
+      const self = data.includes(`path="${P.topic}"`) ? [P.topic] : [];
+      return {
+        summary: { text: '可靠写入的核心是让写操作可重复执行，并配合服务端去重。', sources: [...self, ...sources] },
+        points: [...self.map((path) => ({ text: '可靠写入依赖可重复执行的操作。', sources: [path] })), ...sources.map((path) => ({ text: '回执需要持久化并设置过期时间。', sources: [path] }))],
+        disagreements: [{ text: '幂等键由谁生成存在分歧。', sources: sources.slice(-1) }], relatedTopics: ['topic-1'],
+        reason: '以现有主题块中仍然成立的结论为主干。', confidence: 'medium'
+      };
+    }
+  });
+  const code = await main(['--task', 'wiki-compile'], run.deps({ TANGROW_SMOKE_DEEPSEEK_KEY: KEY, TANGROW_SMOKE_DEEPSEEK_MODEL: 'deepseek-flash' }));
+  assert.equal(code, 0, run.lines.join('\n'));
+  assert.match(run.lines[1]!, /^ok .*wiki-compile:compile .*entries=2 proposed=2 kept=2/u);
+  assert.ok(run.requests.some((request) => request.parsed.messages[1]!.content.includes(`path="${P.topic}"`)), 'the existing page was compiled');
+});
