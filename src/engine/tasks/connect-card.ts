@@ -9,7 +9,7 @@ import { sectionTitles, withoutSections } from '../markdown-edit';
 import type { TaskSpec } from '../registry';
 import type { Change } from '../types';
 import { linkPaths, normalizePath, type ValidationHost } from '../validate';
-import { noteLink, oneLine, readConfidence } from './shared';
+import { contextResolver, noteLink, oneLine, readConfidence } from './shared';
 
 export const CONNECT_CARD_VERSION = 1;
 export const CONNECT_CARD_BUDGET: TokenBudget = { limit: 16000, reserved: 2000 };
@@ -116,7 +116,8 @@ const SUGGESTION = {
 } as const;
 
 function hubHeading(section: unknown, titles: string, locale: Locale): string | null {
-  const wanted = typeof section === 'string' ? section.trim() : '';
+  // Models sometimes echo the Markdown marker or end the title with a colon.
+  const wanted = typeof section === 'string' ? section.trim().replace(/^#{1,6}\s+/u, '').replace(/\s*[:：]$/u, '').trim() : '';
   const heading = wanted || (locale === 'zh-CN' ? '卡片' : 'Cards');
   const found = titles.split('\n').filter((title) => title.toLowerCase() === heading.toLowerCase());
   if (found.length === 1) return found[0]!;
@@ -165,23 +166,26 @@ export function createConnectCardTask({ selection, source, locale }: ConnectCard
     toChanges(output, plan) {
       const roles = new Map(plan.sources.map((entry) => [entry.path, entry.role]));
       if (roles.get(path) !== 'source') return [];
+      // Paths as the model wrote them, with or without `.md`, or by title; only notes in the context resolve.
+      const resolve = contextResolver({ sources: plan.sources, targets: [] }, titles);
+      const find = (value: unknown): string | null => typeof value === 'string' ? resolve(value) : null;
       const changes: Change[] = [];
       const seen = new Set([path]);
       const entries = Array.isArray(output?.connections) ? output.connections : [];
       for (const entry of entries) {
         if (changes.length >= MAX_CONNECTIONS) break;
-        const target = entry?.path;
+        const target = find(entry?.path);
         const relation = RELATIONS.find((value) => value === entry?.relation);
         const reason = plainReason(entry?.reason);
-        if (typeof target !== 'string' || roles.get(target) !== 'candidate-card' || seen.has(target) || !relation || !reason) continue;
+        if (!target || roles.get(target) !== 'candidate-card' || seen.has(target) || !relation || !reason) continue;
         seen.add(target);
         changes.push({ id: `connection-${changes.length + 1}`, kind: 'add-connection', target: path, heading,
           relation, reason, note: reason, link: noteLink(target, titles.get(target)), sources: [path, target], confidence: readConfidence(entry.confidence) });
       }
 
       const hub = output?.hub;
-      const hubPath = hub?.path;
-      if (typeof hubPath !== 'string' || roles.get(hubPath) !== 'candidate-hub' || hubPath === path) return changes;
+      const hubPath = find(hub?.path);
+      if (!hubPath || roles.get(hubPath) !== 'candidate-hub' || hubPath === path) return changes;
       const excerpt = selection.notes.find((note) => note.path === hubPath);
       const section = excerpt && hubHeading(hub?.section, excerpt.text, locale);
       const reason = plainReason(hub?.reason);

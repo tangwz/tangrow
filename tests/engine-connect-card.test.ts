@@ -4,6 +4,7 @@ import type { App, CachedMetadata, HeadingCache, Pos, ReferenceCache } from 'obs
 import { buildWorkbenchCards } from '../src/card-report-data';
 import { ContextLoader } from '../src/engine/context';
 import { ObsidianKnowledgeIndex } from '../src/engine/obsidian-knowledge';
+import { createProvider } from '../src/engine/providers/factory';
 import type { Provider } from '../src/engine/providers/types';
 import { initialSelection, reviewItems } from '../src/engine/review-model';
 import { EngineRuntime } from '../src/engine/runtime';
@@ -112,13 +113,13 @@ function fixture() {
     assert.equal(linksReady, true);
     return buildWorkbenchCards(records, DEFAULT_SETTINGS, linksReady, NOW).workspace;
   };
-  const generate = async (json: unknown, omit?: Set<string>) => {
+  const generate = async (json: unknown, omit?: Set<string>, real?: Provider) => {
     refreshIndex();
     const selection = await connectCardContext({ path: SOURCE, resolveLink: host.resolveLink }, {
       loader: new ContextLoader(host), index: knowledge.ready(), exclusions: EXCLUSIONS, budget: CONNECT_CARD_BUDGET, omit
     });
     let prompt = '';
-    const provider: Provider = { id: 'anthropic', generate: async ({ messages }) => {
+    const provider: Provider = real ?? { id: 'anthropic', generate: async ({ messages }) => {
       prompt = messages.map(({ content }) => content).join('\n');
       return { json, usage: { input: 100, output: 20 } };
     } };
@@ -258,4 +259,55 @@ test('editing the selected hub after the proposal pauses only its append and pre
   assert.deepEqual(summary, { done: [connection.id], paused: [{ id: membership.id, reason: 'conflict' }] });
   assert.deepEqual(state.processed, [SOURCE]);
   assert.equal(state.contents()[HUB], edited);
+});
+
+/** A JSON-mode reply as DeepSeek-style services return it: fenced, padded with prose, extra and missing fields. */
+function deepseekReply(content: string): Provider {
+  return createProvider({ preset: 'deepseek', baseUrl: '', model: 'deepseek-v4-pro', apiKey: 'sk-test-only' }, {
+    transport: async (request) => {
+      assert.equal(JSON.parse(request.body).response_format.type, 'json_object');
+      return { status: 200, text: JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 900, completion_tokens: 80 } }) };
+    }
+  });
+}
+
+test('a model reply adds the card to a hub section even with a fenced reply, a path without .md and a loose section title', async () => {
+  const state = fixture();
+  const reply = '好的，结果如下：\n```json\n' + JSON.stringify({
+    connections: [],
+    hub: { path: 'Topics/Recoverable workflows', section: '## mechanisms：', reason: '这张卡片讲的是「可恢复」的一种机制。', extra: '多余字段' },
+    summary: '模型额外附带的说明'
+  }) + '\n```';
+  const { stored } = await state.generate(null, undefined, deepseekReply(reply));
+  assert.ok(stored);
+  assert.equal(stored.usage?.input, 900);
+  const [membership, ...rest] = stored.proposal.changes;
+  assert.deepEqual(rest, []);
+  assert.equal(membership?.kind, 'append-section');
+  assert.equal(membership.target, HUB);
+  assert.equal(membership.kind === 'append-section' && membership.heading, 'Mechanisms');
+  // A missing confidence reads as low, and a hub write is never more than medium.
+  assert.equal(membership.confidence, 'low');
+  assert.equal(membership.reason, '这张卡片讲的是「可恢复」的一种机制。');
+  const result = await state.runtime.apply(stored.proposal.id, new Set([membership.id]));
+  assert.deepEqual(result.summary, { done: [membership.id], paused: [] });
+  assert.match(state.contents()[HUB]!, /## Mechanisms\n\n- \[\[Cards\/Retry operation receipts\]\]\n- \[\[Cards\/Retry operation identities(?:\|[^\]]+)?\]\][^\n]*\n[\s\S]*## Questions/u);
+  await state.runtime.undo(result.changeSetId);
+  assert.deepEqual(state.contents(), NOTES);
+});
+
+test('connection paths the model wrote by title or without .md resolve only to candidates in the context', async () => {
+  const state = fixture();
+  const { stored } = await state.generate({
+    connections: [
+      { path: 'Cards/Retry operation receipts', relation: 'extends', reason: 'Receipts record the outcome.', confidence: 'high' },
+      { path: 'Retry operation secrets', relation: 'supports', reason: 'Opted-out card, never a target.', confidence: 'high' },
+      { path: 'Recipes', relation: 'related', reason: 'Not a candidate card.', confidence: 'high' }
+    ],
+    hub: { path: 'Recovery cases.md', section: 'Unknown section', reason: 'No such section.', confidence: 'high' }
+  });
+  assert.ok(stored);
+  assert.deepEqual(stored.proposal.changes.map(({ kind, target }) => [kind, target]), [['add-connection', SOURCE]]);
+  const [connection] = stored.proposal.changes;
+  assert.ok(connection?.kind === 'add-connection' && connection.link.startsWith('[[Cards/Retry operation receipts'));
 });

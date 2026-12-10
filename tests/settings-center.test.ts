@@ -7,6 +7,8 @@ import test, { type TestContext } from 'node:test';
 import { build } from 'esbuild';
 import { Access, type AccessResult, type AccessState } from '../src/access';
 import type { StoredRecoveryDraft } from '../src/draft-submissions';
+import { createProvider } from '../src/engine/providers/factory';
+import type { HttpRequest, HttpResponse } from '../src/engine/providers/openai-compatible';
 import type { UsageSummary, UsageTotals } from '../src/engine/usage';
 import { signLease, type Lease } from '../src/license/format';
 import type TangrowPlugin from '../src/main';
@@ -412,6 +414,158 @@ test('stopping a Wiki compile from the panel closes the topic dialog that waits 
   assert.notEqual(Modal.current, dialog, 'the topic dialog closed');
   assert.equal(calls, 1);
   assert.equal(plugin.wikiStatus().running, false);
+  dispose();
+});
+
+/** DeepSeek through its real adapter, with replies shaped like JSON-mode output and one handler per request. */
+function wikiService(plugin: TangrowPlugin, replies: Array<(request: HttpRequest) => Promise<HttpResponse> | HttpResponse>) {
+  const requests: string[] = [];
+  plugin.providerFactory = () => createProvider({ preset: 'deepseek', baseUrl: '', model: 'deepseek-v4-pro', apiKey: 'sk-test-only' }, {
+    transport: async (request) => {
+      const system = JSON.parse(request.body).messages[0].content as string;
+      requests.push(system.startsWith('Classify') ? 'classify' : 'compile');
+      const next = replies.shift();
+      assert.ok(next, 'Unexpected model request');
+      return next(request);
+    }
+  });
+  return { requests };
+}
+
+function jsonModeReply(content: string): HttpResponse {
+  return { status: 200, text: JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 1500, completion_tokens: 200 } }) };
+}
+
+function wikiReplies(material: string, reply = jsonModeReply) {
+  const bare = material.replace(/\.md$/u, '');
+  return {
+    // Fenced, an extra field, a source without .md and Chinese punctuation in the new title.
+    classify: () => reply('```json\n' + JSON.stringify({ topics: [
+      { topicId: '', newTitle: '重试：为什么要去重？', sources: [bare], reason: '论文讨论重试去重。', confidence: 'high', score: 0.92 }
+    ] }) + '\n```'),
+    // Prose before the object, an extra field, empty lists left out and a citation without .md.
+    compile: () => reply('以下是主题页内容：\n' + JSON.stringify({
+      summary: { text: '重试需要服务端去重，「回执表」是常见做法。', sources: [bare] },
+      points: [{ text: '回执需要持久化，并设置过期时间。', sources: [material], weight: 1 }],
+      reason: '综合了本批素材。', confidence: 'high', notes: '模型额外附带的说明'
+    }))
+  };
+}
+
+function wikiButton(text: string) {
+  const control = Modal.current?.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === text);
+  assert.ok(control, `Wiki modal shows ${text}`);
+  return control;
+}
+
+test('a compiled Wiki topic from a JSON-mode reply applies, undoes to nothing and is queued again', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  const material = `${plugin.settings.resourcesFolder}/重试论文.md`;
+  const original = '# 重试论文\n\n客户端重试必须配合服务端去重。\n';
+  const file = app.vault.seedFile(material, original);
+  app.metadataCache.getFirstLinkpathDest = (link) => link === material.replace(/\.md$/u, '') ? file : null;
+  const replies = wikiReplies(material);
+  const { requests } = wikiService(plugin, [replies.classify, replies.compile, replies.compile]);
+  const steps: string[] = [];
+  const run = plugin.organize('wiki-compile', null, { onStep: (step) => steps.push(step.step) });
+  await settleOnboardingWrites();
+  wikiButton('Send').click();
+  await settleOnboardingWrites();
+  const source = Modal.current?.contentEl.querySelector('input');
+  assert.ok(source);
+  source.checked = true;
+  source.dispatchEvent(new Event('change'));
+  wikiButton('Continue to send preview').click();
+  await settleOnboardingWrites();
+  wikiButton('Send').click();
+  const outcome = await run;
+  assert.equal(outcome.state, 'proposal');
+  assert.deepEqual(requests, ['classify', 'compile']);
+  const stored = plugin.engine.proposal(outcome.proposalId!);
+  assert.ok(stored);
+  const topic = `${plugin.settings.resourcesFolder}/${plugin.settings.wikiFolder}/重试：为什么要去重？.md`;
+  assert.deepEqual(stored.proposal.changes.map(({ kind, target }) => [kind, target]), [['create-note', topic]]);
+  assert.equal(app.vault.getAbstractFileByPath(topic), null, 'nothing is written before the user applies');
+
+  const applied = await plugin.engine.apply(stored.proposal.id, new Set(stored.proposal.changes.map(({ id }) => id)));
+  assert.deepEqual(applied.summary.paused, []);
+  const page = (app.vault.getAbstractFileByPath(topic) as mock.TFile | null)?.content ?? '';
+  assert.match(page, /tangrow_kind: "?wiki"?/u);
+  assert.match(page, /## Summary\n\n- 重试需要服务端去重，「回执表」是常见做法。 — \[\[[^\]]*重试论文\|重试论文\]\]/u);
+  assert.match(page, /## Key points\n\n- 回执需要持久化，并设置过期时间。/u);
+  assert.doesNotMatch(page, /## Disagreements|## Related topics|模型额外附带/u);
+  assert.match(page, /## My notes\n$/u);
+
+  await plugin.engine.undo(applied.changeSetId);
+  assert.equal(app.vault.getAbstractFileByPath(topic), null);
+  assert.deepEqual(app.vault.trashedPaths.map(({ path }) => path), [topic]);
+  assert.equal((app.vault.getAbstractFileByPath(material) as mock.TFile).content, original);
+
+  // The confirmed assignment is still queued: the next run goes straight to the compile request.
+  steps.length = 0;
+  const again = plugin.organize('wiki-compile', null, { onStep: (step) => steps.push(step.step) });
+  await settleOnboardingWrites();
+  wikiButton('Send').click();
+  assert.equal((await again).state, 'proposal');
+  assert.deepEqual(requests, ['classify', 'compile', 'compile']);
+  assert.deepEqual(steps, ['context', 'generating']);
+  dispose();
+});
+
+test('pausing a running Wiki compile from the panel writes nothing, keeps its usage and resumes without classifying again', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  const material = `${plugin.settings.resourcesFolder}/重试论文.md`;
+  const file = app.vault.seedFile(material, '# 重试论文\n\n客户端重试必须配合服务端去重。\n');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === material.replace(/\.md$/u, '') ? file : null;
+  let release!: () => void;
+  const created = app.vault.createdPaths.length;
+  const replies = wikiReplies(material);
+  const { requests } = wikiService(plugin, [
+    replies.classify,
+    // The request keeps running after the user pauses, as requestUrl does, and still reports its usage.
+    () => new Promise<HttpResponse>((resolve) => { release = () => resolve(replies.compile()); }),
+    replies.compile
+  ]);
+  const controller = new AbortController();
+  const steps: string[] = [];
+  const run = plugin.organize('wiki-compile', null, { signal: controller.signal, onStep: (step) => steps.push(step.step) });
+  await settleOnboardingWrites();
+  wikiButton('Send').click();
+  await settleOnboardingWrites();
+  const source = Modal.current?.contentEl.querySelector('input');
+  assert.ok(source);
+  source.checked = true;
+  source.dispatchEvent(new Event('change'));
+  wikiButton('Continue to send preview').click();
+  await settleOnboardingWrites();
+  wikiButton('Send').click();
+  await settleOnboardingWrites();
+  assert.deepEqual(requests, ['classify', 'compile']);
+  assert.equal(steps.at(-1), 'generating');
+  assert.equal(plugin.wikiStatus().running, true);
+
+  controller.abort();
+  assert.deepEqual(await run, { state: 'cancelled', proposalId: null });
+  assert.equal(plugin.wikiStatus().running, false);
+  release();
+  await settleOnboardingWrites();
+  assert.equal(app.vault.createdPaths.length, created, 'pausing writes no note');
+  assert.equal(plugin.engine.proposals().length, 0);
+  const wiki = plugin.engine.usageSummary().byTask.find((group) => group.key === 'wiki-compile');
+  assert.deepEqual([wiki?.runs, wiki?.input, wiki?.output], [2, 3000, 400], 'the paused request still counts');
+
+  steps.length = 0;
+  const resumed = plugin.organize('wiki-compile', null, { onStep: (step) => steps.push(step.step) });
+  await settleOnboardingWrites();
+  wikiButton('Send').click();
+  const outcome = await resumed;
+  assert.equal(outcome.state, 'proposal');
+  assert.deepEqual(requests, ['classify', 'compile', 'compile']);
+  assert.deepEqual(steps, ['context', 'generating']);
   dispose();
 });
 
