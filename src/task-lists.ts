@@ -195,10 +195,11 @@ export const DATE_INPUT_MAX = '2999-12-31';
 
 /**
  * What a date input's value means for the task: a date to write, `null` to remove the date (the field was
- * cleared), or `undefined` to write nothing because the value is incomplete or out of range.
+ * cleared), or `undefined` to write nothing because the value is incomplete or out of range. An empty value with
+ * `badInput` set means a segment was deleted (Chromium reports half-typed dates as empty): that keeps the date.
  */
-export function dateInputValue(value: string): string | null | undefined {
-  if (value === '') return null;
+export function dateInputValue(value: string, badInput = false): string | null | undefined {
+  if (value === '') return badInput ? undefined : null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < DATE_INPUT_MIN || value > DATE_INPUT_MAX) return undefined;
   const time = Date.parse(`${value}T00:00:00Z`);
   return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value ? value : undefined;

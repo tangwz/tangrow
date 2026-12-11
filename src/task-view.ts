@@ -449,7 +449,7 @@ export class TangrowTasks extends ItemView {
         win.clearTimeout(timer);
         timer = undefined;
         if (input.value === written) return;
-        const date = dateInputValue(input.value);
+        const date = dateInputValue(input.value, input.validity?.badInput ?? false);
         if (date === undefined) return;
         written = input.value;
         void this.write(item, { kind: 'date', marker, date });

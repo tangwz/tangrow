@@ -121,4 +121,6 @@ test('date inputs write only complete dates in range; a cleared field removes th
   assert.equal(dateInputValue('2026-02-30'), undefined);
   assert.equal(dateInputValue('2026-1-5'), undefined);
   assert.equal(dateInputValue(''), null);
+  // Deleting only the year, month or day leaves an empty value with badInput set: the note keeps its date.
+  assert.equal(dateInputValue('', true), undefined);
 });
