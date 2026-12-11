@@ -255,25 +255,39 @@ Journal 视图可显示“当日创建的速记／卡片／稿件”，但必须
 
 ### 6.2 属性表与兼容规则
 
+<!-- 本表与协作契约同源，修改 src/engine/agent-properties.ts 后运行 npx tsx scripts/update-agent-property-table.ts。 -->
+<!-- tangrow:agent-property-table:start -->
 | 字段 | 约定 | 兼容与范围 |
 | --- | --- | --- |
-| `tangrow_kind` | 新增 `card / literature / hub`；整理引擎另增 `wiki`（主题百科，见 [AI-ENGINE.md](AI-ENGINE.md) 8.5） | 保留已有种类与未知值；`draft` 继续是稿件的存储种类 |
-| `tangrow_id` | 新建知识对象及新提炼操作产生的稿件采用 UUID，生成后固定 | 旧对象可无 ID；已有合法的非 UUID 标识保留。ID 不参与笔记链接语法 |
-| `created` | 创建时的 ISO 时间 | 沿用既有字段；不因标记用途、回顾或移动而刷新 |
-| `tangrow_sources` | 库内提炼来源链接的列表，可含章节／块锚点 | 新字段；不改写外部 `source`，也不覆盖旧 `tangrow_source` |
-| `tangrow_stage` | `seed / growing / evergreen` | 仅卡片成熟度；缺失显示未设置，新卡片默认 `seed` |
-| `tangrow_parent` | 一条库内卡片链接 | 可选；限制为一个父节点，禁止自环与已知循环，异常旧数据只提示 |
-| `tangrow_materials` | 稿件候选素材链接的有序列表 | 新字段；同一文件的不同章节可分别收集 |
-| `tangrow_area` | 项目笔记上可选的一条领域笔记链接 | 用户明确选择时写入或清除。一个项目至多关联一个领域 |
-| `tangrow_project_type` | 规范项目笔记或根级项目笔记上由用户命名的可选文本 | 新建项目时可填写，项目详情可修改或清除；留空显示为未分类 |
-| `tangrow_writing_stage` | 提纲／起草／修改／完成／发布对应的稳定英文值 | 稿件专用；只由明确动作写入 |
-| `tangrow_reviewed_at` | 最近一次明确完成回顾的 ISO 时间 | 打开文件或修改其他属性不等于回顾 |
-| `tangrow_capture_results` | 多次处理累计的结果链接列表 | 仅速记；与原 `tangrow_capture_result` 归一后去重读取 |
-| `tangrow_capture_task_results` | 结果列表中指向任务总览的链接 | 仅速记。报表核对总览中仍有带原速记来源和处理凭据的任务 |
-| `tangrow_derivation` | 尚未完成的提炼操作凭据，含版本 | 临时恢复状态，成功收尾后清除；不作为内容分类 |
-| `tangrow_derivation_id` | 产物所属提炼操作的身份 | 与产物 ID 共同用于恢复，不替代来源链接 |
-| `tangrow_origin` | `ai` 表示正文初稿由整理引擎起草 | 规划中（AI-ENGINE 8.2）；仅由引擎新建产物时写入，用户在回顾中确认已用自己的话改写后清除（8.2 回顾队列） |
-| `tangrow_ai` | `false` 表示该笔记不发送给模型 | 规划中（AI-ENGINE 第 9 节）；由用户手动设置，Tangrow 不自动写入；被排除的笔记即使被链接，也只发送标题 |
+| `tangrow_kind` | 内容角色。 `capture` / `note` / `project` / `area` / `draft` / `card` / `hub` / `literature` / `clip` / `task` / `focus` / `habit` / `wiki` | 保留已有种类和未知值。`draft` 代表稿件，`wiki` 留给规划中的主题百科。 |
+| `tangrow_id` | 知识对象的稳定身份。新建知识对象及提炼产物采用 UUID。 | 旧对象可以缺少 ID 或沿用已有合法标识。ID 不参与笔记链接语法。 |
+| `created` | 创建时的 ISO 时间。 | 沿用已有字段，回顾、移动和角色变化都不刷新。 |
+| `tangrow_source` | 旧关联或处理速记时登记的单条来源链接。 | 只有带处理凭据等证据的旧数据才计作提炼来源。 |
+| `tangrow_sources` | 有顺序的库内提炼来源链接，可含章节或块锚点。 | 读取兼容旧单值，新写入采用列表。保留外部 `source` 和旧 `tangrow_source`。 |
+| `tangrow_stage` | 卡片成熟度。 `seed` / `growing` / `evergreen` | 仅用于卡片。缺失显示未设置，新卡片默认 `seed`。 |
+| `tangrow_parent` | 一条指向父卡片的库内链接。 | 可选。禁止自环和已知循环，异常旧数据只提示。 |
+| `tangrow_materials` | 稿件候选素材链接的有序列表。 | 同一文件的不同章节可分别收集，读取兼容旧单值。 |
+| `tangrow_project` | 关联到所属项目笔记。 | 文件的位置和角色保持原样。 |
+| `tangrow_area` | 项目所服务的领域笔记。 | 仅用于项目。根据用户明确选择写入或清除，最多关联一个领域。 |
+| `tangrow_area_member` | 关联到所属的独立领域笔记。 | 用于与领域笔记同级的普通笔记。 |
+| `tangrow_project_type` | 用户命名的项目类型。 | 规范项目笔记或根级项目笔记可选，留空显示为未分类。 |
+| `tangrow_status` | 笔记在对应工作流里的状态。 | 普通笔记及项目新建时为 `open`，稿件初次保存为 `draft`。保留既有状态。 |
+| `tangrow_pin` | 是否已收藏。 | 可选。 |
+| `tangrow_writing_stage` | 稿件进度，从提纲到发布。 `outline` / `drafting` / `revising` / `finished` / `published` | 稿件专用，由用户明确操作写入。 |
+| `tangrow_reviewed_at` | 最近一次明确完成回顾的 ISO 时间。 | 打开文件或修改其他属性不计作回顾。 |
+| `tangrow_processed_at` | 速记被标记为已处理的 ISO 时间。 | 缺失表示待处理。处理状态可恢复，原文和已有结果保留。 |
+| `tangrow_capture_result` | 旧版速记处理的单条结果链接。 | 保留旧值。已有结果与多值属性合并读取。 |
+| `tangrow_capture_results` | 多次速记处理累积的结果链接列表。 | 仅速记。读取时与 `tangrow_capture_result` 归一并去重。 |
+| `tangrow_capture_task_results` | 速记结果中指向任务总览的链接。 | 仅速记。报表核对总览中是否仍有来自原速记的任务和处理凭据。 |
+| `tangrow_capture_processing` | 尚未完成的速记处理凭据。 | 由 Tangrow 管理，外部助手只读。 |
+| `tangrow_capture_action_id` | 速记处理生成产物时登记的操作身份。 | 由 Tangrow 管理，外部助手只读。 |
+| `tangrow_via` | 由外部代理写入时的来源名称，如 `openclaw`、`hermes`。 | 插件只保留，不赋予行为。 |
+| `tangrow_external_id` | 外部代理写入时对应的消息标识，用于避免重复写入。 | 插件只保留，不赋予行为。 |
+| `tangrow_derivation` | 尚未完成的提炼操作凭据。 | 临时版本化状态，由 Tangrow 管理。成功收尾后清除。 |
+| `tangrow_derivation_id` | 产物所属提炼操作的身份。 | 与产物 ID 共同用于恢复，来源关系仍用来源链接。 |
+| `tangrow_origin` | 正文初稿由整理引擎起草。 `ai` | 用户确认已用自己的话改写后可在回顾中清除。 |
+| `tangrow_ai` | `false` 表示这篇笔记不发送正文给模型。 | 由用户手动设置。被排除的笔记即使被链接也只发送标题。 |
+<!-- tangrow:agent-property-table:end -->
 
 `tangrow_source` 的语义保持原样。只有带既有处理身份等证据的速记转出记录，才可在读取时将旧关联认作提炼来源；专注记录和缺乏证据的普通关联不进入“已提炼”统计。新旧字段指向同一来源时，只展示一次明确关系。
 

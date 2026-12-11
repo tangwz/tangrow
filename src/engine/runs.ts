@@ -7,7 +7,7 @@ import { readChange } from './validate';
 import { readWikiState, type WikiState } from './wiki-state';
 import type { ProviderUsage } from './providers/types';
 import { FOLLOW_UP_TASKS, type ChangeHint, type FollowUp } from './registry';
-import type { ChangeSetRecord, ContextSource, DropReason, DroppedChange, Proposal } from './types';
+import type { ChangeSetRecord, ContextSource, DropReason, DroppedChange, PauseReason, Proposal } from './types';
 import { readLegacyUsage, readProposalUsage, readUsageLedger, type LegacyUsage, type UsageRecord } from './usage';
 
 export const ENGINE_RUNS_VERSION = 1;
@@ -37,6 +37,34 @@ export interface StoredChangeSet {
   record: ChangeSetRecord;
 }
 
+export interface ExternalBatch {
+  changeSetId: string;
+  applied: string[];
+  paused: Array<{ id: string; reason: PauseReason }>;
+}
+
+const EXTERNAL_DECISIONS = ['applied', 'dismissed', 'expired', 'rejected'] as const;
+type ExternalDecision = (typeof EXTERNAL_DECISIONS)[number];
+
+export interface ExternalSubmission {
+  key: string;
+  submissionId: string | null;
+  path: string;
+  digest: string;
+  proposalId: string;
+  createdAt: string;
+  scope?: string;
+  decision?: ExternalDecision;
+  batches: ExternalBatch[];
+  dropped: DroppedChange[];
+}
+
+interface ExternalState {
+  submissions: ExternalSubmission[];
+  /** Keep only the identifier after archiving, so a restored file or copied submission cannot run twice. */
+  archived: string[];
+}
+
 export interface EngineRuns {
   version: typeof ENGINE_RUNS_VERSION;
   proposals: StoredProposal[];
@@ -45,16 +73,64 @@ export interface EngineRuns {
   usage: LegacyUsage | null;
   usageLedger: UsageRecord[];
   wiki?: WikiState;
+  external?: ExternalState;
 }
 
 const DROP_REASONS: readonly DropReason[] = [
   'malformed', 'kind-not-allowed', 'property-not-allowed', 'target-outside-context', 'create-outside-folder',
-  'create-exists', 'duplicate-target', 'source-outside-context', 'link-outside-context', 'duplicate-id'
+  'create-exists', 'duplicate-target', 'source-outside-context', 'link-outside-context', 'duplicate-id', 'multiple-captures'
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
+function readDropped(value: unknown): DroppedChange[] | null {
+  if (!Array.isArray(value)) return null;
+  const result: DroppedChange[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.id !== 'string' || typeof entry.kind !== 'string' || !DROP_REASONS.includes(entry.reason as DropReason)) return null;
+    result.push({ id: entry.id, kind: entry.kind, reason: entry.reason as DropReason });
+  }
+  return result;
+}
+
+const SAFE_EXTERNAL_ID = /^[\w-]{1,64}$/u;
+const EXTERNAL_DIGEST = /^r:[a-f\d]{64}$/u;
+const PAUSE_REASONS: readonly PauseReason[] = ['conflict', 'source-changed', 'dependency', 'missing', 'chain-broken', 'unsupported', 'error'];
+
+function externalDigestShape(value: unknown): value is string {
+  return typeof value === 'string' && EXTERNAL_DIGEST.test(value);
+}
+
+function readExternalState(value: unknown): ExternalState | undefined {
+  if (!isRecord(value) || !Array.isArray(value.archived) || !Array.isArray(value.submissions)) return undefined;
+  const archived = [...new Set(value.archived.filter(externalDigestShape))];
+  const known = new Set(archived);
+  const submissions: ExternalSubmission[] = [];
+  for (const entry of value.submissions) {
+    if (!isRecord(entry) || !externalDigestShape(entry.key) || !externalDigestShape(entry.digest) || known.has(entry.key)
+      || !(entry.submissionId === null || typeof entry.submissionId === 'string' && SAFE_EXTERNAL_ID.test(entry.submissionId))
+      || typeof entry.proposalId !== 'string' || !SAFE_EXTERNAL_ID.test(entry.proposalId)
+      || typeof entry.path !== 'string' || typeof entry.createdAt !== 'string' || !Number.isFinite(Date.parse(entry.createdAt))) continue;
+    const dropped = readDropped(entry.dropped);
+    if (!dropped || !Array.isArray(entry.batches)) continue;
+    const batches: ExternalBatch[] = entry.batches.flatMap((batch) => {
+      if (!isRecord(batch) || typeof batch.changeSetId !== 'string' || !Array.isArray(batch.applied) || !Array.isArray(batch.paused)) return [];
+      const paused = batch.paused.flatMap((item) => isRecord(item) && typeof item.id === 'string' && PAUSE_REASONS.includes(item.reason as PauseReason)
+        ? [{ id: item.id, reason: item.reason as PauseReason }] : []);
+      return [{ changeSetId: batch.changeSetId, applied: batch.applied.filter((id): id is string => typeof id === 'string'), paused }];
+    });
+    const decision = EXTERNAL_DECISIONS.find((status) => status === entry.decision);
+    // A corrupted decision never turns into permission to archive a submission.
+    if (entry.decision !== undefined && !decision) continue;
+    known.add(entry.key);
+    submissions.push({ key: entry.key, digest: entry.digest, submissionId: entry.submissionId, proposalId: entry.proposalId,
+      path: entry.path, createdAt: entry.createdAt, ...(typeof entry.scope === 'string' ? { scope: entry.scope } : {}),
+      ...(decision ? { decision } : {}), batches, dropped });
+  }
+  return submissions.length || archived.length ? { submissions, archived } : undefined;
+}
+
 export function emptyRuns(): EngineRuns {
   return { version: ENGINE_RUNS_VERSION, proposals: [], changeSets: [], usage: null, usageLedger: [] };
 }
@@ -70,14 +146,11 @@ export function readProposal(value: unknown): Proposal | null {
     if (revision !== null && typeof revision !== 'string') return null;
     revisions[path] = revision;
   }
-  const dropped: DroppedChange[] = [];
-  for (const entry of value.dropped) {
-    if (!isRecord(entry) || typeof entry.id !== 'string' || typeof entry.kind !== 'string' || !DROP_REASONS.includes(entry.reason as DropReason)) return null;
-    dropped.push({ id: entry.id, kind: entry.kind, reason: entry.reason as DropReason });
-  }
+  const dropped = readDropped(value.dropped);
+  if (!dropped) return null;
   return {
     id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, createdAt: value.createdAt,
-    changes: changes as Proposal['changes'], revisions, dropped
+    changes: changes as Proposal['changes'], revisions, dropped, ...(value.source === 'external' ? { source: value.source } : {})
   };
 }
 
@@ -161,6 +234,8 @@ export function readEngineRuns(value: unknown, now: number): EngineRuns {
   runs.usage = readLegacyUsage(value.usage);
   runs.usageLedger = readUsageLedger(value.usageLedger);
   if (isRecord(value.wiki)) runs.wiki = readWikiState(value.wiki);
+  const external = readExternalState(value.external);
+  if (external) runs.external = external;
   return pruneRuns(runs, now);
 }
 
@@ -182,9 +257,11 @@ export function pruneRuns(runs: EngineRuns, now: number): EngineRuns {
     const created = Date.parse(entry.proposal.createdAt);
     return Number.isFinite(created) && now - created <= PROPOSAL_KEEP_MS;
   });
-  const active = runs.changeSets.filter((entry) => !changeSetFinished(entry.record));
+  const awaitingSummary = (entry: StoredChangeSet) => runs.external?.submissions.some((submission) => submission.proposalId === entry.proposalId
+    && !submission.batches.some(({ changeSetId }) => changeSetId === entry.record.id));
+  const active = runs.changeSets.filter((entry) => !changeSetFinished(entry.record) || awaitingSummary(entry));
   const finished = runs.changeSets.filter((entry) => {
-    if (!changeSetFinished(entry.record)) return false;
+    if (!changeSetFinished(entry.record) || awaitingSummary(entry)) return false;
     const applied = Date.parse(entry.record.appliedAt);
     return Number.isFinite(applied) && now - applied <= UNDO_WINDOW_MS;
   }).slice(-Math.max(0, MAX_CHANGE_SETS - active.length));

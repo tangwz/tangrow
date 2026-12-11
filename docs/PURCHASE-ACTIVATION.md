@@ -152,6 +152,7 @@
 | `toggle-note-immersion` | 进入受限；已在沉浸中时，退出始终放行 |
 | `setup-bases`、`migrate-companion-folder` | 受限 |
 | `open-engine-review`（待确认提案） | 放行：可查看提案、运行记录与应用结果，可「撤销本次」；「应用已勾选项」受限，提示激活。编辑和丢弃提案只改本地运行记录，放行 |
+| `export-agent-contract`（导出协作契约） | 放行。导出当前协作范围和参数，应用外部提案仍须通过整理引擎门禁。 |
 | `engine-dev-echo`（整理回声测试，仅主人版与开发构建注册） | 受限 |
 | `ai-daily-review`、`ai-sort-inbox`、`ai-distill-note`（今日回顾、整理收件箱、提炼当前笔记） | 受限；AI 功能关闭时不在命令面板中列出 |
 | 整理引擎：发起运行、应用提案（命令、侧栏「AI · 整理提案」、今天页「待确认 N 条」进入的确认界面） | 受限；侧栏与今天页本身随侧栏门禁页显示 |

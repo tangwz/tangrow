@@ -4,6 +4,7 @@
 
 import { looksLikeInstructions } from './injection';
 import type { KnowledgeIndex } from './knowledge-query';
+import { sectionTitles } from './markdown-edit';
 import { revisionOf } from './revision';
 import type { ChangeKind, ContextExclusionReason, ContextPlan, ContextSource, ContextTitle, EngineHost } from './types';
 import { normalizePath } from './validate';
@@ -169,6 +170,8 @@ export interface NoteRequest {
   extractSection?: (note: LoadedNote) => string | null;
   /** Character cap for `send: 'excerpt'`. */
   excerptChars?: number;
+  /** An excerpt containing only the visible section titles, in document order. */
+  headingsOnly?: boolean;
   /** The run cannot go ahead without this note: exclusion, absence or budget shortfall is an error. */
   required?: boolean;
 }
@@ -297,7 +300,7 @@ function mergeRequests(requests: readonly NoteRequest[]): NoteRequest[] {
 function noteText(loaded: LoadedNote, request: NoteRequest): string {
   switch (request.send) {
     case 'full': return loaded.body.trim();
-    case 'excerpt': return excerptOf(loaded.body, request.excerptChars);
+    case 'excerpt': return request.headingsOnly ? sectionTitles(loaded.body).join('\n') : excerptOf(loaded.body, request.excerptChars);
     case 'section': {
       const text = request.extractSection ? request.extractSection(loaded) : sectionText(loaded.body, request.section ?? '');
       if (text === null) throw new ContextError('section-missing', { path: loaded.path });
