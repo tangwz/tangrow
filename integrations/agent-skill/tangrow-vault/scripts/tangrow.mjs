@@ -183,7 +183,13 @@ export function frontmatter(content) {
       const quoted = /^'((?:[^']|'')*)'(?:\s+#.*)?$/.exec(value);
       if (!quoted) continue;
       value = quoted[1].replace(/''/g, "'");
-    } else value = value.replace(/\s+#.*$/, '');
+    } else {
+      value = value.replace(/\s+#.*$/, '');
+      // Plain YAML scalars: null and booleans are not strings (quoted ones above stay strings).
+      if (/^(?:null|Null|NULL|~)$/.test(value)) value = null;
+      else if (/^(?:true|True|TRUE)$/.test(value)) value = true;
+      else if (/^(?:false|False|FALSE)$/.test(value)) value = false;
+    }
     fields[match[1]] = value;
   }
   return {};
@@ -381,7 +387,12 @@ function canonicalNotes(notes, folder) {
 async function entities(vault, settings, root, role) {
   const guarded = await protectedFolders(vault, settings);
   // Checked as written and where the path really is, so a linked archive or companion folder stays out.
-  const skip = async (relative) => guarded(relative) || guarded(await vault.resolved(relative).catch(() => relative));
+  // Hidden folders (the config folder included) stay out even when a configured folder links into one.
+  const hidden = (relative) => relative.split('/').some((part) => part.startsWith('.'));
+  const skip = async (relative) => {
+    const real = await vault.resolved(relative).catch(() => null);
+    return real === null || guarded(relative) || guarded(real) || hidden(relative) || hidden(real);
+  };
   if (await skip(root)) return [];
   // The scan lists notes where they really are; a root that is a link inside the vault is matched by its real
   // location and its notes are reported under the configured spelling, which reads and writes go through.
@@ -408,7 +419,8 @@ async function entities(vault, settings, root, role) {
   const result = [];
   for (const item of found.sort((left, right) => left.path < right.path ? -1 : 1)) {
     const fields = item.note ? await noteFields(vault, item.note) : {};
-    if (fields.tangrow_ai === 'false') continue;
+    // Opted out of AI: `tangrow_ai: false` (a quoted "false" is treated the same, to stay on the private side).
+    if (fields.tangrow_ai === false || fields.tangrow_ai === 'false') continue;
     // A note at the area root that names its area is a member, not an area of its own.
     if (role === 'area' && item.path === item.note && fields.tangrow_kind === 'note' && fields.tangrow_area_member) continue;
     const own = [];

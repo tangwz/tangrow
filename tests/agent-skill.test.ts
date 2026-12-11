@@ -428,6 +428,31 @@ test('project type and area come from whichever of the project\'s own notes sets
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('plain YAML null and booleans are read as YAML: a null status falls back, False opts out', () => {
+  const root = sampleVault();
+  try {
+    write(root, 'Projects/Shipped.md', '---\ntangrow_kind: project\ntangrow_status: null\nstatus: done\n---\n');
+    write(root, 'Projects/Quiet.md', '---\ntangrow_kind: project\ntangrow_ai: False\n---\n');
+    write(root, 'Projects/Named.md', '---\ntangrow_kind: project\ntangrow_status: "null"\n---\n');
+    assert.equal(run(root, ['add-task', '--id', 'y-1', '--text', 'x', '--project', 'Shipped']).code, 'project_closed');
+    const names = (run(root, ['context']).projects as Array<{ name: string }>).map((project) => project.name);
+    assert.ok(!names.includes('Quiet'), names.join(', '));
+    assert.ok(names.includes('Named'), 'a quoted "null" is a string');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a project root that links into a hidden folder lists nothing from it', () => {
+  const root = sampleVault();
+  try {
+    rmSync(join(root, 'Projects'), { recursive: true, force: true });
+    writeFileSync(join(root, '.obsidian', 'Private.md'), '---\ntangrow_kind: project\n---\nSecret.\n');
+    symlinkSync(join(root, '.obsidian'), join(root, 'Projects'));
+    const context = run(root, ['context']);
+    assert.ok(!JSON.stringify(context).includes('Private'), JSON.stringify(context));
+    assert.equal(run(root, ['add-task', '--id', 'h-1', '--text', 'x', '--project', 'Private']).code, 'project_not_found');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('an area link stays unambiguous when the new project has the area\'s name', () => {
   const root = sampleVault();
   try {
