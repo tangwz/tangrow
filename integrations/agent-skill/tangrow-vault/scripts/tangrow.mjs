@@ -19,8 +19,18 @@ const PLUGIN_ID = 'tangrow';
 // Fixed namespace so that the same --id always derives the same task marker.
 const UUID_NAMESPACE = 'c0369bf4-79d2-45ac-a12c-3b5aef669c6b';
 const MAX_SCAN_BYTES = 512 * 1024;
-// The values Tangrow's reports read as done or archived (src/report-metrics.ts normalizeReportStatus).
-const CLOSED_STATUSES = new Set(['completed', 'complete', 'done', 'archived', 'archive']);
+// Status values as Tangrow's reports read them (src/report-metrics.ts normalizeReportStatus).
+const STATUS_VALUES = {
+  open: ['active', 'open', 'todo', 'to-do', 'doing', 'in-progress', 'in progress', 'pending'],
+  done: ['completed', 'complete', 'done'],
+  archived: ['archived', 'archive']
+};
+function normalizeStatus(value) {
+  if (typeof value !== 'string') return 'unknown';
+  const status = value.trim().toLowerCase();
+  return Object.keys(STATUS_VALUES).find((name) => STATUS_VALUES[name].includes(status)) ?? 'unknown';
+}
+const explicitStatus = (fields) => [fields.tangrow_status, fields.status].find((value) => value !== undefined && value !== null && value !== '');
 const MAX_TEXT = 100_000;
 
 const DEFAULTS = Object.freeze({
@@ -159,10 +169,15 @@ export function frontmatter(content) {
     const match = /^([A-Za-z0-9_-]+):[ \t]*(.*?)[ \t]*$/.exec(line);
     if (!match || !match[2]) continue;
     let value = match[2];
-    if (value.startsWith('"')) { try { value = JSON.parse(value); } catch { continue; } }
-    else if (value.startsWith("'")) {
-      if (!value.endsWith("'") || value.length < 2) continue;
-      value = value.slice(1, -1).replace(/''/g, "'");
+    // A quoted value may be followed by a YAML comment: `status: "done" # finished`.
+    if (value.startsWith('"')) {
+      const quoted = /^("(?:[^"\\]|\\.)*")(?:\s+#.*)?$/.exec(value);
+      if (!quoted) continue;
+      try { value = JSON.parse(quoted[1]); } catch { continue; }
+    } else if (value.startsWith("'")) {
+      const quoted = /^'((?:[^']|'')*)'(?:\s+#.*)?$/.exec(value);
+      if (!quoted) continue;
+      value = quoted[1].replace(/''/g, "'");
     } else value = value.replace(/\s+#.*$/, '');
     fields[match[1]] = value;
   }
@@ -344,11 +359,12 @@ async function noteFields(vault, relative) {
   catch { return {}; }
 }
 
-function canonicalNote(notes, folder) {
+/** The folder's own notes (same name as the folder, README, index, overview), in that order. */
+function canonicalNotes(notes, folder) {
   const names = [folder.split('/').at(-1).toLowerCase(), 'readme', 'index', 'overview'];
   return notes.filter((note) => note.path.slice(0, note.path.lastIndexOf('/')) === folder && names.includes(note.path.slice(note.path.lastIndexOf('/') + 1, -3).toLowerCase()))
     .sort((left, right) => names.indexOf(left.path.slice(left.path.lastIndexOf('/') + 1, -3).toLowerCase())
-      - names.indexOf(right.path.slice(right.path.lastIndexOf('/') + 1, -3).toLowerCase()) || (left.path < right.path ? -1 : 1))[0];
+      - names.indexOf(right.path.slice(right.path.lastIndexOf('/') + 1, -3).toLowerCase()) || (left.path < right.path ? -1 : 1));
 }
 
 async function entities(vault, settings, root, role) {
@@ -365,8 +381,9 @@ async function entities(vault, settings, root, role) {
     if (skip(relative)) continue;
     if (entry.isDirectory()) {
       const notes = files.filter((file) => inFolder(file.path, relative));
-      const note = canonicalNote(notes, relative) ?? [...notes].sort((left, right) => right.modified - left.modified)[0];
-      found.push({ name: entry.name, path: relative, note: note?.path ?? null });
+      const own = canonicalNotes(notes, relative);
+      const note = own[0] ?? [...notes].sort((left, right) => right.modified - left.modified)[0];
+      found.push({ name: entry.name, path: relative, note: note?.path ?? null, own: own.map((file) => file.path) });
     } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
       found.push({ name: entry.name.slice(0, -3), path: relative, note: relative });
     }
@@ -377,7 +394,18 @@ async function entities(vault, settings, root, role) {
     if (fields.tangrow_ai === 'false') continue;
     // A note at the area root that names its area is a member, not an area of its own.
     if (role === 'area' && item.path === item.note && fields.tangrow_kind === 'note' && fields.tangrow_area_member) continue;
-    const status = fields.tangrow_status ?? fields.status;
+    let status = explicitStatus(fields);
+    // Like Tangrow's canonicalEntityStatus(): the statuses written in all of the folder's own notes count, and
+    // they decide only when they agree (a README marked done closes the project even if the main note has none).
+    if (item.own?.length > 1) {
+      const written = [];
+      for (const path of item.own) {
+        const value = explicitStatus(path === item.note ? fields : await noteFields(vault, path));
+        if (value !== undefined) written.push(value);
+      }
+      const kinds = new Set(written.map(normalizeStatus));
+      status = kinds.size === 1 ? (written.find((value) => value === status) ?? written[0]) : undefined;
+    }
     result.push({
       name: item.name,
       path: item.path,
@@ -397,7 +425,7 @@ async function resolveEntity(vault, settings, role, query) {
   const named = list.filter((item) => [item.name, item.path, item.note?.replace(/\.md$/i, '')].some((value) => value && key(value) === wanted));
   const names = list.map((item) => item.name);
   // A done or archived project no longer takes new tasks; Tangrow leaves it off its open project lists.
-  const matches = role === 'project' ? named.filter((item) => !CLOSED_STATUSES.has(String(item.status ?? '').trim().toLowerCase())) : named;
+  const matches = role === 'project' ? named.filter((item) => !['done', 'archived'].includes(normalizeStatus(item.status))) : named;
   if (matches.length > 1) throw new Failure('ambiguous', `More than one ${role} matches "${query}".`, { candidates: matches.map((item) => item.path) });
   const match = matches[0];
   if (!match && named.length) {

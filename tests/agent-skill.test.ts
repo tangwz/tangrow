@@ -392,3 +392,30 @@ test('a task overview in a missing folder answers no_task_overview', () => {
     assert.equal(existsSync(join(root, 'Life')), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('a project folder is closed when its own notes agree on a closed status, as in Tangrow\'s reports', () => {
+  const root = sampleVault();
+  try {
+    write(root, 'Projects/Finished/Finished.md', '---\ntangrow_kind: project\n---\n# Finished\n');
+    write(root, 'Projects/Finished/README.md', '---\nstatus: done\n---\n');
+    assert.equal(run(root, ['add-task', '--id', 'agg-1', '--text', 'x', '--project', 'Finished']).code, 'project_closed');
+    const projects = run(root, ['context']).projects as Array<{ name: string; status?: string }>;
+    assert.equal(projects.find((project) => project.name === 'Finished')?.status, 'done');
+    // Disagreeing notes leave the status unknown, so the project still takes tasks.
+    write(root, 'Projects/Finished/Finished.md', '---\ntangrow_kind: project\ntangrow_status: open\n---\n# Finished\n');
+    assert.equal(run(root, ['add-task', '--id', 'agg-2', '--text', 'x', '--project', 'Finished']).created, true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('quoted property values may be followed by a YAML comment', () => {
+  const root = sampleVault();
+  try {
+    write(root, 'Projects/Quoted.md', '---\ntangrow_kind: project\nstatus: "done" # finished project\n---\n');
+    write(root, 'Projects/Single.md', "---\ntangrow_kind: project\nstatus: 'archived' # moved\n---\n");
+    write(root, 'Projects/Hidden.md', '---\ntangrow_kind: project\ntangrow_ai: "false" # no agent access\n---\n');
+    assert.equal(run(root, ['add-task', '--id', 'q-1', '--text', 'x', '--project', 'Quoted']).code, 'project_closed');
+    assert.equal(run(root, ['add-task', '--id', 'q-2', '--text', 'x', '--project', 'Single']).code, 'project_closed');
+    const names = (run(root, ['context']).projects as Array<{ name: string }>).map((project) => project.name);
+    assert.ok(!names.includes('Hidden'), JSON.stringify(names));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
