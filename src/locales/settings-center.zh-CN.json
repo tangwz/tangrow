@@ -10,7 +10,7 @@
   "PARA folders, cards, and the task overview note.": "PARA 目录、卡片目录和任务总览笔记。",
   "Journal folder, formats and templates for all five periods.": "日记目录与五类周期笔记的路径格式和模板。",
   "Sidebar modules": "侧栏模块",
-  "Knowledge, default focus duration, and note width.": "知识功能、默认专注时长和笔记行宽。",
+  "Knowledge, default focus duration, note width, and external capture.": "知识功能、默认专注时长、笔记行宽和外部速记。",
   "Organizing engine preferences and instant suggestions.": "整理引擎偏好和即时建议。",
   "Guide and purchase": "使用教程与购买",
   "The user guide, purchase channels, and changing devices.": "使用说明、购买渠道和换机说明。",
@@ -146,5 +146,14 @@
   "Back to settings": "返回设置入口",
   "Search settings": "搜索设置",
   "No matching settings": "没有找到匹配的设置",
-  "Unknown device": "未知设备"
+  "Unknown device": "未知设备",
+  "Allow captures from system links": "允许从系统链接记录速记",
+  "Off by default. When on, any app or web page can open obsidian://tangrow-capture to add a new capture to your inbox. It cannot read, open, or change existing notes.": "默认关闭。开启后，任何应用或网页都可以通过 obsidian://tangrow-capture 在收件箱新建一条速记；它不能读取、打开或修改已有笔记。",
+  "Shortcut setup steps": "快捷指令配置步骤",
+  "Ask for Input, URL Encode, then Open URLs with obsidian://tangrow-capture.": "要求输入、URL 编码，然后用 obsidian://tangrow-capture 打开 URL。",
+  "Set up an iOS or iPadOS shortcut:": "在 iOS 或 iPadOS 上配置快捷指令：",
+  "Create a shortcut that starts with “Ask for Input” (text), or receives text or URLs from the Share Sheet.": "新建快捷指令，第一步用「要求输入」（文本），或从共享表单接收文本或网址。",
+  "Add “URL Encode” for that text.": "添加「URL 编码」，对该文本编码。",
+  "Add “Open URLs” with obsidian://tangrow-capture?vault={vault}&text=(encoded text)&id=(current date in ISO 8601 format).": "添加「打开 URL」：obsidian://tangrow-capture?vault={vault}&text=（编码后的文本）&id=（ISO 8601 格式的当前日期）。",
+  "Add &source=(encoded web address) to keep where a shared page came from, or &open=true to show the captures page afterward.": "可追加 &source=（编码后的网址）记录分享页面的来源，或追加 &open=true 在写入后打开速记页。"
 }

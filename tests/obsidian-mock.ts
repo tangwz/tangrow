@@ -69,6 +69,7 @@ export function parseYaml(content: string): Record<string, unknown> {
 }
 
 export class MockVault {
+  getName(): string { return 'Test vault'; }
   private events = new MockEvents();
   entries = new Map<string, TFile | TFolder>();
   createdPaths: string[] = [];
@@ -338,6 +339,8 @@ export class Plugin {
   registerDomEvent(): void {}
   registerMarkdownPostProcessor(): void {}
   registerInterval(): void {}
+  protocolHandlers = new Map<string, (params: Record<string, string>) => unknown>();
+  registerObsidianProtocolHandler(action: string, handler: (params: Record<string, string>) => unknown): void { this.protocolHandlers.set(action, handler); }
 }
 
 export class Notice {
