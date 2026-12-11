@@ -110,13 +110,14 @@ export async function connectCardContext(input: ConnectCardInput, deps: ContextD
   for (const candidate of hubs) {
     if (hubCount >= HUB_LIMIT) break;
     const request: NoteRequest = { path: candidate, role: 'candidate-hub', priority: 60 - hubCount, send: 'excerpt', headingsOnly: true };
-    if (!deps.omit?.has(candidate) && !knownExclusion(candidate)) {
+    // Hubs excluded from AI or missing are left out before the limit; hubs the user unchecked keep their place.
+    if (knownExclusion(candidate)) continue;
+    if (!deps.omit?.has(candidate)) {
       const note = await deps.loader.load(candidate);
-      if (!unavailable(note, deps)) {
-        if (note.fields?.tangrow_kind !== 'hub' || !exactLink(path, candidate, input.resolveLink)) continue;
-        const members = outgoing(note, input.resolveLink);
-        if (members.has(path) || (!directHubs.has(candidate) && !visibleCards.some((card) => members.has(card)))) continue;
-      }
+      if (unavailable(note, deps)) continue;
+      if (note.fields?.tangrow_kind !== 'hub' || !exactLink(path, candidate, input.resolveLink)) continue;
+      const members = outgoing(note, input.resolveLink);
+      if (members.has(path) || (!directHubs.has(candidate) && !visibleCards.some((card) => members.has(card)))) continue;
     }
     notes.push(request);
     hubCount++;
