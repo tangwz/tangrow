@@ -131,7 +131,9 @@ test('an external three-capture filing waits for gated confirmation, moves the s
   assert.deepEqual(state.notes, before);
   assert.equal(state.done.size, 0);
   const ids = new Set(stored.proposal.changes.map(({ id }) => id));
-  assert.equal(ids.size, 6);
+  // Three results, three processed markers, and Tangrow's own result receipt on each capture.
+  assert.equal(ids.size, 9);
+  assert.equal(stored.proposal.changes.filter((change) => change.kind === 'set-property' && change.key === 'tangrow_capture_results').length, 3);
   await assert.rejects(state.runtime.apply(stored.proposal.id, ids), /Activate Tangrow/u);
   assert.deepEqual(state.notes, before);
 
@@ -139,9 +141,11 @@ test('an external three-capture filing waits for gated confirmation, moves the s
   assert.equal(state.runtime.pendingCount(), 1);
   state.setUsable(true);
   const result = await state.runtime.apply(stored.proposal.id, ids);
-  assert.equal(result.summary.done.length, 6);
+  assert.equal(result.summary.done.length, 9);
   assert.deepEqual(result.summary.paused, []);
   for (const path of CAPTURES) assert.match(state.notes.get(path)!, /tangrow_processed_at:/u);
+  // Reports count a filed capture by its result receipt, as for PARA filing.
+  for (const path of CAPTURES) assert.match(state.notes.get(path)!, /tangrow_capture_results:/u);
   for (const path of DESTINATIONS) assert.ok(state.notes.has(path));
   await state.scan();
   assert.equal(state.inbox.has(FILE), false);
@@ -220,7 +224,7 @@ test('recovery records an applied proposal after a failed outcome save even afte
   await state.runtime.recover();
   await state.scan();
   assert.equal(state.receipts.get(stored.proposal.id)?.status, 'applied');
-  assert.equal(state.receipts.get(stored.proposal.id)?.batches[0]?.applied.length, 6);
+  assert.equal(state.receipts.get(stored.proposal.id)?.batches[0]?.applied.length, 9);
   assert.deepEqual(state.notes, applied, 'recovery only records the outcome and does not repeat writes');
 });
 

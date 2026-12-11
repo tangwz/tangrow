@@ -3,6 +3,8 @@ import { readMarkdownLinkTarget } from '../markdown-links';
 import type { Settings } from '../types';
 import { ContextLoader, optedOut, type LoadedNote } from './context';
 import { looksLikeInstructions } from './injection';
+import { RESULTS_FIELD, TASK_RESULTS_FIELD } from './tasks/para-file';
+import { plainLink } from './tasks/shared';
 import type { ChangeHint } from './registry';
 import type { Change, ContextPlan, ContextSource, DropReason, DroppedChange, EngineHost, Proposal } from './types';
 import { isSafeId, linkPaths, normalizePath, readChange, validateChanges, type ValidationHost } from './validate';
@@ -231,6 +233,24 @@ export async function prepareExternalProposal(raw: unknown, host: IntakeHost, sc
       && !(marker.requires ?? []).includes(change.id)).map(({ id }) => id);
     if (needs.length) hints[marker.id] = { needs };
   }
+  // Result receipts on the capture, as PARA filing writes them, so reports count the capture as filed: they are
+  // Tangrow's own bookkeeping (not accepted from the assistant) and are written only with the result they record.
+  const ids = new Set(proposal.changes.map(({ id }) => id));
+  const unique = (base: string): string => { let id = base; for (let n = 2; ids.has(id); n++) id = `${base}-${n}`; ids.add(id); return id; };
+  const receipts: Change[] = [];
+  for (const marker of proposal.changes) {
+    if (marker.kind !== 'mark-processed') continue;
+    for (const result of proposal.changes) {
+      if ((result.kind !== 'create-note' && result.kind !== 'add-task') || !result.sources.includes(marker.target)) continue;
+      const receipt = (key: `tangrow_${string}`, prefix: string): Change => ({
+        id: unique(`${prefix}-${result.id}`.slice(0, 64)), kind: 'set-property', target: marker.target, key, value: [plainLink(result.target)], merge: true,
+        sources: [marker.target], confidence: result.confidence, reason: result.reason, requires: [result.id]
+      });
+      receipts.push(receipt(RESULTS_FIELD, 'result'));
+      if (result.kind === 'add-task') receipts.push(receipt(TASK_RESULTS_FIELD, 'task-result'));
+    }
+  }
+  proposal.changes.push(...receipts);
   proposal.dropped = [...dropped, ...validated.dropped];
   proposal.revisions = Object.fromEntries(sources.map(({ path, revision }) => [path, revision]));
   return { proposal, sources, submissionId, ...(Object.keys(hints).length ? { hints } : {}) };

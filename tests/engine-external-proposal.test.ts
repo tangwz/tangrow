@@ -174,3 +174,22 @@ test('malformed submission envelope is reportable without reading a note', async
   assert.deepEqual(result.proposal.dropped, [{ id: '', kind: '', reason: 'malformed' }]);
   assert.deepEqual(host.reads, []);
 });
+
+test('a filed capture gets Tangrow\'s own result receipts, each tied to the write it records', async () => {
+  const result = await intake(vault(), submission([
+    change('filed', 'Projects/Launch/Filed.md', { kind: 'create-note', fields: {}, body: 'Filed.' }, [CAPTURE]),
+    change('task', TASKS, { kind: 'add-task', text: 'Call the venue' }, [CAPTURE]),
+    change('other', TASKS, { kind: 'add-task', text: 'Unrelated' }, [CARD]),
+    change('processed', CAPTURE, { kind: 'mark-processed' })
+  ], [TASKS]));
+  const receipts = result.proposal.changes.filter((item) => item.kind === 'set-property')
+    .map((item) => item.kind === 'set-property' ? [item.target, item.key, item.value, item.merge, item.requires] : []);
+  assert.deepEqual(receipts, [
+    [CAPTURE, 'tangrow_capture_results', ['[[Projects/Launch/Filed]]'], true, ['filed']],
+    [CAPTURE, 'tangrow_capture_results', ['[[Tasks]]'], true, ['task']],
+    [CAPTURE, 'tangrow_capture_task_results', ['[[Tasks]]'], true, ['task']]
+  ]);
+  // Without a processed marker nothing is filed, so no receipt is added.
+  const unfiled = await intake(vault(), submission([change('filed', 'Projects/Launch/Filed.md', { kind: 'create-note', fields: {}, body: 'Filed.' }, [CAPTURE])]));
+  assert.ok(!unfiled.proposal.changes.some((item) => item.kind === 'set-property'));
+});
