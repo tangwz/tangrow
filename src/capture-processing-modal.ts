@@ -79,7 +79,7 @@ export class CaptureProcessingModal extends Modal {
         suggest.disabled = true;
         suggest.textContent = t('Thinking...');
         error.textContent = '';
-        void this.host.readCapture(this.capture.path).then((content) => current() ? this.host.suggestCapture(content, controller.signal) : null).then((result) => {
+        void this.host.readCapture(this.capture.path).then((content) => current() ? this.host.suggestCapture(content, controller.signal, this.capture.path) : null).then((result) => {
           if (!result || !current()) return;
           // A project or an unsorted idea both map to keeping a note; the user still chooses.
           action.value = result.kind === 'task' ? 'task' : result.kind === 'capture' ? 'done' : 'note';
