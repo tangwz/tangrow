@@ -600,8 +600,10 @@ export async function main(argv: readonly string[], deps: CliDeps): Promise<numb
       if (!record) continue;
       const name = `${row.service}__${row.model.replace(/[^A-Za-z0-9._-]+/gu, '_')}__${row.task.replace(/:/gu, '-')}.json`;
       const { replies, ...summary } = row;
-      const body = JSON.stringify({ fixture: 'engine-smoke/1', locale, at: new Date().toISOString(), ...summary, replies }, null, 2);
-      await save(record, name, `${redact(body, [target.apiKey])}\n`);
+      // Each string is redacted before serializing: redacting the JSON text could eat a closing quote ("Bearer x").
+      const body = JSON.stringify({ fixture: 'engine-smoke/1', locale, at: new Date().toISOString(), ...summary, replies },
+        (_key, value: unknown) => typeof value === 'string' ? redact(value, [target.apiKey]) : value, 2);
+      await save(record, name, `${body}\n`);
     }
   }
   return failed ? 1 : 0;
