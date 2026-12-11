@@ -108,6 +108,10 @@ test('task lines are read outside code fences, from lists, numbered lists and qu
   assert.equal(taskDate('Note `✅ 2026-12-01` syntax', 'done'), null);
   assert.ok(linksTo('Draft the post [[20-Project/Launch/Launch|Launch]]', '20-Project/Launch/Launch.md'));
   assert.ok(linksTo('Draft the post [[Launch]]', '20-Project/Launch/Launch.md'));
+  // A link written as inline code is documentation, not a project link, as in the task workbench.
+  assert.equal(linksTo('Document the `[[Launch]]` syntax', '20-Project/Launch/Launch.md', '', () => '20-Project/Launch/Launch.md'), false);
+  assert.equal(linksTo('Explain ``[x](Launch.md)`` links', '20-Project/Launch/Launch.md'), false);
+  assert.ok(linksTo('`code` then [[Launch]]', '20-Project/Launch/Launch.md'));
   assert.ok(linksTo('Draft the post [Launch](20-Project/Launch/Launch.md)', '20-Project/Launch/Launch.md'));
   assert.ok(!linksTo('Draft the post [[Launch party]]', '20-Project/Launch/Launch.md'));
   assert.ok(!linksTo('Launch the site', '20-Project/Launch/Launch.md'));

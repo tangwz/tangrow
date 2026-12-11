@@ -549,8 +549,10 @@ export function linksTo(text: string, path: string, from = '', resolve?: (link: 
     const destination = resolve(link, from);
     return destination !== null && normalizePath(destination).replace(/\.md$/iu, '').toLowerCase() === bare;
   };
-  for (const match of text.matchAll(/\[\[([^\]]+)\]\]/gu)) if (matches(match[1]!)) return true;
-  for (const match of text.matchAll(/\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/gu)) if (matches(match[1] ?? match[2]!)) return true;
+  // Links inside code spans are literal text, as in the task workbench (parseTaskDisplay keeps code literal).
+  const visible = text.replace(/(`+)[^`\n]*?\1/gu, (span) => ' '.repeat(span.length));
+  for (const match of visible.matchAll(/\[\[([^\]]+)\]\]/gu)) if (matches(match[1]!)) return true;
+  for (const match of visible.matchAll(/\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/gu)) if (matches(match[1] ?? match[2]!)) return true;
   return false;
 }
 
