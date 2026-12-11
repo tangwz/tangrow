@@ -51,6 +51,7 @@ import { prepareExternalProposal } from './engine/external-proposal';
 import { AgentContractFile } from './engine/obsidian-agent-contract';
 import { ObsidianExternalProposalFiles } from './engine/obsidian-external-proposals';
 import { ContextLoader, type ContextDeps, type ContextExclusions, type ContextSelection } from './engine/context';
+import { MAX_CREATED_PER_APPLY } from './engine/apply';
 import { confirmContext } from './engine/launch';
 import type { TaskSpec } from './engine/registry';
 import { ContextError, exclusionReason } from './engine/context';
@@ -114,8 +115,11 @@ const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = {
 };
 /** Vault-local marker of the day the review was last prepared on startup. */
 const PREPARED_REVIEW_KEY = 'tangrow-daily-review-prepared';
-/** Inbox items sent in one filing run; the rest wait for the next. */
-const INBOX_BATCH = 10;
+/**
+ * Inbox items sent in one filing run; the rest wait for the next. Each item creates at most one note, so the batch
+ * matches the executor's creation limit and a fully checked proposal can always be applied at once.
+ */
+const INBOX_BATCH = MAX_CREATED_PER_APPLY;
 interface PreparedRun {
   select(deps: Omit<ContextDeps, 'budget'>): Promise<ContextSelection>;
   task(common: { selection: ContextSelection; locale: Locale; now: string; id(): string; exists(path: string): boolean }): TaskSpec;

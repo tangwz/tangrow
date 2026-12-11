@@ -148,6 +148,19 @@ test('due tasks alone are enough for a daily review; a day without notes or due 
   await assert.rejects(review(vault, { ...quiet, tasks: [] }), (error: unknown) => error instanceof ContextError && error.code === 'empty');
 });
 
+test('notes that only give due tasks are listed in the send preview and can be left out', async () => {
+  const vault = files(false);
+  const quiet = { journal: { path: JOURNAL, exists: false }, yesterday: null, newCaptures: [], pendingCaptures: [], reviewCards: [], recentCards: [] };
+  const deps = { loader: new ContextLoader(vault), index: index(vault), exclusions: EXCLUSIONS, budget: BUDGET };
+  const selection = await dailyReviewContext(input(quiet), deps);
+  assert.deepEqual(selection.preview.blocks[0]!.sources, [{ path: '10-Life/Tasks.md', title: 'Tasks' }]);
+  // Left out: nothing is sent (the day is empty), and the note shows as left out so it can be checked again.
+  await assert.rejects(dailyReviewContext(input(quiet), { ...deps, omit: new Set(['10-Life/Tasks.md']) }), (error: unknown) =>
+    error instanceof ContextError && error.code === 'empty'
+    && (error.detail as { preview: { omitted: Array<{ path: string }>; blocks: unknown[] } }).preview.omitted.some((entry) => entry.path === '10-Life/Tasks.md')
+    && (error.detail as { preview: { blocks: unknown[] } }).preview.blocks.length === 0);
+});
+
 test('the review becomes one low-risk append under a fixed heading, with links kept to context notes and no headings', async () => {
   const vault = files();
   const { selection, task } = await review(vault);
