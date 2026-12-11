@@ -26,6 +26,8 @@ export interface ReviewInput {
   sources: ReadonlyArray<{ path: string; suspicious?: boolean }>;
   todayJournal?: string;
   hints?: Record<string, ChangeHint>;
+  /** Quoted data (not tied to one source) looked like instructions: every change is flagged. */
+  suspiciousData?: boolean;
 }
 
 /** Items in display order: default-checked first, then "needs your call"; confidence orders each group. */
@@ -37,8 +39,8 @@ export function reviewItems(input: ReviewInput): ReviewItem[] {
     item: {
       change,
       risk: riskOf(change, context),
-      group: defaultSelected(change, suspicious, context) ? 'suggested' as const : 'judge' as const,
-      suspicious: change.sources.some((source) => suspicious.has(source)),
+      group: !input.suspiciousData && defaultSelected(change, suspicious, context) ? 'suggested' as const : 'judge' as const,
+      suspicious: !!input.suspiciousData || change.sources.some((source) => suspicious.has(source)),
       needs: [...new Set([...(change.requires ?? []), ...(input.hints?.[change.id]?.needs ?? [])])]
     }
   })).sort((left, right) => (left.item.group === right.item.group ? 0 : left.item.group === 'suggested' ? -1 : 1)

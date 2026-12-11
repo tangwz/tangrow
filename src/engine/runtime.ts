@@ -259,6 +259,7 @@ export class EngineRuntime {
       proposal.changes = pruneNeeds(proposal.changes, notes.hints);
       const stored: StoredProposal = {
         proposal, sources: clone([...input.plan.sources]), usage,
+        ...(input.plan.suspiciousData ? { suspiciousData: true as const } : {}),
         ...(input.todayJournal ? { todayJournal: input.todayJournal } : {}),
         ...(notes.hints ? { hints: notes.hints } : {}), ...(notes.followUps ? { followUps: notes.followUps } : {})
       };
