@@ -1031,6 +1031,28 @@ function mountPanel(host: unknown): { root: Element; panel: TestAiPanel; view: {
 }
 const byLabel = (root: Element, label: string) => root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === label);
 
+test('unsent composer text survives switching away from the panel and is cleared once sent', async () => {
+  const { host, calls } = panelHost();
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'A half-written thought';
+  input.dispatchEvent(new Event('input'));
+  panel.destroy();
+  const again = new Element();
+  panel.mount(again);
+  const restored = again.querySelectorAll('textarea')[0]!;
+  assert.equal(restored.value, 'A half-written thought');
+  restored.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', isComposing: false, keyCode: 13, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false }));
+  await flush();
+  assert.ok(calls.some((call) => call[0] === 'capture' && call[1] === 'A half-written thought'), JSON.stringify(calls));
+  assert.equal(restored.value, '');
+  panel.destroy();
+  const third = new Element();
+  panel.mount(third);
+  assert.equal(third.querySelectorAll('textarea')[0]!.value, '');
+  panel.destroy();
+});
+
 test('the AI panel asks to connect first and keeps the composer off until then', async () => {
   const { host, calls } = panelHost({ ready: false });
   const { root, panel } = mountPanel(host);
