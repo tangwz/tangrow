@@ -4,7 +4,7 @@ import type { Settings } from '../types';
 import { ContextLoader, optedOut, type LoadedNote } from './context';
 import { looksLikeInstructions } from './injection';
 import { RESULTS_FIELD, TASK_RESULTS_FIELD } from './tasks/para-file';
-import { plainLink } from './tasks/shared';
+import { noteLink, plainLink } from './tasks/shared';
 import type { ChangeHint } from './registry';
 import type { Change, ContextPlan, ContextSource, DropReason, DroppedChange, EngineHost, Proposal } from './types';
 import { isSafeId, linkPaths, normalizePath, readChange, validateChanges, type ValidationHost } from './validate';
@@ -194,6 +194,17 @@ export async function prepareExternalProposal(raw: unknown, host: IntakeHost, sc
   }
 
   const candidates: Change[] = [];
+  // A task filed from a capture ends with a link back to it, as PARA filing writes it: reports read a task's
+  // capture from the last link before its change marker.
+  const filed = new Set(changes.filter((change) => change.kind === 'mark-processed').map((change) => change.target));
+  for (const change of changes) {
+    if (change.kind === 'add-task') {
+      const capture = change.sources.find((source) => filed.has(source));
+      const last = capture ? [...change.text.matchAll(/\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/gu)].at(-1)?.[1] : undefined;
+      const resolved = last ? host.resolveLink(last.trim(), change.target) : null;
+      if (capture && (!resolved || normalizePath(resolved) !== capture)) change.text = `${change.text.trimEnd()} ${noteLink(capture)}`;
+    }
+  }
   for (const change of changes) {
     const failure = writeScope(change, notes, scope, host);
     if (failure) { drop(change, failure); continue; }
