@@ -122,6 +122,11 @@ test('task lines inside HTML or Obsidian comments are not tasks', () => {
   assert.deepEqual(taskLines(body).map((line) => [line.line, line.text]), [[1, 'Visible'], [8, 'Inline kept'], [9, 'Half'], [11, 'After']]);
 });
 
+test('fenced examples inside blockquotes and list items are not tasks', () => {
+  const body = ['- [ ] Real', '> ```markdown', '> - [ ] Example only', '> ```', '- Steps:', '  ```', '  - [ ] Listed example', '  ```', '- [ ] Also real'].join('\n');
+  assert.deepEqual(taskLines(body).map((line) => line.text), ['Real', 'Also real']);
+});
+
 test('a comment opener written as inline code is literal text and hides nothing', () => {
   const body = ['- [ ] Document the `<!--` marker', '- [ ] Explain `%%` comments', '- [ ] Still a task', 'Use `<!--` in prose.', '- [x] Done too'].join('\n');
   assert.deepEqual(taskLines(body).map((line) => line.line), [1, 2, 3, 5]);

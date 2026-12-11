@@ -298,7 +298,8 @@ export function taskLines(body: string): TaskLine[] {
   let comment: '<!--' | '%%' | null = null;
   body.split(/\r?\n/u).forEach((raw, index) => {
     if (comment === null) {
-      const marker = /^[ \t]{0,3}(`{3,}|~{3,})/u.exec(raw);
+      // Fences inside blockquotes and list items count too: their container prefix is skipped first.
+      const marker = /^[ \t]*(?:>[ \t]?)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})/u.exec(raw);
       if (fence !== null) {
         if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = null;
         return;

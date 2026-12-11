@@ -1393,8 +1393,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const contained = this.app.vault.getMarkdownFiles().filter((note) => note.path !== notePath && !listed.has(note.path) && inFolder(note.path, project.path)
       && !inFolder(note.path, this.settings.archiveFolder) && !inFolder(note.path, this.settings.supportFolder))
       .map((note) => ({ path: note.path, modified: note.stat.mtime }));
-    const members = [...[...project.notes, ...project.linkedCaptures, ...contained].sort((a, b) => b.modified - a.modified).map((note) => note.path),
-      ...project.references.map((note) => note.path)];
+    // Linked cards and material are sorted with the rest, so a recent decision in one is not cut by the member limit.
+    const modified = (path: string): number => {
+      const note = this.app.vault.getAbstractFileByPath(path);
+      return note instanceof TFile ? note.stat.mtime : 0;
+    };
+    const references = project.references.map((note) => ({ path: note.path, modified: modified(note.path) }));
+    const members = [...project.notes, ...project.linkedCaptures, ...contained, ...references].sort((a, b) => b.modified - a.modified).map((note) => note.path);
     const input = {
       taskId, taskVersion: taskId === 'project-brief' ? PROJECT_BRIEF_VERSION : PROJECT_PLAN_VERSION, notePath, members: [...new Set(members)], overview,
       resolveLink: (link: string, from: string) => this.app.metadataCache.getFirstLinkpathDest(link, from)?.path ?? null

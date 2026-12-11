@@ -1729,6 +1729,24 @@ test('project tasks run on the open note\'s project: a read-only brief and a pla
   assert.match(content(app, overview), /^# Tasks\n\n- \[ \] Book the venue \[\[20-Project\/Launch\/Launch\|Launch\]\]\n- \[ \] Buy milk\n- \[ \] Other launch party \[\[Launch\]\]\n- \[ \] Ask the hall for dates \[\[20-Project\/Launch\/Launch\|Launch\]\] <!-- tangrow:change:[^>]+ -->\n$/u);
 });
 
+test('a linked card that is the newest project material is sent even when the project has many notes', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t);
+  seed(app, plugin.settings.taskOverviewPath, '# Tasks\n');
+  const project = seed(app, '20-Project/Launch/Launch.md', '---\ntangrow_kind: project\n---\n# Launch\n');
+  for (let index = 1; index <= 14; index++) {
+    const note = app.vault.seedFile(`20-Project/Launch/Meeting ${index}.md`, `# Meeting ${index}\n\nOld notes ${index}.\n`);
+    note.stat.mtime = index;
+    app.metadataCache.trigger('changed', note);
+  }
+  const card = app.vault.seedFile('Cards/Venue decision.md', '---\ntangrow_kind: card\ntangrow_project: "[[20-Project/Launch/Launch]]"\n---\nWe chose the café.\n');
+  card.stat.mtime = 10_000;
+  app.metadataCache.trigger('changed', card);
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => app.vault.getAbstractFileByPath(`${link.replace(/\.md$/u, '')}.md`));
+  reply({ goal: [], status: [], stuck: [], next: [] });
+  await plugin.organize('project-brief', project.path);
+  assert.ok(prompts[0]!.user.includes('We chose the café.'), 'the newest linked card is among the members sent');
+});
+
 test('a read-only result shows in the panel with its notes, copies as Markdown and can be dismissed', async (t) => {
   const { host, calls, setOrganize } = panelHost({ note: null, tasks: ['task-review'] });
   let stored: Record<string, unknown> | undefined = {
