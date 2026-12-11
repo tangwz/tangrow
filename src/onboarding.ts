@@ -174,14 +174,13 @@ export class OnboardingModal extends Modal {
       type: 'checkbox', attr: { role: 'switch', 'aria-label': this.t('Prepare daily review') }
     });
     label.createSpan({ text: this.t('Prepare today’s review when I first open Obsidian') });
-    label.createSpan({ cls: 'tangrow-onboarding-badge', text: this.t('Coming soon') });
     review.onchange = () => {
       if (!this.host.access.canUse()) { this.refreshControls(); return; }
       const prepareDailyReview = review.checked;
       return this.run(() => this.host.updateOrganizingPreferences({ prepareDailyReview }));
     };
-    option.createEl('p', { text: this.t('The organizing engine will draft a review from today’s journal, captures, due tasks, and card review queue. Drafts require your own API key and use tokens. You decide what gets written.') });
-    option.createEl('p', { text: this.t('Off by default. Your choice takes effect when the organizing engine is available. Change it any time in Settings → AI.') });
+    option.createEl('p', { text: this.t('AI drafts a review from today’s journal, captures, due tasks, and card review queue. It needs a connected model service and uses tokens. You decide what gets written.') });
+    option.createEl('p', { text: this.t('Off by default. Change it any time in Settings → AI.') });
   }
 
   private renderCapture(body: HTMLElement): void {

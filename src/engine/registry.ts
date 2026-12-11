@@ -28,8 +28,10 @@ export interface ChangeHint {
 }
 
 /** A suggestion to start another task on a source, e.g. para-file handing a capture to distill-cards. */
+/** Tasks a proposal may suggest as a next step; each runs on its own, with its own preview and review. */
+export const FOLLOW_UP_TASKS = ['distill-cards', 'para-file'] as const;
 export interface FollowUp {
-  task: 'distill-cards';
+  task: (typeof FOLLOW_UP_TASKS)[number];
   path: string;
   reason: string;
 }
@@ -52,6 +54,11 @@ export interface TaskSpec<Output = unknown> {
    * Pure like `toChanges`; the runtime keeps only notes that refer to kept changes and context sources.
    */
   annotate?(output: Output, plan: ContextPlan, changes: readonly Change[]): ProposalNotes;
+  /**
+   * Links the task itself put into a change from the user's own material (a Journal template), by change id. They
+   * are kept as written even when they point outside the context; links from the model are still checked.
+   */
+  trustedLinks?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** Keeps only notes that refer to kept changes and to notes that were sent to the model. */
@@ -66,7 +73,7 @@ export function scopeNotes(notes: ProposalNotes, plan: ContextPlan, changes: rea
     if (duplicateOf.length || needs.length) hints[id] = { ...(duplicateOf.length ? { duplicateOf } : {}), ...(needs.length ? { needs } : {}) };
   }
   const seen = new Set<string>();
-  const followUps = (notes.followUps ?? []).filter((entry) => entry.task === 'distill-cards' && sources.has(entry.path)
+  const followUps = (notes.followUps ?? []).filter((entry) => (FOLLOW_UP_TASKS as readonly string[]).includes(entry.task) && sources.has(entry.path)
     && typeof entry.reason === 'string' && !seen.has(entry.path) && !!seen.add(entry.path))
     .map((entry) => ({ task: entry.task, path: entry.path, reason: entry.reason }));
   return { ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {}) };
@@ -113,7 +120,7 @@ export function buildProposal(
   let raw: unknown[];
   try { raw = task.toChanges(output, scoped); }
   catch { raw = []; }
-  const { changes, dropped } = validateChanges(Array.isArray(raw) ? raw : [], scoped, host);
+  const { changes, dropped } = validateChanges(Array.isArray(raw) ? raw : [], scoped, host, task.trustedLinks);
   const revisions: Record<string, string | null> = {};
   for (const entry of [...plan.sources, ...plan.targets]) revisions[entry.path] = entry.revision;
   return { id: options.id, taskId: task.id, taskVersion: task.version, createdAt: options.now, changes, revisions, dropped };

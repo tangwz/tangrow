@@ -222,14 +222,19 @@ export interface SidebarHost {
   openCardFromCapture(path: string, beforeOpen?: () => boolean): Promise<boolean>;
   openNewHub(): void;
   aiReady(): boolean;
+  organizeTasks(): ReadonlySet<string>;
+  noteFocus(origin?: import('obsidian').WorkspaceLeaf): import('./main').NoteFocus | null;
   /** Organizing engine run records (proposals, change sets) and its vault host. */
   engine: import('./engine/runtime').EngineRuntime;
   engineHost: Pick<import('./engine/types').EngineHost, 'read' | 'split'>;
   openEngineReview(proposalId?: string): Promise<void>;
-  /** Runs PARA filing or card distilling on one capture; resolves true once the model was asked. */
-  runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean>;
+  /**
+   * Runs an organizing task and opens its review; resolves true once the model was asked. `path` is the capture or
+   * note; filing without one sorts the inbox, and the daily review takes none.
+   */
+  runOrganizeTask(taskId: import('./main').OrganizeTaskId, path: string | null, focus?: import('./main').OrganizeFocus): Promise<boolean>;
   /** The same run for the AI panel: reports its steps, can be stopped, and leaves the review to the caller. */
-  organize(taskId: 'para-file' | 'distill-cards', capturePath: string, options?: { signal?: AbortSignal; onStep?: (step: import('./main').OrganizeStep) => void }): Promise<import('./main').OrganizeOutcome>;
+  organize(taskId: import('./main').OrganizeTaskId, path: string | null, options?: import('./main').OrganizeFocus & { signal?: AbortSignal; onStep?: (step: import('./main').OrganizeStep) => void }): Promise<import('./main').OrganizeOutcome>;
   /** Saves a capture and returns its path. */
   captureText(text: string): Promise<string>;
   /** "Service · model" of the current connection, or null when AI is off or not connected. */

@@ -115,10 +115,16 @@ export function sectionText(body: string, heading: string): string | null {
     if (/^\s*(?:```|~~~)/u.test(line)) fence = !fence;
     if (fence) continue;
     const match = HEADING.exec(line);
-    if (!match) continue;
-    const depth = match[1]!.length;
+    // A Setext heading: a plain text line underlined with `=` (level 1) or `-` (level 2), as Obsidian reads it.
+    const underline = /^ {0,3}(=+|-+)[ \t]*$/u.exec(lines[i + 1] ?? '');
+    const setext = !match && underline && line.trim() && !/^ {0,3}(?:[-*+>#]|\d{1,9}[.)]|`{3}|~{3})/u.test(line)
+      && /^ {0,3}\S/u.test(line);
+    if (!match && !setext) continue;
+    const depth = match ? match[1]!.length : underline![1]![0] === '=' ? 1 : 2;
+    const text = match ? match[2]! : line;
     if (start >= 0 && depth <= level) return lines.slice(start, i).join('\n').trim();
-    if (start < 0 && match[2]!.trim().toLowerCase() === wanted) { start = i; level = depth; }
+    if (start < 0 && text.trim().toLowerCase() === wanted) { start = i; level = depth; }
+    if (setext) i++;
   }
   return start >= 0 ? lines.slice(start).join('\n').trim() : null;
 }
@@ -166,7 +172,17 @@ export interface NoteRequest {
 }
 
 /** Note-independent data the prompt must carry (e.g. a destination catalogue); always required. */
-export interface DataBlock { id: string; label: string; text: string }
+export interface DataBlock {
+  id: string; label: string; text: string;
+  /** Notes whose text the block quotes (only the quoted lines are sent); listed in the preview so they can be left out. */
+  sources?: string[];
+  /** Block sources the user left out in an earlier preview of this run. */
+  omittedSources?: string[];
+  /** Block sources whose quoted lines look like instructions (section 9.4). */
+  suspiciousSources?: string[];
+  /** Revision of each block source when its quoted lines were taken; a later change then conflicts at apply. */
+  sourceRevisions?: Record<string, string | null>;
+}
 
 export interface TargetRequest { path: string; role: string }
 
@@ -179,6 +195,8 @@ export interface ContextRule {
   /** Write targets registered by path and revision only; their content is never sent. */
   targets?: readonly TargetRequest[];
   blocks?: readonly DataBlock[];
+  /** A run whose data blocks alone are worth sending (the daily review's due tasks) is not `empty` without notes. */
+  blocksSuffice?: boolean;
 }
 
 export interface TokenBudget {
@@ -218,7 +236,7 @@ export interface PreviewTrimmed { path: string; title: string; role: string; tok
 /** Send preview data (section 9.1): what goes out, what was left out and why. */
 export interface ContextPreview {
   notes: PreviewNote[];
-  blocks: Array<{ id: string; label: string; tokens: number }>;
+  blocks: Array<{ id: string; label: string; tokens: number; sources?: Array<{ path: string; title: string; suspicious?: true }> }>;
   titleOnly: ContextTitle[];
   trimmed: PreviewTrimmed[];
   /** Requested notes that do not exist. */
@@ -345,8 +363,16 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
     allowedTargets.push({ path, role: target.role, revision: loaded?.revision ?? null });
   }
 
-  const blocks = [...rule.blocks ?? []];
-  const blockTokens = blocks.map((block) => ({ id: block.id, label: block.label, tokens: estimateTokens(block.text) + estimateTokens(block.label) + NOTE_OVERHEAD }));
+  // A block with no text only carries sources the user left out; it is not sent.
+  const blocks = (rule.blocks ?? []).filter((block) => block.text);
+  const blockTokens = blocks.map((block) => ({ id: block.id, label: block.label, tokens: estimateTokens(block.text) + estimateTokens(block.label) + NOTE_OVERHEAD,
+    ...(block.sources?.length ? { sources: block.sources.map((path) => ({ path, title: titleOf(path),
+      ...(block.suspiciousSources?.includes(path) ? { suspicious: true as const } : {}) })) } : {}) }));
+  for (const block of rule.blocks ?? []) {
+    for (const path of block.omittedSources ?? []) {
+      if (!omitted.some((entry) => entry.path === path)) omitted.push({ path, title: titleOf(path), role: `${block.id}-source` });
+    }
+  }
   const titleTokens = titleOnly.reduce((sum, entry) => sum + estimateTokens(entry.title) + 4, 0);
   const available = Math.max(0, deps.budget.limit - (deps.budget.reserved ?? 0));
   // Target entries are rendered (path and role) too; counted up front, even if the path is also sent as a source.
@@ -369,7 +395,7 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
     }
     trimmed.push({ path: note.path, title: note.title, role: note.role, tokens: note.tokens });
   }
-  if (!sent.length) throw new ContextError('empty', { preview: preview() });
+  if (!sent.length && !(rule.blocksSuffice && blockTokens.length)) throw new ContextError('empty', { preview: preview() });
 
   // Registered targets: path and revision only, from the same single read.
   const sentPaths = new Set(sent.map((note) => note.path));
@@ -381,6 +407,16 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
   const sources: ContextSource[] = sent.map((note) => ({
     path: note.path, revision: note.revision, role: note.role, sent: note.sent, ...(note.suspicious ? { suspicious: true } : {})
   }));
+  // A note quoted only in a block (due tasks) is a source too: its revision lets apply notice a task changed since
+  // the run, and quoted lines that look like instructions carry the same warning as a suspicious note.
+  for (const block of blocks) {
+    for (const path of block.sources ?? []) {
+      if (sentPaths.has(path) || sources.some((source) => source.path === path)) continue;
+      const revision = block.sourceRevisions && path in block.sourceRevisions ? block.sourceRevisions[path]! : (await deps.loader.load(path)).revision;
+      sources.push({ path, revision, role: `${block.id}-source`,
+        ...(block.suspiciousSources?.includes(path) ? { suspicious: true } : {}) });
+    }
+  }
   const plan: ContextPlan = {
     taskId: rule.taskId, taskVersion: rule.taskVersion, sources, targets,
     createFolders: [...new Set(rule.createFolders.map(normalizePath).filter(Boolean))],
@@ -421,7 +457,8 @@ export function renderContextData(
   for (let n = 1; texts.some((text) => text.includes(tag)); n++) tag = `tangrow-data-${n}`;
   const parts: string[] = [`<${tag}>`];
   for (const block of selection.blocks) {
-    parts.push(`<${tag}:block id=${attribute(block.id)} label=${attribute(block.label)}>`, block.text, `</${tag}:block>`);
+    const flag = block.suspiciousSources?.length ? ' suspicious="true"' : '';
+    parts.push(`<${tag}:block id=${attribute(block.id)} label=${attribute(block.label)}${flag}>`, block.text, `</${tag}:block>`);
   }
   for (const note of selection.notes) {
     const flag = note.suspicious ? ' suspicious="true"' : '';

@@ -75,7 +75,8 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
     const path = embed ? null : resolve(target);
     const label = (alias ?? target).trim() || target.trim();
     if (!path) return label;
-    return noteLink(path, label);
+    // Without an alias the link shows the note's title, not the path (and `.md`) the model may have written.
+    return noteLink(path, alias?.trim() || undefined);
   });
   const inline = wiki.replace(/(!?)\[([^\]]*)\]\(\s*(?:<([^<>\r\n]+)>|([^)\s<>]+))(?:\s+"[^"]*")?\s*\)/gu, (match, embed: string, label: string, angled?: string, plain?: string) => {
     const target = (angled ?? plain ?? '').trim();

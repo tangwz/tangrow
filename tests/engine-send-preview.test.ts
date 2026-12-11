@@ -80,6 +80,26 @@ test('the send preview lists what goes where and sends only on confirm', async (
   assert.equal(modal.isOpen, false);
 });
 
+test('notes that only give due tasks are shown and can be unchecked', async () => {
+  const preview: ContextPreview = { ...PREVIEW, blocks: [{ id: 'tasks', label: 'Open tasks', tokens: 40, sources: [{ path: '10-Life/Tasks.md', title: 'Tasks' }, { path: 'Notes/Idea.md', title: 'Idea' }] }] };
+  const modal = new SendPreviewModal({} as never, preview, 'Kimi', 'en');
+  const answer = modal.ask();
+  assert.ok(lastModal().contentEl.text.includes('Tasks taken from (only the task lines are sent)'));
+  const boxes = (modal as unknown as { boxes: Array<{ value: string; checked: boolean }> }).boxes;
+  assert.deepEqual(boxes.map((box) => box.value), ['Notes/Idea.md', '10-Life/Tasks.md'], 'a note already listed is not repeated');
+  boxes[1]!.checked = false;
+  lastModal().contentEl.buttons.find((button) => button.cta)!.handler();
+  assert.deepEqual(await answer, { send: true, omit: new Set(['10-Life/Tasks.md']) });
+});
+
+test('a note whose quoted task lines look like instructions is marked in the preview', async () => {
+  const preview: ContextPreview = { ...PREVIEW, notes: [], blocks: [{ id: 'tasks', label: 'Open tasks', tokens: 40, sources: [{ path: '10-Life/Odd.md', title: 'Odd', suspicious: true }] }] };
+  const modal = new SendPreviewModal({} as never, preview, 'Kimi', 'en');
+  void modal.ask();
+  assert.ok(lastModal().contentEl.text.includes('Odd · Contains text that looks like instructions'), lastModal().contentEl.text);
+  lastModal().contentEl.buttons.find((button) => !button.cta)!.handler();
+});
+
 test('cancelling or closing the send preview never sends', async () => {
   const cancelled = new SendPreviewModal({} as never, PREVIEW, 'Kimi', 'en').ask();
   lastModal().contentEl.buttons.find((button) => button.label === 'Cancel')!.handler();

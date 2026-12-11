@@ -11,7 +11,7 @@ import { ONBOARDING_FOLDER_KEYS, planOnboardingVault, suggestOnboardingVault } f
 import { vaultPathKind } from './settings/vault-structure';
 import { randomBytes } from './license/format';
 import { focusMinutes, pauseSession, remainingMs, resumeSession, startSession } from './focus';
-import { dayKey, inFolder, readLaterTag, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
+import { dayKey, inFolder, previousDayKey, readLaterTag, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
 import { closeNativeSettings, openActivationSettings, openGlobalSearch, openNativeSettings, revealInFileList, runNativeCommand } from './compat';
 import { TangrowSidebar, VIEW_TYPE } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
@@ -41,8 +41,10 @@ import { ENGINE_REVIEW_VIEW_TYPE, TangrowEngineReview } from './engine/review-vi
 import { createEchoTask, selectEchoContext } from './engine/tasks/dev-echo';
 import { createDistillCardsTask, DISTILL_CARDS_BUDGET, DISTILL_CARDS_VERSION } from './engine/tasks/distill-cards';
 import { createParaFileTask, PARA_FILE_BUDGET, PARA_FILE_VERSION } from './engine/tasks/para-file';
-import { distillCardsContext, paraFileContext, type ParaDestination } from './engine/context-rules';
-import { ContextLoader, type ContextExclusions, type ContextSelection } from './engine/context';
+import { dailyReviewContext, distillCardsContext, paraFileContext, type DailyReviewInput, type ParaDestination, type ReviewTask } from './engine/context-rules';
+import { createDailyReviewTask, DAILY_REVIEW_BUDGET, DAILY_REVIEW_VERSION } from './engine/tasks/daily-review';
+import { ContextLoader, type ContextDeps, type ContextExclusions, type ContextSelection } from './engine/context';
+import { MAX_CREATED_PER_APPLY } from './engine/apply';
 import { confirmContext } from './engine/launch';
 import type { TaskSpec } from './engine/registry';
 import { ContextError, exclusionReason } from './engine/context';
@@ -80,6 +82,11 @@ import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerSt
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
 export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string };
+export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review';
+/** The open note for a one-click task: its kind, and the selected passage with its section when there is one. */
+export interface NoteFocus extends OrganizeFocus { path: string; name: string; kind: string }
+/** Narrows a distilling run to one section, or to a passage the user selected (with its section). */
+export interface OrganizeFocus { section?: string; focus?: string }
 export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null };
 
 declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
@@ -87,7 +94,19 @@ declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 const LOCAL_AGENT_KIT: LocalAgentKit | null = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true ? localAgentKit : null;
 if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
 
-const TASK_TIERS: Record<'para-file' | 'distill-cards', ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong' };
+const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong' };
+/** Vault-local marker of the day the review was last prepared on startup. */
+const PREPARED_REVIEW_KEY = 'tangrow-daily-review-prepared';
+/**
+ * Inbox items sent in one filing run; the rest wait for the next. Each item creates at most one note, so the batch
+ * matches the executor's creation limit and a fully checked proposal can always be applied at once.
+ */
+const INBOX_BATCH = MAX_CREATED_PER_APPLY;
+interface PreparedRun {
+  select(deps: Omit<ContextDeps, 'budget'>): Promise<ContextSelection>;
+  task(common: { selection: ContextSelection; locale: Locale; now: string; id(): string; exists(path: string): boolean }): TaskSpec;
+  todayJournal?: string;
+}
 
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
 
@@ -357,12 +376,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       add('Tangrow: capture selection', 'inbox', () => this.openQuickAdd('capture', selection));
       if (this.settings.knowledgeEnabled && info?.file?.extension === 'md') {
         const file = info.file;
-        const line = editor.getCursor('from').line;
-        const heading = this.app.metadataCache.getFileCache(file)?.headings?.filter((entry) => entry.position.start.line <= line).at(-1);
+        const heading = this.headingAbove(file, editor.getCursor('from').line);
         // Raw heading text can contain `|`, `#` or `]]`, which would split or end the generated link.
         const anchor = heading ? stripHeadingForLink(heading.heading) : '';
         const source: CardSource = { path: file.path, anchor: anchor ? `#${anchor}` : undefined };
         add('Tangrow: extract selection to card', 'sticky-note', () => this.openQuickAdd('card', `${file.basename}\n\n${selection}`, source));
+        // Distilling a passage sends it with its section (docs/AI-ENGINE.md 8.2); the review decides what is written.
+        if (this.aiReady()) add('Tangrow: distill selection into cards with AI', 'layers', () => {
+          void this.runOrganizeTask('distill-cards', file.path, { focus: selection, ...(heading ? { section: heading.heading } : {}) })
+            .catch((error) => new Notice(this.error(error)));
+        });
       }
     }));
     // Claudian announces every finished turn; only the session a workflow was sent to matters here.
@@ -418,6 +441,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.applyWidths();
       if (!this.onboardingCompleted) this.openOnboarding(true);
       else if (this.settings.autoOpen) void this.openSidebar().catch((error) => new Notice(this.error(error)));
+      this.prepareTodaysReview();
     });
   }
 
@@ -516,7 +540,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
 
   private registerCommands(): void {
     if (this.commandsRegistered) {
-      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-tasks', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'engine-dev-echo']) this.removeCommand(id);
+      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-tasks', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'engine-dev-echo']) this.removeCommand(id);
     }
     this.registerAccessCommand({ id: 'open-companion', name: this.t('Open companion'), callback: () => { void this.openSidebar({ reveal: true }).catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'quick-add', name: this.t('Quick add'), callback: () => this.openQuickAdd() });
@@ -553,6 +577,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       return true;
     } });
     this.registerAccessCommand({ id: 'open-engine-review', name: this.t('Open proposals to confirm'), callback: () => { void this.openEngineReview().catch((error) => new Notice(this.error(error))); } });
+    const organizing = (task: OrganizeTaskId, path: () => string | null | undefined) => (checking: boolean): boolean => {
+      if (!this.settings.aiEnabled) return false;
+      const target = path();
+      if (target === undefined) return false;
+      if (!checking) void this.runOrganizeTask(task, target).catch((error) => new Notice(this.error(error)));
+      return true;
+    };
+    this.registerAccessCommand({ id: 'ai-daily-review', name: this.t('Start today\'s review with AI'), checkCallback: organizing('daily-review', () => null) });
+    this.registerAccessCommand({ id: 'ai-sort-inbox', name: this.t('Sort the inbox with AI'), checkCallback: organizing('para-file', () => null) });
+    this.registerAccessCommand({ id: 'ai-distill-note', name: this.t('Distill cards from this note with AI'), checkCallback: organizing('distill-cards', () => this.activeMarkdown()?.path) });
     if (DEV_TASKS) {
       this.registerAccessCommand({ id: 'engine-dev-echo', name: this.t('Run organizing echo test on current note'), checkCallback: (checking) => {
         if (!this.activeMarkdown()) return false;
@@ -924,13 +958,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return [...projects, ...filing];
   }
   /**
-   * Runs an E1a organizing task on one capture (docs/AI-ENGINE.md 8.2, 8.3): context, send preview (or a trusted
-   * run), model, proposal, review. Needs access and AI settings; never writes notes before the user applies.
+   * Runs an organizing task (docs/AI-ENGINE.md 8.1–8.3): context, send preview (or a trusted run), model, proposal,
+   * review. Needs access and AI settings; never writes notes before the user applies. `path` is the capture or note
+   * to work on; filing without one sorts the inbox, and the daily review takes none.
    */
-  async runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean> {
-    const outcome = await this.organize(taskId, capturePath, {
-      onStep: (step) => { if (step.step === 'generating') new Notice(this.t(taskId === 'para-file' ? 'Filing the capture…' : 'Distilling cards…')); }
-    });
+  async runOrganizeTask(taskId: OrganizeTaskId, path: string | null, target: OrganizeFocus = {}): Promise<boolean> {
+    const working = taskId === 'para-file' ? (path ? 'Filing the capture…' : 'Sorting the inbox…') : taskId === 'distill-cards' ? 'Distilling cards…' : 'Drafting today\'s review…';
+    const outcome = await this.organize(taskId, path, { ...target, onStep: (step) => { if (step.step === 'generating') new Notice(this.t(working)); } });
     if (outcome.state === 'cancelled') return false;
     if (!this.alive) return true;
     if (outcome.state === 'empty') { new Notice(this.t('The model suggested no changes.')); return true; }
@@ -942,29 +976,19 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * and send preview, then the model. `cancelled` means nothing was sent (no access, preview declined, over budget,
    * or stopped before the request); a stop during the request rejects with the provider's `aborted` error.
    */
-  async organize(taskId: 'para-file' | 'distill-cards', capturePath: string, options: { signal?: AbortSignal; onStep?: (step: OrganizeStep) => void } = {}): Promise<OrganizeOutcome> {
+  async organize(taskId: OrganizeTaskId, path: string | null, options: OrganizeFocus & { signal?: AbortSignal; onStep?: (step: OrganizeStep) => void } = {}): Promise<OrganizeOutcome> {
     const cancelled: OrganizeOutcome = { state: 'cancelled', proposalId: null };
     if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     const config = this.aiProviderConfig(TASK_TIERS[taskId]);
-    const capture = this.captureFile(capturePath);
-    const content = await this.engineHost.read(capture.path);
-    const fields = content === null ? null : this.engineHost.split(content).fields;
-    if (fields?.tangrow_kind !== 'capture') throw new Error('This capture no longer exists.');
-    if (fields.tangrow_capture_processing) throw new Error('Continue the unfinished capture action first.');
-    if (taskId === 'para-file' && captureIsProcessed(fields)) throw new Error('This capture is already processed.');
-    const destinations = taskId === 'para-file' ? this.paraDestinations() : [];
-    const select = (omit: ReadonlySet<string>): Promise<ContextSelection> => {
-      const deps = { loader: new ContextLoader(this.engineHost), index: this.knowledge.ready(), exclusions: this.engineExclusions(), omit };
-      return taskId === 'para-file'
-        ? paraFileContext({ taskVersion: PARA_FILE_VERSION, items: [capture.path], destinations, taskOverviewPath: this.settings.taskOverviewPath }, { ...deps, budget: PARA_FILE_BUDGET })
-        : distillCardsContext({ taskVersion: DISTILL_CARDS_VERSION, path: capture.path, cardFolder: this.settings.cardFolder }, { ...deps, budget: DISTILL_CARDS_BUDGET });
-    };
+    const run = taskId === 'daily-review' ? await this.prepareReviewRun()
+      : taskId === 'para-file' ? await this.prepareFiling(path)
+      : await this.prepareDistill(path, options);
     const service = this.serviceLabel(config);
     let selection: ContextSelection | null;
     try {
       selection = await confirmContext({
-        select,
+        select: (omit) => run.select({ loader: new ContextLoader(this.engineHost), index: this.knowledge.ready(), exclusions: this.engineExclusions(), omit }),
         preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(),
         trusted: this.settings.engineTrustedRuns,
         previewed: this.settings.enginePreviewedTasks.includes(taskId),
@@ -974,6 +998,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!(error instanceof ContextError)) throw error;
       if (error.code === 'source-excluded') throw new Error('This note is excluded from AI features.');
       if (error.code === 'index-not-ready') throw new Error('The note index is still loading. Try again in a moment.');
+      if (error.code === 'section-missing') throw new Error('The selected passage is no longer in this note.');
+      if (error.code === 'empty') throw new Error('There is nothing to send for this task yet.');
       if (error.code === 'over-budget') {
         new Notice(this.t('The note data is too large for this run: about {needed} tokens, limit {available}.',
           { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
@@ -983,13 +1009,178 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
     options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens });
-    const common = { selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (path: string) => this.engineHost.exists(path) };
-    const task: TaskSpec = taskId === 'para-file'
-      ? createParaFileTask({ ...common, items: [capture.path], destinations, taskOverviewPath: this.settings.taskOverviewPath }) as TaskSpec
-      : createDistillCardsTask({ ...common, source: capture.path, cardFolder: this.settings.cardFolder }) as TaskSpec;
+    const task = run.task({ selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (file: string) => this.engineHost.exists(file) });
     options.onStep?.({ step: 'generating', service });
-    const stored = await this.engine.run({ task, plan: selection.plan, provider: this.providerFactory(config), ...(options.signal ? { signal: options.signal } : {}) });
+    const stored = await this.engine.run({
+      task, plan: selection.plan, provider: this.providerFactory(config),
+      ...(run.todayJournal ? { todayJournal: run.todayJournal } : {}), ...(options.signal ? { signal: options.signal } : {})
+    });
     return stored ? { state: 'proposal', proposalId: stored.proposal.id } : { state: 'empty', proposalId: null };
+  }
+  /** A capture that an organizing task may still work on, or an error naming why not. */
+  private async readCaptureFields(path: string, filing: boolean): Promise<Record<string, unknown>> {
+    const content = await this.engineHost.read(path);
+    const fields = content === null ? null : this.engineHost.split(content).fields;
+    if (fields?.tangrow_kind !== 'capture') throw new Error('This capture no longer exists.');
+    if (fields.tangrow_capture_processing) throw new Error('Continue the unfinished capture action first.');
+    if (filing && captureIsProcessed(fields)) throw new Error('This capture is already processed.');
+    return fields;
+  }
+  private markdownFile(path: string): TFile {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile) || file.extension !== 'md') throw new Error('This note no longer exists.');
+    return file;
+  }
+  private inInbox(path: string): boolean {
+    const inbox = this.settings.inboxFolder.replace(/^\/+|\/+$/gu, '');
+    return inbox !== '' && path.startsWith(`${inbox}/`);
+  }
+  /** PARA filing (8.3): one capture or plain inbox note, or the whole inbox (newest first, up to a batch). */
+  private async prepareFiling(path: string | null): Promise<PreparedRun> {
+    const items: string[] = [];
+    const plainNotes: string[] = [];
+    if (path) {
+      const file = this.markdownFile(path);
+      if (this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind === 'capture') await this.readCaptureFields(file.path, true);
+      else if (this.inInbox(file.path)) plainNotes.push(file.path);
+      else throw new Error('Only captures and notes in the inbox can be filed.');
+      items.push(file.path);
+    } else {
+      const state = this.snapshot();
+      // Notes excluded from AI are left out before the batch is cut, so they neither fail the run nor take its places.
+      const exclusions = this.engineExclusions();
+      const allowed = (path: string): boolean => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        return exclusionReason(path, file instanceof TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter : null, exclusions) === null;
+      };
+      const captures = state.captures.filter((capture) => !capture.processed && !capture.processing).sort((a, b) => b.created - a.created)
+        .map((capture) => capture.path).filter(allowed);
+      const captureSet = new Set(state.captures.map((capture) => capture.path));
+      // Plain notes: no kind, or an ordinary note Tangrow created in the inbox (`tangrow_kind: note`); specialized kinds stay out.
+      const plain = this.app.vault.getMarkdownFiles().filter((file) => {
+        if (!this.inInbox(file.path) || captureSet.has(file.path)) return false;
+        const kind: unknown = this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind;
+        return kind === undefined || kind === 'note';
+      })
+        .sort((a, b) => b.stat.mtime - a.stat.mtime).map((file) => file.path).filter(allowed);
+      items.push(...captures, ...plain);
+      items.splice(INBOX_BATCH);
+      plainNotes.push(...plain.filter((file) => items.includes(file)));
+      if (!items.length) throw new Error('The inbox has nothing to sort.');
+    }
+    const destinations = this.paraDestinations();
+    const taskOverviewPath = this.settings.taskOverviewPath;
+    return {
+      select: (deps) => paraFileContext({ taskVersion: PARA_FILE_VERSION, items, plainNotes, destinations, taskOverviewPath }, { ...deps, budget: PARA_FILE_BUDGET }),
+      task: (common) => createParaFileTask({ ...common, items, destinations, taskOverviewPath }) as TaskSpec
+    };
+  }
+  /** Card distilling (8.2): any Markdown note, one section of it, or a selected passage with its section. */
+  private async prepareDistill(path: string | null, focus: OrganizeFocus): Promise<PreparedRun> {
+    if (!path) throw new Error('Open a Markdown note first.');
+    const file = this.markdownFile(path);
+    if (this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind === 'capture') await this.readCaptureFields(file.path, false);
+    const cardFolder = this.settings.cardFolder;
+    const passage = focus.focus?.trim();
+    return {
+      select: (deps) => distillCardsContext({
+        taskVersion: DISTILL_CARDS_VERSION, path: file.path, cardFolder,
+        ...(focus.section ? { section: focus.section } : {}), ...(passage ? { focus: passage } : {})
+      }, { ...deps, budget: DISTILL_CARDS_BUDGET }),
+      task: (common) => createDistillCardsTask({ ...common, source: file.path, cardFolder }) as TaskSpec
+    };
+  }
+  /** Daily review (8.1): today's material, the persisted card review queue and due tasks; writes only into today's Journal. */
+  private async prepareReviewRun(): Promise<PreparedRun> {
+    const day = dayKey();
+    const format = (value: Date, pattern: string): string => dateTime(value).format(pattern);
+    const journal = journalPath(this.settings, 'daily', day, format);
+    const yesterdayKey = previousDayKey(day);
+    const yesterday = journalPath(this.settings, 'daily', yesterdayKey, format);
+    const existing = this.app.vault.getAbstractFileByPath(journal);
+    if (existing && !(existing instanceof TFile)) throw new Error('The journal path is occupied by a folder.');
+    const create = existing ? null : await this.newJournal(day);
+    const state = this.snapshot();
+    const start = new Date(`${day}T00:00:00`).getTime();
+    const open = state.captures.filter((capture) => !capture.processing).sort((a, b) => b.created - a.created);
+    const newCaptures = open.filter((capture) => capture.created >= start).map((capture) => capture.path);
+    const pending = open.filter((capture) => !capture.processed).map((capture) => capture.path);
+    const pendingCaptures = pending.filter((capture) => !newCaptures.includes(capture));
+    const today = new Date(`${day}T00:00:00Z`).getTime();
+    // Task labels load in the background; a task whose label is not read yet is read here so it is not lost.
+    const contents = new Map<string, string[]>();
+    const tasks: ReviewTask[] = [];
+    for (const task of state.tasks) {
+      if (task.done) continue;
+      let text: string | null = task.text;
+      if (task.labelPending) {
+        let lines = contents.get(task.path);
+        if (!lines) {
+          const file = this.app.vault.getAbstractFileByPath(task.path);
+          lines = file instanceof TFile ? (await this.app.vault.cachedRead(file).catch(() => '')).split(/\r?\n/u) : [];
+          contents.set(task.path, lines);
+        }
+        text = indexedTaskLabel(lines[task.line] ?? '');
+      }
+      if (text === null) continue;
+      const due = parseTaskDisplay(text).due;
+      if (!due || due.getTime() > today) continue;
+      // Links keep their readable label ("Call Alice about Launch"); the title alone would drop them.
+      const readable = text.replace(/\[\[([^\]|#]*)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/gu, (_, target: string, alias?: string) => alias?.trim() || target.split('/').at(-1)!.trim());
+      tasks.push({ text: parseTaskDisplay(readable).title || text, due: due.toISOString().slice(0, 10), overdue: due.getTime() < today, path: task.path });
+    }
+    const queue = this.loadCardReview(day);
+    const reviewCards = queue ? queue.entries.map((entry) => entry.path).filter((card) => !queue.completed.includes(card)) : [];
+    const index = this.knowledge.ready();
+    const week = Date.now() - 7 * 86_400_000;
+    const recentCards = index.ready ? index.unconnected({ kind: 'card' }).filter((card) => {
+      const created = parseNoteTimestamp(index.get(card)?.fields?.created);
+      return created !== null && created >= week;
+    }).slice(0, 8) : [];
+    const input: DailyReviewInput = {
+      taskVersion: DAILY_REVIEW_VERSION, journal: { path: journal, exists: Boolean(existing) },
+      yesterday: this.app.vault.getAbstractFileByPath(yesterday) instanceof TFile ? yesterday : null,
+      newCaptures, pendingCaptures, tasks, reviewCards, recentCards,
+      // Kept across the preview's reselections, so the quoted tasks and their recorded revisions stay together.
+      taskRevisions: new Map()
+    };
+    return {
+      select: (deps) => dailyReviewContext(input, { ...deps, budget: DAILY_REVIEW_BUDGET }),
+      task: (common) => createDailyReviewTask({ selection: common.selection, journal: { path: journal, create }, pending, locale: common.locale }) as TaskSpec,
+      todayJournal: journal
+    };
+  }
+  /**
+   * "Prepare today's review" (docs/AI-ENGINE.md 8.1): once a day, on the first start after the vault is indexed,
+   * drafts the review proposal. It only generates; the send preview still shows unless the user trusts the task.
+   */
+  private prepareTodaysReview(): void {
+    if (!this.settings.prepareDailyReview || !this.onboardingCompleted || !this.aiReady() || !this.access.canUse()) return;
+    const day = dayKey();
+    if (this.app.loadLocalStorage(PREPARED_REVIEW_KEY) === day) return;
+    const start = (): void => {
+      if (!this.alive || this.app.loadLocalStorage(PREPARED_REVIEW_KEY) === day) return;
+      this.app.saveLocalStorage(PREPARED_REVIEW_KEY, day);
+      void this.organize('daily-review', null).then((outcome) => {
+        if (outcome.state === 'proposal' && this.alive) new Notice(this.t('Today\'s review is ready to confirm.'));
+      }).catch((error) => { if (this.alive) new Notice(this.error(error)); });
+    };
+    const metadata = this.app.metadataCache as typeof this.app.metadataCache & { resolved?: boolean };
+    if (metadata.resolved) { start(); return; }
+    const ref = metadata.on('resolved', () => { metadata.offref(ref); start(); });
+    this.registerEvent(ref);
+  }
+  /** Properties and body for a daily Journal that does not exist yet, from the user's template when one is set. */
+  private async newJournal(day: string): Promise<{ fields: Record<string, unknown>; body: string }> {
+    const interval = journalInterval('daily', day);
+    let content = defaultJournal(interval);
+    const templatePath = this.settings.journalTemplates.daily;
+    if (templatePath) {
+      const template = this.app.vault.getAbstractFileByPath(templatePath);
+      if (template instanceof TFile && template.extension === 'md') content = journalTemplate(await this.app.vault.read(template), interval);
+    }
+    const parts = splitNote(content);
+    return { fields: parts.fields ?? {}, body: parts.body };
   }
   /** Starts a follow-up a proposal suggested (para-file handing a capture to distill-cards). */
   async startFollowUp(proposalId: string, path: string): Promise<void> {
@@ -1436,6 +1627,29 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       // A detached or unavailable window has no current note for this sidebar.
       return null;
     }
+  }
+  /** The nearest heading at or above a line, for sending a selected passage with its section. */
+  private headingAbove(file: TFile, line: number): { heading: string } | undefined {
+    return this.app.metadataCache.getFileCache(file)?.headings?.filter((entry) => entry.position.start.line <= line).at(-1);
+  }
+  /** Organizing tasks this build can run; the AI panel's one-click buttons light up for these (docs/AI-ENGINE.md 16.7). */
+  organizeTasks(): ReadonlySet<string> {
+    return new Set(Object.keys(TASK_TIERS));
+  }
+  /**
+   * The open Markdown note in the sidebar's window, with the text selected in it and that text's section, for a
+   * one-click task to work on.
+   */
+  noteFocus(origin?: WorkspaceLeaf): NoteFocus | null {
+    const view = origin ? this.fileViewInWindow(origin) : this.app.workspace.getMostRecentLeaf()?.view;
+    const file = view instanceof FileView ? view.file : null;
+    if (!file || file.extension !== 'md') return null;
+    const kind = String(this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind ?? '');
+    const editor = view instanceof MarkdownView && view.getMode() === 'source' ? view.editor : null;
+    const focus = editor?.getSelection().trim() ?? '';
+    if (!editor || !focus) return { path: file.path, name: file.basename, kind };
+    const heading = this.headingAbove(file, editor.getCursor('from').line);
+    return { path: file.path, name: file.basename, kind, focus, ...(heading ? { section: heading.heading } : {}) };
   }
   private activeMarkdown(origin?: WorkspaceLeaf): TFile | null {
     const file = this.activeFile(origin);

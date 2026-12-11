@@ -21,7 +21,9 @@ export interface ClaudianAPI {
 /** missing: not installed or disabled; incompatible: another API version; idle: no chat is focused. */
 export type AgentStatus = 'missing' | 'incompatible' | 'idle' | 'ready';
 export type WorkflowId = 'inbox' | 'weekly' | 'tasks' | 'project-brief' | 'project-plan' | 'connect';
-export interface Workflow { id: WorkflowId; label: string; description: string; icon: string; needsNote: boolean; writes: boolean }
+export interface Workflow {
+  id: WorkflowId; label: string; description: string; icon: string; needsNote: boolean; writes: boolean;
+}
 export interface WorkflowRun { workflow: WorkflowId; sessionId: string; state: 'running' | 'delegated' | 'done'; reply: string }
 export interface WorkflowContext { today: string; weeklyNote: string; activeNote?: string }
 

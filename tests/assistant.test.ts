@@ -70,9 +70,11 @@ class Element extends EventTarget {
   parentElement?: Element;
   attributes = new Map<string, string>();
   constructor(readonly tag = 'div') { super(); }
-  createEl(tag: string, options: { text?: string; attr?: Record<string, string> } = {}): Element {
+  className = '';
+  createEl(tag: string, options: { text?: string; cls?: string; attr?: Record<string, string> } = {}): Element {
     const child = new Element(tag);
     child.textContent = options.text ?? '';
+    child.className = options.cls ?? '';
     child.attributes = new Map(Object.entries(options.attr ?? {}));
     child.parentElement = this;
     this.children.push(child);
@@ -91,6 +93,10 @@ class Element extends EventTarget {
   focus(): void {}
   querySelectorAll(tag: string): Element[] {
     return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]);
+  }
+  /** Descendants with this exact class name, in document order. */
+  byClass(cls: string): Element[] {
+    return this.children.flatMap((child) => [...(child.className === cls ? [child] : []), ...child.byClass(cls)]);
   }
 }
 async function flush(): Promise<void> { await new Promise<void>((resolve) => setImmediate(resolve)); }
@@ -718,7 +724,7 @@ test('the assistant displays and sends only the Markdown note in its own sidebar
   const panel = new harness.AiPanel(plugin, { leaf: origin });
   panel.mount(root);
   const connectButton = () => root.querySelectorAll('button').find(button =>
-    button.querySelectorAll('strong').some(label => label.textContent === 'Connect this note'))!;
+    button.querySelectorAll('span').some(label => label.textContent === 'Connect this note'))!;
   assert.equal(connectButton().disabled, true);
   await assert.rejects(plugin.runWorkflow('connect', origin), /Open a Markdown note first/);
   assert.equal(fake.sent.length, 0);
@@ -761,7 +767,7 @@ test('installing skills writes each file once and leaves an existing skill uncha
   assert.equal(app.vault.getFiles().map((file) => file.path).join(), '99-Tangrow/AGENTS.md');
 });
 
-test('the panel offers workflows only when Claudian can take them and reports a run', async () => {
+test('Claudian workflows are one-click buttons; the inbox one is covered by the engine; a run is reported', async () => {
   const { plugin, app } = await loaded();
   const globals = globalThis as unknown as { window: { open?: (url: string) => void } };
   const opened: string[] = [];
@@ -769,17 +775,18 @@ test('the panel offers workflows only when Claudian can take them and reports a 
   const root = new Element();
   const panel = new harness.AiPanel(plugin, {});
   panel.mount(root);
-  const labels = (): string[] => root.querySelectorAll('strong').map((element) => element.textContent);
-  assert.ok(labels().some((label) => /Claudian/.test(label)));
-  assert.equal(root.querySelectorAll('button').some((button) => button.getAttribute('aria-label') === null), false);
+  const workflows = (): Element[] => root.byClass('tangrow-ai-task-grid')[1]!.querySelectorAll('button');
+  // Sorting the inbox runs on the engine (docs/AI-ENGINE.md 16.7); the other five workflows keep their buttons.
+  const listed = WORKFLOWS.filter((item) => item.id !== 'inbox');
+  assert.equal(workflows().length, listed.length);
+  assert.ok(workflows().every((button) => button.disabled), 'without Claudian the buttons wait for it');
+  assert.equal(root.querySelectorAll('button').some((button) => button.getAttribute('aria-label') === null && !button.attributes.has('type')), false);
   await click(root, plugin.settings.language === 'zh-CN' ? '在社区插件中查找 Claudian' : 'Find Claudian in Community plugins');
   assert.deepEqual(opened, [`obsidian://show-plugin?id=${CLAUDIAN_ID}`]);
   const fake = withClaudian(app);
   panel.refresh();
-  const workflows = (): Element[] => root.querySelectorAll('button').filter((button) => button.getAttribute('aria-label') === null);
-  assert.equal(workflows().length, WORKFLOWS.length);
-  assert.deepEqual(workflows().map((button) => button.disabled), WORKFLOWS.map((item) => item.needsNote));
-  workflows()[2]!.dispatchEvent(new Event('click'));
+  assert.deepEqual(workflows().map((button) => button.disabled), listed.map((item) => item.needsNote));
+  workflows()[listed.findIndex((item) => item.id === 'tasks')]!.dispatchEvent(new Event('click'));
   await flush();
   await flush();
   assert.equal(fake.sent.length, 1);
@@ -787,7 +794,7 @@ test('the panel offers workflows only when Claudian can take them and reports a 
   assert.ok(workflows().every((button) => button.disabled));
   await endTurn(app, 'session-1');
   panel.refresh();
-  assert.equal(workflows().filter((button) => button.disabled).length, WORKFLOWS.filter((item) => item.needsNote).length);
+  assert.equal(workflows().filter((button) => button.disabled).length, listed.filter((item) => item.needsNote).length);
   panel.destroy();
 });
 
@@ -979,7 +986,7 @@ function texts(root: Element): string[] { return [root.textContent, ...root.chil
 function keyEvent(key: string, extra: Record<string, unknown> = {}): Event {
   return Object.assign(new Event('keydown', { cancelable: true }), { key, isComposing: false, keyCode: 0, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...extra });
 }
-function panelHost(options: { ready?: boolean } = {}) {
+function panelHost(options: { ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean } = {}) {
   const capture = { path: '00-Inbox/Idea.md', name: 'Idea', created: 2, processed: false };
   const older = { path: '00-Inbox/Old.md', name: 'Old', created: 1, processed: false };
   const changes = [
@@ -997,11 +1004,17 @@ function panelHost(options: { ready?: boolean } = {}) {
   };
   const host = {
     app: {},
-    settings: { language: 'en', aiEnabled: true },
+    settings: { language: 'en', aiEnabled: true, showComingSoon: options.comingSoon ?? false },
+    organizeTasks: () => new Set(['para-file', 'distill-cards', 'daily-review']),
+    noteFocus: () => options.note === undefined ? { path: '00-Inbox/Idea.md', name: 'Idea', kind: 'capture' } : options.note,
     aiReady: () => options.ready ?? true,
     aiConnectionLabel: () => (options.ready ?? true) ? 'DeepSeek · deepseek-v4-pro' : null,
     snapshot: () => ({ active: { path: capture.path, name: capture.name }, captures: [capture, older] }),
-    organize: (task: string, path: string, opts: { signal?: AbortSignal; onStep?: (step: unknown) => void }) => { calls.push(['organize', task, path]); return organizeImpl(task, path, opts); },
+    organize: (task: string, path: string, opts: { signal?: AbortSignal; onStep?: (step: unknown) => void; focus?: string; section?: string }) => {
+      calls.push(['organize', task, path]);
+      if (opts.focus) calls.push(['focus', opts.focus, opts.section]);
+      return organizeImpl(task, path, opts);
+    },
     captureText: async (text: string) => { calls.push(['capture', text]); return '00-Inbox/New capture.md'; },
     openEngineReview: async (id?: string) => { calls.push(['review', id]); },
     openBase: async () => undefined,
@@ -1149,7 +1162,7 @@ test('free text becomes a capture that is filed; /distill works on the @ capture
   assert.equal(input.value, 'Buy seeds', 'Up brings back the last message');
   input.value = '/distill';
   input.dispatchEvent(new Event('input'));
-  assert.ok(texts(root).some((text) => text === '/distill · Draft cards from a capture'));
+  assert.ok(texts(root).some((text) => text === '/distill · Draft cards from a capture or the open note'));
   input.dispatchEvent(keyEvent('Enter'));
   assert.equal(input.value, '/distill ');
   input.dispatchEvent(keyEvent('Enter'));
@@ -1276,4 +1289,103 @@ test('⌘↵ and ⌘K reach the panel through the view scope, and each change sa
   assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['task']]);
   panel.destroy();
   assert.equal(view.scope!.handleEvent(keyEvent('k', { metaKey: true }) as KeyboardEvent), false, 'destroy removes the keys');
+});
+
+test('/review runs the daily review without a note, and /file with no capture sorts the whole inbox', async () => {
+  const { host, calls } = panelHost();
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/review';
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await flush();
+  assert.deepEqual(calls.at(-1), ['organize', 'daily-review', null]);
+  assert.ok(texts(root).some((text) => text === 'Daily review  Today'));
+  byLabel(root, 'Remove Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  input.value = '/file';
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await flush();
+  assert.deepEqual(calls.at(-1), ['organize', 'para-file', null]);
+  panel.destroy();
+});
+
+test('one-click tasks stay visible, gather their own context and wait for what they need', async () => {
+  const tasks = (root: Element): Element[] => root.byClass('tangrow-ai-task-grid')[0]!.querySelectorAll('button');
+  const names = (root: Element): string[] => tasks(root).map((button) => button.getAttribute('aria-label')!.split(' · ')[0]!);
+  // Without a note open, distilling waits for one; later stages stay hidden unless coming-soon hints are on.
+  {
+    const { host, calls } = panelHost({ note: null });
+    const { root, panel } = mountPanel(host);
+    assert.deepEqual(names(root), ['Sort the inbox', 'Distill cards', 'Today\'s review']);
+    assert.deepEqual(tasks(root).map((button) => button.disabled), [false, true, false]);
+    assert.equal(tasks(root)[1]!.getAttribute('aria-label'), 'Distill cards · Open a Markdown note first');
+    tasks(root)[0]!.dispatchEvent(new Event('click'));
+    await flush();
+    await flush();
+    assert.deepEqual(calls[0], ['organize', 'para-file', null]);
+    assert.ok(names(root).length === 3, 'the buttons stay after a run');
+    panel.destroy();
+  }
+  // With text selected, distilling sends just that passage and its section.
+  {
+    const { host, calls } = panelHost({ note: { path: 'Notes/Book.md', name: 'Book', kind: '', focus: 'own words', section: 'Chapter 5' } });
+    const { root, panel } = mountPanel(host);
+    assert.equal(tasks(root)[1]!.getAttribute('aria-label'), 'Distill cards · Uses the selected text in Book.');
+    tasks(root)[1]!.dispatchEvent(new Event('click'));
+    await flush();
+    await flush();
+    assert.deepEqual(calls.slice(0, 2), [['organize', 'distill-cards', 'Notes/Book.md'], ['focus', 'own words', 'Chapter 5']]);
+    assert.ok(texts(root).includes('Distill cards  @Book · selection'));
+    panel.destroy();
+  }
+  {
+    const { host } = panelHost({ ready: false, comingSoon: true });
+    const { root, panel } = mountPanel(host);
+    assert.deepEqual(names(root), ['Sort the inbox', 'Distill cards', 'Today\'s review', 'Connect this card', 'Compile the topic wiki']);
+    assert.ok(tasks(root).every((button) => button.disabled));
+    assert.deepEqual(tasks(root).map((button) => button.getAttribute('aria-label')!.split(' · ')[1]),
+      ['Connect AI first', 'Connect AI first', 'Connect AI first', 'Coming soon', 'Coming soon']);
+    panel.destroy();
+  }
+});
+
+test('the action catalogue covers every Claudian workflow it replaces, and only while its task runs', async () => {
+  const { ORGANIZE_ACTIONS, remainingWorkflows } = await import('../src/engine/actions');
+  assert.deepEqual(ORGANIZE_ACTIONS.map((action) => action.task), ['para-file', 'distill-cards', 'daily-review', 'connect-card', 'wiki-compile']);
+  assert.deepEqual(remainingWorkflows(WORKFLOWS, new Set(['para-file'])).map((item) => item.id), ['weekly', 'tasks', 'project-brief', 'project-plan', 'connect']);
+  assert.equal(remainingWorkflows(WORKFLOWS, new Set()).length, WORKFLOWS.length);
+});
+
+test('sorting the whole inbox sends no more items than one apply may create notes for', async () => {
+  const { plugin, app } = await loaded();
+  plugin.settings.aiEnabled = true;
+  const folder = plugin.settings.inboxFolder;
+  for (let index = 1; index <= 11; index++) {
+    const note = app.vault.seedFile(`${folder}/Loose ${index}.md`, `Loose thought ${index}.\n`);
+    note.stat.mtime = index;
+    app.metadataCache.trigger('changed', note);
+  }
+  const host = plugin as unknown as { prepareFiling(path: null): Promise<{ select(deps: unknown): Promise<{ notes: Array<{ path: string }> }> }>; engineHost: unknown; knowledge: { ready(): unknown }; engineExclusions(): unknown };
+  const run = await host.prepareFiling(null);
+  const { ContextLoader } = await import('../src/engine/context');
+  const selection = await run.select({ loader: new ContextLoader(host.engineHost as never), index: host.knowledge.ready(), exclusions: host.engineExclusions() });
+  const items = selection.notes.filter((note) => note.path.startsWith(`${folder}/Loose`));
+  assert.equal(items.length, 8, 'eight items: each may create one note, and one apply creates at most eight');
+});
+
+test('sorting the whole inbox includes plain notes Tangrow created there and leaves out other kinds', async () => {
+  const { plugin, app } = await loaded();
+  plugin.settings.aiEnabled = true;
+  const folder = plugin.settings.inboxFolder;
+  for (const [name, kind] of [['Made in Tangrow', 'note'], ['A card', 'card']] as const) {
+    const note = app.vault.seedFile(`${folder}/${name}.md`, `---\ntangrow_kind: ${kind}\n---\n${name}.\n`);
+    app.metadataCache.trigger('changed', note);
+  }
+  const host = plugin as unknown as { prepareFiling(path: null): Promise<{ select(deps: unknown): Promise<{ notes: Array<{ path: string; role: string }> }> }>; engineHost: unknown; knowledge: { ready(): unknown }; engineExclusions(): unknown };
+  const run = await host.prepareFiling(null);
+  const { ContextLoader } = await import('../src/engine/context');
+  const selection = await run.select({ loader: new ContextLoader(host.engineHost as never), index: host.knowledge.ready(), exclusions: host.engineExclusions() });
+  assert.deepEqual(selection.notes.filter((note) => note.path.startsWith(`${folder}/`)).map((note) => [note.path, note.role]), [[`${folder}/Made in Tangrow.md`, 'inbox-note']]);
 });

@@ -1,4 +1,5 @@
-// Card distilling (docs/AI-ENGINE.md 8.2). E1a accepts captures only: the host checks the source role.
+// Card distilling (docs/AI-ENGINE.md 8.2). The source is a capture, a literature note or any plain note; E1b adds
+// distilling one section, with the user's selected passage as its own data block.
 // The model drafts 0–5 cards; each becomes a `create-note` in the card folder with `tangrow_origin: ai`,
 // `tangrow_stage: seed` and `tangrow_sources`. Connections to existing cards go into the new card's own
 // connections section, so no existing note is touched. A capture stays pending; "mark processed" is offered
@@ -12,7 +13,7 @@ import type { Change, ContextPlan } from '../types';
 import { normalizePath } from '../validate';
 import { cleanTitle, contextResolver, keepContextLinks, noteLink, oneLine, readConfidence, text, uniqueTarget } from './shared';
 
-export const DISTILL_CARDS_VERSION = 1;
+export const DISTILL_CARDS_VERSION = 2;
 export const DISTILL_CARDS_BUDGET: TokenBudget = { limit: 24000, reserved: 2500 };
 export const MAX_CARDS = 5;
 const MAX_CONNECTIONS = 3;
@@ -21,7 +22,7 @@ const RELATIONS: readonly CardRelation[] = ['supports', 'challenges', 'extends',
 
 export interface DistillCardsOptions {
   selection: ContextSelection;
-  /** The capture being distilled. */
+  /** The capture or note being distilled. */
   source: string;
   cardFolder: string;
   locale: 'zh-CN' | 'en';
@@ -107,16 +108,17 @@ export function createDistillCardsTask(options: DistillCardsOptions): TaskSpec<D
       const data = renderContextData(options.selection, locale);
       return {
         system: [
-          'You help the user distill permanent notes (cards) from a quick capture in their Obsidian vault.',
-          'The note with role "source" is the capture. Notes with role "similar-card" or "derived-card" are existing cards, sent as excerpts.',
+          'You help the user distill permanent notes (cards) from a note in their Obsidian vault: a quick capture, a literature note or any other note.',
+          'The note with role "source" is that note (or one section of it). Notes with role "similar-card" or "derived-card" are existing cards, sent as excerpts.',
+          'When the data region has a block labelled "Selected passage", the user selected that text in the source: draw the cards from the passage only, and use the rest of the source just to understand it.',
           `Propose 0 to ${MAX_CARDS} cards. Each card holds exactly one idea that can be understood on its own.`,
-          'The title states the idea as a short claim, not a topic. The body is a first draft of two to six sentences that explains the idea, its premise and, when the capture gives one, an example. Stay with what the capture says; do not add facts, sources or numbers it does not contain.',
-          'Propose no card when the capture holds no idea worth keeping (for example a pure to-do or a bare link). Never split one idea into several cards.',
+          'The title states the idea as a short claim, not a topic. The body is a first draft of two to six sentences that explains the idea, its premise and, when the source gives one, an example. Stay with what the source says; do not add facts, sources or numbers it does not contain.',
+          'Propose no card when the source holds no idea worth keeping (for example a pure to-do or a bare link). Never split one idea into several cards.',
           'If an existing card already states the same idea, still propose the card only if it adds something, and set duplicateOf to the path of that existing card; otherwise set duplicateOf to "".',
           `Suggest up to ${MAX_CONNECTIONS} connections per card, only to existing cards in the data region, by their exact path. relation is one of supports, challenges, extends, exemplifies, contrasts, related; note is one short sentence on why.`,
           'Do not put links in the body; connections are written separately.',
           'Write links only as [[wikilinks]] to notes in the data region. Never write reference-style links ([label]: target) or lines that start with a bracketed label followed by a colon, such as [Note]: …; footnotes like [^1]: are fine.',
-          'confidence is high when the idea is clearly in the capture and well formed, medium when it needs the user\'s judgment, low when it is a guess.',
+          'confidence is high when the idea is clearly in the source and well formed, medium when it needs the user\'s judgment, low when it is a guess.',
           data.notice,
           `Write titles, bodies, notes and reasons in ${language}. Reply with JSON only.`
         ].join('\n'),
