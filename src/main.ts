@@ -1330,7 +1330,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       taskVersion: PERIODIC_REVIEW_VERSION, period, start: interval.start, end: interval.end, today, title: interval.title,
       note: { path: note, exists: Boolean(existing) },
       previous: previousPath !== note && this.app.vault.getAbstractFileByPath(previousPath) instanceof TFile ? previousPath : null,
-      journals, captures, cards, taskNotes: this.taskNotePaths({ dueBy: interval.end, doneSince: startMs })
+      // Paths and the period stay the calendar ones; tasks are looked at only up to today (8.7).
+      journals, captures, cards, taskNotes: this.taskNotePaths({ dueBy: today < interval.end ? today : interval.end, doneSince: startMs })
     };
     return {
       select: (deps) => periodicReviewContext(input, { ...deps, budget: PERIODIC_REVIEW_BUDGETS[period] }),
@@ -1359,6 +1360,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         const checked = (this.app.metadataCache.getFileCache(file)?.listItems ?? []).filter((item) => item.task === 'x' || item.task === 'X').length;
         if (checked) counts.set(file.path, (counts.get(file.path) ?? 0) + checked);
       }
+    }
+    // Notes excluded from AI are dropped here, so they do not use up the note limit of the run.
+    const exclusions = this.engineExclusions();
+    for (const path of [...counts.keys()]) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (exclusionReason(path, file instanceof TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter : null, exclusions) !== null) counts.delete(path);
     }
     const overview = this.settings.taskOverviewPath;
     return [...counts.keys()].sort((a, b) => Number(b === overview) - Number(a === overview) || counts.get(b)! - counts.get(a)! || a.localeCompare(b));

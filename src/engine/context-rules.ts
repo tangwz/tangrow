@@ -401,11 +401,13 @@ export async function periodicReviewContext(input: PeriodicReviewInput, deps: Co
   input.cards.slice(0, limits.cards).forEach((path, rank) => notes.push({ path, role: 'new-card', priority: 55 - rank * 0.01, send: 'excerpt', excerptChars: 300 }));
   // A note already sent in another role keeps that role: merging would replace its excerpt with task lines only.
   const requested = new Set(notes.map((request) => normalizePath(request.path)));
+  // The review looks back from today (8.7): tasks due later in the period are not yet part of it.
+  const until = input.today < input.end ? input.today : input.end;
   input.taskNotes.filter((path) => !requested.has(normalizePath(path))).slice(0, limits.taskNotes).forEach((path, rank) => notes.push(taskLinesRequest(path, 70 - rank * 0.01, (loaded) => capLines(
     taskLines(loaded.body).filter((line) => {
-      if (openTask(line)) { const due = taskDate(line.text, 'due'); return due !== null && due <= input.end; }
+      if (openTask(line)) { const due = taskDate(line.text, 'due'); return due !== null && due <= until; }
       const done = doneTask(line) ? taskDate(line.text, 'done') : null;
-      return done !== null && done >= input.start && done <= input.end;
+      return done !== null && done >= input.start && done <= until;
     }).map(checkbox)))));
   const folder = note.includes('/') ? note.slice(0, note.lastIndexOf('/')) : '';
   return selectContext({

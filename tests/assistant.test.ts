@@ -1688,6 +1688,18 @@ test('reviewing open tasks keeps a read-only result, sends no lines of unchecked
   assert.equal(content(app, overview), '# Tasks\n\nProse that never goes out.\n\n- [ ] Renew the passport\n- [x] Done\n');
 });
 
+test('task notes excluded from AI do not use up the task review\'s note limit', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t);
+  plugin.settings.aiExcludedFolders = ['Private'];
+  for (let index = 1; index <= 45; index++) seed(app, `Private/Errands ${index}.md`, '- [ ] Secret one\n- [ ] Secret two\n');
+  seed(app, 'Notes/Garden.md', '- [ ] Water the beans\n');
+  reply({ today: [], decide: [], drop: [] });
+  const outcome = await plugin.organize('task-review', null);
+  assert.notEqual(outcome.state, 'cancelled');
+  assert.ok(prompts[0]!.user.includes('Water the beans'), 'the eligible note is reviewed');
+  assert.ok(!prompts[0]!.user.includes('Secret'));
+});
+
 test('project tasks run on the open note\'s project: a read-only brief and a plan that adds accepted tasks to the overview', async (t) => {
   const { plugin, app, prompts, reply } = await organizingPlugin(t);
   const overview = plugin.settings.taskOverviewPath;
