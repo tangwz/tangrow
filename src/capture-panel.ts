@@ -1,5 +1,5 @@
 import { AccessGate, showRecoveryDrafts } from './access-gate';
-import { Notice, setIcon, setTooltip } from 'obsidian';
+import { Menu, Notice, setIcon, setTooltip } from 'obsidian';
 import { captureCalendar, captureDay, captureWeek, groupCapturesByDay, shiftCaptureMonth } from './capture-data';
 import { capturePreview } from './capture-preview';
 import { CaptureProcessingModal } from './capture-processing-modal';
@@ -8,7 +8,9 @@ import { describeError, translate } from './i18n';
 import type { TranslationValues } from './i18n';
 import type { CaptureSummary, SidebarHost } from './types';
 import { JOURNAL_PERIODS, journalInterval, type JournalPeriod } from './periodic-notes';
-import { SidebarUI } from './ui';
+import { SidebarUI, icon } from './ui';
+import { tagKey, tagMatches, type TagNode } from './tag-index';
+import { TagSuggest } from './tag-suggest';
 
 const PAGE_SIZE = 12;
 const PREVIEW_CONCURRENCY = 3;
@@ -45,6 +47,11 @@ export class CapturePanel {
   private statusFilter?: HTMLSelectElement;
   private captureFilter: 'pending' | 'processed' | 'all' = 'pending';
   private timeline?: HTMLElement;
+  private tagSection?: HTMLElement;
+  private tagFilter: string | null = null;
+  private tagSignature = '';
+  private tagSuggest?: TagSuggest;
+  private longPress?: number;
   private footer?: HTMLElement;
   private allDaysButton?: HTMLButtonElement;
   private periodControls?: HTMLElement;
@@ -124,6 +131,7 @@ export class CapturePanel {
     const composer = this.root.createDiv({ cls: 'tangrow-composer' });
     const editor = this.editor = composer.createEl('textarea', { cls: 'tangrow-textarea', attr: { rows: compact ? '1' : '6' } });
     editor.value = this.syncedCapture = this.host.loadComposer().capture;
+    this.tagSuggest = new TagSuggest(editor, () => this.host.tagTree('all'), this.ui);
     const canEdit = () => this.mounted && this.editor === editor && editor.isConnected && !editor.readOnly && !this.protecting;
     const suggestRecomposition = () => {
       if (canEdit() && this.host.access.canUse()) new Notice(this.t(recomposeHint));
@@ -271,6 +279,7 @@ export class CapturePanel {
     }, 'book-open', 'tangrow-text-button');
     else this.root.prepend(calendar);
 
+    if (this.surface === 'sidebar') this.tagSection = this.root.createEl('section', { cls: 'tangrow-tag-tree' });
     const timelineHeader = this.root.createDiv({ cls: 'tangrow-capture-timeline-heading' });
     this.timelineTitle = this.label(timelineHeader, 'h3', 'Capture timeline', 'tangrow-section-title');
     this.statusFilter = this.root.createEl('select', { cls: 'tangrow-capture-filter' });
@@ -287,6 +296,7 @@ export class CapturePanel {
     this.unsubscribeComposer = this.host.subscribeComposer(() => this.syncComposer());
     this.calendarSignature = '';
     this.timelineSignature = '';
+    this.tagSignature = '';
     this.language = '';
     this.gate?.mount();
     this.refresh();
@@ -321,7 +331,15 @@ export class CapturePanel {
     const captures = this.host.snapshot().captures;
     const fingerprint = captures.map((capture) => [capture.path, capture.created, capture.modified, capture.name, capture.processed, capture.processing]);
     const calendarSignature = JSON.stringify([this.language, this.year, this.monthIndex, this.monthExpanded, this.selectedDay, this.focusedDay, captureDay(Date.now()), fingerprint]);
-    const timelineSignature = JSON.stringify([this.language, this.host.settings.showComingSoon, this.selectedDay, this.captureFilter, this.limit, fingerprint]);
+    const timelineSignature = JSON.stringify([this.language, this.host.settings.showComingSoon, this.selectedDay, this.captureFilter, this.tagFilter, this.limit, fingerprint, captures.map((capture) => capture.tags ?? [])]);
+    if (this.tagSection) {
+      const tree = this.host.tagTree('captures');
+      const tagSignature = JSON.stringify([this.language, this.tagFilter, this.host.tagPreferences(), tree]);
+      if (tagSignature !== this.tagSignature) {
+        this.tagSignature = tagSignature;
+        this.renderTagTree(tree);
+      }
+    }
     if (calendarSignature !== this.calendarSignature) {
       this.calendarSignature = calendarSignature;
       this.renderCalendar(captures);
@@ -358,6 +376,10 @@ export class CapturePanel {
     this.previewQueue = [];
     this.previewJobs.clear();
     this.dayButtons.clear();
+    this.tagSuggest?.dispose();
+    this.tagSuggest = undefined;
+    window.clearTimeout(this.longPress);
+    this.tagSection = undefined;
     this.root?.remove();
     this.root = undefined;
     this.editor = undefined;
@@ -653,10 +675,96 @@ export class CapturePanel {
     this.dayButtons.get(this.focusedDay)?.focus({ preventScroll: true });
   }
 
+  private setTagFilter(tag: string | null): void {
+    this.tagFilter = tag;
+    this.limit = PAGE_SIZE;
+    this.refresh();
+  }
+
+  /** Tags used in captures, nested by `/`. Counts include descendants; pinned tags come first. */
+  private renderTagTree(tree: TagNode[]): void {
+    const section = this.tagSection;
+    if (!section) return;
+    const hadFocus = section.contains(section.ownerDocument.activeElement) ? (section.ownerDocument.activeElement as HTMLElement).dataset.tag : undefined;
+    section.empty();
+    section.hidden = tree.length === 0;
+    if (!tree.length) return;
+    const prefs = this.host.tagPreferences();
+    const pinned = new Set(prefs.pinned);
+    const expanded = new Set(prefs.expanded);
+    const heading = section.createEl('button', { cls: 'tangrow-tag-tree-heading', attr: { type: 'button', 'aria-expanded': String(!prefs.collapsed) } });
+    setIcon(heading.createSpan({ cls: 'tangrow-icon', attr: { 'aria-hidden': 'true' } }), prefs.collapsed ? 'chevron-right' : 'chevron-down');
+    heading.createSpan({ text: this.t('Tags') });
+    heading.addEventListener('click', () => this.host.updateTagPreferences({ collapsed: !prefs.collapsed }));
+    if (prefs.collapsed) return;
+    const list = section.createEl('ul', { cls: 'tangrow-tag-tree-list', attr: { role: 'tree', 'aria-label': this.t('Tags') } });
+    const top = [...tree].sort((a, b) => Number(pinned.has(tagKey(b.name))) - Number(pinned.has(tagKey(a.name))));
+    const filterKey = this.tagFilter ? tagKey(this.tagFilter) : null;
+    const node = (parent: HTMLElement, entry: TagNode, depth: number) => {
+      const key = tagKey(entry.name);
+      const open = expanded.has(key) || Boolean(filterKey?.startsWith(`${key}/`));
+      const item = parent.createEl('li', { attr: { role: 'treeitem', 'aria-level': String(depth + 1) } });
+      if (entry.children.length) item.setAttribute('aria-expanded', String(open));
+      const row = item.createDiv({ cls: 'tangrow-tag-tree-row' });
+      row.style.setProperty('--tangrow-tag-depth', String(depth));
+      if (entry.children.length) {
+        const toggle = row.createEl('button', { cls: 'tangrow-tag-tree-toggle', attr: { type: 'button', 'aria-label': this.t(open ? 'Collapse {name}' : 'Expand {name}', { name: `#${entry.name}` }) } });
+        setIcon(toggle, open ? 'chevron-down' : 'chevron-right');
+        toggle.addEventListener('click', () => {
+          const next = new Set(expanded);
+          if (open) next.delete(key); else next.add(key);
+          this.host.updateTagPreferences({ expanded: [...next] });
+        });
+      } else row.createSpan({ cls: 'tangrow-tag-tree-toggle' });
+      const label = row.createEl('button', { cls: 'tangrow-tag-tree-label', attr: { type: 'button', 'aria-pressed': String(filterKey === key) } });
+      label.dataset.tag = entry.name;
+      if (depth === 0 && pinned.has(key)) icon(label, 'pin');
+      label.createSpan({ text: `#${entry.segment}` });
+      label.createSpan({ cls: 'tangrow-muted', text: this.number(entry.count) });
+      // The click a touch screen sends after a long press belongs to the menu it opened, not to the filter.
+      let longPressed = false;
+      label.addEventListener('click', () => {
+        if (longPressed) { longPressed = false; return; }
+        this.setTagFilter(filterKey === key ? null : entry.name);
+      });
+      label.addEventListener('contextmenu', (event) => { event.preventDefault(); this.tagMenu(entry.name, depth === 0, pinned.has(key), event); });
+      // Long press opens the same menu on touch screens.
+      label.addEventListener('touchstart', (event) => {
+        window.clearTimeout(this.longPress);
+        longPressed = false;
+        const touch = event.touches[0];
+        this.longPress = window.setTimeout(() => {
+          longPressed = true;
+          this.tagMenu(entry.name, depth === 0, pinned.has(key), touch ? { x: touch.clientX, y: touch.clientY } : undefined);
+        }, 550);
+      }, { passive: true });
+      for (const type of ['touchend', 'touchmove', 'touchcancel'] as const) label.addEventListener(type, () => window.clearTimeout(this.longPress), { passive: true });
+      if (open && entry.children.length) {
+        const children = item.createEl('ul', { attr: { role: 'group' } });
+        for (const child of entry.children) node(children, child, depth + 1);
+      }
+    };
+    for (const entry of top) node(list, entry, 0);
+    if (hadFocus) section.querySelector<HTMLElement>(`[data-tag="${CSS.escape(hadFocus)}"]`)?.focus({ preventScroll: true });
+  }
+
+  private tagMenu(tag: string, topLevel: boolean, isPinned: boolean, at?: MouseEvent | { x: number; y: number }): void {
+    const menu = new Menu();
+    if (topLevel) menu.addItem((item) => item.setTitle(this.t(isPinned ? 'Unpin' : 'Pin')).setIcon(isPinned ? 'pin-off' : 'pin').onClick(() => {
+      const pinned = this.host.tagPreferences().pinned.filter((entry) => entry !== tagKey(tag));
+      this.host.updateTagPreferences({ pinned: isPinned ? pinned : [...pinned, tagKey(tag)] });
+    }));
+    menu.addItem((item) => item.setTitle(this.t('Filter in tasks')).setIcon('list-checks').onClick(() => { void this.host.openTasks({ tag }); }));
+    menu.addItem((item) => item.setTitle(this.t('Search in Obsidian')).setIcon('search').onClick(() => { void this.host.searchTag(tag); }));
+    if (at instanceof MouseEvent) menu.showAtMouseEvent(at);
+    else if (at) menu.showAtPosition(at);
+  }
+
   private renderTimeline(captures: CaptureSummary[]): void {
     if (!this.timeline || !this.timelineCount || !this.footer) return;
     const filtered = captures.filter((capture) => (!this.selectedDay || captureDay(capture.created) === this.selectedDay)
-      && (this.captureFilter === 'all' || Boolean(capture.processed) === (this.captureFilter === 'processed')));
+      && (this.captureFilter === 'all' || Boolean(capture.processed) === (this.captureFilter === 'processed'))
+      && (!this.tagFilter || tagMatches(capture.tags ?? [], this.tagFilter)));
     const formattedDay = this.selectedDay ? new Date(`${this.selectedDay}T12:00:00`).toLocaleDateString(this.host.settings.language, { year: 'numeric', month: 'long', day: 'numeric' }) : '';
     const countLabel = this.captureFilter === 'pending' ? 'Pending captures · {count}' : this.captureFilter === 'processed' ? 'Processed captures · {count}' : 'All captures · {count}';
     this.timelineCount.textContent = this.selectedDay ? this.t('{date}: {count} captures', { date: formattedDay, count: this.number(filtered.length) }) : this.t(countLabel, { count: this.number(filtered.length) });
@@ -664,6 +772,11 @@ export class CapturePanel {
     const activePath = this.timeline.contains(active) ? active?.dataset.captureSource : undefined;
     this.timeline.empty();
     this.footer.empty();
+    if (this.tagFilter) {
+      const chip = this.timeline.createDiv({ cls: 'tangrow-tag-filter' });
+      chip.createSpan({ text: `#${this.tagFilter}` });
+      this.button(chip, 'Clear tag filter', () => this.setTagFilter(null), 'x', 'tangrow-capture-icon-button');
+    }
     if (!filtered.length) {
       const hasCaptures = captures.length > 0;
       if (hasCaptures && this.captureFilter === 'pending' && this.selectedDay === null) {

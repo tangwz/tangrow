@@ -29,6 +29,19 @@ export function runNativeCommand(app: App, ids: readonly string[]): boolean {
   return false;
 }
 
+type SearchAccess = { getPluginById?(id: string): { enabled?: boolean; instance?: { openGlobalSearch?(query: string): void } } | null };
+
+/** Opens the core search panel with a query. Returns false when this host does not expose it. */
+export function openGlobalSearch(app: App, query: string): boolean {
+  const plugins = (app as unknown as { internalPlugins?: SearchAccess }).internalPlugins;
+  try {
+    const search = plugins?.getPluginById?.('global-search');
+    if (!search?.enabled || typeof search.instance?.openGlobalSearch !== 'function') return false;
+    search.instance.openGlobalSearch(query);
+    return true;
+  } catch { return false; }
+}
+
 export async function revealInFileList(app: App, file: TAbstractFile): Promise<boolean> {
   try {
     const leaf = await app.workspace.ensureSideLeaf('file-explorer', 'left', { active: false });

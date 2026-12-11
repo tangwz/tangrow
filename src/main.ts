@@ -1,4 +1,4 @@
-import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
+import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
 import { baseDefinitions, setupReadme, managedFileTranslations } from './bases';
 import { Platform, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
@@ -11,10 +11,14 @@ import { ONBOARDING_FOLDER_KEYS, planOnboardingVault, suggestOnboardingVault } f
 import { vaultPathKind } from './settings/vault-structure';
 import { randomBytes } from './license/format';
 import { focusMinutes, pauseSession, remainingMs, resumeSession, startSession } from './focus';
-import { dayKey, inFolder, previousDayKey, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
-import { closeNativeSettings, openActivationSettings, openNativeSettings, revealInFileList, runNativeCommand } from './compat';
+import { dayKey, inFolder, previousDayKey, readLaterTag, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
+import { closeNativeSettings, openActivationSettings, openGlobalSearch, openNativeSettings, revealInFileList, runNativeCommand } from './compat';
 import { TangrowSidebar, VIEW_TYPE } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
+import { TangrowTasks, TASKS_VIEW_TYPE } from './task-view';
+import { buildTaskViewData, readTagPreferences, readTaskViewState, readTasksSince, stampedDailyDate } from './task-view-data';
+import { editTaskLine, type TaskEdit, type TaskEditResult, type TaskLineRef } from './task-edit';
+import { buildTagTree, type TagNode } from './tag-index';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
 import { CapturePanel } from './capture-panel';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
@@ -87,7 +91,7 @@ import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from '
 import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, ReportResource, ReportSnapshot, ReportStatusChange } from './report-contract';
 import { addTranslations, translate, describeError, type TranslationValues } from './i18n';
 import { DEFAULT_WIKI_SUBFOLDER } from './wiki-path';
-import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TaskSummary, type WritingDraft, type WritingSaveOrigin } from './types';
+import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
 export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string } | { step: 'waiting' };
@@ -128,7 +132,7 @@ interface PreparedRun {
 
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
 
-interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; captureUriIds: CaptureUriId[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[]; engine: EngineRuns }
+interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; captureUriIds: CaptureUriId[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[]; tasksSince?: string; tagPreferences?: TagPreferences; taskViewState?: TaskViewState; engine: EngineRuns }
 interface PersistenceCoordinator { owner?: symbol; tail: Promise<void> }
 type WorkbenchCards = Awaited<ReturnType<SidebarHost['loadWorkbenchCards']>>;
 const PERSISTENCE_COORDINATOR = Symbol.for('tangrow.persistence-coordinator');
@@ -224,6 +228,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private workbenchCards?: { records: ReportRecord[]; scope: string; cards: WorkbenchCards };
   private workbenchParaIndex?: { openTasks: TaskSummary[]; data: WorkbenchParaData };
   private readonly cardReviews = new Map<string, CardReviewQueue>();
+  /** First day tasks were tracked; decides which daily notes still feed To sort. Never changes once saved. */
+  private tasksSince = dayKey();
+  private tagPrefs: TagPreferences = readTagPreferences(undefined);
+  private taskViewPrefs: TaskViewState = readTaskViewState(undefined);
+  private taskViewIndex?: { tasks: TaskSummary[]; scope: string; data: TaskViewData };
+  private tagTrees = new Map<string, { source: unknown; key: string; tree: TagNode[] }>();
   private editingActivity = createActivityState();
   private lastActivityEvent: number | null = null;
   private activityTimer: number | undefined;
@@ -329,6 +339,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.captureUriIds = readCaptureUriIds(stored?.captureUriIds, Date.now());
     const hasHistory = stored !== null && Object.hasOwn(stored, 'recentOpened');
     this.recentOpened = normalizeRecentOpened(hasHistory ? stored.recentOpened : this.app.workspace.getLastOpenFiles(), (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile);
+    // A first run records today on its next ordinary save; loading alone never rewrites stored data.
+    this.tasksSince = readTasksSince(stored?.tasksSince) ?? dayKey();
+    this.tagPrefs = readTagPreferences(stored?.tagPreferences);
+    this.taskViewPrefs = readTaskViewState(stored?.taskViewState);
     this.dataLoaded = true;
     try { await this.recoverSubmittedDrafts(); }
     catch (error) { new Notice(this.error(error)); }
@@ -371,6 +385,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowSidebar(leaf, this));
     this.registerView(REPORT_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowReport(leaf, this));
     this.registerView(CAPTURE_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowCapture(leaf, this));
+    this.registerView(TASKS_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowTasks(leaf, this));
     this.registerView(ENGINE_REVIEW_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowEngineReview(leaf, this));
     // Obsidian runs registered cleanups in reverse order before calling onunload.
     this.register(() => CapturePanel.flushPendingCompositions(this));
@@ -519,6 +534,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.app.workspace.getLeavesOfType(VIEW_TYPE).forEach((leaf) => leaf.detach());
       this.app.workspace.getLeavesOfType(REPORT_VIEW_TYPE).forEach((leaf) => leaf.detach());
       this.app.workspace.getLeavesOfType(CAPTURE_VIEW_TYPE).forEach((leaf) => leaf.detach());
+      this.app.workspace.getLeavesOfType(TASKS_VIEW_TYPE).forEach((leaf) => leaf.detach());
       this.app.workspace.getLeavesOfType(ENGINE_REVIEW_VIEW_TYPE).forEach((leaf) => leaf.detach());
       void this.persist(true).catch((error) => console.error('Tangrow save failed', error));
       const pending = [...quickAddSettlements, ...this.inlineTaskSettlements];
@@ -573,14 +589,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return true;
       } });
     } else {
-      // Opening the companion or the proposal review stays available: the review hosts undo and results, which are always allowed.
-      this.addCommand({ ...command, callback: () => { if (id === 'open-companion' || id === 'open-engine-review' || this.requireAccess()) callback?.(); } });
+      // The task view opens read-only without activation, like browsing the sidebar. Opening the companion or the
+      // proposal review stays available too: the review hosts undo and results, which are always allowed.
+      this.addCommand({ ...command, callback: () => { if (id === 'open-companion' || id === 'open-tasks' || id === 'open-engine-review' || this.requireAccess()) callback?.(); } });
     }
   }
 
   private registerCommands(): void {
     if (this.commandsRegistered) {
-      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'export-agent-contract', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan', 'engine-wiki-compile', 'engine-wiki-pause', 'engine-dev-echo']) this.removeCommand(id);
+      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-tasks', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'export-agent-contract', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan', 'engine-wiki-compile', 'engine-wiki-pause', 'engine-dev-echo']) this.removeCommand(id);
     }
     this.registerAccessCommand({ id: 'open-companion', name: this.t('Open companion'), callback: () => { void this.openSidebar({ reveal: true }).catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'quick-add', name: this.t('Quick add'), callback: () => this.openQuickAdd() });
@@ -594,6 +611,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     } });
     this.registerAccessCommand({ id: 'open-assistant', name: this.t('Open assistant'), callback: () => { void this.openAssistant().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'open-report', name: this.t('Open report'), callback: () => { void this.openReport().catch((error) => new Notice(this.error(error))); } });
+    this.registerAccessCommand({ id: 'open-tasks', name: this.t('Open tasks'), callback: () => { void this.openTasks().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'setup-bases', name: this.t('Set up companion Bases'), callback: () => { void this.setup().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'migrate-companion-folder', name: this.t('Move companion folder to 99-Tangrow'), callback: () => { void this.migrateCompanionFolder().catch((error) => new Notice(this.error(error))); } });
     const captureWindow = (): void => { void this.openCaptureWindow().catch((error) => new Notice(this.error(error))); };
@@ -695,6 +713,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           }
           for (const leaf of this.app.workspace.getLeavesOfType(CAPTURE_VIEW_TYPE)) {
             if (leaf.view instanceof TangrowCapture) leaf.view.refreshLanguage();
+          }
+          for (const leaf of this.app.workspace.getLeavesOfType(TASKS_VIEW_TYPE)) {
+            if (leaf.view instanceof TangrowTasks) leaf.view.refreshLanguage();
           }
           this.notify();
         }
@@ -925,7 +946,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return app[PERSISTENCE_COORDINATOR] ??= { tail: Promise.resolve() };
   }
   private persistenceSnapshot(): SavedData {
-    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()], engine: this.engine.toJSON() });
+    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()], tasksSince: this.tasksSince, tagPreferences: this.tagPrefs, taskViewState: this.taskViewPrefs, engine: this.engine.toJSON() });
   }
   /** Persists engine records; rejects unless this instance actually wrote them, so no file is touched unrecorded. */
   private async persistEngine(): Promise<void> {
@@ -2043,7 +2064,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         if (item.task !== ' ' && item.task !== '/') continue;
         const line = item.position.start.line;
         const indexed = this.indexedTaskText(file, line);
-        taskNotes.push({ path: file.path, line, done: false,
+        taskNotes.push({ path: file.path, line, done: false, status: item.task,
           text: indexed ?? this.t('{name} · line {line}', { name: file.basename, line: line + 1 }),
           ...(indexed === undefined ? { labelPending: true } : {}) });
       }
@@ -2061,9 +2082,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }),
       pins: files.filter((file) => this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_pin === true).sort((left, right) => right.stat.mtime - left.stat.mtime || left.path.localeCompare(right.path)).map((file) => this.summary(file)),
       captures: sortCaptures(notes.filter((file) => byKind(file, 'capture')).map((file) => {
-        const fields = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
+        const cache = this.app.metadataCache.getFileCache(file);
+        const fields = cache?.frontmatter ?? {};
         return { ...this.summary(file), created: captureCreated(fields.created, file.stat.ctime, file.stat.mtime),
-          processed: captureIsProcessed(fields), processing: Boolean(fields.tangrow_capture_processing) };
+          processed: captureIsProcessed(fields), processing: Boolean(fields.tangrow_capture_processing), tags: cache ? getAllTags(cache) ?? [] : [] };
       })),
       drafts: recent.filter((file) => byKind(file, 'draft')).map((file) => this.summary(file)),
       tasks: taskNotes,
@@ -2250,7 +2272,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!(file instanceof TFile)) throw new Error('This note no longer exists.');
     const candidate = this.app.workspace.getLeaf(false);
     const candidateType = candidate.view.getViewType();
-    const useNewTab = candidateType === CAPTURE_VIEW_TYPE || candidateType === REPORT_VIEW_TYPE;
+    const useNewTab = candidateType === CAPTURE_VIEW_TYPE || candidateType === REPORT_VIEW_TYPE || candidateType === TASKS_VIEW_TYPE;
     if (anchor) {
       await this.app.workspace.openLinkText(`${file.path}${anchor}`, '', useNewTab ? 'tab' : false);
       return;
@@ -2525,6 +2547,101 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.invalidateNoteData(path);
     });
     if (this.alive) this.notify();
+  }
+
+  taskViewData(): TaskViewData {
+    const state = this.snapshot();
+    const { taskOverviewPath, inboxFolder, journalFolder, journalFormat } = this.settings;
+    const scope = JSON.stringify([this.tasksSince, taskOverviewPath, inboxFolder, journalFolder, journalFormat]);
+    if (this.taskViewIndex?.tasks === state.tasks && this.taskViewIndex.scope === scope) return this.taskViewIndex.data;
+    const data = buildTaskViewData(state.tasks, this.workbenchPara(), (path) => {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      return file instanceof TFile ? { name: file.basename, modified: file.stat.mtime, daily: this.dailyNoteDate(file) } : undefined;
+    }, this.settings, this.tasksSince);
+    this.taskViewIndex = { tasks: state.tasks, scope, data };
+    return data;
+  }
+  private dailyNoteDate(file: TFile): string | null {
+    const fields = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    const stamped = stampedDailyDate(fields);
+    if (stamped) return stamped;
+    if (!inFolder(file.path, this.settings.journalFolder)) return null;
+    const relative = file.path.slice(this.settings.journalFolder.length + 1).replace(/\.md$/i, '');
+    const parse = moment as unknown as (input: string, format: string, strict: boolean) => { isValid(): boolean; format(pattern: string): string };
+    const date = parse(relative, this.settings.journalFormat, true);
+    return date.isValid() ? date.format('YYYY-MM-DD') : null;
+  }
+  async editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<TaskEditResult> {
+    if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+    try {
+      return await this.exclusive(async () => {
+        const note = this.app.vault.getAbstractFileByPath(path);
+        if (!(note instanceof TFile) || note.extension !== 'md') throw new Error('This note no longer exists.');
+        let result: TaskEditResult | undefined;
+        await this.app.vault.process(note, (content) => {
+          result = editTaskLine(content, ref, edit);
+          return result.content;
+        });
+        this.invalidateNoteData(path);
+        if (!result) throw new Error('This task changed in its note. Open the note to review it.');
+        return result;
+      });
+    } finally { if (this.alive) this.notify(); }
+  }
+  async openTasks(options: { tag?: string } = {}): Promise<void> {
+    const existing = this.app.workspace.getLeavesOfType(TASKS_VIEW_TYPE)[0];
+    const leaf = existing ?? this.app.workspace.getLeaf('tab');
+    if (!existing) await leaf.setViewState({ type: TASKS_VIEW_TYPE, active: true });
+    await this.app.workspace.revealLeaf(leaf);
+    if (options.tag !== undefined && leaf.view instanceof TangrowTasks) leaf.view.filterTag(options.tag);
+  }
+  tagTree(scope: 'captures' | 'all'): TagNode[] {
+    const state = this.snapshot();
+    const key = JSON.stringify([this.settings.laterTag, this.settings.archiveFolder, this.settings.supportFolder]);
+    const cached = this.tagTrees.get(scope);
+    if (cached?.source === state.captures && cached.key === key) return cached.tree;
+    const included = workbenchPathIncluded(this.settings);
+    const sets = scope === 'captures' ? state.captures.map((capture) => capture.tags ?? [])
+      : this.app.vault.getMarkdownFiles().filter((file) => included(file.path)).map((file) => {
+        const cache = this.app.metadataCache.getFileCache(file);
+        return cache ? getAllTags(cache) ?? [] : [];
+      });
+    const tree = buildTagTree(sets, [this.settings.laterTag]);
+    this.tagTrees.set(scope, { source: state.captures, key, tree });
+    return tree;
+  }
+  tagPreferences(): TagPreferences { return this.tagPrefs; }
+  updateTagPreferences(patch: Partial<TagPreferences>): void {
+    this.tagPrefs = readTagPreferences({ ...this.tagPrefs, ...patch });
+    this.scheduleComposerSave();
+    this.notify();
+  }
+  loadTaskViewState(): TaskViewState { return this.taskViewPrefs; }
+  saveTaskViewState(state: TaskViewState): void {
+    const next = readTaskViewState(state);
+    if (JSON.stringify(next) === JSON.stringify(this.taskViewPrefs)) return;
+    this.taskViewPrefs = next;
+    this.scheduleComposerSave();
+  }
+  async searchTag(tag: string): Promise<void> {
+    const query = `tag:#${tag.replace(/^#/, '')}`;
+    if (openGlobalSearch(this.app, query)) return;
+    try {
+      await window.navigator.clipboard.writeText(query);
+      new Notice(this.t('Search is not available here. Copied {query}; paste it into the search panel.', { query }));
+    } catch { new Notice(this.t('Search for {query} in the search panel.', { query })); }
+  }
+  async updateLaterTag(value: string): Promise<void> {
+    const laterTag = readLaterTag(value);
+    if (!laterTag) throw new Error('Use a tag made of letters, numbers, _, - or /.');
+    await this.exclusive(async () => {
+      const previous = this.settings;
+      if (previous.laterTag === laterTag) return;
+      this.settings = { ...previous, laterTag };
+      try { await this.persist(); }
+      catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
+      this.notify();
+    });
   }
 
   async updateReportStatus(change: ReportStatusChange): Promise<void> {
