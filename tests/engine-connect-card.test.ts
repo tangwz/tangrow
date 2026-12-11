@@ -267,6 +267,10 @@ test('a link shown inside code is not a connection, so the card it names is stil
   const paths = selection.notes.map((note) => note.path);
   assert.ok(paths.includes(CARD), paths.join(', '));
   assert.ok(paths.includes(OTHER_CARD), paths.join(', '));
+  // Inline code that shows a comment opener does not hide a real link after it.
+  const shown = NOTES[SOURCE].replace('Stable identities make retries safe.\n', 'Write `%%` or `<!--` for comments. See [[Cards/Retry operation receipts]].\n');
+  const linked = await fixture({ [SOURCE]: shown }).generate({ connections: [], hub: null });
+  assert.ok(!linked.selection.notes.some((note) => note.path === CARD), 'a linked card is not proposed again');
 });
 
 test('cards excluded from AI do not take the places of cards that can be sent', async () => {
