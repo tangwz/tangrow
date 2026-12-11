@@ -212,7 +212,7 @@ export interface SidebarHost {
   /** "Service · model" of the current connection, or null when AI is off or not connected. */
   aiConnectionLabel(): string | null;
   startFollowUp(proposalId: string, path: string): Promise<void>;
-  suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
+  suggestCapture(text: string, signal?: AbortSignal, sourcePath?: string): Promise<CaptureSuggestion>;
   agentStatus(): AgentStatus;
   agentBusy(): boolean;
   agentRun(): WorkflowRun | null;
