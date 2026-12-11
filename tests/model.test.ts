@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dayKey, inFolder, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from '../src/model';
+import { dayKey, inFolder, previousDayKey, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from '../src/model';
 
 test('paths reject traversal, hidden config, and absolute destinations', () => {
   for (const path of ['../notes', '/tmp/notes', '.obsidian/plugins', 'a/../b', 'a//b', 'C:/vault', 'notes/\u0000']) assert.throws(() => safeFolder(path));
@@ -43,4 +43,12 @@ test('calendar days and streaks cross month boundaries and tolerate today pendin
   assert.equal(dayKey(time), '2026-11-01');
   assert.equal(streak(new Set(['2026-10-30', '2026-10-31']), time), 2);
   assert.equal(streak(new Set(['2026-10-30', '2026-10-31', '2026-11-01']), time), 3);
+});
+
+test('the day before is counted in calendar days, across months, years, leap days and daylight-saving changes', () => {
+  assert.equal(previousDayKey('2026-03-09'), '2026-03-08');
+  assert.equal(previousDayKey('2026-03-01'), '2026-02-28');
+  assert.equal(previousDayKey('2028-03-01'), '2028-02-29');
+  assert.equal(previousDayKey('2027-01-01'), '2026-12-31');
+  assert.equal(previousDayKey('2026-11-02'), '2026-11-01');
 });

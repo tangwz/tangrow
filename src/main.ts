@@ -11,7 +11,7 @@ import { ONBOARDING_FOLDER_KEYS, planOnboardingVault, suggestOnboardingVault } f
 import { vaultPathKind } from './settings/vault-structure';
 import { randomBytes } from './license/format';
 import { focusMinutes, pauseSession, remainingMs, resumeSession, startSession } from './focus';
-import { dayKey, inFolder, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
+import { dayKey, inFolder, previousDayKey, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
 import { closeNativeSettings, openActivationSettings, openNativeSettings, revealInFileList, runNativeCommand } from './compat';
 import { TangrowSidebar, VIEW_TYPE } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
@@ -419,7 +419,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (typeof window !== 'undefined' && window.document) this.watchWindow(window);
     this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.knowledge.invalidate(); this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
     this.registerEvent(this.app.metadataCache.on('resolved', () => {
-      this.knowledge.invalidate(); this.wiki.invalidate(); this.reportSource.markLinksResolved(); refresh();
+      this.knowledge.invalidate(); this.wiki.indexChanged(); this.reportSource.markLinksResolved(); refresh();
       this.externalLinksReady = true;
       this.scanExternalProposals();
     }));
@@ -1237,7 +1237,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const day = dayKey();
     const format = (value: Date, pattern: string): string => dateTime(value).format(pattern);
     const journal = journalPath(this.settings, 'daily', day, format);
-    const yesterdayKey = dayKey(Date.now() - 86_400_000);
+    const yesterdayKey = previousDayKey(day);
     const yesterday = journalPath(this.settings, 'daily', yesterdayKey, format);
     const existing = this.app.vault.getAbstractFileByPath(journal);
     if (existing && !(existing instanceof TFile)) throw new Error('The journal path is occupied by a folder.');
@@ -1930,7 +1930,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return { path: file.path, name: file.basename, folder: file.parent?.path ?? '', modified: file.stat.mtime, kind: String(frontmatter?.tangrow_kind ?? ''), status: String(frontmatter?.tangrow_status ?? '') };
   }
   private invalidateNoteData(path?: string): void {
-    this.wiki.invalidate();
+    this.wiki.invalidate(path);
     this.reportSource.invalidate(path);
     this.cachedSnapshot = null;
     if (path === undefined) {

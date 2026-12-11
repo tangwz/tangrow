@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { remainingProposal, settleProposal, type StoredProposal } from '../src/engine/runs';
 import { externalSubmissionId, EXTERNAL_PROPOSAL_VERSION, prepareExternalProposal, type ExternalProposalScope } from '../src/engine/external-proposal';
 import { revisionOf } from '../src/engine/revision';
 
@@ -151,7 +152,16 @@ test('marking a capture processed depends on every result proposed from it', asy
     change('processed', CAPTURE, { kind: 'mark-processed' })
   ], [TASKS]));
   const processed = result.proposal.changes.find((item) => item.id === 'processed');
-  assert.deepEqual(processed?.requires?.slice().sort(), ['filed', 'task']);
+  assert.equal(processed?.requires, undefined);
+  assert.deepEqual(result.hints?.processed?.needs?.slice().sort(), ['filed', 'task']);
+  // The task applied in an earlier batch still counts when the marker is applied later: settling keeps the marker.
+  const stored: StoredProposal = { proposal: result.proposal, sources: result.sources, usage: null, ...(result.hints ? { hints: result.hints } : {}) };
+  const rest = remainingProposal(stored, new Set(['task']))!;
+  const task = result.proposal.changes.find((item) => item.id === 'task')!;
+  const settled = settleProposal(rest, { version: 1, id: 'cs', taskId: 'external', taskVersion: 1, appliedAt: NOW, state: 'applied', broken: [],
+    sources: {}, changes: [task], items: { task: { status: 'done' } }, chain: {} })!;
+  assert.ok(settled.proposal.changes.some((item) => item.id === 'processed'));
+  assert.deepEqual(settled.hints?.processed?.needs, ['filed']);
 });
 
 test('malformed submission envelope is reportable without reading a note', async () => {

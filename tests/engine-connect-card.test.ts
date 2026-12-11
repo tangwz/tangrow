@@ -8,7 +8,7 @@ import { createProvider } from '../src/engine/providers/factory';
 import type { Provider } from '../src/engine/providers/types';
 import { initialSelection, reviewItems } from '../src/engine/review-model';
 import { EngineRuntime } from '../src/engine/runtime';
-import { CONNECT_CARD_BUDGET, connectCardContext, createConnectCardTask } from '../src/engine/tasks/connect-card';
+import { CONNECT_CARD_BUDGET, connectCardContext, createConnectCardTask, hubHeading } from '../src/engine/tasks/connect-card';
 import type { EngineHost } from '../src/engine/types';
 import type { ValidationHost } from '../src/engine/validate';
 import { ReportSource } from '../src/report-source';
@@ -319,6 +319,10 @@ test('a link shown inside code is not a connection, so the card it names is stil
   const paths = selection.notes.map((note) => note.path);
   assert.ok(paths.includes(CARD), paths.join(', '));
   assert.ok(paths.includes(OTHER_CARD), paths.join(', '));
+  // Inline code that shows a comment opener does not hide a real link after it.
+  const shown = NOTES[SOURCE].replace('Stable identities make retries safe.\n', 'Write `%%` or `<!--` for comments. See [[Cards/Retry operation receipts]].\n');
+  const linked = await fixture({ [SOURCE]: shown }).generate({ connections: [], hub: null });
+  assert.ok(!linked.selection.notes.some((note) => note.path === CARD), 'a linked card is not proposed again');
 });
 
 test('cards excluded from AI do not take the places of cards that can be sent', async () => {
@@ -329,4 +333,12 @@ test('cards excluded from AI do not take the places of cards that can be sent', 
   const paths = selection.notes.map((note) => note.path);
   assert.ok(paths.includes(CARD), paths.join(', '));
   assert.ok(!paths.some((path) => path.startsWith('Cards/Retry operation identities stable')), paths.join(', '));
+});
+
+test('a hub heading that really ends in a colon is matched as written before the colon is dropped', () => {
+  assert.equal(hubHeading('Mechanisms:', 'Mechanisms:\nQuestions', 'en'), 'Mechanisms:');
+  assert.equal(hubHeading('Mechanisms:', 'Mechanisms\nMechanisms:', 'en'), 'Mechanisms:');
+  assert.equal(hubHeading('## mechanisms：', 'Mechanisms\nQuestions', 'en'), 'Mechanisms');
+  assert.equal(hubHeading('Mechanisms', 'Mechanisms:\nQuestions', 'en'), null);
+  assert.equal(hubHeading('', 'Questions', 'en'), 'Cards');
 });

@@ -10,7 +10,7 @@ import { EngineRuntime } from '../src/engine/runtime';
 import type { StoredProposal } from '../src/engine/runs';
 import { classifyWikiTopics } from '../src/engine/tasks/wiki-compile';
 import type { ChangeSetRecord, EngineHost } from '../src/engine/types';
-import { scanWikiQueue } from '../src/engine/wiki-queue';
+import { scanWikiQueue, WikiCountNotes } from '../src/engine/wiki-queue';
 import { readWikiReceipt } from '../src/engine/wiki-receipt';
 import { followWikiSteps, runWikiBatch, type WikiBatchInput } from '../src/engine/wiki-run';
 import { DEFAULT_SETTINGS } from '../src/types';
@@ -608,4 +608,43 @@ test('the wiki batch reports the topic dialog and the second preview as waiting 
   const cancelled = followWikiSteps('x', (step) => quiet.push(step.step));
   assert.deepEqual(await cancelled.preview({ notes: [], estimatedTokens: 0 }, async () => ({ send: false })), { send: false });
   assert.deepEqual(quiet, []);
+});
+
+test('a Wiki request that reports usage and then fails still counts in the Wiki total, once', async () => {
+  const fixture = wikiFixture();
+  const provider: Provider = {
+    id: 'openai-compatible',
+    async generate(request) {
+      request.onUsage?.({ input: 70, output: 9 });
+      throw new Error('The reply was cut off.');
+    }
+  };
+  const prompt = { system: '', messages: [{ role: 'user' as const, content: 'x' }], schema: {}, maxTokens: 1 };
+  await assert.rejects(fixture.engine.generateWikiPrompt(prompt, provider, new AbortController().signal), /cut off/u);
+  assert.deepEqual(fixture.engine.wikiState().usage, { input: 70, output: 9 });
+  await fixture.engine.generateWikiPrompt(prompt, scriptedProvider(() => ({})).provider, new AbortController().signal);
+  assert.deepEqual(fixture.engine.wikiState().usage, { input: 90, output: 14 });
+});
+
+test('the Wiki count reads a note again only after it changes, and counts the same as a fresh read', async () => {
+  const fixture = wikiFixture();
+  const paths = ['Resources/One.md', 'Resources/Two.md', 'Resources/Three.md'];
+  for (const path of paths) fixture.addMaterial(path);
+  const { context } = await fixture.load();
+  const reads: string[] = [];
+  const reader = { read: async (path: string) => { reads.push(path); return fixture.vault.read(path); }, split: fixture.vault.split.bind(fixture.vault) };
+  const notes = new WikiCountNotes(reader);
+  const count = async () => (await scanWikiQueue([...fixture.vault.files.keys()], fixture.settings, { ...context, loader: notes }, fixture.engine.wikiState())).count;
+  assert.equal(await count(), (await fixture.load()).queue.count);
+  const first = reads.length;
+  assert.ok(first >= paths.length);
+  assert.equal(await count(), 3);
+  assert.equal(reads.length, first, 'unchanged notes are not read again');
+  fixture.vault.files.set(paths[1]!, fixture.vault.serialize({ tangrow_kind: 'literature' }, 'Changed evidence.\n'));
+  notes.forget(paths[1]);
+  assert.equal(await count(), 3);
+  assert.deepEqual(reads.slice(first), [paths[1]]);
+  notes.forget();
+  await count();
+  assert.equal(reads.length, first * 2 + 1);
 });

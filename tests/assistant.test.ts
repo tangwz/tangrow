@@ -1196,6 +1196,26 @@ test('unsent composer text survives switching away from the panel and is cleared
   panel.destroy();
 });
 
+test('a draft changed by autocomplete is saved as shown, so a sent command is not restored later', async () => {
+  const { host, calls } = panelHost();
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/distill @Id';
+  (input as unknown as { selectionStart: number }).selectionStart = input.value.length;
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value.trim(), '/distill');
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await flush();
+  assert.deepEqual(calls.at(-1), ['organize', 'distill-cards', '00-Inbox/Idea.md']);
+  panel.destroy();
+  const again = new Element();
+  panel.mount(again);
+  assert.equal(again.querySelectorAll('textarea')[0]!.value, '');
+  panel.destroy();
+});
+
 test('the AI panel asks to connect first and keeps the composer off until then', async () => {
   const { host, calls } = panelHost({ ready: false });
   const { root, panel } = mountPanel(host);

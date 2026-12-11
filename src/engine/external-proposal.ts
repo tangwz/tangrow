@@ -3,6 +3,7 @@ import { readMarkdownLinkTarget } from '../markdown-links';
 import type { Settings } from '../types';
 import { ContextLoader, optedOut, type LoadedNote } from './context';
 import { looksLikeInstructions } from './injection';
+import type { ChangeHint } from './registry';
 import type { Change, ContextPlan, ContextSource, DropReason, DroppedChange, EngineHost, Proposal } from './types';
 import { isSafeId, linkPaths, normalizePath, readChange, validateChanges, type ValidationHost } from './validate';
 
@@ -18,7 +19,11 @@ export const EXTERNAL_NOTE_KINDS = ['note', 'card', 'literature', 'hub'] as cons
 export type ExternalProposalScope = Pick<Settings, 'inboxFolder' | 'projectFolder' | 'areaFolder' | 'resourcesFolder' | 'cardFolder' | 'journalFolder'
   | 'supportFolder' | 'archiveFolder' | 'taskOverviewPath' | 'aiExcludedFolders' | 'reportExcludedFolders'>;
 
-export interface ExternalProposalIntake { proposal: Proposal; sources: ContextSource[]; submissionId: string | null }
+export interface ExternalProposalIntake {
+  proposal: Proposal; sources: ContextSource[]; submissionId: string | null;
+  /** Companions inferred locally: a capture's processing marker needs the results proposed from it. */
+  hints?: Record<string, ChangeHint>;
+}
 
 type IntakeHost = Pick<EngineHost, 'read' | 'split'> & ValidationHost;
 type ValueMap = Record<string, unknown>;
@@ -216,15 +221,17 @@ export async function prepareExternalProposal(raw: unknown, host: IntakeHost, sc
     drop(change, 'target-outside-context');
     return false;
   });
-  // Marking a capture processed depends on the results proposed from it, as in PARA filing: unchecking a result
-  // unchecks the marker, and the marker is written only after its results.
+  // Marking a capture processed needs the results proposed from it, as in PARA filing: unchecking a result
+  // unchecks the marker, and the marker is written only with or after its results. These are hints, not
+  // `requires`, so a result written in an earlier batch still counts when the marker is applied later.
+  const hints: Record<string, ChangeHint> = {};
   for (const marker of proposal.changes) {
     if (marker.kind !== 'mark-processed') continue;
-    const results = proposal.changes.filter((change) => change.kind !== 'mark-processed' && change.sources.includes(marker.target)).map(({ id }) => id);
-    const requires = [...new Set([...(marker.requires ?? []), ...results])];
-    if (requires.length) marker.requires = requires;
+    const needs = proposal.changes.filter((change) => change.kind !== 'mark-processed' && change.sources.includes(marker.target)
+      && !(marker.requires ?? []).includes(change.id)).map(({ id }) => id);
+    if (needs.length) hints[marker.id] = { needs };
   }
   proposal.dropped = [...dropped, ...validated.dropped];
   proposal.revisions = Object.fromEntries(sources.map(({ path, revision }) => [path, revision]));
-  return { proposal, sources, submissionId };
+  return { proposal, sources, submissionId, ...(Object.keys(hints).length ? { hints } : {}) };
 }
