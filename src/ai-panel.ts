@@ -469,7 +469,10 @@ export class AiPanel {
       const capture = menu.items[index];
       if (!capture) return;
       const caret = input.selectionStart ?? input.value.length;
-      input.value = `${input.value.slice(0, menu.start)}${input.value.slice(caret)}`.replace(/\s{2,}/gu, ' ');
+      // Only the mention goes, with one of the spaces around it; line breaks and indentation elsewhere stay.
+      const before = input.value.slice(0, menu.start);
+      const after = input.value.slice(caret);
+      input.value = /[ \t]$/u.test(before) && /^[ \t]/u.test(after) ? `${before}${after.slice(1)}` : `${before}${after}`;
       this.draft = input.value;
       this.context = { path: capture.path, name: capture.name };
       this.contextPicked = true;
@@ -520,8 +523,16 @@ export class AiPanel {
 
   /** ⌘↵: applies the latest proposal's checked items; false when there is nothing to apply. */
   private applyLatest(): boolean {
-    const run = [...this.runs].reverse().find((entry) => entry.state === 'proposal' && entry.selected?.size);
-    if (!run) return false;
+    // The newest run whose proposal still has changes, including one already partly applied; never an older one.
+    const engine = this.host.engine;
+    const run = [...this.runs].reverse().find((entry) => {
+      if ((entry.state !== 'proposal' && entry.state !== 'applied') || !entry.proposalId) return false;
+      const stored = engine.proposal(entry.proposalId);
+      return !!stored && stored.proposal.changes.length > 0;
+    });
+    if (!run?.selected?.size) return false;
+    const stored = engine.proposal(run.proposalId!);
+    if (!stored || engine.expired(stored)) return false;
     void this.apply(run).catch((error) => new Notice(describeError(this.host.settings.language, error)));
     return true;
   }

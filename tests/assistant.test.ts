@@ -1214,6 +1214,49 @@ test('nothing reads Done while the send preview is open', async () => {
   panel.destroy();
 });
 
+test('after a partial apply, ⌘↵ applies the changes checked from what is left', async () => {
+  const { host, calls } = panelHost();
+  let current: { proposal: { id: string; changes: Array<{ id: string }> } } | undefined;
+  const proposal = host.engine.proposal;
+  Object.assign(host.engine, {
+    proposal: (id: string) => current ?? (current = proposal(id) as typeof current),
+    apply: async (id: string, selected: Set<string>) => {
+      calls.push(['apply', id, [...selected].sort()]);
+      if (current) current = { ...current, proposal: { ...current.proposal, changes: current.proposal.changes.filter((change) => !selected.has(change.id)) } };
+      return { changeSetId: 'cs1', summary: { done: [...selected], paused: [] } };
+    }
+  });
+  const { root, panel, view } = mountPanel(host);
+  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  const mod = (): void => {
+    for (const flag of ['metaKey', 'ctrlKey']) if (view.scope!.handleEvent(keyEvent('Enter', { [flag]: true }) as KeyboardEvent)) return;
+  };
+  mod();
+  await flush();
+  assert.deepEqual(calls.filter((call) => call[0] === 'apply'), [['apply', 'p1', ['task']]]);
+  const box = root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Mark processed · Idea')!;
+  assert.ok(box, 'the remaining change is still offered');
+  box.checked = true;
+  box.dispatchEvent(new Event('change'));
+  mod();
+  await flush();
+  assert.deepEqual(calls.filter((call) => call[0] === 'apply'), [['apply', 'p1', ['task']], ['apply', 'p1', ['done']]]);
+  panel.destroy();
+});
+
+test('picking an @ capture removes only the mention and keeps the draft\'s line breaks', async () => {
+  const { host } = panelHost();
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'First paragraph.\n\n    indented line\nSecond paragraph. @Id';
+  (input as unknown as { selectionStart: number }).selectionStart = input.value.length;
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, 'First paragraph.\n\n    indented line\nSecond paragraph. ');
+  panel.destroy();
+});
+
 test('⌘↵ and ⌘K reach the panel through the view scope, and each change says what it writes', async () => {
   const { host, calls } = panelHost();
   const { root, panel, view } = mountPanel(host);
