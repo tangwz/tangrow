@@ -225,6 +225,8 @@ export async function dailyReviewContext(input: DailyReviewInput, deps: ContextD
     allowed.set(path, !excluded);
   }
   const due = input.tasks.filter((task) => allowed.get(normalizePath(task.path)));
+  const sources = [...new Set(due.slice(0, TASK_BLOCK_LIMIT).map((task) => normalizePath(task.path)))];
+  const omittedSources = [...allowed.keys()].filter((path) => deps.omit?.has(path));
   const tasks = due.slice(0, TASK_BLOCK_LIMIT).map((task) =>
     `- [${task.overdue ? 'overdue' : 'due today'} ${task.due}] ${oneLine(task.text)} (in ${normalizePath(task.path)})`);
   const folder = journal.includes('/') ? journal.slice(0, journal.lastIndexOf('/')) : '';
@@ -236,6 +238,7 @@ export async function dailyReviewContext(input: DailyReviewInput, deps: ContextD
     notes,
     targets: input.journal.exists ? [{ path: journal, role: 'today-journal' }] : [],
     blocksSuffice: true,
-    blocks: tasks.length ? [{ id: 'tasks', label: 'Open tasks due today or overdue', text: `${tasks.join('\n')}${due.length > tasks.length ? `\n- … ${due.length - tasks.length} more` : ''}` }] : []
+    blocks: tasks.length || omittedSources.length ? [{ id: 'tasks', label: 'Open tasks due today or overdue', text: tasks.length ? `${tasks.join('\n')}${due.length > tasks.length ? `\n- … ${due.length - tasks.length} more` : ''}` : '',
+      sources, omittedSources }] : []
   }, deps);
 }

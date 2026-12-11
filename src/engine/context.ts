@@ -115,10 +115,16 @@ export function sectionText(body: string, heading: string): string | null {
     if (/^\s*(?:```|~~~)/u.test(line)) fence = !fence;
     if (fence) continue;
     const match = HEADING.exec(line);
-    if (!match) continue;
-    const depth = match[1]!.length;
+    // A Setext heading: a plain text line underlined with `=` (level 1) or `-` (level 2), as Obsidian reads it.
+    const underline = /^ {0,3}(=+|-+)[ \t]*$/u.exec(lines[i + 1] ?? '');
+    const setext = !match && underline && line.trim() && !/^ {0,3}(?:[-*+>#]|\d{1,9}[.)]|`{3}|~{3})/u.test(line)
+      && /^ {0,3}\S/u.test(line);
+    if (!match && !setext) continue;
+    const depth = match ? match[1]!.length : underline![1]![0] === '=' ? 1 : 2;
+    const text = match ? match[2]! : line;
     if (start >= 0 && depth <= level) return lines.slice(start, i).join('\n').trim();
-    if (start < 0 && match[2]!.trim().toLowerCase() === wanted) { start = i; level = depth; }
+    if (start < 0 && text.trim().toLowerCase() === wanted) { start = i; level = depth; }
+    if (setext) i++;
   }
   return start >= 0 ? lines.slice(start).join('\n').trim() : null;
 }
@@ -168,7 +174,13 @@ export interface NoteRequest {
 }
 
 /** Note-independent data the prompt must carry (e.g. a destination catalogue); always required. */
-export interface DataBlock { id: string; label: string; text: string }
+export interface DataBlock {
+  id: string; label: string; text: string;
+  /** Notes whose text the block quotes (only the quoted lines are sent); listed in the preview so they can be left out. */
+  sources?: string[];
+  /** Block sources the user left out in an earlier preview of this run. */
+  omittedSources?: string[];
+}
 
 export interface TargetRequest { path: string; role: string }
 
@@ -222,7 +234,7 @@ export interface PreviewTrimmed { path: string; title: string; role: string; tok
 /** Send preview data (section 9.1): what goes out, what was left out and why. */
 export interface ContextPreview {
   notes: PreviewNote[];
-  blocks: Array<{ id: string; label: string; tokens: number }>;
+  blocks: Array<{ id: string; label: string; tokens: number; sources?: Array<{ path: string; title: string }> }>;
   titleOnly: ContextTitle[];
   trimmed: PreviewTrimmed[];
   /** Requested notes that do not exist. */
@@ -351,8 +363,15 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
     allowedTargets.push({ path, role: target.role, revision: loaded?.revision ?? null });
   }
 
-  const blocks = [...rule.blocks ?? []];
-  const blockTokens = blocks.map((block) => ({ id: block.id, label: block.label, tokens: estimateTokens(block.text) + estimateTokens(block.label) + NOTE_OVERHEAD }));
+  // A block with no text only carries sources the user left out; it is not sent.
+  const blocks = (rule.blocks ?? []).filter((block) => block.text);
+  const blockTokens = blocks.map((block) => ({ id: block.id, label: block.label, tokens: estimateTokens(block.text) + estimateTokens(block.label) + NOTE_OVERHEAD,
+    ...(block.sources?.length ? { sources: block.sources.map((path) => ({ path, title: titleOf(path) })) } : {}) }));
+  for (const block of rule.blocks ?? []) {
+    for (const path of block.omittedSources ?? []) {
+      if (!omitted.some((entry) => entry.path === path)) omitted.push({ path, title: titleOf(path), role: `${block.id}-source` });
+    }
+  }
   const titleTokens = titleOnly.reduce((sum, entry) => sum + estimateTokens(entry.title) + 4, 0);
   const available = Math.max(0, deps.budget.limit - (deps.budget.reserved ?? 0));
   // Target entries are rendered (path and role) too; counted up front, even if the path is also sent as a source.
