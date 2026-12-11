@@ -31,6 +31,8 @@ new Function('module', 'exports', 'require', bundled.outputFiles[0]!.text)(modul
 const harness = moduleObject.exports as {
   createMockApp: typeof MockAppFactory;
   moveSupportFolder(app: MockApp, settings: Settings, destination: string, persist: () => Promise<void>): Promise<{ moved: boolean; preservedFiles: string[] }>;
+  yamlBehavior: { parse(content: string): Record<string, unknown> };
+  parseBlockYaml(content: string): Record<string, unknown>;
 };
 const previousFolder = '10-Life(Meta)/Tangrow';
 const targetFolder = '99-Tangrow';
@@ -63,6 +65,55 @@ test('migration moves records and refreshes generated files without touching oth
     assert.equal((app.vault.getAbstractFileByPath(`${targetFolder}/${definition.filename}`) as MockFile).content, definition.content);
   }
   assert.equal((app.vault.getAbstractFileByPath(`${targetFolder}/README.md`) as MockFile).content, setupReadme(settings));
+});
+
+// Earlier releases differ from the current Base only below the top level, which the flat mock reader cannot see.
+async function withBlockYaml(run: () => Promise<void>): Promise<void> {
+  const flat = harness.yamlBehavior.parse;
+  harness.yamlBehavior.parse = harness.parseBlockYaml;
+  try { await run(); } finally { harness.yamlBehavior.parse = flat; }
+}
+
+function legacyInbox(settings: Settings): string {
+  return baseDefinitions(settings).find((definition) => definition.id === 'inbox')!.legacyContents[0]!;
+}
+
+test('migration moves an untouched earlier Inbox Base to the current version for the new folder', async () => {
+  await withBlockYaml(async () => {
+    const { app, settings } = fixture();
+    const file = app.vault.getAbstractFileByPath(`${previousFolder}/Tangrow Inbox.base`) as MockFile;
+    file.content = legacyInbox(settings);
+    const result = await harness.moveSupportFolder(app, settings, targetFolder, async () => {});
+    assert.deepEqual(result, { moved: true, preservedFiles: [] });
+    assert.equal(file.path, `${targetFolder}/Tangrow Inbox.base`);
+    assert.equal(file.content, baseDefinitions(settings).find((definition) => definition.id === 'inbox')!.content);
+    assert.ok(file.content.includes(`!file.inFolder(${JSON.stringify(JSON.stringify(targetFolder)).slice(1, -1)})`));
+  });
+});
+
+test('migration preserves a customized earlier Inbox Base and restores an untouched one on rollback', async () => {
+  await withBlockYaml(async () => {
+    const { app, settings } = fixture();
+    const file = app.vault.getAbstractFileByPath(`${previousFolder}/Tangrow Inbox.base`) as MockFile;
+    file.content = legacyInbox(settings).replace('file.inFolder(\\"00-Inbox\\")', 'file.inFolder(\\"00-Inbox/Today\\")');
+    const custom = file.content;
+    assert.notEqual(custom, legacyInbox(settings));
+    const result = await harness.moveSupportFolder(app, settings, targetFolder, async () => {});
+    assert.deepEqual(result.preservedFiles, ['Tangrow Inbox.base']);
+    assert.equal(file.content, custom);
+  });
+  await withBlockYaml(async () => {
+    const { app, settings } = fixture();
+    const file = app.vault.getAbstractFileByPath(`${previousFolder}/Tangrow Inbox.base`) as MockFile;
+    file.content = legacyInbox(settings);
+    const before = contents(app);
+    let writes = 0;
+    await assert.rejects(harness.moveSupportFolder(app, settings, targetFolder, async () => {
+      if (++writes === 1) throw new Error('Simulated settings failure');
+    }), /settings failure/);
+    assert.equal(settings.supportFolder, previousFolder);
+    assert.deepEqual(contents(app), before);
+  });
 });
 
 test('migration preserves customized Bases and reports them for manual review', async () => {
