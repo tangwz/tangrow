@@ -1,0 +1,1019 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tangrow 设计稿 · 插件全貌与任务、多级标签 v2（纯增量）</title>
+<style>
+:root {
+  --bg: #f6f5f8; --surface: #ffffff; --surface-2: #f0eef4; --surface-3: #e6e3ec;
+  --text: #1d1b22; --muted: #6b6775; --faint: #9a96a3; --border: #dedae5;
+  --accent: #7c5cff; --accent-soft: #ece6ff; --accent-text: #5b3ee0;
+  --danger: #d6455d; --danger-soft: #fde8ec; --ok: #1f9d6b; --ok-soft: #e1f5ec;
+  --warn: #b7791f; --warn-soft: #fbf0dc;
+  --shadow: 0 8px 28px rgba(20, 16, 40, .16);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161519; --surface: #1f1e23; --surface-2: #26252b; --surface-3: #303036;
+    --text: #e9e7ee; --muted: #a29fab; --faint: #75727d; --border: #34333a;
+    --accent: #8b6dff; --accent-soft: #2e2747; --accent-text: #b6a3ff;
+    --danger: #ff6b81; --danger-soft: #3a1f26; --ok: #4fd1a0; --ok-soft: #173329;
+    --warn: #f0b552; --warn-soft: #382c17; --shadow: 0 8px 28px rgba(0,0,0,.5);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161519; --surface: #1f1e23; --surface-2: #26252b; --surface-3: #303036;
+  --text: #e9e7ee; --muted: #a29fab; --faint: #75727d; --border: #34333a;
+  --accent: #8b6dff; --accent-soft: #2e2747; --accent-text: #b6a3ff;
+  --danger: #ff6b81; --danger-soft: #3a1f26; --ok: #4fd1a0; --ok-soft: #173329;
+  --warn: #f0b552; --warn-soft: #382c17; --shadow: 0 8px 28px rgba(0,0,0,.5);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 40px 16px 80px; }
+h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.01em; }
+h2 { font-size: 20px; margin: 56px 0 6px; padding-top: 24px; border-top: 1px solid var(--border); }
+h3 { font-size: 15px; margin: 24px 0 10px; }
+p { margin: 0 0 10px; }
+code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface-2); padding: 1px 5px; border-radius: 5px; }
+.lede { color: var(--muted); max-width: 800px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--surface-3); color: var(--muted); vertical-align: 2px; margin-left: 6px; }
+.tag.new { background: var(--ok-soft); color: var(--ok); }
+.tag.chg { background: var(--warn-soft); color: var(--warn); }
+.tag.phase { background: var(--accent-soft); color: var(--accent-text); }
+.notice { background: var(--warn-soft); color: var(--text); border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 14px 0; }
+.notes { margin: 10px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+.notes li { margin-bottom: 4px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 24px; align-items: start; margin-top: 12px; }
+.toolbar { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; align-items: center; justify-content: flex-end; padding: 8px 0; background: var(--bg); }
+.toolbar button, .btn { font: inherit; font-size: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.btn.ghost { background: transparent; }
+table.map { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+table.map th, table.map td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+table.map th { background: var(--surface-2); font-weight: 600; color: var(--muted); font-size: 12px; }
+table.map tr:last-child td { border-bottom: 0; }
+
+/* ---------- task view (main area) ---------- */
+.tv { display: grid; grid-template-columns: 220px 1fr; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; min-height: 560px; font-size: 13px; }
+.tv-lists { background: var(--surface-2); border-right: 1px solid var(--border); padding: 12px 8px; display: flex; flex-direction: column; gap: 1px; }
+.li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 7px; cursor: pointer; color: var(--text); user-select: none; }
+.li:hover { background: var(--surface-3); }
+.li.on { background: var(--surface); box-shadow: 0 1px 2px rgba(0,0,0,.08); color: var(--accent-text); font-weight: 600; }
+.li .ic { width: 16px; text-align: center; color: var(--muted); }
+.li.on .ic { color: var(--accent); }
+.li .n { margin-left: auto; color: var(--faint); font-size: 12px; font-weight: 400; }
+.li.sub { padding-left: 28px; font-size: 12.5px; }
+.grp-h { font-size: 11px; color: var(--faint); margin: 12px 8px 4px; letter-spacing: .03em; }
+.tv-foot { margin-top: auto; padding: 8px; font-size: 11.5px; color: var(--faint); }
+.tv-main { padding: 18px 24px 24px; min-width: 0; }
+.tv-head { display: flex; align-items: center; gap: 10px; }
+.tv-title { font-size: 22px; font-weight: 700; }
+.tv-sub { color: var(--muted); font-size: 13px; }
+.tv-add { margin-left: auto; width: 30px; height: 30px; border-radius: 8px; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 18px; cursor: pointer; }
+.filters { display: flex; flex-wrap: wrap; gap: 5px; margin: 12px 0 6px; align-items: center; }
+.filters .lab { font-size: 12px; color: var(--muted); margin-right: 2px; }
+.chip { font-size: 11.5px; padding: 2px 9px; border-radius: 99px; background: var(--surface-2); color: var(--text); cursor: pointer; border: 0; font-family: inherit; }
+.chip.on { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent); }
+.sect { font-size: 12px; font-weight: 600; color: var(--muted); margin: 16px 0 4px; display: flex; gap: 6px; align-items: center; }
+.sect.red { color: var(--danger); }
+.sect .cnt { font-weight: 400; color: var(--faint); }
+.sect .fold { cursor: pointer; color: var(--faint); font-weight: 400; }
+.row { display: grid; grid-template-columns: 18px 1fr auto; gap: 10px; align-items: start; padding: 6px 8px; border-radius: 8px; }
+.row:hover { background: var(--surface-2); }
+.row.focus { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.cb { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--faint); margin-top: 2px; cursor: pointer; display: grid; place-items: center; font-size: 10px; color: #fff; }
+.cb.prog { border-color: var(--accent); background: linear-gradient(90deg, var(--accent) 50%, transparent 50%); }
+.cb.dis { border-style: dashed; cursor: not-allowed; }
+.row.done .cb { background: var(--ok); border-color: var(--ok); }
+.row.done .ttl { text-decoration: line-through; color: var(--faint); }
+.ttl { line-height: 1.45; }
+.meta { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.meta .d { color: var(--muted); }
+.meta .due { color: var(--warn); }
+.meta .late { color: var(--danger); font-weight: 600; }
+.meta .own { color: var(--accent-text); }
+.meta .t { color: var(--muted); }
+.meta .rep { color: var(--accent-text); }
+.side { font-size: 11px; color: var(--faint); white-space: nowrap; margin-top: 2px; }
+.detail { margin: 2px 0 8px 28px; background: var(--surface-2); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; }
+.detail .dl { display: grid; grid-template-columns: 70px 1fr; gap: 6px 10px; align-items: center; }
+.detail .dl > span:nth-child(odd) { color: var(--muted); font-size: 12px; }
+.pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.pill { font-size: 11.5px; padding: 2px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); }
+.pill.on { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
+.detail .src { margin-top: 8px; color: var(--muted); font-size: 11.5px; display: flex; gap: 8px; align-items: center; }
+.kbd { font: 11px ui-monospace, monospace; padding: 0 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; color: var(--muted); background: var(--surface); }
+.hint { margin-top: 14px; font-size: 11.5px; color: var(--faint); display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.loading { font-size: 12px; color: var(--faint); padding: 6px 8px; display: flex; gap: 6px; align-items: center; }
+.loading::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--faint); border-right-color: transparent; }
+.day { display: grid; grid-template-columns: 54px 1fr; gap: 8px; border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
+.day .dd { font-size: 12px; color: var(--muted); line-height: 1.3; padding-top: 6px; }
+.day .dd b { display: block; font-size: 18px; color: var(--text); font-weight: 600; }
+.empty { color: var(--faint); font-size: 12.5px; padding: 18px 8px; }
+.banner { display: flex; gap: 10px; align-items: center; background: var(--warn-soft); border-radius: 9px; padding: 8px 12px; font-size: 12.5px; margin: 10px 0; }
+.banner .btn { margin-left: auto; }
+.ro .cb { cursor: not-allowed; opacity: .55; }
+.ro .tv-add { background: var(--surface-3); color: var(--faint); cursor: not-allowed; }
+
+/* toast */
+.toast { background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; max-width: 360px; }
+.toast .t1 { font-weight: 600; margin-bottom: 2px; }
+.toast .acts { display: flex; gap: 6px; margin-top: 8px; justify-content: flex-end; }
+
+/* sidebar */
+.sb { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; font-size: 12.5px; max-width: 340px; }
+.sb .date { font-size: 20px; font-weight: 700; margin: 0 0 6px; }
+.sb .date span { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+.sb .sec { font-weight: 600; font-size: 12.5px; margin: 10px 0 6px; display: flex; justify-content: space-between; align-items: baseline; }
+.sb .sec a { font-weight: 400; color: var(--accent-text); font-size: 11.5px; text-decoration: none; }
+.sb .input { border: 1px solid var(--accent); border-radius: 8px; padding: 6px 9px; margin-bottom: 6px; display: flex; gap: 6px; align-items: center; }
+.sb .input .ph { color: var(--text); }
+.sb .input .chip { margin-left: auto; }
+.mini { display: flex; gap: 7px; padding: 4px 2px; align-items: flex-start; }
+.mini .cb { width: 13px; height: 13px; margin-top: 3px; }
+.mini .m { font-size: 11px; color: var(--muted); }
+
+/* modal */
+.modal { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); width: 100%; max-width: 520px; font-size: 13px; overflow: hidden; }
+.modal-h { display: flex; gap: 4px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.modal-h .chip { font-size: 12px; }
+.modal-b { padding: 12px 14px; }
+.ta { border: 1px solid var(--accent); border-radius: 9px; padding: 8px 10px; min-height: 84px; line-height: 1.7; }
+.tok { border-radius: 5px; padding: 0 3px; }
+.tok.s { background: var(--accent-soft); color: var(--accent-text); }
+.tok.d { background: var(--warn-soft); color: var(--warn); }
+.tok.g { background: var(--surface-3); }
+.tok.off { text-decoration: line-through; opacity: .6; }
+.parsed { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.parsed .pill { display: flex; gap: 5px; align-items: center; }
+.parsed .pill .x { color: var(--faint); cursor: pointer; }
+.opts { display: grid; grid-template-columns: 70px 1fr; gap: 6px 10px; align-items: center; margin-top: 10px; font-size: 12.5px; }
+.opts > span:nth-child(odd) { color: var(--muted); }
+.modal-f { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--border); background: var(--surface-2); font-size: 12px; color: var(--muted); }
+.modal-f .btn { margin-left: auto; }
+
+/* tag tree + autocomplete */
+.cap { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; font-size: 12.5px; max-width: 360px; }
+.week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; text-align: center; font-size: 11px; color: var(--muted); margin-bottom: 10px; }
+.week div { padding: 3px 0; border-radius: 6px; }
+.week div.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.tree { border: 1px solid var(--border); border-radius: 9px; padding: 6px; margin-bottom: 10px; }
+.tree-h { display: flex; justify-content: space-between; font-weight: 600; padding: 2px 4px 6px; }
+.tree-h span { font-weight: 400; color: var(--faint); }
+.node { display: flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 6px; cursor: pointer; }
+.node:hover { background: var(--surface-2); }
+.node.on { background: var(--accent-soft); color: var(--accent-text); }
+.node .tw { width: 12px; color: var(--faint); font-size: 10px; }
+.node .c { margin-left: auto; color: var(--faint); font-size: 11px; }
+.node.l2 { padding-left: 20px; } .node.l3 { padding-left: 36px; }
+.node .pin { color: var(--warn); font-size: 10px; }
+.cap-item { border-top: 1px solid var(--border); padding: 7px 2px; }
+.cap-item .m { font-size: 11px; color: var(--faint); }
+.cap-item .h { color: var(--accent-text); }
+.ctx { background: var(--surface); border: 1px solid var(--border); border-radius: 9px; box-shadow: var(--shadow); padding: 4px; font-size: 12px; width: 220px; }
+.ctx div { padding: 5px 8px; border-radius: 6px; }
+.ctx div:first-child { background: var(--surface-2); }
+.ctx .sep { height: 1px; background: var(--border); padding: 0; margin: 3px 0; }
+.ac-wrap { position: relative; }
+.ac { position: absolute; left: 28px; top: 38px; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; box-shadow: var(--shadow); padding: 4px; font-size: 12px; width: 240px; }
+.ac div { padding: 4px 8px; border-radius: 6px; display: flex; justify-content: space-between; }
+.ac div.on { background: var(--accent-soft); color: var(--accent-text); }
+.ac div span { color: var(--faint); }
+.ac .new { color: var(--muted); }
+
+/* narrow */
+.phone { width: 360px; max-width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 22px; padding: 14px 14px 18px; font-size: 13px; }
+.dd-sel { display: flex; align-items: center; gap: 6px; background: var(--surface-2); border-radius: 9px; padding: 6px 10px; font-weight: 600; }
+.dd-sel .n { color: var(--faint); font-weight: 400; margin-left: auto; }
+
+@media (max-width: 760px) { .tv { grid-template-columns: 1fr; } .tv-lists { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); } .tv-lists .grp-h, .tv-lists .tv-foot, .tv-lists .sub { display: none; } .li { white-space: nowrap; } }
+
+/* ---------- overview (part 0) ---------- */
+.badge-new, .badge-chg { font-size: 10px; font-weight: 600; padding: 0 6px; border-radius: 99px; margin-left: 4px; vertical-align: 1px; white-space: nowrap; }
+.badge-new { background: var(--ok-soft); color: var(--ok); }
+.badge-chg { background: var(--warn-soft); color: var(--warn); }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+.loop { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-top: 12px; }
+.stage { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; font-size: 12.5px; position: relative; }
+.stage h4 { margin: 0 0 2px; font-size: 14px; }
+.stage .sub { color: var(--muted); font-size: 11.5px; margin-bottom: 6px; }
+.stage ul { margin: 0; padding-left: 16px; }
+.stage li { margin-bottom: 2px; }
+.stage:not(:last-child)::after { content: "→"; position: absolute; right: -9px; top: 12px; color: var(--faint); font-size: 13px; }
+.stage.hl { box-shadow: inset 0 0 0 1.5px var(--ok); }
+.loopback { font-size: 12px; color: var(--muted); text-align: center; margin-top: 6px; }
+@media (max-width: 900px) { .loop { grid-template-columns: repeat(2, 1fr); } .stage::after { display: none; } }
+.surfaces { display: grid; grid-template-columns: 1.1fr 1.6fr; gap: 16px; margin-top: 12px; align-items: start; }
+@media (max-width: 900px) { .surfaces { grid-template-columns: 1fr; } }
+.win { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; font-size: 12.5px; }
+.win-bar { display: flex; gap: 6px; align-items: center; padding: 6px 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
+.win-bar .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--surface-3); }
+.win-bar .newmenu { margin-left: auto; background: var(--accent); color: #fff; border-radius: 6px; padding: 0 8px; font-weight: 600; }
+.win-body { display: grid; grid-template-columns: 110px 1fr 200px; min-height: 260px; }
+.pane { padding: 8px 10px; border-right: 1px solid var(--border); }
+.pane:last-child { border-right: 0; background: var(--surface-2); }
+.pane .ph { color: var(--faint); font-size: 11px; margin-bottom: 4px; }
+.pane .blk { border: 1px dashed var(--border); border-radius: 8px; padding: 6px 8px; margin-bottom: 6px; }
+.pane .blk b { display: block; font-size: 12px; }
+.pane .blk span { color: var(--muted); font-size: 11px; }
+.pane .blk.new { border: 1.5px solid var(--ok); }
+.pane .blk.chg { border: 1.5px solid var(--warn); }
+/* sidebar mock: values follow styles.css (.tangrow-*) with this page's tokens */
+.tg { background: var(--surface); font-size: 12.5px; padding: 12px 12px 14px; }
+.tg-ic { width: 15px; height: 15px; flex: none; }
+.tg-header { display: flex; justify-content: space-between; align-items: center; padding: 0 2px 10px; }
+.tg-brand { display: flex; align-items: center; gap: 9px; font-size: 17px; letter-spacing: -.4px; }
+.tg-brand .tg-ic { color: var(--muted); width: 16px; height: 16px; }
+.tg-tools { display: flex; align-items: center; gap: 8px; }
+.tg-local { font-size: 9px; font-weight: 600; letter-spacing: 1.1px; color: var(--faint); border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px; }
+.tg-add { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); border-radius: 6px; }
+.tg-nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 18px; }
+.tg-nav button { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; min-height: 42px; padding: 5px 1px 4px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 9.5px; line-height: 1.2; cursor: pointer; }
+.tg-nav button:hover { color: var(--text); background: var(--surface-2); }
+.tg-nav button.is-active { color: var(--text); font-weight: 600; }
+.tg-nav button.is-active::after { content: ''; position: absolute; inset: auto 22% -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.tg-th { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 12px; }
+.tg-today { display: flex; align-items: baseline; gap: 4px 9px; }
+.tg-date { font-size: 22px; font-weight: 600; letter-spacing: -.6px; line-height: 1.2; }
+.tg-wd { color: var(--muted); font-size: 11px; }
+.tg-periods { display: flex; gap: 2px 6px; }
+.tg-periods span { padding: 4px 2px; font-size: 10px; color: var(--muted); }
+.tg-composer { border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; margin-bottom: 4px; }
+.tg-editor { color: var(--faint); min-height: 20px; display: flex; justify-content: space-between; }
+.tg-pop { color: var(--muted); }
+.tg-cfoot { display: flex; align-items: center; gap: 9px; margin-top: 6px; }
+.tg-cfoot > :first-child { margin-right: auto; }
+.tg-cta { display: inline-flex; align-items: center; gap: 4px; background: var(--accent); color: #fff; border-radius: 6px; padding: 3px 9px; font-size: 11.5px; }
+.tg-cta .tg-ic { width: 12px; height: 12px; }
+.tg-ibtn { color: var(--muted); display: inline-flex; }
+.tg-dest { color: var(--muted); font-size: 11px; }
+p.tg-dest { margin: 2px 0 10px; }
+.tg-muted { color: var(--muted); font-size: 11px; }
+.tg-st { margin: 23px 0 9px; font-size: 12px; font-weight: 650; display: flex; align-items: center; gap: 6px; }
+.tg-lh { display: flex; justify-content: space-between; align-items: center; margin: 23px 0 8px; }
+.tg-lh .tg-st { margin: 0; }
+.tg-tbtn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 2px; font-size: 10px; color: var(--muted); }
+.tg-tbtn .tg-ic { width: 12px; height: 12px; }
+.tg-tbtn.act, .tg-row.act { cursor: pointer; }
+.tg-tbtn.act:hover { color: var(--text); }
+.tg-loop { display: grid; grid-template-columns: minmax(42px, min-content) minmax(0, 1fr); gap: 3px 8px; padding: 8px 4px; border-radius: 6px; }
+.tg-loop:hover { background: var(--surface-2); }
+.tg-step { grid-row: span 2; color: var(--muted); font-size: 11px; }
+.tg-ld { grid-column: 2; color: var(--muted); font-size: 11px; }
+.tg-soon { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 6px 0; color: var(--muted); font-size: 11px; }
+.tg-soon .tg-ic { width: 13px; height: 13px; }
+.tg-soon em { font-style: normal; padding: 0 6px; border: 1px solid var(--border); border-radius: 999px; font-size: 10px; }
+.tg-add-task { display: flex; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; color: var(--faint); }
+.tg-add-task .tg-ic { width: 13px; height: 13px; color: var(--muted); }
+.tg-tasks { margin-top: 6px; }
+.tg-task { display: flex; align-items: flex-start; gap: 2px; border-radius: 7px; padding-left: 6px; }
+.tg-task:hover { background: var(--surface-2); }
+.tg-check { flex: none; width: 16px; height: 16px; margin: 9px 2px 0 0; padding: 0; border: 1.5px solid var(--faint); border-radius: 50%; background: transparent; cursor: pointer; }
+.tg-check:hover { border-color: var(--accent); background: var(--accent-soft); }
+.tg-trow { display: grid; gap: 3px; flex: 1; min-width: 0; padding: 8px 6px; }
+.tg-meta { display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--muted); font-size: 11px; }
+.tg-meta > span { display: inline-flex; align-items: center; gap: 3px; }
+.tg-meta .tg-ic { width: 11px; height: 11px; }
+.tg-meta .is-overdue { color: var(--danger); }
+.tg-meta .is-highest { color: var(--text); font-weight: 600; }
+.tg-subnav { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 14px; }
+.tg-subnav span { padding: 3px 0; color: var(--muted); font-size: 11px; }
+.tg-subnav span.on { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.tg-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 4px; }
+.tg-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 11px; }
+.tg-chip .tg-ic { width: 13px; height: 13px; }
+.tg-row { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 9px; row-gap: 4px; padding: 8px 6px; border-radius: 6px; }
+.tg-row:hover { background: var(--surface-2); }
+.tg-row > .tg-ic { grid-row: 1 / 3; color: var(--faint); margin-top: 1px; }
+.tg-row > small { grid-column: 2; color: var(--faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tg-row.tg-isnew { outline: 1.5px dashed var(--accent); outline-offset: -1px; }
+.tg-toolbar { display: flex; justify-content: space-between; align-items: center; }
+.tg-gh { color: var(--text); }
+.tg-select { display: inline-block; border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 11px; color: var(--muted); margin: 0 0 8px; }
+.tg-cal { margin-bottom: 4px; }
+.tg-mtoggle { padding-left: 0; }
+.tg-week, .tg-days { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; }
+.tg-week span { color: var(--faint); font-size: 10px; }
+.tg-days span { position: relative; padding: 5px 0 9px; border-radius: 6px; font-size: 11.5px; }
+.tg-days span.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.tg-days i { position: absolute; left: 0; right: 0; bottom: 0; font-style: normal; font-size: 9px; color: var(--muted); }
+.tg-calfoot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.tg-new { border: 1.5px dashed var(--accent); border-radius: 8px; padding: 0 8px 6px; margin-top: 14px; }
+.tg-new .tg-lh { margin-top: 8px; }
+.tg-tag { display: flex; justify-content: space-between; padding: 3px 0; }
+.tg-tag span { color: var(--muted); font-size: 11px; }
+.tg-day h4 { margin: 12px 0 4px; font-size: 11px; color: var(--muted); font-weight: 600; }
+.tg-entry { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.tg-entry p { margin: 3px 0; color: var(--muted); font-size: 11.5px; }
+.tg-eh { display: flex; justify-content: space-between; align-items: center; }
+.tg-eh time { color: var(--muted); font-size: 11px; }
+.tg-ea { display: flex; justify-content: flex-end; }
+.tg-fbtn { display: flex; justify-content: center; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 6px; padding: 5px; color: var(--text); font-size: 11.5px; }
+.tg-fbtn .tg-ic { width: 13px; height: 13px; }
+.journey { counter-reset: step; display: grid; gap: 8px; margin-top: 12px; }
+.step { display: grid; grid-template-columns: 34px 1fr 150px; gap: 10px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+.step::before { counter-increment: step; content: counter(step); width: 24px; height: 24px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); display: grid; place-items: center; font-weight: 700; font-size: 12px; }
+.step .where { font-size: 11.5px; color: var(--muted); text-align: right; }
+.step pre { margin: 6px 0 0; font-size: 11.5px; background: var(--surface-2); border-radius: 6px; padding: 4px 8px; white-space: pre-wrap; }
+@media (max-width: 700px) { .step { grid-template-columns: 34px 1fr; } .step .where { grid-column: 2; text-align: left; } }
+</style>
+</head>
+<body>
+<style>
+/* ---------- v2: interactive app window ---------- */
+.badge-keep, .badge-later { font-size: 10px; font-weight: 600; padding: 0 6px; border-radius: 99px; margin-left: 4px; vertical-align: 1px; white-space: nowrap; }
+.badge-keep { background: var(--surface-3); color: var(--muted); }
+.badge-later { background: var(--accent-soft); color: var(--accent-text); }
+.app { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; margin-top: 12px; box-shadow: 0 2px 10px rgba(20,16,40,.06); }
+.app-bar { display: flex; gap: 6px; align-items: center; padding: 6px 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
+.app-bar .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--surface-3); }
+.app-bar .cmd { margin-left: auto; font: inherit; font-size: 11.5px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 6px; padding: 1px 8px; cursor: pointer; }
+.app-body { display: grid; grid-template-columns: 168px minmax(0, 1fr) 290px; height: 640px; }
+.ft { border-right: 1px solid var(--border); padding: 8px 6px; font-size: 12px; overflow: auto; background: var(--surface-2); }
+.ft .ph { color: var(--faint); font-size: 11px; margin: 0 4px 4px; }
+.ft .f { padding: 2px 6px; border-radius: 5px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ft .f:hover { background: var(--surface-3); }
+.ft .f.dir { color: var(--muted); cursor: default; }
+.ft .f.dir:hover { background: transparent; }
+.ft .f.l2 { padding-left: 16px; } .ft .f.l3 { padding-left: 26px; }
+.mid { display: flex; flex-direction: column; min-width: 0; }
+.mtabs { display: flex; gap: 2px; padding: 4px 6px 0; background: var(--surface-2); border-bottom: 1px solid var(--border); overflow-x: auto; }
+.mtab { font-size: 12px; padding: 4px 10px; border-radius: 7px 7px 0 0; color: var(--muted); cursor: pointer; white-space: nowrap; display: flex; gap: 6px; align-items: center; }
+.mtab.on { background: var(--surface); color: var(--text); box-shadow: 0 -1px 0 var(--border) inset; }
+.mtab .x { color: var(--faint); font-size: 11px; }
+.mtab .x:hover { color: var(--text); }
+.mcontent { flex: 1; overflow: auto; position: relative; }
+.note { padding: 16px 22px; font-size: 13px; }
+.note h4 { font-size: 18px; margin: 0 0 8px; }
+.note .src { font: 12px/1.75 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-all; }
+.note .src .tl { display: block; border-radius: 4px; }
+.note .src .tl.flash { background: var(--ok-soft); }
+.note .hint2 { margin-top: 12px; font-size: 11.5px; color: var(--faint); }
+.app .tv { border: 0; border-radius: 0; min-height: 100%; grid-template-columns: 150px 1fr; }
+.app .tv-main { padding: 14px 16px 16px; }
+.right { border-left: 1px solid var(--border); overflow: auto; }
+.palette { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); width: 430px; max-width: calc(100% - 24px); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); font-size: 12.5px; z-index: 3; }
+.palette input { width: 100%; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; padding: 9px 12px; outline: none; }
+.palette .it { padding: 6px 12px; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; }
+.palette .it:hover, .palette .it.on { background: var(--accent-soft); color: var(--accent-text); }
+.palette .it span { color: var(--faint); font-size: 11px; }
+.vtoast { position: sticky; bottom: 12px; display: flex; justify-content: flex-end; margin-top: 10px; z-index: 2; }
+.report-ph { padding: 18px 22px; color: var(--muted); font-size: 13px; }
+.report-ph .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+.report-ph .tiles div { background: var(--surface-2); border-radius: 8px; padding: 10px; }
+.report-ph .tiles b { display: block; font-size: 18px; color: var(--text); }
+.coach { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 10px; font-size: 12.5px; }
+.coach div { background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; }
+.coach b { color: var(--accent-text); }
+.big-tv { margin-top: 12px; }
+.code-line { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; margin-top: 8px; word-break: break-all; }
+.detail .pill { cursor: pointer; }
+td.keep { color: var(--muted); }
+@media (max-width: 1060px) { .app-body { grid-template-columns: minmax(0, 1fr) 270px; } .ft { display: none; } }
+@media (max-width: 760px) { .app .tv { grid-template-columns: 1fr; } .app-body { grid-template-columns: 1fr; height: auto; } .mid { height: 560px; } .right { border-left: 0; border-top: 1px solid var(--border); } }
+</style>
+<div class="toolbar"><span class="small muted">主题</span><button data-set-theme="light">浅色</button><button data-set-theme="dark">深色</button><button data-set-theme="">跟随系统</button></div>
+<main>
+<h1>Tangrow 设计稿 · 插件全貌与任务、多级标签 v2（纯增量）</h1>
+<p class="lede">这一版按「纯增量」收窄：0.5.0 只<b>新增</b>主区任务视图、它的入口和多级标签，现有功能的行为一律不变；会改变现有行为的部分推后单独评估。对照的是 <a href="tasks-tags-v1.html">v1</a>（与 Tangrow 现状的逐项差异见 <a href="tasks-tags-diff.html">差异页</a>）（对应当前 <code>docs/TASKS-TAGS.md</code>）。v2 还没有回写到提案文档，确认后再同步。本页是静态 HTML 原型，用来对齐范围、布局和交互，不是 Obsidian 真机验收证据；示例数据虚构，「今天」固定为 2026-12-08。</p>
+<div class="legend"><span><span class="badge-new">新增</span> 0.5.0 新加</span><span><span class="badge-keep">不变</span> 现有功能，行为不变</span><span><span class="badge-later">推后</span> v1 中有、这一版推后</span></div>
+
+<!-- ================= 0 ================= -->
+<h2>0 · 插件全貌</h2>
+<p class="muted">Tangrow 是装在现有 Obsidian 笔记库上的工作台：不迁移、不搬动已有笔记，所有内容仍是原生 Markdown 与属性。下面先用一个可操作的窗口看整体，再看闭环、改动范围、数据和一条任务的旅程。</p>
+
+<h3>0.1 可以点的 Obsidian 窗口</h3>
+<div class="coach">
+  <div><b>① 打开任务视图</b><br>右侧栏「更多 › 查看 › 打开任务」，或点窗口右上角「命令」选「Tangrow：打开任务」。只有这两个入口。</div>
+  <div><b>② 现有入口不变</b><br>今天页「查看全部 · N」照旧打开任务总览笔记 <code>任务.md</code>，数字照旧是全部未完成数。</div>
+  <div><b>③ 看写入了什么</b><br>在任务视图里点任务文字，改计划日期或移到以后，再到左侧文件列表打开那篇笔记，看那一行变成什么样。</div>
+  <div><b>④ 完成重复任务</b><br>勾选「写周报」：和现在一样只标记完成，不自动生成下一次，视图里提示去笔记中添加。</div>
+</div>
+<div class="app" id="app">
+  <div class="app-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span>&nbsp;Obsidian · 我的笔记库<button class="cmd" data-act="palette">⌘P 命令</button></div>
+  <div class="app-body">
+    <div class="ft" id="ft"></div>
+    <div class="mid"><div class="mtabs" id="mtabs"></div><div class="mcontent" id="mcontent"></div></div>
+    <div class="right">
+      <div class="tg" id="sbx">
+        <div class="tg-header"><span class="tg-brand"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 14V8M8 8c0-3 2-5 5-5 0 3-2 5-5 5zM8 10C8 7.5 6.5 6 4 6c0 2.5 1.5 4 4 4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><strong>Tangrow</strong></span><span class="tg-tools"><span class="tg-local">本地</span><span class="tg-add" title="新建"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span></span></div>
+        <div class="tg-nav" role="tablist">
+          <button class="is-active" data-tab="today"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 7.5L8 3l5.5 4.5V13h-11z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>今天</span></button><button data-tab="capture"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 9l2-5.5h7l2 5.5v4h-11zM2.5 9h3.5l1 1.5h2l1-1.5h3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>速记</span></button><button data-tab="know"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 3.5c-1.5-1.5-4.5-.5-4.5 2-1.5 1-1.5 3.5 0 4.5 0 2.5 3 3.5 4.5 2 1.5 1.5 4.5.5 4.5-2 1.5-1 1.5-3.5 0-4.5 0-2.5-3-3.5-4.5-2zM8 3.5v9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>知识</span></button><button data-tab="proj"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>项目</span></button><button data-tab="more"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M4 8h.01M8 8h.01M12 8h.01" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg><span>更多</span></button>
+        </div>
+        <div class="tg-page" data-page="today" id="sb-today"></div>
+        <div class="tg-page" data-page="capture" hidden>
+          <div class="tg-composer"><div class="tg-editor">一个想法、一个问题、一条链接……<span class="tg-pop"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M9 3h4v4M13 3L8 8M11 9.5V13H3V5h3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div><div class="tg-cfoot"><span class="tg-muted">0 字符</span><span class="tg-ibtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="tg-cta"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 保存速记</span></div></div>
+          <p class="tg-dest">保存位置：00-Inbox</p>
+          <section class="tg-cal">
+            <div class="tg-tbtn tg-mtoggle">本周</div>
+            <div class="tg-week"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+            <div class="tg-days"><span>7<i>2</i></span><span class="on">8<i>2</i></span><span>9</span><span>10</span><span>11</span><span>12</span><span>13</span></div>
+            <div class="tg-calfoot"><span class="tg-muted">本月 14 条速记</span><span><span class="tg-tbtn">今天</span><span class="tg-tbtn">全部日期</span><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 3.5h4l1 1 1-1h4V12H9l-1 1-1-1H3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 这天的日记</span></span></div>
+          </section>
+          <section class="tg-new">
+            <div class="tg-lh"><h3 class="tg-st">标签 <span class="badge-new">新增</span></h3><span class="tg-tbtn">收起</span></div>
+            <div class="tg-tag">▾ #写作<span>18</span></div>
+            <div class="tg-tag" style="padding-left:18px">▸ #写作/选题<span>7</span></div>
+            <div class="tg-tag">▸ #读书<span>11</span></div>
+          </section>
+          <div class="tg-lh"><h3 class="tg-st">速记时间线</h3><span class="tg-muted">待处理 · 6</span></div>
+          <div class="tg-select">待处理 ▾</div>
+          <section class="tg-day"><h4>2026年12月8日 周二</h4>
+            <article class="tg-entry"><div class="tg-eh"><time>09:12</time><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 打开原始笔记</span></div><strong>周五前联系出版社</strong><p>出版社那边要样章，先发第一章 #写作</p><div class="tg-ea"><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 8.5l2 2L9 6M7.5 10.5L12.5 5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 处理速记</span></div></article>
+            <article class="tg-entry"><div class="tg-eh"><time>08:40</time><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 打开原始笔记</span></div><strong>AI 写作的三种用法</strong><p>改写、补全、对话式提问……</p><div class="tg-ea"><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 8.5l2 2L9 6M7.5 10.5L12.5 5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 处理速记</span></div></article>
+          </section>
+          <section class="tg-day"><h4>2026年12月7日 周一</h4>
+            <article class="tg-entry"><div class="tg-eh"><time>21:05</time><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 打开原始笔记</span></div><strong>港口的雾什么时候最浓</strong><p>查一下 1930 年代的港口资料</p><div class="tg-ea"><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 8.5l2 2L9 6M7.5 10.5L12.5 5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 处理速记</span></div></article>
+          </section>
+          <div class="tg-muted" style="margin:8px 0">已显示 3 / 6 条速记</div>
+          <div class="tg-fbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM2.5 6.5h11M6 6.5v6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 打开速记数据库</div>
+          <p class="small muted" style="margin-top:8px">速记页其余部分不变。新增的只有标签树：点节点筛选下面的时间线（第 C 部分）；输入框里打 # 弹出补全。</p>
+        </div>
+        <div class="tg-page" data-page="know" hidden>
+          <div class="tg-subnav"><span class="on">卡片</span><span>主题结构</span><span>回顾</span><span>素材</span></div>
+          <div class="tg-lh" style="margin-top:0"><h3 class="tg-st">卡片</h3><span class="tg-muted">12</span></div>
+          <div class="tg-chips"><span class="tg-chip"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 新建卡片</span><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 13V9M8 13V4M13 13V7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 打开卡片报表</span></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>幂等让重试变安全</span><small>2026年12月7日 · 成长中</small></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>好故事先有冲突</span><small>2026年12月5日 · 种子</small></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>慢就是快</span><small>2026年11月30日 · 常青</small></div>
+          <div class="tg-soon"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 2.5l1.3 3.7 3.7 1.3-3.7 1.3L8 12.5l-1.3-3.7L3 7.5l3.7-1.3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>AI 为卡片找连接</span><em>即将推出</em></div>
+          <p class="small muted" style="margin-top:8px"><span class="badge-keep">不变</span></p>
+        </div>
+        <div class="tg-page" data-page="proj" hidden>
+          <div class="tg-subnav"><span class="on">项目</span><span>领域</span><span>草稿</span></div>
+          <div class="tg-toolbar"><span class="tg-tbtn"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> 新建项目</span><span class="tg-select" style="margin:0">按类型 ▾</span></div>
+          <h3 class="tg-st tg-gh">▾ 写作 · 1</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>小说《雾港》</span><small>进行中 · 下一项任务截止 · 周五 · 创作 · 下一步：改完第三章</small></div>
+          <h3 class="tg-st tg-gh">▾ 汇报 · 1</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>季度汇报</span><small>进行中 · 下一项任务截止 · 逾期 1 天 · 工作 · 下一步：交季度报告</small></div>
+          <p class="small muted" style="margin-top:8px"><span class="badge-keep">不变</span> 项目和领域详情的任务汇总规则、写入方式都不变，也不加跳转按钮；任务视图左侧有同样的项目清单。</p>
+        </div>
+        <div class="tg-page" data-page="more" hidden>
+          <h3 class="tg-st" style="margin-top:0">辅助模块</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 13.5a5 5 0 100-10 5 5 0 000 10zM8 5.5v3l2 1M6.5 1.5h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>专注</span><small>25 分钟</small></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 7V6a2 2 0 012-2h7l-2-2M13 9v1a2 2 0 01-2 2H4l2 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>习惯</span><small>2/4</small></div>
+          <h3 class="tg-st">查看</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M6 2.5h4l-.5 4 2 2h-7l2-2zM8 8.5V14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>收藏与最近打开</span></div>
+          <div class="tg-row act" data-open="report"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 13V9M8 13V4M13 13V7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>打开报表</span></div>
+          <div class="tg-row act tg-isnew" data-open="tasks"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M2.5 8.5l2 2L9 6M7.5 10.5L12.5 5.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>打开任务 <span class="badge-new">新增</span></span></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M3 4c0-1 2.2-1.5 5-1.5s5 .5 5 1.5v8c0 1-2.2 1.5-5 1.5S3 13 3 12zM3 4c0 1 2.2 1.5 5 1.5S13 5 13 4M3 8c0 1 2.2 1.5 5 1.5S13 9 13 8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>数据库视图</span></div>
+          <h3 class="tg-st">工具</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M10 2.8a3 3 0 00-3.7 3.9L2.5 10.5l3 3 3.8-3.8A3 3 0 0013.2 6l-2 2-1.6-.4L9.2 6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>文件工具</span></div>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 2.5l1.3 3.7 3.7 1.3-3.7 1.3L8 12.5l-1.3-3.7L3 7.5l3.7-1.3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>AI 工作流（Claudian）</span></div>
+          <h3 class="tg-st">设置</h3>
+          <div class="tg-row"><svg viewBox="0 0 16 16" class="tg-ic" aria-hidden="true"><path d="M8 10a2 2 0 100-4 2 2 0 000 4zM8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M3.8 12.2l1-1M11.2 4.8l1-1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Tangrow 设置</span></div>
+          <p class="small muted" style="margin-top:8px">「打开任务」与「打开报表」并列，打开方式相同：在主区打开一个视图。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="palette" id="palette" hidden>
+    <input value="Tangrow" aria-label="命令" readonly>
+    <div class="it" data-open="tasks">Tangrow：打开任务<span>新增</span></div>
+    <div class="it" data-open="report">Tangrow：打开报表<span>不变</span></div>
+    <div class="it" data-open="overview">Tangrow：打开任务总览笔记<span>不变</span></div>
+    <div class="it" data-close="1">Tangrow：快速新建<span>不变</span></div>
+  </div>
+</div>
+<p class="small muted" style="margin-top:6px">窗口里的任务视图和下面第 A 部分是同一个组件、同一份示例数据：在任一处的改动都会反映到另一处和对应笔记里。</p>
+
+<h3>0.2 核心闭环：捕获 → 整理 → 提炼 → 连接 → 回顾 → 产出</h3>
+<div class="loop">
+  <div class="stage"><h4>捕获</h4><div class="sub">一步记下</div><ul><li>侧栏速记、独立小窗</li><li>「新建 ▾」快速新建</li><li>编辑器右键、周期笔记</li><li>输入 <code>#</code> 时的层级补全<span class="badge-new">新增</span></li></ul></div>
+  <div class="stage hl"><h4>整理</h4><div class="sub">PARA 归位</div><ul><li>速记处理：转笔记、追加任务、关联项目</li><li>标签树按话题聚拢速记<span class="badge-new">新增</span></li><li>任务视图「待安排」收拢未安排的新任务<span class="badge-new">新增</span></li></ul></div>
+  <div class="stage"><h4>提炼</h4><div class="sub">卡片</div><ul><li>新建卡片、从速记提炼</li><li>保留来源</li></ul></div>
+  <div class="stage"><h4>连接</h4><div class="sub">主题结构</div><ul><li>知识区主题结构</li><li>报表识别已标注连接</li></ul></div>
+  <div class="stage hl"><h4>回顾</h4><div class="sub">每日回顾</div><ul><li>每日卡片回顾、周回顾</li><li>今天页「下一步」</li><li>任务视图「今天 / 接下来」<span class="badge-new">新增</span></li></ul></div>
+  <div class="stage hl"><h4>产出</h4><div class="sub">项目</div><ul><li>项目 · 领域 · 草稿</li><li>项目详情汇总稿件、任务、资料</li><li>任务按项目、领域浏览<span class="badge-new">新增</span></li></ul></div>
+</div>
+<p class="loopback">↺ 产出中的新想法再次进入捕获。绿框是本次涉及的环节；所有标记都是「新增」，没有「改动」。</p>
+
+<h3>0.3 改动范围：v1 与 v2 对照</h3>
+<table class="map">
+  <tr><th>现有功能</th><th>v1（当前提案）</th><th>v2（本稿）</th></tr>
+  <tr><td>侧栏今天页「查看全部 · N」</td><td>改为打开任务视图，数字改为今天未完成数</td><td class="keep"><span class="badge-keep">不变</span> 打开任务总览笔记，数字为全部未完成数</td></tr>
+  <tr><td>侧栏今天页任务区</td><td>改用「今天」判定；行内添加写入 ⏳</td><td class="keep"><span class="badge-keep">不变</span></td></tr>
+  <tr><td>勾选完成（所有入口）</td><td>追加 <code>✅ 日期</code></td><td class="keep"><span class="badge-keep">不变</span> 只替换复选框字符；任务视图同样如此</td></tr>
+  <tr><td>完成带 🔁 的任务</td><td>在原行之上插入下一次；笔记内勾选后提示补生成</td><td class="keep"><span class="badge-keep">不变</span> 只标记完成；任务视图中完成时提示去笔记添加下一次，不写入<span class="badge-later">推后</span></td></tr>
+  <tr><td>任务总览笔记</td><td>默认路径改为库根、引导写入、不存在时自动创建、设置校验放宽</td><td class="keep"><span class="badge-keep">不变</span> 仍须指向已有笔记</td></tr>
+  <tr><td>项目 / 领域详情的任务</td><td>汇总扩展到日记和收件箱的行内链接；加「在任务中查看」</td><td class="keep"><span class="badge-keep">不变</span></td></tr>
+  <tr><td>快速新建任务</td><td>识别日期短语、归属、标签；链接位置修正</td><td class="keep"><span class="badge-keep">不变</span> 任务视图的 ＋ 直接打开它</td></tr>
+  <tr><td>报表任务页</td><td>状态切换改走新写入函数，写日期</td><td class="keep"><span class="badge-keep">不变</span></td></tr>
+  <tr><td>首次引导</td><td>多写入「以后」标签名与任务总览路径</td><td class="keep"><span class="badge-keep">不变</span> 「以后」标签名在设置里给默认值</td></tr>
+  <tr><td>速记页</td><td>标签树与筛选</td><td><span class="badge-new">新增</span> 同 v1，只加显示，不写笔记</td></tr>
+  <tr><td>速记输入框</td><td>输入 <code>#</code> 时层级补全</td><td><span class="badge-new">新增</span> 同 v1</td></tr>
+  <tr><td>主区</td><td>任务视图（六个清单）</td><td><span class="badge-new">新增</span> 任务视图（五个清单，「已完成」<span class="badge-later">推后</span>）</td></tr>
+  <tr><td>需同步的已有文档</td><td>DESIGN、ZETTELKASTEN、PARA、REPORTING、POSITIONING、CONTEXT</td><td>只需补充：DESIGN 加任务视图一节，POSITIONING 记为已实现，CONTEXT 加术语</td></tr>
+</table>
+
+<h3>0.4 数据与写入</h3>
+<table class="map">
+  <tr><th>内容</th><th>存放方式</th><th>v2</th></tr>
+  <tr><td>速记、笔记、稿件、卡片、项目、领域</td><td>PARA 目录中的 Markdown 与 <code>tangrow_</code> 属性</td><td><span class="badge-keep">不变</span></td></tr>
+  <tr><td>任务</td><td>任意笔记正文里的 <code>- [ ]</code>，日期写在行尾：⏳ 计划、📅 截止、🛫 开始、🔁 重复</td><td><span class="badge-keep">不变</span> 只读取已有写法，不新增字段</td></tr>
+  <tr><td>标签与「以后」</td><td>正文或属性里的 <code>#话题/子话题</code>；「以后」就是一个普通标签</td><td><span class="badge-new">新增</span> 按层级浏览与补全</td></tr>
+  <tr><td>界面偏好</td><td>插件数据 <code>data.json</code>：「以后」标签名、置顶标签、清单折叠、任务起始日</td><td><span class="badge-new">新增</span> 不写入笔记</td></tr>
+</table>
+<p class="small" style="margin-top:8px"><b>任务视图会写笔记的只有四件事</b>，都只改核对过的那一行、不搬动行：</p>
+<ul class="notes">
+  <li>勾选 / 取消勾选：只替换复选框字符，沿用现有守卫（与侧栏今天页完全一样）。</li>
+  <li>计划日期：写入、替换或移除 <code>⏳ YYYY-MM-DD</code>；截止日期同理 <code>📅</code>。</li>
+  <li>移到以后 / 取回：添加或移除 <code>#以后</code>。</li>
+  <li>加 / 移除标签：在描述中插入或删除一个 <code>#标签</code>。</li>
+</ul>
+<p class="small muted">其他入口的写入行为都不变。没有独立任务库或标签库：任务视图和标签树每次从笔记里读出来，卸载 Tangrow 后笔记照样可读。</p>
+
+<h3>0.5 一条任务的旅程</h3>
+<div class="journey">
+  <div class="step"><div>在侧栏速记里写下「周五前联系出版社 #写作」。<pre>速记保存到收件箱</pre></div><div class="where">捕获 · 速记页<span class="badge-keep">不变</span></div></div>
+  <div class="step"><div>处理这条速记：选「追加到任务总览」，关联项目小说《雾港》。<pre>- [ ] 周五前联系出版社 #写作 [[小说《雾港》]]</pre></div><div class="where">整理 · 速记处理<span class="badge-keep">不变</span></div></div>
+  <div class="step"><div>它出现在项目小说《雾港》的详情里（现有规则），也出现在任务视图的项目清单里。</div><div class="where">任务视图 · 项目<span class="badge-new">新增</span></div></div>
+  <div class="step"><div>在任务视图点开它，计划设为明天、截止设为周五。<pre>- [ ] 周五前联系出版社 #写作 [[小说《雾港》]] ⏳ 2026-12-09 📅 2026-12-11</pre></div><div class="where">任务视图 · 行内详情<span class="badge-new">新增</span></div></div>
+  <div class="step"><div>第二天它出现在任务视图「今天 › 今天计划」。侧栏今天页按现有规则排序，周五截止当天会排到前面。</div><div class="where">回顾 · 今天</div></div>
+  <div class="step"><div>在任务视图或侧栏勾选完成，两处写法一样。<pre>- [x] 周五前联系出版社 #写作 [[小说《雾港》]] ⏳ 2026-12-09 📅 2026-12-11</pre></div><div class="where">产出 · 完成<span class="badge-keep">不变</span></div></div>
+  <div class="step"><div>项目详情的任务数、报表的任务页、周回顾工作流都读到这次完成。</div><div class="where">回顾 · 报表 / 周回顾<span class="badge-keep">不变</span></div></div>
+</div>
+
+<!-- ================= screens ================= -->
+<h2>本次新增的画面</h2>
+<table class="map" style="margin-top:16px">
+<tr><th>编号</th><th>画面</th><th>说明</th></tr>
+<tr><td>A</td><td>主区任务视图</td><td>五个清单、领域与项目、标签筛选、行内详情</td></tr>
+<tr><td>B</td><td>入口</td><td>「更多」里的一行与一条命令；现有入口不动</td></tr>
+<tr><td>C</td><td>多级标签</td><td>速记页标签树、右键菜单、输入补全、任务视图筛选</td></tr>
+<tr><td>D</td><td>窄宽度与只读</td><td>移动端与侧栏宽度；未激活时只读</td></tr>
+<tr><td>E</td><td>推后的内容</td><td>v1 中会改变现有行为、这一版不做的部分</td></tr>
+</table>
+
+<!-- ================= A ================= -->
+<h2>A · 主区任务视图 <span class="tag new">新增</span></h2>
+<p class="muted">左侧是清单与领域、项目，右侧按清单规则分组。计数只显示待安排、今天、随时、以后与领域、项目的未完成数。</p>
+<div class="big-tv" id="big-tv"></div>
+<table class="map" style="margin-top:12px">
+  <tr><th>清单</th><th>放什么</th></tr>
+  <tr><td>待安排</td><td>没有日期、没有归属，且在任务总览、收件箱或近期日记（任务起始日前 7 天之后）里的任务</td></tr>
+  <tr><td>今天</td><td>三组：<b>逾期</b>（截止早于今天，标红）、<b>今天计划</b>（计划不晚于今天，过期的显示原计划日期）、<b>今天截止</b></td></tr>
+  <tr><td>接下来</td><td>计划或截止在未来的任务，按日期排列</td></tr>
+  <tr><td>随时</td><td>没有计划日期、可以随时做的任务，按项目和领域分组；没有归属的放在折叠的「其他笔记」</td></tr>
+  <tr><td>以后</td><td>带「以后」标签的任务，优先于其他判定</td></tr>
+</table>
+<ul class="notes">
+  <li>勾选、改日期、移到以后之后，任务留在原位，可以就地再点一次撤回；切换清单后才重新归类。</li>
+  <li>领域清单显示领域自身的任务，后面按项目分组列出服务于它的项目的任务。这只是任务视图里的显示方式，不改变领域详情页。</li>
+  <li>右上角 ＋ 打开现有的快速新建（任务页），写入规则不变；新任务出现在「待安排」，用 <span class="kbd">T</span> 安排到今天。</li>
+  <li>键盘：<span class="kbd">↑</span><span class="kbd">↓</span> 移动、<span class="kbd">空格</span> 完成、<span class="kbd">回车</span> 详情、<span class="kbd">T</span> 安排到今天、<span class="kbd">L</span> 移到以后、<span class="kbd">N</span> 新建；只在列表获得焦点且不在输入框时生效。</li>
+  <li>大库首次打开时左下角显示读取进度，读完前先显示已读到的任务，界面不阻塞。</li>
+</ul>
+
+<!-- ================= B ================= -->
+<h2>B · 入口 <span class="tag new">新增</span></h2>
+<div class="grid2">
+  <div>
+    <h3>B1 · 「更多 › 查看」加一行</h3>
+    <div class="sb">
+      <div class="sec">查看</div>
+      <div class="mini">📌 收藏与最近打开</div>
+      <div class="mini">📊 打开报表</div>
+      <div class="mini" style="color:var(--accent-text);font-weight:600">☑ 打开任务 <span class="badge-new">新增</span></div>
+      <div class="mini">🗄 数据库视图</div>
+    </div>
+    <ul class="notes"><li>和「打开报表」并列，行为一致：已打开时切换过去，没打开时在主区新标签页打开。</li></ul>
+  </div>
+  <div>
+    <h3>B2 · 命令「Tangrow：打开任务」</h3>
+    <div class="palette" style="position:static;transform:none;width:100%">
+      <input value="打开任务" aria-label="命令" readonly>
+      <div class="it on">Tangrow：打开任务<span>新增</span></div>
+      <div class="it">Tangrow：打开任务总览笔记<span>不变</span></div>
+    </div>
+    <ul class="notes"><li>用户可以在 Obsidian 快捷键设置中给它绑定快捷键。</li></ul>
+  </div>
+  <div>
+    <h3>B3 · 不动的入口</h3>
+    <div class="sb">
+      <div class="sec">任务 <a>查看全部 · 31</a></div>
+      <div class="input"><span class="ph" style="color:var(--faint)">输入任务，按回车添加</span></div>
+      <div class="mini"><div class="cb"></div><div>交季度报告<div class="m" style="color:var(--danger)">📅 逾期 1 天</div></div></div>
+      <div class="mini"><div class="cb"></div><div>提交发票<div class="m">📅 今天</div></div></div>
+    </div>
+    <ul class="notes"><li>今天页任务区、「查看全部」、行内添加都保持现状。</li><li>项目、领域详情不加跳转按钮。</li><li>不加功能区图标，不占侧栏页签。</li></ul>
+  </div>
+</div>
+
+<!-- ================= C ================= -->
+<h2>C · 多级标签 <span class="tag new">新增</span></h2>
+<div class="grid2">
+  <div>
+    <h3>C1 · 速记页的标签树</h3>
+    <div class="cap">
+      <div class="week"><div>一</div><div class="on">二</div><div>三</div><div>四</div><div>五</div><div>六</div><div>日</div></div>
+      <div class="tree">
+        <div class="tree-h">标签 <span>收起</span></div>
+        <div class="node"><span class="tw">▾</span><span class="pin">●</span>#写作<span class="c">18</span></div>
+        <div class="node l2"><span class="tw">▾</span>#写作/选题<span class="c">7</span></div>
+        <div class="node l3 on"><span class="tw"></span>#写作/选题/AI<span class="c">3</span></div>
+        <div class="node l2"><span class="tw"></span>#写作/初稿<span class="c">6</span></div>
+        <div class="node"><span class="tw">▸</span>#健康<span class="c">5</span></div>
+        <div class="node"><span class="tw">▸</span>#读书<span class="c">11</span></div>
+      </div>
+      <div class="small muted" style="margin-bottom:4px">筛选：<span class="chip on">#写作/选题/AI ×</span> <span class="chip">待处理</span></div>
+      <div class="cap-item">把 AI 辅助写作的三种用法拆成三篇 <span class="h">#写作/选题/AI</span><div class="m">今天 09:12 · 待处理</div></div>
+      <div class="cap-item">采访稿：模型能不能替代编辑？<span class="h">#写作/选题/AI</span><div class="m">周三 · 已处理</div></div>
+    </div>
+    <ul class="notes"><li>计数是含子孙标签的速记数，与点选后的条数一致。</li><li>「以后」标签不出现在树、筛选栏与补全里。</li><li>● 表示置顶；置顶与展开状态存在插件数据里，不写入笔记。</li></ul>
+  </div>
+  <div>
+    <h3>C2 · 节点右键或长按</h3>
+    <div class="ctx"><div>置顶</div><div>在任务视图中筛选</div><div>在 Obsidian 中搜索</div><div class="sep"></div><div class="muted">搜索不可用时：复制 tag:#写作/选题/AI</div></div>
+    <h3>C3 · 输入 # 时的层级补全</h3>
+    <div class="ac-wrap" style="height:170px">
+      <div class="sb input" style="max-width:340px;border:1px solid var(--accent);border-radius:8px;padding:6px 9px;background:var(--surface)">记一下 <b>#写作/</b><span style="border-left:1.5px solid var(--accent);margin-left:1px">&nbsp;</span></div>
+      <div class="ac"><div class="on">#写作/选题 <span>7</span></div><div>#写作/初稿 <span>6</span></div><div>#写作/选题/AI <span>3</span></div><div class="new">继续输入新建子层级…</div></div>
+    </div>
+    <ul class="notes"><li>已输入 <code>#写作/</code> 时只列出它的子标签。</li><li>中文输入法组字期间不弹出、不刷新候选；不拦截输入法的回车和空格确认。</li></ul>
+    <h3>C4 · 任务视图的标签筛选</h3>
+    <div class="filters" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 10px"><span class="lab">标签</span><button class="chip">全部</button><button class="chip on">#写作 ▸</button><button class="chip">#写作/初稿 1</button><button class="chip">#读书 1</button></div>
+    <p class="small muted" style="margin-top:6px">按层级聚合到第一层，点开后展开下一层；计数是当前清单中的任务数。</p>
+  </div>
+</div>
+
+<!-- ================= D ================= -->
+<h2>D · 窄宽度、移动端与只读 <span class="tag new">新增</span></h2>
+<div class="grid2">
+  <div>
+    <h3>D1 · 移动端 / 侧栏宽度</h3>
+    <div class="phone">
+      <div class="dd-sel">★ 今天<span class="n">4 ▾</span></div>
+      <div class="filters"><button class="chip on">全部</button><button class="chip">#写作</button></div>
+      <div class="sect red">逾期</div>
+      <div class="row"><div class="cb"></div><div><div class="ttl">交季度报告</div><div class="meta"><span class="late">📅 昨天</span><span class="own">季度汇报</span></div></div><div></div></div>
+      <div class="sect">今天计划</div>
+      <div class="row"><div class="cb"></div><div><div class="ttl">改完第二章</div><div class="meta"><span class="d">⏳ 今天</span><span class="own">小说《雾港》</span><span class="t">#写作/初稿</span></div></div><div></div></div>
+      <div class="row"><div class="cb"></div><div><div class="ttl">预约体检</div><div class="meta"><span class="d">⏳ 12月6日（原计划）</span><span class="own">健康</span></div></div><div></div></div>
+      <p class="small muted" style="margin-top:10px">左侧清单折叠成顶部下拉；点任务文字打开详情；不提供单键快捷键。</p>
+    </div>
+  </div>
+  <div>
+    <h3>D2 · 未激活时只读</h3>
+    <div class="tv ro" style="grid-template-columns:1fr;min-height:0">
+      <section class="tv-main">
+        <div class="tv-head"><div class="tv-title">今天</div><div class="tv-sub">12月8日 周二</div><div class="tv-add">＋</div></div>
+        <div class="banner">试用已到期 · 可以浏览，暂不能修改任务。<button class="btn">激活 Tangrow</button></div>
+        <div class="sect">今天计划</div>
+        <div class="row"><div class="cb"></div><div><div class="ttl">改完第二章</div><div class="meta"><span class="d">⏳ 今天</span></div></div><div></div></div>
+      </section>
+    </div>
+    <ul class="notes"><li>与侧栏一样由现有授权判断；沿用侧栏的授权文案；所有写入控件不可用，可以浏览和打开笔记。</li></ul>
+  </div>
+</div>
+
+<!-- ================= E ================= -->
+<h2>E · 推后的内容 <span class="tag phase">推后</span></h2>
+<p class="muted">下面这些都会改变现有功能的行为或写入格式，v2 不放进 0.5.0。各自单独评估，需要时逐项加回。</p>
+<table class="map">
+  <tr><th>内容</th><th>为什么推后</th><th>不做的代价</th></tr>
+  <tr><td>完成时写 ✅ / ❌ 日期</td><td>改变所有完成入口写入的内容</td><td>无法按完成日期统计；「已完成」清单一起推后</td></tr>
+  <tr><td>重复任务生成下一次、笔记内勾选后的补生成提示</td><td>需要往笔记里插入新行，还有撤回、同步冲突等边界</td><td>与现在一样：完成重复任务后要自己在笔记里添加下一次</td></tr>
+  <tr><td>侧栏今天页改用新判定，「查看全部」改去向</td><td>改变已有按钮和列表</td><td>侧栏和任务视图的「今天」口径暂不统一</td></tr>
+  <tr><td>任务总览默认路径、按需创建、设置校验</td><td>改设置、引导和多处写入入口</td><td>新用户仍需先建好任务总览笔记</td></tr>
+  <tr><td>项目汇总扩展到日记和收件箱的行内链接</td><td>改变项目详情显示的任务</td><td>日记里链接项目的任务不进项目清单，会落在「待安排」或「随时」</td></tr>
+  <tr><td>快速新建识别日期短语、归属、标签</td><td>改变同样输入的写入结果</td><td>新建后在任务视图里补日期</td></tr>
+  <tr><td>标签批量重命名与合并</td><td>批量改写多篇笔记</td><td>用 Obsidian 全局搜索替换自行完成</td></tr>
+</table>
+
+<h2>界面文字对照</h2>
+<table class="map">
+<tr><th>中文</th><th>English</th><th>内部标识</th></tr>
+<tr><td>打开任务</td><td>Open tasks</td><td><code>open-tasks</code></td></tr>
+<tr><td>待安排</td><td>To sort</td><td><code>unsorted</code></td></tr>
+<tr><td>今天</td><td>Today</td><td><code>today</code></td></tr>
+<tr><td>接下来</td><td>Coming up</td><td><code>upcoming</code></td></tr>
+<tr><td>随时</td><td>Ready</td><td><code>ready</code></td></tr>
+<tr><td>以后</td><td>Later</td><td><code>later</code></td></tr>
+<tr><td>逾期 / 今天计划 / 今天截止</td><td>Overdue / Planned for today / Due today</td><td>—</td></tr>
+<tr><td>其他笔记</td><td>Other notes</td><td>—</td></tr>
+<tr><td>已完成。重复任务的下一次请在笔记中添加。</td><td>Done. Add the next occurrence in the note.</td><td>—</td></tr>
+</table>
+</main>
+
+<script>
+(() => {
+  document.querySelectorAll('[data-set-theme]').forEach((b) => b.addEventListener('click', () => {
+    const v = b.getAttribute('data-set-theme');
+    if (v) document.documentElement.setAttribute('data-theme', v); else document.documentElement.removeAttribute('data-theme');
+  }));
+
+  /* ---------- sample vault ---------- */
+  const BASE = Date.UTC(2026, 11, 8);
+  const WD = '日一二三四五六';
+  const dt = (o) => new Date(BASE + o * 864e5);
+  const iso = (o) => dt(o).toISOString().slice(0, 10);
+  const lab = (o) => o === 0 ? '今天' : o === 1 ? '明天' : o === -1 ? '昨天' : `${dt(o).getUTCMonth() + 1}月${dt(o).getUTCDate()}日 周${WD[dt(o).getUTCDay()]}`;
+  const nextMon = (() => { let o = 1; while (dt(o).getUTCDay() !== 1) o++; return o; })();
+  const nextFri = (() => { let o = 1; while (dt(o).getUTCDay() !== 5) o++; return o; })();
+  const LATER = '以后';
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  const T = (id, text, file, o = {}) => ({ id, text, file, tags: [], ...o });
+  const tasks = [
+    T(1, '给物业打电话', '任务.md'),
+    T(2, '问问房东暖气的事', '任务.md'),
+    T(3, '提交发票', '任务.md', { due: 0 }),
+    T(4, '改完第三章', '任务.md', { link: '小说《雾港》', plan: 1 }),
+    T(5, '联系出版社', '任务.md', { link: '小说《雾港》', due: nextFri }),
+    T(6, '学一门乐器', '任务.md', { tags: [LATER] }),
+    T(7, '回复编辑的邮件', '日记/2026-12-08.md'),
+    T(8, '把读书笔记整理成卡片', '日记/2026-12-07.md', { tags: ['读书'] }),
+    T(9, '交季度报告', '10-Projects/季度汇报/季度汇报.md', { due: -1 }),
+    T(10, '整理去年的数据口径', '10-Projects/季度汇报/季度汇报.md', { due: 4, pri: 'high' }),
+    T(11, '约财务对一下口径', '10-Projects/季度汇报/季度汇报.md'),
+    T(12, '改完第二章', '10-Projects/小说《雾港》/第二章.md', { plan: 0, tags: ['写作/初稿'] }),
+    T(13, '补人物小传', '10-Projects/小说《雾港》/人物.md', { tags: ['写作'] }),
+    T(14, '查 1930 年代港口资料', '10-Projects/小说《雾港》/人物.md'),
+    T(15, '预约体检', '20-Areas/健康.md', { plan: -2 }),
+    T(16, '买护膝', '20-Areas/健康.md'),
+    T(17, '写周报', '20-Areas/工作/周报.md', { plan: 0, rep: 'every week' }),
+    T(18, '更新简历', '20-Areas/工作/工作.md', { tags: [LATER] }),
+    T(19, '给旧照片做数字化', '30-Resources/家庭相册.md', { tags: [LATER], due: -20 }),
+    T(20, '换灯泡', '30-Resources/家居.md'),
+    T(21, '把旧硬盘的照片导出来', '30-Resources/家庭相册.md'),
+  ];
+  const prose = {
+    '任务.md': '集中记录任务的笔记。快速新建默认写到这里。',
+    '日记/2026-12-08.md': '## 今天\n上午改稿，下午开会。',
+    '日记/2026-12-07.md': '## 周一\n读完《写作这回事》第三章。',
+    '10-Projects/季度汇报/季度汇报.md': '## 数据\n## 汇报',
+    '10-Projects/小说《雾港》/第二章.md': '第二章正文……',
+    '10-Projects/小说《雾港》/人物.md': '主要人物。',
+    '20-Areas/健康.md': '每年体检，膝盖要注意。',
+    '20-Areas/工作/周报.md': '每周五前交。',
+    '20-Areas/工作/工作.md': '工作领域笔记。',
+    '30-Resources/家庭相册.md': '照片整理计划。',
+    '30-Resources/家居.md': '家里要修的东西。',
+  };
+  const PROJECTS = { '季度汇报': '工作', '小说《雾港》': null };
+  const AREAS = ['健康', '工作'];
+  const own = (t) => {
+    if (t.link) return t.link;
+    let m = t.file.match(/^10-Projects\/([^/]+)\//); if (m) return m[1];
+    m = t.file.match(/^20-Areas\/([^/.]+)/); if (m) return m[1];
+    return null;
+  };
+  const md = (t) => {
+    let s = `- [${t.done ? 'x' : ' '}] ${t.text}`;
+    for (const g of t.tags) s += ` #${g}`;
+    if (t.link) s += ` [[${t.link}]]`;
+    if (t.pri) s += t.pri === 'highest' ? ' ⏫' : ' 🔼';
+    if (t.rep) s += ` 🔁 ${t.rep}`;
+    if (t.plan != null) s += ` ⏳ ${iso(t.plan)}`;
+    if (t.due != null) s += ` 📅 ${iso(t.due)}`;
+    return s;
+  };
+  const isLater = (t) => t.tags.includes(LATER);
+  const inScope = (t) => t.file === '任务.md' || t.file.startsWith('00-Inbox/') || t.file.startsWith('日记/');
+  const isToday = (t) => (t.due != null && t.due <= 0) || (t.plan != null && t.plan <= 0);
+  const isUnsorted = (t) => t.plan == null && t.due == null && !own(t) && inScope(t);
+  const open = () => tasks.filter((t) => !t.done);
+  const listOf = {
+    unsorted: (t) => !isLater(t) && isUnsorted(t),
+    today: (t) => !isLater(t) && isToday(t),
+    upcoming: (t) => !isLater(t) && !isToday(t) && ((t.plan != null && t.plan > 0) || (t.due != null && t.due > 0)),
+    ready: (t) => !isLater(t) && !isToday(t) && t.plan == null && !isUnsorted(t),
+    later: (t) => isLater(t),
+  };
+  const ownerArea = (t) => { const o = own(t); return o && (AREAS.includes(o) ? o : PROJECTS[o]); };
+  const count = (key) => {
+    if (listOf[key]) return open().filter(listOf[key]).length;
+    if (key.startsWith('area:')) { const a = key.slice(5); return open().filter((t) => own(t) === a || ownerArea(t) === a).length; }
+    if (key.startsWith('proj:')) { const p = key.slice(5); return open().filter((t) => own(t) === p).length; }
+    return 0;
+  };
+  const byFile = (arr) => { const m = new Map(); for (const t of arr) { const k = t.file.split('/').pop(); if (!m.has(k)) m.set(k, []); m.get(k).push(t.id); } return [...m].map(([name, ids]) => ({ name, ids })); };
+  const groupsFor = (key) => {
+    const all = open();
+    if (key === 'today') {
+      const items = all.filter(listOf.today);
+      const over = items.filter((t) => t.due != null && t.due < 0);
+      const plan = items.filter((t) => !over.includes(t) && t.plan != null && t.plan <= 0);
+      const due = items.filter((t) => !over.includes(t) && !plan.includes(t));
+      return [{ name: '逾期', red: true, ids: over.map((t) => t.id) }, { name: '今天计划', ids: plan.map((t) => t.id) }, { name: '今天截止', ids: due.map((t) => t.id) }].filter((g) => g.ids.length);
+    }
+    if (key === 'upcoming') {
+      const items = all.filter(listOf.upcoming);
+      const day = (t) => Math.min(...[t.plan, t.due].filter((x) => x != null && x > 0));
+      const m = new Map();
+      for (const t of items.sort((a, b) => day(a) - day(b))) { const d = day(t); if (!m.has(d)) m.set(d, []); m.get(d).push(t.id); }
+      return [...m].map(([d, ids]) => ({ day: d, ids }));
+    }
+    if (key === 'ready') {
+      const items = all.filter(listOf.ready);
+      const m = new Map(); const other = [];
+      for (const t of items) { const o = own(t); if (!o) { other.push(t.id); continue; } const area = AREAS.includes(o) ? null : PROJECTS[o]; const n = area ? `${area} › ${o}` : o; if (!m.has(n)) m.set(n, []); m.get(n).push(t.id); }
+      const g = [...m].map(([name, ids]) => ({ name, ids }));
+      if (other.length) g.push({ name: '其他笔记', ids: other, fold: true });
+      return g;
+    }
+    if (key === 'unsorted' || key === 'later') return byFile(all.filter(listOf[key]));
+    if (key.startsWith('area:')) {
+      const a = key.slice(5);
+      const g = [{ name: '领域自身', ids: all.filter((t) => own(t) === a).map((t) => t.id) }];
+      for (const [p, area] of Object.entries(PROJECTS)) if (area === a) g.push({ name: `项目 · ${p}`, ids: all.filter((t) => own(t) === p).map((t) => t.id) });
+      return g.filter((x) => x.ids.length);
+    }
+    if (key.startsWith('proj:')) {
+      const p = key.slice(5);
+      const items = all.filter((t) => own(t) === p);
+      const g = byFile(items.filter((t) => !t.link));
+      const other = items.filter((t) => t.link).map((t) => t.id);
+      if (other.length) g.push({ name: '其他来源', ids: other });
+      return g;
+    }
+    return [];
+  };
+  const META = {
+    unsorted: ['待安排', '还没有日期和归属的新任务'], today: ['今天', `${lab(0).replace('今天', '12月8日')} 周二`], upcoming: ['接下来', '按日期排列'],
+    ready: ['随时', '没有计划日期、随时可做'], later: ['以后', `带 #${LATER} 标签`],
+  };
+  const titleOf = (key) => META[key] || (key.startsWith('area:') ? [key.slice(5), '领域 · 含所服务项目的任务'] : [key.slice(5), PROJECTS[key.slice(5)] ? `项目 · ${PROJECTS[key.slice(5)]}` : '项目 · 未归领域']);
+
+  /* ---------- shared change bus ---------- */
+  const subs = new Set();
+  const changed = (info) => subs.forEach((f) => f(info));
+
+  /* ---------- task view component ---------- */
+  function TaskView(root, opts = {}) {
+    let current = 'today'; let groups = []; let openId = null; let toast = null; let foldOpen = false;
+    root.innerHTML = `<div class="tv"><nav class="tv-lists" aria-label="清单"></nav><section class="tv-main" style="position:relative"></section></div>`;
+    const nav = root.querySelector('nav'); const main = root.querySelector('.tv-main');
+    const navItems = [['unsorted', '◌', '待安排'], ['today', '★', '今天'], ['upcoming', '▦', '接下来'], ['ready', '◇', '随时'], ['later', '☾', '以后'],
+      ['h', '领域'], ['area:健康', '▸', '健康'], ['area:工作', '▾', '工作'], ['proj:季度汇报', '', '季度汇报', 'sub'], ['h', '未归领域的项目'], ['proj:小说《雾港》', '', '小说《雾港》', 'sub']];
+    const renderNav = () => {
+      nav.innerHTML = navItems.map(([k, ic, name, sub]) => k === 'h' ? `<div class="grp-h">${esc(ic)}</div>`
+        : `<div class="li${sub ? ' sub' : ''}${k === current ? ' on' : ''}" data-list="${esc(k)}">${ic ? `<span class="ic">${ic}</span>` : ''}${esc(name)}${k === 'upcoming' ? '' : `<span class="n">${count(k)}</span>`}</div>`).join('')
+        + `<div class="tv-foot">已读取 9,630 篇</div>`;
+      nav.querySelectorAll('.li').forEach((li) => li.addEventListener('click', () => select(li.dataset.list)));
+    };
+    const select = (k) => { current = k; groups = groupsFor(k); openId = null; foldOpen = false; render(); };
+    const metaHtml = (t) => {
+      const m = [];
+      if (t.rep) m.push(['rep', '🔁 每周']);
+      if (t.plan != null) m.push(['d', `⏳ ${lab(t.plan)}${t.plan < 0 ? '（原计划）' : ''}`]);
+      if (t.due != null) m.push([t.due < 0 ? 'late' : t.due === 0 ? 'due' : 'd', `📅 ${lab(t.due)}`]);
+      const o = own(t); if (o && !current.endsWith(':' + o)) m.push(['own', o]);
+      for (const g of t.tags) if (g !== LATER) m.push(['t', '#' + g]);
+      if (isLater(t) && current !== 'later') m.push(['t', '#' + LATER]);
+      return m.length ? `<div class="meta">${m.map(([k, v]) => `<span class="${k}">${esc(v)}</span>`).join('')}</div>` : '';
+    };
+    const pill = (on, act, label) => `<span class="pill${on ? ' on' : ''}" data-act="${act}">${label}</span>`;
+    const detailHtml = (t) => `<div class="detail"><div class="dl">
+        <span>计划</span><div class="pills">${pill(t.plan === 0, 'plan:0', '今天')}${pill(t.plan === 1, 'plan:1', '明天')}${pill(t.plan === nextMon, 'plan:' + nextMon, '下周一')}${pill(false, 'plan:x', '清除')}</div>
+        <span>截止</span><div class="pills">${pill(t.due === 0, 'due:0', '今天')}${pill(t.due === nextFri, 'due:' + nextFri, '本周五')}${pill(false, 'due:x', '清除')}</div>
+        <span>以后</span><div class="pills">${pill(isLater(t), 'later', isLater(t) ? '取回' : '移到以后')}</div>
+        <span>归属</span><div class="pills"><span class="muted small">${esc(own(t) || '无')} · 由所在位置或链接决定，在笔记中修改</span></div>
+      </div><div class="code-line">${esc(md(t))}</div>
+      <div class="src">${esc(t.file)} <button class="btn" data-act="open">打开所在笔记</button></div></div>`;
+    const rowHtml = (t) => `<div class="row${t.done ? ' done' : ''}${t.id === openId ? ' focus' : ''}" data-id="${t.id}">
+        <div class="cb" role="checkbox" aria-checked="${!!t.done}">${t.done ? '✓' : ''}</div>
+        <div><div class="ttl" style="cursor:pointer">${esc(t.text)}</div>${metaHtml(t)}</div>
+        <div class="side">${esc(t.file.split('/').pop())}</div></div>${t.id === openId ? detailHtml(t) : ''}`;
+    const byId = (id) => tasks.find((t) => t.id === id);
+    const render = () => {
+      renderNav();
+      const [title, sub] = titleOf(current);
+      let html = `<div class="tv-head"><div class="tv-title">${esc(title)}</div><div class="tv-sub">${esc(sub)}</div><div class="tv-add" title="打开快速新建（N）">＋</div></div>`;
+      if (current === 'today' || current === 'ready') html += `<div class="filters"><span class="lab">标签</span><button class="chip on">全部</button><button class="chip">#写作 ▸</button><button class="chip">#读书</button></div>`;
+      if (!groups.length) html += `<div class="empty">这里没有任务。</div>`;
+      for (const g of groups) {
+        if (g.day != null) {
+          html += `<div class="day"><div class="dd"><b>${dt(g.day).getUTCDate()}</b>周${WD[dt(g.day).getUTCDay()]}</div><div>${g.ids.map((id) => rowHtml(byId(id))).join('')}</div></div>`;
+          continue;
+        }
+        html += `<div class="sect${g.red ? ' red' : ''}">${esc(g.name)} <span class="cnt">${g.ids.length}</span>${g.fold ? `<span class="fold" data-act="fold">${foldOpen ? '收起 ▾' : '展开 ▸'}</span>` : ''}</div>`;
+        if (!g.fold || foldOpen) html += g.ids.map((id) => rowHtml(byId(id))).join('');
+      }
+      if (current === 'unsorted') html += `<p class="small muted" style="margin-top:12px">范围：任务总览、收件箱、任务起始日前 7 天之后的日记。其他笔记中没有日期的复选框在「随时 › 其他笔记」。</p>`;
+      html += `<div class="hint"><span><span class="kbd">空格</span> 完成</span><span><span class="kbd">回车</span> 详情</span><span><span class="kbd">T</span> 今天</span><span><span class="kbd">L</span> 以后</span><span><span class="kbd">N</span> 新建</span></div>`;
+      if (toast) html += `<div class="vtoast"><div class="toast"><div class="t1">已完成「${esc(toast.text)}」</div>重复任务的下一次请在笔记中添加。<div class="acts"><button class="btn ghost" data-act="toast-x">关闭</button><button class="btn" data-act="toast-open">打开笔记</button></div></div></div>`;
+      main.innerHTML = html;
+      main.querySelectorAll('.row').forEach((el) => {
+        const t = byId(Number(el.dataset.id));
+        el.querySelector('.cb').addEventListener('click', () => {
+          t.done = !t.done; toast = t.done && t.rep ? t : null; changed({ id: t.id }); render();
+          if (toast) setTimeout(() => { if (toast === t) { toast = null; render(); } }, 7000);
+        });
+        el.querySelector('.ttl').addEventListener('click', () => { openId = openId === t.id ? null : t.id; render(); });
+      });
+      main.querySelectorAll('[data-act]').forEach((el) => el.addEventListener('click', () => {
+        const a = el.dataset.act; const t = byId(openId);
+        if (a === 'fold') { foldOpen = !foldOpen; render(); return; }
+        if (a === 'toast-x') { toast = null; render(); return; }
+        if (a === 'toast-open') { const f = toast.file; toast = null; render(); opts.openNote?.(f); return; }
+        if (!t) return;
+        if (a === 'open') { opts.openNote?.(t.file, t.id); return; }
+        if (a.startsWith('plan:')) t.plan = a === 'plan:x' ? undefined : Number(a.slice(5));
+        if (a.startsWith('due:')) t.due = a === 'due:x' ? undefined : Number(a.slice(4));
+        if (a === 'later') t.tags = isLater(t) ? t.tags.filter((g) => g !== LATER) : [...t.tags, LATER];
+        changed({ id: t.id }); render();
+      }));
+    };
+    subs.add((info) => { if (info.from !== root) render(); });
+    if (opts.noOpenNote) delete opts.openNote;
+    select('today');
+    return { refresh: render };
+  }
+
+  /* ---------- app window ---------- */
+  const app = document.getElementById('app');
+  const ft = document.getElementById('ft'); const mtabs = document.getElementById('mtabs'); const mcontent = document.getElementById('mcontent');
+  const files = Object.keys(prose);
+  const tree = [['00-Inbox', 0, 'dir'], ['10-Projects', 0, 'dir'], ['季度汇报', 1, 'dir'], ['10-Projects/季度汇报/季度汇报.md', 2], ['小说《雾港》', 1, 'dir'], ['10-Projects/小说《雾港》/第二章.md', 2], ['10-Projects/小说《雾港》/人物.md', 2],
+    ['20-Areas', 0, 'dir'], ['20-Areas/健康.md', 1], ['工作', 1, 'dir'], ['20-Areas/工作/工作.md', 2], ['20-Areas/工作/周报.md', 2], ['30-Resources', 0, 'dir'], ['30-Resources/家庭相册.md', 1], ['30-Resources/家居.md', 1],
+    ['日记', 0, 'dir'], ['日记/2026-12-07.md', 1], ['日记/2026-12-08.md', 1], ['任务.md', 0]];
+  ft.innerHTML = `<div class="ph">文件</div>` + tree.map(([p, lv, dir]) => `<div class="f${dir ? ' dir' : ''}${lv ? ' l' + (lv + 1) : ''}"${dir ? '' : ` data-file="${esc(p)}"`}>${dir ? '▾ ' : ''}${esc(p.split('/').pop().replace(/\.md$/, ''))}</div>`).join('');
+  ft.querySelectorAll('[data-file]').forEach((el) => el.addEventListener('click', () => openTab('note:' + el.dataset.file)));
+
+  let tabs = ['note:日记/2026-12-08.md']; let active = tabs[0]; let flashId = null;
+  let appTv = null; const tvHost = document.createElement('div'); tvHost.style.minHeight = '100%';
+  const tabName = (id) => id === 'tasks' ? '☑ 任务' : id === 'report' ? '📊 报表' : '📄 ' + id.slice(5).split('/').pop().replace(/\.md$/, '');
+  const openTab = (id, focusTask) => { if (!tabs.includes(id)) tabs.push(id); active = id; flashId = focusTask ?? null; renderApp(); };
+  const renderApp = () => {
+    mtabs.innerHTML = tabs.map((id) => `<div class="mtab${id === active ? ' on' : ''}" data-tab="${esc(id)}">${esc(tabName(id))}<span class="x" data-close="${esc(id)}">×</span></div>`).join('');
+    mtabs.querySelectorAll('.mtab').forEach((el) => el.addEventListener('click', (e) => {
+      const c = e.target.closest('[data-close]');
+      if (c) { tabs = tabs.filter((x) => x !== c.dataset.close); if (!tabs.length) tabs = ['note:日记/2026-12-08.md']; if (!tabs.includes(active)) active = tabs[tabs.length - 1]; renderApp(); return; }
+      active = el.dataset.tab; flashId = null; renderApp();
+    }));
+    if (active === 'tasks') {
+      mcontent.replaceChildren(tvHost);
+      if (!appTv) appTv = TaskView(tvHost, { openNote: (f, id) => openTab('note:' + f, id) }); else appTv.refresh();
+    } else if (active === 'report') {
+      mcontent.innerHTML = `<div class="report-ph"><b style="color:var(--text);font-size:16px">报表 · 总览</b> <span class="badge-keep">不变</span><div class="tiles"><div><b>${open().length}</b>未完成任务</div><div><b>${tasks.filter((t) => t.done).length}</b>今天完成</div><div><b>6</b>待处理速记</div></div><p class="small" style="margin-top:10px">报表的八个页面与口径不变。</p></div>`;
+    } else {
+      const f = active.slice(5);
+      const lines = tasks.filter((t) => t.file === f).map((t) => `<span class="tl${t.id === flashId ? ' flash' : ''}">${esc(md(t))}</span>`).join('');
+      mcontent.innerHTML = `<div class="note"><h4>${esc(f.split('/').pop().replace(/\.md$/, ''))}</h4><div class="src">${esc(prose[f] || '')}\n\n${lines}</div>`
+        + `<div class="hint2">源码模式示意。${f === '任务.md' ? '这是任务总览笔记：今天页「查看全部」和快速新建照旧指向它。' : ''}高亮的是刚才从任务视图跳过来的那一行。</div></div>`;
+    }
+  };
+
+  /* sidebar: mirrors src/sidebar.ts renderToday + renderTaskPreview (unchanged) */
+  const ICON = {"sprout": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 14V8M8 8c0-3 2-5 5-5 0 3-2 5-5 5zM8 10C8 7.5 6.5 6 4 6c0 2.5 1.5 4 4 4z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "plus": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 3v10M3 8h10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "house": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2.5 7.5L8 3l5.5 4.5V13h-11z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "inbox": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2.5 9l2-5.5h7l2 5.5v4h-11zM2.5 9h3.5l1 1.5h2l1-1.5h3.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "brain": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 3.5c-1.5-1.5-4.5-.5-4.5 2-1.5 1-1.5 3.5 0 4.5 0 2.5 3 3.5 4.5 2 1.5 1.5 4.5.5 4.5-2 1.5-1 1.5-3.5 0-4.5 0-2.5-3-3.5-4.5-2zM8 3.5v9\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "folder": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2 4.5h4l1.5 1.5H14v6.5H2z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "more": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M4 8h.01M8 8h.01M12 8h.01\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\"/></svg>", "ext": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M9 3h4v4M13 3L8 8M11 9.5V13H3V5h3.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "expand": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "arrow": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M5 11l6-6M6 5h5v5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "book": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3 3.5h4l1 1 1-1h4V12H9l-1 1-1-1H3z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "checks": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2.5 8.5l2 2L9 6M7.5 10.5L12.5 5.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "table": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2.5 3.5h11v9h-11zM2.5 6.5h11M6 6.5v6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "chart": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3 13V9M8 13V4M13 13V7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "file": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M4 2.5h5l3 3v8H4zM9 2.5v3h3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "spark": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 2.5l1.3 3.7 3.7 1.3-3.7 1.3L8 12.5l-1.3-3.7L3 7.5l3.7-1.3z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "timer": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 13.5a5 5 0 100-10 5 5 0 000 10zM8 5.5v3l2 1M6.5 1.5h3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "repeat": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3 7V6a2 2 0 012-2h7l-2-2M13 9v1a2 2 0 01-2 2H4l2 2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "pin": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M6 2.5h4l-.5 4 2 2h-7l2-2zM8 8.5V14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "db": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3 4c0-1 2.2-1.5 5-1.5s5 .5 5 1.5v8c0 1-2.2 1.5-5 1.5S3 13 3 12zM3 4c0 1 2.2 1.5 5 1.5S13 5 13 4M3 8c0 1 2.2 1.5 5 1.5S13 9 13 8\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "wrench": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M10 2.8a3 3 0 00-3.7 3.9L2.5 10.5l3 3 3.8-3.8A3 3 0 0013.2 6l-2 2-1.6-.4L9.2 6z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "gear": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M8 10a2 2 0 100-4 2 2 0 000 4zM8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M3.8 12.2l1-1M11.2 4.8l1-1\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "cal": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M2.5 4h11v9h-11zM2.5 7h11M5.5 2.5v3M10.5 2.5v3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", "flag": "<svg viewBox=\"0 0 16 16\" class=\"tg-ic\" aria-hidden=\"true\"><path d=\"M3.5 14V2.5h8l-1.5 3 1.5 3h-8\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>"};
+  const sbToday = document.getElementById('sb-today');
+  const dueText = (o) => o < 0 ? `逾期 ${-o} 天` : o === 0 ? '今天' : o === 1 ? '明天' : o < 7 ? `周${WD[dt(o).getUTCDay()]}` : `${dt(o).getUTCMonth() + 1}月${dt(o).getUTCDate()}日`;
+  const renderSbToday = () => {
+    const all = open();
+    /* taskRank in src/task-display.ts: overdue, due today, highest, high, rest; stable otherwise */
+    const rank = (t) => t.due != null && t.due < 0 ? 0 : t.due === 0 ? 1 : t.pri === 'highest' ? 2 : t.pri === 'high' ? 3 : 4;
+    const top = all.map((t, i) => [t, i]).sort((x, y) => rank(x[0]) - rank(y[0]) || x[1] - y[1]).slice(0, 6).map((x) => x[0]);
+    const meta = (t) => {
+      const items = [];
+      if (t.due != null) items.push(`<span${t.due < 0 ? ' class="is-overdue"' : ''}>${ICON.cal}${esc(dueText(t.due))}</span>`);
+      if (t.pri === 'highest') items.push(`<span class="is-highest">${ICON.flag}最高</span>`);
+      if (t.pri === 'high') items.push(`<span>${ICON.flag}高</span>`);
+      if (t.rep) items.push(`<span>${ICON.repeat}${t.rep === 'every week' ? '每周' : '重复'}</span>`);
+      if (t.link) items.push(`<span>${ICON.folder}${esc(t.link)}</span>`);
+      for (const g of t.tags) items.push(`<span>#${esc(g)}</span>`);
+      return items.length ? `<span class="tg-meta">${items.join('')}</span>` : '';
+    };
+    const step = (k, title, detail) => `<div class="tg-loop"><span class="tg-step">${k}</span><span>${title}</span><span class="tg-ld">${detail}</span></div>`;
+    sbToday.innerHTML = `<div class="tg-th"><div class="tg-today"><span class="tg-date">12月8日</span><span class="tg-wd">星期二</span></div>
+        <div class="tg-periods"><span>日</span><span>周</span><span>月</span><span>季</span><span>年</span></div></div>
+      <div class="tg-composer"><div class="tg-editor">记一条速记…</div><div class="tg-cfoot"><span class="tg-dest">保存位置：00-Inbox</span><span class="tg-cta">${ICON.arrow} 保存速记</span></div></div>
+      <section><h3 class="tg-st">下一步</h3>
+        ${step('整理', '待处理速记 · 6', '最早一条来自 12月2日')}
+        ${step('提炼', '本周新增卡片 · 3', '待连接卡片 · 2')}
+        ${step('回顾', '今日回顾 · 3/5', '下一步：好故事先有冲突')}
+        ${step('产出', '推进「季度汇报」', '下一步：交季度报告')}
+        <div class="tg-soon">${ICON.spark}<span>待确认的 AI 整理提案</span><em>即将推出</em></div>
+      </section>
+      <div class="tg-lh"><h3 class="tg-st">任务 <span class="badge-keep">不变</span></h3><span class="tg-tbtn act" data-open="overview">查看全部 · ${all.length}</span></div>
+      <div class="tg-add-task">${ICON.plus}<span>输入任务，按回车添加</span></div>
+      <div class="tg-tasks">${top.map((t) => `<div class="tg-task" data-tid="${t.id}"><button class="tg-check" title="在笔记中标记完成" aria-label="完成：${esc(t.text)}"></button><div class="tg-trow"><span>${esc(t.text)}</span>${meta(t)}</div></div>`).join('')}</div>
+      <p class="small muted" style="margin-top:8px">照现有代码：前 6 条按逾期、今天截止、最高 / 高优先级排序，其余保持笔记库顺序；「查看全部」打开任务总览笔记；数字是全部未完成数。</p>`;
+    sbToday.querySelectorAll('[data-open]').forEach(bindOpen);
+    sbToday.querySelectorAll('[data-tid] .tg-check').forEach((el) => el.addEventListener('click', () => { const t = tasks.find((x) => x.id === Number(el.parentElement.dataset.tid)); t.done = true; changed({}); }));
+  };
+  const palette = document.getElementById('palette');
+  const runOpen = (what) => { palette.hidden = true; if (what === 'tasks') openTab('tasks'); else if (what === 'report') openTab('report'); else if (what === 'overview') openTab('note:任务.md'); };
+  function bindOpen(el) { el.addEventListener('click', (e) => { e.stopPropagation(); runOpen(el.dataset.open); }); }
+  app.querySelectorAll('.tg-page [data-open], .palette [data-open]').forEach(bindOpen);
+  palette.querySelectorAll('[data-close]').forEach((el) => el.addEventListener('click', () => { palette.hidden = true; }));
+  app.querySelector('[data-act="palette"]').addEventListener('click', (e) => { e.stopPropagation(); palette.hidden = !palette.hidden; });
+  app.addEventListener('click', (e) => { if (!palette.hidden && !e.target.closest('.palette')) palette.hidden = true; });
+  document.querySelectorAll('#sbx .tg-nav button').forEach((b) => b.addEventListener('click', () => {
+    document.querySelectorAll('#sbx .tg-nav button').forEach((x) => x.classList.toggle('is-active', x === b));
+    document.querySelectorAll('#sbx .tg-page').forEach((pg) => { pg.hidden = pg.dataset.page !== b.dataset.tab; });
+  }));
+  subs.add(() => { renderSbToday(); if (active !== 'tasks') renderApp(); });
+
+  renderSbToday();
+  renderApp();
+  TaskView(document.getElementById('big-tv'), {});
+})();
+</script>
+</body>
+</html>

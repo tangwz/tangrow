@@ -1,7 +1,8 @@
-const TASK = /^((?: {0,3}>[ \t]?)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[)([ /xX])(\](?:[ \t]+(.*))?)$/;
+/** A list item with any single status character, including quoted lists. */
+export const TASK_LINE = /^((?: {0,3}>[ \t]?)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[)([ /xX])(\](?:[ \t]+(.*))?)$/;
 
 function openTaskMatch(line: string): RegExpExecArray | null {
-  const match = TASK.exec(line.replace(/\r$/, ''));
+  const match = TASK_LINE.exec(line.replace(/\r$/, ''));
   return match && (match[2] === ' ' || match[2] === '/') ? match : null;
 }
 
@@ -12,7 +13,7 @@ export function openTaskLabel(line: string): string | null {
 }
 
 export function indexedTaskLabel(line: string): string | null {
-  const match = TASK.exec(line.replace(/\r$/, ''));
+  const match = TASK_LINE.exec(line.replace(/\r$/, ''));
   return match ? match[4] ?? '' : null;
 }
 
