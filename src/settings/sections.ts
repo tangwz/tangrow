@@ -197,10 +197,21 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     const error = row.infoEl.createDiv({ cls: 'tangrow-settings-error', attr: { role: 'status' } });
     let saving = false;
     const current = () => plugin.aiTierModel(tier);
+    /** The saved model the row last showed. */
+    let shown = '';
     const sync = () => {
-      control.value = preset.models.includes(current()) ? current() : CUSTOM;
+      shown = current();
+      control.value = preset.models.includes(shown) ? shown : CUSTOM;
       custom.hidden = control.value !== CUSTOM;
-      input.value = custom.hidden ? '' : current();
+      input.value = custom.hidden ? '' : shown;
+    };
+    // Other settings and vault changes refresh every row. A custom model ID being typed is kept: the row follows
+    // only a change to the saved model, and not while the user is choosing or typing one.
+    const refreshFromStore = () => {
+      if (current() === shown) return;
+      const editing = !custom.hidden && (input.value.trim() !== shown || input.ownerDocument.activeElement === input);
+      if (editing || saving) return;
+      sync();
     };
     const write = async (value: string, fromCustom: boolean) => {
       if (saving || !canEdit()) return;
@@ -226,7 +237,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     };
     input.oninput = () => { error.textContent = ''; };
     save.onclick = () => write(input.value, true);
-    syncs.push(sync);
+    syncs.push(refreshFromStore);
     sync();
   }
 
