@@ -1539,3 +1539,20 @@ test('the action catalogue covers every Claudian workflow it replaces, and only 
   assert.deepEqual(remainingWorkflows(WORKFLOWS, new Set(['para-file', 'connect-card'])).map((item) => item.id), ['weekly', 'tasks', 'project-brief', 'project-plan', 'connect']);
   assert.equal(remainingWorkflows(WORKFLOWS, new Set()).length, WORKFLOWS.length);
 });
+
+test('sorting the whole inbox sends no more items than one apply may create notes for', async () => {
+  const { plugin, app } = await loaded();
+  plugin.settings.aiEnabled = true;
+  const folder = plugin.settings.inboxFolder;
+  for (let index = 1; index <= 11; index++) {
+    const note = app.vault.seedFile(`${folder}/Loose ${index}.md`, `Loose thought ${index}.\n`);
+    note.stat.mtime = index;
+    app.metadataCache.trigger('changed', note);
+  }
+  const host = plugin as unknown as { prepareFiling(path: null): Promise<{ select(deps: unknown): Promise<{ notes: Array<{ path: string }> }> }>; engineHost: unknown; knowledge: { ready(): unknown }; engineExclusions(): unknown };
+  const run = await host.prepareFiling(null);
+  const { ContextLoader } = await import('../src/engine/context');
+  const selection = await run.select({ loader: new ContextLoader(host.engineHost as never), index: host.knowledge.ready(), exclusions: host.engineExclusions() });
+  const items = selection.notes.filter((note) => note.path.startsWith(`${folder}/Loose`));
+  assert.equal(items.length, 8, 'eight items: each may create one note, and one apply creates at most eight');
+});
