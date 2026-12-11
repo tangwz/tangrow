@@ -103,6 +103,9 @@ test('task lines are read outside code fences, from lists, numbered lists and qu
   assert.equal(taskDate('Pay rent 📅 2026-12-01 ✅ 2026-12-02', 'due'), '2026-12-01');
   assert.equal(taskDate('Pay rent 📅 2026-12-01 ✅ 2026-12-02', 'done'), '2026-12-02');
   assert.equal(taskDate('Pay rent 📅 2026-12-011', 'due'), null);
+  // A date inside inline code is literal text, as in the task index; the real marker after it counts.
+  assert.equal(taskDate('Explain `📅 2026-12-31` in the task guide 📅 2026-12-10', 'due'), '2026-12-10');
+  assert.equal(taskDate('Note `✅ 2026-12-01` syntax', 'done'), null);
   assert.ok(linksTo('Draft the post [[20-Project/Launch/Launch|Launch]]', '20-Project/Launch/Launch.md'));
   assert.ok(linksTo('Draft the post [[Launch]]', '20-Project/Launch/Launch.md'));
   assert.ok(linksTo('Draft the post [Launch](20-Project/Launch/Launch.md)', '20-Project/Launch/Launch.md'));
@@ -189,6 +192,15 @@ test('the weekly review sends the week by role and only the task lines due by it
   assert.deepEqual(selection.plan.allowedChanges, ['append-section']);
   assert.deepEqual(selection.plan.targets, []);
   assert.match(selection.blocks[0]!.text, /^Week 2026-W50: 2026-12-07 to 2026-12-13\. Today is 2026-12-10\.$/u);
+});
+
+test('task notes with nothing for the period do not use up the note limit', async () => {
+  const vault = weekFiles();
+  const filler = Array.from({ length: 35 }, (_, index) => `10-Life/Old ${index}.md`);
+  for (const path of filler) vault.files.set(path, '- [x] Done long ago\n');
+  const selection = await periodicReviewContext(weekInput({ taskNotes: [...filler, TASKS] }), deps(vault));
+  assert.ok(selection.notes.some((note) => note.path === TASKS), 'the note with an overdue task is still sent');
+  assert.ok(!selection.notes.some((note) => note.path.startsWith('10-Life/Old')));
 });
 
 test('unchecking a task note in the send preview sends none of its task lines', async () => {

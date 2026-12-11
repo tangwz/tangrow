@@ -3,6 +3,7 @@
 
 import { exclusionReason, folderExclusion, optedOut, selectContext, sectionText, type ContextDeps, type ContextSelection, type LoadedNote, type NoteRequest, type TargetRequest } from './context';
 import { looksLikeInstructions } from './injection';
+import { TASK_TOKENS } from '../task-display';
 import type { ChangeKind } from './types';
 import { normalizePath, resolveRelative } from './validate';
 
@@ -337,11 +338,16 @@ export function taskLines(body: string): TaskLine[] {
 export function openTask(line: Pick<TaskLine, 'status'>): boolean { return line.status === ' ' || line.status === '/'; }
 export function doneTask(line: Pick<TaskLine, 'status'>): boolean { return line.status === 'x' || line.status === 'X'; }
 
-/** The `📅` due date or `✅` done date written in a task line (Tasks plugin format), as `YYYY-MM-DD`. */
+/**
+ * The `📅` due date or `✅` done date written in a task line (Tasks plugin format), as `YYYY-MM-DD`. It uses the
+ * task index's tokenizer, so a date inside inline code or a link is literal text, and the last marker wins, as in
+ * `parseTaskDisplay()`: selection and the task index agree on a task's dates.
+ */
 export function taskDate(text: string, marker: 'due' | 'done'): string | null {
   const emoji = marker === 'due' ? '📅' : '✅';
-  const match = new RegExp(`${emoji}\\uFE0F?\\s*(\\d{4}-\\d{2}-\\d{2})(?![\\p{L}\\p{N}_-])`, 'u').exec(text);
-  return match ? match[1]! : null;
+  let date: string | null = null;
+  for (const { groups } of text.matchAll(TASK_TOKENS)) if (groups?.dateMarker === emoji && groups.date) date = groups.date;
+  return date;
 }
 
 function checkbox(line: TaskLine): string { return `- [${line.status}] ${line.text}`; }
@@ -386,6 +392,9 @@ export interface PeriodicReviewInput {
   taskNotes: readonly string[];
 }
 
+/** Task-note candidates read per place in the note limit, so notes with nothing for the period can be passed over. */
+export const TASK_NOTE_CANDIDATE_FACTOR = 4;
+
 export const PERIODIC_LIMITS = {
   weekly: { journalChars: null, captures: 20, cards: 12, taskNotes: 30 },
   monthly: { journalChars: 600, captures: 20, cards: 12, taskNotes: 30 }
@@ -411,12 +420,20 @@ export async function periodicReviewContext(input: PeriodicReviewInput, deps: Co
   const requested = new Set(notes.map((request) => normalizePath(request.path)));
   // The review looks back from today (8.7): tasks due later in the period are not yet part of it.
   const until = input.today < input.end ? input.today : input.end;
-  input.taskNotes.filter((path) => !requested.has(normalizePath(path))).slice(0, limits.taskNotes).forEach((path, rank) => notes.push(taskLinesRequest(path, 70 - rank * 0.01, (loaded) => capLines(
-    taskLines(loaded.body).filter((line) => {
-      if (openTask(line)) { const due = taskDate(line.text, 'due'); return due !== null && due <= until; }
-      const done = doneTask(line) ? taskDate(line.text, 'done') : null;
-      return done !== null && done >= input.start && done <= until;
-    }).map(checkbox)))));
+  // The note limit counts only notes that have task lines for the period: candidates are read in rank order (a
+  // bounded number) and one with nothing to send does not use up a place.
+  let kept = 0;
+  input.taskNotes.filter((path) => !requested.has(normalizePath(path))).slice(0, limits.taskNotes * TASK_NOTE_CANDIDATE_FACTOR)
+    .forEach((path, rank) => notes.push(taskLinesRequest(path, 70 - rank * 0.01, (loaded) => {
+      if (kept >= limits.taskNotes) return '';
+      const text = capLines(taskLines(loaded.body).filter((line) => {
+        if (openTask(line)) { const due = taskDate(line.text, 'due'); return due !== null && due <= until; }
+        const done = doneTask(line) ? taskDate(line.text, 'done') : null;
+        return done !== null && done >= input.start && done <= until;
+      }).map(checkbox));
+      if (text) kept++;
+      return text;
+    })));
   const folder = note.includes('/') ? note.slice(0, note.lastIndexOf('/')) : '';
   return selectContext({
     taskId: input.period === 'weekly' ? 'weekly-review' : 'monthly-review', taskVersion: input.taskVersion,
