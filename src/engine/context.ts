@@ -239,7 +239,7 @@ export interface PreviewTrimmed { path: string; title: string; role: string; tok
 /** Send preview data (section 9.1): what goes out, what was left out and why. */
 export interface ContextPreview {
   notes: PreviewNote[];
-  blocks: Array<{ id: string; label: string; tokens: number; sources?: Array<{ path: string; title: string }> }>;
+  blocks: Array<{ id: string; label: string; tokens: number; sources?: Array<{ path: string; title: string }>; suspicious?: boolean }>;
   titleOnly: ContextTitle[];
   trimmed: PreviewTrimmed[];
   /** Requested notes that do not exist. */
@@ -372,7 +372,9 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
   // A block with no text only carries sources the user left out; it is not sent.
   const blocks = (rule.blocks ?? []).filter((block) => block.text);
   const blockTokens = blocks.map((block) => ({ id: block.id, label: block.label, tokens: estimateTokens(block.text) + estimateTokens(block.label) + NOTE_OVERHEAD,
-    ...(block.sources?.length ? { sources: block.sources.map((path) => ({ path, title: titleOf(path) })) } : {}) }));
+    ...(block.sources?.length ? { sources: block.sources.map((path) => ({ path, title: titleOf(path) })) } : {}),
+    // Quoted note text (task lines) gets the same instruction check as notes sent whole.
+    ...(looksLikeInstructions(block.text) ? { suspicious: true } : {}) }));
   for (const block of rule.blocks ?? []) {
     for (const path of block.omittedSources ?? []) {
       if (!omitted.some((entry) => entry.path === path)) omitted.push({ path, title: titleOf(path), role: `${block.id}-source` });
@@ -417,6 +419,7 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
     createFolders: [...new Set(rule.createFolders.map(normalizePath).filter(Boolean))],
     allowedChanges: [...rule.allowedChanges],
     ...(titleOnly.length ? { titleOnly } : {}),
+    ...(blockTokens.some((block) => block.suspicious) ? { suspiciousData: true as const } : {}),
     ...(trimmed.length ? { trimmed: trimmed.map((entry) => entry.path) } : {}),
     estimatedTokens: used
   };

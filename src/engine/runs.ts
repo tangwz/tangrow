@@ -25,6 +25,8 @@ export interface StoredProposal {
   usage: ProviderUsage | null;
   /** Today's Journal at run time; appends there are low risk. */
   todayJournal?: string;
+  /** Quoted note text in a data block looked like instructions: every change starts unchecked and is flagged. */
+  suspiciousData?: true;
   /** Review hints per change id (e.g. possible duplicates); display only. */
   hints?: Record<string, ChangeHint>;
   /** Other tasks the run suggests starting (e.g. distill a capture); the proposal stays while any are left. */
