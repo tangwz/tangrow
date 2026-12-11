@@ -1741,6 +1741,24 @@ test('project tasks run on the open note\'s project: a read-only brief and a pla
   assert.match(content(app, overview), /^# Tasks\n\n- \[ \] Book the venue \[\[20-Project\/Launch\/Launch\|Launch\]\]\n- \[ \] Buy milk\n- \[ \] Other launch party \[\[Launch\]\]\n- \[ \] Ask the hall for dates \[\[20-Project\/Launch\/Launch\|Launch\]\] <!-- tangrow:change:[^>]+ -->\n$/u);
 });
 
+test('project members excluded from AI do not use up the member limit', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t);
+  seed(app, plugin.settings.taskOverviewPath, '# Tasks\n');
+  const project = seed(app, '20-Project/Launch/Launch.md', '---\ntangrow_kind: project\n---\n# Launch\n');
+  const old = app.vault.seedFile('20-Project/Launch/Venue decision.md', '# Venue decision\n\nWe chose the café.\n');
+  old.stat.mtime = 1;
+  app.metadataCache.trigger('changed', old);
+  for (let index = 1; index <= 14; index++) {
+    const note = app.vault.seedFile(`20-Project/Launch/Private ${index}.md`, `---\ntangrow_ai: false\n---\n# Private ${index}\n\nSecret ${index}.\n`);
+    note.stat.mtime = 100 + index;
+    app.metadataCache.trigger('changed', note);
+  }
+  reply({ goal: [], status: [], stuck: [], next: [] });
+  await plugin.organize('project-brief', project.path);
+  assert.ok(prompts[0]!.user.includes('We chose the café.'), 'the older member that can be sent is still sent');
+  assert.ok(!prompts[0]!.user.includes('Secret'));
+});
+
 test('a linked card that is the newest project material is sent even when the project has many notes', async (t) => {
   const { plugin, app, prompts, reply } = await organizingPlugin(t);
   seed(app, plugin.settings.taskOverviewPath, '# Tasks\n');

@@ -1383,13 +1383,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
     }
     // Notes excluded from AI are dropped here, so they do not use up the note limit of the run.
-    const exclusions = this.engineExclusions();
-    for (const path of [...counts.keys()]) {
-      const file = this.app.vault.getAbstractFileByPath(path);
-      if (exclusionReason(path, file instanceof TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter : null, exclusions) !== null) counts.delete(path);
-    }
+    const allowed = this.aiAllowed();
+    for (const path of [...counts.keys()]) if (!allowed(path)) counts.delete(path);
     const overview = this.settings.taskOverviewPath;
     return [...counts.keys()].sort((a, b) => Number(b === overview) - Number(a === overview) || counts.get(b)! - counts.get(a)! || a.localeCompare(b));
+  }
+  /** Whether a note may be sent to the model, by folder exclusions and its own `tangrow_ai` opt-out. */
+  private aiAllowed(): (path: string) => boolean {
+    const exclusions = this.engineExclusions();
+    return (path) => {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      return exclusionReason(path, file instanceof TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter : null, exclusions) === null;
+    };
   }
   /** Review open tasks (8.8): each note with open tasks sends only those lines and its last edit day. */
   private prepareTaskReview(): PreparedRun {
@@ -1435,7 +1440,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       return note instanceof TFile ? note.stat.mtime : 0;
     };
     const references = project.references.map((note) => ({ path: note.path, modified: modified(note.path) }));
-    const members = [...project.notes, ...project.linkedCaptures, ...contained, ...references].sort((a, b) => b.modified - a.modified).map((note) => note.path);
+    // Members excluded from AI are dropped before the member limit, so they do not crowd out the ones that can be sent.
+    const allowed = this.aiAllowed();
+    const members = [...project.notes, ...project.linkedCaptures, ...contained, ...references].sort((a, b) => b.modified - a.modified)
+      .map((note) => note.path).filter(allowed);
     const input = {
       taskId, taskVersion: taskId === 'project-brief' ? PROJECT_BRIEF_VERSION : PROJECT_PLAN_VERSION, notePath, members: [...new Set(members)], overview,
       resolveLink: (link: string, from: string) => this.app.metadataCache.getFirstLinkpathDest(link, from)?.path ?? null
