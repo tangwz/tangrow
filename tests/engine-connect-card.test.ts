@@ -65,9 +65,9 @@ function metadataFor(file: TFile): CachedMetadata {
   return { ...(fields ? { frontmatter: fields } : {}), headings, links };
 }
 
-function fixture() {
+function fixture(extra: Record<string, string> = {}) {
   const app = createMockApp();
-  const files = new Map(Object.entries(NOTES).map(([path, content]) => [path, app.vault.seedFile(path, content)]));
+  const files = new Map(Object.entries({ ...NOTES, ...extra }).map(([path, content]) => [path, app.vault.seedFile(path, content)]));
   const resolveFile = (link: string) => {
     const linkPath = `${link.replace(/\.md$/iu, '')}.md`;
     return files.get(linkPath) ?? [...files.values()].find((file) => file.name === linkPath) ?? null;
@@ -310,4 +310,23 @@ test('connection paths the model wrote by title or without .md resolve only to c
   assert.deepEqual(stored.proposal.changes.map(({ kind, target }) => [kind, target]), [['add-connection', SOURCE]]);
   const [connection] = stored.proposal.changes;
   assert.ok(connection?.kind === 'add-connection' && connection.link.startsWith('[[Cards/Retry operation receipts'));
+});
+
+test('a link shown inside code is not a connection, so the card it names is still a candidate', async () => {
+  const source = NOTES[SOURCE].replace('Stable identities make retries safe.\n', 'Stable identities make retries safe.\n\n```md\n- [[Cards/Retry operation receipts]]\n```\n\nWrite `[[Cards/Retry operation recovery]]` to link. %% [[Topics/Recovery cases]] %%\n');
+  const state = fixture({ [SOURCE]: source });
+  const { selection } = await state.generate({ connections: [], hub: null });
+  const paths = selection.notes.map((note) => note.path);
+  assert.ok(paths.includes(CARD), paths.join(', '));
+  assert.ok(paths.includes(OTHER_CARD), paths.join(', '));
+});
+
+test('cards excluded from AI do not take the places of cards that can be sent', async () => {
+  const hidden = Object.fromEntries(Array.from({ length: 14 }, (_, index) => [`Cards/Retry operation identities stable retries ${index + 1}.md`,
+    `---\ntangrow_kind: card\ntangrow_ai: false\n---\n# Retry operation identities stable retries ${index + 1}\n\nStable identities make retries safe. Stable identities make retries safe.\n`]));
+  const state = fixture(hidden);
+  const { selection } = await state.generate({ connections: [], hub: null });
+  const paths = selection.notes.map((note) => note.path);
+  assert.ok(paths.includes(CARD), paths.join(', '));
+  assert.ok(!paths.some((path) => path.startsWith('Cards/Retry operation identities stable')), paths.join(', '));
 });

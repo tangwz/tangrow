@@ -1153,11 +1153,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       items.push(file.path);
     } else {
       const state = this.snapshot();
-      const captures = state.captures.filter((capture) => !capture.processed && !capture.processing).sort((a, b) => b.created - a.created).map((capture) => capture.path);
+      // Notes excluded from AI are left out before the batch is cut, so they neither fail the run nor take its places.
+      const exclusions = this.engineExclusions();
+      const allowed = (path: string): boolean => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        return exclusionReason(path, file instanceof TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter : null, exclusions) === null;
+      };
+      const captures = state.captures.filter((capture) => !capture.processed && !capture.processing).sort((a, b) => b.created - a.created)
+        .map((capture) => capture.path).filter(allowed);
       const captureSet = new Set(state.captures.map((capture) => capture.path));
       const plain = this.app.vault.getMarkdownFiles().filter((file) => this.inInbox(file.path) && !captureSet.has(file.path)
         && this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind === undefined)
-        .sort((a, b) => b.stat.mtime - a.stat.mtime).map((file) => file.path);
+        .sort((a, b) => b.stat.mtime - a.stat.mtime).map((file) => file.path).filter(allowed);
       items.push(...captures, ...plain);
       items.splice(INBOX_BATCH);
       plainNotes.push(...plain.filter((file) => items.includes(file)));
@@ -1210,11 +1217,28 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const pending = open.filter((capture) => !capture.processed).map((capture) => capture.path);
     const pendingCaptures = pending.filter((capture) => !newCaptures.includes(capture));
     const today = new Date(`${day}T00:00:00Z`).getTime();
-    const tasks: ReviewTask[] = state.tasks.filter((task) => !task.done).flatMap((task) => {
-      const due = parseTaskDisplay(task.text).due;
-      if (!due || due.getTime() > today) return [];
-      return [{ text: parseTaskDisplay(task.text).title || task.text, due: due.toISOString().slice(0, 10), overdue: due.getTime() < today, path: task.path }];
-    });
+    // Task labels load in the background; a task whose label is not read yet is read here so it is not lost.
+    const contents = new Map<string, string[]>();
+    const tasks: ReviewTask[] = [];
+    for (const task of state.tasks) {
+      if (task.done) continue;
+      let text: string | null = task.text;
+      if (task.labelPending) {
+        let lines = contents.get(task.path);
+        if (!lines) {
+          const file = this.app.vault.getAbstractFileByPath(task.path);
+          lines = file instanceof TFile ? (await this.app.vault.cachedRead(file).catch(() => '')).split(/\r?\n/u) : [];
+          contents.set(task.path, lines);
+        }
+        text = indexedTaskLabel(lines[task.line] ?? '');
+      }
+      if (text === null) continue;
+      const due = parseTaskDisplay(text).due;
+      if (!due || due.getTime() > today) continue;
+      // Links keep their readable label ("Call Alice about Launch"); the title alone would drop them.
+      const readable = text.replace(/\[\[([^\]|#]*)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/gu, (_, target: string, alias?: string) => alias?.trim() || target.split('/').at(-1)!.trim());
+      tasks.push({ text: parseTaskDisplay(readable).title || text, due: due.toISOString().slice(0, 10), overdue: due.getTime() < today, path: task.path });
+    }
     const queue = this.loadCardReview(day);
     const reviewCards = queue ? queue.entries.map((entry) => entry.path).filter((card) => !queue.completed.includes(card)) : [];
     const index = this.knowledge.ready();

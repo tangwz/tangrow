@@ -56,6 +56,11 @@ export interface TaskSpec<Output = unknown> {
    * Pure like `toChanges`; the runtime keeps only notes that refer to kept changes and context sources.
    */
   annotate?(output: Output, plan: ContextPlan, changes: readonly Change[]): ProposalNotes;
+  /**
+   * Links the task itself put into a change from the user's own material (a Journal template), by change id. They
+   * are kept as written even when they point outside the context; links from the model are still checked.
+   */
+  trustedLinks?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** Keeps only notes that refer to kept changes and to notes that were sent to the model. */
@@ -120,7 +125,7 @@ export function buildProposal(
   let raw: unknown[];
   try { raw = task.toChanges(output, scoped); }
   catch { raw = []; }
-  const { changes, dropped } = validateChanges(Array.isArray(raw) ? raw : [], scoped, host);
+  const { changes, dropped } = validateChanges(Array.isArray(raw) ? raw : [], scoped, host, task.trustedLinks);
   const revisions: Record<string, string | null> = {};
   for (const entry of [...plan.sources, ...plan.targets]) revisions[entry.path] = entry.revision;
   return { id: options.id, taskId: task.id, taskVersion: task.version, createdAt: options.now, changes, revisions, dropped };

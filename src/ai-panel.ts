@@ -83,6 +83,8 @@ export class AiPanel {
   private tasks?: HTMLElement;
   private feed?: HTMLElement;
   private composer?: { input: HTMLTextAreaElement; chips: HTMLElement; menu: HTMLElement; send: HTMLButtonElement; error: HTMLElement };
+  /** Unsent composer text, kept when the panel is unmounted (switching sections, changing language). */
+  private draft = '';
   private more?: HTMLElement;
   private sending = false;
   private readonly runs: PanelRun[] = [];
@@ -476,7 +478,8 @@ export class AiPanel {
     const error = footer.createSpan({ cls: 'tangrow-ai-composer-error', attr: { role: 'status' } });
     const send = this.ui.button(footer, 'Send', () => this.submit(), { level: 'primary', icon: 'arrow-up', cls: 'tangrow-ai-send' });
     this.composer = { input, chips, menu, send, error };
-    input.addEventListener('input', () => { error.textContent = ''; this.updateMenu(); });
+    input.value = this.draft;
+    input.addEventListener('input', () => { this.draft = input.value; error.textContent = ''; this.updateMenu(); });
     input.addEventListener('keydown', (event) => this.onInputKey(event as KeyboardEvent));
     this.syncComposer();
   }
@@ -666,8 +669,11 @@ export class AiPanel {
         if (task !== 'daily-review') target = { path, name: noteName(path) };
       }
       this.history.push(raw);
-      // Typing that continued while the capture was saved is not part of it, so it stays in the composer.
-      if (composer.input.value === submitted) composer.input.value = '';
+      // Typing that continued while the capture was saved is not part of it, so it stays in the composer. The panel
+      // may have been remounted meanwhile, so the kept draft and the current field are both checked.
+      if (this.draft === submitted) this.draft = '';
+      const current = this.composer?.input ?? composer.input;
+      if (current.value === submitted) current.value = '';
     } catch (error) {
       composer.error.textContent = describeError(this.host.settings.language, error);
       return;
