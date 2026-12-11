@@ -405,12 +405,13 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
   const sources: ContextSource[] = sent.map((note) => ({
     path: note.path, revision: note.revision, role: note.role, sent: note.sent, ...(note.suspicious ? { suspicious: true } : {})
   }));
-  // A note quoted only in a block (due tasks) whose lines look like instructions becomes a source too, so the
-  // proposal shows the same warning as for a suspicious note; only its quoted lines were sent.
+  // A note quoted only in a block (due tasks) is a source too: its revision lets apply notice a task changed since
+  // the run, and quoted lines that look like instructions carry the same warning as a suspicious note.
   for (const block of blocks) {
-    for (const path of block.suspiciousSources ?? []) {
-      if (!block.sources?.includes(path) || sentPaths.has(path) || sources.some((source) => source.path === path)) continue;
-      sources.push({ path, revision: (await deps.loader.load(path)).revision, role: `${block.id}-source`, suspicious: true });
+    for (const path of block.sources ?? []) {
+      if (sentPaths.has(path) || sources.some((source) => source.path === path)) continue;
+      sources.push({ path, revision: (await deps.loader.load(path)).revision, role: `${block.id}-source`,
+        ...(block.suspiciousSources?.includes(path) ? { suspicious: true } : {}) });
     }
   }
   const plan: ContextPlan = {
