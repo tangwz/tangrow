@@ -6,8 +6,8 @@ import { TagSuggest } from './tag-suggest';
 import { calendarDay, parseTaskDisplay, taskDueLabel } from './task-display';
 import type { TaskEdit } from './task-edit';
 import {
-  filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, isLater, quickPlanDays, taskList, taskNavCounts, taskTagFacets,
-  TASK_LISTS, type TaskGroup, type TaskItem, type TaskListId
+  DATE_INPUT_MAX, DATE_INPUT_MIN, dateInputValue, filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, isLater, quickPlanDays,
+  taskList, taskNavCounts, taskTagFacets, TASK_LISTS, type TaskGroup, type TaskItem, type TaskListId
 } from './task-lists';
 import { SidebarUI, icon } from './ui';
 import type { SidebarHost, TaskViewData } from './types';
@@ -426,11 +426,33 @@ export class TangrowTasks extends ItemView {
     const date = (parentEl: HTMLElement, marker: '⏳' | '📅', current: Date | null, label: string) => {
       const input = parentEl.createEl('input', { type: 'date', cls: 'tangrow-tasks-date', attr: { 'aria-label': this.t(label) } });
       input.value = current ? current.toISOString().slice(0, 10) : '';
+      input.min = DATE_INPUT_MIN;
+      input.max = DATE_INPUT_MAX;
       input.disabled = !writable;
+      // Chromium fires `change` after every keyboard edit that leaves a complete date, so typing a year digit by
+      // digit passes through 0002, 0020 and 0202. Write once the value settles, on blur or on Enter, and never
+      // write a date outside the input's range. Clearing the picker removes the date, as the Clear button does.
+      const win = input.ownerDocument.defaultView ?? window;
+      let written = input.value;
+      let timer: number | undefined;
+      const commit = () => {
+        win.clearTimeout(timer);
+        timer = undefined;
+        if (input.value === written) return;
+        const date = dateInputValue(input.value);
+        if (date === undefined) return;
+        written = input.value;
+        void this.write(item, { kind: 'date', marker, date });
+      };
       input.addEventListener('change', () => {
-        // Clearing the picker removes the date, as the Clear button does.
-        if (input.value) void this.write(item, { kind: 'date', marker, date: input.value });
-        else if (current) void this.write(item, { kind: 'date', marker, date: null });
+        win.clearTimeout(timer);
+        timer = win.setTimeout(commit, 800);
+      });
+      input.addEventListener('blur', commit);
+      input.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.isComposing) return;
+        event.preventDefault();
+        commit();
       });
       if (current) this.ui.button(parentEl, 'Clear', () => this.write(item, { kind: 'date', marker, date: null }), { cls: 'tangrow-chip', disabled: !writable });
     };

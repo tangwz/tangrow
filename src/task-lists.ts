@@ -188,6 +188,21 @@ function isoOffset(days: number, from = new Date()): string {
   return isoDay(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
 }
 
+/** Range offered by the detail's date inputs. Years typed digit by digit (0002, 0020, 0202) fall outside it. */
+export const DATE_INPUT_MIN = '1900-01-01';
+export const DATE_INPUT_MAX = '2999-12-31';
+
+/**
+ * What a date input's value means for the task: a date to write, `null` to remove the date (the field was
+ * cleared), or `undefined` to write nothing because the value is incomplete or out of range.
+ */
+export function dateInputValue(value: string): string | null | undefined {
+  if (value === '') return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < DATE_INPUT_MIN || value > DATE_INPUT_MAX) return undefined;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value ? value : undefined;
+}
+
 /** Quick plan days: tomorrow, this Saturday (today at the weekend), next Monday. */
 export function quickPlanDays(today: Date): { today: string; tomorrow: string; weekend: string; nextWeek: string } {
   const weekday = today.getDay();

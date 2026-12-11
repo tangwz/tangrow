@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseTaskDisplay } from '../src/task-display';
-import { filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, taskList, taskNavCounts, taskTagFacets, type TaskItem } from '../src/task-lists';
+import { dateInputValue, filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, taskList, taskNavCounts, taskTagFacets, type TaskItem } from '../src/task-lists';
 
 const today = new Date(2026, 11, 8, 23, 30);
 let id = 0;
@@ -104,4 +104,13 @@ test('area counts include the tasks of projects serving the area, each task once
   assert.equal(counts.get('ready'), 3);
   // A project serving no listed area adds nothing to any area.
   assert.equal(taskNavCounts([served], [{ ...area, projects: [] }], today, '以后').get(`area:${area.path}`), undefined);
+});
+
+test('date inputs write only complete dates in range; a cleared field removes the date', () => {
+  // Typing a year digit by digit passes through these values in Chromium; none may reach the note.
+  for (const partial of ['0002-12-10', '0020-12-10', '0202-12-10', '3020-01-01']) assert.equal(dateInputValue(partial), undefined, partial);
+  assert.equal(dateInputValue('2027-12-10'), '2027-12-10');
+  assert.equal(dateInputValue('2026-02-30'), undefined);
+  assert.equal(dateInputValue('2026-1-5'), undefined);
+  assert.equal(dateInputValue(''), null);
 });
