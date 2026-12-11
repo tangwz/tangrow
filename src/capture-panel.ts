@@ -721,13 +721,22 @@ export class CapturePanel {
       if (depth === 0 && pinned.has(key)) icon(label, 'pin');
       label.createSpan({ text: `#${entry.segment}` });
       label.createSpan({ cls: 'tangrow-muted', text: this.number(entry.count) });
-      label.addEventListener('click', () => this.setTagFilter(filterKey === key ? null : entry.name));
+      // The click a touch screen sends after a long press belongs to the menu it opened, not to the filter.
+      let longPressed = false;
+      label.addEventListener('click', () => {
+        if (longPressed) { longPressed = false; return; }
+        this.setTagFilter(filterKey === key ? null : entry.name);
+      });
       label.addEventListener('contextmenu', (event) => { event.preventDefault(); this.tagMenu(entry.name, depth === 0, pinned.has(key), event); });
       // Long press opens the same menu on touch screens.
       label.addEventListener('touchstart', (event) => {
         window.clearTimeout(this.longPress);
+        longPressed = false;
         const touch = event.touches[0];
-        this.longPress = window.setTimeout(() => this.tagMenu(entry.name, depth === 0, pinned.has(key), touch ? { x: touch.clientX, y: touch.clientY } : undefined), 550);
+        this.longPress = window.setTimeout(() => {
+          longPressed = true;
+          this.tagMenu(entry.name, depth === 0, pinned.has(key), touch ? { x: touch.clientX, y: touch.clientY } : undefined);
+        }, 550);
       }, { passive: true });
       for (const type of ['touchend', 'touchmove', 'touchcancel'] as const) label.addEventListener(type, () => window.clearTimeout(this.longPress), { passive: true });
       if (open && entry.children.length) {

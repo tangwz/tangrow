@@ -23,8 +23,9 @@ export function tagMatches(tags: readonly string[], filter: string): boolean {
   });
 }
 
+/** Only the excluded tag itself is hidden; its child tags are ordinary tags and stay in the tree under it. */
 function excluded(key: string, exclude: readonly string[]): boolean {
-  return exclude.some((tag) => { const hidden = tagKey(tag); return hidden !== '' && (key === hidden || key.startsWith(`${hidden}/`)); });
+  return exclude.some((tag) => { const hidden = tagKey(tag); return hidden !== '' && key === hidden; });
 }
 
 function segments(tag: string): string[] {
@@ -42,10 +43,10 @@ export function buildTagTree(items: Iterable<readonly string[]>, exclude: readon
     const seen = new Set<string>();
     for (const tag of tags) {
       const parts = segments(tag);
+      if (excluded(tagKey(parts.join('/')), exclude)) continue;
       for (let depth = 1; depth <= parts.length; depth++) {
         const spelling = parts.slice(0, depth).join('/');
         const key = tagKey(spelling);
-        if (excluded(key, exclude)) break;
         const forms = spellings.get(key) ?? new Map<string, number>();
         forms.set(spelling, (forms.get(spelling) ?? 0) + 1);
         spellings.set(key, forms);
@@ -105,7 +106,6 @@ export function suggestTags(nodes: readonly TagNode[], query: string, limit = 8)
     || (left.node.name < right.node.name ? -1 : 1)).slice(0, limit).map(({ node }) => node);
 }
 
-/** The `#tag` being typed right before the caret, if any. */
 /** The `#tag` around the caret: `query` is the part before the caret, `end` where the whole tag ends. */
 export function tagQueryAt(text: string, caret: number): { start: number; end: number; query: string } | null {
   const before = text.slice(0, caret);

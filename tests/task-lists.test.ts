@@ -84,13 +84,21 @@ test('project and area lists keep detail rules and add served projects after the
   assert.deepEqual(groupAreaTasks(area, tasks, [project]).map((group) => [group.id, group.items.length]), [['area:30-Area/Health', 1], ['project:20-Project/Fog', 2]]);
 });
 
-test('tag facets aggregate one level at a time and never offer the later tag', () => {
-  const tasks = [item('A #写作/初稿 #写作/选题/AI'), item('B #写作'), item('C #读书'), item('D #以后 #以后/x')];
+test('tag facets aggregate one level at a time and never count the later tag itself', () => {
+  const tasks = [item('A #写作/初稿 #写作/选题/AI'), item('B #写作'), item('C #读书'), item('D #以后')];
   assert.deepEqual(taskTagFacets(tasks, null, '以后').map((facet) => [facet.tag, facet.count, facet.hasChildren]), [['写作', 2, true], ['读书', 1, false]]);
   assert.deepEqual(taskTagFacets(tasks, '写作', '以后').map((facet) => [facet.tag, facet.count, facet.hasChildren]), [['写作/初稿', 1, false], ['写作/选题', 1, true]]);
   assert.deepEqual(filterByTag(tasks, '写作').map((entry) => entry.display.title), ['A', 'B']);
   assert.deepEqual(filterByTag(tasks, '写作/选题').map((entry) => entry.display.title), ['A']);
   assert.equal(filterByTag(tasks, null).length, 4);
+});
+
+test('child tags of the later tag stay filterable, since they do not put a task in Later', () => {
+  const someday = item('E #以后/某天');
+  assert.equal(taskList(someday, today, '以后'), 'ready');
+  assert.deepEqual(taskTagFacets([someday, item('F #以后')], null, '以后').map((facet) => [facet.tag, facet.count, facet.hasChildren]), [['以后', 1, true]]);
+  assert.deepEqual(taskTagFacets([someday], '以后', '以后').map((facet) => [facet.tag, facet.count]), [['以后/某天', 1]]);
+  assert.deepEqual(filterByTag([someday], '以后/某天').map((entry) => entry.display.title), ['E']);
 });
 
 test('area counts include the tasks of projects serving the area, each task once', () => {

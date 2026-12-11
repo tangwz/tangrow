@@ -15,10 +15,12 @@ test('the tree counts each note once per level and merges spellings without case
   assert.deepEqual(summary(tree), [
     ['reading', 2, [['reading/notes', 1, []]]],
     ['写作', 2, [['写作/初稿', 1, []], ['写作/选题', 1, [['写作/选题/AI', 1, []]]]]],
-    ['a', 1, [['a/b', 1, []]]]
+    ['a', 1, [['a/b', 1, []]]],
+    // Only the later tag itself is hidden; its child tags do not put a task in Later and stay in the tree.
+    ['以后', 1, [['以后/有空', 1, []]]]
   ]);
   assert.equal(findTag(tree, '#写作/选题')?.segment, '选题');
-  assert.equal(flattenTags(tree).length, 8);
+  assert.equal(flattenTags(tree).length, 10);
 });
 
 test('children follow the spelling their parent shows', () => {

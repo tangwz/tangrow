@@ -14,6 +14,8 @@ export class TagSuggest {
   private items: TagNode[] = [];
   private active = 0;
   private composing = false;
+  /** Set while a pick reports its own edit, so that edit does not reopen the list it just closed. */
+  private picking = false;
   private range: { start: number; end: number } | null = null;
   private readonly cleanups: Array<() => void> = [];
 
@@ -38,7 +40,7 @@ export class TagSuggest {
       // Hosts that write the confirmed text after compositionend send an ordinary input event, which updates again.
       queueMicrotask(() => this.update());
     });
-    on('input', (event) => { if (!this.composing && !(event as InputEvent).isComposing) this.update(); });
+    on('input', (event) => { if (!this.picking && !this.composing && !(event as InputEvent).isComposing) this.update(); });
     on('click', () => this.update());
     // Moving the caret with the keyboard changes which tag, if any, is being completed.
     on('keyup', (event) => {
@@ -141,8 +143,10 @@ export class TagSuggest {
     this.field.value = value.slice(0, range.start) + insert + after;
     const caret = range.start + insert.length;
     this.field.setSelectionRange(caret, caret);
-    // Let the field's own listener save the draft exactly as after typing.
-    this.field.dispatchEvent(new Event('input', { bubbles: true }));
+    // Let the field's own listener save the draft exactly as after typing. When a space already followed the
+    // query the caret now sits right after the new tag, and reopening there would let the next Enter pick a child.
+    this.picking = true;
+    try { this.field.dispatchEvent(new Event('input', { bubbles: true })); } finally { this.picking = false; }
     this.onPick?.(node.name);
   }
 

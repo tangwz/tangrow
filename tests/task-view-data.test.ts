@@ -183,6 +183,15 @@ test('tag completion stays closed while an input method composes and inserts the
   keydown(field, 'Enter');
   assert.equal(field.value, 'Note #工作/会议 done');
 
+  // Picking a parent tag before an existing space leaves the caret right after it, where its children match.
+  // The pick's own input event must not reopen the list, or the next Enter would add a child tag.
+  field.value = 'Note #工 done';
+  field.selectionStart = 7;
+  field.dispatchEvent(Object.assign(new Event('input'), { isComposing: false }));
+  keydown(field, 'Enter');
+  assert.equal(field.value, 'Note #工作 done');
+  assert.equal(list(), undefined, 'a pick does not reopen the list');
+
   // Moving the caret away closes the list, and a stale list never swallows Enter at the new caret.
   type('Note #read');
   assert.ok(list());

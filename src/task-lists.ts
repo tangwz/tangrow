@@ -154,7 +154,8 @@ export interface TagFacet { tag: string; segment: string; count: number; hasChil
 
 /**
  * Tags used in the current list, one level at a time: top level first, then the children of `parent`.
- * The later tag is a status, not a topic, so it is never offered.
+ * The later tag is a status, not a topic, so a task carrying it is not counted under it. Its child tags (such as
+ * `#later/someday`) do not put a task in Later, so they are offered like any other tag.
  */
 export function taskTagFacets(items: readonly TaskItem[], parent: string | null, laterTag: string): TagFacet[] {
   const prefix = parent ? `${parent.replace(/^#/, '').normalize('NFC').toLowerCase()}/` : '';
@@ -164,7 +165,7 @@ export function taskTagFacets(items: readonly TaskItem[], parent: string | null,
     for (const raw of item.display.tags) {
       const tag = raw.slice(1);
       const key = tag.normalize('NFC').toLowerCase();
-      if (later && (key === later || key.startsWith(`${later}/`))) continue;
+      if (later && key === later) continue;
       if (!key.startsWith(prefix)) continue;
       const depth = prefix.split('/').length - 1;
       const parts = tag.split('/');
