@@ -66,6 +66,13 @@ test('tags are added before fields, removed exactly, and never duplicated', () =
 });
 
 test('label edits keep list markers, quotes, indentation, and line endings', () => {
+  // A two-space hard break before a continuation line survives date and tag edits.
+  const broken = '- [ ] Read the report 📅 2026-12-11  \n  continued';
+  const task = { line: 0, status: ' ', label: 'Read the report 📅 2026-12-11  ' };
+  assert.equal(editTaskLine(broken, task, { kind: 'date', marker: '📅', date: '2026-12-12' }).content, '- [ ] Read the report 📅 2026-12-12  \n  continued');
+  assert.equal(editTaskLine(broken, task, { kind: 'date', marker: '📅', date: null }).content, '- [ ] Read the report  \n  continued');
+  assert.equal(editTaskLine(broken, task, { kind: 'tag', tag: '写作', present: true }).content, '- [ ] Read the report #写作 📅 2026-12-11  \n  continued');
+  assert.equal(editTaskLine('- [ ] Plan  ', { line: 0, status: ' ', label: 'Plan  ' }, { kind: 'date', marker: '⏳', date: '2026-12-12' }).content, '- [ ] Plan ⏳ 2026-12-12  ');
   const content = 'a\r\n\t  * [ ]  Draft ^id\r\nb';
   const result = editTaskLine(content, at(content, 1), { kind: 'tag', tag: '写作', present: true });
   assert.equal(result.content, 'a\r\n\t  * [ ]  Draft #写作 ^id\r\nb');

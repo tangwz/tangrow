@@ -62,7 +62,14 @@ export function normalizeTag(value: string): string {
   return name;
 }
 
+/** Trailing whitespace (such as a two-space Markdown hard break) belongs to the line, not to any field, and is kept as written. */
 export function editTaskLabel(label: string, edit: Exclude<TaskEdit, { kind: 'status' }>): string {
+  const body = label.replace(/\s+$/, '');
+  const next = editLabelBody(body, edit);
+  return next === body ? label : `${next}${label.slice(body.length)}`;
+}
+
+function editLabelBody(label: string, edit: Exclude<TaskEdit, { kind: 'status' }>): string {
   if (edit.kind === 'date') {
     if (edit.date !== null && !parseTaskDate(edit.date)) throw new Error('Use an ISO calendar date.');
     const existing = tokens(label).filter((token) => token.marker === edit.marker);
