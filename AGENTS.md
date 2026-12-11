@@ -12,8 +12,10 @@ Read the relevant contracts before modifying a subsystem:
 - Architecture & additive boundaries: `docs/DESIGN.md`, `docs/ZETTELKASTEN.md`
 - PARA folders, filing destinations & archive decision: `docs/PARA.md`
 - AI organizing engine (proposal): `docs/AI-ENGINE.md`
+- Task views & nested tags (proposal): `docs/TASKS-TAGS.md`
 - External capture URI (proposal): `docs/CAPTURE-URI.md`
 - External assistant contract (proposal, after engine E2): `docs/AGENT-CONTRACT.md`
+- Agent skill for OpenClaw / Hermes (proposal, S1 in `integrations/agent-skill/`): `docs/AGENT-SKILL.md`
 - Licensing & cross-vault access contract: `docs/ACCESS-CONTRACT.md`, `docs/PURCHASE-ACTIVATION.md`
 - Reporting metrics & semantics: `docs/REPORTING.md`
 - Native IME & multi-window acceptance: `docs/NATIVE-IME-ACCEPTANCE.md`

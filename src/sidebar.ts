@@ -11,7 +11,7 @@ import { AiPanel } from './ai-panel';
 import { writingStage } from './card-report-data';
 import { readKnowledgeRecord } from './knowledge-index';
 import { WorkbenchCards } from './workbench-cards';
-import { JOURNAL_LABELS, JOURNAL_PERIODS } from './periodic-notes';
+import { JOURNAL_LABELS, JOURNAL_PERIODS, JOURNAL_SHORT_LABELS } from './periodic-notes';
 import { sortTaskDisplay } from './task-display';
 import { renderTaskMetadata } from './task-row';
 import { InlineTaskDraft } from './inline-task-draft';
@@ -37,7 +37,6 @@ const KNOWLEDGE_TABS: Record<KnowledgeTab, string> = {
 const MORE_TABS: Record<MoreTab, string> = {
   pins: 'Pins', focus: 'Focus', habits: 'Habits', tools: 'File tools', databases: 'Your database views', assistant: 'AI'
 };
-const TODAY_PERIOD_LABELS = { daily: 'Day', weekly: 'Week', monthly: 'Month', quarterly: 'Qtr', yearly: 'Year' } as const;
 
 const BASES: { id: BaseId; label: string; icon: string }[] = [
   { id: 'notes', label: 'All notes', icon: 'files' },
@@ -655,6 +654,7 @@ export class TangrowSidebar extends ItemView {
     const browse = group('Browse');
     page(browse, 'pins', 'Pins and recent', 'pin');
     row(browse, 'report', 'Open report', 'chart-no-axes-combined', () => this.host.action('report'));
+    row(browse, 'tasks', 'Open tasks', 'list-checks', () => this.host.openTasks());
     page(browse, 'databases', MORE_TABS.databases, 'database', state.supportReady ? undefined : this.ui.t('Not set up'));
     const tools = group('Tools');
     page(tools, 'tools', 'File tools', 'wrench');
@@ -728,13 +728,13 @@ export class TangrowSidebar extends ItemView {
     hero.createDiv({ cls: 'tangrow-today-weekday', text: today.toLocaleDateString(language, { weekday: 'long' }) });
     const periods = header.createDiv({ cls: 'tangrow-today-periods', attr: { role: 'group', 'aria-label': this.ui.t('Periodic notes') } });
     for (const period of JOURNAL_PERIODS) {
-      const open = this.ui.button(periods, TODAY_PERIOD_LABELS[period], () => this.host.openPeriodicNote(period), { level: 'text', title: JOURNAL_LABELS[period] });
+      const open = this.ui.button(periods, JOURNAL_SHORT_LABELS[language][period], () => this.host.openPeriodicNote(period), { level: 'text', title: JOURNAL_LABELS[period] });
       open.dataset.tangrowAction = `today-journal-${period}`;
       open.setAttribute('aria-label', this.ui.t(JOURNAL_LABELS[period]));
     }
 
     const loop = content.createEl('section', { cls: 'tangrow-today-loop' });
-    this.ui.sectionHeading(loop, "Today's loop");
+    this.ui.sectionHeading(loop, 'Next steps');
     const row = (step: string, title: string, detail: string, open: () => void) => {
       const button = this.ui.userButton(loop, title, open, { cls: 'tangrow-loop-row' });
       const stepLabel = button.createSpan({ cls: 'tangrow-loop-step', text: this.ui.t(step) });

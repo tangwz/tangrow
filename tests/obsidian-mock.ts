@@ -352,7 +352,30 @@ export class Notice {
   constructor(text: string) { notices.push(text); }
 }
 export class Modal {}
-export class Menu {}
+export class Menu {
+  items: Array<{ title: string; click?: () => void }> = [];
+  addItem(build: (item: { setTitle(title: string): unknown; setIcon(icon: string): unknown; onClick(click: () => void): unknown }) => void): this {
+    const entry: { title: string; click?: () => void } = { title: '' };
+    const item = {
+      setTitle(title: string) { entry.title = title; return item; },
+      setIcon() { return item; },
+      onClick(click: () => void) { entry.click = click; return item; }
+    };
+    build(item);
+    this.items.push(entry);
+    return this;
+  }
+  showAtMouseEvent(): void {}
+  showAtPosition(): void {}
+}
+/** Frontmatter `tags` plus inline tags, as Obsidian reports them: each with a leading `#`. */
+export function getAllTags(cache: { tags?: Array<{ tag: string }>; frontmatter?: Record<string, unknown> } | null): string[] | null {
+  if (!cache) return null;
+  const raw = cache.frontmatter?.tags;
+  const front = (Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[\s,]+/) : [])
+    .filter((tag): tag is string => typeof tag === 'string' && tag.length > 0).map((tag) => tag.startsWith('#') ? tag : `#${tag}`);
+  return [...front, ...(cache.tags ?? []).map((entry) => entry.tag)];
+}
 export const MarkdownRenderer = { render: async (): Promise<void> => {} };
 export class MockView {
   containerEl = { toggleClass: (): void => {}, removeClass: (): void => {} };

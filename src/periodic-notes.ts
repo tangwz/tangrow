@@ -1,10 +1,15 @@
 import { dayKey, safeFolder } from './model';
-import type { Settings } from './types';
+import type { Locale, Settings } from './types';
 
 export const JOURNAL_PERIODS = ['daily', 'weekly', 'monthly', 'quarterly', 'yearly'] as const;
 export type JournalPeriod = typeof JOURNAL_PERIODS[number];
 export const JOURNAL_LABELS: Record<JournalPeriod, string> = {
   daily: 'Daily note', weekly: 'Weekly note', monthly: 'Monthly note', quarterly: 'Quarterly note', yearly: 'Yearly note'
+};
+/** Short period buttons on the Today page. Kept per locale because the shared dictionary already maps "Day" to a report column name. */
+export const JOURNAL_SHORT_LABELS: Record<Locale, Record<JournalPeriod, string>> = {
+  en: { daily: 'Day', weekly: 'Week', monthly: 'Month', quarterly: 'Qtr', yearly: 'Year' },
+  'zh-CN': { daily: '日', weekly: '周', monthly: '月', quarterly: '季', yearly: '年' }
 };
 
 type JournalPathSettings = Pick<Settings, 'journalFolder' | 'journalFormat' | 'journalFormats'>;

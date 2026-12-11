@@ -91,6 +91,8 @@ export function readSettings(value: unknown): Settings {
   if (typeof raw.aiEnabled === 'boolean') result.aiEnabled = raw.aiEnabled;
   if (typeof raw.showComingSoon === 'boolean') result.showComingSoon = raw.showComingSoon;
   if (typeof raw.prepareDailyReview === 'boolean') result.prepareDailyReview = raw.prepareDailyReview;
+  // Missing on first run: follow the interface language once. A saved value is kept when the language changes.
+  result.laterTag = readLaterTag(raw.laterTag) ?? (result.language === 'en' ? 'later' : '以后');
   if (typeof raw.externalCapture === 'boolean') result.externalCapture = raw.externalCapture;
   if (typeof raw.engineTrustedRuns === 'boolean') result.engineTrustedRuns = raw.engineTrustedRuns;
   if (Array.isArray(raw.enginePreviewedTasks)) {
@@ -163,6 +165,12 @@ export function readSettings(value: unknown): Settings {
     }).map(({ id, name }) => ({ id, name }));
   }
   return result;
+}
+
+export function readLaterTag(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const tag = value.trim().replace(/^#/, '');
+  return tag.length <= 80 && /^[\p{L}\p{M}\p{N}_-]+(?:\/[\p{L}\p{M}\p{N}_-]+)*$/u.test(tag) && !/^\d+$/.test(tag) ? tag : null;
 }
 
 export function readSession(value: unknown): FocusSession | null {

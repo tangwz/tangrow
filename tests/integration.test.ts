@@ -4350,7 +4350,7 @@ test('every registered command and editor menu item has a purchase-scope classif
     // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
     // Organizing commands are restricted too, and listed only while AI features are on.
     const organizing = ['ai-daily-review', 'ai-sort-inbox', 'ai-distill-note'];
-    assert.deepEqual([...commands.keys()].sort(), [...restricted, ...organizing, 'open-companion', 'open-engine-review', 'toggle-note-immersion'].sort());
+    assert.deepEqual([...commands.keys()].sort(), [...restricted, ...organizing, 'open-companion', 'open-engine-review', 'open-tasks', 'toggle-note-immersion'].sort());
     for (const id of organizing) assert.equal(commands.get(id)!.checkCallback!(true), false, id);
     // Note commands are only offered with an open note, locked or not.
     const open = new harness.MarkdownView();
@@ -4382,6 +4382,13 @@ test('every registered command and editor menu item has a purchase-scope classif
     assert.ok(exited);
     commands.get('open-companion')!.callback!();
     assert.equal(opened, ribbons + 1);
+    // The task view opens read-only without activation, so its command never prompts.
+    let tasksOpened = 0;
+    Object.assign(plugin, { openTasks: async () => { tasksOpened++; } });
+    const beforeTasks = shown;
+    commands.get('open-tasks')!.callback!();
+    assert.equal(tasksOpened, 1);
+    assert.equal(shown, beforeTasks);
     const prompts = shown;
     commands.get('open-engine-review')!.callback!();
     assert.equal(reviews, 1);
