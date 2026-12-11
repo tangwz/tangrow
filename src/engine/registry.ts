@@ -2,12 +2,16 @@
 // `buildProposal` enforces that declaration through validation, whatever the model returned.
 
 import type { EngineMessage, JsonSchema } from './providers/types';
+import type { RunReport } from './run-report';
 import type { Change, ChangeKind, ContextPlan, Proposal } from './types';
 import { validateChanges, type ValidationHost } from './validate';
 import { createWikiCompileTask } from './tasks/wiki-compile';
 
 /** `dev-echo` is a read-only test task registered only in owner and development builds. */
-export const TASK_IDS = ['daily-review', 'distill-cards', 'para-file', 'connect-card', 'wiki-compile', 'dev-echo'] as const;
+export const TASK_IDS = [
+  'daily-review', 'distill-cards', 'para-file', 'connect-card', 'wiki-compile',
+  'weekly-review', 'monthly-review', 'task-review', 'project-brief', 'project-plan', 'dev-echo'
+] as const;
 export type TaskId = (typeof TASK_IDS)[number];
 
 export interface EnginePrompt {
@@ -56,6 +60,11 @@ export interface TaskSpec<Output = unknown> {
    * Pure like `toChanges`; the runtime keeps only notes that refer to kept changes and context sources.
    */
   annotate?(output: Output, plan: ContextPlan, changes: readonly Change[]): ProposalNotes;
+  /**
+   * Read-only result of a task that answers instead of writing (docs/AI-ENGINE.md 8.6). Pure like `toChanges`; the
+   * runtime keeps only known sections, plain text and notes that were sent (`scopeReport`).
+   */
+  report?(output: Output, plan: ContextPlan): RunReport | null;
   /**
    * Links the task itself put into a change from the user's own material (a Journal template), by change id. They
    * are kept as written even when they point outside the context; links from the model are still checked.

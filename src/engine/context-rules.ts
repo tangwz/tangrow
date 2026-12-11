@@ -1,10 +1,11 @@
-// Context rules for the first E1a tasks (docs/AI-ENGINE.md 8.2 and 8.3). Context selection only:
+// Context rules for the organizing tasks (docs/AI-ENGINE.md section 8). Context selection only:
 // prompts, schemas and output mapping live with the task definitions.
 
-import { exclusionReason, folderExclusion, optedOut, selectContext, sectionText, type ContextDeps, type ContextSelection, type NoteRequest, type TargetRequest } from './context';
+import { exclusionReason, folderExclusion, optedOut, selectContext, sectionText, type ContextDeps, type ContextSelection, type LoadedNote, type NoteRequest, type TargetRequest } from './context';
 import { looksLikeInstructions } from './injection';
+import { TASK_TOKENS } from '../task-display';
 import type { ChangeKind } from './types';
-import { normalizePath } from './validate';
+import { normalizePath, resolveRelative } from './validate';
 
 function processed(fields: Record<string, unknown> | null): boolean {
   const value = fields?.tangrow_processed_at;
@@ -252,5 +253,327 @@ export async function dailyReviewContext(input: DailyReviewInput, deps: ContextD
     blocksSuffice: true,
     blocks: tasks.length || omittedSources.length ? [{ id: 'tasks', label: 'Open tasks due today or overdue', text: tasks.length ? `${tasks.join('\n')}${due.length > tasks.length ? `\n- … ${due.length - tasks.length} more` : ''}` : '',
       sources, omittedSources, sourceRevisions, ...(suspiciousSources.length ? { suspiciousSources } : {}) }] : []
+  }, deps);
+}
+
+// ---------------------------------------------------------------------------
+// Task lines (8.7–8.10): a note sent as some of its task lines only
+
+/**
+ * Role of a note sent as task lines only. Each such note is its own row in the send preview, so unchecking it (or an
+ * exclusion rule) keeps every one of its task lines out of the request.
+ */
+export const TASK_LINES_ROLE = 'task-lines';
+/** Task lines sent from one note. */
+export const TASK_LINES_PER_NOTE = 30;
+
+export interface TaskLine {
+  /** 1-based line number in the note body. */
+  line: number;
+  /** The checkbox character: ' ' or '/' open, 'x' done, anything else (e.g. '-' cancelled) neither. */
+  status: string;
+  /** Task text without the list marker and checkbox, comments removed. */
+  text: string;
+}
+
+const TASK_ITEM = /^[ \t]*(?:>[ \t]*)*(?:[-*+]|\d{1,9}[.)])[ \t]+\[(.)\][ \t]+(.*)$/u;
+
+/**
+ * The part of `line` outside HTML (`<!-- -->`) and Obsidian (`%% %%`) comments, given the comment open at its start.
+ * Returns the visible text and the comment still open at its end.
+ */
+function visiblePart(line: string, open: '<!--' | '%%' | null): { text: string; open: '<!--' | '%%' | null } {
+  let text = '';
+  let rest = line;
+  for (;;) {
+    if (open) {
+      const close = open === '<!--' ? '-->' : '%%';
+      const end = rest.indexOf(close);
+      if (end < 0) return { text, open };
+      rest = rest.slice(end + close.length);
+      text += ' ';
+      open = null;
+      continue;
+    }
+    // Outside a comment, code spans are literal text: `<!--` or `%%` inside backticks opens nothing.
+    const masked = rest.replace(/(`+)(?:(?!\1)[^`]|`(?!`))*?\1/gu, (span) => ' '.repeat(span.length));
+    const html = masked.indexOf('<!--');
+    const obsidian = masked.indexOf('%%');
+    if (html < 0 && obsidian < 0) return { text: text + rest, open: null };
+    const start = html >= 0 && (obsidian < 0 || html < obsidian) ? html : obsidian;
+    open = start === html ? '<!--' : '%%';
+    text += rest.slice(0, start);
+    rest = rest.slice(start + open.length);
+  }
+}
+
+/** Task list items outside code fences and comments (HTML or Obsidian `%%`, on one line or several), in document order. */
+export function taskLines(body: string): TaskLine[] {
+  const result: TaskLine[] = [];
+  let fence: string | null = null;
+  let comment: '<!--' | '%%' | null = null;
+  // Indented code (4+ columns after a blank line, outside a list) holds examples, not tasks; nested list items,
+  // indented under an open list, stay tasks.
+  let blankBefore = true;
+  let indentedCode = false;
+  let listOpen = false;
+  body.split(/\r?\n/u).forEach((raw, index) => {
+    if (comment === null && fence === null) {
+      if (!raw.trim()) { blankBefore = true; return; }
+      const indent = (/^[ \t]*/u.exec(raw)![0]).replace(/\t/gu, '    ').length;
+      const wasBlank = blankBefore;
+      blankBefore = false;
+      if (indent >= 4 && (indentedCode || (wasBlank && !listOpen))) { indentedCode = true; return; }
+      indentedCode = false;
+      if (/^[ \t]*(?:>[ \t]?)*[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/u.test(raw)) listOpen = true;
+      else if (indent === 0) listOpen = false;
+    }
+    if (comment === null) {
+      // Fences inside blockquotes and list items count too: their container prefix is skipped first.
+      const marker = /^[ \t]*(?:>[ \t]?)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})/u.exec(raw);
+      if (fence !== null) {
+        if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = null;
+        return;
+      }
+      if (marker) { fence = marker[1]!; return; }
+    }
+    const startsInComment = comment !== null;
+    const visible = visiblePart(raw, comment);
+    comment = visible.open;
+    // A line that begins inside a comment is not a list item even if visible text follows the comment's end.
+    if (startsInComment) return;
+    const match = TASK_ITEM.exec(visible.text);
+    if (!match) return;
+    const text = match[2]!.replace(/\s+/gu, ' ').trim();
+    if (text) result.push({ line: index + 1, status: match[1]!, text });
+  });
+  return result;
+}
+
+export function openTask(line: Pick<TaskLine, 'status'>): boolean { return line.status === ' ' || line.status === '/'; }
+export function doneTask(line: Pick<TaskLine, 'status'>): boolean { return line.status === 'x' || line.status === 'X'; }
+
+/**
+ * The `📅` due date or `✅` done date written in a task line (Tasks plugin format), as `YYYY-MM-DD`. It uses the
+ * task index's tokenizer, so a date inside inline code or a link is literal text, and the last marker wins, as in
+ * `parseTaskDisplay()`: selection and the task index agree on a task's dates.
+ */
+export function taskDate(text: string, marker: 'due' | 'done'): string | null {
+  const emoji = marker === 'due' ? '📅' : '✅';
+  let date: string | null = null;
+  for (const { groups } of text.matchAll(TASK_TOKENS)) if (groups?.dateMarker === emoji && groups.date) date = groups.date;
+  return date;
+}
+
+function checkbox(line: TaskLine): string { return `- [${line.status}] ${line.text}`; }
+
+/**
+ * A note sent as the task lines `format` keeps, capped; extraction runs on the content read for this selection. A
+ * note with no matching lines is left out. It is one row in the send preview, so unchecking it sends none of its lines.
+ */
+function taskLinesRequest(path: string, priority: number, format: (note: LoadedNote) => string): NoteRequest {
+  return { path: normalizePath(path), role: TASK_LINES_ROLE, priority, send: 'section', extractSection: format, skipEmpty: true };
+}
+
+function capLines(lines: readonly string[], limit = TASK_LINES_PER_NOTE): string {
+  const shown = lines.slice(0, limit);
+  return `${shown.join('\n')}${lines.length > shown.length ? `\n- … ${lines.length - shown.length} more` : ''}`;
+}
+
+// ---------------------------------------------------------------------------
+// weekly-review, monthly-review (8.7)
+
+export type ReviewPeriod = 'weekly' | 'monthly';
+
+export interface PeriodicReviewInput {
+  taskVersion: number;
+  period: ReviewPeriod;
+  /** First and last day of the period and today, `YYYY-MM-DD`. */
+  start: string;
+  end: string;
+  today: string;
+  /** Display title of the period, e.g. `2026-W50` or `2026-12`. */
+  title: string;
+  /** This period's periodic note; `exists: false` when the review would create it. */
+  note: { path: string; exists: boolean };
+  /** The previous period's note, when it exists. */
+  previous: string | null;
+  /** Daily Journals of the period that exist, newest first. */
+  journals: readonly string[];
+  /** Captures and cards created in the period, newest first. */
+  captures: readonly string[];
+  cards: readonly string[];
+  /** Notes with open tasks or tasks marked done, task overview first. */
+  taskNotes: readonly string[];
+}
+
+/** Task-note candidates read per place in the note limit, so notes with nothing for the period can be passed over. */
+export const TASK_NOTE_CANDIDATE_FACTOR = 4;
+
+export const PERIODIC_LIMITS = {
+  weekly: { journalChars: null, captures: 20, cards: 12, taskNotes: 30 },
+  monthly: { journalChars: 600, captures: 20, cards: 12, taskNotes: 30 }
+} as const;
+
+/**
+ * The period's note in full, the period's daily Journals (full for a week, excerpts for a month), the previous
+ * period's note, new captures and cards as excerpts, and task lines that are due by the period's end or were done in
+ * it. Nothing is required; a period with no notes at all is `empty`.
+ */
+export async function periodicReviewContext(input: PeriodicReviewInput, deps: ContextDeps): Promise<ContextSelection> {
+  const limits = PERIODIC_LIMITS[input.period];
+  const note = normalizePath(input.note.path);
+  const notes: NoteRequest[] = [];
+  if (input.note.exists) notes.push({ path: note, role: 'period-note', priority: 95, send: 'full' });
+  input.journals.forEach((path, rank) => notes.push(limits.journalChars
+    ? { path, role: 'daily-journal', priority: 90 - rank * 0.01, send: 'excerpt', excerptChars: limits.journalChars }
+    : { path, role: 'daily-journal', priority: 90 - rank * 0.01, send: 'full' }));
+  if (input.previous) notes.push({ path: input.previous, role: 'previous-period-note', priority: 50, send: 'excerpt', excerptChars: 800 });
+  input.captures.slice(0, limits.captures).forEach((path, rank) => notes.push({ path, role: 'new-capture', priority: 60 - rank * 0.01, send: 'excerpt', excerptChars: 300 }));
+  input.cards.slice(0, limits.cards).forEach((path, rank) => notes.push({ path, role: 'new-card', priority: 55 - rank * 0.01, send: 'excerpt', excerptChars: 300 }));
+  // A note already sent in another role keeps that role: merging would replace its excerpt with task lines only.
+  const requested = new Set(notes.map((request) => normalizePath(request.path)));
+  // The review looks back from today (8.7): tasks due later in the period are not yet part of it.
+  const until = input.today < input.end ? input.today : input.end;
+  // The note limit counts only notes that have task lines for the period: candidates are read in rank order (a
+  // bounded number) and one with nothing to send does not use up a place.
+  let kept = 0;
+  input.taskNotes.filter((path) => !requested.has(normalizePath(path))).slice(0, limits.taskNotes * TASK_NOTE_CANDIDATE_FACTOR)
+    .forEach((path, rank) => notes.push(taskLinesRequest(path, 70 - rank * 0.01, (loaded) => {
+      if (kept >= limits.taskNotes) return '';
+      const text = capLines(taskLines(loaded.body).filter((line) => {
+        if (openTask(line)) { const due = taskDate(line.text, 'due'); return due !== null && due <= until; }
+        const done = doneTask(line) ? taskDate(line.text, 'done') : null;
+        return done !== null && done >= input.start && done <= until;
+      }).map(checkbox));
+      if (text) kept++;
+      return text;
+    })));
+  const folder = note.includes('/') ? note.slice(0, note.lastIndexOf('/')) : '';
+  return selectContext({
+    taskId: input.period === 'weekly' ? 'weekly-review' : 'monthly-review', taskVersion: input.taskVersion,
+    allowedChanges: input.note.exists ? ['append-section'] : ['create-note', 'append-section'],
+    createFolders: !input.note.exists && folder ? [folder] : [],
+    notes,
+    targets: input.note.exists ? [{ path: note, role: 'period-note' }] : [],
+    blocks: [{ id: 'period', label: 'Period', text: `${input.period === 'weekly' ? 'Week' : 'Month'} ${input.title}: ${input.start} to ${input.end}. Today is ${input.today}.` }]
+  }, deps);
+}
+
+// ---------------------------------------------------------------------------
+// task-review (8.8)
+
+export interface TaskReviewInput {
+  taskVersion: number;
+  today: string;
+  /** Notes with open tasks, task overview first; `modified` is the note's last edit day. */
+  notes: ReadonlyArray<{ path: string; modified: string | null }>;
+}
+
+export const TASK_REVIEW_NOTES = 40;
+/** Task lines sent in one task review, across all notes. */
+export const TASK_REVIEW_LINES = 300;
+
+/** Stable id of a task line in a task review: the note's place in the input and the line number. */
+export function taskLineId(note: number, line: number): string { return `t${note}-${line}`; }
+
+/**
+ * Each note with open tasks is sent as its open task lines only, every line tagged with its id, plus the note's
+ * last edit day. Nothing else of the note goes out.
+ */
+export async function taskReviewContext(input: TaskReviewInput, deps: ContextDeps): Promise<ContextSelection> {
+  // Notes are read in input order; each takes its lines from what is left of the shared allowance.
+  let left = TASK_REVIEW_LINES;
+  const notes = input.notes.slice(0, TASK_REVIEW_NOTES).map((entry, index) => taskLinesRequest(entry.path, 100 - index * 0.01, (loaded) => {
+    const lines = taskLines(loaded.body).filter(openTask).map((line) => `[${taskLineId(index + 1, line.line)}] ${checkbox(line)}`);
+    const limit = Math.min(TASK_LINES_PER_NOTE, left);
+    if (!lines.length || limit <= 0) return '';
+    left -= Math.min(lines.length, limit);
+    return `${entry.modified ? `(note last edited ${entry.modified})\n` : ''}${capLines(lines, limit)}`;
+  }));
+  return selectContext({
+    taskId: 'task-review', taskVersion: input.taskVersion, allowedChanges: [], createFolders: [], notes,
+    blocks: [{ id: 'today', label: 'Today', text: `Today is ${input.today}.` }]
+  }, deps);
+}
+
+/** Task ids and texts in the task-line notes that were sent: `[t3-12] - [ ] text`. */
+export function sentTaskLines(notes: ReadonlyArray<{ path: string; role: string; text: string }>): Map<string, { path: string; text: string }> {
+  const found = new Map<string, { path: string; text: string }>();
+  for (const note of notes) {
+    if (note.role !== TASK_LINES_ROLE) continue;
+    for (const match of note.text.matchAll(/^\[(t\d+-\d+)\] - \[.\] (.*)$/gmu)) found.set(match[1]!, { path: note.path, text: match[2]! });
+  }
+  return found;
+}
+
+// ---------------------------------------------------------------------------
+// project-brief, project-plan (8.9, 8.10)
+
+export interface ProjectInput {
+  taskId: 'project-brief' | 'project-plan';
+  taskVersion: number;
+  /** The project note; the run cannot go ahead without it. */
+  notePath: string;
+  /** Other notes in the project's folder or linked to it, newest first. */
+  members: readonly string[];
+  /** The task overview when it exists: its lines linking the project are sent, and plans add tasks there. */
+  overview: string | null;
+  /** Member notes sent as excerpts. Default 12. */
+  memberLimit?: number;
+  /**
+   * Where a link in the note at `from` points, as Obsidian resolves it (null when it resolves nowhere). Without it,
+   * a link matches by path suffix, so two projects with the same note name would both claim `[[Name]]`.
+   */
+  resolveLink?: (link: string, from: string) => string | null;
+}
+
+/**
+ * Whether a task line in the note at `from` links the note at `path`: a wikilink or Markdown link by full path,
+ * partial path or name, or a `./` / `../` path relative to `from`. With `resolve`, a non-relative link counts only
+ * when it resolves to `path`, as Obsidian would resolve it.
+ */
+export function linksTo(text: string, path: string, from = '', resolve?: (link: string, from: string) => string | null): boolean {
+  const bare = normalizePath(path).replace(/\.md$/iu, '').toLowerCase();
+  const matches = (target: string): boolean => {
+    let decoded = target;
+    try { decoded = decodeURIComponent(target); } catch { /* keep raw */ }
+    const link = decoded.split('#')[0]!.split('|')[0]!.trim();
+    if (/^\.\.?\//u.test(link)) {
+      const resolved = from ? resolveRelative(from, link) : null;
+      return resolved !== null && normalizePath(resolved).replace(/\.md$/iu, '').toLowerCase() === bare;
+    }
+    const wanted = normalizePath(link).replace(/\.md$/iu, '').toLowerCase();
+    if (wanted === '' || (bare !== wanted && !bare.endsWith(`/${wanted}`))) return false;
+    if (!resolve) return true;
+    const destination = resolve(link, from);
+    return destination !== null && normalizePath(destination).replace(/\.md$/iu, '').toLowerCase() === bare;
+  };
+  // Links inside code spans are literal text, as in the task workbench (parseTaskDisplay keeps code literal).
+  const visible = text.replace(/(`+)[^`\n]*?\1/gu, (span) => ' '.repeat(span.length));
+  for (const match of visible.matchAll(/\[\[([^\]]+)\]\]/gu)) if (matches(match[1]!)) return true;
+  for (const match of visible.matchAll(/\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/gu)) if (matches(match[1] ?? match[2]!)) return true;
+  return false;
+}
+
+/**
+ * The project note in full, other project notes as excerpts and the task overview's lines that link the project.
+ * A plan may add tasks to the overview (registered as a write target) or, without one, to the project note.
+ */
+export async function projectContext(input: ProjectInput, deps: ContextDeps): Promise<ContextSelection> {
+  const notePath = normalizePath(input.notePath);
+  const overview = input.overview ? normalizePath(input.overview) : null;
+  const notes: NoteRequest[] = [{ path: notePath, role: 'project-note', priority: 100, send: 'full', required: true }];
+  input.members.filter((path) => normalizePath(path) !== notePath && normalizePath(path) !== overview).slice(0, input.memberLimit ?? 12)
+    .forEach((path, rank) => notes.push({ path, role: 'project-member', priority: 80 - rank * 0.01, send: 'excerpt', excerptChars: 600 }));
+  if (overview) {
+    notes.push(taskLinesRequest(overview, 90, (loaded) => capLines(
+      taskLines(loaded.body).filter((line) => linksTo(line.text, notePath, loaded.path, input.resolveLink)).map(checkbox), 60)));
+  }
+  const plan = input.taskId === 'project-plan';
+  return selectContext({
+    taskId: input.taskId, taskVersion: input.taskVersion,
+    allowedChanges: plan ? ['add-task'] : [], createFolders: [], notes,
+    targets: plan && overview ? [{ path: overview, role: 'task-target' }] : []
   }, deps);
 }

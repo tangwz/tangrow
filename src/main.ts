@@ -41,7 +41,12 @@ import { ENGINE_REVIEW_VIEW_TYPE, TangrowEngineReview } from './engine/review-vi
 import { createEchoTask, selectEchoContext } from './engine/tasks/dev-echo';
 import { createDistillCardsTask, DISTILL_CARDS_BUDGET, DISTILL_CARDS_VERSION } from './engine/tasks/distill-cards';
 import { createParaFileTask, PARA_FILE_BUDGET, PARA_FILE_VERSION } from './engine/tasks/para-file';
-import { dailyReviewContext, distillCardsContext, paraFileContext, type DailyReviewInput, type ParaDestination, type ReviewTask } from './engine/context-rules';
+import { dailyReviewContext, distillCardsContext, paraFileContext, periodicReviewContext, projectContext, taskReviewContext, TASK_REVIEW_NOTES, type DailyReviewInput, type ParaDestination, type ReviewPeriod, type ReviewTask } from './engine/context-rules';
+import { createPeriodicReviewTask, PERIODIC_REVIEW_BUDGETS, PERIODIC_REVIEW_VERSION } from './engine/tasks/periodic-review';
+import { createTaskReviewTask, TASK_REVIEW_BUDGET, TASK_REVIEW_VERSION } from './engine/tasks/task-review';
+import { createProjectBriefTask, PROJECT_BRIEF_VERSION, PROJECT_TASK_BUDGET } from './engine/tasks/project-brief';
+import { createProjectPlanTask, PROJECT_PLAN_VERSION } from './engine/tasks/project-plan';
+import { READ_ONLY_TASKS } from './engine/actions';
 import { createDailyReviewTask, DAILY_REVIEW_BUDGET, DAILY_REVIEW_VERSION } from './engine/tasks/daily-review';
 import { connectCardContext, createConnectCardTask, CONNECT_CARD_BUDGET } from './engine/tasks/connect-card';
 import { AGENT_CONTRACT_PATH, agentContractPaths, buildAgentContract } from './engine/agent-contract';
@@ -90,9 +95,14 @@ import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerSt
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
 export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string } | { step: 'waiting' };
-export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review' | 'connect-card' | 'wiki-compile';
+export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review' | 'connect-card' | 'wiki-compile'
+  | 'weekly-review' | 'monthly-review' | 'task-review' | 'project-brief' | 'project-plan';
 /** The open note for a one-click task: its kind, and the selected passage with its section when there is one. */
-export interface NoteFocus extends OrganizeFocus { path: string; name: string; kind: string }
+export interface NoteFocus extends OrganizeFocus {
+  path: string; name: string; kind: string;
+  /** The project the note belongs to (its project note), for the project tasks (docs/AI-ENGINE.md 8.9, 8.10). */
+  project?: { path: string; name: string };
+}
 /** Narrows a distilling run to one section, or to a passage the user selected (with its section). */
 export interface OrganizeFocus { section?: string; focus?: string }
 export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null };
@@ -102,7 +112,11 @@ declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 const LOCAL_AGENT_KIT: LocalAgentKit | null = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true ? localAgentKit : null;
 if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
 
-const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong', 'connect-card': 'strong', 'wiki-compile': 'strong' };
+const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = {
+  'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong', 'connect-card': 'strong', 'wiki-compile': 'strong',
+  // Reviewing open tasks reads many short lines and sorts them, like filing; the others write or summarize.
+  'weekly-review': 'strong', 'monthly-review': 'strong', 'task-review': 'fast', 'project-brief': 'strong', 'project-plan': 'strong'
+};
 /** Vault-local marker of the day the review was last prepared on startup. */
 const PREPARED_REVIEW_KEY = 'tangrow-daily-review-prepared';
 /**
@@ -583,7 +597,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
 
   private registerCommands(): void {
     if (this.commandsRegistered) {
-      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-tasks', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'export-agent-contract', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'engine-wiki-compile', 'engine-wiki-pause', 'engine-dev-echo']) this.removeCommand(id);
+      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-tasks', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'export-agent-contract', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan', 'engine-wiki-compile', 'engine-wiki-pause', 'engine-dev-echo']) this.removeCommand(id);
     }
     this.registerAccessCommand({ id: 'open-companion', name: this.t('Open companion'), callback: () => { void this.openSidebar({ reveal: true }).catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'quick-add', name: this.t('Quick add'), callback: () => this.openQuickAdd() });
@@ -634,6 +648,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerAccessCommand({ id: 'ai-daily-review', name: this.t('Start today\'s review with AI'), checkCallback: organizing('daily-review', () => null) });
     this.registerAccessCommand({ id: 'ai-sort-inbox', name: this.t('Sort the inbox with AI'), checkCallback: organizing('para-file', () => null) });
     this.registerAccessCommand({ id: 'ai-distill-note', name: this.t('Distill cards from this note with AI'), checkCallback: organizing('distill-cards', () => this.activeMarkdown()?.path) });
+    this.registerAccessCommand({ id: 'ai-weekly-review', name: this.t('Write this week\'s review with AI'), checkCallback: organizing('weekly-review', () => null) });
+    this.registerAccessCommand({ id: 'ai-monthly-review', name: this.t('Write this month\'s review with AI'), checkCallback: organizing('monthly-review', () => null) });
+    this.registerAccessCommand({ id: 'ai-task-review', name: this.t('Review open tasks with AI'), checkCallback: organizing('task-review', () => null) });
+    const projectNote = (): string | undefined => {
+      const file = this.activeMarkdown();
+      return file && this.projectFor(file.path)?.notePath ? file.path : undefined;
+    };
+    this.registerAccessCommand({ id: 'ai-project-brief', name: this.t('Brief me on this project with AI'), checkCallback: organizing('project-brief', projectNote) });
+    this.registerAccessCommand({ id: 'ai-project-plan', name: this.t('Break this project down with AI'), checkCallback: organizing('project-plan', projectNote) });
     this.registerAccessCommand({ id: 'engine-wiki-compile', name: this.t('Compile Wiki'), callback: () => { void this.runWikiCompile().catch((error) => new Notice(this.error(error))); } });
     this.addCommand({ id: 'engine-wiki-pause', name: this.t('Pause Wiki compilation'), checkCallback: (checking) => {
       if (!this.wiki.running) return false;
@@ -1081,12 +1104,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const working: Record<OrganizeTaskId, string> = {
       'para-file': path ? 'Filing the capture…' : 'Sorting the inbox…', 'distill-cards': 'Distilling cards…',
       'daily-review': 'Drafting today\'s review…', 'connect-card': 'Finding card connections…',
-      'wiki-compile': 'Compiling the Wiki…'
+      'wiki-compile': 'Compiling the Wiki…', 'weekly-review': 'Drafting this week\'s review…', 'monthly-review': 'Drafting this month\'s review…',
+      'task-review': 'Reviewing open tasks…', 'project-brief': 'Briefing you on the project…', 'project-plan': 'Breaking the project down…'
     };
     const outcome = await this.organize(taskId, path, { ...target, onStep: (step) => { if (step.step === 'generating') new Notice(this.t(working[taskId])); } });
     if (outcome.state === 'cancelled') return false;
     if (!this.alive) return true;
-    if (outcome.state === 'empty') { new Notice(this.t('The model suggested no changes.')); return true; }
+    if (outcome.state === 'empty') { new Notice(this.t(READ_ONLY_TASKS.has(taskId) ? 'The model found nothing to report.' : 'The model suggested no changes.')); return true; }
     await this.openEngineReview(outcome.proposalId ?? undefined);
     return true;
   }
@@ -1110,6 +1134,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const run = taskId === 'daily-review' ? await this.prepareReviewRun()
       : taskId === 'para-file' ? await this.prepareFiling(path)
       : taskId === 'connect-card' ? this.prepareConnectCard(path)
+      : taskId === 'weekly-review' || taskId === 'monthly-review' ? await this.preparePeriodicReview(taskId === 'weekly-review' ? 'weekly' : 'monthly')
+      : taskId === 'task-review' ? this.prepareTaskReview()
+      : taskId === 'project-brief' || taskId === 'project-plan' ? this.prepareProject(taskId, path)
       : await this.prepareDistill(path, options);
     const service = this.serviceLabel(config);
     let selection: ContextSelection | null;
@@ -1124,10 +1151,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     } catch (error) {
       if (!(error instanceof ContextError)) throw error;
       if (error.code === 'source-excluded') throw new Error('This note is excluded from AI features.');
-      if (error.code === 'source-missing' && taskId === 'connect-card') throw new Error('The note no longer exists.');
+      if (error.code === 'source-missing' && (taskId === 'connect-card' || taskId === 'project-brief' || taskId === 'project-plan')) throw new Error('The note no longer exists.');
       if (error.code === 'index-not-ready') throw new Error('The note index is still loading. Try again in a moment.');
       if (error.code === 'section-missing') throw new Error('The selected passage is no longer in this note.');
-      if (error.code === 'empty') throw new Error(taskId === 'connect-card' ? 'No related cards or hubs are available for this card.' : 'There is nothing to send for this task yet.');
+      if (error.code === 'empty') {
+        throw new Error(taskId === 'connect-card' ? 'No related cards or hubs are available for this card.'
+          : taskId === 'task-review' ? 'There are no open tasks to review.'
+          : taskId === 'weekly-review' || taskId === 'monthly-review' ? 'There is nothing to review for this period yet.'
+          : 'There is nothing to send for this task yet.');
+      }
       if (error.code === 'over-budget') {
         new Notice(this.t('The note data is too large for this run: about {needed} tokens, limit {available}.',
           { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
@@ -1290,6 +1322,143 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     };
   }
   /**
+   * Weekly or monthly review (8.7): the period's notes, captures, cards and task lines; writes only into this period's
+   * note, proposing to create it (from the period's template) when it does not exist yet.
+   */
+  private async preparePeriodicReview(period: ReviewPeriod): Promise<PreparedRun> {
+    const today = dayKey();
+    const format = (value: Date, pattern: string): string => dateTime(value).format(pattern);
+    const interval = journalInterval(period, today);
+    const note = journalPath(this.settings, period, today, format);
+    const existing = this.app.vault.getAbstractFileByPath(note);
+    if (existing && !(existing instanceof TFile)) throw new Error('The journal path is occupied by a folder.');
+    // The engine creates notes only inside a folder; a periodic note at the vault root has to exist already.
+    if (!existing && !note.includes('/')) throw new Error('Open this period\'s note in Tangrow first.');
+    const create = existing ? null : await this.newJournal(today, period);
+    const startMs = new Date(`${interval.start}T00:00:00`).getTime();
+    const previousKey = dayKey(startMs - 43_200_000);
+    const previousPath = journalPath(this.settings, period, previousKey, format);
+    const journals: string[] = [];
+    for (let at = new Date(`${today}T12:00:00`).getTime(); dayKey(at) >= interval.start; at -= 86_400_000) {
+      const path = journalPath(this.settings, 'daily', dayKey(at), format);
+      if (path !== note && this.app.vault.getAbstractFileByPath(path) instanceof TFile) journals.push(path);
+    }
+    const state = this.snapshot();
+    // Notes excluded from AI are dropped before the capture and card limits, so they do not crowd out the rest.
+    const allowed = this.aiAllowed();
+    const captures = state.captures.filter((capture) => capture.created >= startMs).sort((a, b) => b.created - a.created).map((capture) => capture.path).filter(allowed);
+    const index = this.knowledge.ready();
+    const cards = index.ready ? index.byKind('card').map((path) => ({ path, created: parseNoteTimestamp(index.get(path)?.fields?.created) }))
+      .filter((card): card is { path: string; created: number } => card.created !== null && card.created >= startMs)
+      .sort((a, b) => b.created - a.created).map((card) => card.path).filter(allowed) : [];
+    const input = {
+      taskVersion: PERIODIC_REVIEW_VERSION, period, start: interval.start, end: interval.end, today, title: interval.title,
+      note: { path: note, exists: Boolean(existing) },
+      previous: previousPath !== note && this.app.vault.getAbstractFileByPath(previousPath) instanceof TFile ? previousPath : null,
+      // Paths and the period stay the calendar ones; tasks are looked at only up to today (8.7).
+      journals, captures, cards, taskNotes: this.taskNotePaths({ dueBy: today < interval.end ? today : interval.end, doneSince: startMs })
+    };
+    return {
+      select: (deps) => periodicReviewContext(input, { ...deps, budget: PERIODIC_REVIEW_BUDGETS[period] }),
+      task: (common) => createPeriodicReviewTask({ period, selection: common.selection, note: { path: note, create }, locale: common.locale }) as TaskSpec,
+      // The review's own periodic note ranks like today's Journal for the daily review (low risk).
+      todayJournal: note
+    };
+  }
+  /**
+   * Notes with open tasks (from the task index), the task overview first, then by how many tasks they hold. For a
+   * periodic review only open tasks due by `dueBy` count, plus checked tasks in notes edited since `doneSince` (a task
+   * marked done in the period changed its note); the context sends only the lines that fall in the period.
+   */
+  private taskNotePaths(period?: { dueBy: string; doneSince: number }): string[] {
+    const counts = new Map<string, number>();
+    for (const task of this.snapshot().tasks) {
+      if (task.done) continue;
+      // A label still being read may hold a due date; the context reads the note and keeps only the lines in the period.
+      const due = period && !task.labelPending ? parseTaskDisplay(task.text).due : null;
+      if (period && !task.labelPending && (!due || due.toISOString().slice(0, 10) > period.dueBy)) continue;
+      counts.set(task.path, (counts.get(task.path) ?? 0) + 1);
+    }
+    if (period) {
+      for (const file of this.app.vault.getMarkdownFiles()) {
+        if (file.stat.mtime < period.doneSince) continue;
+        const checked = (this.app.metadataCache.getFileCache(file)?.listItems ?? []).filter((item) => item.task === 'x' || item.task === 'X').length;
+        if (checked) counts.set(file.path, (counts.get(file.path) ?? 0) + checked);
+      }
+    }
+    // Notes excluded from AI are dropped here, so they do not use up the note limit of the run.
+    const allowed = this.aiAllowed();
+    for (const path of [...counts.keys()]) if (!allowed(path)) counts.delete(path);
+    const overview = this.settings.taskOverviewPath;
+    return [...counts.keys()].sort((a, b) => Number(b === overview) - Number(a === overview) || counts.get(b)! - counts.get(a)! || a.localeCompare(b));
+  }
+  /** Whether a note may be sent to the model, by folder exclusions and its own `tangrow_ai` opt-out. */
+  private aiAllowed(): (path: string) => boolean {
+    const exclusions = this.engineExclusions();
+    return (path) => {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      return exclusionReason(path, file instanceof TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter : null, exclusions) === null;
+    };
+  }
+  /** Review open tasks (8.8): each note with open tasks sends only those lines and its last edit day. */
+  private prepareTaskReview(): PreparedRun {
+    const paths = this.taskNotePaths().slice(0, TASK_REVIEW_NOTES);
+    if (!paths.length) throw new Error('There are no open tasks to review.');
+    const notes = paths.map((path) => {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      return { path, modified: file instanceof TFile ? dayKey(file.stat.mtime) : null };
+    });
+    const input = { taskVersion: TASK_REVIEW_VERSION, today: dayKey(), notes };
+    return {
+      select: (deps) => taskReviewContext(input, { ...deps, budget: TASK_REVIEW_BUDGET }),
+      task: ({ selection }) => createTaskReviewTask({ selection }) as TaskSpec
+    };
+  }
+  /** The project a note belongs to: its project note, a note in its folder, or a note linked to it with `tangrow_project`. */
+  projectFor(path: string): WorkbenchProject | null {
+    const projects = this.workbenchProjects();
+    return projects.find((project) => project.notePath === path)
+      ?? projects.find((project) => [...project.notes, ...project.linkedCaptures, ...project.references].some((note) => note.path === path))
+      ?? projects.find((project) => inFolder(path, project.path))
+      ?? null;
+  }
+  /** Project brief or plan (8.9, 8.10) for the project the note at `path` belongs to. */
+  private prepareProject(taskId: 'project-brief' | 'project-plan', path: string | null): PreparedRun {
+    if (!path) throw new Error('Open a note in a project first.');
+    const file = this.markdownFile(path);
+    const project = this.projectFor(file.path);
+    if (!project) throw new Error('This note does not belong to a project.');
+    const notePath = project.notePath;
+    if (!notePath) throw new Error('This project has no project note.');
+    const overviewFile = this.app.vault.getAbstractFileByPath(this.settings.taskOverviewPath);
+    const overview = overviewFile instanceof TFile && overviewFile.extension === 'md' ? overviewFile.path : null;
+    // Captures linked with `tangrow_project`, and cards or source material kept in the project folder without a
+    // link, are project material too and may hold the latest decisions and tasks.
+    const listed = new Set([...project.notes, ...project.linkedCaptures, ...project.references].map((note) => note.path));
+    const contained = this.app.vault.getMarkdownFiles().filter((note) => note.path !== notePath && !listed.has(note.path) && inFolder(note.path, project.path)
+      && !inFolder(note.path, this.settings.archiveFolder) && !inFolder(note.path, this.settings.supportFolder))
+      .map((note) => ({ path: note.path, modified: note.stat.mtime }));
+    // Linked cards and material are sorted with the rest, so a recent decision in one is not cut by the member limit.
+    const modified = (path: string): number => {
+      const note = this.app.vault.getAbstractFileByPath(path);
+      return note instanceof TFile ? note.stat.mtime : 0;
+    };
+    const references = project.references.map((note) => ({ path: note.path, modified: modified(note.path) }));
+    // Members excluded from AI are dropped before the member limit, so they do not crowd out the ones that can be sent.
+    const allowed = this.aiAllowed();
+    const members = [...project.notes, ...project.linkedCaptures, ...contained, ...references].sort((a, b) => b.modified - a.modified)
+      .map((note) => note.path).filter(allowed);
+    const input = {
+      taskId, taskVersion: taskId === 'project-brief' ? PROJECT_BRIEF_VERSION : PROJECT_PLAN_VERSION, notePath, members: [...new Set(members)], overview,
+      resolveLink: (link: string, from: string) => this.app.metadataCache.getFirstLinkpathDest(link, from)?.path ?? null
+    };
+    return {
+      select: (deps) => projectContext(input, { ...deps, budget: PROJECT_TASK_BUDGET }),
+      task: ({ selection }) => (taskId === 'project-brief' ? createProjectBriefTask({ selection })
+        : createProjectPlanTask({ selection, project: { path: notePath, name: project.name }, overview })) as TaskSpec
+    };
+  }
+  /**
    * "Prepare today's review" (docs/AI-ENGINE.md 8.1): once a day, on the first start after the vault is indexed,
    * drafts the review proposal. It only generates; the send preview still shows unless the user trusts the task.
    */
@@ -1309,11 +1478,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const ref = metadata.on('resolved', () => { metadata.offref(ref); start(); });
     this.registerEvent(ref);
   }
-  /** Properties and body for a daily Journal that does not exist yet, from the user's template when one is set. */
-  private async newJournal(day: string): Promise<{ fields: Record<string, unknown>; body: string }> {
-    const interval = journalInterval('daily', day);
+  /** Properties and body for a periodic note that does not exist yet, from the user's template when one is set. */
+  private async newJournal(day: string, period: JournalPeriod = 'daily'): Promise<{ fields: Record<string, unknown>; body: string }> {
+    const interval = journalInterval(period, day);
     let content = defaultJournal(interval);
-    const templatePath = this.settings.journalTemplates.daily;
+    const templatePath = this.settings.journalTemplates[period];
     if (templatePath) {
       const template = this.app.vault.getAbstractFileByPath(templatePath);
       if (template instanceof TFile && template.extension === 'md') content = journalTemplate(await this.app.vault.read(template), interval);
@@ -1797,11 +1966,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const file = view instanceof FileView ? view.file : null;
     if (!file || file.extension !== 'md') return null;
     const kind = String(this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind ?? '');
+    const owner = this.projectFor(file.path);
+    const project = owner?.notePath ? { project: { path: owner.notePath, name: owner.name } } : {};
     const editor = view instanceof MarkdownView && view.getMode() === 'source' ? view.editor : null;
     const focus = editor?.getSelection().trim() ?? '';
-    if (!editor || !focus) return { path: file.path, name: file.basename, kind };
+    if (!editor || !focus) return { path: file.path, name: file.basename, kind, ...project };
     const heading = this.headingAbove(file, editor.getCursor('from').line);
-    return { path: file.path, name: file.basename, kind, focus, ...(heading ? { section: heading.heading } : {}) };
+    return { path: file.path, name: file.basename, kind, focus, ...(heading ? { section: heading.heading } : {}), ...project };
   }
   private activeMarkdown(origin?: WorkspaceLeaf): TFile | null {
     const file = this.activeFile(origin);

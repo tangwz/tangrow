@@ -1099,6 +1099,13 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-proposal-actions, .tangrow-ai-followups { display: flex; flex-wrap: wrap; gap: 6px; }
 .tangrow-ai-proposal-actions .tangrow-button, .tangrow-ai-followups .tangrow-button, .tangrow-ai-applied .tangrow-button { min-height: 28px; padding: 4px 8px; font-size: var(--font-ui-smaller); }
 .tangrow-ai-note { margin: 0; font-size: var(--font-ui-smaller); }
+.tangrow-ai-report { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tangrow-ai-report-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding-left: 18px; }
+.tangrow-ai-report-item { min-width: 0; }
+.tangrow-ai-report-text { font-size: var(--font-ui-small); overflow-wrap: anywhere; }
+.tangrow-ai-report-notes { display: flex; flex-wrap: wrap; gap: 2px 6px; min-width: 0; }
+.tangrow-ai-report-notes .tangrow-button { min-height: 24px; padding: 2px 4px; font-size: var(--font-ui-smaller); }
+.tangrow-ai-report-notes .tangrow-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
 .tangrow-ai-composer {
   /* Sticky stops at the sidebar's bottom padding; the shadow fills that strip so the feed does not show under it. */
   box-shadow: 0 max(var(--safe-area-inset-bottom, 0px), calc(16px + var(--status-bar-scroll-padding, var(--tangrow-status-bar-height, 0px)))) 0 0 var(--background-primary);
@@ -2021,6 +2028,8 @@ button.tangrow-tag-tree-label {
 .tangrow-engine-path { min-width: 0; overflow-wrap: anywhere; font-family: var(--font-monospace); font-size: 11px; }
 .tangrow-engine-target > .tangrow-button, .tangrow-engine-sources > .tangrow-button { min-height: 0; padding: 0 2px; font-size: 11px; color: var(--text-accent); text-align: start; }
 .tangrow-engine-reason { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-normal); overflow-wrap: anywhere; }
+.tangrow-engine-report-heading { margin: 8px 0 4px; font-size: var(--font-ui-small); font-weight: var(--font-semibold); color: var(--text-muted); }
+.tangrow-engine-report-text { margin: 0; font-size: var(--font-ui-small); line-height: 1.5; color: var(--text-normal); overflow-wrap: anywhere; }
 .tangrow-engine-needs, .tangrow-engine-where { font-size: 11px; color: var(--text-muted); }
 .tangrow-engine-diff { margin: 0; max-height: 220px; overflow: auto; padding: 6px 8px; border-radius: var(--radius-s); background: var(--background-secondary); font-family: var(--font-monospace); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .tangrow-engine-diff-context { color: var(--text-faint); }

@@ -1,6 +1,6 @@
 import { MarkdownRenderer, Notice, Scope, type ItemView, type KeymapEventHandler } from 'obsidian';
 import { CLAUDIAN_ID, WORKFLOWS, type Workflow } from './claudian';
-import { ORGANIZE_ACTIONS, remainingWorkflows, type OrganizeAction } from './engine/actions';
+import { ORGANIZE_ACTIONS, READ_ONLY_TASKS, remainingWorkflows, type OrganizeAction } from './engine/actions';
 import { describeError } from './i18n';
 import type { CaptureSummary, NoteSummary, SidebarHost } from './types';
 import type { NoteFocus, OrganizeFocus, OrganizeTaskId } from './main';
@@ -8,6 +8,7 @@ import { SidebarUI, icon } from './ui';
 import { CHANGE_KIND_LABELS, TASK_LABELS } from './engine/review-view';
 import { initialSelection, reviewItems, selectionScale, toggleSelection, type ReviewItem } from './engine/review-model';
 import type { StoredProposal } from './engine/runs';
+import { REPORT_SECTION_LABELS, reportMarkdown } from './engine/run-report';
 import { monthlyUsageLabel } from './engine/usage-display';
 
 type TaskId = OrganizeTaskId;
@@ -228,7 +229,10 @@ export class AiPanel {
     if (run.state === 'cancelled') { line('✕', this.t('Cancelled. Nothing was sent.'), 'muted'); return; }
     if (run.state === 'stopped') { line('✕', this.t('Stopped. Nothing was written.'), 'muted'); return; }
     if (run.state === 'error') { line('✕', run.error ?? this.t('Tangrow could not complete this action.'), 'error'); return; }
-    if (run.state === 'empty') { line('✓', this.t('Done{took} · the model suggested no changes', { took }), 'done'); return; }
+    if (run.state === 'empty') {
+      line('✓', this.t(READ_ONLY_TASKS.has(run.task) ? 'Done{took} · the model found nothing to report' : 'Done{took} · the model suggested no changes', { took }), 'done');
+      return;
+    }
     line('✓', this.t('Done{took}', { took }), 'done');
     if (run.proposalId) this.renderProposal(block, run);
   }
@@ -254,6 +258,7 @@ export class AiPanel {
       if (run.state === 'proposal') this.ui.paragraph(box, 'This proposal was handled elsewhere.');
       return;
     }
+    if (stored.report) this.renderReport(box, stored);
     const open = stored.proposal.changes.length > 0;
     if (open) this.renderChanges(box, run, stored);
     if (stored.followUps?.length) {
@@ -263,6 +268,38 @@ export class AiPanel {
           () => this.start(followUp.task, followUp.path, noteName(followUp.path), id), { icon: 'arrow-right', level: 'text', disabled: Boolean(this.active) || engine.expired(stored) });
       }
     }
+  }
+
+  /**
+   * A read-only result (docs/AI-ENGINE.md 8.6): sections of plain-text items, each with the notes it rests on.
+   * Nothing to apply; it can be copied as Markdown or dismissed.
+   */
+  private renderReport(box: HTMLElement, stored: StoredProposal): void {
+    const report = stored.report!;
+    const result = box.createDiv({ cls: 'tangrow-ai-report' });
+    for (const section of report.sections) {
+      result.createDiv({ cls: 'tangrow-ai-group', text: this.t(REPORT_SECTION_LABELS[section.id]) });
+      const list = result.createEl('ul', { cls: 'tangrow-ai-report-list' });
+      for (const item of section.items) {
+        const row = list.createEl('li', { cls: 'tangrow-ai-report-item' });
+        row.createDiv({ cls: 'tangrow-ai-report-text', text: item.text });
+        if (item.reason) row.createDiv({ cls: 'tangrow-ai-change-reason', text: item.reason });
+        if (!item.notes.length) continue;
+        const notes = row.createDiv({ cls: 'tangrow-ai-report-notes' });
+        for (const path of item.notes) {
+          this.ui.userButton(notes, noteName(path), () => this.host.openNote(path), { level: 'text', icon: 'file-text', cls: 'tangrow-ai-report-note', title: path });
+        }
+      }
+    }
+    const engine = this.host.engine;
+    const actions = box.createDiv({ cls: 'tangrow-ai-proposal-actions' });
+    this.ui.button(actions, 'Copy as Markdown', async () => {
+      const title = this.t(TASK_LABELS[stored.proposal.taskId] ?? stored.proposal.taskId);
+      await navigator.clipboard.writeText(reportMarkdown(report, title, (source) => this.t(source)));
+      new Notice(this.t('Copied.'));
+    }, { level: 'text', icon: 'copy' });
+    this.ui.button(actions, 'Dismiss', async () => { await engine.dismiss(stored.proposal.id); this.renderFeed(); this.renderStatus(); }, { level: 'text', icon: 'x' });
+    this.ui.paragraph(box, 'Read-only: nothing in your notes was changed.', 'tangrow-muted tangrow-ai-note');
   }
 
   private renderChanges(box: HTMLElement, run: PanelRun, stored: StoredProposal): void {
@@ -360,14 +397,14 @@ export class AiPanel {
       if (!live && !this.host.settings.showComingSoon) continue;
       const target = this.actionTarget(action, note);
       const reason = !live ? 'Coming soon' : !ready ? 'Connect AI first'
-        : target ? '' : action.target === 'card' ? 'Open a card first' : 'Open a Markdown note first';
+        : target ? '' : action.target === 'card' ? 'Open a card first' : action.target === 'project' ? 'Open a note in a project first' : 'Open a Markdown note first';
       const hint = target?.focus ? this.t('Uses the selected text in {name}.', { name: target.name }) : this.t(action.hint);
       const detail = !reason && target?.path ? { text: target.label, title: target.path } : undefined;
       this.taskButton(engine, action.label, hint, action.icon, reason, busy, detail, () => {
         // The selection may have changed since the panel was drawn, so the target is read again on click.
         const now = this.actionTarget(action, this.host.noteFocus(this.view.leaf));
         if (!now) { this.renderTasks(); return; }
-        void this.start(action.task as TaskId, now.path, now.label, undefined, now.focus ? { focus: now.focus, ...(now.section ? { section: now.section } : {}) } : undefined);
+        void this.start(action.task as TaskId, now.path, action.target === 'project' ? now.name : now.label, undefined, now.focus ? { focus: now.focus, ...(now.section ? { section: now.section } : {}) } : undefined);
       });
     }
     const status = this.host.agentStatus();
@@ -392,6 +429,8 @@ export class AiPanel {
     // The run header already names the task; only the review adds what it covers.
     if (action.target === 'none') return { path: null, label: action.task === 'daily-review' ? this.t('Today') : '', name: '' };
     if (!note || (action.target === 'card' && note.kind !== 'card')) return null;
+    // Project tasks run on the open note's project; the button names the project, not the note.
+    if (action.target === 'project') return note.project ? { path: note.path, label: this.t('Project · {name}', { name: note.project.name }), name: note.project.name } : null;
     if (action.target === 'note' && note.focus) {
       return { path: note.path, label: this.t('{name} · selection', { name: note.name }), name: note.name, focus: note.focus, ...(note.section ? { section: note.section } : {}) };
     }

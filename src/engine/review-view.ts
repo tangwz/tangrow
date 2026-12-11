@@ -13,6 +13,7 @@ import type { EngineRuntime } from './runtime';
 import type { StoredChangeSet, StoredProposal } from './runs';
 import type { Change, ChangeKind, DropReason, EngineHost, PauseReason } from './types';
 import { monthlyUsageLabel, reportedCostLabel, runUsageLabel } from './usage-display';
+import { REPORT_SECTION_LABELS, reportMarkdown } from './run-report';
 
 export const ENGINE_REVIEW_VIEW_TYPE = 'tangrow-engine-review';
 
@@ -46,6 +47,11 @@ export const TASK_LABELS: Record<string, string> = {
   'connect-card': 'Connect card',
   external: 'External proposal',
   'wiki-compile': 'Wiki compile',
+  'weekly-review': 'Weekly review',
+  'monthly-review': 'Monthly review',
+  'task-review': 'Open task review',
+  'project-brief': 'Project brief',
+  'project-plan': 'Project plan',
   'dev-echo': 'Echo test'
 };
 
@@ -345,7 +351,9 @@ export class TangrowEngineReview extends ItemView {
     const scale = selectionScale(stored.proposal.changes, selected);
 
     const summary = root.createDiv({ cls: 'tangrow-engine-summary', attr: { 'aria-live': 'polite' } });
-    summary.createEl('strong', { cls: 'tangrow-engine-scale', text: this.ui.t('Create {created} · modify {modified}', { created: this.ui.number(scale.created), modified: this.ui.number(scale.modified) }) });
+    const readOnly = !!stored.report && !stored.proposal.changes.length;
+    summary.createEl('strong', { cls: 'tangrow-engine-scale', text: readOnly ? this.ui.t('Read-only result')
+      : this.ui.t('Create {created} · modify {modified}', { created: this.ui.number(scale.created), modified: this.ui.number(scale.modified) }) });
     const meta = summary.createDiv({ cls: 'tangrow-engine-meta' });
     meta.createSpan({ text: this.ui.t(TASK_LABELS[stored.proposal.taskId] ?? stored.proposal.taskId) });
     meta.createSpan({ text: new Date(stored.proposal.createdAt).toLocaleString(this.host.settings.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) });
@@ -358,7 +366,8 @@ export class TangrowEngineReview extends ItemView {
     }
     meta.createSpan({ cls: 'tangrow-engine-usage', text: monthlyUsageLabel(this.host.engine.usage(), t, number) });
 
-    if (expired) this.notice(root, 'clock', 'This proposal is more than 7 days old and has expired. Run the task again for a fresh one.');
+    if (expired && !readOnly) this.notice(root, 'clock', 'This proposal is more than 7 days old and has expired. Run the task again for a fresh one.');
+    if (expired && readOnly) this.notice(root, 'clock', 'This result is more than 7 days old. Run the task again for a current one.');
     if (items.some((item) => item.suspicious)) this.notice(root, 'shield-alert', 'A source contains text that looks like instructions to the model. Changes based on it start unchecked; check them yourself before applying.');
     if (this.stale.size) this.notice(root, 'file-warning', 'Some notes changed after this proposal was made. Changes to them will pause instead of overwriting.');
     if (locked) this.notice(root, 'lock', 'Activate Tangrow to apply proposals. Undo and recovery stay available.');
@@ -372,10 +381,19 @@ export class TangrowEngineReview extends ItemView {
       }
     }
 
+    if (stored.report) this.renderReport(root, stored);
     if (stored.followUps?.length) this.renderFollowUps(root, stored, expired);
     if (!items.length) {
       const footer = root.createDiv({ cls: 'tangrow-engine-footer' });
-      this.ui.button(footer, 'Dismiss proposal', () => this.dismiss(stored), { icon: 'x', level: 'text' });
+      if (stored.report) {
+        const report = stored.report;
+        this.ui.button(footer, 'Copy as Markdown', async () => {
+          const title = this.ui.t(TASK_LABELS[stored.proposal.taskId] ?? stored.proposal.taskId);
+          await navigator.clipboard.writeText(reportMarkdown(report, title, (source) => this.ui.t(source)));
+          new Notice(this.ui.t('Copied.'));
+        }, { icon: 'copy', level: 'primary' });
+      }
+      this.ui.button(footer, stored.report ? 'Dismiss result' : 'Dismiss proposal', () => this.dismiss(stored), { icon: 'x', level: 'text' });
       return;
     }
 
@@ -400,6 +418,24 @@ export class TangrowEngineReview extends ItemView {
     this.proposalId = null;
     this.editing = null;
     this.render();
+  }
+
+  /** A read-only result (docs/AI-ENGINE.md 8.6): shown as plain text with links to open the notes it rests on. */
+  private renderReport(root: HTMLElement, stored: StoredProposal): void {
+    const section = root.createDiv({ cls: 'tangrow-engine-group tangrow-engine-report' });
+    this.ui.sectionHeading(section, 'Result', 'Read-only: nothing in your notes was changed. Copy it into a note if you want to keep it.');
+    for (const group of stored.report?.sections ?? []) {
+      section.createEl('h4', { cls: 'tangrow-engine-report-heading', text: this.ui.t(REPORT_SECTION_LABELS[group.id]) });
+      const rows = section.createDiv({ attr: { role: 'list' } });
+      for (const item of group.items) {
+        const row = rows.createDiv({ cls: 'tangrow-engine-item', attr: { role: 'listitem' } });
+        row.createEl('p', { cls: 'tangrow-engine-report-text', text: item.text });
+        if (item.reason) row.createEl('p', { cls: 'tangrow-engine-reason', text: item.reason });
+        if (!item.notes.length) continue;
+        const notes = row.createDiv({ cls: 'tangrow-engine-sources' });
+        for (const path of item.notes) this.ui.userButton(notes, noteName(path), () => this.host.openNote(path), { level: 'text', cls: 'tangrow-engine-path', title: path });
+      }
+    }
   }
 
   /** Other tasks this run suggests starting; nothing runs until the user presses the button. */

@@ -33,7 +33,8 @@ export function normalizePath(path: string): string {
 }
 
 /** Resolves `./x` and `../x` against the folder of `from`; null when the link is not relative or escapes the vault. */
-function resolveRelative(from: string, linkpath: string): string | null {
+/** A `./` or `../` link path resolved against the folder of the note at `from`; null for other paths or above the vault root. */
+export function resolveRelative(from: string, linkpath: string): string | null {
   if (!/^\.\.?\//u.test(linkpath)) return null;
   const parts = from.split('/').slice(0, -1);
   for (const segment of linkpath.split('/')) {

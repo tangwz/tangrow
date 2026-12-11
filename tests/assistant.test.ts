@@ -55,6 +55,7 @@ interface TestPlugin extends MockPlugin {
   getAgentContract(): ReturnType<typeof import('../src/engine/agent-contract')['buildAgentContract']>;
   exportAgentContract(): Promise<string>;
   updateFolderSetting(key: import('../src/folders').FolderSettingKey, path: string): Promise<void>;
+  organize(task: string, path: string | null, options?: object): Promise<{ state: string; proposalId: string | null }>;
 }
 interface TestAiPanel {
   mount(container: Element): void;
@@ -772,7 +773,7 @@ test('installing skills writes each file once and leaves an existing skill uncha
   assert.deepEqual(app.vault.getFiles().map((file) => file.path).sort(), ['99-Tangrow/AGENTS.md', 'tangrow-agent-contract.json']);
 });
 
-test('Claudian workflows are one-click buttons; the inbox one is covered by the engine; a run is reported', async () => {
+test('Claudian workflows are one-click buttons; the ones the engine covers are hidden; a run is reported', async () => {
   const { plugin, app } = await loaded();
   const globals = globalThis as unknown as { window: { open?: (url: string) => void } };
   const opened: string[] = [];
@@ -781,8 +782,9 @@ test('Claudian workflows are one-click buttons; the inbox one is covered by the 
   const panel = new harness.AiPanel(plugin, {});
   panel.mount(root);
   const workflows = (): Element[] => root.byClass('tangrow-ai-task-grid')[1]!.querySelectorAll('button');
-  // Sorting the inbox runs on the engine (docs/AI-ENGINE.md 16.7); the other five workflows keep their buttons.
-  const listed = WORKFLOWS.filter((item) => item.id !== 'inbox');
+  // The inbox, weekly review, task review and both project workflows run on the engine (docs/AI-ENGINE.md 16.7);
+  // only connecting a note keeps its Claudian button.
+  const listed = WORKFLOWS.filter((item) => item.id === 'connect');
   assert.equal(workflows().length, listed.length);
   assert.ok(workflows().every((button) => button.disabled), 'without Claudian the buttons wait for it');
   assert.equal(root.querySelectorAll('button').some((button) => button.getAttribute('aria-label') === null && !button.attributes.has('type')), false);
@@ -791,15 +793,19 @@ test('Claudian workflows are one-click buttons; the inbox one is covered by the 
   const fake = withClaudian(app);
   panel.refresh();
   assert.deepEqual(workflows().map((button) => button.disabled), listed.map((item) => item.needsNote));
-  workflows()[listed.findIndex((item) => item.id === 'tasks')]!.dispatchEvent(new Event('click'));
+  app.workspace.setActiveFile(app.vault.seedFile('Ideas/Linked.md', '# Linked\n'));
+  panel.refresh();
+  assert.ok(workflows().every((button) => !button.disabled));
+  workflows()[0]!.dispatchEvent(new Event('click'));
   await flush();
   await flush();
   assert.equal(fake.sent.length, 1);
+  assert.ok(fake.sent[0]!.text?.includes('Ideas/Linked.md'));
   panel.refresh();
   assert.ok(workflows().every((button) => button.disabled));
   await endTurn(app, 'session-1');
   panel.refresh();
-  assert.equal(workflows().filter((button) => button.disabled).length, listed.filter((item) => item.needsNote).length);
+  assert.ok(workflows().every((button) => !button.disabled));
   panel.destroy();
 });
 
@@ -1108,7 +1114,7 @@ function texts(root: Element): string[] { return [root.textContent, ...root.chil
 function keyEvent(key: string, extra: Record<string, unknown> = {}): Event {
   return Object.assign(new Event('keydown', { cancelable: true }), { key, isComposing: false, keyCode: 0, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...extra });
 }
-function panelHost(options: { ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean } = {}) {
+function panelHost(options: { ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean; tasks?: string[]; project?: { path: string; name: string } } = {}) {
   const capture = { path: '00-Inbox/Idea.md', name: 'Idea', created: 2, processed: false };
   const older = { path: '00-Inbox/Old.md', name: 'Old', created: 1, processed: false };
   const changes = [
@@ -1127,8 +1133,9 @@ function panelHost(options: { ready?: boolean; note?: Record<string, string> | n
   const host = {
     app: {},
     settings: { language: 'en', aiEnabled: true, showComingSoon: options.comingSoon ?? false },
-    organizeTasks: () => new Set(['para-file', 'distill-cards', 'daily-review', 'wiki-compile']),
-    noteFocus: () => options.note === undefined ? { path: '00-Inbox/Idea.md', name: 'Idea', kind: 'capture' } : options.note,
+    organizeTasks: () => new Set(options.tasks ?? ['para-file', 'distill-cards', 'daily-review', 'wiki-compile']),
+    noteFocus: () => options.note === undefined ? { path: '00-Inbox/Idea.md', name: 'Idea', kind: 'capture' }
+      : options.note && options.project ? { ...options.note, project: options.project } : options.note,
     aiReady: () => options.ready ?? true,
     aiConnectionLabel: () => (options.ready ?? true) ? 'DeepSeek · deepseek-v4-pro' : null,
     snapshot: () => ({ active: { path: capture.path, name: capture.name }, captures: [capture, older] }),
@@ -1139,6 +1146,7 @@ function panelHost(options: { ready?: boolean; note?: Record<string, string> | n
     },
     captureText: async (text: string) => { calls.push(['capture', text]); return '00-Inbox/New capture.md'; },
     openEngineReview: async (id?: string) => { calls.push(['review', id]); },
+    openNote: async (path: string) => { calls.push(['open', path]); },
     openBase: async () => undefined,
     action: async (id: string) => { calls.push(['action', id]); },
     agentStatus: () => 'missing', agentRun: () => null, agentBusy: () => false,
@@ -1501,11 +1509,40 @@ test('one-click tasks stay visible, gather their own context and wait for what t
   {
     const { host } = panelHost({ ready: false, comingSoon: true });
     const { root, panel } = mountPanel(host);
-    assert.deepEqual(names(root), ['Sort the inbox', 'Distill cards', 'Today\'s review', 'Connect this card', 'Compile the topic wiki']);
+    assert.deepEqual(names(root), ['Sort the inbox', 'Distill cards', 'Today\'s review', 'Connect this card', 'Compile the topic wiki',
+      'This week\'s review', 'This month\'s review', 'Review open tasks', 'Brief me on this project', 'Break this project down']);
     assert.ok(tasks(root).every((button) => button.disabled));
     assert.deepEqual(tasks(root).map((button) => button.getAttribute('aria-label')!.split(' · ')[1]),
-      ['Connect AI first', 'Connect AI first', 'Connect AI first', 'Coming soon', 'Connect AI first']);
+      ['Connect AI first', 'Connect AI first', 'Connect AI first', 'Coming soon', 'Connect AI first',
+        'Coming soon', 'Coming soon', 'Coming soon', 'Coming soon', 'Coming soon']);
     panel.destroy();
+  }
+  // Project tasks run on the open note's project and name the project; a note outside any project leaves them waiting.
+  {
+    const all = ['para-file', 'distill-cards', 'daily-review', 'wiki-compile', 'weekly-review', 'monthly-review', 'task-review', 'project-brief', 'project-plan'];
+    const { host, calls } = panelHost({ note: { path: 'Notes/Loose.md', name: 'Loose', kind: '' }, tasks: all });
+    const { root, panel } = mountPanel(host);
+    assert.deepEqual(names(root), ['Sort the inbox', 'Distill cards', 'Today\'s review', 'Compile the topic wiki',
+      'This week\'s review', 'This month\'s review', 'Review open tasks', 'Brief me on this project', 'Break this project down']);
+    assert.equal(byLabel(root, 'Brief me on this project · Open a note in a project first')?.disabled, true);
+    assert.equal(byLabel(root, 'Break this project down · Open a note in a project first')?.disabled, true);
+    assert.equal(byLabel(root, 'Review open tasks · Finds stale and duplicate tasks and suggests what to do today. Changes nothing.')?.disabled, false);
+    byLabel(root, 'This week\'s review · Drafts a review of this week into your weekly note.')!.dispatchEvent(new Event('click'));
+    await flush();
+    await flush();
+    assert.deepEqual(calls[0], ['organize', 'weekly-review', null]);
+    panel.destroy();
+    const project = panelHost({ note: { path: '20-Project/Launch/Plan draft.md', name: 'Plan draft', kind: '' }, project: { path: '20-Project/Launch/Launch.md', name: 'Launch' }, tasks: all });
+    const mounted = mountPanel(project.host);
+    const brief = byLabel(mounted.root, 'Brief me on this project · Where the project of the open note stands, what is stuck, and the next steps. Changes nothing.')!;
+    assert.equal(brief.disabled, false);
+    assert.ok(texts(brief).includes('Project · Launch'));
+    brief.dispatchEvent(new Event('click'));
+    await flush();
+    await flush();
+    assert.deepEqual(project.calls[0], ['organize', 'project-brief', '20-Project/Launch/Plan draft.md']);
+    assert.ok(texts(mounted.root).includes('Project brief  @Launch'), texts(mounted.root).join(' | '));
+    mounted.panel.destroy();
   }
 });
 
@@ -1566,9 +1603,229 @@ test('the live card connection button previews and reviews a proposal for the op
 
 test('the action catalogue covers every Claudian workflow it replaces, and only while its task runs', async () => {
   const { ORGANIZE_ACTIONS, remainingWorkflows } = await import('../src/engine/actions');
-  assert.deepEqual(ORGANIZE_ACTIONS.map((action) => action.task), ['para-file', 'distill-cards', 'daily-review', 'connect-card', 'wiki-compile']);
+  assert.deepEqual(ORGANIZE_ACTIONS.map((action) => action.task), ['para-file', 'distill-cards', 'daily-review', 'connect-card', 'wiki-compile',
+    'weekly-review', 'monthly-review', 'task-review', 'project-brief', 'project-plan']);
   assert.deepEqual(remainingWorkflows(WORKFLOWS, new Set(['para-file', 'connect-card'])).map((item) => item.id), ['weekly', 'tasks', 'project-brief', 'project-plan', 'connect']);
+  assert.deepEqual(remainingWorkflows(WORKFLOWS, new Set(['para-file', 'weekly-review', 'task-review'])).map((item) => item.id), ['project-brief', 'project-plan', 'connect']);
+  // The monthly review replaces nothing: the weekly workflow stays until the weekly task runs.
+  assert.deepEqual(remainingWorkflows(WORKFLOWS, new Set(['monthly-review', 'project-brief', 'project-plan'])).map((item) => item.id), ['inbox', 'weekly', 'tasks', 'connect']);
+  const all = new Set(ORGANIZE_ACTIONS.map((action) => action.task));
+  assert.deepEqual(remainingWorkflows(WORKFLOWS, all).map((item) => item.id), ['connect']);
   assert.equal(remainingWorkflows(WORKFLOWS, new Set()).length, WORKFLOWS.length);
+  const { READ_ONLY_TASKS } = await import('../src/engine/actions');
+  assert.deepEqual([...READ_ONLY_TASKS].sort(), ['project-brief', 'task-review']);
+});
+
+// E5 organizing tasks through the real plugin (docs/AI-ENGINE.md 8.6–8.10) -----------------------------------------
+
+function localDay(offset = 0): string {
+  const at = new Date(Date.now() + offset * 86_400_000);
+  return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
+}
+/** Seeds a note and reports it changed, as Obsidian does once it indexes a new file. */
+function seed(app: MockApp, path: string, text: string): MockFile {
+  const file = app.vault.seedFile(path, text);
+  app.metadataCache.trigger('changed', file);
+  return file;
+}
+async function organizingPlugin(t: import('node:test').TestContext, omit: string[] = []) {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-e5-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const previews: string[][] = [];
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', function (this: { preview?: { notes: { path: string }[] } }) {
+    previews.push(this.preview?.notes.map((note) => note.path) ?? []);
+    return Promise.resolve<PreviewAnswer>({ send: true, omit: new Set(omit) });
+  });
+  const prompts: SentPrompt[] = [];
+  let reply: unknown = {};
+  useRunner(plugin, async (_config, prompt) => { prompts.push(prompt); return JSON.stringify(reply); });
+  return { plugin, app, prompts, previews, reply: (value: unknown) => { reply = value; } };
+}
+
+test('captures excluded from AI do not use up the weekly review\'s capture limit', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t);
+  const inbox = plugin.settings.inboxFolder;
+  const now = Date.now();
+  const stamp = (at: number) => new Date(at).toISOString();
+  for (let index = 1; index <= 22; index++) {
+    const file = app.vault.seedFile(`${inbox}/Quiet ${index}.md`, `---\ntangrow_kind: capture\ntangrow_ai: false\ncreated: ${stamp(now - index * 1000)}\n---\nPrivate ${index}.\n`);
+    file.stat.ctime = now - index * 1000;
+    app.metadataCache.trigger('changed', file);
+  }
+  const older = app.vault.seedFile(`${inbox}/Seeds.md`, `---\ntangrow_kind: capture\ncreated: ${stamp(now - 60_000)}\n---\nOrder bean seeds.\n`);
+  older.stat.ctime = now - 60_000;
+  app.metadataCache.trigger('changed', older);
+  reply({ review: '- Ordered seeds.', reason: 'From the captures.', confidence: 'high' });
+  await plugin.organize('weekly-review', null);
+  assert.ok(prompts[0]!.user.includes('Order bean seeds.'), 'the capture that can be sent is still sent');
+  assert.ok(!prompts[0]!.user.includes('Private 1.'));
+});
+
+test('the weekly review proposes to create a missing weekly note and never sends task lines of an unchecked note', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t, ['Notes/Errands.md']);
+  const overview = plugin.settings.taskOverviewPath;
+  seed(app, overview, `# Tasks\n\n- [ ] Send the flyers 📅 ${localDay()}\n- [ ] Someday maybe\n`);
+  seed(app, 'Notes/Errands.md', `# Errands\n\n- [ ] Secret errand 📅 ${localDay()}\n`);
+  reply({ review: '## Week\n- Sent the flyers.', reason: 'From the task lines.', confidence: 'high' });
+  const before = app.vault.getMarkdownFiles().length;
+  const outcome = await plugin.organize('weekly-review', null);
+  assert.equal(outcome.state, 'proposal');
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0]!.user.includes('Send the flyers'));
+  assert.ok(!prompts[0]!.user.includes('Someday maybe'), 'undated open tasks are not part of a week');
+  assert.ok(!prompts[0]!.user.includes('Secret errand'), 'an unchecked note sends none of its task lines');
+  const stored = plugin.engine.proposal(outcome.proposalId!)!;
+  const [note, review] = stored.proposal.changes;
+  assert.equal(note?.kind, 'create-note');
+  assert.ok(note!.target.startsWith(`${plugin.settings.journalFolder}/`), note!.target);
+  assert.deepEqual([review?.kind, review?.target, (review as { heading?: string }).heading, review?.requires], ['append-section', note!.target, 'Weekly review', [note!.id]]);
+  assert.equal(stored.todayJournal, note!.target);
+  assert.equal(app.vault.getMarkdownFiles().length, before, 'nothing is created before the user confirms');
+  // A reply with nothing to write keeps no proposal.
+  reply({ review: '' });
+  assert.deepEqual(await plugin.organize('weekly-review', null), { state: 'empty', proposalId: null });
+});
+
+test('reviewing open tasks keeps a read-only result, sends no lines of unchecked notes and reports an empty vault', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t, ['Notes/Private errands.md']);
+  await assert.rejects(plugin.organize('task-review', null), /There are no open tasks to review\./u);
+  const overview = plugin.settings.taskOverviewPath;
+  seed(app, overview, '# Tasks\n\nProse that never goes out.\n\n- [ ] Renew the passport\n- [x] Done\n');
+  seed(app, 'Notes/Private errands.md', '- [ ] Secret errand\n');
+  reply({ today: [{ tasks: ['t1-5'], reason: 'It takes ten minutes.' }], decide: [{ tasks: ['t2-1'], reason: 'Not sent.' }], drop: [] });
+  const outcome = await plugin.organize('task-review', null);
+  assert.equal(outcome.state, 'proposal');
+  assert.ok(prompts[0]!.user.includes('[t1-5] - [ ] Renew the passport'));
+  assert.ok(!prompts[0]!.user.includes('Prose that never goes out') && !prompts[0]!.user.includes('Secret errand'));
+  const stored = plugin.engine.proposal(outcome.proposalId!)!;
+  assert.deepEqual(stored.proposal.changes, []);
+  assert.deepEqual(stored.report, { sections: [{ id: 'today', items: [{ text: 'Renew the passport', reason: 'It takes ten minutes.', notes: [overview] }] }] });
+  assert.equal(plugin.engine.pendingCount(), 0, 'a result is not waiting for confirmation');
+  assert.equal(content(app, overview), '# Tasks\n\nProse that never goes out.\n\n- [ ] Renew the passport\n- [x] Done\n');
+});
+
+test('task notes excluded from AI do not use up the task review\'s note limit', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t);
+  plugin.settings.aiExcludedFolders = ['Private'];
+  for (let index = 1; index <= 45; index++) seed(app, `Private/Errands ${index}.md`, '- [ ] Secret one\n- [ ] Secret two\n');
+  seed(app, 'Notes/Garden.md', '- [ ] Water the beans\n');
+  reply({ today: [], decide: [], drop: [] });
+  const outcome = await plugin.organize('task-review', null);
+  assert.notEqual(outcome.state, 'cancelled');
+  assert.ok(prompts[0]!.user.includes('Water the beans'), 'the eligible note is reviewed');
+  assert.ok(!prompts[0]!.user.includes('Secret'));
+});
+
+test('project tasks run on the open note\'s project: a read-only brief and a plan that adds accepted tasks to the overview', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t);
+  const overview = plugin.settings.taskOverviewPath;
+  seed(app, '20-Project/Launch/Launch.md', '---\ntangrow_kind: project\n---\n# Launch\n\nGoal: ship the beta.\n');
+  const member = seed(app, '20-Project/Launch/Venue options.md', '# Venue options\n\nThe hall or the café.\n');
+  seed(app, overview, '# Tasks\n\n- [ ] Book the venue [[20-Project/Launch/Launch|Launch]]\n- [ ] Buy milk\n- [ ] Other launch party [[Launch]]\n');
+  seed(app, 'Notes/Loose.md', '# Loose\n');
+  // A capture linked to the project with tangrow_project, outside the project folder, is project material too.
+  const capture = seed(app, 'Inbox/Venue call.md', '---\ntangrow_kind: capture\ntangrow_project: "[[20-Project/Launch/Launch]]"\n---\nThe café can host 40 people.\n');
+  // A card kept in the project folder without a tangrow_project link is project material too.
+  seed(app, '20-Project/Launch/Hall card.md', '---\ntangrow_kind: card\n---\nThe hall needs a deposit by Friday.\n');
+  // Another project's note with the same name: its overview links must not reach this project.
+  seed(app, '20-Project/Other/Launch.md', '---\ntangrow_kind: project\n---\n# Launch\n');
+  // Like Obsidian: a full path, or a name that only one note has.
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => {
+    const exact = app.vault.getAbstractFileByPath(`${link.replace(/\.md$/u, '')}.md`) as MockFile | null;
+    if (exact) return exact;
+    const named = app.vault.getMarkdownFiles().filter((file) => file.basename === link);
+    return named.length === 1 ? named[0]! : null;
+  });
+  await assert.rejects(plugin.organize('project-brief', null), /Open a note in a project first\./u);
+  await assert.rejects(plugin.organize('project-brief', 'Notes/Loose.md'), /This note does not belong to a project\./u);
+  reply({ goal: [{ text: 'Ship the beta.', notes: ['20-Project/Launch/Launch.md'] }], status: [], stuck: [{ text: 'The venue is open.', notes: [member.path] }], next: [] });
+  const brief = await plugin.organize('project-brief', member.path);
+  assert.ok(prompts[0]!.user.includes('Goal: ship the beta.') && prompts[0]!.user.includes('Book the venue') && !prompts[0]!.user.includes('Buy milk'));
+  assert.ok(!prompts[0]!.user.includes('Other launch party'), 'a same-named project\'s tasks stay out');
+  assert.ok(prompts[0]!.user.includes('The café can host 40 people.'), 'the linked capture is sent');
+  assert.ok(prompts[0]!.user.includes('The hall needs a deposit by Friday.'), 'a card in the project folder is sent');
+  assert.equal((await plugin.organize('project-brief', capture.path)).state, 'proposal', 'a linked capture opens its project\'s tasks');
+  const report = plugin.engine.proposal(brief.proposalId!)!.report!;
+  assert.deepEqual(report.sections.map((section) => section.id), ['goal', 'stuck']);
+  reply({ tasks: [{ text: 'Book the venue', reason: 'Already there.', confidence: 'high' }, { text: 'Ask the hall for dates', reason: 'The venue is open.', confidence: 'high' }] });
+  const plan = await plugin.organize('project-plan', member.path);
+  const stored = plugin.engine.proposal(plan.proposalId!)!;
+  assert.deepEqual(stored.proposal.changes.map((change) => [change.kind, change.target, (change as { text?: string }).text]), [
+    ['add-task', overview, 'Ask the hall for dates [[20-Project/Launch/Launch|Launch]]']
+  ]);
+  await plugin.engine.apply(plan.proposalId!, new Set(stored.proposal.changes.map((change) => change.id)));
+  assert.match(content(app, overview), /^# Tasks\n\n- \[ \] Book the venue \[\[20-Project\/Launch\/Launch\|Launch\]\]\n- \[ \] Buy milk\n- \[ \] Other launch party \[\[Launch\]\]\n- \[ \] Ask the hall for dates \[\[20-Project\/Launch\/Launch\|Launch\]\] <!-- tangrow:change:[^>]+ -->\n$/u);
+});
+
+test('project members excluded from AI do not use up the member limit', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t);
+  seed(app, plugin.settings.taskOverviewPath, '# Tasks\n');
+  const project = seed(app, '20-Project/Launch/Launch.md', '---\ntangrow_kind: project\n---\n# Launch\n');
+  const old = app.vault.seedFile('20-Project/Launch/Venue decision.md', '# Venue decision\n\nWe chose the café.\n');
+  old.stat.mtime = 1;
+  app.metadataCache.trigger('changed', old);
+  for (let index = 1; index <= 14; index++) {
+    const note = app.vault.seedFile(`20-Project/Launch/Private ${index}.md`, `---\ntangrow_ai: false\n---\n# Private ${index}\n\nSecret ${index}.\n`);
+    note.stat.mtime = 100 + index;
+    app.metadataCache.trigger('changed', note);
+  }
+  reply({ goal: [], status: [], stuck: [], next: [] });
+  await plugin.organize('project-brief', project.path);
+  assert.ok(prompts[0]!.user.includes('We chose the café.'), 'the older member that can be sent is still sent');
+  assert.ok(!prompts[0]!.user.includes('Secret'));
+});
+
+test('a linked card that is the newest project material is sent even when the project has many notes', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t);
+  seed(app, plugin.settings.taskOverviewPath, '# Tasks\n');
+  const project = seed(app, '20-Project/Launch/Launch.md', '---\ntangrow_kind: project\n---\n# Launch\n');
+  for (let index = 1; index <= 14; index++) {
+    const note = app.vault.seedFile(`20-Project/Launch/Meeting ${index}.md`, `# Meeting ${index}\n\nOld notes ${index}.\n`);
+    note.stat.mtime = index;
+    app.metadataCache.trigger('changed', note);
+  }
+  const card = app.vault.seedFile('Cards/Venue decision.md', '---\ntangrow_kind: card\ntangrow_project: "[[20-Project/Launch/Launch]]"\n---\nWe chose the café.\n');
+  card.stat.mtime = 10_000;
+  app.metadataCache.trigger('changed', card);
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => app.vault.getAbstractFileByPath(`${link.replace(/\.md$/u, '')}.md`));
+  reply({ goal: [], status: [], stuck: [], next: [] });
+  await plugin.organize('project-brief', project.path);
+  assert.ok(prompts[0]!.user.includes('We chose the café.'), 'the newest linked card is among the members sent');
+});
+
+test('a read-only result shows in the panel with its notes, copies as Markdown and can be dismissed', async (t) => {
+  const { host, calls, setOrganize } = panelHost({ note: null, tasks: ['task-review'] });
+  let stored: Record<string, unknown> | undefined = {
+    proposal: { id: 'r1', taskId: 'task-review', changes: [], createdAt: '2026-12-10T00:00:00Z' }, sources: [{ path: '10-Life/Tasks.md' }], usage: null,
+    report: { sections: [{ id: 'today', items: [{ text: 'Renew the passport', reason: 'It takes ten minutes.', notes: ['10-Life/Tasks.md'] }] }, { id: 'drop', items: [{ text: 'Learn the harp', notes: [] }] }] }
+  };
+  Object.assign(host.engine, {
+    proposal: (id: string) => stored && (stored.proposal as { id: string }).id === id ? stored : undefined,
+    dismiss: async (id: string) => { calls.push(['dismiss', id]); stored = undefined; }
+  });
+  setOrganize(async () => ({ state: 'proposal', proposalId: 'r1' }));
+  const written: string[] = [];
+  const clipboard = Object.getOwnPropertyDescriptor(globalThis.navigator, 'clipboard');
+  Object.defineProperty(globalThis.navigator, 'clipboard', { value: { writeText: async (text: string) => { written.push(text); } }, configurable: true });
+  t.after(() => { if (clipboard) Object.defineProperty(globalThis.navigator, 'clipboard', clipboard); else delete (globalThis.navigator as unknown as { clipboard?: unknown }).clipboard; });
+  const { root, panel } = mountPanel(host);
+  byLabel(root, 'Review open tasks · Finds stale and duplicate tasks and suggests what to do today. Changes nothing.')!.dispatchEvent(new Event('click'));
+  await flush();
+  await flush();
+  const shown = texts(root);
+  for (const text of ['Do today', 'Renew the passport', 'It takes ten minutes.', 'Can be dropped', 'Learn the harp', 'Read-only: nothing in your notes was changed.']) assert.ok(shown.includes(text), text);
+  assert.ok(!shown.includes('Apply checked'));
+  await click(root, 'Tasks');
+  assert.deepEqual(calls.at(-1), ['open', '10-Life/Tasks.md']);
+  await click(root, 'Copy as Markdown');
+  assert.deepEqual(written, ['## Open task review\n\n### Do today\n\n- Renew the passport — It takes ten minutes. [[10-Life/Tasks|Tasks]]\n\n### Can be dropped\n\n- Learn the harp\n']);
+  await click(root, 'Dismiss');
+  assert.deepEqual(calls.at(-1), ['dismiss', 'r1']);
+  assert.ok(!texts(root).includes('Renew the passport'));
+  panel.destroy();
 });
 
 test('sorting the whole inbox sends no more items than one apply may create notes for', async () => {

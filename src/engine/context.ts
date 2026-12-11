@@ -174,6 +174,8 @@ export interface NoteRequest {
   headingsOnly?: boolean;
   /** The run cannot go ahead without this note: exclusion, absence or budget shortfall is an error. */
   required?: boolean;
+  /** Leave the note out when its `extractSection` text is empty (it has nothing for this run), instead of sending it empty. */
+  skipEmpty?: boolean;
 }
 
 /** Note-independent data the prompt must carry (e.g. a destination catalogue); always required. */
@@ -341,6 +343,7 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
     // Properties in the current content win over possibly stale metadata.
     if (optedOut(loaded.fields)) { exclude(request, 'opt-out'); continue; }
     const text = noteText(loaded, request);
+    if (request.skipEmpty && !request.required && request.send === 'section' && !text.trim()) continue;
     const title = titleOf(request.path);
     candidates.push({
       request,

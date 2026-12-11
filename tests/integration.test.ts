@@ -4350,7 +4350,7 @@ test('every registered command and editor menu item has a purchase-scope classif
     ];
     // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
     // Organizing commands are restricted too, and listed only while AI features are on.
-    const organizing = ['ai-daily-review', 'ai-sort-inbox', 'ai-distill-note'];
+    const organizing = ['ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan'];
     assert.deepEqual([...commands.keys()].sort(), [...restricted, ...organizing, 'open-companion', 'open-engine-review', 'engine-wiki-pause', 'export-agent-contract', 'open-tasks', 'toggle-note-immersion'].sort());
     for (const id of organizing) assert.equal(commands.get(id)!.checkCallback!(true), false, id);
     assert.equal(commands.get('engine-wiki-pause')!.checkCallback!(true), false);

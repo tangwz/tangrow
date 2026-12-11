@@ -16,7 +16,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ContextLoader, type ContextDeps, type ContextSelection, type TokenBudget } from '../src/engine/context';
-import { dailyReviewContext, distillCardsContext, paraFileContext, type ParaDestination } from '../src/engine/context-rules';
+import {
+  dailyReviewContext, distillCardsContext, paraFileContext, periodicReviewContext, projectContext, taskReviewContext, type ParaDestination
+} from '../src/engine/context-rules';
 import { KnowledgeIndex } from '../src/engine/knowledge-query';
 import { formatManagedBlock } from '../src/engine/managed-block';
 import { createProvider } from '../src/engine/providers/factory';
@@ -29,6 +31,11 @@ import { connectCardContext, createConnectCardTask, CONNECT_CARD_BUDGET } from '
 import { createDailyReviewTask, DAILY_REVIEW_BUDGET, DAILY_REVIEW_VERSION } from '../src/engine/tasks/daily-review';
 import { createDistillCardsTask, DISTILL_CARDS_BUDGET, DISTILL_CARDS_VERSION } from '../src/engine/tasks/distill-cards';
 import { createParaFileTask, PARA_FILE_BUDGET, PARA_FILE_VERSION } from '../src/engine/tasks/para-file';
+import { createPeriodicReviewTask, PERIODIC_REVIEW_BUDGETS, PERIODIC_REVIEW_VERSION } from '../src/engine/tasks/periodic-review';
+import { createProjectBriefTask, PROJECT_BRIEF_VERSION, PROJECT_TASK_BUDGET } from '../src/engine/tasks/project-brief';
+import { createProjectPlanTask, PROJECT_PLAN_VERSION } from '../src/engine/tasks/project-plan';
+import { createTaskReviewTask, TASK_REVIEW_BUDGET, TASK_REVIEW_VERSION } from '../src/engine/tasks/task-review';
+import { reportItemCount, scopeReport } from '../src/engine/run-report';
 import { WIKI_COMPILE_BUDGET } from '../src/engine/tasks/wiki-compile';
 import type { ChangeSetRecord, EngineHost, Proposal } from '../src/engine/types';
 import type { ValidationHost } from '../src/engine/validate';
@@ -47,6 +54,8 @@ export const SMOKE_PATHS = {
   plain: '00-Inbox/周会记录.md',
   tasks: '10-Life/Tasks.md',
   project: '20-Project/发布/发布.md',
+  projectPage: '20-Project/发布/发布页文案.md',
+  errands: '10-Life/杂事.md',
   area: '30-Area/健康/健康.md',
   card: '50-Zettel/稳定操作 ID.md',
   idempotent: '50-Zettel/幂等写入.md',
@@ -54,6 +63,10 @@ export const SMOKE_PATHS = {
   hub: '60-Hub/可恢复的工作流.md',
   today: 'Journal/2026-12-10.md',
   yesterday: 'Journal/2026-12-09.md',
+  monday: 'Journal/2026-12-07.md',
+  week: 'Journal/2026-W50.md',
+  lastWeek: 'Journal/2026-W49.md',
+  month: 'Journal/2026-12.md',
   paper: '40-Resource/文献/分布式重试论文.md',
   talk: '40-Resource/文献/幂等性演讲笔记.md',
   topic: '40-Resource/Topics/可靠写入.md'
@@ -67,8 +80,18 @@ export const SMOKE_NOTES: Readonly<Record<string, string>> = {
   [P.capture]: `${fm({ tangrow_kind: 'capture', created: '2026-12-10T08:10:00Z' })}重试必须带稳定的操作 ID，否则网络超时后的重试会把同一笔写入做两遍。服务端按操作 ID 记一张回执表，重复请求直接返回第一次的结果。这个想法可以和幂等写入那张卡片连起来。\n`,
   [P.errand]: `${fm({ tangrow_kind: 'capture', created: '2026-12-09T17:40:00Z' })}明天下午三点前给设计组回邮件，确认发布页的截图终稿。\n`,
   [P.plain]: '# 周会记录\n\n- 发布日期改到下周五。\n- 发布页截图由设计组出终稿。\n- 回滚方案需要再写一版。\n',
-  [P.tasks]: '# Tasks\n\n- [ ] 准备发布清单\n',
-  [P.project]: `${fm({ tangrow_kind: 'project' })}# 发布\n\n下周五上线新版本。\n`,
+  [P.tasks]: [
+    '# Tasks', '',
+    '- [ ] 准备发布清单 [[发布]] 📅 2026-12-11',
+    '- [ ] 补写回滚方案 [[20-Project/发布/发布|发布]]',
+    '- [ ] 整理发布清单 📅 2026-12-05',
+    '- [x] 确认发布日期 [[发布]] ✅ 2026-12-08',
+    '- [ ] 学吉他',
+    ''
+  ].join('\n'),
+  [P.errands]: '# 杂事\n\n- [ ] 续办护照 📅 2026-11-20\n- [ ] 修自行车\n',
+  [P.project]: `${fm({ tangrow_kind: 'project' })}# 发布\n\n下周五上线新版本。目标：发布页、回滚方案和公告都在上线前定稿。\n\n- [x] 定下发布日期\n- [ ] 发布页截图终稿\n`,
+  [P.projectPage]: '# 发布页文案\n\n标题和三段介绍已写完，截图还在等设计组；公告草稿还没开始。\n',
   [P.area]: `${fm({ tangrow_kind: 'area' })}# 健康\n`,
   [P.card]: `${fm({ tangrow_kind: 'card' })}# 稳定操作 ID\n\n每次写入操作带一个稳定 ID，重试时复用同一个 ID，服务端据此识别重复写入。\n`,
   [P.idempotent]: `${fm({ tangrow_kind: 'card' })}# 幂等写入\n\n可以重复执行的写入必须是幂等的：执行一次和执行多次结果相同。重试和操作 ID 是实现幂等的常见手段。\n`,
@@ -76,6 +99,9 @@ export const SMOKE_NOTES: Readonly<Record<string, string>> = {
   [P.hub]: `${fm({ tangrow_kind: 'hub' })}# 可恢复的工作流\n\n## 机制\n\n- [[50-Zettel/写入回执]]\n\n## 问题\n\n这段索引正文不会发送给模型。\n`,
   [P.today]: `${fm({ journal: 'Daily' })}# 2026-12-10\n\n上午整理了发布清单，下午读了一篇关于分布式重试的论文。\n`,
   [P.yesterday]: '# 2026-12-09\n\n和设计组开会，发布页截图还差终稿。\n',
+  [P.monday]: '# 2026-12-07\n\n定了本周目标：发布页定稿、回滚方案初稿。\n',
+  [P.lastWeek]: '# 2026-W49\n\n下周计划：确认发布日期，写完发布页。\n',
+  [P.month]: `${fm({ journal: 'Monthly' })}# 2026-12\n\n本月目标：发布新版本。\n`,
   [P.paper]: `${fm({ tangrow_kind: 'literature' })}# 分布式重试论文\n\n论文指出：客户端重试必须配合服务端去重，否则至少一次投递会变成重复写入。作者建议用请求 ID 加回执表实现去重，并给回执设置过期时间。\n`,
   [P.talk]: `${fm({ tangrow_kind: 'literature' })}# 幂等性演讲笔记\n\n演讲者认为幂等键应由客户端生成；但也有人反对，认为服务端生成更安全。两种做法都需要持久化回执。\n`,
   [P.topic]: existingTopic
@@ -135,7 +161,12 @@ function buildIndex(vault: SampleVault): KnowledgeIndex {
 // ---------------------------------------------------------------------------
 // Harness
 
-export const SMOKE_TASKS = ['para-file', 'distill-cards', 'daily-review', 'connect-card', 'wiki-compile'] as const;
+export const SMOKE_TASKS = [
+  'para-file', 'distill-cards', 'daily-review', 'connect-card', 'wiki-compile',
+  'weekly-review', 'monthly-review', 'task-review', 'project-brief', 'project-plan'
+] as const;
+/** Tasks that answer with a read-only result (docs/AI-ENGINE.md 8.6) instead of changes. */
+const READ_ONLY_SMOKE: ReadonlySet<string> = new Set(['task-review', 'project-brief']);
 export type SmokeTask = (typeof SMOKE_TASKS)[number];
 export type SmokeLocale = 'zh-CN' | 'en';
 
@@ -166,7 +197,7 @@ export interface SmokeRow {
   entries: number;
   /** Candidate changes the task mapped from the reply (for classification: topic groups in the reply). */
   proposed: number;
-  /** Changes left after validation and companion pruning (for classification: usable topic assignments). */
+  /** Changes left after validation and companion pruning (for classification: usable topic assignments; for read-only tasks: result items). */
   kept: number;
   /** Rejection reasons, one per rejected change, as `reason` or `kind:reason`. */
   rejected: string[];
@@ -303,6 +334,42 @@ async function prepare(task: Exclude<SmokeTask, 'wiki-compile'>, common: Common)
       const selection = await connectCardContext({ path: P.card, resolveLink: (link, from) => common.vault.resolveLink(link, from) }, deps(common, CONNECT_CARD_BUDGET));
       return { selection, spec: createConnectCardTask({ selection, source: P.card, locale: common.locale }) as TaskSpec };
     }
+    case 'weekly-review': {
+      // The weekly note does not exist yet: the proposal creates it and appends the review.
+      const selection = await periodicReviewContext({
+        taskVersion: PERIODIC_REVIEW_VERSION, period: 'weekly', start: '2026-12-07', end: '2026-12-13', today: '2026-12-10', title: '2026-W50',
+        note: { path: P.week, exists: false }, previous: P.lastWeek, journals: [P.today, P.yesterday, P.monday],
+        captures: [P.capture, P.errand], cards: [P.card], taskNotes: [P.tasks, P.errands]
+      }, deps(common, PERIODIC_REVIEW_BUDGETS.weekly));
+      return { selection, spec: createPeriodicReviewTask({ period: 'weekly', selection, note: { path: P.week, create: { fields: { journal: 'Weekly' }, body: '# 2026-W50\n' } }, locale: common.locale }) as TaskSpec };
+    }
+    case 'monthly-review': {
+      const selection = await periodicReviewContext({
+        taskVersion: PERIODIC_REVIEW_VERSION, period: 'monthly', start: '2026-12-01', end: '2026-12-31', today: '2026-12-10', title: '2026-12',
+        note: { path: P.month, exists: true }, previous: null, journals: [P.today, P.yesterday, P.monday],
+        captures: [P.capture, P.errand], cards: [P.card, P.receipt], taskNotes: [P.tasks, P.errands]
+      }, deps(common, PERIODIC_REVIEW_BUDGETS.monthly));
+      return { selection, spec: createPeriodicReviewTask({ period: 'monthly', selection, note: { path: P.month, create: null }, locale: common.locale }) as TaskSpec };
+    }
+    case 'task-review': {
+      const selection = await taskReviewContext({
+        taskVersion: TASK_REVIEW_VERSION, today: '2026-12-10',
+        notes: [{ path: P.tasks, modified: '2026-12-08' }, { path: P.errands, modified: '2026-10-02' }]
+      }, deps(common, TASK_REVIEW_BUDGET));
+      return { selection, spec: createTaskReviewTask({ selection }) as TaskSpec };
+    }
+    case 'project-brief':
+    case 'project-plan': {
+      const selection = await projectContext({
+        taskId: task, taskVersion: task === 'project-brief' ? PROJECT_BRIEF_VERSION : PROJECT_PLAN_VERSION,
+        notePath: P.project, members: [P.projectPage, P.plain], overview: P.tasks
+      }, deps(common, PROJECT_TASK_BUDGET));
+      return {
+        selection,
+        spec: (task === 'project-brief' ? createProjectBriefTask({ selection })
+          : createProjectPlanTask({ selection, project: { path: P.project, name: '发布' }, overview: P.tasks })) as TaskSpec
+      };
+    }
   }
 }
 
@@ -315,6 +382,11 @@ function replyEntries(task: Exclude<SmokeTask, 'wiki-compile'>, json: unknown): 
     case 'distill-cards': return count('cards');
     case 'daily-review': return typeof value.review === 'string' && value.review.trim() ? 1 : 0;
     case 'connect-card': return count('connections') + (value.hub && typeof value.hub === 'object' ? 1 : 0);
+    case 'weekly-review':
+    case 'monthly-review': return typeof value.review === 'string' && value.review.trim() ? 1 : 0;
+    case 'task-review': return count('today') + count('decide') + count('drop');
+    case 'project-brief': return count('goal') + count('status') + count('stuck') + count('next');
+    case 'project-plan': return count('tasks');
   }
 }
 
@@ -341,8 +413,17 @@ async function runTask(task: Exclude<SmokeTask, 'wiki-compile'>, common: Common,
     const kept = pruneNeeds(proposal.changes, notes.hints);
     const pruned = proposal.changes.filter((change) => !kept.includes(change)).map((change) => change.id);
     const rejected = rejectedReasons(proposal, pruned);
-    if (!mapped.length) rejected.push('reply-mapped-to-no-changes');
-    const row = { ...base, entries: replyEntries(task, result.json), proposed: mapped.length, kept: kept.length, rejected, notes: (notes.followUps?.length ?? 0) + Object.keys(notes.hints ?? {}).length,
+    const entries = replyEntries(task, result.json);
+    // A read-only task maps no changes; its result items, after scoping to the run, count as kept.
+    let report = 0;
+    if (READ_ONLY_SMOKE.has(task)) {
+      try { report = reportItemCount(scopeReport(spec.report?.(result.json, selection.plan), selection.plan)); } catch { report = 0; }
+      if (!report) rejected.push('reply-mapped-to-no-result');
+      else if (report < entries) rejected.push(...Array.from({ length: entries - report }, () => 'result-entry-dropped'));
+    } else if (!mapped.length) rejected.push('reply-mapped-to-no-changes');
+    const readOnly = READ_ONLY_SMOKE.has(task);
+    const row = { ...base, entries, proposed: readOnly ? entries : mapped.length, kept: readOnly ? report : kept.length, rejected,
+      notes: (notes.followUps?.length ?? 0) + Object.keys(notes.hints ?? {}).length,
       ...totals(recorder.replies), replies: recorder.replies };
     return { ...row, status: status(row) };
   } catch (error) {
