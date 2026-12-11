@@ -139,13 +139,26 @@ const SUGGESTION = {
   path: { type: 'string' }, reason: { type: 'string' }, confidence: { type: 'string', enum: [...CONFIDENCE] }
 } as const;
 
-function hubHeading(section: unknown, titles: string, locale: Locale): string | null {
-  // Models sometimes echo the Markdown marker or end the title with a colon.
-  const wanted = typeof section === 'string' ? section.trim().replace(/^#{1,6}\s+/u, '').replace(/\s*[:：]$/u, '').trim() : '';
-  const heading = wanted || (locale === 'zh-CN' ? '卡片' : 'Cards');
-  const found = titles.split('\n').filter((title) => title.toLowerCase() === heading.toLowerCase());
+export function hubHeading(section: unknown, titles: string, locale: Locale): string | null {
+  const all = titles.split('\n');
+  const match = (wanted: string): string[] => {
+    const exact = all.filter((title) => title === wanted);
+    return exact.length ? exact : all.filter((title) => title.toLowerCase() === wanted.toLowerCase());
+  };
+  // Models sometimes echo the Markdown marker or end the title with a colon. The title as written is tried first,
+  // so a heading that really ends in a colon still matches; the colon is dropped only when nothing matched.
+  const written = typeof section === 'string' ? section.trim().replace(/^#{1,6}\s+/u, '').trim() : '';
+  if (written) {
+    const exact = match(written);
+    if (exact.length) return exact.length === 1 ? exact[0]! : null;
+    const loose = written.replace(/\s*[:：]$/u, '').trim();
+    const found = loose && loose !== written ? match(loose) : [];
+    return found.length === 1 ? found[0]! : null;
+  }
+  const heading = locale === 'zh-CN' ? '卡片' : 'Cards';
+  const found = match(heading);
   if (found.length === 1) return found[0]!;
-  return !wanted && found.length === 0 ? heading : null;
+  return found.length === 0 ? heading : null;
 }
 
 /** Reasons are one plain line. Any link or markup is discarded along with the suggestion. */
