@@ -384,7 +384,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerEvent(this.app.workspace.on('window-open', (_workspaceWindow, win) => this.watchWindow(win)));
     if (typeof window !== 'undefined' && window.document) this.watchWindow(window);
     this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.knowledge.invalidate(); this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
-    this.registerEvent(this.app.metadataCache.on('resolved', () => { this.knowledge.invalidate(); this.wiki.invalidate(); this.reportSource.markLinksResolved(); refresh(); }));
+    this.registerEvent(this.app.metadataCache.on('resolved', () => { this.knowledge.invalidate(); this.wiki.indexChanged(); this.reportSource.markLinksResolved(); refresh(); }));
     this.registerEvent(this.app.vault.on('modify', (file) => {
       if (file instanceof TFile && file.extension === 'md') { this.invalidateNoteData(file.path); refresh(); }
     }));
@@ -1676,7 +1676,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return { path: file.path, name: file.basename, folder: file.parent?.path ?? '', modified: file.stat.mtime, kind: String(frontmatter?.tangrow_kind ?? ''), status: String(frontmatter?.tangrow_status ?? '') };
   }
   private invalidateNoteData(path?: string): void {
-    this.wiki.invalidate();
+    this.wiki.invalidate(path);
     this.reportSource.invalidate(path);
     this.cachedSnapshot = null;
     if (path === undefined) {

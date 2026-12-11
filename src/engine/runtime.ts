@@ -166,16 +166,21 @@ export class EngineRuntime {
     prompt: EnginePrompt, provider: Provider, signal: AbortSignal, usageContext?: RunInput['usageContext']
   ): Promise<{ json: unknown; usage: ProviderUsage }> {
     const usageRecord = this.usageRecord('wiki-compile', provider, usageContext);
-    const result = await this.generate(prompt, provider, signal, usageRecord);
+    const result = await this.generate(prompt, provider, signal, usageRecord, true);
     const usage = result.usage ?? { input: 0, output: 0, inputReported: false as const, outputReported: false as const };
     await this.exclusive(async () => {
       this.runs.usageLedger.push(usageRecord(result.at, result.usage));
-      const wiki = this.runs.wiki ??= emptyWikiState();
-      wiki.usage.input += usage.input;
-      wiki.usage.output += usage.output;
+      this.addWikiUsage(usage);
       await this.deps.persist();
     });
     return { json: result.json, usage };
+  }
+
+  private addWikiUsage(usage: ProviderUsage | null): void {
+    if (!usage) return;
+    const wiki = this.runs.wiki ??= emptyWikiState();
+    wiki.usage.input += usage.input;
+    wiki.usage.output += usage.output;
   }
 
   /** The batch's usage is already in the history, request by request, so the proposal only carries it for display. */
@@ -195,20 +200,23 @@ export class EngineRuntime {
    * request reports and then fails (including a reply after a logical cancel) is saved at once.
    */
   private async generate(
-    prompt: EnginePrompt, provider: Provider, signal: AbortSignal | undefined, record: (at: number, usage: ProviderUsage | null) => UsageRecord
+    prompt: EnginePrompt, provider: Provider, signal: AbortSignal | undefined, record: (at: number, usage: ProviderUsage | null) => UsageRecord,
+    wiki = false
   ): Promise<{ json: unknown; at: number; usage: ProviderUsage | null }> {
     this.requireAccess();
     signal?.throwIfAborted();
     let report: { at: number; usage: ProviderUsage | null } | undefined;
     let rejected = false;
-    const saveRejectedUsage = (entry: UsageRecord): Promise<void> => this.exclusive(async () => {
-      this.runs.usageLedger.push(entry);
+    // A Wiki request's rejected usage also goes into the Wiki's running total, like its successful ones.
+    const saveRejectedUsage = (at: number, usage: ProviderUsage | null): Promise<void> => this.exclusive(async () => {
+      this.runs.usageLedger.push(record(at, usage));
+      if (wiki) this.addWikiUsage(usage);
       await this.deps.persist();
     }).catch((error: unknown) => { console.error('Tangrow could not save AI usage', error); });
     const onUsage = (usage: ProviderUsage): void => {
       if (report) return;
       report = { at: this.deps.now(), usage: readProposalUsage(usage) };
-      if (rejected) void saveRejectedUsage(record(report.at, report.usage));
+      if (rejected) void saveRejectedUsage(report.at, report.usage);
     };
     this.running++;
     this.deps.notify();
@@ -220,7 +228,7 @@ export class EngineRuntime {
       });
     } catch (error) {
       rejected = true;
-      if (report) await saveRejectedUsage(record(report.at, report.usage));
+      if (report) await saveRejectedUsage(report.at, report.usage);
       throw error;
     } finally { this.running--; this.deps.notify(); }
     const { at, usage } = report ?? { at: this.deps.now(), usage: readProposalUsage(result.usage) };
