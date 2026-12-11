@@ -282,3 +282,20 @@ test('legacy task proof uses the host-resolved capture link immediately precedin
   const result = await state.source.collect(DEFAULT_SETTINGS);
   assert.deepEqual(result.records.find((note) => note.path === overview)?.captureTaskSources, [target]);
 });
+
+test('a task the organizing engine wrote for a capture counts as that capture\'s task receipt', async () => {
+  const overview = 'Overview.md';
+  const target = 'Capture.md';
+  const content = '- [ ] Follow up [[Capture]] <!-- tangrow:change:set-1.t1 -->\n- [ ] Other [[Capture]] <!-- tangrow:change:bad id -->';
+  const state = fixture([[overview, content], [target, 'Capture']]);
+  state.app.metadataCache.getFirstLinkpathDest = (link) => state.files.find((entry) => entry.path === `${link}.md`) ?? null;
+  const reference = (line: number): ReferenceCache => {
+    const text = content.split('\n')[line]!;
+    const start = text.indexOf('[[Capture]]');
+    const end = start + '[[Capture]]'.length;
+    return { link: 'Capture', original: '[[Capture]]', position: { start: { line, col: start, offset: start }, end: { line, col: end, offset: end } } };
+  };
+  state.metadata.set(overview, { listItems: [task(0, ' '), task(1, ' ')], links: [reference(0), reference(1)] });
+  const result = await state.source.collect(DEFAULT_SETTINGS);
+  assert.deepEqual(result.records.find((note) => note.path === overview)?.captureTaskSources, [target]);
+});
