@@ -4,9 +4,10 @@ import { materialReason } from '../card-report-data';
 import { inFolder } from '../model';
 import type { Settings } from '../types';
 import { wikiFolderPath } from '../wiki-path';
-import { exclusionReason, type ContextDeps } from './context';
+import { ContextLoader, exclusionReason, type ContextDeps, type ContextReader, type LoadedNote } from './context';
 import { readManagedBlock } from './managed-block';
 import type { WikiAssignment, WikiTopic } from './tasks/wiki-compile';
+import { normalizePath } from './validate';
 import { readWikiReceipt } from './wiki-receipt';
 import type { WikiMaterialState, WikiState } from './wiki-state';
 
@@ -40,7 +41,8 @@ function rotate<T extends { path: string }>(items: T[], cursor: string | undefin
 }
 
 export async function scanWikiQueue(
-  paths: readonly string[], settings: Settings, deps: Pick<ContextDeps, 'loader' | 'index' | 'exclusions'>, state: WikiState
+  paths: readonly string[], settings: Settings, deps: Pick<ContextDeps, 'index' | 'exclusions'> & { loader: Pick<ContextDeps['loader'], 'load'> },
+  state: WikiState
 ): Promise<WikiQueue> {
   const folder = wikiFolderPath(settings.resourcesFolder, settings.wikiFolder);
   const topics = new Map<string, WikiPage>();
@@ -108,4 +110,31 @@ export function confirmedWikiAssignments(
     }
   }
   return entries;
+}
+
+/**
+ * What the Wiki count needs from each note, kept between counts: a note is read again only after it changes.
+ * Material text is dropped; only Wiki pages keep their body, which holds the managed block.
+ */
+export class WikiCountNotes {
+  private notes = new Map<string, Promise<LoadedNote>>();
+  constructor(private readonly reader: ContextReader) {}
+
+  load(path: string): Promise<LoadedNote> {
+    const key = normalizePath(path);
+    let note = this.notes.get(key);
+    if (!note) {
+      note = new ContextLoader(this.reader).load(key).then((loaded) => ({
+        ...loaded, content: loaded.content === null ? null : '', body: loaded.fields?.tangrow_kind === 'wiki' ? loaded.body : ''
+      }));
+      this.notes.set(key, note);
+      note.catch(() => { if (this.notes.get(key) === note) this.notes.delete(key); });
+    }
+    return note;
+  }
+
+  forget(path?: string): void {
+    if (path === undefined) this.notes.clear();
+    else this.notes.delete(normalizePath(path));
+  }
 }
