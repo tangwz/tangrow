@@ -24,6 +24,12 @@ export function inFolder(path: string, folder: string): boolean {
   return path.startsWith(`${folder}/`);
 }
 
+/** The calendar day before a `YYYY-MM-DD` key; counted in days, so a daylight-saving change cannot skip one. */
+export function previousDayKey(day: string): string {
+  const [year, month, date] = day.split('-').map(Number);
+  return new Date(Date.UTC(year!, month! - 1, date! - 1)).toISOString().slice(0, 10);
+}
+
 export function dayKey(time = Date.now()): string {
   const date = new Date(time);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;

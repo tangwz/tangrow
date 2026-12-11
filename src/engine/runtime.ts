@@ -60,6 +60,10 @@ export class EngineRuntime {
 
   /** True while a run, apply, undo or recovery is in progress. */
   get working(): boolean { return this.busy > 0 || this.running > 0; }
+  /** Goes up with every change the runtime announces, so views can tell whether proposals or runs changed. */
+  get revision(): number { return this.changes; }
+  private changes = 0;
+  private changed(): void { this.changes++; this.deps.notify(); }
 
   proposals(): StoredProposal[] { return this.runs.proposals.map(clone); }
   proposal(id: string): StoredProposal | undefined {
@@ -85,9 +89,9 @@ export class EngineRuntime {
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.queue.then(async () => {
       this.busy++;
-      this.deps.notify();
+      this.changed();
       try { return await operation(); }
-      finally { this.busy--; this.deps.notify(); }
+      finally { this.busy--; this.changed(); }
     });
     this.queue = next.catch(() => undefined);
     return next;
@@ -155,7 +159,7 @@ export class EngineRuntime {
       if (rejected) void saveRejectedUsage(record(report.at, report.usage));
     };
     this.running++;
-    this.deps.notify();
+    this.changed();
     let result: Awaited<ReturnType<RunInput['provider']['generate']>>;
     try {
       result = await input.provider.generate({
@@ -166,7 +170,7 @@ export class EngineRuntime {
       rejected = true;
       if (report) await saveRejectedUsage(record(report.at, report.usage));
       throw error;
-    } finally { this.running--; this.deps.notify(); }
+    } finally { this.running--; this.changed(); }
     const { at, usage } = report ?? { at: this.deps.now(), usage: readProposalUsage(result.usage) };
     return this.exclusive(async () => {
       const now = this.deps.now();
@@ -348,7 +352,7 @@ export class EngineRuntime {
         change.text = text;
       } else throw new Error('This change cannot be edited.');
     } catch (error) { return Promise.reject(error); }
-    this.deps.notify();
+    this.changed();
     return this.exclusive(() => this.deps.persist());
   }
 

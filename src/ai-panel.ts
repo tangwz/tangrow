@@ -554,11 +554,13 @@ export class AiPanel {
       const zh = this.host.settings.language === 'zh-CN';
       const rest = input.value.replace(/^\/\S*\s*/u, '');
       input.value = `/${zh ? entry.zh : entry.en} ${rest}`;
+      this.draft = input.value;
     } else {
       const capture = menu.items[index];
       if (!capture) return;
       const caret = input.selectionStart ?? input.value.length;
       input.value = `${input.value.slice(0, menu.start)}${input.value.slice(caret)}`.replace(/\s{2,}/gu, ' ');
+      this.draft = input.value;
       this.context = { path: capture.path, name: capture.name };
       this.contextPicked = true;
       this.syncComposer();
@@ -586,6 +588,7 @@ export class AiPanel {
     if (event.key === 'ArrowUp' && !input.value && this.history.length) {
       event.preventDefault();
       input.value = this.history[this.history.length - 1]!;
+      this.draft = input.value;
       return;
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
