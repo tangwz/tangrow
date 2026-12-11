@@ -770,7 +770,11 @@ export class TangrowSidebar extends ItemView {
     row('Create', next ? this.ui.t('Move {project} forward', { project: next.project.name }) : this.ui.t('Start your first project'),
       next ? next.nextTask?.title ? this.ui.t('Next: {title}', { title: next.nextTask.title }) : this.ui.t('No open tasks yet')
         : this.ui.t('A project keeps the notes and tasks for an outcome together.'), () => this.showProject(next?.project.path ?? null));
-    this.ui.comingSoon(loop, 'AI proposals to confirm');
+    const proposals = this.host.engine.pendingCount();
+    if (proposals) {
+      row('Confirm', this.ui.t('Proposals to confirm · {count}', { count: this.ui.number(proposals) }),
+        this.ui.t('Check, edit and apply what the organizing tasks suggest.'), () => { void this.host.openEngineReview().catch((error) => new Notice(describeError(this.host.settings.language, error))); });
+    } else this.ui.comingSoon(loop, 'AI proposals to confirm');
     this.renderTaskPreview(content, state, projects, today);
   }
 

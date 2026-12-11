@@ -13,6 +13,9 @@ import type { QuickKind } from '../src/ai';
 import type { RecoveryDraft, StoredRecoveryDraft } from '../src/draft-submissions';
 import { baseDefinitions, setupReadme } from '../src/bases';
 import { aggregateReport } from '../src/report-data';
+import { prepareChangeSet } from '../src/engine/apply';
+import { revisionOf } from '../src/engine/revision';
+import type { EngineRuntime } from '../src/engine/runtime';
 import type { WorkbenchArea, WorkbenchProject, WorkbenchProjectType } from '../src/project-workbench-data';
 import type { ProjectWorkbench } from '../src/project-workbench';
 import type { ActionId, CardSource, ComposerState, FocusSession, Locale, NoteKind, Settings, Snapshot, WritingDraft, WritingSaveOrigin } from '../src/types';
@@ -23,6 +26,7 @@ type FolderSettingKey = keyof Pick<Settings, 'supportFolder' | 'inboxFolder' | '
 
 interface TestPlugin extends MockPlugin {
   access: Access;
+  engine: EngineRuntime;
   quickAdds: Set<InstanceType<Harness['QuickAddModal']>>;
   settings: Settings;
   focus: FocusSession | null;
@@ -163,6 +167,8 @@ const bundled = await build({
   format: 'cjs',
   platform: 'node',
   target: 'node22',
+  // Development tasks are registered so the command classification test covers them too.
+  define: { __TANGROW_DEV_TASKS__: 'true' },
   plugins: [{ name: 'mock-obsidian', setup(builder) {
     builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: path.join(repository, 'tests/obsidian-mock.ts') }));
   } }]
@@ -4251,6 +4257,38 @@ function recoverySection(root: GateElement, text: string): GateElement {
   return section;
 }
 
+test('an organizing change set interrupted before a restart finishes once the layout is ready, even while locked', async () => {
+  await withWindow(async () => {
+    const { app, plugin } = createPlugin();
+    const note = app.vault.seedFile('Notes/A.md', 'Text\n');
+    const split = (content: string) => ({ fields: null, body: content });
+    const proposal = {
+      id: 'p', taskId: 'dev-echo', taskVersion: 1, createdAt: new Date().toISOString(), dropped: [],
+      revisions: { 'Notes/A.md': revisionOf({ split }, 'Text\n') },
+      changes: [{ id: 'a', kind: 'add-task' as const, target: 'Notes/A.md', text: 'Follow up', reason: '', sources: [], confidence: 'high' as const }]
+    };
+    const record = prepareChangeSet(proposal, new Set(['a']), { id: 'cs', now: new Date().toISOString(), locale: 'en' });
+    const device = (plugin as unknown as { engineDevice(): string }).engineDevice();
+    plugin.savedData = { settings: { language: 'en', autoOpen: false }, onboardingCompleted: true, engine: {
+      version: 1, proposals: [{ proposal, sources: [], usage: { input: 1, output: 2 } }],
+      changeSets: [{ device, proposalId: 'p', sources: {}, record }], usage: { month: 'stale', input: 9, output: 9 }
+    } };
+    await plugin.onload();
+    assert.equal(plugin.access.canUse(), false);
+    assert.equal(note.content, 'Text\n', 'nothing is written before the vault is ready');
+    app.workspace.emitLayoutReady();
+    await plugin.engine.whenIdle();
+    await plugin.writes;
+    assert.match(note.content, /^Text\n- \[ \] Follow up <!-- tangrow:change:cs\.a -->\n$/u);
+    const saved = plugin.savedData as { engine: { changeSets: Array<{ record: { state: string } }>; proposals: unknown[] } };
+    assert.equal(saved.engine.changeSets[0]!.record.state, 'applied');
+    assert.equal(saved.engine.proposals.length, 1, 'pending proposals are kept with plugin data');
+    assert.equal(plugin.engine.pendingCount(), 1);
+    assert.equal(harness.notices.at(-1), 'Finished 1 interrupted organizing changes.');
+    plugin.onunload();
+  });
+});
+
 test('every registered command and editor menu item has a purchase-scope classification', async () => {
   await withWindow(async () => {
     const { app, plugin } = createPlugin();
@@ -4259,21 +4297,24 @@ test('every registered command and editor menu item has a purchase-scope classif
     let shown = 0;
     let opened = 0;
     let ribbons = 0;
+    let reviews = 0;
     Object.assign(window, { document: new EventTarget() });
     window.document.addEventListener('tangrow:open-activation', () => { shown++; });
     Object.assign(app, { setting: { open() {}, openTabById(id: string) { assert.equal(id, 'tangrow'); } } });
     Object.assign(plugin, {
       addCommand(command: Command) { commands.set(command.id, command); },
       openSidebar: async () => { opened++; },
+      openEngineReview: async () => { reviews++; },
       addRibbonIcon(_icon: string, _title: string, open: () => void) { open(); ribbons++; }
     });
     await plugin.onload();
     const restricted = [
       'quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'quick-capture', 'open-capture-window',
       'open-immersive-capture', 'open-assistant', 'open-report', 'pin-note', 'setup-bases', 'migrate-companion-folder',
-      'open-daily-note', 'open-weekly-note', 'open-monthly-note', 'open-quarterly-note', 'open-yearly-note'
+      'open-daily-note', 'open-weekly-note', 'open-monthly-note', 'open-quarterly-note', 'open-yearly-note', 'engine-dev-echo'
     ];
-    assert.deepEqual([...commands.keys()].sort(), [...restricted, 'open-companion', 'open-tasks', 'toggle-note-immersion'].sort());
+    // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
+    assert.deepEqual([...commands.keys()].sort(), [...restricted, 'open-companion', 'open-engine-review', 'open-tasks', 'toggle-note-immersion'].sort());
     // Note commands are only offered with an open note, locked or not.
     const open = new harness.MarkdownView();
     open.file = app.vault.seedFile('Open note.md', '# Open note\n');
@@ -4292,7 +4333,7 @@ test('every registered command and editor menu item has a purchase-scope classif
     // A command that is unavailable anyway stays hidden instead of prompting for activation.
     app.workspace.setActiveFile(null);
     plugin.settings.knowledgeEnabled = false;
-    for (const id of ['pin-note', 'toggle-note-immersion', 'new-card']) {
+    for (const id of ['pin-note', 'toggle-note-immersion', 'new-card', 'engine-dev-echo']) {
       const before = shown;
       assert.equal(commands.get(id)!.checkCallback!(true), false, id);
       assert.equal(shown, before, id);
@@ -4311,6 +4352,10 @@ test('every registered command and editor menu item has a purchase-scope classif
     commands.get('open-tasks')!.callback!();
     assert.equal(tasksOpened, 1);
     assert.equal(shown, beforeTasks);
+    const prompts = shown;
+    commands.get('open-engine-review')!.callback!();
+    assert.equal(reviews, 1);
+    assert.equal(shown, prompts);
     const actions = new Map<string, () => void>();
     const menu = { addItem(build: (item: unknown) => void) {
       let title = '';

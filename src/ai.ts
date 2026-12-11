@@ -60,10 +60,16 @@ const TITLE_FORBIDDEN = /[\u0000-\u001f/\\:*?"<>|#\[\]^]/g;
 export function parseSuggestion(raw: string, projects: readonly string[]): CaptureSuggestion {
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
-  let value: Record<string, unknown>;
-  try { value = JSON.parse(start >= 0 && end > start ? raw.slice(start, end + 1) : raw) as Record<string, unknown>; }
+  let value: unknown;
+  try { value = JSON.parse(start >= 0 && end > start ? raw.slice(start, end + 1) : raw); }
   catch { throw new Error('The assistant reply could not be read. Try again.'); }
-  if (!value || typeof value !== 'object') throw new Error('The assistant reply could not be read. Try again.');
+  return parseSuggestionValue(value, projects);
+}
+
+/** Reads a suggestion from an already parsed model reply, dropping anything outside the allowed values. */
+export function parseSuggestionValue(json: unknown, projects: readonly string[]): CaptureSuggestion {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) throw new Error('The assistant reply could not be read. Try again.');
+  const value = json as Record<string, unknown>;
   const kind = ['capture', 'note', 'task', 'project'].includes(String(value.kind)) ? value.kind as CaptureSuggestion['kind'] : 'capture';
   const rawTitle = typeof value.title === 'string' ? value.title.replace(/\s+/g, ' ').trim() : '';
   const title = (kind === 'task' ? rawTitle.slice(0, 240) : rawTitle.replace(TITLE_FORBIDDEN, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 140));

@@ -5,6 +5,7 @@ import type { CardReviewQueue } from './card-review';
 import type { JournalPeriod } from './periodic-notes';
 import type { WorkbenchArea, WorkbenchLinkCandidate, WorkbenchProject, WorkbenchProjectType } from './project-workbench-data';
 import type { CaptureSuggestion, QuickKind } from './ai';
+import type { ProviderPresetId } from './engine/providers/presets';
 import type { DraftSubmission, RecoveryDraft, RecoveryLabel } from './draft-submissions';
 import type { AgentStatus, WorkflowId, WorkflowRun } from './claudian';
 import type { TagNode } from './tag-index';
@@ -40,6 +41,12 @@ export interface Settings extends ReportPreferences {
   habits: Habit[];
   aiEnabled: boolean;
   aiModel: string;
+  /** Model service for AI features; Anthropic keeps using aiModel and the original key ID. */
+  aiProvider: ProviderPresetId;
+  /** Model per OpenAI-compatible service, kept when switching services. */
+  aiProviderModels: Partial<Record<Exclude<ProviderPresetId, 'anthropic'>, string>>;
+  /** Base URL for the custom OpenAI-compatible service. */
+  aiCustomBaseUrl: string;
   showComingSoon: boolean;
   prepareDailyReview: boolean;
   /** Tag (without #) that sends a task to Later. Only recognition depends on it; tasks are never rewritten. */
@@ -48,6 +55,8 @@ export interface Settings extends ReportPreferences {
   externalCapture: boolean;
   /** Used only when the host has no secret storage. */
   aiApiKey: string;
+  /** Keys for other services, used only when the host has no secret storage. */
+  aiProviderKeys: Partial<Record<Exclude<ProviderPresetId, 'anthropic'>, string>>;
 }
 export const DEFAULT_SETTINGS: Settings = {
   language: 'zh-CN',
@@ -73,11 +82,15 @@ export const DEFAULT_SETTINGS: Settings = {
   habits: [],
   aiEnabled: false,
   aiModel: 'claude-opus-5-5',
+  aiProvider: 'anthropic',
+  aiProviderModels: {},
+  aiCustomBaseUrl: '',
   showComingSoon: true,
   prepareDailyReview: false,
   laterTag: '以后',
   externalCapture: false,
   aiApiKey: '',
+  aiProviderKeys: {},
   reportExcludedFolders: [],
   trackEditingActivity: true,
   activityGoalMinutes: 60
@@ -190,6 +203,10 @@ export interface SidebarHost {
   openCardFromCapture(path: string, beforeOpen?: () => boolean): Promise<boolean>;
   openNewHub(): void;
   aiReady(): boolean;
+  /** Organizing engine run records (proposals, change sets) and its vault host. */
+  engine: import('./engine/runtime').EngineRuntime;
+  engineHost: Pick<import('./engine/types').EngineHost, 'read' | 'split'>;
+  openEngineReview(proposalId?: string): Promise<void>;
   suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
   agentStatus(): AgentStatus;
   agentBusy(): boolean;

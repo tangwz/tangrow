@@ -146,6 +146,11 @@ export class MockVault {
     }
     this.trigger('rename', entry, oldPath);
   }
+  trashedPaths: { path: string; system: boolean }[] = [];
+  async trash(entry: TFile | TFolder, system: boolean): Promise<void> {
+    this.trashedPaths.push({ path: entry.path, system });
+    await this.delete(entry);
+  }
   async delete(entry: TFile | TFolder): Promise<void> {
     for (const path of [...this.entries.keys()]) {
       if (path === entry.path || path.startsWith(`${entry.path}/`)) this.entries.delete(path);
@@ -422,7 +427,16 @@ export class MarkdownView extends FileView {
   editor = new MockEditor();
   inserted = this.editor.inserted;
   commands = this.editor.commands;
+  saves = 0;
+  /** Simulates a failed save that leaves the buffer unsaved. */
+  failSave = false;
   getViewType(): string { return 'markdown'; }
+  getViewData(): string { return this.editor.getValue(); }
+  async save(): Promise<void> {
+    this.saves++;
+    if (this.failSave || !this.file) return;
+    this.file.content = this.editor.getValue();
+  }
 }
 export function setIcon(): void {}
 export function normalizePath(path: string): string { return path.replace(/\/+/g, '/').replace(/^\/+|\/+$/g, ''); }

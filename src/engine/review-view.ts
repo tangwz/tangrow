@@ -1,0 +1,577 @@
+// Proposal review (docs/AI-ENGINE.md section 6): scale and usage at the top, one checkbox per change,
+// "needs your call" below, editable new notes and appended text, insertion previews, keyboard first.
+
+import { ItemView, Notice, type App, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
+import { describeError } from '../i18n';
+import type { Locale } from '../types';
+import { SidebarUI, icon } from '../ui';
+import type { ApplySummary, UndoSummary } from './apply';
+import { initialSelection, insertionPreview, reviewItems, selectionScale, toggleSelection, type InsertionPreview, type ReviewItem } from './review-model';
+import type { EngineRuntime } from './runtime';
+import type { StoredChangeSet, StoredProposal } from './runs';
+import type { Change, ChangeKind, EngineHost, PauseReason } from './types';
+
+export const ENGINE_REVIEW_VIEW_TYPE = 'tangrow-engine-review';
+
+export interface EngineReviewHost {
+  app: App;
+  settings: { language: Locale };
+  engine: EngineRuntime;
+  engineHost: Pick<EngineHost, 'read' | 'split'>;
+  access: { canUse(): boolean };
+  requireAccess(): boolean;
+  openNote(path: string): Promise<void>;
+  subscribe(listener: () => void): () => void;
+}
+
+export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
+  'create-note': 'New note',
+  'append-section': 'Append to section',
+  'add-connection': 'Add connection',
+  'add-task': 'Add task',
+  'update-managed-block': 'Update managed block',
+  'set-property': 'Set property',
+  'mark-processed': 'Mark processed'
+};
+
+export const TASK_LABELS: Record<string, string> = {
+  'daily-review': 'Daily review',
+  'distill-cards': 'Distill cards',
+  'para-file': 'PARA filing',
+  'connect-card': 'Connect card',
+  'wiki-compile': 'Wiki compile',
+  'dev-echo': 'Echo test'
+};
+
+export const PAUSE_LABELS: Record<PauseReason, string> = {
+  conflict: 'The note changed after the proposal was made.',
+  'source-changed': 'A note it was based on changed after the proposal was made. Run the task again for a fresh suggestion.',
+  dependency: 'A note it needs was not created.',
+  missing: 'The note no longer exists.',
+  'chain-broken': 'An earlier change to this note was edited afterwards.',
+  unsupported: 'This kind of change is not supported yet.',
+  error: 'The write failed.'
+};
+
+const RISK_LABELS = { low: 'Low risk', medium: 'Medium risk', high: 'High risk' } as const;
+const CONFIDENCE_LABELS = { high: 'High confidence', medium: 'Medium confidence', low: 'Low confidence' } as const;
+
+function editable(change: Change): boolean {
+  return change.kind === 'create-note' || change.kind === 'append-section' || change.kind === 'add-task';
+}
+function noteName(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, '');
+}
+function isTextField(target: EventTarget | null): boolean {
+  const element = target as { tagName?: string; type?: string } | null;
+  const tag = element?.tagName?.toLowerCase();
+  return tag === 'textarea' || (tag === 'input' && element?.type !== 'checkbox');
+}
+
+type Outcome =
+  | { kind: 'applied'; changeSetId: string; summary: ApplySummary }
+  | { kind: 'retried'; changeSetId: string; summary: ApplySummary }
+  | { kind: 'undone'; changeSetId: string; summary: UndoSummary };
+
+/** Recent change sets with their result and "Undo"; shared with the AI page. */
+export function renderChangeSets(parent: HTMLElement, host: EngineReviewHost, ui: SidebarUI, limit: number, onResult?: (outcome: Outcome) => void): void {
+  const entries = host.engine.changeSets().slice(0, limit);
+  if (!entries.length) return;
+  const list = parent.createDiv({ cls: 'tangrow-engine-history', attr: { role: 'list' } });
+  for (const entry of entries) renderChangeSet(list, entry, host, ui, onResult);
+}
+
+function changeSetState(entry: StoredChangeSet): string {
+  switch (entry.record.state) {
+    case 'applying': return 'Applying';
+    case 'undoing': return 'Undoing';
+    case 'undone': return 'Undone';
+    case 'applied': return 'Applied';
+  }
+}
+
+function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: EngineReviewHost, ui: SidebarUI, onResult?: (outcome: Outcome) => void): void {
+  const record = entry.record;
+  const row = list.createDiv({ cls: 'tangrow-engine-history-row', attr: { role: 'listitem' } });
+  const heading = row.createDiv({ cls: 'tangrow-engine-history-heading' });
+  heading.createEl('strong', { text: ui.t(TASK_LABELS[record.taskId] ?? record.taskId) });
+  heading.createSpan({ cls: 'tangrow-muted', text: new Date(record.appliedAt).toLocaleString(host.settings.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) });
+  const items = Object.values(record.items);
+  const done = items.filter((item) => item.status === 'done').length;
+  const paused = items.filter((item) => item.status === 'paused').length;
+  const undone = items.filter((item) => item.undo === 'done').length;
+  const skipped = items.filter((item) => item.undo === 'skipped').length;
+  const parts = [ui.t(changeSetState(entry)), ui.t('Written · {count}', { count: ui.number(done) })];
+  if (paused) parts.push(ui.t('Paused · {count}', { count: ui.number(paused) }));
+  if (record.state === 'undone') parts.push(ui.t('Undone · {count}', { count: ui.number(undone) }));
+  if (skipped) parts.push(ui.t('Skipped · {count}', { count: ui.number(skipped) }));
+  row.createDiv({ cls: 'tangrow-engine-history-detail', text: parts.join(' · ') });
+  if (!host.engine.ownDevice(entry)) {
+    row.createDiv({ cls: 'tangrow-muted', text: ui.t('Applied on another device; undo it there.') });
+    return;
+  }
+  if (host.engine.retryable(entry)) {
+    ui.button(row, 'Retry failed writes', async () => {
+      const summary = await host.engine.retry(record.id);
+      onResult?.({ kind: 'retried', changeSetId: record.id, summary });
+    }, { icon: 'rotate-ccw', level: 'text', cls: 'tangrow-engine-undo' });
+  }
+  if (host.engine.undoable(entry)) {
+    ui.button(row, record.state === 'undoing' ? 'Finish undo' : 'Undo these changes', async () => {
+      const summary = await host.engine.undo(record.id);
+      new Notice(ui.t('Undone · {count}', { count: ui.number(summary.undone.length) }));
+      onResult?.({ kind: 'undone', changeSetId: record.id, summary });
+    }, { icon: 'undo-2', level: 'text', cls: 'tangrow-engine-undo' });
+  }
+}
+
+export class TangrowEngineReview extends ItemView {
+  private readonly ui: SidebarUI;
+  private proposalId: string | null = null;
+  private readonly selections = new Map<string, Set<string>>();
+  private editing: string | null = null;
+  private outcome: Outcome | null = null;
+  private previews = new Map<string, InsertionPreview | null>();
+  private stale = new Set<string>();
+  private loaded: string | null = null;
+  private loadGeneration = 0;
+  private deferred = false;
+  private rendered = '';
+  /** Saves what the open edit fields hold; set while a change is being edited. */
+  private flushEdit?: () => void;
+  private unsubscribe?: () => void;
+  private root?: HTMLElement;
+
+  constructor(leaf: WorkspaceLeaf, private readonly host: EngineReviewHost) {
+    super(leaf);
+    this.ui = new SidebarUI(() => this.host.settings.language);
+  }
+
+  getViewType(): string { return ENGINE_REVIEW_VIEW_TYPE; }
+  getDisplayText(): string { return this.ui.t('Proposals to confirm'); }
+  getIcon(): string { return 'list-checks'; }
+
+  getState(): Record<string, unknown> { return { ...(this.proposalId ? { proposal: this.proposalId } : {}) }; }
+  async setState(state: unknown, result: ViewStateResult): Promise<void> {
+    const proposal = (state as { proposal?: unknown } | null)?.proposal;
+    if (typeof proposal === 'string' && proposal !== this.proposalId) {
+      this.proposalId = proposal;
+      this.outcome = null;
+      this.editing = null;
+    }
+    await super.setState(state, result);
+    this.render();
+  }
+
+  async onOpen(): Promise<void> {
+    this.contentEl.addClass('tangrow-engine-review');
+    this.root = this.contentEl;
+    this.registerDomEvent(this.contentEl, 'keydown', (event) => this.onKey(event));
+    // The plugin refreshes views for any vault change; rebuild only when engine state did change.
+    this.unsubscribe = this.host.subscribe(() => this.refresh());
+    this.render();
+  }
+
+  async onClose(): Promise<void> {
+    // A pane closed by command removes a focused field without blur or change events: keep what was typed.
+    this.flushEdit?.();
+    this.flushEdit = undefined;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.root = undefined;
+  }
+
+  /** The proposal on screen: the requested one, else the oldest pending. */
+  private current(): StoredProposal | undefined {
+    const proposals = this.host.engine.proposals();
+    if (this.proposalId) {
+      const found = proposals.find((entry) => entry.proposal.id === this.proposalId);
+      if (found) return found;
+    }
+    const next = proposals.find((entry) => !this.host.engine.expired(entry)) ?? proposals[0];
+    this.proposalId = next?.proposal.id ?? null;
+    return next;
+  }
+
+  private selection(stored: StoredProposal, items: readonly ReviewItem[]): Set<string> {
+    const known = new Set(items.map((item) => item.change.id));
+    let selected = this.selections.get(stored.proposal.id);
+    if (!selected) {
+      selected = initialSelection(items);
+      this.selections.set(stored.proposal.id, selected);
+    }
+    for (const id of selected) if (!known.has(id)) selected.delete(id);
+    return selected;
+  }
+
+  /** Reads targets once per proposal for insertion previews and changed-file hints. */
+  private async loadTargets(stored: StoredProposal): Promise<void> {
+    const generation = ++this.loadGeneration;
+    const previews = new Map<string, InsertionPreview | null>();
+    for (const change of stored.proposal.changes) {
+      if (change.kind !== 'append-section' && change.kind !== 'add-connection' && change.kind !== 'add-task') continue;
+      const creator = change.dependsOn ? stored.proposal.changes.find((item) => item.id === change.dependsOn) : undefined;
+      const content = creator?.kind === 'create-note' ? creator.body : await this.host.engineHost.read(change.target);
+      previews.set(change.id, content === null ? null : insertionPreview(change, this.host.engineHost.split(content).body, this.host.settings.language));
+    }
+    const stale = await this.host.engine.staleTargets(stored.proposal);
+    if (generation !== this.loadGeneration) return;
+    this.previews = previews;
+    this.stale = stale;
+    this.deferred = true;
+    this.refresh();
+  }
+
+  private editingFocused(): boolean {
+    const active = this.contentEl.ownerDocument?.activeElement ?? null;
+    return !!this.editing && isTextField(active) && this.contentEl.contains(active);
+  }
+
+  /**
+   * Background refresh. While a change is being edited nothing is rebuilt: a rebuild between a field's blur and the
+   * click that caused it would remove the clicked Done or Apply button. Done, Esc and Apply render explicitly.
+   */
+  private refresh(): void {
+    if (this.editing) { this.deferred = true; return; }
+    if (this.deferred || this.signature() !== this.rendered) this.render();
+  }
+
+  private signature(): string {
+    const engine = this.host.engine;
+    return JSON.stringify([engine.proposals().map((entry) => entry.proposal), engine.changeSets().map((entry) => entry.record),
+      engine.working, this.host.access.canUse(), this.host.settings.language]);
+  }
+
+  render(): void {
+    const root = this.root;
+    if (!root) return;
+    // Never rebuild an edit field under the user's cursor or an IME composition; render once they leave it.
+    if (this.editingFocused()) { this.deferred = true; return; }
+    this.deferred = false;
+    this.rendered = this.signature();
+    const active = this.contentEl.ownerDocument?.activeElement as HTMLElement | null | undefined;
+    const focusedChange = active && this.contentEl.contains(active) ? active.dataset?.changeId : undefined;
+    const scroll = root.scrollTop;
+    root.empty();
+    this.build(root);
+    root.scrollTop = scroll;
+    if (focusedChange) this.focusChange(focusedChange);
+  }
+
+  private build(root: HTMLElement): void {
+    const stored = this.current();
+    const fingerprint = stored ? JSON.stringify(stored.proposal.changes) : null;
+    if (stored && this.loaded !== fingerprint) {
+      this.loaded = fingerprint;
+      this.previews.clear();
+      this.stale.clear();
+      void this.loadTargets(stored).catch((error) => console.error('Tangrow could not read proposal targets', error));
+    }
+    const header = root.createDiv({ cls: 'tangrow-engine-header' });
+    header.createEl('h2', { cls: 'tangrow-engine-title', text: this.ui.t('Proposals to confirm') });
+    this.renderPicker(header);
+    if (this.outcome) this.renderOutcome(root, this.outcome);
+    if (!stored) {
+      if (!this.outcome) this.ui.empty(root, 'Nothing to confirm', 'Proposals from organizing tasks wait here until you apply or dismiss them.', 'list-checks');
+    } else this.renderProposal(root, stored);
+    if (this.host.engine.changeSets().length) {
+      const history = root.createDiv({ cls: 'tangrow-engine-section' });
+      this.ui.sectionHeading(history, 'Recent changes', 'Undo is available for 7 days on the device that applied them, for changes nobody edited since.');
+      renderChangeSets(history, this.host, this.ui, 5, (outcome) => { this.outcome = outcome; this.render(); });
+    }
+  }
+
+  private renderPicker(header: HTMLElement): void {
+    const proposals = this.host.engine.proposals();
+    if (proposals.length < 2) return;
+    const nav = header.createDiv({ cls: 'tangrow-chips', attr: { role: 'group', 'aria-label': this.ui.t('Proposals') } });
+    proposals.forEach((entry, index) => {
+      const label = `${index + 1} · ${this.ui.t(TASK_LABELS[entry.proposal.taskId] ?? entry.proposal.taskId)}`;
+      this.ui.userButton(nav, label, () => {
+        this.proposalId = entry.proposal.id;
+        this.editing = null;
+        this.outcome = null;
+        this.render();
+      }, { cls: 'tangrow-chip', pressed: entry.proposal.id === this.proposalId });
+    });
+  }
+
+  private renderProposal(root: HTMLElement, stored: StoredProposal): void {
+    const items = reviewItems(stored);
+    const selected = this.selection(stored, items);
+    const expired = this.host.engine.expired(stored);
+    const locked = !this.host.access.canUse();
+    const scale = selectionScale(stored.proposal.changes, selected);
+
+    const summary = root.createDiv({ cls: 'tangrow-engine-summary', attr: { 'aria-live': 'polite' } });
+    summary.createEl('strong', { cls: 'tangrow-engine-scale', text: this.ui.t('Create {created} · modify {modified}', { created: this.ui.number(scale.created), modified: this.ui.number(scale.modified) }) });
+    const meta = summary.createDiv({ cls: 'tangrow-engine-meta' });
+    meta.createSpan({ text: this.ui.t(TASK_LABELS[stored.proposal.taskId] ?? stored.proposal.taskId) });
+    meta.createSpan({ text: new Date(stored.proposal.createdAt).toLocaleString(this.host.settings.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) });
+    if (stored.usage) meta.createSpan({ text: this.ui.t('This run · {input} in, {output} out tokens', { input: this.ui.number(stored.usage.input), output: this.ui.number(stored.usage.output) }) });
+    const month = this.host.engine.usage();
+    meta.createSpan({ text: this.ui.t('This month · {total} tokens', { total: this.ui.number(month.input + month.output) }) });
+
+    if (expired) this.notice(root, 'clock', 'This proposal is more than 7 days old and has expired. Run the task again for a fresh one.');
+    if (items.some((item) => item.suspicious)) this.notice(root, 'shield-alert', 'A source contains text that looks like instructions to the model. Changes based on it start unchecked; check them yourself before applying.');
+    if (this.stale.size) this.notice(root, 'file-warning', 'Some notes changed after this proposal was made. Changes to them will pause instead of overwriting.');
+    if (locked) this.notice(root, 'lock', 'Activate Tangrow to apply proposals. Undo and recovery stay available.');
+
+    const suggested = items.filter((item) => item.group === 'suggested');
+    const judge = items.filter((item) => item.group === 'judge');
+    const list = root.createDiv({ cls: 'tangrow-engine-list' });
+    if (suggested.length) this.renderGroup(list, 'Suggested', suggested, items, selected, stored, expired);
+    if (judge.length) this.renderGroup(list, 'Needs your call', judge, items, selected, stored, expired);
+
+    const footer = root.createDiv({ cls: 'tangrow-engine-footer' });
+    const apply = this.ui.button(footer, 'Apply checked', () => this.apply(stored), {
+      icon: 'check', level: 'primary', disabled: expired || selected.size === 0
+    });
+    apply.dataset.tangrowAction = 'engine-apply';
+    this.ui.button(footer, 'Dismiss proposal', async () => {
+      await this.host.engine.dismiss(stored.proposal.id);
+      this.selections.delete(stored.proposal.id);
+      this.proposalId = null;
+      this.editing = null;
+      this.render();
+    }, { icon: 'x', level: 'text' });
+    this.ui.paragraph(root, 'J/K to move · Space to check · E to edit · ⌘/Ctrl+Enter to apply · Esc to close and keep the proposal', 'tangrow-muted tangrow-engine-keys');
+  }
+
+  private notice(root: HTMLElement, iconName: string, text: string): void {
+    const box = root.createDiv({ cls: 'tangrow-engine-notice', attr: { role: 'note' } });
+    icon(box, iconName).setAttribute('aria-hidden', 'true');
+    box.createSpan({ text: this.ui.t(text) });
+  }
+
+  private renderGroup(list: HTMLElement, title: string, group: readonly ReviewItem[], items: readonly ReviewItem[], selected: Set<string>, stored: StoredProposal, expired: boolean): void {
+    const section = list.createDiv({ cls: 'tangrow-engine-group' });
+    this.ui.sectionHeading(section, title, title === 'Needs your call' ? 'Higher-risk or less certain changes start unchecked.' : undefined);
+    const rows = section.createDiv({ attr: { role: 'list' } });
+    for (const item of group) this.renderItem(rows, item, items, selected, stored, expired);
+  }
+
+  private renderItem(rows: HTMLElement, item: ReviewItem, items: readonly ReviewItem[], selected: Set<string>, stored: StoredProposal, expired: boolean): void {
+    const change = item.change;
+    const row = rows.createDiv({ cls: 'tangrow-engine-item', attr: { role: 'listitem', 'data-change-id': change.id } });
+    if (selected.has(change.id)) row.addClass('is-checked');
+    const top = row.createEl('label', { cls: 'tangrow-engine-item-top' });
+    const box = top.createEl('input', { cls: 'tangrow-engine-check', attr: { type: 'checkbox' } });
+    box.checked = selected.has(change.id);
+    box.disabled = expired;
+    box.dataset.changeId = change.id;
+    box.addEventListener('change', () => this.toggle(stored, items, change.id, box.checked));
+    top.createEl('strong', { cls: 'tangrow-engine-kind', text: this.ui.t(CHANGE_KIND_LABELS[change.kind]) });
+    const badges = top.createSpan({ cls: 'tangrow-engine-badges' });
+    badges.createSpan({ cls: `tangrow-engine-badge is-${item.risk}`, text: this.ui.t(RISK_LABELS[item.risk]) });
+    badges.createSpan({ cls: 'tangrow-engine-badge', text: this.ui.t(CONFIDENCE_LABELS[change.confidence]) });
+    if (item.suspicious) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Suspicious source') });
+    if (this.stale.has(change.target) || change.sources.some((source) => this.stale.has(source))) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Note changed') });
+
+    const target = row.createDiv({ cls: 'tangrow-engine-target' });
+    const creates = change.kind === 'create-note';
+    target.createSpan({ cls: 'tangrow-muted', text: this.ui.t(creates ? 'New file' : 'Target') });
+    if (creates) target.createSpan({ cls: 'tangrow-engine-path', text: change.target, attr: { title: change.target } });
+    else this.ui.userButton(target, change.target, () => this.host.openNote(change.target), { level: 'text', cls: 'tangrow-engine-path', title: change.target });
+    if (change.reason) row.createEl('p', { cls: 'tangrow-engine-reason', text: change.reason });
+    if (change.requires?.length) {
+      const needs = change.requires.map((id) => stored.proposal.changes.find((other) => other.id === id)?.target).filter((path): path is string => !!path).map(noteName);
+      if (needs.length) row.createDiv({ cls: 'tangrow-muted tangrow-engine-needs', text: this.ui.t('Needs new note · {names}', { names: needs.join(', ') }) });
+    }
+    if (change.sources.length) {
+      const sources = row.createDiv({ cls: 'tangrow-engine-sources' });
+      sources.createSpan({ cls: 'tangrow-muted', text: this.ui.t('Based on') });
+      for (const source of change.sources) this.ui.userButton(sources, noteName(source), () => this.host.openNote(source), { level: 'text', title: source });
+    }
+    if (this.editing === change.id && editable(change)) this.renderEditor(row, stored, change);
+    else this.renderPreview(row, change);
+    if (editable(change) && !expired && this.editing !== change.id) {
+      this.ui.button(row, 'Edit', () => this.startEdit(change.id), { icon: 'pencil', level: 'text', cls: 'tangrow-engine-edit' });
+    }
+  }
+
+  private renderPreview(row: HTMLElement, change: Change): void {
+    if (change.kind === 'create-note') {
+      const body = row.createEl('pre', { cls: 'tangrow-engine-diff' });
+      body.createSpan({ cls: 'tangrow-engine-diff-added', text: change.body.trim() || this.ui.t('(empty note)') });
+      return;
+    }
+    if (change.kind === 'set-property' || change.kind === 'mark-processed') {
+      const key = change.kind === 'set-property' ? change.key : 'tangrow_processed_at';
+      const value = change.kind === 'set-property' ? change.value : change.at;
+      row.createEl('pre', { cls: 'tangrow-engine-diff', text: `${key}: ${JSON.stringify(value)}` });
+      return;
+    }
+    if (!this.previews.has(change.id)) return;
+    const preview = this.previews.get(change.id);
+    if (!preview) { row.createDiv({ cls: 'tangrow-muted', text: this.ui.t('The note no longer exists.') }); return; }
+    const where = change.kind === 'add-task' ? this.ui.t('At the end of the note')
+      : preview.position === 'section' ? this.ui.t('At the end of section “{heading}”', { heading: change.kind === 'append-section' || change.kind === 'add-connection' ? change.heading : '' })
+        : this.ui.t('New section “{heading}” at the end', { heading: change.kind === 'append-section' || change.kind === 'add-connection' ? change.heading : '' });
+    row.createDiv({ cls: 'tangrow-engine-where', text: where });
+    const diff = row.createEl('pre', { cls: 'tangrow-engine-diff', attr: { 'aria-label': this.ui.t('Preview of the change') } });
+    for (const line of preview.before) diff.createDiv({ cls: 'tangrow-engine-diff-context', text: `  ${line}` });
+    for (const line of preview.added) diff.createDiv({ cls: 'tangrow-engine-diff-added', text: `+ ${line}` });
+    for (const line of preview.after) diff.createDiv({ cls: 'tangrow-engine-diff-context', text: `  ${line}` });
+  }
+
+  private renderEditor(row: HTMLElement, stored: StoredProposal, change: Change): void {
+    const form = row.createDiv({ cls: 'tangrow-engine-editor' });
+    const fields: Array<() => void> = [];
+    this.flushEdit = () => fields.forEach((flush) => flush());
+    const save = (patch: { title?: string; body?: string; text?: string }): void => {
+      void this.host.engine.edit(stored.proposal.id, change.id, patch).catch((error) => new Notice(describeError(this.host.settings.language, error)));
+    };
+    if (change.kind === 'create-note') {
+      const dependents = stored.proposal.changes.some((other) => other.id !== change.id && (other.requires ?? []).includes(change.id));
+      const title = form.createEl('input', { cls: 'tangrow-engine-title-input', attr: { type: 'text', 'aria-label': this.ui.t('Title') } });
+      title.value = noteName(change.target);
+      title.disabled = dependents;
+      if (dependents) form.createDiv({ cls: 'tangrow-muted', text: this.ui.t('Other changes depend on this note, so its title cannot change.') });
+      title.addEventListener('change', () => save({ title: title.value }));
+      fields.push(() => { if (!title.disabled && title.value !== noteName(change.target)) save({ title: title.value }); });
+      const body = form.createEl('textarea', { cls: 'tangrow-engine-body-input', attr: { rows: '8', 'aria-label': this.ui.t('Body') } });
+      body.value = change.body;
+      body.addEventListener('change', () => save({ body: body.value }));
+      fields.push(() => { if (body.value !== change.body) save({ body: body.value }); });
+    } else if (change.kind === 'append-section' || change.kind === 'add-task') {
+      const text = form.createEl('textarea', { cls: 'tangrow-engine-body-input', attr: { rows: change.kind === 'add-task' ? '2' : '6', 'aria-label': this.ui.t('Text') } });
+      text.value = change.text;
+      text.addEventListener('change', () => save({ text: text.value }));
+      fields.push(() => { if (text.value !== change.text) save({ text: text.value }); });
+    }
+    this.ui.button(form, 'Done', () => this.finishEdit(change.id), { icon: 'check', level: 'text' });
+    setTimeout(() => form.querySelector<HTMLElement>('input:not([disabled]), textarea')?.focus(), 0);
+  }
+
+  private startEdit(id: string): void {
+    this.editing = id;
+    this.render();
+  }
+
+  private finishEdit(id: string): void {
+    this.flushEdit = undefined;
+    (this.contentEl.ownerDocument?.activeElement as HTMLElement | null)?.blur?.();
+    this.editing = null;
+    this.render();
+    this.focusChange(id);
+  }
+
+  private toggle(stored: StoredProposal, items: readonly ReviewItem[], id: string, on: boolean): void {
+    const current = this.selection(stored, items);
+    this.selections.set(stored.proposal.id, toggleSelection(items, current, id, on));
+    this.render();
+    this.focusChange(id);
+  }
+
+  private checkboxes(): HTMLInputElement[] {
+    return Array.from(this.contentEl.querySelectorAll<HTMLInputElement>('input.tangrow-engine-check'));
+  }
+
+  private focusChange(id: string): void {
+    this.checkboxes().find((box) => box.dataset.changeId === id)?.focus();
+  }
+
+  private async apply(stored: StoredProposal): Promise<void> {
+    if (!this.host.requireAccess()) return;
+    (this.contentEl.ownerDocument?.activeElement as HTMLElement | null)?.blur?.();
+    const items = reviewItems(stored);
+    const selected = this.selection(stored, items);
+    // Edits are saved when a field is left; let that save land before the content is fixed.
+    await this.host.engine.whenIdle();
+    const result = await this.host.engine.apply(stored.proposal.id, selected);
+    this.selections.delete(stored.proposal.id);
+    this.editing = null;
+    this.outcome = { kind: 'applied', changeSetId: result.changeSetId, summary: result.summary };
+    this.proposalId = this.host.engine.proposal(stored.proposal.id) ? stored.proposal.id : null;
+    this.render();
+    new Notice(this.ui.t(result.summary.paused.length ? 'Applied {done}, paused {paused}.' : 'Applied {done}.', {
+      done: this.ui.number(result.summary.done.length), paused: this.ui.number(result.summary.paused.length)
+    }));
+  }
+
+  private renderOutcome(root: HTMLElement, outcome: Outcome): void {
+    const entry = this.host.engine.changeSet(outcome.changeSetId);
+    const box = root.createDiv({ cls: 'tangrow-engine-outcome', attr: { role: 'status' } });
+    const targets = new Map(entry?.record.changes.map((change) => [change.id, change]) ?? []);
+    const describe = (id: string): string => {
+      const change = targets.get(id);
+      return change ? `${this.ui.t(CHANGE_KIND_LABELS[change.kind])} · ${noteName(change.target)}` : id;
+    };
+    if (outcome.kind === 'applied' || outcome.kind === 'retried') {
+      const { done, paused } = outcome.summary;
+      box.createEl('strong', { text: this.ui.t(paused.length ? 'Applied {done}, paused {paused}.' : 'Applied {done}.', { done: this.ui.number(done.length), paused: this.ui.number(paused.length) }) });
+      if (paused.length) {
+        const list = box.createEl('ul', { cls: 'tangrow-engine-outcome-list' });
+        for (const item of paused) list.createEl('li', { text: `${describe(item.id)} — ${this.ui.t(PAUSE_LABELS[item.reason])}` });
+        this.ui.paragraph(box, 'Nothing was overwritten. Run the task again or make these changes by hand.');
+      }
+      if (entry && this.host.engine.retryable(entry)) {
+        this.ui.button(box, 'Retry failed writes', async () => {
+          const summary = await this.host.engine.retry(outcome.changeSetId);
+          this.outcome = { kind: 'retried', changeSetId: outcome.changeSetId, summary };
+          this.render();
+        }, { icon: 'rotate-ccw' });
+      }
+      if (entry && this.host.engine.undoable(entry)) {
+        this.ui.button(box, 'Undo these changes', async () => {
+          const summary = await this.host.engine.undo(outcome.changeSetId);
+          this.outcome = { kind: 'undone', changeSetId: outcome.changeSetId, summary };
+          this.render();
+        }, { icon: 'undo-2' });
+      }
+    } else {
+      const { undone, skipped } = outcome.summary;
+      box.createEl('strong', { text: this.ui.t('Undone · {count}', { count: this.ui.number(undone.length) }) });
+      if (skipped.length) {
+        this.ui.paragraph(box, 'These were edited after they were written, so they were left as they are:');
+        const list = box.createEl('ul', { cls: 'tangrow-engine-outcome-list' });
+        for (const id of skipped) list.createEl('li', { text: describe(id) });
+      }
+    }
+    this.ui.button(box, 'Close', () => { this.outcome = null; this.render(); }, { icon: 'x', level: 'text' });
+  }
+
+  private onKey(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (isTextField(event.target)) {
+      if (event.key === 'Escape' && this.editing) {
+        event.preventDefault();
+        this.finishEdit(this.editing);
+      }
+      return;
+    }
+    const boxes = this.checkboxes();
+    const focused = boxes.findIndex((box) => box === event.target);
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod && event.key === 'Enter') {
+      event.preventDefault();
+      this.contentEl.querySelector<HTMLButtonElement>('[data-tangrow-action="engine-apply"]')?.click();
+      return;
+    }
+    if (mod || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (key === 'j' || key === 'k') {
+      if (!boxes.length) return;
+      event.preventDefault();
+      const next = focused < 0 ? 0 : Math.min(boxes.length - 1, Math.max(0, focused + (key === 'j' ? 1 : -1)));
+      boxes[next]?.focus();
+    } else if (key === ' ' && focused < 0) {
+      // A focused checkbox toggles itself; elsewhere Space toggles the first item.
+      const box = boxes[0];
+      if (!box || box.disabled) return;
+      event.preventDefault();
+      box.click();
+    } else if (key === 'e') {
+      const id = focused >= 0 ? boxes[focused]?.dataset.changeId : undefined;
+      const change = id ? this.current()?.proposal.changes.find((item) => item.id === id) : undefined;
+      if (!change || !editable(change) || this.host.engine.expired(this.current()!)) return;
+      event.preventDefault();
+      this.startEdit(change.id);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      // The proposal stays in the run records; only the view closes.
+      this.leaf.detach();
+    }
+  }
+}

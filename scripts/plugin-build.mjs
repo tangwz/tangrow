@@ -14,7 +14,7 @@ export const buildOptions = {
   target: 'es2022',
   external: ['obsidian'],
   minify: false,
-  define: { __TANGROW_OWNER_BUILD__: 'false' },
+  define: { __TANGROW_OWNER_BUILD__: 'false', __TANGROW_DEV_TASKS__: 'false' },
   banner: { js: `/* Tangrow ${version} | ${notice} */` }
 };
 
@@ -23,6 +23,9 @@ export const ownerBanner = `/* Tangrow ${version} owner build, no access checks 
 /** For the maintainer's own vaults: access is never restricted and no license requests are made. Never packaged. */
 export const ownerBuildOptions = {
   ...buildOptions,
-  define: { __TANGROW_OWNER_BUILD__: 'true' },
+  define: { __TANGROW_OWNER_BUILD__: 'true', __TANGROW_DEV_TASKS__: 'true' },
   banner: { js: `${ownerBanner} ${notice} */` }
 };
+
+/** `npm run dev`: a release-shaped bundle that also registers the development organizing tasks. */
+export const devBuildOptions = { ...buildOptions, define: { ...buildOptions.define, __TANGROW_DEV_TASKS__: 'true' } };

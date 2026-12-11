@@ -1,6 +1,6 @@
 # Tangrow 整理引擎设计
 
-状态：设计提案，E0 的引擎核心线已落地（`src/engine/`：变更项类型、结果校验、风险分档、来源提示规则、变更集执行、恢复与撤销，见 `tests/engine-core.test.ts`），尚未接入界面、上下文选择和服务商，对用户不可见。更新于 2026-12-09（第 15 节重排分期：OpenAI 兼容服务商提前到 E0，E1 先交付「速记 → 归位 / 提炼 → 回顾」最小闭环；新增第 6 节的置信度与来源提示、第 7 节的撤销本次应用、第 10 节的服务商预设与端点规则）。
+状态：设计提案，E0 的引擎核心线已落地（`src/engine/`：变更项类型、结果校验、风险分档、来源提示规则、变更集执行、恢复与撤销，见 `tests/engine-core.test.ts`），服务商层已落地（`src/engine/providers/`），上下文选择与可查询的知识索引已落地（`src/engine/context.ts`、`context-rules.ts`、`knowledge-query.ts`，含卡片提炼与 PARA 归位两套上下文规则，见 `tests/engine-context.test.ts`）；宿主接入、运行记录、确认界面与发送前预览已接通（`src/engine/obsidian-host.ts`、`obsidian-knowledge.ts`、`runtime.ts`、`review-view.ts`、`send-preview.ts`），目前只通过开发构建中的测试任务跑通全链路，普通用户仍不可见；发送预览中勾掉笔记、「信任的任务直接运行」和设置里的 AI 排除目录随 E1a 的多笔记任务提供。更新于 2026-12-09（第 15 节重排分期：OpenAI 兼容服务商提前到 E0，E1 先交付「速记 → 归位 / 提炼 → 回顾」最小闭环；新增第 6 节的置信度与来源提示、第 7 节的撤销本次应用、第 10 节的服务商预设与端点规则）。
 
 本文说明 Tangrow 如何在插件内部实现 AI 整理能力：每日回顾、卡片提炼、PARA 归位、卡片连接和主题百科（llm-wiki）；以及它和现有 Claudian 工作流、即时建议的关系。当前已实现的 AI 边界见 [设计边界](DESIGN.md#ai-功能的边界)，内容角色、关系和写入恢复约定见 [统一设计方案](ZETTELKASTEN.md)，术语见 [领域语言](../CONTEXT.md)。第 13 节的已定决策已同步进统一设计方案和领域语言；除此之外，本文与上述三份文档冲突时，在本提案被接受并更新它们之前，以它们为准。
 
@@ -30,7 +30,7 @@ Tangrow 定位为开箱即用的 AI-Native Obsidian 个人工作台，由卡片�
 1. 首批五项整理任务：每日回顾、卡片提炼、PARA 归位、卡片连接、主题百科编译。
 2. 每次运行在发送前说明「会读哪些笔记、大约多少 token」，写入前列出「会改哪些文件、改什么」。
 3. 所有写入都可预览、可部分接受、可恢复，不移动、不重命名、不删除已有内容。刚应用的变更集可以撤销（第 7 节第 5 步），撤销只移除这次变更集自己写入且之后未被改动的内容。
-4. 模型服务商可替换：E0 同时提供 Anthropic 和 OpenAI 兼容接口两种适配；OpenAI 兼容接口覆盖 DeepSeek、Kimi、通义千问等常用服务和 Ollama、LM Studio 等本地服务（第 10 节）。
+4. 模型服务商可替换：E0 同时提供 Anthropic 和 OpenAI 兼容接口两种适配；OpenAI 兼容接口覆盖 DeepSeek、Kimi、通义千问等在线服务（第 10 节）。AI 功能不接本机或局域网里的模型。
 5. 移动端可以完成每日回顾和卡片提炼。
 
 **非目标**
@@ -71,7 +71,8 @@ flowchart LR
 | 模块 | 建议文件 | 职责 |
 | --- | --- | --- |
 | 任务注册表 | `src/engine/tasks/*.ts` | 每个任务一个文件：上下文选择规则、提示词、输出 schema、把输出映射为变更项 |
-| 上下文选择 | `src/engine/context.ts` | 基于知识索引、元数据缓存和设置选择笔记，按第 5 节的「当前内容」读取正文并采集各来源与写入目标的修订摘要（存入 `ContextPlan` 透传至提案与运行记录），按预算裁剪，生成发送预览。现有 `src/knowledge-index.ts` 只有纯解析函数，可查询的 `KnowledgeIndex`（链接邻近、共同来源、关键词）需在 E0 新建 |
+| 上下文选择 | `src/engine/context.ts`、`src/engine/context-rules.ts`（已落地） | 基于知识索引、元数据快照和设置选择笔记；按第 5 节的「当前内容」读取正文，每个文件只读一次，并用同一次读取计算各来源与写入目标的修订摘要（存入 `ContextPlan` 透传至提案与运行记录）；第 9 节排除规则（被排除的笔记只发标题）；按任务优先级和 token 预算裁剪，放不下就报错；生成发送预览；逐份来源做疑似指令标记；把正文放进明确标记的数据区。`context-rules.ts` 含 `distill-cards`、`para-file` 的上下文规则 |
+| 知识索引 | `src/engine/knowledge-query.ts`（已落地） | 可查询的 `KnowledgeIndex`：复用 `src/knowledge-index.ts` 的解析，基于宿主注入的元数据快照，提供链接邻近（出入链、两跳）、共同来源、标题与关键词相近（英文词加中日韩字符二元组的 TF-IDF，无向量库）、未连接卡片、按 `tangrow_kind` 筛选、项目关联笔记；按文件增量更新，并报告就绪状态 |
 | 模型适配层 | `src/engine/providers/*.ts` | 统一的 `generate()` 接口；服务商差异、重试、取消、用量统计 |
 | 结果校验 | `src/engine/validate.ts` | JSON schema 校验；修改类变更项的目标、以及正文和属性中的链接，必须指向上下文中真实存在的文件，或指向同一提案中某个 `create-note` 将新建的路径（该项记为依赖这条新建）；`create-note` 的路径必须落在任务允许的目录内且当前不存在；`add-connection` 的目标必须恰好是一个笔记链接（wikilink 或相对 Markdown 链接，不接受纯文本路径、嵌入或网址），小节标题只能是知识索引读取关系的「关联 / 观点连接 / Connection(s)」；写进已有笔记的文本不能留下未闭合的代码块、HTML 注释或 `%%` 注释；`set-property` 合并列表时每个条目都不能为空；丢弃越权或不合格的变更项 |
 | 提案界面 | `src/engine/review-view.ts` | 侧栏或模态中的变更清单，支持勾选、编辑、预览差异 |
@@ -275,15 +276,16 @@ interface Provider {
 
   | 预设 | 默认地址 | 说明 |
   | --- | --- | --- |
-  | DeepSeek | `https://api.deepseek.com/v1` | — |
-  | Kimi（月之暗面） | `https://api.moonshot.cn/v1` | — |
-  | 通义千问（阿里云百炼） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | — |
-  | OpenAI | `https://api.openai.com/v1` | — |
-  | Ollama（本机） | `http://localhost:11434/v1` | 不需要密钥 |
-  | LM Studio（本机） | `http://localhost:1234/v1` | 不需要密钥 |
+  | OpenAI | `https://api.openai.com/v1` | 用 `max_completion_tokens` |
+  | Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | — |
+  | DeepSeek | `https://api.deepseek.com` | 文档只写 JSON 模式，直接用 `json_object` |
+  | 通义千问（阿里云百炼） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 旧域名，文档说明仍可用；新域名需要工作空间 ID |
+  | Kimi（月之暗面） | `https://api.moonshot.cn/v1` | 文档只写 JSON 模式，直接用 `json_object` |
+  | 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | 文档只写 JSON 模式，直接用 `json_object` |
+  | 硅基流动 | `https://api.siliconflow.cn/v1` | 托管开源模型 |
   | 自定义 | 用户填写 | — |
 
-  端点规则：远程地址必须是 `https://`；`http://` 只允许回环地址（`localhost`、`127.0.0.1`、`[::1]`）；不跟随跨主机重定向。结构化输出优先用 `response_format: { type: 'json_schema' }`，服务商不支持时退回 `json_object` 并在提示中附上 schema，结果仍经第 4 节的结果校验。预设地址只是默认值，以各服务商的公开文档为准，实现时核对一次并写进测试夹具。
+  端点规则：地址必须是 `https://`，且不能指向本机或局域网（`localhost`、`.local`、无点主机名、回环与私有网段的 IPv4 / IPv6 地址），AI 功能只调用在线服务，每个服务商都需要密钥；不跟随跨主机重定向（`requestUrl` 不暴露最终地址，适配层对 3xx 响应和传输层报告的跨主机最终地址报错，宿主内部自动跟随的重定向无法拦截）。结构化输出优先用 `response_format: { type: 'json_schema' }`，服务商不支持时退回 `json_object` 并在提示中附上 schema，结果仍经第 4 节的结果校验。预设地址只是默认值，以各服务商的公开文档为准，实现时核对一次并写进测试夹具。
 
   调用方式：通过 Obsidian 的 `requestUrl` 调用，以避开移动端的跨域限制。`requestUrl` 不支持流式输出，对结构化任务可以接受，界面只显示「生成中」。它也不接受 `AbortSignal`：取消只是逻辑取消，即请求照常完成，但结果被丢弃，不进入提案，用量仍计入。
 - **移动端**：需要实测 Anthropic SDK 在 iOS / Android 上的 `fetch` 行为；不可用时，Anthropic 也改走 `requestUrl`。
@@ -330,7 +332,7 @@ interface Provider {
 - 托管区块：区块外内容逐字节不变；用户改过区块后暂停更新。
 - 撤销：每类变更项在「写入后未改动」时被撤回，在「写入后被改动」时跳过并列出；撤销中途中断后恢复，不重复撤回；`create-note` 的撤回进入库内回收站而不是永久删除。
 - 风险分档：每种变更项的默认勾选符合第 6 节第 8 条；来源被标记为「含疑似指令」时依赖它的项不默认勾选。
-- 服务商：OpenAI 兼容适配拒绝非回环的 `http://` 地址；`json_schema` 不被支持时回退 `json_object`；两种适配对同一替身响应产出相同的 `generate()` 结果形状。
+- 服务商：OpenAI 兼容适配拒绝 `http://` 以及本机和局域网地址；`json_schema` 不被支持时回退 `json_object`；两种适配对同一替身响应产出相同的 `generate()` 结果形状。
 - 上下文预算：超出预算时按优先级裁剪并在预览中列出，放不下则报错。
 
 **真实宿主验收**
