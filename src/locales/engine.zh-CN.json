@@ -168,6 +168,7 @@
   "Uncheck notes you do not want to send. The context is selected again without them.": "取消勾选不想发送的笔记，会按剩余笔记重新选择上下文。",
   "Required": "必选",
   "Left out by you": "你已勾掉",
+  "Tasks taken from (only the task lines are sent)": "任务来自（只发送任务行）",
   "Suggested next steps": "建议的后续步骤",
   "Each one starts its own run, with its own send preview and review.": "每一项都会单独运行，有自己的发送预览和确认。",
   "Start": "开始",
