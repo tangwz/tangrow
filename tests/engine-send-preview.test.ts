@@ -92,6 +92,14 @@ test('notes that only give due tasks are shown and can be unchecked', async () =
   assert.deepEqual(await answer, { send: true, omit: new Set(['10-Life/Tasks.md']) });
 });
 
+test('a note whose quoted task lines look like instructions is marked in the preview', async () => {
+  const preview: ContextPreview = { ...PREVIEW, notes: [], blocks: [{ id: 'tasks', label: 'Open tasks', tokens: 40, sources: [{ path: '10-Life/Odd.md', title: 'Odd', suspicious: true }] }] };
+  const modal = new SendPreviewModal({} as never, preview, 'Kimi', 'en');
+  void modal.ask();
+  assert.ok(lastModal().contentEl.text.includes('Odd · Contains text that looks like instructions'), lastModal().contentEl.text);
+  lastModal().contentEl.buttons.find((button) => !button.cta)!.handler();
+});
+
 test('cancelling or closing the send preview never sends', async () => {
   const cancelled = new SendPreviewModal({} as never, PREVIEW, 'Kimi', 'en').ask();
   lastModal().contentEl.buttons.find((button) => button.label === 'Cancel')!.handler();
