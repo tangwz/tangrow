@@ -77,6 +77,7 @@ export const ITEMS: readonly SettingItem[] = [
   { id: 'showComingSoon', section: 'ai', name: 'Show “Coming soon” hints', description: 'Show upcoming organizing features in the workbench.', group: AI_ADVANCED },
   { id: 'claudian', section: 'ai', name: 'Claudian status', description: 'Optional. Run Claudian workflows from the workbench.', group: AI_ADVANCED },
   { id: 'aiUsage', section: 'ai', name: 'AI usage history', description: 'Usage records for organizing tasks are stored locally in this vault.' },
+  { id: 'laterTag', section: 'sidebar', name: 'Later tag', description: 'Tasks with this tag go to Later. Changing it does not rewrite existing tasks.' },
   { id: 'wideByDefault', section: 'sidebar', name: 'Widen notes by default', description: 'Apply the default width and clear per-note width overrides.' },
   { id: 'externalCapture', section: 'sidebar', name: 'Allow captures from system links', description: 'Off by default. When on, any app or web page can open obsidian://tangrow-capture to add a new capture to your inbox. It cannot read, open, or change existing notes.' },
   { id: 'externalCaptureSteps', section: 'sidebar', name: 'Shortcut setup steps', description: 'Ask for Input, URL Encode, then Open URLs with obsidian://tangrow-capture.' },

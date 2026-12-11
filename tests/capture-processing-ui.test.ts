@@ -267,6 +267,23 @@ test('the capture timeline defaults to pending, exposes resumable actions and in
   assert.match(panel.timeline.querySelector('strong')!.textContent, /No captures match/);
 });
 
+test('the timeline tag filter chip clears with an icon-only button', async () => {
+  const panel = new harness.CapturePanel(host());
+  const root = new Element();
+  const entries = [capture('Topic', { tags: ['写作/选题'] }), capture('Other', { tags: ['工作'] })];
+  Object.assign(panel, { root, timeline: root.createDiv(), timelineCount: root.createSpan(), footer: root.createDiv(), tagFilter: '写作', refresh: () => panel.renderTimeline(entries) });
+  panel.renderTimeline(entries);
+  assert.deepEqual(panel.timeline.querySelectorAll('strong').map((element) => element.textContent), ['Topic']);
+  const clear = panel.timeline.querySelector('.tangrow-tag-filter')!.querySelector('button')!;
+  assert.equal(clear.getAttribute('aria-label'), 'Clear tag filter');
+  // The visible label must use the class the icon-button style hides, or it wraps beside the chip.
+  assert.ok(clear.querySelector('.tangrow-capture-button-label'));
+  clear.dispatchEvent(new Event('click'));
+  await flush();
+  assert.equal(panel.timeline.querySelector('.tangrow-tag-filter'), null);
+  assert.equal(panel.timeline.querySelectorAll('strong').length, 2);
+});
+
 test('clearing the pending inbox offers to see all processed captures while an empty date keeps its own feedback', async () => {
   const panel = new harness.CapturePanel(host());
   const root = new Element();
