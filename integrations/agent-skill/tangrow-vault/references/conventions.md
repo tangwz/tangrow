@@ -48,13 +48,17 @@ Tangrow.
   from `--id`, which is how a retry finds the line instead of adding it again.
   It is deliberately not `tangrow-capture:`, which Tangrow reserves for tasks
   made from a capture.
-- The line is appended; nothing already in the note changes. Runs of the
-  script take turns through a lock file next to the note
-  (`.Tasks.md.tangrow-lock`, taken over after 30 seconds if a run crashed), so
-  several tasks from one message never overwrite each other. If the note
-  changes while the script is writing (Obsidian or a sync client saving it),
-  the script starts over, up to three times; if it still cannot write, or waits
-  more than 5 seconds for the lock, it answers `busy`.
+- The line is appended to the file in place; nothing already in the note
+  changes and the note is never replaced by a new copy. Runs of the script take
+  turns through a lock file in the system temporary folder (never in the vault,
+  so sync clients and git do not pick it up; `TANGROW_LOCK_DIR` overrides the
+  folder; taken over after 30 seconds if a run crashed), so several tasks from
+  one message never overwrite each other. If the note changes while the script
+  is writing (Obsidian or a sync client saving it), the script starts over, up
+  to three times; if it still cannot write, or waits more than 5 seconds for the
+  lock, it answers `busy`.
+- A due date already written as `📅 YYYY-MM-DD` in `--text` is kept; passing a
+  different `--due` as well is refused, so a task never gets two.
 
 ## Project
 

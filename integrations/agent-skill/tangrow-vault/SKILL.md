@@ -109,12 +109,13 @@ JSON object. On `"ok": false`, read `code`:
 | code | What to do |
 | --- | --- |
 | `project_not_found`, `area_not_found` | Ask the user; the reply lists the real names |
+| `project_closed` | The project is done or archived: ask whether to reopen it in Tangrow or use another project |
 | `ambiguous` | Ask which of `candidates` they mean |
 | `project_exists` | Link tasks to the existing project instead |
 | `no_task_overview` | `capture` the to-do instead and tell the user to set a task overview in Tangrow settings |
 | `busy` | The task overview kept changing (sync in progress) or another run held it too long: `capture` the to-do instead |
 | `config_conflict`, `no_vault`, `outside` | Stop and tell the user; do not work around it |
-| `invalid`, `usage` | Fix the arguments |
+| `invalid`, `usage` | Fix the arguments (for example, a due date in `--text` that differs from `--due`) |
 
 ## Reply
 

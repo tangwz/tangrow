@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -258,12 +259,18 @@ test('concurrent add-task runs keep every line, and a stale lock from a crashed 
     for (const id of ids) assert.ok(content.includes(`- [ ] Task ${id}`), `missing ${id}`);
     assert.ok(!readdirSync(root).some((name) => name.includes('tangrow-lock') || name.includes('tangrow-tmp')));
 
-    const lock = join(root, '.Tasks.md.tangrow-lock');
+    // Locks live outside the vault, so a sync client or git never carries one left by a crashed run.
+    const locks = mkdtempSync(join(tmpdir(), 'tangrow-locks-'));
+    const lock = join(locks, `${createHash('sha256').update(`note\0${realpathSync(root)}/Tasks.md`).digest('hex').slice(0, 32)}.lock`);
     writeFileSync(lock, '1');
     const old = new Date(Date.now() - 60_000);
     utimesSync(lock, old, old);
-    assert.equal(run(root, ['add-task', '--id', 'after-crash', '--text', 'After crash']).created, true);
+    const fresh = new Date();
+    writeFileSync(join(locks, 'unrelated.lock'), '1');
+    utimesSync(join(locks, 'unrelated.lock'), fresh, fresh);
+    assert.equal(run(root, ['add-task', '--id', 'after-crash', '--text', 'After crash'], undefined, { TANGROW_LOCK_DIR: locks }).created, true);
     assert.ok(!existsSync(lock));
+    rmSync(locks, { recursive: true, force: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -301,5 +308,44 @@ test('concurrent runs with the same message id write one capture and one project
     assert.equal(projects.filter((result) => result.created === true).length, 1, JSON.stringify(projects));
     assert.ok(projects.every((result) => result.path === 'Projects/Garden/Garden.md'));
     assert.ok(!readdirSync(root).some((name) => name.includes('tangrow-lock')));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('add-task appends in place, keeping a save that lands in between and the note itself', () => {
+  const root = sampleVault();
+  try {
+    const file = join(root, 'Tasks.md');
+    const inode = statSync(file).ino;
+    assert.equal(run(root, ['add-task', '--id', 'p-1', '--text', 'First']).created, true);
+    // Obsidian saves the note between two runs without a trailing newline.
+    appendFileSync(file, '- [ ] Typed in Obsidian');
+    assert.equal(run(root, ['add-task', '--id', 'p-2', '--text', 'Second']).created, true);
+    const content = readFileSync(file, 'utf8');
+    assert.match(content, /- \[ \] Typed in Obsidian\n- \[ \] Second /);
+    assert.equal(statSync(file).ino, inode, 'the note is appended to, not replaced');
+    assert.ok(!readdirSync(root).some((name) => name.includes('tangrow-tmp') || name.includes('tangrow-lock')));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('add-task keeps one due date and never links a done project', () => {
+  const root = sampleVault();
+  try {
+    const same = run(root, ['add-task', '--id', 'd-1', '--text', 'Pay rent 📅 2026-12-20', '--due', '2026-12-20']);
+    assert.equal((String(same.line).match(/📅/gu) ?? []).length, 1);
+    assert.equal(run(root, ['add-task', '--id', 'd-2', '--text', 'Pay rent 📅 2026-12-20', '--due', '2026-12-21']).code, 'invalid');
+    const closed = run(root, ['add-task', '--id', 'd-3', '--text', 'Replace the router', '--project', 'Home network']);
+    assert.equal(closed.code, 'project_closed');
+    assert.equal(closed.status, 'done');
+    assert.ok(!readFileSync(join(root, 'Tasks.md'), 'utf8').includes('Replace the router'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a capture expanded past the scan size is still found by its id', () => {
+  const root = sampleVault();
+  try {
+    const first = run(root, ['capture', '--id', 'big-1', '--text', 'Seed']);
+    appendFileSync(join(root, String(first.path)), `\n${'长文'.repeat(200_000)}\n`);
+    const again = run(root, ['capture', '--id', 'big-1', '--text', 'Seed']);
+    assert.deepEqual([again.created, again.path], [false, first.path]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

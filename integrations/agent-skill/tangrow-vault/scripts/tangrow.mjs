@@ -6,8 +6,9 @@
 //
 // Copyright (C) 2026 Tangrow contributors. GPL-3.0-or-later.
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { promises as fs, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +19,7 @@ const PLUGIN_ID = 'tangrow';
 // Fixed namespace so that the same --id always derives the same task marker.
 const UUID_NAMESPACE = 'c0369bf4-79d2-45ac-a12c-3b5aef669c6b';
 const MAX_SCAN_BYTES = 512 * 1024;
+const CLOSED_STATUSES = new Set(['done', 'archived']);
 const MAX_TEXT = 100_000;
 
 const DEFAULTS = Object.freeze({
@@ -382,10 +384,15 @@ async function resolveEntity(vault, settings, role, query) {
   const root = role === 'project' ? settings.projectFolder : settings.areaFolder;
   const list = await entities(vault, settings, root, role);
   const wanted = key(String(query).replace(/^\[\[|\]\]$/g, '').replace(/\|.*$/, '').replace(/\.md$/i, ''));
-  const matches = list.filter((item) => [item.name, item.path, item.note?.replace(/\.md$/i, '')].some((value) => value && key(value) === wanted));
+  const named = list.filter((item) => [item.name, item.path, item.note?.replace(/\.md$/i, '')].some((value) => value && key(value) === wanted));
   const names = list.map((item) => item.name);
+  // A done or archived project no longer takes new tasks; Tangrow leaves it off its open project lists.
+  const matches = role === 'project' ? named.filter((item) => !CLOSED_STATUSES.has(String(item.status ?? '').toLowerCase())) : named;
   if (matches.length > 1) throw new Failure('ambiguous', `More than one ${role} matches "${query}".`, { candidates: matches.map((item) => item.path) });
   const match = matches[0];
+  if (!match && named.length) {
+    throw new Failure('project_closed', `The project "${named[0].name}" is ${named[0].status}. Ask the user whether to reopen it in Tangrow or use another project.`, { path: named[0].path, status: named[0].status });
+  }
   if (!match) throw new Failure(`${role}_not_found`, `No existing ${role} named "${query}". Do not guess another one: ask the user.`, { [`${role}s`]: names });
   if (!match.note) throw new Failure(`${role}_without_note`, `The ${role} "${match.name}" has no Markdown note to link to.`);
   return match;
@@ -393,11 +400,22 @@ async function resolveEntity(vault, settings, role, query) {
 
 // ---------- idempotency ----------
 
+/** A note's text, or only its first MAX_SCAN_BYTES for a larger note: the properties are at the top. */
+async function readHead(vault, file) {
+  if (file.size <= MAX_SCAN_BYTES) return vault.read(file.path);
+  const handle = await fs.open(await vault.abs(file.path), 'r');
+  try {
+    const buffer = Buffer.alloc(MAX_SCAN_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, MAX_SCAN_BYTES, 0);
+    return buffer.subarray(0, bytesRead).toString('utf8');
+  } finally { await handle.close(); }
+}
+
 async function findByExternalId(vault, id) {
   for (const file of await vault.markdown()) {
-    if (file.size > MAX_SCAN_BYTES) continue;
+    // A capture later expanded past the scan size still carries its id in its properties.
     let content;
-    try { content = await vault.read(file.path); }
+    try { content = await readHead(vault, file); }
     catch { continue; }
     if (!content.includes(id)) continue;
     const fields = frontmatter(content);
@@ -442,12 +460,22 @@ const LOCK_WAIT_MS = 5000;
 const LOCK_STALE_MS = 30000;
 
 /**
- * Holds a lock file next to `target` while `work` runs, so two runs of this script (several tasks
- * from one message, or two agents) never replace each other's copy of the same note. A lock older
- * than LOCK_STALE_MS is left over from a crashed run and is taken over.
+ * Lock files live in the system temporary folder, not in the vault, so a sync client or git never picks one
+ * up, even one left by a crashed run. TANGROW_LOCK_DIR overrides the folder.
  */
-async function withLock(target, work) {
-  const lock = path.join(path.dirname(target), `.${path.basename(target)}.tangrow-lock`);
+function lockFile(name) {
+  const folder = process.env.TANGROW_LOCK_DIR || path.join(os.tmpdir(), 'tangrow-agent-locks');
+  return path.join(folder, `${createHash('sha256').update(name).digest('hex').slice(0, 32)}.lock`);
+}
+
+/**
+ * Holds a lock named `name` while `work` runs, so two runs of this script (several tasks from one
+ * message, or two agents) take turns. A lock older than LOCK_STALE_MS is left over from a crashed run
+ * and is taken over.
+ */
+async function withLock(name, work) {
+  const lock = lockFile(name);
+  await fs.mkdir(path.dirname(lock), { recursive: true });
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
     try {
@@ -466,12 +494,12 @@ async function withLock(target, work) {
 }
 
 /**
- * Runs `work` while holding a lock for one message id, so a retry that starts while the first run is still
- * writing waits, then finds the first run's note instead of writing a second one. The lock is a hidden file
- * at the vault root; the file list is read again inside the lock so the waiting run sees the new note.
+ * Runs `work` while holding a lock for one message id in this vault, so a retry that starts while the first
+ * run is still writing waits, then finds the first run's note instead of writing a second one. The file list
+ * is read again inside the lock so the waiting run sees the new note.
  */
 async function withIdLock(vault, id, work) {
-  const held = await withLock(path.join(vault.real, `tangrow-agent-${uuidv5(`id:${id}`)}`), () => {
+  const held = await withLock(`id\0${vault.real}\0${id}`, () => {
     vault.files = null;
     return work();
   });
@@ -480,13 +508,15 @@ async function withIdLock(vault, id, work) {
 }
 
 /**
- * Appends to an existing note without touching what is already there. The note is re-read just
- * before the swap; if it changed in the meantime (Obsidian or a sync client wrote to it), the
- * append starts over. A temporary dot file keeps Obsidian from indexing the half-written copy.
+ * Appends to an existing note without touching what is already there. The note is re-read just before
+ * writing; if it changed in the meantime (Obsidian or a sync client wrote to it), the append starts over.
+ * The new text is appended to the file in place, never swapped in as a new copy, so a save that lands
+ * while this runs is kept and the note keeps its identity and creation time.
  */
 async function appendToNote(vault, relative, transform) {
   const target = await vault.abs(relative);
-  const held = await withLock(target, () => appendUnlocked(target, relative, transform));
+  const real = await fs.realpath(target).catch(() => target);
+  const held = await withLock(`note\0${real}`, () => appendUnlocked(target, relative, transform));
   if (!held) throw new Failure('busy', `${relative} is being updated by another run. Try again later, or keep the item as a capture.`);
   return held.value;
 }
@@ -500,16 +530,11 @@ async function appendUnlocked(target, relative, transform) {
     const before = await fs.readFile(target, 'utf8');
     const next = transform(before);
     if (next === null) return false;
-    const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${randomBytes(6).toString('hex')}.tangrow-tmp`);
-    await fs.writeFile(temporary, next, { flag: 'wx', mode: stat.mode });
-    try {
-      const again = await fs.readFile(target, 'utf8');
-      if (again !== before) continue;
-      await fs.rename(temporary, target);
-      return true;
-    } finally {
-      await fs.rm(temporary, { force: true });
-    }
+    if (!next.startsWith(before)) throw new Error('appendToNote only appends.');
+    const again = await fs.readFile(target, 'utf8');
+    if (again !== before) continue;
+    await fs.appendFile(target, next.slice(before.length));
+    return true;
   }
   throw new Failure('busy', `${relative} kept changing while appending. Try again later, or keep the item as a capture.`);
 }
@@ -591,7 +616,11 @@ const COMMANDS = {
   async 'add-task'(options, env) {
     const id = messageId(options.id);
     const text = taskText(options.text ?? '');
-    const due = options.due ? taskDate(options.due) : undefined;
+    let due = options.due ? taskDate(options.due) : undefined;
+    // A due date written in the text counts; a second one from --due would give the task two.
+    const written = /📅\s*(\d{4}-\d{2}-\d{2})/u.exec(text)?.[1];
+    if (written && due && written !== due) throw new Failure('invalid', `The text already has the due date ${written}, but --due says ${due}. Keep one.`);
+    if (written) due = undefined;
     const ctx = await context(options, env);
     const { vault, settings } = ctx;
     const overview = settings.taskOverviewPath;
