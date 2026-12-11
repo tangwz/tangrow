@@ -9,6 +9,7 @@ import type { Provider } from '../src/engine/providers/types';
 import { initialSelection, reviewItems } from '../src/engine/review-model';
 import { EngineRuntime } from '../src/engine/runtime';
 import { CONNECT_CARD_BUDGET, connectCardContext, createConnectCardTask, hubHeading } from '../src/engine/tasks/connect-card';
+import { contextResolver } from '../src/engine/tasks/shared';
 import type { EngineHost } from '../src/engine/types';
 import type { ValidationHost } from '../src/engine/validate';
 import { ReportSource } from '../src/report-source';
@@ -341,6 +342,8 @@ test('a hub heading that really ends in a colon is matched as written before the
   assert.equal(hubHeading('## mechanisms：', 'Mechanisms\nQuestions', 'en'), 'Mechanisms');
   assert.equal(hubHeading('Mechanisms', 'Mechanisms:\nQuestions', 'en'), null);
   assert.equal(hubHeading('', 'Questions', 'en'), 'Cards');
+  // The writer matches headings case-insensitively, so headings differing only in case are ambiguous.
+  assert.equal(hubHeading('Mechanisms', 'mechanisms\nMechanisms', 'en'), null);
 });
 
 test('hubs excluded from AI do not take the places of hubs that can be sent', async () => {
@@ -351,4 +354,13 @@ test('hubs excluded from AI do not take the places of hubs that can be sent', as
   const paths = selection.notes.map((note) => note.path);
   assert.ok(paths.includes(HUB), paths.join(', '));
   assert.ok(!paths.some((path) => path.startsWith('Topics/A hidden hub')), paths.join(', '));
+});
+
+test('exact candidate paths win over case-insensitive matches, and a case collision resolves to nothing', () => {
+  const plan = { sources: [{ path: 'Cards/Retry.md', revision: 'a' }, { path: 'Cards/retry.md', revision: 'b' }], targets: [] };
+  const resolve = contextResolver(plan);
+  assert.equal(resolve('Cards/Retry.md'), 'Cards/Retry.md');
+  assert.equal(resolve('Cards/retry'), 'Cards/retry.md');
+  assert.equal(resolve('cards/RETRY'), null);
+  assert.equal(contextResolver({ sources: [{ path: 'Cards/Only.md', revision: 'a' }], targets: [] })('cards/only'), 'Cards/Only.md');
 });
