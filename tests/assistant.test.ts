@@ -50,7 +50,7 @@ interface TestPlugin extends MockPlugin {
   loadWritingDraft(): WritingDraft;
   updateWritingDraft(patch: Partial<Pick<WritingDraft, 'text' | 'title'>>, expectedRevision: number): boolean;
   submitWritingDraft(expectedRevision: number): Promise<void>;
-  suggestCapture(text: string): Promise<CaptureSuggestion>;
+  suggestCapture(text: string, signal?: AbortSignal, sourcePath?: string): Promise<CaptureSuggestion>;
   openAiGuide(): Promise<void>;
   getAgentContract(): ReturnType<typeof import('../src/engine/agent-contract')['buildAgentContract']>;
   exportAgentContract(): Promise<string>;
@@ -315,6 +315,18 @@ test('quoted sidebar tasks display their labels and complete without changing qu
 test('quoted task completion rejects a stale label even when the replacement contains it', () => {
   assert.throws(() => completeTaskLine('> - [ ] Call lawyer\r\n', 0, 'Call'), /changed in its note/);
   assert.equal(completeTaskLine('  > >\t2) [/] Call\r\n', 0, 'Call'), '  > >\t2) [x] Call\r\n');
+});
+
+test('capture suggestions never send a note excluded from AI', async () => {
+  const { plugin, calls } = await loaded();
+  await plugin.updateAiSettings({ aiEnabled: true });
+  await plugin.setAiKey('test-key-123');
+  plugin.settings = { ...plugin.settings, aiExcludedFolders: ['Private'] };
+  await assert.rejects(plugin.suggestCapture('Body', undefined, 'Private/Inbox/a.md'), /excluded from AI/);
+  await assert.rejects(plugin.suggestCapture('---\ntangrow_ai: false\n---\nBody', undefined, 'Inbox/a.md'), /excluded from AI/);
+  assert.equal(calls.length, 0);
+  await plugin.suggestCapture('Body', undefined, 'Inbox/a.md');
+  assert.equal(calls.length, 1);
 });
 
 test('nothing is sent until AI is enabled and a key exists', async () => {

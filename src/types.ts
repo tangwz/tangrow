@@ -218,7 +218,7 @@ export interface SidebarHost {
   runWikiCompile(): Promise<void>;
   stopWikiCompile(): void;
   startFollowUp(proposalId: string, path: string): Promise<void>;
-  suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
+  suggestCapture(text: string, signal?: AbortSignal, sourcePath?: string): Promise<CaptureSuggestion>;
   agentStatus(): AgentStatus;
   agentBusy(): boolean;
   agentRun(): WorkflowRun | null;
