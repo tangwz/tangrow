@@ -48,18 +48,26 @@ export function plainLink(path: string): string {
  * registered targets count; anything else returns null.
  */
 export function contextResolver(plan: Pick<ContextPlan, 'sources' | 'targets'>, titles: ReadonlyMap<string, string> = new Map()): (reference: string) => string | null {
-  const byPath = new Map<string, string>();
+  // Exact paths win; a case-insensitive path or title is used only when it names a single note.
+  const exact = new Map<string, string>();
+  const byPath = new Map<string, string | null>();
   const byTitle = new Map<string, string | null>();
   for (const entry of [...plan.sources, ...plan.targets]) {
     const path = normalizePath(entry.path);
-    byPath.set(bare(path).toLowerCase(), path);
+    exact.set(bare(path), path);
+    const lower = bare(path).toLowerCase();
+    byPath.set(lower, byPath.has(lower) && byPath.get(lower) !== path ? null : path);
     const names = new Set([bare(path).slice(bare(path).lastIndexOf('/') + 1), titles.get(path) ?? ''].filter(Boolean).map((name) => name.toLowerCase()));
     for (const name of names) byTitle.set(name, byTitle.has(name) && byTitle.get(name) !== path ? null : path);
   }
   return (reference) => {
-    const wanted = bare(reference.trim()).toLowerCase();
-    if (!wanted) return null;
-    return byPath.get(wanted) ?? byTitle.get(wanted) ?? null;
+    const written = bare(reference.trim());
+    if (!written) return null;
+    const exactPath = exact.get(written);
+    if (exactPath) return exactPath;
+    const wanted = written.toLowerCase();
+    if (byPath.has(wanted)) return byPath.get(wanted) ?? null;
+    return byTitle.get(wanted) ?? null;
   };
 }
 

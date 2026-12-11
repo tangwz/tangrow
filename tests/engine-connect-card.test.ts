@@ -4,10 +4,12 @@ import type { App, CachedMetadata, HeadingCache, Pos, ReferenceCache } from 'obs
 import { buildWorkbenchCards } from '../src/card-report-data';
 import { ContextLoader } from '../src/engine/context';
 import { ObsidianKnowledgeIndex } from '../src/engine/obsidian-knowledge';
+import { createProvider } from '../src/engine/providers/factory';
 import type { Provider } from '../src/engine/providers/types';
 import { initialSelection, reviewItems } from '../src/engine/review-model';
 import { EngineRuntime } from '../src/engine/runtime';
-import { CONNECT_CARD_BUDGET, connectCardContext, createConnectCardTask } from '../src/engine/tasks/connect-card';
+import { CONNECT_CARD_BUDGET, connectCardContext, createConnectCardTask, hubHeading } from '../src/engine/tasks/connect-card';
+import { contextResolver } from '../src/engine/tasks/shared';
 import type { EngineHost } from '../src/engine/types';
 import type { ValidationHost } from '../src/engine/validate';
 import { ReportSource } from '../src/report-source';
@@ -112,13 +114,13 @@ function fixture(extra: Record<string, string> = {}) {
     assert.equal(linksReady, true);
     return buildWorkbenchCards(records, DEFAULT_SETTINGS, linksReady, NOW).workspace;
   };
-  const generate = async (json: unknown, omit?: Set<string>) => {
+  const generate = async (json: unknown, omit?: Set<string>, real?: Provider) => {
     refreshIndex();
     const selection = await connectCardContext({ path: SOURCE, resolveLink: host.resolveLink }, {
       loader: new ContextLoader(host), index: knowledge.ready(), exclusions: EXCLUSIONS, budget: CONNECT_CARD_BUDGET, omit
     });
     let prompt = '';
-    const provider: Provider = { id: 'anthropic', generate: async ({ messages }) => {
+    const provider: Provider = real ?? { id: 'anthropic', generate: async ({ messages }) => {
       prompt = messages.map(({ content }) => content).join('\n');
       return { json, usage: { input: 100, output: 20 } };
     } };
@@ -260,6 +262,57 @@ test('editing the selected hub after the proposal pauses only its append and pre
   assert.equal(state.contents()[HUB], edited);
 });
 
+/** A JSON-mode reply as DeepSeek-style services return it: fenced, padded with prose, extra and missing fields. */
+function deepseekReply(content: string): Provider {
+  return createProvider({ preset: 'deepseek', baseUrl: '', model: 'deepseek-v4-pro', apiKey: 'sk-test-only' }, {
+    transport: async (request) => {
+      assert.equal(JSON.parse(request.body).response_format.type, 'json_object');
+      return { status: 200, text: JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 900, completion_tokens: 80 } }) };
+    }
+  });
+}
+
+test('a model reply adds the card to a hub section even with a fenced reply, a path without .md and a loose section title', async () => {
+  const state = fixture();
+  const reply = '好的，结果如下：\n```json\n' + JSON.stringify({
+    connections: [],
+    hub: { path: 'Topics/Recoverable workflows', section: '## mechanisms：', reason: '这张卡片讲的是「可恢复」的一种机制。', extra: '多余字段' },
+    summary: '模型额外附带的说明'
+  }) + '\n```';
+  const { stored } = await state.generate(null, undefined, deepseekReply(reply));
+  assert.ok(stored);
+  assert.equal(stored.usage?.input, 900);
+  const [membership, ...rest] = stored.proposal.changes;
+  assert.deepEqual(rest, []);
+  assert.equal(membership?.kind, 'append-section');
+  assert.equal(membership.target, HUB);
+  assert.equal(membership.kind === 'append-section' && membership.heading, 'Mechanisms');
+  // A missing confidence reads as low, and a hub write is never more than medium.
+  assert.equal(membership.confidence, 'low');
+  assert.equal(membership.reason, '这张卡片讲的是「可恢复」的一种机制。');
+  const result = await state.runtime.apply(stored.proposal.id, new Set([membership.id]));
+  assert.deepEqual(result.summary, { done: [membership.id], paused: [] });
+  assert.match(state.contents()[HUB]!, /## Mechanisms\n\n- \[\[Cards\/Retry operation receipts\]\]\n- \[\[Cards\/Retry operation identities(?:\|[^\]]+)?\]\][^\n]*\n[\s\S]*## Questions/u);
+  await state.runtime.undo(result.changeSetId);
+  assert.deepEqual(state.contents(), NOTES);
+});
+
+test('connection paths the model wrote by title or without .md resolve only to candidates in the context', async () => {
+  const state = fixture();
+  const { stored } = await state.generate({
+    connections: [
+      { path: 'Cards/Retry operation receipts', relation: 'extends', reason: 'Receipts record the outcome.', confidence: 'high' },
+      { path: 'Retry operation secrets', relation: 'supports', reason: 'Opted-out card, never a target.', confidence: 'high' },
+      { path: 'Recipes', relation: 'related', reason: 'Not a candidate card.', confidence: 'high' }
+    ],
+    hub: { path: 'Recovery cases.md', section: 'Unknown section', reason: 'No such section.', confidence: 'high' }
+  });
+  assert.ok(stored);
+  assert.deepEqual(stored.proposal.changes.map(({ kind, target }) => [kind, target]), [['add-connection', SOURCE]]);
+  const [connection] = stored.proposal.changes;
+  assert.ok(connection?.kind === 'add-connection' && connection.link.startsWith('[[Cards/Retry operation receipts'));
+});
+
 test('a link shown inside code is not a connection, so the card it names is still a candidate', async () => {
   const source = NOTES[SOURCE].replace('Stable identities make retries safe.\n', 'Stable identities make retries safe.\n\n```md\n- [[Cards/Retry operation receipts]]\n```\n\nWrite `[[Cards/Retry operation recovery]]` to link. %% [[Topics/Recovery cases]] %%\n');
   const state = fixture({ [SOURCE]: source });
@@ -283,6 +336,16 @@ test('cards excluded from AI do not take the places of cards that can be sent', 
   assert.ok(!paths.some((path) => path.startsWith('Cards/Retry operation identities stable')), paths.join(', '));
 });
 
+test('a hub heading that really ends in a colon is matched as written before the colon is dropped', () => {
+  assert.equal(hubHeading('Mechanisms:', 'Mechanisms:\nQuestions', 'en'), 'Mechanisms:');
+  assert.equal(hubHeading('Mechanisms:', 'Mechanisms\nMechanisms:', 'en'), 'Mechanisms:');
+  assert.equal(hubHeading('## mechanisms：', 'Mechanisms\nQuestions', 'en'), 'Mechanisms');
+  assert.equal(hubHeading('Mechanisms', 'Mechanisms:\nQuestions', 'en'), null);
+  assert.equal(hubHeading('', 'Questions', 'en'), 'Cards');
+  // The writer matches headings case-insensitively, so headings differing only in case are ambiguous.
+  assert.equal(hubHeading('Mechanisms', 'mechanisms\nMechanisms', 'en'), null);
+});
+
 test('hubs excluded from AI do not take the places of hubs that can be sent', async () => {
   const hidden = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`Topics/A hidden hub ${index + 1}.md`,
     `---\ntangrow_kind: hub\ntangrow_ai: false\n---\n# Hidden hub ${index + 1}\n\n## Cards\n\n- [[Cards/Retry operation receipts]]\n`]));
@@ -291,4 +354,13 @@ test('hubs excluded from AI do not take the places of hubs that can be sent', as
   const paths = selection.notes.map((note) => note.path);
   assert.ok(paths.includes(HUB), paths.join(', '));
   assert.ok(!paths.some((path) => path.startsWith('Topics/A hidden hub')), paths.join(', '));
+});
+
+test('exact candidate paths win over case-insensitive matches, and a case collision resolves to nothing', () => {
+  const plan = { sources: [{ path: 'Cards/Retry.md', revision: 'a' }, { path: 'Cards/retry.md', revision: 'b' }], targets: [] };
+  const resolve = contextResolver(plan);
+  assert.equal(resolve('Cards/Retry.md'), 'Cards/Retry.md');
+  assert.equal(resolve('Cards/retry'), 'Cards/retry.md');
+  assert.equal(resolve('cards/RETRY'), null);
+  assert.equal(contextResolver({ sources: [{ path: 'Cards/Only.md', revision: 'a' }], targets: [] })('cards/only'), 'Cards/Only.md');
 });

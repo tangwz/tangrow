@@ -12,7 +12,7 @@ import { classifyWikiTopics } from '../src/engine/tasks/wiki-compile';
 import type { ChangeSetRecord, EngineHost } from '../src/engine/types';
 import { scanWikiQueue, WikiCountNotes } from '../src/engine/wiki-queue';
 import { readWikiReceipt } from '../src/engine/wiki-receipt';
-import { runWikiBatch, type WikiBatchInput } from '../src/engine/wiki-run';
+import { followWikiSteps, runWikiBatch, type WikiBatchInput } from '../src/engine/wiki-run';
 import { DEFAULT_SETTINGS } from '../src/types';
 import { getFrontMatterInfo, parseYaml, stringifyYaml } from './obsidian-mock';
 
@@ -248,6 +248,46 @@ test('ten new materials update existing wiki topics incrementally and preserve t
   assert.equal(requeued.count, 10);
   assert.deepEqual(requeued.unclassified, []);
   assert.deepEqual(requeued.ready.flatMap(({ sources }) => sources).sort(), [...newSources].sort());
+});
+
+test('a compile reply that cites the topic page itself keeps its cited claims and drops only the self-citation', async () => {
+  const fixture = wikiFixture();
+  const { vault } = fixture;
+  const seed = 'Resources/Seed alpha.md';
+  const topic = `${WIKI}/Alpha.md`;
+  fixture.addMaterial(seed);
+  await applyAll(fixture.engine, (await fixture.run(scriptedProvider(
+    () => ({ topics: [classifier([seed], { newTitle: 'Alpha' })] }),
+    () => compiled([seed], 'Existing Alpha finding')
+  ).provider)).proposal);
+  const paper = 'Resources/Retry paper.md';
+  fixture.addMaterial(paper);
+  fixture.restart();
+  // Shape of a recorded deepseek-flash reply (engine smoke): the summary and one point cite the topic page,
+  // which the model was given as its current managed block.
+  const update = await fixture.run(scriptedProvider(
+    () => ({ topics: [classifier([paper], { topicId: 'topic-1' })] }),
+    (_data, request) => {
+      assert.match(request.system, /Never cite the topic page itself/u);
+      return {
+        summary: { text: 'Retries need server-side deduplication.', sources: [topic, paper] },
+        points: [
+          { text: 'Writes should be repeatable.', sources: [topic] },
+          { text: 'Receipts expire to bound storage.', sources: [paper.replace(/\.md$/u, '')] }
+        ],
+        disagreements: [], relatedTopics: ['topic-1'], reason: 'Kept the still-supported finding.', confidence: 'medium'
+      };
+    }
+  ).provider);
+  assert.equal(update.status, 'ready');
+  const [change] = update.proposal!.proposal.changes;
+  assert.equal(change?.kind, 'update-managed-block');
+  const content = (change as { content: string }).content;
+  assert.match(content, /Retries need server-side deduplication\./u);
+  assert.match(content, /Receipts expire to bound storage\./u);
+  assert.doesNotMatch(content, /Writes should be repeatable/u, 'a claim citing only the topic page has no source left');
+  assert.equal(content.includes(`[[${topic.slice(0, -3)}|`), false, 'the page never cites itself');
+  assert.ok(vault.files.has(topic));
 });
 
 test('confirmed wiki assignments survive cancellation and restart, and overflow stays queued', async () => {
@@ -540,6 +580,34 @@ test('wiki classification scopes model output to supplied materials and safe top
     { path: existing.path, sources: [material], existing: true },
     { path: `${WIKI}/New topic.md`, sources: [material], existing: false }
   ]);
+});
+
+test('the wiki batch reports the topic dialog and the second preview as waiting for the user, not generating', async () => {
+  const fixture = wikiFixture();
+  const material = 'Resources/Seed alpha.md';
+  fixture.addMaterial(material);
+  const steps: string[] = [];
+  const follow = followWikiSteps('DeepSeek · deepseek-v4-pro', (step) => steps.push(step.step));
+  const provider = scriptedProvider(
+    () => { steps.push('request'); return { topics: [classifier([material], { newTitle: 'Alpha' })] }; },
+    () => { steps.push('request'); return compiled([material], 'Alpha finding'); }
+  );
+  const result = await fixture.run(provider.provider, {
+    preview: (preview) => follow.preview(preview, async () => { steps.push('dialog:preview'); return { send: true, omit: new Set() }; }),
+    confirm: (assignments) => follow.confirm(async () => { steps.push('dialog:topics'); return assignments; })
+  });
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(steps, [
+    'dialog:preview', 'context', 'generating', 'request',
+    'waiting', 'dialog:topics',
+    'waiting', 'dialog:preview', 'context', 'generating', 'request'
+  ]);
+
+  // Cancelling the first preview sends nothing and reports no step at all.
+  const quiet: string[] = [];
+  const cancelled = followWikiSteps('x', (step) => quiet.push(step.step));
+  assert.deepEqual(await cancelled.preview({ notes: [], estimatedTokens: 0 }, async () => ({ send: false })), { send: false });
+  assert.deepEqual(quiet, []);
 });
 
 test('a Wiki request that reports usage and then fails still counts in the Wiki total, once', async () => {

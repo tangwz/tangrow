@@ -452,12 +452,13 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       } else {
         // Undo checks only its own property, so edits elsewhere in the note do not block it.
         run = async () => {
-          await host.processFrontMatter(change.target, (latest) => {
+          const written = await host.processFrontMatter(change.target, (latest) => {
             const next = restored(latest[property.key]);
             if (!next) throw new WriteConflict();
             if (next.value === undefined) delete latest[property.key];
             else latest[property.key] = next.value;
           });
+          if (!written) throw new WriteConflict();
         };
       }
     } else {

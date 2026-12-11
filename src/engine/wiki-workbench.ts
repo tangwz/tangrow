@@ -14,7 +14,7 @@ import { WIKI_COMPILE_BUDGET } from './tasks/wiki-compile';
 import type { ContextPlan } from './types';
 import { WikiAssignmentModal } from './wiki-assignment-modal';
 import { scanWikiQueue, WikiCountNotes, wikiPathKey } from './wiki-queue';
-import { runWikiBatch } from './wiki-run';
+import { followWikiSteps, runWikiBatch, type WikiRunStep } from './wiki-run';
 
 interface WikiWorkbenchDeps {
   app: App;
@@ -61,7 +61,7 @@ function sameConnection(original: ConnectionConfig, current: ConnectionConfig): 
 export interface WikiRunOptions {
   /** Stops the compile like "Pause Wiki compilation". */
   signal?: AbortSignal;
-  onStep?: (step: { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string }) => void;
+  onStep?: (step: WikiRunStep) => void;
   /** False leaves the review to the caller, which shows the proposal itself. */
   openReview?: boolean;
 }
@@ -156,11 +156,8 @@ export class WikiWorkbench {
     this.controller = controller;
     const { signal } = controller;
     const outside = options.signal;
-    // Stopping from outside (the AI panel) also closes an open preview or assignment dialog, which settles the run.
-    const follow = (): void => {
-      controller.abort();
-      if (this.controller === controller) this.dialog?.close();
-    };
+    // Stopping from the panel also closes a dialog that is waiting for the user.
+    const follow = (): void => { controller.abort(); if (this.controller === controller) this.dialog?.close(); };
     if (outside?.aborted) controller.abort();
     else outside?.addEventListener('abort', follow, { once: true });
     this.deps.refresh();
@@ -200,18 +197,12 @@ export class WikiWorkbench {
           throw new Error('AI or Wiki settings changed. Start the Wiki compilation again.');
         }
       };
+      const steps = followWikiSteps(service, options.onStep);
       const result = await runWikiBatch({
         engine, context, provider: this.deps.provider(config), usageContext: this.deps.usageContext?.(config), queue, locale: settings.language, signal,
         id: () => crypto.randomUUID(), now: () => new Date().toISOString(), exists: (path) => host.exists(path),
-        preview: async (preview) => {
-          const answer = await this.ask(new SendPreviewModal(app, preview, service, settings.language), signal);
-          if (answer.send) {
-            options.onStep?.({ step: 'context', notes: preview.notes.length, tokens: preview.estimatedTokens });
-            options.onStep?.({ step: 'generating', service });
-          }
-          return answer;
-        },
-        confirm: (assignments) => this.ask(new WikiAssignmentModal(app, assignments, settings.language), signal),
+        preview: (preview) => steps.preview(preview, () => this.ask(new SendPreviewModal(app, preview, service, settings.language), signal)),
+        confirm: (assignments) => steps.confirm(() => this.ask(new WikiAssignmentModal(app, assignments, settings.language), signal)),
         check: async (plan: ContextPlan) => {
           checkSettings();
           const current = new ContextLoader(host);

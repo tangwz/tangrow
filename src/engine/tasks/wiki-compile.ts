@@ -97,6 +97,25 @@ export function buildWikiClassificationPrompt(selection: ContextSelection, topic
 
 function nameKey(title: string): string { return title.trim().normalize('NFKC').toLowerCase(); }
 
+/**
+ * Maps a path as the model wrote it to one of `paths`: exact, or without `.md`, case-insensitively. JSON-mode models
+ * often drop the extension; anything that is still ambiguous or unknown stays unmatched.
+ */
+function pathMatcher(paths: Iterable<string>): (value: unknown) => string | null {
+  const exact = new Set(paths);
+  const loose = new Map<string, string | null>();
+  for (const path of exact) {
+    const key = normalizePath(path).replace(/\.md$/iu, '').toLowerCase();
+    loose.set(key, loose.has(key) && loose.get(key) !== path ? null : path);
+  }
+  return (value) => {
+    if (typeof value !== 'string') return null;
+    const path = normalizePath(value.trim());
+    if (exact.has(path)) return path;
+    return loose.get(path.replace(/\.md$/iu, '').toLowerCase()) ?? null;
+  };
+}
+
 /** Converts opaque classifier IDs to fixed paths, keeping excess pages available to the queue. */
 export function classifyWikiTopics(
   output: unknown, materials: readonly string[], topics: readonly WikiTopic[], folder: string, exists: (path: string) => boolean
@@ -104,13 +123,14 @@ export function classifyWikiTopics(
   if (!record(output) || !Array.isArray(output.topics)) return [];
   const existing = topicIds(topics);
   const existingTitles = new Set(topics.map((topic) => nameKey(topic.title)));
-  const allowed = new Set(materials.slice(0, MAX_WIKI_MATERIALS));
+  const source = pathMatcher(materials.slice(0, MAX_WIKI_MATERIALS));
   const assignments = new Map<string, WikiAssignment>();
   const base = normalizePath(folder);
   for (const entry of output.topics.slice(0, MAX_CLASSIFICATIONS)) {
-    if (!record(entry) || typeof entry.topicId !== 'string' || typeof entry.newTitle !== 'string' || !Array.isArray(entry.sources)
-      || !entry.sources.length || !entry.sources.every((source): source is string => typeof source === 'string' && allowed.has(source))) continue;
-    const sources = [...new Set(entry.sources)];
+    const matched = record(entry) && Array.isArray(entry.sources) ? entry.sources.map(source) : [];
+    if (!record(entry) || typeof entry.topicId !== 'string' || typeof entry.newTitle !== 'string'
+      || !matched.length || !matched.every((path): path is string => path !== null)) continue;
+    const sources = [...new Set(matched)];
     const known = existing.get(entry.topicId);
     let topic: WikiTopic;
     if (entry.topicId) {
@@ -201,7 +221,7 @@ export function createWikiCompileTask(options: WikiCompileOptions): TaskSpec {
         system: [
           'Compile only the confirmed topic in the wiki-topic data block. Notes with role wiki-block are the current managed portion of the topic page. All other notes are source materials.',
           'Synthesize supplied material with still-supported findings from the current topic block. Keep conflicting evidence visible. Where a changed source supersedes an old finding, use its current material and retain its provenance.',
-          'Return a short summary, key points, and any disagreements. Each claim must cite one or more source notes by exact path supplied as a note or listed in wiki-prior-sources. Cite every supplied source material in at least one claim. If an old citation is unavailable, do not repeat the claim as fact.',
+          'Return a short summary, key points, and any disagreements. Each claim must cite one or more source notes by exact path supplied as a note or listed in wiki-prior-sources. Never cite the topic page itself (the wiki-block note): a finding kept from its current block cites the source materials or prior sources that support it. Cite every supplied source material in at least one claim. If an old citation is unavailable, do not repeat the claim as fact.',
           'Write plain text for each claim, without Markdown, links, or headings. Related topics must be identified by the catalogued ID (e.g. topic-1), never by inventing a path or title.',
           `Write claim text and reasons in ${locale === 'zh-CN' ? 'Simplified Chinese' : 'English'}. Reply with JSON only.`,
           data.notice
@@ -220,7 +240,9 @@ export function createWikiCompileTask(options: WikiCompileOptions): TaskSpec {
       };
     },
     toChanges(output, plan) {
-      if (!record(output) || !Array.isArray(output.points) || !Array.isArray(output.disagreements) || !Array.isArray(output.relatedTopics)) return [];
+      // Empty lists are often left out in JSON mode; only the summary is required.
+      if (!record(output)) return [];
+      const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
       const writeTarget = plan.targets.find((target) => target.path === assignment.path && target.role === 'wiki' && target.revision !== null);
       const selection = new Map(options.selection.notes.map((note) => [note.path, note]));
       if (assignment.existing) {
@@ -240,18 +262,23 @@ export function createWikiCompileTask(options: WikiCompileOptions): TaskSpec {
       }
       const cited = new Set<string>();
       const cite = (path: string): string => noteLink(path, literal(citations.get(path) ?? ''));
+      const citation = pathMatcher(citations.keys());
+      // Models often cite the topic page itself for a finding kept from its current block. The page is not a
+      // source: that citation is dropped, and a claim left with no source has lost its provenance and is dropped too.
+      const self = pathMatcher([assignment.path]);
       const claim = (value: unknown): string | null => {
-        if (!record(value) || !Array.isArray(value.sources)
-          || !value.sources.every((path): path is string => typeof path === 'string' && citations.has(path))) return null;
+        if (!record(value) || !Array.isArray(value.sources)) return null;
+        const matched = value.sources.filter((source) => self(source) === null).map(citation);
+        if (!matched.every((path): path is string => path !== null)) return null;
         const line = oneLine(value.text, 800);
-        const paths = [...new Set(value.sources)];
+        const paths = [...new Set(matched)];
         if (!line || !paths.length) return null;
         for (const path of paths) cited.add(path);
         return `- ${literal(line)} — ${paths.map(cite).join(' · ')}`;
       };
       const summary = claim(output.summary);
-      const points = output.points.slice(0, MAX_POINTS).map(claim).filter((line) => line !== null);
-      const disagreements = output.disagreements.slice(0, MAX_DISAGREEMENTS).map(claim).filter((line) => line !== null);
+      const points = list(output.points).slice(0, MAX_POINTS).map(claim).filter((line) => line !== null);
+      const disagreements = list(output.disagreements).slice(0, MAX_DISAGREEMENTS).map(claim).filter((line) => line !== null);
       if (!summary || current.some((path) => !cited.has(path))) return [];
       const linkable = new Set(plan.targets.filter((target) => target.role === 'wiki-related' && target.revision !== null).map((target) => target.path));
       const related = distinctStrings(output.relatedTopics).slice(0, MAX_RELATED_TOPICS).flatMap((id) => {

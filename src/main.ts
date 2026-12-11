@@ -89,7 +89,7 @@ import { DEFAULT_WIKI_SUBFOLDER } from './wiki-path';
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
-export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string };
+export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string } | { step: 'waiting' };
 export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review' | 'connect-card' | 'wiki-compile';
 /** The open note for a one-click task: its kind, and the selected passage with its section when there is one. */
 export interface NoteFocus extends OrganizeFocus { path: string; name: string; kind: string }
@@ -1136,6 +1136,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       throw error;
     }
     if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
+    // The preview may have stayed open while AI features were turned off; exclusions are rechecked by the last select.
+    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens });
     const task = run.task({ selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (file: string) => this.engineHost.exists(file) });
     options.onStep?.({ step: 'generating', service });
