@@ -143,6 +143,17 @@ test('a capture is not marked processed when its write was rejected before valid
   }
 });
 
+test('marking a capture processed depends on every result proposed from it', async () => {
+  const result = await intake(vault(), submission([
+    change('filed', 'Projects/Launch/Filed.md', { kind: 'create-note', fields: {}, body: 'Filed.' }, [CAPTURE]),
+    change('task', TASKS, { kind: 'add-task', text: 'Call the venue' }, [CAPTURE]),
+    change('other', TASKS, { kind: 'add-task', text: 'Unrelated' }, [CARD]),
+    change('processed', CAPTURE, { kind: 'mark-processed' })
+  ], [TASKS]));
+  const processed = result.proposal.changes.find((item) => item.id === 'processed');
+  assert.deepEqual(processed?.requires?.slice().sort(), ['filed', 'task']);
+});
+
 test('malformed submission envelope is reportable without reading a note', async () => {
   const host = vault();
   const raw = { ...submission([change('review', OUTSIDE, { kind: 'append-section', heading: 'Notes', text: 'draft' })]), taskVersion: 99 };

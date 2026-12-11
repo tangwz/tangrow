@@ -26,8 +26,25 @@ interface ConnectCardInput {
   resolveLink: ValidationHost['resolveLink'];
 }
 
+/** Markdown without fenced code, inline code and comments: links there are examples, not connections. */
+export function visibleMarkdown(body: string): string {
+  let fence: string | null = null;
+  const lines: string[] = [];
+  for (const line of body.split(/\r?\n/u)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && !line.slice(line.indexOf(marker) + marker.length).trim()) fence = null;
+      lines.push('');
+      continue;
+    }
+    if (marker) { fence = marker; lines.push(''); continue; }
+    lines.push(line);
+  }
+  return lines.join('\n').replace(/<!--[\s\S]*?(?:-->|$)|%%[\s\S]*?(?:%%|$)/gu, ' ').replace(/(`+)[^`]*?\1/gu, ' ');
+}
+
 function outgoing(note: LoadedNote, resolve: ConnectCardInput['resolveLink']): Set<string> {
-  const body = note.fields?.tangrow_kind === 'card' ? withoutSections(note.body, SOURCE_HEADINGS) : note.body;
+  const body = visibleMarkdown(note.fields?.tangrow_kind === 'card' ? withoutSections(note.body, SOURCE_HEADINGS) : note.body);
   return new Set(linkPaths(body).flatMap((link) => {
     const path = resolve(link, note.path);
     return path ? [normalizePath(path)] : [];
@@ -63,14 +80,21 @@ export async function connectCardContext(input: ConnectCardInput, deps: ContextD
   }
   const rankedCards = [...scores].sort(([first, left], [second, right]) => right - left || first.localeCompare(second));
   const visibleCards: string[] = [];
-  for (const [rank, [candidate]] of rankedCards.slice(0, CARD_LIMIT).entries()) {
+  // Cards excluded from AI are left out before the limit, so they do not take the places of cards that can be sent.
+  // Cards the user unchecked in the preview stay listed (as omitted) and keep their place.
+  let rank = 0;
+  for (const [candidate] of rankedCards) {
+    if (rank >= CARD_LIMIT) break;
+    if (knownExclusion(candidate)) continue;
     const request: NoteRequest = { path: candidate, role: 'candidate-card', priority: 80 - rank, send: 'excerpt', excerptChars: 400 };
-    if (deps.omit?.has(candidate) || knownExclusion(candidate)) { notes.push(request); continue; }
+    if (deps.omit?.has(candidate)) { notes.push(request); rank++; continue; }
     const note = await deps.loader.load(candidate);
-    if (unavailable(note, deps)) { notes.push(request); continue; }
+    if (note.content === null) continue;
+    if (exclusionReason(candidate, note.fields, deps.exclusions)) continue;
     if (note.fields?.tangrow_kind !== 'card' || !exactLink(candidate, path, input.resolveLink)) continue;
     visibleCards.push(candidate);
     notes.push(request);
+    rank++;
   }
 
   const directHubs = new Set(deps.index.neighbors(path, { kind: 'hub', depth: 1 }).map((neighbor) => neighbor.path));

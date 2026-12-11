@@ -216,6 +216,14 @@ export async function prepareExternalProposal(raw: unknown, host: IntakeHost, sc
     drop(change, 'target-outside-context');
     return false;
   });
+  // Marking a capture processed depends on the results proposed from it, as in PARA filing: unchecking a result
+  // unchecks the marker, and the marker is written only after its results.
+  for (const marker of proposal.changes) {
+    if (marker.kind !== 'mark-processed') continue;
+    const results = proposal.changes.filter((change) => change.kind !== 'mark-processed' && change.sources.includes(marker.target)).map(({ id }) => id);
+    const requires = [...new Set([...(marker.requires ?? []), ...results])];
+    if (requires.length) marker.requires = requires;
+  }
   proposal.dropped = [...dropped, ...validated.dropped];
   proposal.revisions = Object.fromEntries(sources.map(({ path, revision }) => [path, revision]));
   return { proposal, sources, submissionId };
