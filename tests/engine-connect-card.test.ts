@@ -282,3 +282,13 @@ test('cards excluded from AI do not take the places of cards that can be sent', 
   assert.ok(paths.includes(CARD), paths.join(', '));
   assert.ok(!paths.some((path) => path.startsWith('Cards/Retry operation identities stable')), paths.join(', '));
 });
+
+test('hubs excluded from AI do not take the places of hubs that can be sent', async () => {
+  const hidden = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`Topics/A hidden hub ${index + 1}.md`,
+    `---\ntangrow_kind: hub\ntangrow_ai: false\n---\n# Hidden hub ${index + 1}\n\n## Cards\n\n- [[Cards/Retry operation receipts]]\n`]));
+  const state = fixture(hidden);
+  const { selection } = await state.generate({ connections: [], hub: null });
+  const paths = selection.notes.map((note) => note.path);
+  assert.ok(paths.includes(HUB), paths.join(', '));
+  assert.ok(!paths.some((path) => path.startsWith('Topics/A hidden hub')), paths.join(', '));
+});
