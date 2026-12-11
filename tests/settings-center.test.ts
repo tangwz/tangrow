@@ -1147,6 +1147,9 @@ test('the model selector preserves custom IDs and rolls back a failed preset sav
   assert.equal(plugin.settings.aiModel, 'claude-sonnet-5-5');
   assert.equal(customControls.hidden, false);
   custom.value = 'claude-another-model';
+  // Unrelated activity refreshes every row; the ID being typed stays until it is saved.
+  (plugin as unknown as { notify(): void }).notify();
+  assert.deepEqual([select.value, custom.value, customControls.hidden], ['__custom__', 'claude-another-model', false]);
   await model.querySelector('button')!.onclick?.();
   assert.deepEqual([select.value, custom.value, plugin.settings.aiModel], ['__custom__', 'claude-another-model', 'claude-another-model']);
   dispose();
