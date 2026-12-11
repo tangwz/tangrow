@@ -69,6 +69,7 @@ export function parseYaml(content: string): Record<string, unknown> {
 }
 
 export class MockVault {
+  getName(): string { return 'Test vault'; }
   private events = new MockEvents();
   entries = new Map<string, TFile | TFolder>();
   createdPaths: string[] = [];
@@ -144,6 +145,11 @@ export class MockVault {
       item.parent = slash < 0 ? null : this.seedFolder(item.path.slice(0, slash));
     }
     this.trigger('rename', entry, oldPath);
+  }
+  trashedPaths: { path: string; system: boolean }[] = [];
+  async trash(entry: TFile | TFolder, system: boolean): Promise<void> {
+    this.trashedPaths.push({ path: entry.path, system });
+    await this.delete(entry);
   }
   async delete(entry: TFile | TFolder): Promise<void> {
     for (const path of [...this.entries.keys()]) {
@@ -338,13 +344,38 @@ export class Plugin {
   registerDomEvent(): void {}
   registerMarkdownPostProcessor(): void {}
   registerInterval(): void {}
+  protocolHandlers = new Map<string, (params: Record<string, string>) => unknown>();
+  registerObsidianProtocolHandler(action: string, handler: (params: Record<string, string>) => unknown): void { this.protocolHandlers.set(action, handler); }
 }
 
 export class Notice {
   constructor(text: string) { notices.push(text); }
 }
 export class Modal {}
-export class Menu {}
+export class Menu {
+  items: Array<{ title: string; click?: () => void }> = [];
+  addItem(build: (item: { setTitle(title: string): unknown; setIcon(icon: string): unknown; onClick(click: () => void): unknown }) => void): this {
+    const entry: { title: string; click?: () => void } = { title: '' };
+    const item = {
+      setTitle(title: string) { entry.title = title; return item; },
+      setIcon() { return item; },
+      onClick(click: () => void) { entry.click = click; return item; }
+    };
+    build(item);
+    this.items.push(entry);
+    return this;
+  }
+  showAtMouseEvent(): void {}
+  showAtPosition(): void {}
+}
+/** Frontmatter `tags` plus inline tags, as Obsidian reports them: each with a leading `#`. */
+export function getAllTags(cache: { tags?: Array<{ tag: string }>; frontmatter?: Record<string, unknown> } | null): string[] | null {
+  if (!cache) return null;
+  const raw = cache.frontmatter?.tags;
+  const front = (Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[\s,]+/) : [])
+    .filter((tag): tag is string => typeof tag === 'string' && tag.length > 0).map((tag) => tag.startsWith('#') ? tag : `#${tag}`);
+  return [...front, ...(cache.tags ?? []).map((entry) => entry.tag)];
+}
 export const MarkdownRenderer = { render: async (): Promise<void> => {} };
 export class MockView {
   containerEl = { toggleClass: (): void => {}, removeClass: (): void => {} };
@@ -396,7 +427,16 @@ export class MarkdownView extends FileView {
   editor = new MockEditor();
   inserted = this.editor.inserted;
   commands = this.editor.commands;
+  saves = 0;
+  /** Simulates a failed save that leaves the buffer unsaved. */
+  failSave = false;
   getViewType(): string { return 'markdown'; }
+  getViewData(): string { return this.editor.getValue(); }
+  async save(): Promise<void> {
+    this.saves++;
+    if (this.failSave || !this.file) return;
+    this.file.content = this.editor.getValue();
+  }
 }
 export function setIcon(): void {}
 export function normalizePath(path: string): string { return path.replace(/\/+/g, '/').replace(/^\/+|\/+$/g, ''); }

@@ -1,0 +1,286 @@
+// Engine run records (docs/AI-ENGINE.md sections 4, 6 and 7): pending proposals and change set credentials,
+// kept in plugin data under their own version. Anything malformed is dropped entry by entry.
+
+import { UNDO_WINDOW_MS } from './apply';
+import { readChangeSetRecord } from './record';
+import { readChange } from './validate';
+import type { ProviderUsage } from './providers/types';
+import type { ChangeHint, FollowUp } from './registry';
+import type { ChangeSetRecord, ContextSource, DropReason, DroppedChange, Proposal } from './types';
+
+export const ENGINE_RUNS_VERSION = 1;
+/** Proposals older than this are expired as a whole and can only be regenerated (section 6, item 6). */
+export const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Expired proposals stay visible for a while so the user sees what lapsed, then are cleaned up. */
+export const PROPOSAL_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+export const MAX_CHANGE_SETS = 50;
+
+export interface StoredProposal {
+  proposal: Proposal;
+  /** Notes that were sent, with the instruction-like text flag (section 9.4). */
+  sources: ContextSource[];
+  usage: ProviderUsage | null;
+  /** Today's Journal at run time; appends there are low risk. */
+  todayJournal?: string;
+  /** Review hints per change id (e.g. possible duplicates); display only. */
+  hints?: Record<string, ChangeHint>;
+  /** Other tasks the run suggests starting (e.g. distill a capture); the proposal stays while any are left. */
+  followUps?: FollowUp[];
+}
+
+export interface StoredChangeSet {
+  /** Device that applied it: only that device resumes or undoes it (section 7, step 5). */
+  device: string;
+  proposalId: string;
+  record: ChangeSetRecord;
+}
+
+export interface EngineUsage { month: string; input: number; output: number }
+
+export interface EngineRuns {
+  version: typeof ENGINE_RUNS_VERSION;
+  proposals: StoredProposal[];
+  changeSets: StoredChangeSet[];
+  usage: EngineUsage;
+}
+
+const DROP_REASONS: readonly DropReason[] = [
+  'malformed', 'kind-not-allowed', 'property-not-allowed', 'target-outside-context', 'create-outside-folder',
+  'create-exists', 'duplicate-target', 'source-outside-context', 'link-outside-context', 'duplicate-id'
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+function count(value: unknown): number { return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0; }
+
+export function monthKey(now: number): string {
+  const date = new Date(now);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function emptyRuns(now: number): EngineRuns {
+  return { version: ENGINE_RUNS_VERSION, proposals: [], changeSets: [], usage: { month: monthKey(now), input: 0, output: 0 } };
+}
+
+export function readProposal(value: unknown): Proposal | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id || typeof value.taskId !== 'string' || typeof value.taskVersion !== 'number') return null;
+  if (typeof value.createdAt !== 'string' || Number.isNaN(Date.parse(value.createdAt))) return null;
+  if (!Array.isArray(value.changes) || !isRecord(value.revisions) || !Array.isArray(value.dropped)) return null;
+  const changes = value.changes.map(readChange);
+  if (changes.some((change) => change === null)) return null;
+  const revisions: Record<string, string | null> = {};
+  for (const [path, revision] of Object.entries(value.revisions)) {
+    if (revision !== null && typeof revision !== 'string') return null;
+    revisions[path] = revision;
+  }
+  const dropped: DroppedChange[] = [];
+  for (const entry of value.dropped) {
+    if (!isRecord(entry) || typeof entry.id !== 'string' || typeof entry.kind !== 'string' || !DROP_REASONS.includes(entry.reason as DropReason)) return null;
+    dropped.push({ id: entry.id, kind: entry.kind, reason: entry.reason as DropReason });
+  }
+  return {
+    id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, createdAt: value.createdAt,
+    changes: changes as Proposal['changes'], revisions, dropped
+  };
+}
+
+function readSources(value: unknown): ContextSource[] | null {
+  if (!Array.isArray(value)) return null;
+  const sources: ContextSource[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.path !== 'string' || (entry.revision !== null && typeof entry.revision !== 'string')) return null;
+    sources.push({
+      path: entry.path, revision: entry.revision as string | null,
+      ...(entry.suspicious === true ? { suspicious: true } : {}),
+      ...(typeof entry.role === 'string' ? { role: entry.role } : {}),
+      ...(entry.sent === 'full' || entry.sent === 'section' || entry.sent === 'excerpt' ? { sent: entry.sent } : {})
+    });
+  }
+  return sources;
+}
+
+function readHints(value: unknown): Record<string, ChangeHint> {
+  const hints: Record<string, ChangeHint> = {};
+  if (!isRecord(value)) return hints;
+  for (const [id, hint] of Object.entries(value)) {
+    if (!isRecord(hint)) continue;
+    const list = (value: unknown): string[] => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string' && entry !== '') : [];
+    const duplicateOf = list(hint.duplicateOf);
+    const needs = list(hint.needs);
+    if (duplicateOf.length || needs.length) hints[id] = { ...(duplicateOf.length ? { duplicateOf } : {}), ...(needs.length ? { needs } : {}) };
+  }
+  return hints;
+}
+
+function readFollowUps(value: unknown): FollowUp[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => isRecord(entry) && entry.task === 'distill-cards' && typeof entry.path === 'string' && entry.path
+    && typeof entry.reason === 'string' ? [{ task: entry.task, path: entry.path, reason: entry.reason }] : []);
+}
+
+function readStoredProposal(value: unknown): StoredProposal | null {
+  if (!isRecord(value)) return null;
+  const proposal = readProposal(value.proposal);
+  const sources = readSources(value.sources);
+  if (!proposal || !sources) return null;
+  const usage = isRecord(value.usage) ? { input: count(value.usage.input), output: count(value.usage.output) } : null;
+  const hints = readHints(value.hints);
+  const followUps = readFollowUps(value.followUps);
+  if (!proposal.changes.length && !followUps.length) return null;
+  return {
+    proposal, sources, usage, ...(typeof value.todayJournal === 'string' ? { todayJournal: value.todayJournal } : {}),
+    ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {})
+  };
+}
+
+/** A proposal stays while it has changes to confirm or follow-up tasks to start. */
+export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUps'>): boolean {
+  return stored.proposal.changes.length > 0 || (stored.followUps?.length ?? 0) > 0;
+}
+
+function readStoredChangeSet(value: unknown): StoredChangeSet | null {
+  if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
+  const record = readChangeSetRecord(value.record);
+  return record ? { device: value.device, proposalId: value.proposalId, record } : null;
+}
+
+/** Reads stored runs; a record that cannot be read whole is dropped, never half-used for writes. */
+export function readEngineRuns(value: unknown, now: number): EngineRuns {
+  const runs = emptyRuns(now);
+  if (!isRecord(value) || value.version !== ENGINE_RUNS_VERSION) return runs;
+  if (Array.isArray(value.proposals)) {
+    for (const entry of value.proposals) {
+      const stored = readStoredProposal(entry);
+      if (stored && !runs.proposals.some((item) => item.proposal.id === stored.proposal.id)) runs.proposals.push(stored);
+    }
+  }
+  if (Array.isArray(value.changeSets)) {
+    for (const entry of value.changeSets) {
+      const stored = readStoredChangeSet(entry);
+      if (stored && !runs.changeSets.some((item) => item.record.id === stored.record.id)) runs.changeSets.push(stored);
+    }
+  }
+  if (isRecord(value.usage) && value.usage.month === runs.usage.month) {
+    runs.usage = { month: runs.usage.month, input: count(value.usage.input), output: count(value.usage.output) };
+  }
+  return pruneRuns(runs, now);
+}
+
+export function proposalExpired(proposal: Pick<Proposal, 'createdAt'>, now: number): boolean {
+  const created = Date.parse(proposal.createdAt);
+  return !Number.isFinite(created) || now - created > PROPOSAL_TTL_MS;
+}
+
+export function changeSetFinished(record: ChangeSetRecord): boolean {
+  return record.state === 'applied' || record.state === 'undone';
+}
+
+/**
+ * Drops lapsed entries. Change sets still being applied or undone are always kept: they are recovery credentials.
+ * Finished ones are kept for the undo window only.
+ */
+export function pruneRuns(runs: EngineRuns, now: number): EngineRuns {
+  const proposals = runs.proposals.filter((entry) => {
+    const created = Date.parse(entry.proposal.createdAt);
+    return Number.isFinite(created) && now - created <= PROPOSAL_KEEP_MS;
+  });
+  const active = runs.changeSets.filter((entry) => !changeSetFinished(entry.record));
+  const finished = runs.changeSets.filter((entry) => {
+    if (!changeSetFinished(entry.record)) return false;
+    const applied = Date.parse(entry.record.appliedAt);
+    return Number.isFinite(applied) && now - applied <= UNDO_WINDOW_MS;
+  }).slice(-Math.max(0, MAX_CHANGE_SETS - active.length));
+  const keep = new Set([...active, ...finished]);
+  const usage = runs.usage.month === monthKey(now) ? runs.usage : { month: monthKey(now), input: 0, output: 0 };
+  return { version: ENGINE_RUNS_VERSION, proposals, changeSets: runs.changeSets.filter((entry) => keep.has(entry)), usage };
+}
+
+/**
+ * Once a change set has finished, keep only what undo needs (section 7, step 4): bodies and properties of created
+ * notes and rendered fragments of written items are dropped; undo matches revisions and the exact inserted text.
+ */
+export function compactRecord(record: ChangeSetRecord): ChangeSetRecord {
+  if (!changeSetFinished(record)) return record;
+  // Only written notes lose their snapshot; a creation that paused keeps the confirmed (possibly edited) content.
+  const changes = record.changes.map((change) => change.kind === 'create-note' && record.items[change.id]?.status === 'done' ? { ...change, fields: {}, body: '' } : change);
+  // Items that did not run keep their fixed content, so a retry writes exactly what was confirmed.
+  const items = Object.fromEntries(Object.entries(record.items).map(([id, item]) => {
+    if (item.status !== 'done') return [id, item];
+    const { fragment: _fragment, ...rest } = item;
+    return [id, rest];
+  }));
+  return { ...record, changes, items };
+}
+
+/** What stays in a proposal once part of it is fixed into a change set: every change that was not selected. */
+export function remainingProposal(stored: StoredProposal, applied: ReadonlySet<string>): StoredProposal | null {
+  const left = stored.proposal.changes.filter((change) => !applied.has(change.id));
+  const next = { ...stored, proposal: { ...stored.proposal, changes: left } };
+  return proposalOpen(next) ? next : null;
+}
+
+/**
+ * Brings the rest of a proposal up to date with a change set made from it (section 6, item 7: batches).
+ * A creation that succeeded satisfies the changes that needed it; one that did not takes them out.
+ * Files this change set wrote without outside edits move to their new revision, so the next batch does not
+ * conflict with the engine's own writes; files with a broken chain keep the old revision and still pause.
+ * Idempotent; returns null when nothing is left.
+ */
+export function settleProposal(stored: StoredProposal, record: ChangeSetRecord): StoredProposal | null {
+  if (record.state !== 'applied') return stored;
+  const created = new Map(record.changes.filter((change) => change.kind === 'create-note').map((change) => [change.id, change.target]));
+  const createdOk = (id: string): boolean => record.items[id]?.status === 'done' && !record.broken.includes(created.get(id)!);
+  const revisions = { ...stored.proposal.revisions };
+  for (const [path, revision] of Object.entries(record.chain)) {
+    if (revision !== null && !record.broken.includes(path)) revisions[path] = revision;
+  }
+  // Companions from hints (a receipt needing its task) follow the same rule: one written in this change set is
+  // satisfied, one that ran without finishing takes the change out.
+  const ran = new Set(record.changes.map((change) => change.id));
+  const hints: Record<string, ChangeHint> = {};
+  const unmet = new Set<string>();
+  for (const [id, hint] of Object.entries(stored.hints ?? {})) {
+    const needs = (hint.needs ?? []).filter((need) => !(ran.has(need) && record.items[need]?.status === 'done'));
+    if ((hint.needs ?? []).some((need) => ran.has(need) && record.items[need]?.status !== 'done')) unmet.add(id);
+    const next: ChangeHint = { ...hint };
+    if (needs.length) next.needs = needs; else delete next.needs;
+    if (next.duplicateOf?.length || next.needs?.length) hints[id] = next;
+  }
+  let changes = stored.proposal.changes.flatMap((change) => {
+    const requires = change.requires ?? [];
+    if (unmet.has(change.id)) return [];
+    if (requires.some((id) => created.has(id) && !createdOk(id))) return [];
+    const left = requires.filter((id) => !created.has(id));
+    const next = { ...change };
+    if (next.dependsOn && created.has(next.dependsOn)) delete next.dependsOn;
+    if (left.length) next.requires = left; else delete next.requires;
+    return [next];
+  });
+  // Changes that needed a creation which is now gone from the proposal cannot be applied any more.
+  for (let changed = true; changed;) {
+    const ids = new Set(changes.map((change) => change.id));
+    const kept = changes.filter((change) => (change.requires ?? []).every((id) => ids.has(id)));
+    changed = kept.length !== changes.length;
+    changes = kept;
+  }
+  // Hint companions still pending must stay in the proposal; otherwise the change cannot run any more.
+  for (let changed = true; changed;) {
+    const ids = new Set(changes.map((change) => change.id));
+    const kept = changes.filter((change) => (hints[change.id]?.needs ?? []).every((id) => ids.has(id)));
+    changed = kept.length !== changes.length;
+    changes = kept;
+  }
+  const left = new Set(changes.map((change) => change.id));
+  for (const id of Object.keys(hints)) if (!left.has(id)) delete hints[id];
+  const { hints: _old, ...rest } = stored;
+  const next: StoredProposal = { ...rest, ...(Object.keys(hints).length ? { hints } : {}), proposal: { ...stored.proposal, changes, revisions } };
+  return proposalOpen(next) ? next : null;
+}
+
+export function addUsage(runs: EngineRuns, usage: ProviderUsage, now: number): void {
+  const month = monthKey(now);
+  if (runs.usage.month !== month) runs.usage = { month, input: 0, output: 0 };
+  runs.usage.input += count(usage.input);
+  runs.usage.output += count(usage.output);
+}

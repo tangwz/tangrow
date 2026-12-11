@@ -1,0 +1,101 @@
+// Send preview (docs/AI-ENGINE.md section 9.1): before every run, shows which notes go to which service, how much
+// of each is sent, the estimated input tokens, what was sent by title only or left out, and which write targets the
+// model sees by path. Notes that are not required can be unchecked; the host then selects the context again
+// without them (src/engine/launch.ts). Nothing is sent until the user confirms.
+
+import { App, Modal, Setting } from 'obsidian';
+import { translate } from '../i18n';
+import type { Locale } from '../types';
+import type { ContextPreview, SendMode } from './context';
+
+/** The user's answer: send with these notes left out, or do not send. */
+export type PreviewAnswer = { send: false } | { send: true; omit: Set<string> };
+
+interface CheckBox { checked: boolean; disabled: boolean; value: string }
+
+const SENT_LABEL: Record<SendMode, string> = { full: 'Full text', section: 'One section', excerpt: 'Excerpt' };
+
+export class SendPreviewModal extends Modal {
+  private decided = false;
+  private settle: (answer: PreviewAnswer) => void = () => undefined;
+  private boxes: CheckBox[] = [];
+
+  constructor(app: App, private readonly preview: ContextPreview, private readonly service: string, private readonly language: Locale) {
+    super(app);
+  }
+
+  /** Opens the preview; resolves with the notes to leave out when the user chooses to send. */
+  ask(): Promise<PreviewAnswer> {
+    return new Promise((resolve) => {
+      this.settle = resolve;
+      this.open();
+    });
+  }
+
+  onOpen(): void {
+    this.boxes = [];
+    const t = (text: string, values?: Record<string, string | number>): string => translate(this.language, text, values);
+    const { contentEl, preview } = this;
+    this.setTitle(t('Send to the model?'));
+    contentEl.addClass('tangrow-dialog', 'tangrow-send-preview');
+    contentEl.createEl('p', { text: t('Service: {service}', { service: this.service }) });
+    contentEl.createEl('p', {
+      cls: 'tangrow-muted',
+      text: t('About {tokens} input tokens of note data (limit {available}).', { tokens: preview.estimatedTokens, available: preview.available })
+    });
+
+    const section = (heading: string, rows: Array<{ text: string; note?: string; warn?: boolean; check?: { path: string; checked: boolean; required: boolean } }>): void => {
+      if (!rows.length) return;
+      contentEl.createEl('h4', { text: heading });
+      const list = contentEl.createEl('ul', { cls: 'tangrow-send-preview-list' });
+      for (const row of rows) {
+        const item = list.createEl('li');
+        if (row.check) {
+          const label = item.createEl('label', { cls: 'tangrow-send-preview-check' });
+          const box = label.createEl('input', { attr: { type: 'checkbox' } }) as unknown as CheckBox;
+          box.value = row.check.path;
+          box.checked = row.check.checked;
+          box.disabled = row.check.required;
+          this.boxes.push(box);
+          label.createSpan({ text: row.text });
+        } else item.createSpan({ text: row.text });
+        if (row.note) item.createSpan({ cls: 'tangrow-muted', text: ` · ${row.note}` });
+        if (row.warn) item.createSpan({ cls: 'tangrow-send-preview-warning', text: ` · ${t('Contains text that looks like instructions')}` });
+      }
+    };
+    if (preview.notes.some((note) => !note.required) || preview.omitted.length) {
+      contentEl.createEl('p', { cls: 'tangrow-muted', text: t('Uncheck notes you do not want to send. The context is selected again without them.') });
+    }
+    section(t('Notes sent'), preview.notes.map((note) => ({
+      text: note.title,
+      note: `${t(SENT_LABEL[note.sent])} · ${t('{tokens} tokens', { tokens: note.tokens })}${note.required ? ` · ${t('Required')}` : ''}`,
+      warn: note.suspicious, check: { path: note.path, checked: true, required: !!note.required }
+    })));
+    section(t('Left out by you'), preview.omitted.map((entry) => ({ text: entry.title, check: { path: entry.path, checked: false, required: false } })));
+    section(t('Sent by title only'), preview.titleOnly.map((entry) => ({ text: entry.title })));
+    section(t('Left out to fit the budget'), preview.trimmed.map((entry) => ({ text: entry.title })));
+    section(t('Write targets (path only)'), preview.targets.map((target) => ({ text: target.path })));
+
+    new Setting(contentEl)
+      .addButton((button) => button.setButtonText(t('Cancel')).onClick(() => this.finish(false)))
+      .addButton((button) => button.setButtonText(t('Send')).setCta().onClick(() => this.finish(true)));
+  }
+
+  /** Paths whose box is unchecked; required notes are never left out. */
+  private omitted(): Set<string> {
+    return new Set(this.boxes.filter((box) => !box.checked && !box.disabled).map((box) => box.value));
+  }
+
+  private finish(send: boolean): void {
+    if (this.decided) return;
+    this.decided = true;
+    this.settle(send ? { send: true, omit: this.omitted() } : { send: false });
+    this.close();
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+    // Closing with Esc or the close button never sends.
+    if (!this.decided) { this.decided = true; this.settle({ send: false }); }
+  }
+}

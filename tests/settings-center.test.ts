@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { localAgentKit } from '../src/engine/providers/local-agents';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -242,7 +243,9 @@ test('every existing preference and maintenance action renders once in its assig
     rendered.push(...ids);
     byText('Back to settings').click();
   }
-  const expectedSettings = Object.keys(DEFAULT_SETTINGS).filter((key) => !['journalFormat', 'journalFormats', 'journalTemplates', 'habits'].includes(key));
+  // Per-service models and fallback keys are edited through the aiModel and aiApiKey rows of the selected service.
+  // enginePreviewedTasks is a record of shown previews, not a preference.
+  const expectedSettings = Object.keys(DEFAULT_SETTINGS).filter((key) => !['journalFormat', 'journalFormats', 'journalTemplates', 'habits', 'aiProviderModels', 'aiProviderKeys', 'aiConnection', 'aiAgentModels', 'enginePreviewedTasks'].includes(key));
   const periodic = ['daily', 'weekly', 'monthly', 'quarterly', 'yearly'].flatMap((period) => [`format-${period}`, `template-${period}`]);
   for (const id of [...expectedSettings, ...periodic, 'setup', 'migration', 'agentGuide']) {
     assert.equal(rendered.filter((entry) => entry === id).length, 1, id);
@@ -1115,49 +1118,89 @@ test('finishing a dismissed guide leaves a newly opened guide alone', async () =
   dispose();
 });
 
-test('the organizing engine status follows the coming soon preference', async () => {
-  const { navigate, row, byText, dispose } = fixture();
-  navigate('AI');
-  const preference = row('showComingSoon').querySelector('input')!;
-  const status = byText('Coming soon');
-  assert.equal(status.hidden, false);
-  preference.checked = false;
-  await preference.onchange?.();
-  assert.equal(status.hidden, true);
-  preference.checked = true;
-  await preference.onchange?.();
-  assert.equal(status.hidden, false);
+test('the settings [hidden] rule is not overridden by the status display rule', () => {
   // A later display rule with equal specificity would override the settings [hidden] rule in Obsidian.
   const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   assert.match(styles, /\.tangrow-settings\s+\.tangrow-settings-status:not\(\[hidden\]\)\s*\{[^}]*\bdisplay:\s*inline-flex\b/);
-  dispose();
 });
 
 test('the model selector preserves custom IDs and rolls back a failed preset save', async () => {
-  const { plugin, navigate, row, byText, dispose } = fixture();
+  const { plugin, navigate, row, dispose } = fixture();
   await plugin.updateAiSettings({ aiModel: 'claude-custom-2026' });
   navigate('AI');
   const model = row('aiModel');
   const select = model.querySelector('select')!;
   const custom = model.querySelector('input')!;
   const customControls = custom.parentElement!;
-  assert.deepEqual([select.value, custom.value], ['', 'claude-custom-2026']);
+  assert.deepEqual([select.value, custom.value], ['__custom__', 'claude-custom-2026']);
   assert.equal(customControls.hidden, false);
   select.value = 'claude-sonnet-5-5';
   plugin.saveFailures = 1;
   await select.onchange?.();
-  assert.deepEqual([select.value, custom.value, plugin.settings.aiModel], ['', 'claude-custom-2026', 'claude-custom-2026']);
+  assert.deepEqual([select.value, custom.value, plugin.settings.aiModel], ['__custom__', 'claude-custom-2026', 'claude-custom-2026']);
   select.value = 'claude-sonnet-5-5';
   await select.onchange?.();
   assert.equal(plugin.settings.aiModel, 'claude-sonnet-5-5');
   assert.equal(customControls.hidden, true);
-  select.value = '';
+  select.value = '__custom__';
   await select.onchange?.();
   assert.equal(plugin.settings.aiModel, 'claude-sonnet-5-5');
   assert.equal(customControls.hidden, false);
   custom.value = 'claude-another-model';
-  await byText('Save model').onclick?.();
-  assert.deepEqual([select.value, custom.value, plugin.settings.aiModel], ['', 'claude-another-model', 'claude-another-model']);
+  // Unrelated activity refreshes every row; the ID being typed stays until it is saved.
+  (plugin as unknown as { notify(): void }).notify();
+  assert.deepEqual([select.value, custom.value, customControls.hidden], ['__custom__', 'claude-another-model', false]);
+  await model.querySelector('button')!.onclick?.();
+  assert.deepEqual([select.value, custom.value, plugin.settings.aiModel], ['__custom__', 'claude-another-model', 'claude-another-model']);
+  dispose();
+});
+
+test('choosing a model service redraws the address, model and key rows for that service', async () => {
+  const { plugin, navigate, row, dispose } = fixture();
+  navigate('AI');
+  const choice = (id: string) => row('aiProvider').descendants().find((element) => element.getAttribute('data-service') === id)!;
+  assert.equal(choice('anthropic').getAttribute('aria-pressed'), 'true');
+  assert.ok(!row('aiCustomBaseUrl').querySelector('input'));
+  await choice('deepseek').onclick?.();
+  assert.equal(plugin.settings.aiProvider, 'deepseek');
+  assert.equal(plugin.settings.aiModel, 'claude-opus-5-5');
+  assert.equal(choice('deepseek').getAttribute('aria-pressed'), 'true');
+  assert.equal(row('aiModel').querySelector('select')!.value, 'deepseek-v4-pro');
+  assert.equal(row('aiFastModels').querySelector('select')!.value, 'deepseek-flash');
+  assert.ok(!row('aiCustomBaseUrl').querySelector('input'));
+  await choice('custom').onclick?.();
+  assert.equal(plugin.settings.aiProvider, 'custom');
+  assert.ok(row('aiCustomBaseUrl').querySelector('input'));
+  assert.equal(row('aiModel').querySelector('select')!.value, '__custom__');
+  dispose();
+});
+
+test('local agents appear only where available, show their status, and hide the key row when chosen', async () => {
+  const plain = fixture();
+  plain.navigate('AI');
+  assert.ok(!plain.row('aiProvider').descendants().some((element) => element.getAttribute('data-agent')));
+  plain.dispose();
+  const { plugin, navigate, row, dispose } = fixture();
+  Object.assign(plugin, {
+    localAgents: true,
+    agentKit: localAgentKit,
+    detectAgents: async () => ({ 'claude-code': { state: 'ready', version: '2.1.335', outdated: false, method: 'claude.ai' }, codex: { state: 'missing' } })
+  });
+  navigate('AI');
+  const agent = (id: string) => row('aiProvider').descendants().find((element) => element.getAttribute('data-agent') === id)!;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(agent('claude-code').children[1]!.textContent, 'Available · Claude subscription · v2.1.335');
+  assert.equal(agent('codex').children[1]!.textContent, 'Not installed');
+  assert.equal(row('aiApiKey').hidden, false);
+  await agent('claude-code').onclick?.();
+  assert.equal(plugin.settings.aiConnection, 'claude-code');
+  assert.equal(agent('claude-code').getAttribute('aria-pressed'), 'true');
+  assert.equal(row('aiApiKey').hidden, true);
+  assert.equal(row('aiModel').querySelector('select')!.value, 'sonnet');
+  const service = row('aiProvider').descendants().find((element) => element.getAttribute('data-service') === 'deepseek')!;
+  await service.onclick?.();
+  assert.deepEqual([plugin.settings.aiConnection, plugin.settings.aiProvider], ['api', 'deepseek']);
+  assert.equal(row('aiApiKey').hidden, false);
   dispose();
 });
 

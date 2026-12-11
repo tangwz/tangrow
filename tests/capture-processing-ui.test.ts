@@ -267,6 +267,23 @@ test('the capture timeline defaults to pending, exposes resumable actions and in
   assert.match(panel.timeline.querySelector('strong')!.textContent, /No captures match/);
 });
 
+test('the timeline tag filter chip clears with an icon-only button', async () => {
+  const panel = new harness.CapturePanel(host());
+  const root = new Element();
+  const entries = [capture('Topic', { tags: ['写作/选题'] }), capture('Other', { tags: ['工作'] })];
+  Object.assign(panel, { root, timeline: root.createDiv(), timelineCount: root.createSpan(), footer: root.createDiv(), tagFilter: '写作', refresh: () => panel.renderTimeline(entries) });
+  panel.renderTimeline(entries);
+  assert.deepEqual(panel.timeline.querySelectorAll('strong').map((element) => element.textContent), ['Topic']);
+  const clear = panel.timeline.querySelector('.tangrow-tag-filter')!.querySelector('button')!;
+  assert.equal(clear.getAttribute('aria-label'), 'Clear tag filter');
+  // The visible label must use the class the icon-button style hides, or it wraps beside the chip.
+  assert.ok(clear.querySelector('.tangrow-capture-button-label'));
+  clear.dispatchEvent(new Event('click'));
+  await flush();
+  assert.equal(panel.timeline.querySelector('.tangrow-tag-filter'), null);
+  assert.equal(panel.timeline.querySelectorAll('strong').length, 2);
+});
+
 test('clearing the pending inbox offers to see all processed captures while an empty date keeps its own feedback', async () => {
   const panel = new harness.CapturePanel(host());
   const root = new Element();
@@ -295,51 +312,29 @@ test('clearing the pending inbox offers to see all processed captures while an e
   assert.equal(panel.timeline.querySelector('strong')?.textContent, 'Finished');
 });
 
-test('the capture timeline shows one passive coming soon hint across filters and language changes', () => {
+test('pending captures offer the organizing tasks and processed ones do not', async () => {
   const service = host();
+  const runs: Array<[string, string]> = [];
+  Object.assign(service, { runOrganizeTask: async (task: string, path: string) => { runs.push([task, path]); return true; } });
   const panel = new harness.CapturePanel(service);
   const root = new Element();
   Object.assign(panel, { root, timeline: root.createDiv(), timelineCount: root.createSpan(), footer: root.createDiv() });
-  const entries = [capture('Pending'), capture('Finished', { processed: true })];
-
-  panel.renderTimeline(entries);
-  let hints = root.querySelectorAll('.tangrow-coming-soon');
-  assert.equal(hints.length, 1);
-  assert.equal(hints[0]?.querySelector('.tangrow-coming-soon-label')?.textContent, 'Coming soon');
-  assert.equal(hints[0]?.querySelector('button'), null);
-  assert.equal(hints[0]?.querySelector('a'), null);
-  assert.equal(hints[0]?.getAttribute('tabindex'), null);
-
   service.settings.language = 'zh-CN';
-  panel.captureFilter = 'processed';
-  panel.renderTimeline(entries);
-  hints = root.querySelectorAll('.tangrow-coming-soon');
-  assert.equal(hints.length, 1);
-  assert.equal(hints[0]?.querySelector('.tangrow-coming-soon-description')?.textContent, 'AI 为每条速记建议去向');
-  assert.equal(hints[0]?.querySelector('.tangrow-coming-soon-label')?.textContent, '即将推出');
-
-  panel.renderTimeline([]);
-  assert.equal(root.querySelectorAll('.tangrow-coming-soon').length, 0);
-});
-
-test('the capture timeline refreshes the coming soon hint when its preference changes', () => {
-  const service = host();
-  const entries = [capture('Pending')];
-  Object.assign(service, { snapshot: () => ({ captures: entries }) });
-  const panel = new harness.CapturePanel(service);
-  const root = new Element();
-  Object.assign(panel, {
-    mounted: true, root, timeline: root.createDiv(), timelineCount: root.createSpan(), footer: root.createDiv(), language: service.settings.language
-  });
-  panel.refresh();
-  assert.equal(root.querySelectorAll('.tangrow-coming-soon').length, 1);
-  service.settings.showComingSoon = false;
-  panel.refresh();
-  assert.equal(root.querySelectorAll('.tangrow-coming-soon').length, 0);
-  assert.equal(panel.timeline.querySelectorAll('article').length, 1);
-  service.settings.showComingSoon = true;
-  panel.refresh();
-  assert.equal(root.querySelectorAll('.tangrow-coming-soon').length, 1);
+  panel.captureFilter = 'all';
+  const pending = capture('Pending');
+  panel.renderTimeline([pending, capture('Finished', { processed: true })]);
+  const labels = (article: Element | undefined) => (article?.querySelectorAll('button') ?? []).map((button) => button.getAttribute('aria-label'));
+  const articles = root.querySelectorAll('article');
+  const pendingArticle = articles.find((article) => article.querySelector('strong')?.textContent === 'Pending');
+  const finishedArticle = articles.find((article) => article.querySelector('strong')?.textContent === 'Finished');
+  assert.ok(labels(pendingArticle).includes('整理'));
+  assert.ok(labels(pendingArticle).includes('提炼卡片'));
+  assert.ok(!labels(finishedArticle).includes('整理'));
+  assert.equal(root.querySelectorAll('.tangrow-coming-soon').length, 0, 'the old coming soon hint is gone');
+  pendingArticle!.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === '提炼卡片')!.dispatchEvent(new Event('click'));
+  pendingArticle!.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === '整理')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(runs, [['distill-cards', pending.path], ['para-file', pending.path]]);
 });
 
 test('the processing dialog validates project selection and opens the result only on a separate user action', async () => {

@@ -59,7 +59,20 @@ export interface ContextSource {
   revision: string | null;
   /** Local heuristics found instruction-like text (section 9.4). */
   suspicious?: boolean;
+  /** Why the context rule picked this note, e.g. `source`, `similar-card`, `project`, `task-target`. */
+  role?: string;
+  /** How much of a sent source went to the model; absent for registered targets. */
+  sent?: 'full' | 'section' | 'excerpt';
 }
+
+/** A note sent by title only because an exclusion rule applies (section 9.2). */
+export interface ContextTitle {
+  path: string;
+  title: string;
+  reason: ContextExclusionReason;
+  role?: string;
+}
+export type ContextExclusionReason = 'support-folder' | 'archive-folder' | 'report-excluded' | 'ai-excluded' | 'opt-out';
 
 export interface ContextPlan {
   taskId: string;
@@ -71,6 +84,12 @@ export interface ContextPlan {
   /** Folders a `create-note` may write into. */
   createFolders: readonly string[];
   allowedChanges: readonly ChangeKind[];
+  /** Excluded notes the model saw by title only; they are not valid link or write targets. */
+  titleOnly?: readonly ContextTitle[];
+  /** Paths the rule picked but the token budget left out (listed in the send preview). */
+  trimmed?: readonly string[];
+  /** Estimated input tokens of the note data. */
+  estimatedTokens?: number;
 }
 
 export interface Proposal {

@@ -5,8 +5,13 @@ import type { CardReviewQueue } from './card-review';
 import type { JournalPeriod } from './periodic-notes';
 import type { WorkbenchArea, WorkbenchLinkCandidate, WorkbenchProject, WorkbenchProjectType } from './project-workbench-data';
 import type { CaptureSuggestion, QuickKind } from './ai';
+import type { AgentId } from './engine/providers/agent-ids';
+import type { ModelTier, ProviderPresetId } from './engine/providers/presets';
 import type { DraftSubmission, RecoveryDraft, RecoveryLabel } from './draft-submissions';
 import type { AgentStatus, WorkflowId, WorkflowRun } from './claudian';
+import type { TagNode } from './tag-index';
+import type { TaskEdit, TaskEditResult, TaskLineRef } from './task-edit';
+import type { TaskItem, TaskOwner } from './task-lists';
 
 export type Locale = 'zh-CN' | 'en';
 export type Section = 'tools' | 'capture' | 'pins' | 'studio' | 'focus' | 'habits' | 'ai';
@@ -37,10 +42,34 @@ export interface Settings extends ReportPreferences {
   habits: Habit[];
   aiEnabled: boolean;
   aiModel: string;
+  /** Model service for AI features; Anthropic keeps using aiModel and the original key ID. */
+  aiProvider: ProviderPresetId;
+  /** Model per OpenAI-compatible service, kept when switching services. */
+  aiProviderModels: Partial<Record<Exclude<ProviderPresetId, 'anthropic'>, string>>;
+  /** API key service or local agent (docs/AI-ENGINE.md 16.2); agents apply only in the desktop owner build. */
+  aiConnection: 'api' | AgentId;
+  /** Model per tier for each local agent; unset means the agent's recommended model. */
+  aiAgentModels: Partial<Record<AgentId, Partial<Record<ModelTier, string>>>>;
+  /** Fast-tier model per service (docs/AI-ENGINE.md 16.3); unset means the service's recommended fast model. */
+  aiFastModels: Partial<Record<ProviderPresetId, string>>;
+  /** Base URL for the custom OpenAI-compatible service. */
+  aiCustomBaseUrl: string;
   showComingSoon: boolean;
   prepareDailyReview: boolean;
+  /** Tag (without #) that sends a task to Later. Only recognition depends on it; tasks are never rewritten. */
+  laterTag: string;
+  /** Skip the send preview for tasks whose preview was shown once (docs/AI-ENGINE.md 9.1). */
+  engineTrustedRuns: boolean;
+  /** Organizing tasks whose send preview has been shown and confirmed at least once. */
+  enginePreviewedTasks: string[];
+  /** Folders never sent to the model; notes there go by title only, like `tangrow_ai: false`. */
+  aiExcludedFolders: string[];
+  /** Accept `obsidian://tangrow-capture` requests. Off by default because any page or app can open the URI. */
+  externalCapture: boolean;
   /** Used only when the host has no secret storage. */
   aiApiKey: string;
+  /** Keys for other services, used only when the host has no secret storage. */
+  aiProviderKeys: Partial<Record<Exclude<ProviderPresetId, 'anthropic'>, string>>;
 }
 export const DEFAULT_SETTINGS: Settings = {
   language: 'zh-CN',
@@ -66,9 +95,21 @@ export const DEFAULT_SETTINGS: Settings = {
   habits: [],
   aiEnabled: false,
   aiModel: 'claude-opus-5-5',
+  aiProvider: 'anthropic',
+  aiProviderModels: {},
+  aiFastModels: {},
+  aiConnection: 'api',
+  aiAgentModels: {},
+  aiCustomBaseUrl: '',
   showComingSoon: true,
   prepareDailyReview: false,
+  laterTag: '以后',
+  engineTrustedRuns: false,
+  enginePreviewedTasks: [],
+  aiExcludedFolders: [],
+  externalCapture: false,
   aiApiKey: '',
+  aiProviderKeys: {},
   reportExcludedFolders: [],
   trackEditingActivity: true,
   activityGoalMinutes: 60
@@ -80,7 +121,7 @@ export interface WritingSaveOrigin {
   editor: HTMLTextAreaElement;
 }
 export interface NoteSummary { path: string; name: string; folder: string; modified: number; kind?: string; status?: string }
-export interface CaptureSummary extends NoteSummary { created: number; processed?: boolean; processing?: boolean }
+export interface CaptureSummary extends NoteSummary { created: number; processed?: boolean; processing?: boolean; tags?: string[] }
 export interface CaptureFilingDestination { kind: 'area' | 'resource'; path: string }
 export type CaptureRequest =
   | { action: 'note'; title: string; projectPath?: string; destination?: CaptureFilingDestination }
@@ -89,7 +130,7 @@ export type CaptureRequest =
   | { action: 'done' }
   | { action: 'pending' }
   | { action: 'resume' };
-export interface TaskSummary { path: string; line: number; text: string; done: boolean; labelPending?: true }
+export interface TaskSummary { path: string; line: number; text: string; done: boolean; labelPending?: true; /** Checkbox character, when indexed. */ status?: string }
 export interface FocusSession {
   id: string;
   startedAt: number;
@@ -97,6 +138,18 @@ export interface FocusSession {
   remainingMs: number;
   endsAt: number | null;
   filePath: string | null;
+}
+/** Interface preferences kept in data.json, never in notes. Keys are lowercase full tags. */
+export interface TagPreferences { pinned: string[]; expanded: string[]; collapsed: boolean }
+export interface TaskViewState { list: string; collapsed: string[] }
+export interface TaskViewArea extends TaskOwner { projects: TaskOwner[] }
+export interface TaskViewData {
+  items: TaskItem[];
+  areas: TaskViewArea[];
+  /** Open projects that serve no area. */
+  projects: TaskOwner[];
+  /** Tasks whose text is still being read. */
+  pending: number;
 }
 export interface HabitSummary extends Habit { completedToday: boolean; streak: number; days: boolean[] }
 export interface Snapshot {
@@ -155,11 +208,34 @@ export interface SidebarHost {
   addTask(text: string, options?: { due?: string; target?: 'overview' | 'daily' }): Promise<string>;
   addProjectTask(projectNotePath: string, title: string): Promise<void>;
   completeTask(path: string, line: number, expectedLabel?: string): Promise<void>;
+  taskViewData(): TaskViewData;
+  editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<TaskEditResult>;
+  openTasks(options?: { tag?: string }): Promise<void>;
+  /** Tags of capture notes (`captures`) or of all included notes (`all`). */
+  tagTree(scope: 'captures' | 'all'): TagNode[];
+  tagPreferences(): TagPreferences;
+  updateTagPreferences(patch: Partial<TagPreferences>): void;
+  loadTaskViewState(): TaskViewState;
+  saveTaskViewState(state: TaskViewState): void;
+  searchTag(tag: string): Promise<void>;
   openQuickAdd(kind?: QuickKind, text?: string): void;
   openCardFromCapture(path: string, beforeOpen?: () => boolean): Promise<boolean>;
   openNewHub(): void;
   aiReady(): boolean;
-  suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
+  /** Organizing engine run records (proposals, change sets) and its vault host. */
+  engine: import('./engine/runtime').EngineRuntime;
+  engineHost: Pick<import('./engine/types').EngineHost, 'read' | 'split'>;
+  openEngineReview(proposalId?: string): Promise<void>;
+  /** Runs PARA filing or card distilling on one capture; resolves true once the model was asked. */
+  runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean>;
+  /** The same run for the AI panel: reports its steps, can be stopped, and leaves the review to the caller. */
+  organize(taskId: 'para-file' | 'distill-cards', capturePath: string, options?: { signal?: AbortSignal; onStep?: (step: import('./main').OrganizeStep) => void }): Promise<import('./main').OrganizeOutcome>;
+  /** Saves a capture and returns its path. */
+  captureText(text: string): Promise<string>;
+  /** "Service · model" of the current connection, or null when AI is off or not connected. */
+  aiConnectionLabel(): string | null;
+  startFollowUp(proposalId: string, path: string): Promise<void>;
+  suggestCapture(text: string, signal?: AbortSignal, sourcePath?: string): Promise<CaptureSuggestion>;
   agentStatus(): AgentStatus;
   agentBusy(): boolean;
   agentRun(): WorkflowRun | null;

@@ -16,8 +16,8 @@ export const SECTIONS = {
   defaults: { group: 'general', name: 'Language and startup', description: 'Interface language and opening the workbench on startup.' },
   folders: { group: 'workbench', name: 'Vault structure', description: 'PARA folders, cards, and the task overview note.' },
   periodic: { group: 'workbench', name: 'Periodic notes', description: 'Journal folder, formats and templates for all five periods.' },
-  sidebar: { group: 'workbench', name: 'Sidebar modules', description: 'Knowledge, default focus duration, and note width.' },
-  ai: { group: 'workbench', name: 'AI', description: 'Organizing engine preferences and instant suggestions.' },
+  sidebar: { group: 'workbench', name: 'Sidebar modules', description: 'Knowledge, default focus duration, note width, and external capture.' },
+  ai: { group: 'workbench', name: 'AI', description: 'Connect a model service, choose models, and limit what AI may read.' },
   reports: { group: 'data', name: 'Report settings', description: 'Editing activity, daily targets, and exclusions.' },
   maintenance: { group: 'data', name: 'Maintenance', description: 'Companion Bases, folder migration, and the agent guide.' },
   guide: { group: 'data', name: 'Guide and purchase', description: 'The user guide, purchase channels, and changing devices.' }
@@ -26,7 +26,10 @@ export const SECTIONS = {
 export type SectionId = keyof typeof SECTIONS;
 export const SECTION_IDS = Object.keys(SECTIONS) as SectionId[];
 export const TEMPLATES = 'Periodic note templates';
-export const AI_SUGGESTIONS = 'Instant suggestions';
+export const AI_CONNECTION = 'Connection';
+export const AI_MODELS = 'Models';
+export const AI_SCOPE = 'Privacy and scope';
+export const AI_ADVANCED = 'Advanced';
 export const PERIODIC_NOTES = 'Periodic notes';
 const folderDescription = 'Existing vault-relative folder. No files are moved.';
 const formatDescription = 'Moment format, including literal folder names in brackets.';
@@ -60,13 +63,22 @@ export const ITEMS: readonly SettingItem[] = [
   { id: 'supportFolder', section: 'folders', name: 'Companion folder', description: 'New Bases and focus/habit records only. Changing this path does not move existing files.' },
   { id: 'taskOverviewPath', section: 'folders', name: 'Task overview note', description: 'Existing Tasks note path. Tangrow opens it without changing its queries.' },
   { id: 'focusMinutes', section: 'sidebar', name: 'Default focus duration', description: 'Minutes, from 1 to 240.' },
-  { id: 'prepareDailyReview', section: 'ai', name: 'Prepare the daily review', description: 'Remember your choice for when the organizing engine is available.' },
-  { id: 'showComingSoon', section: 'ai', name: 'Show “Coming soon” hints', description: 'Show upcoming organizing features in the workbench.' },
-  { id: 'aiEnabled', section: 'ai', name: 'Enable instant suggestions', description: 'Off by default. When on, quick add and capture processing send the text you are sorting to the Claude API with your own key, and only when you press an AI button. Vault workflows run in Claudian and do not use this key.', group: AI_SUGGESTIONS },
-  { id: 'aiModel', section: 'ai', name: 'Model', description: 'Choose a preset or enter a custom Claude model ID.', group: AI_SUGGESTIONS },
-  { id: 'aiApiKey', section: 'ai', name: 'Anthropic API key', description: 'Save, replace, or remove the key used for AI suggestions.', group: AI_SUGGESTIONS },
-  { id: 'claudian', section: 'ai', name: 'Claudian status', description: 'Run Claudian workflows from the workbench.' },
+  { id: 'aiEnabled', section: 'ai', name: 'AI features', description: 'Off by default. When on, quick add, capture processing and organizing tasks can use the model service you connect, with your own key, and only when you press an AI button. Organizing tasks show what they send first. Claudian workflows do not use this key.' },
+  { id: 'aiProvider', section: 'ai', name: 'Model service', description: 'Anthropic or a hosted OpenAI-compatible service. Each service keeps its own key and models.', group: AI_CONNECTION },
+  { id: 'aiCustomBaseUrl', section: 'ai', name: 'Address', description: 'Base URL of a hosted OpenAI-compatible service. It must use https://; models on this device or the local network are not supported.', group: AI_CONNECTION },
+  { id: 'aiApiKey', section: 'ai', name: 'API key', description: 'Save, replace, or remove the key for the selected service. Each service keeps its own key.', group: AI_CONNECTION },
+  { id: 'aiConnectionTest', section: 'ai', name: 'Test connection', description: 'Sends one tiny request with both models of the selected service. No note content is sent.', group: AI_CONNECTION },
+  { id: 'aiFastModels', section: 'ai', name: 'Fast model', description: 'Used for quick judgments: instant suggestions and filing captures.', group: AI_MODELS },
+  { id: 'aiModel', section: 'ai', name: 'Strong model', description: 'Used for writing: drafting cards and, later, reviews.', group: AI_MODELS },
+  { id: 'aiExcludedFolders', section: 'ai', name: 'Folders excluded from AI, one per line', description: 'Notes in these folders are never sent to the model; it sees their titles only, like notes with tangrow_ai: false.', group: AI_SCOPE },
+  { id: 'engineTrustedRuns', section: 'ai', name: 'Run trusted tasks directly', description: 'Skip the send preview for organizing tasks you have already previewed once. Every task still shows its preview the first time, and a run with a source that looks like instructions always shows it.', group: AI_SCOPE },
+  { id: 'prepareDailyReview', section: 'ai', name: 'Prepare the daily review', description: 'Remember your choice for when the organizing engine is available.', group: AI_ADVANCED },
+  { id: 'showComingSoon', section: 'ai', name: 'Show “Coming soon” hints', description: 'Show upcoming organizing features in the workbench.', group: AI_ADVANCED },
+  { id: 'claudian', section: 'ai', name: 'Claudian status', description: 'Optional. Run Claudian workflows from the workbench.', group: AI_ADVANCED },
+  { id: 'laterTag', section: 'sidebar', name: 'Later tag', description: 'Tasks with this tag go to Later. Changing it does not rewrite existing tasks.' },
   { id: 'wideByDefault', section: 'sidebar', name: 'Widen notes by default', description: 'Apply the default width and clear per-note width overrides.' },
+  { id: 'externalCapture', section: 'sidebar', name: 'Allow captures from system links', description: 'Off by default. When on, any app or web page can open obsidian://tangrow-capture to add a new capture to your inbox. It cannot read, open, or change existing notes.' },
+  { id: 'externalCaptureSteps', section: 'sidebar', name: 'Shortcut setup steps', description: 'Ask for Input, URL Encode, then Open URLs with obsidian://tangrow-capture.' },
   { id: 'knowledgeEnabled', section: 'sidebar', name: 'Enable knowledge features', description: 'Show knowledge navigation, card review, and card reports.' },
   { id: 'trackEditingActivity', section: 'reports', name: 'Enable local editing activity', description: 'Only editing event times are counted. Note text and keyboard contents are not stored.' },
   { id: 'activityGoalMinutes', section: 'reports', name: 'Daily activity target', description: 'Use an activity goal from 1 to 1440 whole minutes.' },
@@ -80,7 +92,7 @@ export const ITEMS: readonly SettingItem[] = [
   { id: 'devices', section: 'activation', name: 'Linked devices', description: 'View device slots or release this device.' },
   { id: 'version', section: 'activation', name: 'Check for updates', description: 'Open the latest releases on GitHub.' },
   { id: 'tutorial', section: 'guide', name: 'Read the Tangrow guide on GitHub', description: 'Find installation and usage instructions.' },
-  { id: 'lifetime', section: 'guide', name: 'Lifetime purchase', description: 'One purchase includes free updates to local features. Anthropic API fees and Claudian are separate.' },
+  { id: 'lifetime', section: 'guide', name: 'Lifetime purchase', description: 'One purchase includes free updates to local features. Model service API fees and Claudian are separate.' },
   { id: 'channels', section: 'guide', name: 'Purchase channels', description: 'Purchase from the Xiaohongshu or Douyin store. Contact the seller through your order for support.' },
   { id: 'requirements', section: 'guide', name: 'Device limit and internet access', description: 'A code covers up to 3 devices. Go online to activate and at least once every 30 days to renew.' },
   { id: 'replacement', section: 'guide', name: 'Changing devices', description: 'Release an old device, wait 45 days after its last renewal, or contact the seller. Reinstalling or clearing local data may reset your trial and cause reactivation to use a new slot.' }

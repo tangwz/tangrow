@@ -13,6 +13,9 @@ import type { QuickKind } from '../src/ai';
 import type { RecoveryDraft, StoredRecoveryDraft } from '../src/draft-submissions';
 import { baseDefinitions, setupReadme } from '../src/bases';
 import { aggregateReport } from '../src/report-data';
+import { prepareChangeSet } from '../src/engine/apply';
+import { revisionOf } from '../src/engine/revision';
+import type { EngineRuntime } from '../src/engine/runtime';
 import type { WorkbenchArea, WorkbenchProject, WorkbenchProjectType } from '../src/project-workbench-data';
 import type { ProjectWorkbench } from '../src/project-workbench';
 import type { ActionId, CardSource, ComposerState, FocusSession, Locale, NoteKind, Settings, Snapshot, WritingDraft, WritingSaveOrigin } from '../src/types';
@@ -23,6 +26,7 @@ type FolderSettingKey = keyof Pick<Settings, 'supportFolder' | 'inboxFolder' | '
 
 interface TestPlugin extends MockPlugin {
   access: Access;
+  engine: EngineRuntime;
   quickAdds: Set<InstanceType<Harness['QuickAddModal']>>;
   settings: Settings;
   focus: FocusSession | null;
@@ -71,6 +75,7 @@ interface TestPlugin extends MockPlugin {
   submitCaptureDraft(rescue?: boolean): Promise<void>;
   loadRecoveryDrafts(): (RecoveryDraft & { saving: boolean })[];
   submitRecoveryDraft(id: string): Promise<void>;
+  captureFromUri(params: Record<string, unknown>, now?: number): Promise<void>;
   discardRecoveryDraft(id: string): void;
   openSidebar(options?: { reveal?: boolean }): Promise<void>;
   readCapture(path: string): Promise<string>;
@@ -162,6 +167,8 @@ const bundled = await build({
   format: 'cjs',
   platform: 'node',
   target: 'node22',
+  // Development tasks are registered so the command classification test covers them too.
+  define: { __TANGROW_DEV_TASKS__: 'true' },
   plugins: [{ name: 'mock-obsidian', setup(builder) {
     builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: path.join(repository, 'tests/obsidian-mock.ts') }));
   } }]
@@ -4250,6 +4257,38 @@ function recoverySection(root: GateElement, text: string): GateElement {
   return section;
 }
 
+test('an organizing change set interrupted before a restart finishes once the layout is ready, even while locked', async () => {
+  await withWindow(async () => {
+    const { app, plugin } = createPlugin();
+    const note = app.vault.seedFile('Notes/A.md', 'Text\n');
+    const split = (content: string) => ({ fields: null, body: content });
+    const proposal = {
+      id: 'p', taskId: 'dev-echo', taskVersion: 1, createdAt: new Date().toISOString(), dropped: [],
+      revisions: { 'Notes/A.md': revisionOf({ split }, 'Text\n') },
+      changes: [{ id: 'a', kind: 'add-task' as const, target: 'Notes/A.md', text: 'Follow up', reason: '', sources: [], confidence: 'high' as const }]
+    };
+    const record = prepareChangeSet(proposal, new Set(['a']), { id: 'cs', now: new Date().toISOString(), locale: 'en' });
+    const device = (plugin as unknown as { engineDevice(): string }).engineDevice();
+    plugin.savedData = { settings: { language: 'en', autoOpen: false }, onboardingCompleted: true, engine: {
+      version: 1, proposals: [{ proposal, sources: [], usage: { input: 1, output: 2 } }],
+      changeSets: [{ device, proposalId: 'p', sources: {}, record }], usage: { month: 'stale', input: 9, output: 9 }
+    } };
+    await plugin.onload();
+    assert.equal(plugin.access.canUse(), false);
+    assert.equal(note.content, 'Text\n', 'nothing is written before the vault is ready');
+    app.workspace.emitLayoutReady();
+    await plugin.engine.whenIdle();
+    await plugin.writes;
+    assert.match(note.content, /^Text\n- \[ \] Follow up <!-- tangrow:change:cs\.a -->\n$/u);
+    const saved = plugin.savedData as { engine: { changeSets: Array<{ record: { state: string } }>; proposals: unknown[] } };
+    assert.equal(saved.engine.changeSets[0]!.record.state, 'applied');
+    assert.equal(saved.engine.proposals.length, 1, 'pending proposals are kept with plugin data');
+    assert.equal(plugin.engine.pendingCount(), 1);
+    assert.equal(harness.notices.at(-1), 'Finished 1 interrupted organizing changes.');
+    plugin.onunload();
+  });
+});
+
 test('every registered command and editor menu item has a purchase-scope classification', async () => {
   await withWindow(async () => {
     const { app, plugin } = createPlugin();
@@ -4258,21 +4297,24 @@ test('every registered command and editor menu item has a purchase-scope classif
     let shown = 0;
     let opened = 0;
     let ribbons = 0;
+    let reviews = 0;
     Object.assign(window, { document: new EventTarget() });
     window.document.addEventListener('tangrow:open-activation', () => { shown++; });
     Object.assign(app, { setting: { open() {}, openTabById(id: string) { assert.equal(id, 'tangrow'); } } });
     Object.assign(plugin, {
       addCommand(command: Command) { commands.set(command.id, command); },
       openSidebar: async () => { opened++; },
+      openEngineReview: async () => { reviews++; },
       addRibbonIcon(_icon: string, _title: string, open: () => void) { open(); ribbons++; }
     });
     await plugin.onload();
     const restricted = [
       'quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'quick-capture', 'open-capture-window',
       'open-immersive-capture', 'open-assistant', 'open-report', 'pin-note', 'setup-bases', 'migrate-companion-folder',
-      'open-daily-note', 'open-weekly-note', 'open-monthly-note', 'open-quarterly-note', 'open-yearly-note'
+      'open-daily-note', 'open-weekly-note', 'open-monthly-note', 'open-quarterly-note', 'open-yearly-note', 'engine-dev-echo'
     ];
-    assert.deepEqual([...commands.keys()].sort(), [...restricted, 'open-companion', 'toggle-note-immersion'].sort());
+    // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
+    assert.deepEqual([...commands.keys()].sort(), [...restricted, 'open-companion', 'open-engine-review', 'open-tasks', 'toggle-note-immersion'].sort());
     // Note commands are only offered with an open note, locked or not.
     const open = new harness.MarkdownView();
     open.file = app.vault.seedFile('Open note.md', '# Open note\n');
@@ -4291,7 +4333,7 @@ test('every registered command and editor menu item has a purchase-scope classif
     // A command that is unavailable anyway stays hidden instead of prompting for activation.
     app.workspace.setActiveFile(null);
     plugin.settings.knowledgeEnabled = false;
-    for (const id of ['pin-note', 'toggle-note-immersion', 'new-card']) {
+    for (const id of ['pin-note', 'toggle-note-immersion', 'new-card', 'engine-dev-echo']) {
       const before = shown;
       assert.equal(commands.get(id)!.checkCallback!(true), false, id);
       assert.equal(shown, before, id);
@@ -4303,6 +4345,17 @@ test('every registered command and editor menu item has a purchase-scope classif
     assert.ok(exited);
     commands.get('open-companion')!.callback!();
     assert.equal(opened, ribbons + 1);
+    // The task view opens read-only without activation, so its command never prompts.
+    let tasksOpened = 0;
+    Object.assign(plugin, { openTasks: async () => { tasksOpened++; } });
+    const beforeTasks = shown;
+    commands.get('open-tasks')!.callback!();
+    assert.equal(tasksOpened, 1);
+    assert.equal(shown, beforeTasks);
+    const prompts = shown;
+    commands.get('open-engine-review')!.callback!();
+    assert.equal(reviews, 1);
+    assert.equal(shown, prompts);
     const actions = new Map<string, () => void>();
     const menu = { addItem(build: (item: unknown) => void) {
       let title = '';
@@ -4317,6 +4370,16 @@ test('every registered command and editor menu item has a purchase-scope classif
     delete (app as unknown as { setting?: unknown }).setting;
     commands.get('quick-add')!.callback!();
     assert.equal(harness.notices.at(-1), 'Open Settings → Tangrow → Activation and updates.');
+    // The external capture URI is a restricted capture entry: it keeps the text as a draft and opens the gate.
+    assert.deepEqual([...plugin.protocolHandlers.keys()], ['tangrow-capture']);
+    plugin.settings.externalCapture = true;
+    const before = opened;
+    await plugin.protocolHandlers.get('tangrow-capture')!({ action: 'tangrow-capture', text: 'Locked capture' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(opened, before + 1);
+    assert.equal(harness.notices.at(-1), 'Activate Tangrow to use this feature. The external capture was kept as an unsaved draft.');
+    assert.equal(captureFiles(app).length, 0);
+    assert.deepEqual(plugin.loadRecoveryDrafts().map(draft => draft.text), ['Locked capture']);
   });
 });
 
@@ -5189,4 +5252,141 @@ test('custom focus stays in the same row, rejects invalid values, and supports k
   refresh();
   await pane.clickButton('Discard session');
   assert.equal(plugin.focus, null);
+});
+
+function externalCapturePlugin(): { plugin: TestPlugin; app: MockApp; opened: number[] } {
+  const { plugin, app } = createPlugin();
+  plugin.settings.language = 'en';
+  plugin.settings.externalCapture = true;
+  const opened: number[] = [];
+  Object.assign(plugin, { openSidebar: async () => { opened.push(1); } });
+  return { plugin, app, opened };
+}
+
+function withoutSubmissionDetails(content: string): string {
+  return content.replace(/tangrow_submission_id: \S+/, 'tangrow_submission_id: <id>').replace(/\d{4}-\d{2}-\d{2}[ T]\d{2}:?\d{2}:?\d{2}[^\n]*/g, '<time>');
+}
+
+test('an external capture writes the same note as a sidebar capture, plus an http(s) source', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = externalCapturePlugin();
+    const text = '外部速记 🌱\nSecond line';
+    plugin.saveComposer({ capture: `  ${text}  ` });
+    await plugin.submitCaptureDraft();
+    const [sidebar] = captureFiles(app);
+    await plugin.captureFromUri({ action: 'tangrow-capture', text: `  ${text}  `, folder: '90-Archive', title: 'Ignored' });
+    const external = captureFiles(app).find(file => file !== sidebar)!;
+    assert.ok(external.path.startsWith(`${plugin.settings.inboxFolder}/`));
+    assert.equal(withoutSubmissionDetails(external.content), withoutSubmissionDetails(sidebar!.content));
+    assert.equal(harness.notices.at(-1), 'Capture saved.');
+    assert.deepEqual(plugin.loadRecoveryDrafts(), []);
+    await plugin.captureFromUri({ text: 'From the web', source: 'https://example.com/page' });
+    const sourced = captureFiles(app).find(file => file.content.includes('From the web'))!;
+    assert.match(sourced.content, /^---\ntangrow_kind: "capture"\ncreated: .+\nsource: "https:\/\/example\.com\/page"\ntangrow_submission_id: /);
+    await plugin.captureFromUri({ text: 'Bad source', source: 'javascript:alert(1)' });
+    const unsourced = captureFiles(app).find(file => file.content.includes('Bad source'))!;
+    assert.doesNotMatch(unsourced.content, /source:/);
+    assert.ok(harness.notices.includes('The source was not an http or https address and was ignored.'));
+    assert.equal(captureFiles(app).length, 4);
+  });
+});
+
+test('external capture rejects empty, oversized, disabled, repeated and too-frequent requests without writing', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = externalCapturePlugin();
+    const now = Date.UTC(2026, 11, 9, 8);
+    plugin.settings.externalCapture = false;
+    await plugin.captureFromUri({ text: 'Off by default' }, now);
+    assert.match(harness.notices.at(-1)!, /^External capture is off\./);
+    plugin.settings.externalCapture = true;
+    await plugin.captureFromUri({ text: '   ' }, now + 1);
+    assert.equal(harness.notices.at(-1), 'The external capture was empty, so nothing was saved.');
+    await plugin.captureFromUri({ text: 'x'.repeat(20_001) }, now + 2);
+    assert.equal(harness.notices.at(-1), 'The external capture is longer than 20,000 characters, so nothing was saved.');
+    assert.deepEqual(captureFiles(app), []);
+    assert.deepEqual(plugin.loadRecoveryDrafts(), []);
+    await plugin.captureFromUri({ text: 'Once', id: 'shortcut-1' }, now + 3);
+    await plugin.captureFromUri({ text: 'Once', id: 'shortcut-1' }, now + 4);
+    assert.equal(harness.notices.at(-1), 'This capture was already recorded.');
+    assert.equal(captureFiles(app).length, 1);
+    const saved = plugin.savedData as { captureUriIds: unknown };
+    assert.deepEqual(saved.captureUriIds, [{ id: 'shortcut-1', at: now + 3 }]);
+    assert.doesNotMatch(JSON.stringify(saved.captureUriIds), /Once/);
+    // The ID survives a restart for 7 days.
+    const { plugin: restarted } = externalCapturePlugin();
+    restarted.savedData = structuredClone(plugin.savedData);
+    await restarted.onload();
+    restarted.settings.externalCapture = true;
+    Object.assign(restarted, { access: { canUse: () => true, refresh() {}, dispose() {}, subscribe: () => () => {}, snapshot: () => ({ state: 'active' }) } });
+    await restarted.captureFromUri({ text: 'Once', id: 'shortcut-1' }, now + 5);
+    assert.equal(harness.notices.at(-1), 'This capture was already recorded.');
+    restarted.onunload();
+    // Five requests are already counted in this minute; five more fill it, then one warning and silent drops.
+    for (let index = 0; index < 5; index++) await plugin.captureFromUri({ text: `Burst ${index}` }, now + 10 + index);
+    const notices = harness.notices.length;
+    await plugin.captureFromUri({ text: 'Dropped' }, now + 20);
+    await plugin.captureFromUri({ text: 'Dropped too' }, now + 21);
+    assert.deepEqual(harness.notices.slice(notices), ['Too many external captures in a minute. Later requests were ignored.']);
+    assert.equal(captureFiles(app).length, 6);
+    await plugin.captureFromUri({ text: 'Next minute' }, now + 60_001);
+    assert.equal(captureFiles(app).length, 7);
+  });
+});
+
+test('a restricted external capture keeps the text as a draft and opens the gate without writing', async () => {
+  await withWindow(async () => {
+    const { plugin, app, opened } = externalCapturePlugin();
+    let refreshed = 0;
+    Object.assign(plugin.access, { canUse: () => false, refresh: () => { refreshed++; } });
+    await plugin.captureFromUri({ text: 'Locked thought', source: 'https://example.com/', id: 'locked-1' });
+    assert.deepEqual(captureFiles(app), []);
+    assert.deepEqual(app.vault.createdPaths, []);
+    assert.equal(refreshed, 1);
+    assert.deepEqual(opened, [1]);
+    assert.equal(harness.notices.at(-1), 'Activate Tangrow to use this feature. The external capture was kept as an unsaved draft.');
+    assert.deepEqual(plugin.loadRecoveryDrafts().map(({ label, text, saving }) => ({ label, text, saving })), [{ label: 'External capture', text: 'Locked thought', saving: false }]);
+    const stored = (plugin.savedData as { recoveryDrafts: StoredRecoveryDraft[] }).recoveryDrafts;
+    assert.deepEqual(stored.map(({ label, text, source }) => ({ label, text, source })), [{ label: 'External capture', text: 'Locked thought', source: 'https://example.com/' }]);
+    // The gate page's "Save to Inbox" writes it later with its source.
+    await plugin.submitRecoveryDraft(stored[0]!.id);
+    const [note] = captureFiles(app);
+    assert.match(note!.content, /\nsource: "https:\/\/example\.com\/"\n/);
+    assert.ok(note!.content.endsWith('\n\nLocked thought\n'));
+    assert.deepEqual(plugin.loadRecoveryDrafts(), []);
+  });
+});
+
+test('a failed external capture write keeps the text as a retryable draft', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = externalCapturePlugin();
+    app.vault.failCreates = 1;
+    await plugin.captureFromUri({ text: 'Do not lose me', source: 'https://example.com/a' });
+    assert.deepEqual(captureFiles(app), []);
+    assert.match(harness.notices.at(-1)!, /The external capture was kept as an unsaved draft on the captures page\.$/);
+    const [draft] = plugin.loadRecoveryDrafts();
+    assert.deepEqual({ label: draft!.label, text: draft!.text, saving: draft!.saving }, { label: 'External capture', text: 'Do not lose me', saving: false });
+    await plugin.submitRecoveryDraft(draft!.id);
+    const [note] = captureFiles(app);
+    assert.match(note!.content, /\nsource: "https:\/\/example\.com\/a"\n/);
+    assert.deepEqual(plugin.loadRecoveryDrafts(), []);
+  });
+});
+
+test('an external capture interrupted after its receipt is recovered on restart without a duplicate', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = externalCapturePlugin();
+    await plugin.captureFromUri({ text: 'Written before the crash' });
+    const [note] = captureFiles(app);
+    // Simulate a crash after the note was written but before the draft was cleared.
+    const saved = structuredClone(plugin.savedData) as { recoveryDrafts: StoredRecoveryDraft[] };
+    const id = /tangrow_submission_id: "?([^"\s]+)/.exec(note!.content)![1]!;
+    saved.recoveryDrafts = [{ id: crypto.randomUUID(), label: 'External capture', text: 'Written before the crash', submission: { id, path: note!.path } }];
+    const restarted = new harness.TangrowPlugin(app) as unknown as TestPlugin;
+    restarted.savedData = saved;
+    await restarted.onload();
+    Object.assign(restarted.access, { dispose() {} });
+    assert.deepEqual(restarted.loadRecoveryDrafts(), []);
+    assert.equal(captureFiles(app).length, 1);
+    restarted.onunload();
+  });
 });

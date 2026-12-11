@@ -1,8 +1,8 @@
-import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
+import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
 import { baseDefinitions, setupReadme, managedFileTranslations } from './bases';
 import { Platform, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
-import { OWNER_BUILD } from './build-flags';
+import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
 import { TangrowSettings } from './settings/tab';
 import { OnboardingModal } from './onboarding';
@@ -11,17 +11,43 @@ import { ONBOARDING_FOLDER_KEYS, planOnboardingVault, suggestOnboardingVault } f
 import { vaultPathKind } from './settings/vault-structure';
 import { randomBytes } from './license/format';
 import { focusMinutes, pauseSession, remainingMs, resumeSession, startSession } from './focus';
-import { dayKey, inFolder, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
-import { closeNativeSettings, openActivationSettings, openNativeSettings, revealInFileList, runNativeCommand } from './compat';
+import { dayKey, inFolder, readLaterTag, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
+import { closeNativeSettings, openActivationSettings, openGlobalSearch, openNativeSettings, revealInFileList, runNativeCommand } from './compat';
 import { TangrowSidebar, VIEW_TYPE } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
+import { TangrowTasks, TASKS_VIEW_TYPE } from './task-view';
+import { buildTaskViewData, readTagPreferences, readTaskViewState, readTasksSince, stampedDailyDate } from './task-view-data';
+import { editTaskLine, type TaskEdit, type TaskEditResult, type TaskLineRef } from './task-edit';
+import { buildTagTree, type TagNode } from './tag-index';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
 import { CapturePanel } from './capture-panel';
+import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
-import { captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
-import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestion, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
+import { captureFilingEntries, captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
+import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestionValue, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
 import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type ClaudianAPI, type WorkflowId, type WorkflowRun } from './claudian';
-import { runPrompt } from './ai-client';
+import { isAgentId, type AgentId } from './engine/providers/agent-ids';
+import type { AgentHost, LocalAgentStatus } from './engine/providers/agents';
+import { createProvider, isAgentConfig, missingKeyMessage, type ConnectionConfig } from './engine/providers/factory';
+import { localAgentKit, type LocalAgentKit } from './engine/providers/local-agents';
+import { obsidianTransport } from './engine/providers/obsidian-transport';
+import { validateEndpoint } from './engine/providers/openai-compatible';
+import { isProviderPresetId, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ModelTier, type ProviderPresetId } from './engine/providers/presets';
+import type { Provider } from './engine/providers/types';
+import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
+import { EngineRuntime } from './engine/runtime';
+import type { EngineRuns } from './engine/runs';
+import { ENGINE_REVIEW_VIEW_TYPE, TangrowEngineReview } from './engine/review-view';
+import { createEchoTask, selectEchoContext } from './engine/tasks/dev-echo';
+import { createDistillCardsTask, DISTILL_CARDS_BUDGET, DISTILL_CARDS_VERSION } from './engine/tasks/distill-cards';
+import { createParaFileTask, PARA_FILE_BUDGET, PARA_FILE_VERSION } from './engine/tasks/para-file';
+import { distillCardsContext, paraFileContext, type ParaDestination } from './engine/context-rules';
+import { ContextLoader, type ContextExclusions, type ContextSelection } from './engine/context';
+import { confirmContext } from './engine/launch';
+import type { TaskSpec } from './engine/registry';
+import { ContextError, exclusionReason } from './engine/context';
+import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
+import { SendPreviewModal } from './engine/send-preview';
 import { QuickAddModal } from './quick-add';
 import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
 import { parseTaskDisplay } from './task-display';
@@ -49,12 +75,23 @@ import { readCardReviewQueue, type CardReviewQueue } from './card-review';
 import { readKnowledgeRecord, resolvePropertyLink } from './knowledge-index';
 import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from './markdown-links';
 import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, ReportResource, ReportSnapshot, ReportStatusChange } from './report-contract';
-import { translate, describeError, type TranslationValues } from './i18n';
-import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TaskSummary, type WritingDraft, type WritingSaveOrigin } from './types';
+import { addTranslations, translate, describeError, type TranslationValues } from './i18n';
+import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
+
+/** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
+export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string };
+export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null };
+
+declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
+/** Checked here directly, not through build-flags, so release builds can drop the local agent module entirely. */
+const LOCAL_AGENT_KIT: LocalAgentKit | null = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true ? localAgentKit : null;
+if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
+
+const TASK_TIERS: Record<'para-file' | 'distill-cards', ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong' };
 
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
 
-interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[] }
+interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; captureUriIds: CaptureUriId[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[]; tasksSince?: string; tagPreferences?: TagPreferences; taskViewState?: TaskViewState; engine: EngineRuns }
 interface PersistenceCoordinator { owner?: symbol; tail: Promise<void> }
 type WorkbenchCards = Awaited<ReturnType<SidebarHost['loadWorkbenchCards']>>;
 const PERSISTENCE_COORDINATOR = Symbol.for('tangrow.persistence-coordinator');
@@ -99,7 +136,7 @@ function uid(): string { return crypto.randomUUID(); }
 function newNoteContent(title: string, body: string, fields: Record<string, unknown>): string {
   return `---\n${stringifyYaml(fields)}---\n\n# ${title}\n\n${body.trim()}\n`;
 }
-type LocalSettingsPatch = Partial<Pick<Settings, 'autoOpen' | 'focusMinutes' | 'taskOverviewPath' | 'wideByDefault'>>;
+type LocalSettingsPatch = Partial<Pick<Settings, 'autoOpen' | 'focusMinutes' | 'taskOverviewPath' | 'wideByDefault' | 'externalCapture'>>;
 type SecretAccess = { getSecret(id: string): string | null; setSecret(id: string, value: string): void };
 
 export default class TangrowPlugin extends Plugin implements SidebarHost {
@@ -120,6 +157,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private sourceDraftSaves = new Set<string>();
   private inlineTaskSettlements = new Set<Promise<void>>();
   private recoverySaves = new Map<StoredRecoveryDraft, Promise<void>>();
+  /** External capture request IDs from the last 7 days; never their text. */
+  private captureUriIds: CaptureUriId[] = [];
+  private readonly captureUriRate = new CaptureRateLimiter();
   private recentOpened: string[] = [];
   private listeners = new Set<() => void>();
   private writes: Promise<void> = Promise.resolve();
@@ -147,6 +187,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private workbenchCards?: { records: ReportRecord[]; scope: string; cards: WorkbenchCards };
   private workbenchParaIndex?: { openTasks: TaskSummary[]; data: WorkbenchParaData };
   private readonly cardReviews = new Map<string, CardReviewQueue>();
+  /** First day tasks were tracked; decides which daily notes still feed To sort. Never changes once saved. */
+  private tasksSince = dayKey();
+  private tagPrefs: TagPreferences = readTagPreferences(undefined);
+  private taskViewPrefs: TaskViewState = readTaskViewState(undefined);
+  private taskViewIndex?: { tasks: TaskSummary[]; scope: string; data: TaskViewData };
+  private tagTrees = new Map<string, { source: unknown; key: string; tree: TagNode[] }>();
   private editingActivity = createActivityState();
   private lastActivityEvent: number | null = null;
   private activityTimer: number | undefined;
@@ -159,7 +205,42 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private noteImmersionAction?: HTMLElement;
   private noteImmersionActionView?: MarkdownView;
   /** Replaceable so tests never reach the network. */
-  aiRunner: typeof runPrompt = runPrompt;
+  /** Creates the model provider for instant suggestions; replaced in tests. */
+  /** Local agent CLIs: desktop owner build only until their terms are confirmed (docs/AI-ENGINE.md 16.6). */
+  agentKit: LocalAgentKit | null = LOCAL_AGENT_KIT;
+  // Windows is left out for now: npm installs there are .cmd shims, which need a shell to start safely.
+  localAgents = LOCAL_AGENT_KIT !== null && Platform.isDesktopApp && !Platform.isWin;
+  agentHostFactory: () => AgentHost | null = () => this.agentKit?.host() ?? null;
+  private agentHostCache: AgentHost | null | undefined;
+  agentHost(): AgentHost | null {
+    if (!this.localAgents) return null;
+    if (this.agentHostCache === undefined) this.agentHostCache = this.agentHostFactory();
+    return this.agentHostCache;
+  }
+  providerFactory: (config: ConnectionConfig) => Provider = (config) => createProvider(config, {
+    transport: obsidianTransport,
+    agentProvider: (agent) => {
+      const host = this.agentHost();
+      if (!host || !this.agentKit) throw new Error('Local agents are only available in the desktop app.');
+      return this.agentKit.provider(agent, host);
+    }
+  });
+  /** Organizing engine host over the vault and open editors; also answers validation lookups. */
+  readonly engineHost = new ObsidianEngineHost(this.app, (record) => this.engine.saveRecord(record));
+  /** Organizing engine run records: pending proposals and change set credentials (docs/AI-ENGINE.md). */
+  readonly engine: EngineRuntime = new EngineRuntime({
+    host: this.engineHost,
+    persist: () => this.persistEngine(),
+    canUse: () => this.access?.canUse() ?? false,
+    device: () => this.engineDevice(),
+    now: () => Date.now(),
+    id: () => crypto.randomUUID(),
+    locale: () => this.settings.language,
+    notify: () => this.notify()
+  });
+  private engineDeviceId?: string;
+  /** Queryable knowledge index for context selection, rebuilt lazily from the metadata cache. */
+  readonly knowledge = new ObsidianKnowledgeIndex(this.app);
   private workflow: WorkflowRun | null = null;
   private workflowStarting = false;
   private workflowInterrupt?: Promise<void>;
@@ -181,6 +262,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
     }
     this.editingActivity = normalizeActivityState(stored?.activity);
+    this.engine.load(stored?.engine);
     if (!hasValidSupportFolder(this.settings)) {
       new Notice(this.t('The companion folder conflicts with a content folder. Update the folder settings before creating companion files.'));
     }
@@ -192,8 +274,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     };
     this.submissions = readDraftSubmissions(stored?.submissions);
     this.recoveryDrafts = readRecoveryDrafts(stored?.recoveryDrafts);
+    this.captureUriIds = readCaptureUriIds(stored?.captureUriIds, Date.now());
     const hasHistory = stored !== null && Object.hasOwn(stored, 'recentOpened');
     this.recentOpened = normalizeRecentOpened(hasHistory ? stored.recentOpened : this.app.workspace.getLastOpenFiles(), (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile);
+    // A first run records today on its next ordinary save; loading alone never rewrites stored data.
+    this.tasksSince = readTasksSince(stored?.tasksSince) ?? dayKey();
+    this.tagPrefs = readTagPreferences(stored?.tagPreferences);
+    this.taskViewPrefs = readTaskViewState(stored?.taskViewState);
     this.dataLoaded = true;
     try { await this.recoverSubmittedDrafts(); }
     catch (error) { new Notice(this.error(error)); }
@@ -236,6 +323,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowSidebar(leaf, this));
     this.registerView(REPORT_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowReport(leaf, this));
     this.registerView(CAPTURE_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowCapture(leaf, this));
+    this.registerView(TASKS_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowTasks(leaf, this));
+    this.registerView(ENGINE_REVIEW_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowEngineReview(leaf, this));
     // Obsidian runs registered cleanups in reverse order before calling onunload.
     this.register(() => CapturePanel.flushPendingCompositions(this));
     if (stored?.version !== 5 || !hasHistory || JSON.stringify(stored.recentOpened) !== JSON.stringify(this.recentOpened)) {
@@ -244,6 +333,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.alive) return;
     this.ribbon = this.addRibbonIcon('sprout', this.t('Open Tangrow'), () => { void this.openSidebar({ reveal: true }).catch((error) => new Notice(this.error(error))); });
     this.registerCommands();
+    this.registerObsidianProtocolHandler(CAPTURE_URI_ACTION, params => { void this.captureFromUri(params).catch(error => new Notice(this.error(error))); });
     this.addSettingTab(new TangrowSettings(this));
     const refresh = (): void => this.scheduleRefresh();
     this.registerEvent(this.app.workspace.on('file-open', (file) => {
@@ -280,8 +370,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       .on(CLAUDIAN_TURN_ENDED, (event) => { void this.finishWorkflow(event?.sessionId); }));
     this.registerEvent(this.app.workspace.on('window-open', (_workspaceWindow, win) => this.watchWindow(win)));
     if (typeof window !== 'undefined' && window.document) this.watchWindow(window);
-    this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
-    this.registerEvent(this.app.metadataCache.on('resolved', () => { this.reportSource.markLinksResolved(); refresh(); }));
+    this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.knowledge.invalidate(); this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
+    this.registerEvent(this.app.metadataCache.on('resolved', () => { this.knowledge.invalidate(); this.reportSource.markLinksResolved(); refresh(); }));
     this.registerEvent(this.app.vault.on('modify', (file) => {
       if (file instanceof TFile && file.extension === 'md') { this.invalidateNoteData(file.path); refresh(); }
     }));
@@ -322,6 +412,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }, 1000));
     this.app.workspace.onLayoutReady(() => {
       if (!this.alive) return;
+      // Interrupted change sets finish from their fixed content once the vault is indexed, whatever the access state.
+      void this.recoverEngine();
       this.bindNoteImmersionAction();
       this.applyWidths();
       if (!this.onboardingCompleted) this.openOnboarding(true);
@@ -361,6 +453,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.app.workspace.getLeavesOfType(VIEW_TYPE).forEach((leaf) => leaf.detach());
       this.app.workspace.getLeavesOfType(REPORT_VIEW_TYPE).forEach((leaf) => leaf.detach());
       this.app.workspace.getLeavesOfType(CAPTURE_VIEW_TYPE).forEach((leaf) => leaf.detach());
+      this.app.workspace.getLeavesOfType(TASKS_VIEW_TYPE).forEach((leaf) => leaf.detach());
+      this.app.workspace.getLeavesOfType(ENGINE_REVIEW_VIEW_TYPE).forEach((leaf) => leaf.detach());
       void this.persist(true).catch((error) => console.error('Tangrow save failed', error));
       const pending = [...quickAddSettlements, ...this.inlineTaskSettlements];
       if (pending.length) {
@@ -414,13 +508,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return true;
       } });
     } else {
-      this.addCommand({ ...command, callback: () => { if (id === 'open-companion' || this.requireAccess()) callback?.(); } });
+      // The task view opens read-only without activation, like browsing the sidebar. Opening the companion or the
+      // proposal review stays available too: the review hosts undo and results, which are always allowed.
+      this.addCommand({ ...command, callback: () => { if (id === 'open-companion' || id === 'open-tasks' || id === 'open-engine-review' || this.requireAccess()) callback?.(); } });
     }
   }
 
   private registerCommands(): void {
     if (this.commandsRegistered) {
-      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note']) this.removeCommand(id);
+      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-tasks', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'engine-dev-echo']) this.removeCommand(id);
     }
     this.registerAccessCommand({ id: 'open-companion', name: this.t('Open companion'), callback: () => { void this.openSidebar({ reveal: true }).catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'quick-add', name: this.t('Quick add'), callback: () => this.openQuickAdd() });
@@ -434,6 +530,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     } });
     this.registerAccessCommand({ id: 'open-assistant', name: this.t('Open assistant'), callback: () => { void this.openAssistant().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'open-report', name: this.t('Open report'), callback: () => { void this.openReport().catch((error) => new Notice(this.error(error))); } });
+    this.registerAccessCommand({ id: 'open-tasks', name: this.t('Open tasks'), callback: () => { void this.openTasks().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'setup-bases', name: this.t('Set up companion Bases'), callback: () => { void this.setup().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'migrate-companion-folder', name: this.t('Move companion folder to 99-Tangrow'), callback: () => { void this.migrateCompanionFolder().catch((error) => new Notice(this.error(error))); } });
     const captureWindow = (): void => { void this.openCaptureWindow().catch((error) => new Notice(this.error(error))); };
@@ -455,6 +552,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!checking) void this.action('toggle-pin').catch((error) => new Notice(this.error(error)));
       return true;
     } });
+    this.registerAccessCommand({ id: 'open-engine-review', name: this.t('Open proposals to confirm'), callback: () => { void this.openEngineReview().catch((error) => new Notice(this.error(error))); } });
+    if (DEV_TASKS) {
+      this.registerAccessCommand({ id: 'engine-dev-echo', name: this.t('Run organizing echo test on current note'), checkCallback: (checking) => {
+        if (!this.activeMarkdown()) return false;
+        if (!checking) void this.runDevEcho().catch((error) => new Notice(this.error(error)));
+        return true;
+      } });
+    }
     this.commandsRegistered = true;
   }
 
@@ -498,6 +603,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           }
           for (const leaf of this.app.workspace.getLeavesOfType(CAPTURE_VIEW_TYPE)) {
             if (leaf.view instanceof TangrowCapture) leaf.view.refreshLanguage();
+          }
+          for (const leaf of this.app.workspace.getLeavesOfType(TASKS_VIEW_TYPE)) {
+            if (leaf.view instanceof TangrowTasks) leaf.view.refreshLanguage();
           }
           this.notify();
         }
@@ -727,7 +835,168 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return app[PERSISTENCE_COORDINATOR] ??= { tail: Promise.resolve() };
   }
   private persistenceSnapshot(): SavedData {
-    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()] });
+    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()], tasksSince: this.tasksSince, tagPreferences: this.tagPrefs, taskViewState: this.taskViewPrefs, engine: this.engine.toJSON() });
+  }
+  /** Persists engine records; rejects unless this instance actually wrote them, so no file is touched unrecorded. */
+  private async persistEngine(): Promise<void> {
+    await this.persist();
+    if (!this.alive || this.persistenceCoordinator().owner !== this.persistenceOwner) throw new Error('Tangrow could not complete this action.');
+  }
+  /** Identifies this device for change set ownership; shared by every vault on the device. */
+  private engineDevice(): string {
+    if (this.engineDeviceId) return this.engineDeviceId;
+    const key = 'tangrow:engine-device:v1';
+    try {
+      const storage = window.localStorage;
+      let id = storage.getItem(key);
+      if (!id) { id = crypto.randomUUID(); storage.setItem(key, id); }
+      this.engineDeviceId = id;
+    } catch { this.engineDeviceId = 'local'; }
+    return this.engineDeviceId;
+  }
+  private async recoverEngine(): Promise<void> {
+    try {
+      const resumed = await this.engine.recover();
+      if (resumed.length && this.alive) new Notice(this.t('Finished {count} interrupted organizing changes.', { count: resumed.length }));
+    } catch (error) { if (this.alive) new Notice(this.error(error)); }
+  }
+  async openEngineReview(proposalId?: string): Promise<void> {
+    const workspace = this.app.workspace;
+    const existing = workspace.getLeavesOfType(ENGINE_REVIEW_VIEW_TYPE)[0];
+    const leaf = existing ?? workspace.getRightLeaf(false) ?? workspace.getLeaf('tab');
+    await leaf.setViewState({ type: ENGINE_REVIEW_VIEW_TYPE, active: true, state: proposalId ? { proposal: proposalId } : {} });
+    await workspace.revealLeaf(leaf);
+  }
+  /** Development-only echo task: one note in, one append to today's Journal out, through the full review flow. */
+  async runDevEcho(): Promise<void> {
+    if (!DEV_TASKS || !this.requireAccess()) return;
+    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    const note = this.activeMarkdown();
+    if (!note) throw new Error('Open a Markdown note first.');
+    const day = dayKey();
+    const journal = journalPath(this.settings, 'daily', day, (value, pattern) => dateTime(value).format(pattern));
+    let context: Awaited<ReturnType<typeof selectEchoContext>>;
+    try {
+      context = await selectEchoContext(this.engineHost, note.path, journal, () => {
+        const parts = splitNote(defaultJournal(journalInterval('daily', day)));
+        return { fields: parts.fields ?? {}, body: parts.body };
+      }, {
+        index: this.knowledge.ready(),
+        exclusions: this.engineExclusions()
+      });
+    } catch (error) {
+      if (!(error instanceof ContextError)) throw error;
+      if (error.code === 'source-excluded') throw new Error('This note is excluded from AI features.');
+      if (error.code === 'over-budget') {
+        new Notice(this.t('The note data is too large for this run: about {needed} tokens, limit {available}.',
+          { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
+        return;
+      }
+      throw error;
+    }
+    const config = this.aiProviderConfig('fast');
+    const service = this.serviceLabel(config);
+    // Section 9.1: nothing leaves the vault until the user has seen what goes where.
+    if (!(await new SendPreviewModal(this.app, context.selection.preview, service, this.settings.language).ask()).send) return;
+    if (!this.alive || !this.requireAccess()) return;
+    const provider = this.providerFactory(config);
+    new Notice(this.t('Running the echo test…'));
+    const stored = await this.engine.run({ task: createEchoTask(context), plan: context.plan, provider, todayJournal: journal });
+    if (!this.alive) return;
+    if (!stored) { new Notice(this.t('The model suggested no changes.')); return; }
+    await this.openEngineReview(stored.proposal.id);
+  }
+  /** Section 9.2: companion, archive, report exclusions and the folders excluded from AI in settings. */
+  private engineExclusions(): ContextExclusions {
+    return {
+      supportFolder: this.settings.supportFolder, archiveFolder: this.settings.archiveFolder,
+      reportExcludedFolders: this.settings.reportExcludedFolders, aiExcludedFolders: this.settings.aiExcludedFolders
+    };
+  }
+  /** Existing projects, areas and resources for PARA filing (PARA 4.2): only folders and notes that exist. */
+  private paraDestinations(): ParaDestination[] {
+    const projects = captureProjectFiles(this.app, this.settings).flatMap((file): ParaDestination[] => file.parent
+      ? [{ kind: 'project', title: file.basename, folder: file.parent.path, notePath: file.path }] : []);
+    const filing = captureFilingEntries(this.app, this.settings).map((entry): ParaDestination => ({
+      kind: entry.kind, title: entry.path.replace(/^.*\//u, '').replace(/\.md$/iu, ''), folder: entry.folder, notePath: entry.notePath,
+      ...(entry.kind === 'area' && entry.entryType === 'note' ? { areaMember: true } : {})
+    }));
+    return [...projects, ...filing];
+  }
+  /**
+   * Runs an E1a organizing task on one capture (docs/AI-ENGINE.md 8.2, 8.3): context, send preview (or a trusted
+   * run), model, proposal, review. Needs access and AI settings; never writes notes before the user applies.
+   */
+  async runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean> {
+    const outcome = await this.organize(taskId, capturePath, {
+      onStep: (step) => { if (step.step === 'generating') new Notice(this.t(taskId === 'para-file' ? 'Filing the capture…' : 'Distilling cards…')); }
+    });
+    if (outcome.state === 'cancelled') return false;
+    if (!this.alive) return true;
+    if (outcome.state === 'empty') { new Notice(this.t('The model suggested no changes.')); return true; }
+    await this.openEngineReview(outcome.proposalId ?? undefined);
+    return true;
+  }
+  /**
+   * The steps of an organizing run without opening the review, for the AI panel (docs/AI-ENGINE.md 16.4): context
+   * and send preview, then the model. `cancelled` means nothing was sent (no access, preview declined, over budget,
+   * or stopped before the request); a stop during the request rejects with the provider's `aborted` error.
+   */
+  async organize(taskId: 'para-file' | 'distill-cards', capturePath: string, options: { signal?: AbortSignal; onStep?: (step: OrganizeStep) => void } = {}): Promise<OrganizeOutcome> {
+    const cancelled: OrganizeOutcome = { state: 'cancelled', proposalId: null };
+    if (!this.alive || !this.requireAccess()) return cancelled;
+    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    const config = this.aiProviderConfig(TASK_TIERS[taskId]);
+    const capture = this.captureFile(capturePath);
+    const content = await this.engineHost.read(capture.path);
+    const fields = content === null ? null : this.engineHost.split(content).fields;
+    if (fields?.tangrow_kind !== 'capture') throw new Error('This capture no longer exists.');
+    if (fields.tangrow_capture_processing) throw new Error('Continue the unfinished capture action first.');
+    if (taskId === 'para-file' && captureIsProcessed(fields)) throw new Error('This capture is already processed.');
+    const destinations = taskId === 'para-file' ? this.paraDestinations() : [];
+    const select = (omit: ReadonlySet<string>): Promise<ContextSelection> => {
+      const deps = { loader: new ContextLoader(this.engineHost), index: this.knowledge.ready(), exclusions: this.engineExclusions(), omit };
+      return taskId === 'para-file'
+        ? paraFileContext({ taskVersion: PARA_FILE_VERSION, items: [capture.path], destinations, taskOverviewPath: this.settings.taskOverviewPath }, { ...deps, budget: PARA_FILE_BUDGET })
+        : distillCardsContext({ taskVersion: DISTILL_CARDS_VERSION, path: capture.path, cardFolder: this.settings.cardFolder }, { ...deps, budget: DISTILL_CARDS_BUDGET });
+    };
+    const service = this.serviceLabel(config);
+    let selection: ContextSelection | null;
+    try {
+      selection = await confirmContext({
+        select,
+        preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(),
+        trusted: this.settings.engineTrustedRuns,
+        previewed: this.settings.enginePreviewedTasks.includes(taskId),
+        markPreviewed: () => this.markTaskPreviewed(taskId)
+      });
+    } catch (error) {
+      if (!(error instanceof ContextError)) throw error;
+      if (error.code === 'source-excluded') throw new Error('This note is excluded from AI features.');
+      if (error.code === 'index-not-ready') throw new Error('The note index is still loading. Try again in a moment.');
+      if (error.code === 'over-budget') {
+        new Notice(this.t('The note data is too large for this run: about {needed} tokens, limit {available}.',
+          { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
+        return cancelled;
+      }
+      throw error;
+    }
+    if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
+    options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens });
+    const common = { selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (path: string) => this.engineHost.exists(path) };
+    const task: TaskSpec = taskId === 'para-file'
+      ? createParaFileTask({ ...common, items: [capture.path], destinations, taskOverviewPath: this.settings.taskOverviewPath }) as TaskSpec
+      : createDistillCardsTask({ ...common, source: capture.path, cardFolder: this.settings.cardFolder }) as TaskSpec;
+    options.onStep?.({ step: 'generating', service });
+    const stored = await this.engine.run({ task, plan: selection.plan, provider: this.providerFactory(config), ...(options.signal ? { signal: options.signal } : {}) });
+    return stored ? { state: 'proposal', proposalId: stored.proposal.id } : { state: 'empty', proposalId: null };
+  }
+  /** Starts a follow-up a proposal suggested (para-file handing a capture to distill-cards). */
+  async startFollowUp(proposalId: string, path: string): Promise<void> {
+    const followUp = this.engine.proposal(proposalId)?.followUps?.find((entry) => entry.path === path);
+    if (!followUp) return;
+    // The suggestion stays until the run actually went to the model, so a cancelled preview keeps it.
+    if (await this.runOrganizeTask(followUp.task, followUp.path)) await this.engine.takeFollowUp(proposalId, path);
   }
   private persist(finalFlush = false, settle?: Promise<unknown>): Promise<void> {
     if (!this.alive && !finalFlush) return Promise.resolve();
@@ -1037,7 +1306,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       id: draft.id, label: draft.label, text: draft.text, saving: this.sourceDraftSaves.has(draft.id) || this.recoverySaves.has(draft)
     }));
   }
-  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving = false, submission?: DraftSubmission | null, noteSubmission?: DraftSubmission): void | Promise<void> {
+  preserveRecoveryDraft(id: string, label: RecoveryLabel, text: string, saving = false, submission?: DraftSubmission | null, noteSubmission?: DraftSubmission, source?: string): void | Promise<void> {
     if (!this.alive) return;
     const previous = this.recoveryDrafts.get(id);
     const receiptChanged = !!text && ((submission !== undefined && previous?.submission !== submission) || previous?.noteSubmission !== noteSubmission);
@@ -1048,7 +1317,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     else this.sourceDraftSaves.delete(id);
     const persistNow = saving || wasSaving || receiptChanged || (submission != null && !text);
     if (changed) {
-      if (text) this.recoveryDrafts.set(id, { id, label, text, submission: submission ?? null, ...(noteSubmission && { noteSubmission }) });
+      const kept = source ?? previous?.source;
+      if (text) this.recoveryDrafts.set(id, { id, label, text, submission: submission ?? null, ...(noteSubmission && { noteSubmission }), ...(kept && { source: kept }) });
       else this.recoveryDrafts.delete(id);
       if (!persistNow) this.scheduleComposerSave();
     }
@@ -1268,7 +1538,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         if (item.task !== ' ' && item.task !== '/') continue;
         const line = item.position.start.line;
         const indexed = this.indexedTaskText(file, line);
-        taskNotes.push({ path: file.path, line, done: false,
+        taskNotes.push({ path: file.path, line, done: false, status: item.task,
           text: indexed ?? this.t('{name} · line {line}', { name: file.basename, line: line + 1 }),
           ...(indexed === undefined ? { labelPending: true } : {}) });
       }
@@ -1286,9 +1556,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }),
       pins: files.filter((file) => this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_pin === true).sort((left, right) => right.stat.mtime - left.stat.mtime || left.path.localeCompare(right.path)).map((file) => this.summary(file)),
       captures: sortCaptures(notes.filter((file) => byKind(file, 'capture')).map((file) => {
-        const fields = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
+        const cache = this.app.metadataCache.getFileCache(file);
+        const fields = cache?.frontmatter ?? {};
         return { ...this.summary(file), created: captureCreated(fields.created, file.stat.ctime, file.stat.mtime),
-          processed: captureIsProcessed(fields), processing: Boolean(fields.tangrow_capture_processing) };
+          processed: captureIsProcessed(fields), processing: Boolean(fields.tangrow_capture_processing), tags: cache ? getAllTags(cache) ?? [] : [] };
       })),
       drafts: recent.filter((file) => byKind(file, 'draft')).map((file) => this.summary(file)),
       tasks: taskNotes,
@@ -1475,7 +1746,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!(file instanceof TFile)) throw new Error('This note no longer exists.');
     const candidate = this.app.workspace.getLeaf(false);
     const candidateType = candidate.view.getViewType();
-    const useNewTab = candidateType === CAPTURE_VIEW_TYPE || candidateType === REPORT_VIEW_TYPE;
+    const useNewTab = candidateType === CAPTURE_VIEW_TYPE || candidateType === REPORT_VIEW_TYPE || candidateType === TASKS_VIEW_TYPE;
     if (anchor) {
       await this.app.workspace.openLinkText(`${file.path}${anchor}`, '', useNewTab ? 'tab' : false);
       return;
@@ -1752,6 +2023,101 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (this.alive) this.notify();
   }
 
+  taskViewData(): TaskViewData {
+    const state = this.snapshot();
+    const { taskOverviewPath, inboxFolder, journalFolder, journalFormat } = this.settings;
+    const scope = JSON.stringify([this.tasksSince, taskOverviewPath, inboxFolder, journalFolder, journalFormat]);
+    if (this.taskViewIndex?.tasks === state.tasks && this.taskViewIndex.scope === scope) return this.taskViewIndex.data;
+    const data = buildTaskViewData(state.tasks, this.workbenchPara(), (path) => {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      return file instanceof TFile ? { name: file.basename, modified: file.stat.mtime, daily: this.dailyNoteDate(file) } : undefined;
+    }, this.settings, this.tasksSince);
+    this.taskViewIndex = { tasks: state.tasks, scope, data };
+    return data;
+  }
+  private dailyNoteDate(file: TFile): string | null {
+    const fields = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    const stamped = stampedDailyDate(fields);
+    if (stamped) return stamped;
+    if (!inFolder(file.path, this.settings.journalFolder)) return null;
+    const relative = file.path.slice(this.settings.journalFolder.length + 1).replace(/\.md$/i, '');
+    const parse = moment as unknown as (input: string, format: string, strict: boolean) => { isValid(): boolean; format(pattern: string): string };
+    const date = parse(relative, this.settings.journalFormat, true);
+    return date.isValid() ? date.format('YYYY-MM-DD') : null;
+  }
+  async editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<TaskEditResult> {
+    if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+    try {
+      return await this.exclusive(async () => {
+        const note = this.app.vault.getAbstractFileByPath(path);
+        if (!(note instanceof TFile) || note.extension !== 'md') throw new Error('This note no longer exists.');
+        let result: TaskEditResult | undefined;
+        await this.app.vault.process(note, (content) => {
+          result = editTaskLine(content, ref, edit);
+          return result.content;
+        });
+        this.invalidateNoteData(path);
+        if (!result) throw new Error('This task changed in its note. Open the note to review it.');
+        return result;
+      });
+    } finally { if (this.alive) this.notify(); }
+  }
+  async openTasks(options: { tag?: string } = {}): Promise<void> {
+    const existing = this.app.workspace.getLeavesOfType(TASKS_VIEW_TYPE)[0];
+    const leaf = existing ?? this.app.workspace.getLeaf('tab');
+    if (!existing) await leaf.setViewState({ type: TASKS_VIEW_TYPE, active: true });
+    await this.app.workspace.revealLeaf(leaf);
+    if (options.tag !== undefined && leaf.view instanceof TangrowTasks) leaf.view.filterTag(options.tag);
+  }
+  tagTree(scope: 'captures' | 'all'): TagNode[] {
+    const state = this.snapshot();
+    const key = JSON.stringify([this.settings.laterTag, this.settings.archiveFolder, this.settings.supportFolder]);
+    const cached = this.tagTrees.get(scope);
+    if (cached?.source === state.captures && cached.key === key) return cached.tree;
+    const included = workbenchPathIncluded(this.settings);
+    const sets = scope === 'captures' ? state.captures.map((capture) => capture.tags ?? [])
+      : this.app.vault.getMarkdownFiles().filter((file) => included(file.path)).map((file) => {
+        const cache = this.app.metadataCache.getFileCache(file);
+        return cache ? getAllTags(cache) ?? [] : [];
+      });
+    const tree = buildTagTree(sets, [this.settings.laterTag]);
+    this.tagTrees.set(scope, { source: state.captures, key, tree });
+    return tree;
+  }
+  tagPreferences(): TagPreferences { return this.tagPrefs; }
+  updateTagPreferences(patch: Partial<TagPreferences>): void {
+    this.tagPrefs = readTagPreferences({ ...this.tagPrefs, ...patch });
+    this.scheduleComposerSave();
+    this.notify();
+  }
+  loadTaskViewState(): TaskViewState { return this.taskViewPrefs; }
+  saveTaskViewState(state: TaskViewState): void {
+    const next = readTaskViewState(state);
+    if (JSON.stringify(next) === JSON.stringify(this.taskViewPrefs)) return;
+    this.taskViewPrefs = next;
+    this.scheduleComposerSave();
+  }
+  async searchTag(tag: string): Promise<void> {
+    const query = `tag:#${tag.replace(/^#/, '')}`;
+    if (openGlobalSearch(this.app, query)) return;
+    try {
+      await window.navigator.clipboard.writeText(query);
+      new Notice(this.t('Search is not available here. Copied {query}; paste it into the search panel.', { query }));
+    } catch { new Notice(this.t('Search for {query} in the search panel.', { query })); }
+  }
+  async updateLaterTag(value: string): Promise<void> {
+    const laterTag = readLaterTag(value);
+    if (!laterTag) throw new Error('Use a tag made of letters, numbers, _, - or /.');
+    await this.exclusive(async () => {
+      const previous = this.settings;
+      if (previous.laterTag === laterTag) return;
+      this.settings = { ...previous, laterTag };
+      try { await this.persist(); }
+      catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
+      this.notify();
+    });
+  }
+
   async updateReportStatus(change: ReportStatusChange): Promise<void> {
     const paths = change.kind === 'task' ? [change.task.path] : change.kind === 'note' ? [change.source.path]
       : [...change.sources.map((source) => source.path), `${change.path}/README.md`];
@@ -1766,32 +2132,45 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const storage = (this.app as unknown as { secretStorage?: Partial<SecretAccess> }).secretStorage;
     return typeof storage?.getSecret === 'function' && typeof storage.setSecret === 'function' ? storage as SecretAccess : null;
   }
-  /** Secret storage protects the key only when no plaintext fallback remains in data.json. */
-  aiKeyProtected(): boolean { return this.secrets() !== null && !this.settings.aiApiKey; }
-  private aiKey(): string {
-    try { return this.secrets()?.getSecret(AI_SECRET_ID)?.trim() || this.settings.aiApiKey; }
-    catch { return this.settings.aiApiKey; }
+  private keyFallback(id: ProviderPresetId, settings = this.settings): string {
+    return id === 'anthropic' ? settings.aiApiKey : settings.aiProviderKeys[id] ?? '';
   }
-  hasAiKey(): boolean { return Boolean(this.aiKey()); }
-  async setAiKey(value: string): Promise<void> {
+  private withKeyFallback(settings: Settings, id: ProviderPresetId, key: string): Settings {
+    if (id === 'anthropic') return { ...settings, aiApiKey: key };
+    const keys = { ...settings.aiProviderKeys };
+    if (key) keys[id] = key;
+    else delete keys[id];
+    return { ...settings, aiProviderKeys: keys };
+  }
+  /** Secret storage protects the key only when no plaintext fallback remains in data.json. */
+  aiKeyProtected(id: ProviderPresetId = this.settings.aiProvider): boolean { return this.secrets() !== null && !this.keyFallback(id); }
+  private aiKey(id: ProviderPresetId = this.settings.aiProvider): string {
+    try { return this.secrets()?.getSecret(providerSecretId(id, AI_SECRET_ID))?.trim() || this.keyFallback(id); }
+    catch { return this.keyFallback(id); }
+  }
+  hasAiKey(id: ProviderPresetId = this.settings.aiProvider): boolean { return Boolean(this.aiKey(id)); }
+  /** Saves the key of one service, by default the selected one. Other services' keys are never touched. */
+  async setAiKey(value: string, id: ProviderPresetId = this.settings.aiProvider): Promise<void> {
     const key = value.trim();
     if (key.length > 400 || /\s/.test(key)) throw new Error('This does not look like an API key.');
+    const secretId = providerSecretId(id, AI_SECRET_ID);
     await this.exclusive(async () => {
       const secrets = this.secrets();
-      const previous = this.settings.aiApiKey;
+      const previous = this.keyFallback(id);
       const next = secrets ? '' : key;
       // Only a legacy plaintext key requires a write to both stores.
-      const previousSecret = secrets && previous ? secrets.getSecret(AI_SECRET_ID) ?? '' : undefined;
-      if (secrets && key !== previousSecret) secrets.setSecret(AI_SECRET_ID, key);
+      const previousSecret = secrets && previous ? secrets.getSecret(secretId) ?? '' : undefined;
+      if (secrets && key !== previousSecret) secrets.setSecret(secretId, key);
       if (next !== previous) {
-        this.settings.aiApiKey = next;
+        const previousSettings = this.settings;
+        this.settings = this.withKeyFallback(previousSettings, id, next);
         try { await this.persist(); }
         catch (error) {
-          this.settings.aiApiKey = previous;
+          this.settings = this.withKeyFallback(this.settings, id, previous);
           try {
             // Preserve any key changed independently while the plugin data write was pending.
-            if (secrets && previousSecret !== undefined && previousSecret !== key && (secrets.getSecret(AI_SECRET_ID) ?? '') === key) {
-              secrets.setSecret(AI_SECRET_ID, previousSecret);
+            if (secrets && previousSecret !== undefined && previousSecret !== key && (secrets.getSecret(secretId) ?? '') === key) {
+              secrets.setSecret(secretId, previousSecret);
             }
           } finally { this.notifyAfterRollback(); }
           throw error;
@@ -1800,14 +2179,106 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.notify();
     });
   }
-  async updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string }): Promise<void> {
+  /** The local agent in use, or null when an API key service is used (also whenever local agents are unavailable). */
+  aiAgent(): AgentId | null {
+    return this.localAgents && this.agentKit && isAgentId(this.settings.aiConnection) ? this.settings.aiConnection : null;
+  }
+  /** Model of a local agent for one tier; '' means the CLI's own default model. */
+  aiAgentModel(agent: AgentId, tier: ModelTier = 'strong'): string {
+    const preset = this.agentKit!.presets[agent];
+    const saved = this.settings.aiAgentModels[agent]?.[tier];
+    if (saved !== undefined) return saved;
+    return tier === 'fast' ? preset.fastModel : preset.defaultModel;
+  }
+  /** Model choices of the current connection, for the tier dropdowns. */
+  aiModelChoices(): { id: string; models: readonly string[]; defaultModel: string; fastModel: string; modelExample: string } {
+    const agent = this.aiAgent();
+    return agent ? this.agentKit!.presets[agent] : PROVIDER_PRESETS[this.settings.aiProvider];
+  }
+  /** Model of the current connection for one tier. */
+  aiTierModel(tier: ModelTier): string {
+    const agent = this.aiAgent();
+    return agent ? this.aiAgentModel(agent, tier) : this.aiProviderModel(this.settings.aiProvider, tier);
+  }
+  /** Version and sign-in status of each local agent; no model request is made. Null where agents are unavailable. */
+  async detectAgents(signal?: AbortSignal): Promise<Record<AgentId, LocalAgentStatus> | null> {
+    const host = this.agentHost();
+    const kit = this.agentKit;
+    if (!host || !kit) return null;
+    const [claude, codex] = await Promise.all([kit.detect('claude-code', host, signal), kit.detect('codex', host, signal)]);
+    return { 'claude-code': claude, codex };
+  }
+  /** "Service · strong model" of the current connection, or null when AI is off or not connected yet. */
+  aiConnectionLabel(): string | null {
+    if (!this.aiReady()) return null;
+    try { return this.serviceLabel(this.aiProviderConfig('strong')); } catch { return null; }
+  }
+  /** "Service · model" for the send preview. */
+  private serviceLabel(config: ConnectionConfig): string {
+    if (!isAgentConfig(config)) return `${this.t(PROVIDER_PRESETS[config.preset].label)} · ${config.model}`;
+    return `${this.agentKit?.presets[config.agent].label ?? config.agent} · ${config.model || this.t('default model')}`;
+  }
+  /**
+   * The model ID used with a service for one tier (docs/AI-ENGINE.md 16.3). The strong tier is the original model
+   * setting; the fast tier falls back to the service's recommended fast model, then to the strong model.
+   */
+  aiProviderModel(id: ProviderPresetId = this.settings.aiProvider, tier: ModelTier = 'strong'): string {
+    const strong = id === 'anthropic' ? this.settings.aiModel : this.settings.aiProviderModels[id] ?? PROVIDER_PRESETS[id].defaultModel;
+    if (tier === 'strong') return strong;
+    return this.settings.aiFastModels[id] ?? (PROVIDER_PRESETS[id].fastModel || strong);
+  }
+  /** The base URL used with the selected service; empty when the custom address has not been set. */
+  aiProviderBaseUrl(id: ProviderPresetId = this.settings.aiProvider): string {
+    return id === 'custom' ? this.settings.aiCustomBaseUrl : PROVIDER_PRESETS[id].baseUrl;
+  }
+  async updateAiSettings(patch: { aiEnabled?: boolean; aiConnection?: 'api' | AgentId; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiFastModel?: string; aiCustomBaseUrl?: string }): Promise<void> {
     await this.exclusive(async () => {
       const previous = this.settings;
-      const next = { ...previous };
+      const next = { ...previous, aiProviderModels: { ...previous.aiProviderModels }, aiFastModels: { ...previous.aiFastModels }, aiAgentModels: { ...previous.aiAgentModels } };
+      if (patch.aiConnection !== undefined) {
+        if (patch.aiConnection !== 'api' && !(this.localAgents && this.agentKit && isAgentId(patch.aiConnection))) throw new Error('Local agents are not available in this version.');
+        next.aiConnection = patch.aiConnection;
+      }
+      // Model patches apply to the connection in use after this patch: a local agent, or the selected service.
+      const agent = this.localAgents && this.agentKit && isAgentId(next.aiConnection) ? next.aiConnection : null;
+      if (agent && (patch.aiProviderModel !== undefined || patch.aiFastModel !== undefined)) {
+        const tiers = { ...next.aiAgentModels[agent] };
+        for (const [tier, value] of [['strong', patch.aiProviderModel], ['fast', patch.aiFastModel]] as const) {
+          if (value === undefined) continue;
+          const model = value.trim();
+          if (model && readProviderModel(model) !== model) throw new Error('Enter a model ID without spaces, such as qwen3:8b.');
+          tiers[tier] = model;
+        }
+        next.aiAgentModels[agent] = tiers;
+      }
       if (patch.aiEnabled !== undefined) next.aiEnabled = patch.aiEnabled;
+      if (patch.aiProvider !== undefined) {
+        if (!isProviderPresetId(patch.aiProvider)) throw new Error('Choose a model service from the list.');
+        next.aiProvider = patch.aiProvider;
+      }
       if (patch.aiModel !== undefined) {
         if (readAiModel(patch.aiModel) !== patch.aiModel.trim()) throw new Error('Use a model name such as claude-opus-5-5.');
         next.aiModel = patch.aiModel.trim();
+      }
+      if (patch.aiProviderModel !== undefined && !agent) {
+        const model = patch.aiProviderModel.trim();
+        if (next.aiProvider === 'anthropic') {
+          if (readAiModel(model) !== model) throw new Error('Use a model name such as claude-opus-5-5.');
+          next.aiModel = model;
+        } else {
+          if (readProviderModel(model) !== model) throw new Error('Enter a model ID without spaces, such as qwen3:8b.');
+          next.aiProviderModels[next.aiProvider] = model;
+        }
+      }
+      if (patch.aiFastModel !== undefined && !agent) {
+        const model = patch.aiFastModel.trim();
+        const valid = next.aiProvider === 'anthropic' ? readAiModel(model) === model : readProviderModel(model) === model;
+        if (!valid) throw new Error(next.aiProvider === 'anthropic' ? 'Use a model name such as claude-opus-5-5.' : 'Enter a model ID without spaces, such as qwen3:8b.');
+        next.aiFastModels[next.aiProvider] = model;
+      }
+      if (patch.aiCustomBaseUrl !== undefined) {
+        const address = patch.aiCustomBaseUrl.trim();
+        next.aiCustomBaseUrl = address ? validateEndpoint(address) : '';
       }
       this.settings = next;
       try { await this.persist(); }
@@ -1815,33 +2286,101 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.notify();
     });
   }
-  async updateOrganizingPreferences(patch: { showComingSoon?: boolean; prepareDailyReview?: boolean }): Promise<void> {
+  async updateOrganizingPreferences(patch: { showComingSoon?: boolean; prepareDailyReview?: boolean; engineTrustedRuns?: boolean; aiExcludedFolders?: string[] }): Promise<void> {
     await this.exclusive(async () => {
       if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
       const previous = this.settings;
+      let aiExcludedFolders = previous.aiExcludedFolders;
+      if (patch.aiExcludedFolders !== undefined) {
+        if (!Array.isArray(patch.aiExcludedFolders) || patch.aiExcludedFolders.length > 100 || patch.aiExcludedFolders.some((path) => typeof path !== 'string')) throw new Error('Use at most 100 relative folder exclusions.');
+        aiExcludedFolders = [...new Set(patch.aiExcludedFolders.map(safeFolder))];
+      }
       const next = {
         ...previous,
         showComingSoon: patch.showComingSoon ?? previous.showComingSoon,
-        prepareDailyReview: patch.prepareDailyReview ?? previous.prepareDailyReview
+        prepareDailyReview: patch.prepareDailyReview ?? previous.prepareDailyReview,
+        engineTrustedRuns: patch.engineTrustedRuns ?? previous.engineTrustedRuns,
+        aiExcludedFolders
       };
-      if (next.showComingSoon === previous.showComingSoon && next.prepareDailyReview === previous.prepareDailyReview) return;
+      if (JSON.stringify(next) === JSON.stringify(previous)) return;
       this.settings = next;
       try { await this.persist(); }
       catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
       this.notify();
     });
   }
-  aiReady(): boolean { return this.settings.aiEnabled && this.hasAiKey(); }
-  private aiConfig(): { apiKey: string; model: string } {
-    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
-    const apiKey = this.aiKey();
-    if (!apiKey) throw new Error('Add your Anthropic API key in Tangrow settings first.');
-    return { apiKey, model: this.settings.aiModel };
+  /** Records that a task's send preview was shown and confirmed (section 9.1); trusted runs need it once per task. */
+  private async markTaskPreviewed(taskId: string): Promise<void> {
+    await this.exclusive(async () => {
+      const previous = this.settings;
+      if (previous.enginePreviewedTasks.includes(taskId)) return;
+      this.settings = { ...previous, enginePreviewedTasks: [...previous.enginePreviewedTasks, taskId] };
+      try { await this.persist(); }
+      catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
+    });
   }
-  async suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion> {
-    const config = this.aiConfig();
+  aiReady(): boolean {
+    if (!this.settings.aiEnabled) return false;
+    try { this.aiProviderConfig(); return true; } catch { return false; }
+  }
+  private aiProviderConfig(tier: ModelTier = 'strong', effort?: 'low' | 'medium'): ConnectionConfig {
+    const agent = this.aiAgent();
+    if (agent) return { agent, model: this.aiAgentModel(agent, tier) };
+    const preset = this.settings.aiProvider;
+    const baseUrl = this.aiProviderBaseUrl(preset);
+    const model = this.aiProviderModel(preset, tier);
+    if (preset === 'custom' && !baseUrl) throw new Error('Enter the address of the model service in Tangrow settings first.');
+    if (!model) throw new Error('Choose a model in Tangrow settings first.');
+    const apiKey = this.aiKey(preset);
+    if (!apiKey) throw new Error(missingKeyMessage(preset));
+    return { preset, baseUrl, model, apiKey, ...(effort ? { effort } : {}) };
+  }
+  /**
+   * Sends one tiny structured request with the fast and strong models of the selected service (docs/AI-ENGINE.md
+   * 16.3), so a wrong key, model or address shows up in settings rather than on the first real run. No note content
+   * is sent. Works while AI features are off, because the user asked for this one request.
+   */
+  async testAiConnection(signal?: AbortSignal): Promise<{ models: string[]; ms: number }> {
+    const started = Date.now();
+    const models: string[] = [];
+    for (const tier of ['fast', 'strong'] as const) {
+      const config = this.aiProviderConfig(tier, 'low');
+      if (models.includes(config.model)) continue;
+      const result = await this.providerFactory(config).generate({
+        system: 'You check that a connection works. Reply with the JSON object {"ok": true} and nothing else.',
+        messages: [{ role: 'user', content: 'Connection check.' }],
+        schema: { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } },
+        maxTokens: 1024,
+        signal: signal ?? new AbortController().signal
+      });
+      if ((result.json as { ok?: unknown } | null)?.ok !== true) throw new Error('The model answered, but not in the expected format. Choose another model.');
+      models.push(config.model);
+    }
+    return { models, ms: Date.now() - started };
+  }
+  /**
+   * `sourcePath` is the note the text was read from, if any. A note in an AI-excluded folder or marked
+   * `tangrow_ai: false` is never sent, the same rule as the organizing engine's context.
+   */
+  async suggestCapture(text: string, signal?: AbortSignal, sourcePath?: string): Promise<CaptureSuggestion> {
+    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    if (sourcePath !== undefined) {
+      const info = getFrontMatterInfo(text);
+      let fields: Record<string, unknown> | null = null;
+      try { fields = info.exists ? parseYaml(info.frontmatter) as Record<string, unknown> | null : null; } catch { fields = null; }
+      if (exclusionReason(sourcePath, fields, { aiExcludedFolders: this.settings.aiExcludedFolders })) throw new Error('This note is excluded from AI features.');
+    }
+    const provider = this.providerFactory(this.aiProviderConfig('fast', 'low'));
     const projects = captureProjectFiles(this.app, this.settings).map((file) => file.path);
-    return parseSuggestion(await this.aiRunner(config, buildSuggestionPrompt(text, projects, this.settings.language, dayKey()), undefined, signal), projects);
+    const prompt = buildSuggestionPrompt(text, projects, this.settings.language, dayKey());
+    const result = await provider.generate({
+      system: prompt.system,
+      messages: [{ role: 'user', content: prompt.user }],
+      schema: prompt.schema ?? {},
+      maxTokens: prompt.maxTokens,
+      signal: signal ?? new AbortController().signal
+    });
+    return parseSuggestionValue(result.json, projects);
   }
   agentStatus(): AgentStatus {
     const api = claudianApi(this.app);
@@ -1965,20 +2504,46 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   async openAiGuide(): Promise<void> { await this.openNote(await this.ensureAiGuide()); }
 
-  private writeCaptureNote(body: string, submission?: DraftSubmission): Promise<TFile> {
+  private writeCaptureNote(body: string, submission?: DraftSubmission, source?: string): Promise<TFile> {
     if (!body) throw new Error('Write something before saving.');
     const now = dateTime();
     const title = this.t('Capture {date}', { date: now.format('YYYY-MM-DD HHmmss') });
-    const fields = { tangrow_kind: 'capture', created: now.format('YYYY-MM-DDTHH:mm:ssZ') };
+    const fields: Record<string, unknown> = { tangrow_kind: 'capture', created: now.format('YYYY-MM-DDTHH:mm:ssZ') };
+    if (source) fields.source = source;
     return submission ? this.createSubmittedNote(submission, 'capture', title, body, fields) : this.createUnique(this.settings.inboxFolder, title, body, fields);
   }
 
-  async capture(text: string, submission?: DraftSubmission, rescue = false): Promise<void> {
+  async capture(text: string, submission?: DraftSubmission, rescue = false, source?: string): Promise<void> {
     // Only a rescue keeps surrounding whitespace; ordinary saves match createUnique and trim it.
-    await this.exclusive(() => this.writeCaptureNote(rescue ? text : text.trim(), submission));
+    await this.exclusive(() => this.writeCaptureNote(rescue ? text : text.trim(), submission, source));
     if (!this.alive) return;
     this.notify();
     new Notice(this.t('Captured in your inbox.'));
+  }
+
+  /** Saves a capture from the AI panel's composer and returns its path, so the panel can file it right away. */
+  async captureText(text: string): Promise<string> {
+    if (!text.trim()) throw new Error('Write something first.');
+    const file = await this.exclusive(() => {
+      if (!this.alive) throw new Error('Tangrow could not complete this action.');
+      if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+      return this.writeCaptureNote(text.trim());
+    });
+    this.notify();
+    await this.whenCaptureIndexed(file);
+    return file.path;
+  }
+
+  /** A run on a capture written a moment ago finds it only once Obsidian has indexed its frontmatter. */
+  private whenCaptureIndexed(file: TFile): Promise<void> {
+    const ready = (): boolean => this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind === 'capture';
+    if (ready()) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const finish = (): void => { this.app.metadataCache.offref(ref); window.clearTimeout(timer); resolve(); };
+      const ref = this.app.metadataCache.on('changed', (changed) => { if (changed === file && ready()) finish(); });
+      // A slow index must not hold the composer; the run then reports the capture as missing, which is retryable.
+      const timer = window.setTimeout(finish, 3000);
+    });
   }
 
   async captureOnboardingText(text: string, receipt: DraftSubmission): Promise<string> {
@@ -1989,6 +2554,72 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     });
     this.notify();
     return file.path;
+  }
+
+  /**
+   * `obsidian://tangrow-capture` (docs/CAPTURE-URI.md). The text is staged as a recovery draft with a submission
+   * receipt before any Markdown is written, so a disabled gate, a failed write, or a crash never loses it.
+   */
+  async captureFromUri(params: Readonly<Record<string, unknown>>, now = Date.now()): Promise<void> {
+    if (!this.alive) return;
+    const rate = this.captureUriRate.take(now);
+    if (rate !== 'accept') {
+      if (rate === 'warn') new Notice(this.t('Too many external captures in a minute. Later requests were ignored.'));
+      return;
+    }
+    if (!this.settings.externalCapture) {
+      new Notice(this.t('External capture is off. Turn on Settings → Tangrow → Sidebar modules → Allow captures from system links.'));
+      return;
+    }
+    const parsed = parseCaptureUri(params);
+    if (!parsed.ok) {
+      new Notice(this.t(parsed.reason === 'empty' ? 'The external capture was empty, so nothing was saved.' : 'The external capture is longer than 20,000 characters, so nothing was saved.'));
+      return;
+    }
+    const { text, source, id, open } = parsed.request;
+    if (id && seenCaptureUriId(this.captureUriIds, id, now)) {
+      new Notice(this.t('This capture was already recorded.'));
+      return;
+    }
+    if (parsed.sourceIgnored) new Notice(this.t('The source was not an http or https address and was ignored.'));
+    if (id) this.captureUriIds = recordCaptureUriId(this.captureUriIds, id, now);
+    const draftId = uid();
+    if (!this.access.canUse()) {
+      this.access.refresh();
+      await this.preserveRecoveryDraft(draftId, 'External capture', text, false, null, undefined, source);
+      if (!this.alive) return;
+      try { await this.persist(); } catch (error) { new Notice(this.error(error)); this.scheduleComposerSave(); }
+      new Notice(this.t('Activate Tangrow to use this feature. The external capture was kept as an unsaved draft.'));
+      await this.openSidebar({ reveal: true });
+      return;
+    }
+    const submission: DraftSubmission = { id: uid(), path: null };
+    let file: TFile;
+    try {
+      await this.preserveRecoveryDraft(draftId, 'External capture', text, true, submission, undefined, source);
+      if (!this.alive || !this.recoveryDrafts.has(draftId)) throw new Error('Tangrow could not complete this action.');
+      file = await this.exclusive(() => this.writeCaptureNote(text, submission, source));
+    } catch (error) {
+      if (this.alive) {
+        void this.preserveRecoveryDraft(draftId, 'External capture', text, false, submission);
+        new Notice(this.t('{error} The external capture was kept as an unsaved draft on the captures page.', { error: this.error(error) }));
+      }
+      return;
+    }
+    if (!this.alive) return;
+    await this.preserveRecoveryDraft(draftId, 'External capture', '');
+    this.notify();
+    const notice = new Notice(this.t('Capture saved.'), 8000);
+    // The test host's Notice has no message element.
+    const button = notice.messageEl?.createEl('button', { text: this.t('Open capture'), cls: 'tangrow-notice-action' });
+    if (button) button.onclick = () => { notice.hide(); void this.openNote(file.path).catch(error => new Notice(this.error(error))); };
+    if (open) await this.showCaptures();
+  }
+  private async showCaptures(): Promise<void> {
+    const leaf = await this.app.workspace.ensureSideLeaf(VIEW_TYPE, 'right', { active: true, reveal: true });
+    if (!this.alive) return;
+    if (leaf.view instanceof TangrowSidebar) leaf.view.showSection('captures');
+    if (Platform.isMobileApp) await this.app.workspace.revealLeaf(leaf);
   }
 
   submitCaptureDraft(rescue = false): Promise<void> {
@@ -2019,7 +2650,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       // Startup verification may have failed while the vault was unreadable.
       if (draft.noteSubmission && await findSubmittedNote(this.app, draft.noteSubmission, 'note')) return;
       if (!this.alive || this.recoveryDrafts.get(id) !== draft) return;
-      await this.capture(draft.text, draft.submission ??= { id: uid(), path: null }, true);
+      await this.capture(draft.text, draft.submission ??= { id: uid(), path: null }, true, draft.source);
     };
     const saving = save().then(async () => {
       if (!this.alive || this.recoveryDrafts.get(id) !== draft) return;

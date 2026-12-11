@@ -1,4 +1,7 @@
 import { readAiModel } from './ai';
+import { validateEndpoint } from './engine/providers/openai-compatible';
+import { AGENT_IDS, isAgentId } from './engine/providers/agent-ids';
+import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, readProviderModel } from './engine/providers/presets';
 import { DEFAULT_SETTINGS, type FocusSession, type Settings } from './types';
 
 export function safeFolder(value: string): string {
@@ -50,7 +53,7 @@ export function streak(days: ReadonlySet<string>, time = Date.now()): number {
 
 export function readSettings(value: unknown): Settings {
   const raw = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-  const result = { ...DEFAULT_SETTINGS, journalFormats: { ...DEFAULT_SETTINGS.journalFormats }, journalTemplates: { ...DEFAULT_SETTINGS.journalTemplates }, habits: [], reportExcludedFolders: [] } as Settings;
+  const result = { ...DEFAULT_SETTINGS, journalFormats: { ...DEFAULT_SETTINGS.journalFormats }, journalTemplates: { ...DEFAULT_SETTINGS.journalTemplates }, habits: [], reportExcludedFolders: [], enginePreviewedTasks: [], aiExcludedFolders: [] } as Settings;
   if (raw.language === 'en' || raw.language === 'zh-CN') result.language = raw.language;
   const folders = ['supportFolder', 'inboxFolder', 'projectFolder', 'areaFolder', 'resourcesFolder', 'archiveFolder', 'journalFolder', 'cardFolder'] as const;
   for (const key of folders) {
@@ -82,8 +85,60 @@ export function readSettings(value: unknown): Settings {
   if (typeof raw.aiEnabled === 'boolean') result.aiEnabled = raw.aiEnabled;
   if (typeof raw.showComingSoon === 'boolean') result.showComingSoon = raw.showComingSoon;
   if (typeof raw.prepareDailyReview === 'boolean') result.prepareDailyReview = raw.prepareDailyReview;
+  // Missing on first run: follow the interface language once. A saved value is kept when the language changes.
+  result.laterTag = readLaterTag(raw.laterTag) ?? (result.language === 'en' ? 'later' : '以后');
+  if (typeof raw.externalCapture === 'boolean') result.externalCapture = raw.externalCapture;
+  if (typeof raw.engineTrustedRuns === 'boolean') result.engineTrustedRuns = raw.engineTrustedRuns;
+  if (Array.isArray(raw.enginePreviewedTasks)) {
+    result.enginePreviewedTasks = [...new Set(raw.enginePreviewedTasks.filter((id): id is string => typeof id === 'string' && /^[a-z][a-z0-9-]{0,40}$/u.test(id)))].slice(0, 20);
+  }
+  if (Array.isArray(raw.aiExcludedFolders)) {
+    for (const folder of raw.aiExcludedFolders) {
+      if (typeof folder !== 'string') continue;
+      try {
+        const path = safeFolder(folder);
+        if (!result.aiExcludedFolders.includes(path) && result.aiExcludedFolders.length < 100) result.aiExcludedFolders.push(path);
+      } catch { /* Ignore invalid AI exclusions. */ }
+    }
+  }
   result.aiModel = readAiModel(raw.aiModel);
   if (typeof raw.aiApiKey === 'string' && raw.aiApiKey.length <= 400) result.aiApiKey = raw.aiApiKey.trim();
+  if (isProviderPresetId(raw.aiProvider)) result.aiProvider = raw.aiProvider;
+  result.aiProviderModels = {};
+  result.aiProviderKeys = {};
+  result.aiFastModels = {};
+  for (const id of PROVIDER_PRESET_IDS) {
+    const fast = (raw.aiFastModels as Record<string, unknown> | undefined)?.[id];
+    if (typeof fast === 'string' && fast.trim() && (id === 'anthropic' ? readAiModel(fast) === fast.trim() : readProviderModel(fast) === fast.trim())) result.aiFastModels[id] = fast.trim();
+    if (id === 'anthropic') continue;
+    const model = readProviderModel((raw.aiProviderModels as Record<string, unknown> | undefined)?.[id]);
+    if (model) result.aiProviderModels[id] = model;
+    const key = (raw.aiProviderKeys as Record<string, unknown> | undefined)?.[id];
+    if (typeof key === 'string' && key.trim() && key.length <= 400) result.aiProviderKeys[id] = key.trim();
+  }
+  // Settings saved before model tiers existed used one model for everything; keep that model for the fast tier
+  // too, so an upgrade does not change which model instant suggestions or filing use (docs/AI-ENGINE.md 16.3).
+  if (raw.aiFastModels === undefined && typeof raw.aiModel === 'string') {
+    for (const id of PROVIDER_PRESET_IDS) {
+      const strong = id === 'anthropic' ? result.aiModel : result.aiProviderModels[id] ?? PROVIDER_PRESETS[id].defaultModel;
+      if (strong) result.aiFastModels[id] = strong;
+    }
+  }
+  if (isAgentId(raw.aiConnection)) result.aiConnection = raw.aiConnection;
+  result.aiAgentModels = {};
+  for (const id of AGENT_IDS) {
+    const saved = (raw.aiAgentModels as Record<string, unknown> | undefined)?.[id] as Record<string, unknown> | undefined;
+    const tiers: Partial<Record<'fast' | 'strong', string>> = {};
+    for (const tier of ['fast', 'strong'] as const) {
+      const value = saved?.[tier];
+      if (value === '') tiers[tier] = '';
+      else if (readProviderModel(value)) tiers[tier] = readProviderModel(value);
+    }
+    if (Object.keys(tiers).length) result.aiAgentModels[id] = tiers;
+  }
+  if (typeof raw.aiCustomBaseUrl === 'string' && raw.aiCustomBaseUrl.length <= 500) {
+    try { result.aiCustomBaseUrl = validateEndpoint(raw.aiCustomBaseUrl); } catch { /* Ignore an address that breaks the endpoint rules. */ }
+  }
   if (typeof raw.trackEditingActivity === 'boolean') result.trackEditingActivity = raw.trackEditingActivity;
   if (Number.isInteger(raw.activityGoalMinutes) && Number(raw.activityGoalMinutes) >= 1 && Number(raw.activityGoalMinutes) <= 1440) result.activityGoalMinutes = Number(raw.activityGoalMinutes);
   if (Array.isArray(raw.reportExcludedFolders)) {
@@ -104,6 +159,12 @@ export function readSettings(value: unknown): Settings {
     }).map(({ id, name }) => ({ id, name }));
   }
   return result;
+}
+
+export function readLaterTag(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const tag = value.trim().replace(/^#/, '');
+  return tag.length <= 80 && /^[\p{L}\p{M}\p{N}_-]+(?:\/[\p{L}\p{M}\p{N}_-]+)*$/u.test(tag) && !/^\d+$/.test(tag) ? tag : null;
 }
 
 export function readSession(value: unknown): FocusSession | null {

@@ -35,7 +35,7 @@ const KNOWLEDGE_TABS: Record<KnowledgeTab, string> = {
   cards: 'Cards', hubs: 'Knowledge hubs', review: 'Card review', materials: 'Knowledge materials'
 };
 const MORE_TABS: Record<MoreTab, string> = {
-  pins: 'Pins', focus: 'Focus', habits: 'Habits', tools: 'File tools', databases: 'Your database views', assistant: 'AI workflows (Claudian)'
+  pins: 'Pins', focus: 'Focus', habits: 'Habits', tools: 'File tools', databases: 'Your database views', assistant: 'AI'
 };
 
 const BASES: { id: BaseId; label: string; icon: string }[] = [
@@ -599,7 +599,10 @@ export class TangrowSidebar extends ItemView {
             this.aiPanel.mount(this.pane);
             let signature = '';
             this.refreshSection = (snapshot) => {
-              const next = JSON.stringify([snapshot.active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentBusy(), this.host.agentRun()]);
+              // Proposals edited, applied or dismissed elsewhere, and captures that arrive or are filed, change the panel too.
+              const captures = snapshot.captures.filter((capture) => !capture.processed && !capture.processing).map((capture) => capture.path);
+              const next = JSON.stringify([snapshot.active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentBusy(), this.host.agentRun(),
+                this.host.engine.revision, this.host.engine.pendingCount(), captures]);
               if (signature && next !== signature) this.preserveFocus(() => this.aiPanel.refresh());
               signature = next;
             };
@@ -651,6 +654,7 @@ export class TangrowSidebar extends ItemView {
     const browse = group('Browse');
     page(browse, 'pins', 'Pins and recent', 'pin');
     row(browse, 'report', 'Open report', 'chart-no-axes-combined', () => this.host.action('report'));
+    row(browse, 'tasks', 'Open tasks', 'list-checks', () => this.host.openTasks());
     page(browse, 'databases', MORE_TABS.databases, 'database', state.supportReady ? undefined : this.ui.t('Not set up'));
     const tools = group('Tools');
     page(tools, 'tools', 'File tools', 'wrench');
@@ -769,7 +773,11 @@ export class TangrowSidebar extends ItemView {
     row('Create', next ? this.ui.t('Move {project} forward', { project: next.project.name }) : this.ui.t('Start your first project'),
       next ? next.nextTask?.title ? this.ui.t('Next: {title}', { title: next.nextTask.title }) : this.ui.t('No open tasks yet')
         : this.ui.t('A project keeps the notes and tasks for an outcome together.'), () => this.showProject(next?.project.path ?? null));
-    this.ui.comingSoon(loop, 'AI proposals to confirm');
+    const proposals = this.host.engine.pendingCount();
+    if (proposals) {
+      row('Confirm', this.ui.t('Proposals to confirm · {count}', { count: this.ui.number(proposals) }),
+        this.ui.t('Check, edit and apply what the organizing tasks suggest.'), () => { void this.host.openEngineReview().catch((error) => new Notice(describeError(this.host.settings.language, error))); });
+    }
     this.renderTaskPreview(content, state, projects, today);
   }
 

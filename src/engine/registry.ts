@@ -2,16 +2,41 @@
 // `buildProposal` enforces that declaration through validation, whatever the model returned.
 
 import type { EngineMessage, JsonSchema } from './providers/types';
-import type { ChangeKind, ContextPlan, Proposal } from './types';
+import type { Change, ChangeKind, ContextPlan, Proposal } from './types';
 import { validateChanges, type ValidationHost } from './validate';
 
-export type TaskId = 'daily-review' | 'distill-cards' | 'para-file' | 'connect-card' | 'wiki-compile';
+/** `dev-echo` is a read-only test task registered only in owner and development builds. */
+export type TaskId = 'daily-review' | 'distill-cards' | 'para-file' | 'connect-card' | 'wiki-compile' | 'dev-echo';
 
 export interface EnginePrompt {
   system: string;
   messages: EngineMessage[];
   schema: JsonSchema;
   maxTokens: number;
+}
+
+/** Review hints for one change: shown next to it, never written. */
+export interface ChangeHint {
+  /** Existing notes (context sources) this new note may duplicate. */
+  duplicateOf?: string[];
+  /**
+   * Other changes of the same proposal this one only makes sense with (e.g. a task receipt and its task).
+   * Validation's `requires` only covers creations; this covers the rest: the change is dropped when one of them
+   * did not survive validation, and the review selects and unselects them together.
+   */
+  needs?: string[];
+}
+
+/** A suggestion to start another task on a source, e.g. para-file handing a capture to distill-cards. */
+export interface FollowUp {
+  task: 'distill-cards';
+  path: string;
+  reason: string;
+}
+
+export interface ProposalNotes {
+  hints?: Record<string, ChangeHint>;
+  followUps?: FollowUp[];
 }
 
 export interface TaskSpec<Output = unknown> {
@@ -22,6 +47,50 @@ export interface TaskSpec<Output = unknown> {
   buildPrompt(plan: ContextPlan, locale: 'zh-CN' | 'en'): EnginePrompt;
   /** Pure mapping from model output to candidate changes; never reads or writes files. */
   toChanges(output: Output, plan: ContextPlan): unknown[];
+  /**
+   * Optional review notes for the changes that survived validation (duplicate hints, follow-up tasks).
+   * Pure like `toChanges`; the runtime keeps only notes that refer to kept changes and context sources.
+   */
+  annotate?(output: Output, plan: ContextPlan, changes: readonly Change[]): ProposalNotes;
+}
+
+/** Keeps only notes that refer to kept changes and to notes that were sent to the model. */
+export function scopeNotes(notes: ProposalNotes, plan: ContextPlan, changes: readonly Change[]): ProposalNotes {
+  const ids = new Set(changes.map((change) => change.id));
+  const sources = new Set(plan.sources.map((source) => source.path));
+  const hints: Record<string, ChangeHint> = {};
+  for (const [id, hint] of Object.entries(notes.hints ?? {})) {
+    if (!ids.has(id)) continue;
+    const duplicateOf = [...new Set((hint.duplicateOf ?? []).filter((path) => typeof path === 'string' && sources.has(path)))];
+    const needs = [...new Set((hint.needs ?? []).filter((other) => typeof other === 'string' && other !== id))];
+    if (duplicateOf.length || needs.length) hints[id] = { ...(duplicateOf.length ? { duplicateOf } : {}), ...(needs.length ? { needs } : {}) };
+  }
+  const seen = new Set<string>();
+  const followUps = (notes.followUps ?? []).filter((entry) => entry.task === 'distill-cards' && sources.has(entry.path)
+    && typeof entry.reason === 'string' && !seen.has(entry.path) && !!seen.add(entry.path))
+    .map((entry) => ({ task: entry.task, path: entry.path, reason: entry.reason }));
+  return { ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {}) };
+}
+
+/** Each change with its validation prerequisites plus the changes its hint says it needs. */
+export function withNeeds(changes: readonly Change[], hints: Record<string, ChangeHint> | undefined): Change[] {
+  return changes.map((change) => {
+    const needs = hints?.[change.id]?.needs ?? [];
+    if (!needs.length) return change;
+    return { ...change, requires: [...new Set([...(change.requires ?? []), ...needs])] };
+  });
+}
+
+/** Drops changes whose needed companions did not survive validation, until nothing else goes. */
+export function pruneNeeds(changes: readonly Change[], hints: Record<string, ChangeHint> | undefined): Change[] {
+  let kept = [...changes];
+  for (let changed = true; changed;) {
+    const ids = new Set(kept.map((change) => change.id));
+    const next = kept.filter((change) => (hints?.[change.id]?.needs ?? []).every((id) => ids.has(id)));
+    changed = next.length !== kept.length;
+    kept = next;
+  }
+  return kept;
 }
 
 const tasks = new Map<TaskId, TaskSpec>();

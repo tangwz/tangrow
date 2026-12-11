@@ -81,7 +81,9 @@
 
 .tangrow-sidebar,
 .tangrow-capture-panel,
-.tangrow-capture-window {
+.tangrow-capture-window,
+.tangrow-tasks,
+.tangrow-engine-review {
   --tangrow-tint: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-primary));
   --tangrow-line: var(--background-modifier-border);
   --tangrow-radius: var(--radius-m);
@@ -306,7 +308,7 @@
 }
 /* Pills: tool groups, sources, dates. */
 .tangrow-chips { display: flex; flex-wrap: wrap; gap: 5px; }
-.tangrow-chip, .tangrow-button.tangrow-chip {
+.tangrow-chip, button.tangrow-chip, .tangrow-button.tangrow-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1069,6 +1071,73 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-output-actions > .tangrow-button { min-height: 28px; padding: 5px 8px; font-size: 10px; gap: 5px; }
 .tangrow-ai-output-actions .tangrow-icon svg { width: 13px; height: 13px; }
 .tangrow-ai-privacy { font-size: 10px; margin-top: 12px; }
+.tangrow-ai-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.tangrow-ai-status { display: flex; align-items: center; gap: 4px; min-width: 0; padding-bottom: 8px; border-bottom: 1px solid var(--background-modifier-border); font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
+.tangrow-ai-status .tangrow-button { min-height: 24px; padding: 2px 6px; gap: 5px; font-family: inherit; font-size: inherit; }
+.tangrow-ai-status .tangrow-button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tangrow-ai-status .tangrow-ai-connection-button { flex: 0 0 auto; max-width: 60%; min-width: 0; justify-content: flex-start; color: var(--text-normal); }
+.tangrow-ai-connection-button .tangrow-icon svg { width: 8px; height: 8px; fill: currentColor; }
+.tangrow-ai-connection-button[data-state="ready"] .tangrow-icon { color: var(--color-green); }
+.tangrow-ai-connection-button[data-state="off"] .tangrow-icon { color: var(--text-faint); }
+.tangrow-ai-usage { flex: 1 1 0; min-width: 0; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tangrow-ai-status .tangrow-ai-records { flex: 0 1 auto; min-width: 28px; color: var(--text-muted); }
+.tangrow-ai-feed { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.tangrow-ai-connect, .tangrow-ai-suggestions { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); }
+.tangrow-ai-connect > .tangrow-icon { color: var(--text-accent); }
+.tangrow-ai-connect > p, .tangrow-ai-suggestions > p { margin: 0; font-size: var(--font-ui-smaller); }
+.tangrow-ai-suggestion-list { display: flex; flex-direction: column; gap: 6px; align-self: stretch; }
+.tangrow-ai-suggestion-list > .tangrow-ai-suggestion { justify-content: flex-start; text-align: start; white-space: normal; min-height: 30px; font-size: var(--font-ui-smaller); }
+.tangrow-ai-run { padding: 10px 12px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); min-width: 0; }
+.tangrow-ai-steps { display: flex; flex-direction: column; gap: 3px; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); line-height: 1.5; }
+.tangrow-ai-step { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.tangrow-ai-step > span:nth-child(2) { flex: 1 1 auto; min-width: 0; }
+.tangrow-ai-mark { flex: 0 0 auto; }
+.tangrow-ai-step[data-tone="muted"] { color: var(--text-muted); }
+.tangrow-ai-step[data-tone="done"] .tangrow-ai-mark { color: var(--color-green); }
+.tangrow-ai-step[data-tone="active"] .tangrow-ai-mark { color: var(--text-accent); }
+.tangrow-ai-step[data-tone="error"] { color: var(--text-error); }
+.tangrow-ai-step[data-tone="error"] .tangrow-ai-mark { color: var(--color-red); }
+.tangrow-ai-step .tangrow-ai-stop { min-height: 22px; padding: 1px 6px; font-size: inherit; }
+.tangrow-ai-proposal { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--background-modifier-border); }
+.tangrow-ai-scale, .tangrow-ai-applied { font-family: var(--font-monospace); font-size: var(--font-ui-smaller); color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tangrow-ai-changes { display: flex; flex-direction: column; gap: 6px; }
+.tangrow-ai-group { margin-top: 4px; font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); color: var(--text-muted); }
+.tangrow-ai-change { display: flex; align-items: flex-start; gap: 8px; min-width: 0; cursor: pointer; }
+.tangrow-ai-change > input { flex: 0 0 auto; margin-top: 3px; }
+.tangrow-ai-change-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tangrow-ai-change-title { display: flex; flex-wrap: wrap; gap: 6px; font-size: var(--font-ui-small); overflow-wrap: anywhere; }
+.tangrow-ai-change-kind { color: var(--text-muted); }
+.tangrow-ai-change-flag { color: var(--text-warning); }
+.tangrow-ai-change-detail { font-family: var(--font-monospace); font-size: var(--font-ui-smaller); color: var(--text-normal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tangrow-ai-change-reason { font-size: var(--font-ui-smaller); color: var(--text-muted); overflow-wrap: anywhere; }
+.tangrow-ai-proposal-actions, .tangrow-ai-followups { display: flex; flex-wrap: wrap; gap: 6px; }
+.tangrow-ai-proposal-actions .tangrow-button, .tangrow-ai-followups .tangrow-button, .tangrow-ai-applied .tangrow-button { min-height: 28px; padding: 4px 8px; font-size: var(--font-ui-smaller); }
+.tangrow-ai-note { margin: 0; font-size: var(--font-ui-smaller); }
+.tangrow-ai-composer {
+  /* Sticky stops at the sidebar's bottom padding; the shadow fills that strip so the feed does not show under it. */
+  box-shadow: 0 max(var(--safe-area-inset-bottom, 0px), calc(16px + var(--status-bar-scroll-padding, var(--tangrow-status-bar-height, 0px)))) 0 0 var(--background-primary);
+  position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary); }
+.tangrow-ai-composer:focus-within { border-color: var(--background-modifier-border-focus); }
+.tangrow-ai-input { width: 100%; min-height: 44px; max-height: 40vh; resize: vertical; border: 0; padding: 2px; background: transparent; font-size: var(--font-ui-small); box-shadow: none; }
+.tangrow-ai-input:focus, .tangrow-ai-input:focus-visible { box-shadow: none; outline: none; }
+.tangrow-ai-chips:empty { display: none; }
+.tangrow-ai-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.tangrow-ai-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 1px 2px 1px 8px; border-radius: 999px; font-size: var(--font-ui-smaller); color: var(--text-normal); background: var(--background-modifier-hover); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tangrow-ai-chip .tangrow-ai-chip-remove { min-height: 20px; padding: 0 4px; }
+.tangrow-ai-chip .tangrow-ai-chip-remove > span { display: none; }
+.tangrow-ai-menu { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; padding-bottom: 6px; border-bottom: 1px solid var(--background-modifier-border); }
+.tangrow-ai-menu[hidden] { display: none; }
+.tangrow-ai-menu .tangrow-ai-menu-item { justify-content: flex-start; min-height: 26px; padding: 3px 6px; font-size: var(--font-ui-smaller); text-align: start; white-space: normal; }
+.tangrow-ai-menu .tangrow-ai-menu-item[aria-selected="true"] { background: var(--background-modifier-hover); color: var(--text-normal); }
+.tangrow-ai-composer-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.tangrow-ai-composer-error { flex: 1 1 auto; min-width: 0; font-size: var(--font-ui-smaller); color: var(--text-error); overflow-wrap: anywhere; }
+.tangrow-ai-composer .tangrow-ai-send { min-height: 28px; padding: 4px 10px; }
+.tangrow-ai-more-details > summary { cursor: pointer; font-size: var(--font-ui-smaller); color: var(--text-muted); }
+@container (max-width: 260px) {
+  .tangrow-ai-usage { display: none; }
+  .tangrow-ai-status .tangrow-ai-records > span { display: none; }
+  .tangrow-ai-composer .tangrow-ai-send > span { display: none; }
+}
 .tangrow-ai-guide { margin-top: 22px; padding-top: 4px; border-top: 1px solid var(--tangrow-line); }
 .tangrow-ai-guide > .tangrow-section-title { margin-top: 16px; }
 .tangrow-empty > .tangrow-button { margin-top: 4px; }
@@ -1201,6 +1270,64 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
   min-inline-size: 0;
 }
 .tangrow-settings .tangrow-settings-model-custom input { min-inline-size: 0; }
+.tangrow-settings .tangrow-ai-services {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(7rem, 100%), 1fr));
+  gap: var(--size-4-2);
+  inline-size: 100%;
+  padding-block-start: var(--size-4-2);
+}
+.tangrow-settings button.tangrow-ai-service {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--size-2-1);
+  block-size: auto;
+  min-inline-size: 0;
+  padding: var(--size-4-2) var(--size-4-3);
+  text-align: start;
+  white-space: normal;
+  color: var(--text-normal);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  box-shadow: none;
+}
+.tangrow-settings button.tangrow-ai-service:hover { background: var(--background-modifier-hover); }
+.tangrow-settings button.tangrow-ai-service:focus-visible { box-shadow: 0 0 0 2px var(--background-modifier-border-focus); }
+.tangrow-settings button.tangrow-ai-service[aria-pressed="true"] {
+  border-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-primary));
+}
+.tangrow-settings button.tangrow-ai-service:disabled { opacity: 0.6; cursor: default; }
+.tangrow-settings .tangrow-ai-service strong { font-weight: var(--font-semibold); overflow-wrap: anywhere; }
+.tangrow-settings .tangrow-ai-service span { color: var(--text-muted); font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
+.tangrow-settings .tangrow-ai-connection .setting-item:has(.tangrow-ai-services) { flex-wrap: wrap; }
+.tangrow-settings .tangrow-ai-services-title {
+  inline-size: 100%;
+  padding-block-start: var(--size-4-3);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+}
+.tangrow-settings .tangrow-ai-service span[data-state="ready"] { color: var(--color-green); }
+.tangrow-settings .tangrow-ai-service span[data-state="signed-out"] { color: var(--text-warning); }
+.tangrow-settings .tangrow-ai-key-link {
+  display: inline-block;
+  margin-block-start: var(--size-2-2);
+  font-size: var(--font-ui-small);
+}
+.tangrow-settings .tangrow-ai-test {
+  margin-block-start: var(--size-2-2);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.tangrow-settings .tangrow-ai-test:empty { display: none; }
+.tangrow-settings .tangrow-ai-test[data-state="ok"] { color: var(--color-green); }
+.tangrow-settings .tangrow-ai-test[data-state="error"] { color: var(--text-error); }
+.tangrow-settings .tangrow-ai-advanced > summary { color: var(--text-muted); font-weight: var(--font-semibold); }
 .tangrow-settings .tangrow-settings-fields {
   min-inline-size: 0;
   margin: 0;
@@ -1219,6 +1346,15 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
   padding: var(--size-4-3);
 }
 .tangrow-settings .tangrow-settings-error { color: var(--text-error); }
+.tangrow-settings .tangrow-settings-steps {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  padding-block-end: var(--size-4-3);
+  overflow-wrap: anywhere;
+}
+.tangrow-settings .tangrow-settings-steps p { margin-block: var(--size-4-1); }
+.tangrow-settings .tangrow-settings-steps ol { margin-block: var(--size-4-1); padding-inline-start: var(--size-4-5); }
+.notice .tangrow-notice-action { margin-inline-start: var(--size-4-2); }
 .tangrow-settings .tangrow-settings-status:not([hidden]) {
   display: inline-flex;
   align-items: center;
@@ -1578,3 +1714,335 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
   border-top: 1px solid var(--background-modifier-border);
 }
 .tangrow-onboarding .tangrow-onboarding-footer > button { white-space: normal; }
+
+/* Task view (main area). */
+.tangrow-tasks {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  font-size: var(--font-ui-small);
+}
+.tangrow-tasks-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--tangrow-line);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+}
+.tangrow-tasks-body { display: flex; flex: 1; min-height: 0; }
+.tangrow-tasks-nav {
+  flex: 0 0 210px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 14px 8px;
+  border-right: 1px solid var(--tangrow-line);
+  overflow-y: auto;
+}
+.tangrow-tasks-nav-heading { margin: 14px 8px 4px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+.tangrow-tasks-nav-group { position: relative; }
+/* Obsidian's `button:not(.clickable-icon)` paints buttons grey and centres them; `button.` keeps these flat. */
+button.tangrow-tasks-nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-s);
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  text-align: left;
+}
+.tangrow-tasks-nav-item.is-nested { padding-left: 28px; }
+.tangrow-tasks-nav-group .tangrow-tasks-nav-item { padding-left: 24px; }
+.tangrow-tasks-nav-item:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.tangrow-tasks-nav-item[aria-current="true"] { background: var(--tangrow-tint); color: var(--text-accent); font-weight: 600; }
+.tangrow-tasks-nav-item .tangrow-icon svg { width: 15px; height: 15px; }
+.tangrow-tasks-nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tangrow-tasks-count { color: var(--text-faint); font-size: var(--font-ui-smaller); font-variant-numeric: tabular-nums; }
+button.tangrow-tasks-nav-toggle {
+  position: absolute;
+  left: 2px;
+  top: 7px;
+  z-index: 1;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-faint);
+}
+.tangrow-tasks-nav-toggle svg { width: 12px; height: 12px; }
+.tangrow-tasks-progress { margin: auto 8px 0; padding-top: 12px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+.tangrow-tasks-main { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 24px 32px; }
+.tangrow-tasks-picker { display: none; width: 100%; margin-bottom: 10px; }
+.tangrow-tasks-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.tangrow-tasks-heading { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.tangrow-tasks-heading h2 { margin: 0; font-size: var(--h3-size); }
+.tangrow-tasks-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.tangrow-tasks-tags .tangrow-chip { gap: 5px; }
+/* `.tangrow-muted` carries paragraph margins; inline counts and dates must not grow their row. */
+:is(.tangrow-chip, .tangrow-tasks-heading, .tangrow-tag-tree-label) > .tangrow-muted { margin: 0; line-height: inherit; }
+.tangrow-tasks-group { margin-top: 14px; }
+.tangrow-tasks-group-title { margin: 0 0 2px; font-size: var(--font-ui-small); }
+.tangrow-tasks-group-title button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.tangrow-tasks-group-title.is-overdue button { color: var(--text-error); }
+.tangrow-tasks-group-title .tangrow-icon svg { width: 12px; height: 12px; }
+.tangrow-tasks-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 0 6px;
+  border-radius: var(--radius-s);
+}
+.tangrow-tasks-row:hover { background: var(--background-modifier-hover); }
+.tangrow-tasks-row:focus-visible { outline: 2px solid var(--background-modifier-border-focus); outline-offset: -2px; }
+.tangrow-tasks-row .tangrow-task-check { margin-top: 9px; }
+.tangrow-tasks-row.is-done .tangrow-task-check { border-color: var(--interactive-accent); background: var(--interactive-accent); }
+.tangrow-tasks-row.is-done .tangrow-tasks-title { color: var(--text-faint); text-decoration: line-through; }
+.tangrow-tasks-row.is-doing .tangrow-task-check { border-color: var(--interactive-accent); border-style: dashed; }
+button.tangrow-tasks-text {
+  display: grid;
+  justify-content: stretch;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: 34px;
+  padding: 8px 2px;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  font-size: var(--font-ui-small);
+  text-align: left;
+  white-space: normal;
+}
+.tangrow-tasks-title { overflow-wrap: anywhere; color: var(--text-normal); }
+.tangrow-tasks-text .tangrow-task-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.tangrow-task-meta > .is-late { color: var(--text-warning); }
+.tangrow-task-meta > .is-tag { color: var(--text-accent); }
+.tangrow-task-meta > .is-later { color: var(--text-faint); }
+button.tangrow-tasks-source {
+  flex: 0 1 auto;
+  max-width: 30%;
+  margin-top: 6px;
+  padding: 2px 6px;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tangrow-tasks-source:hover { color: var(--text-accent); }
+.tangrow-tasks-detail {
+  display: grid;
+  gap: 8px;
+  margin: 0 6px 8px 30px;
+  padding: 10px 12px;
+  border: 1px solid var(--tangrow-line);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+.tangrow-tasks-field { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.tangrow-tasks-field-label { flex: 0 0 48px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.tangrow-tasks-field .tangrow-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tangrow-tasks-date { height: 26px; font-size: var(--font-ui-smaller); }
+.tangrow-tasks-tag-input { position: relative; }
+.tangrow-tasks-tag-input input { height: 26px; width: 160px; font-size: var(--font-ui-smaller); }
+.tangrow-tasks-keys { margin-top: 20px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+.tangrow-tasks .tangrow-button:disabled,
+.tangrow-tasks .tangrow-task-check:disabled { cursor: default; opacity: 0.5; }
+@container (max-width: 640px) {
+  .tangrow-tasks-nav { display: none; }
+  .tangrow-tasks-picker { display: block; }
+  .tangrow-tasks-main { padding: 12px 12px 24px; }
+  .tangrow-tasks-source { display: none; }
+  .tangrow-tasks-detail { margin-left: 6px; }
+}
+
+/* Tag tree on the captures page. */
+.tangrow-tag-tree { margin: 12px 0 6px; }
+.tangrow-tag-tree[hidden] { display: none; }
+button.tangrow-tag-tree-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 600;
+  font-size: var(--font-ui-small);
+}
+.tangrow-tag-tree-heading .tangrow-icon svg { width: 12px; height: 12px; }
+.tangrow-tag-tree ul { margin: 0; padding: 0; list-style: none; }
+.tangrow-tag-tree-row { display: flex; align-items: center; gap: 2px; padding-left: calc(var(--tangrow-tag-depth, 0) * 14px); }
+.tangrow-tag-tree-toggle, button.tangrow-tag-tree-toggle {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-faint);
+}
+.tangrow-tag-tree-toggle svg { width: 12px; height: 12px; }
+button.tangrow-tag-tree-label {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: 24px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--radius-s);
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  text-align: left;
+}
+.tangrow-tag-tree-label > span:not(.tangrow-muted) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tangrow-tag-tree-label .tangrow-icon svg { width: 11px; height: 11px; color: var(--text-faint); }
+.tangrow-tag-tree-label:hover { background: var(--background-modifier-hover); }
+.tangrow-tag-tree-label[aria-pressed="true"] { background: var(--tangrow-tint); color: var(--text-accent); }
+.tangrow-tag-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 8px;
+  padding-left: 8px;
+  border-radius: var(--radius-s);
+  background: var(--tangrow-tint);
+  color: var(--text-accent);
+}
+
+/* Nested tag completion. */
+.tangrow-composer, .tangrow-tasks-tag-input { position: relative; }
+/* The composer clips its corners; the open list must still show below it. */
+.tangrow-composer:has(> .tangrow-tag-suggest) { overflow: visible; }
+.tangrow-tag-suggest {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: var(--layer-popover);
+  min-width: 180px;
+  max-height: 240px;
+  margin-top: 2px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+}
+.tangrow-tag-suggest-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-small);
+  cursor: pointer;
+}
+.tangrow-tag-suggest-item[aria-selected="true"], .tangrow-tag-suggest-item:hover { background: var(--background-modifier-hover); }
+.tangrow-tag-suggest-hint { padding: 4px 8px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+
+/* Organizing engine: proposal review (docs/AI-ENGINE.md section 6) */
+.tangrow-engine-review { container-type: inline-size; padding: 16px 14px; overflow-y: auto; font-size: var(--font-ui-small); }
+.tangrow-engine-title { margin: 0 0 10px; font-size: 15px; font-weight: 650; }
+.tangrow-engine-header > .tangrow-chips { margin-bottom: 10px; }
+.tangrow-engine-summary { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--tangrow-line); border-radius: var(--tangrow-radius); background: var(--tangrow-tint); }
+.tangrow-engine-scale { font-size: 14px; font-weight: 650; color: var(--text-normal); font-variant-numeric: tabular-nums; }
+.tangrow-engine-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--text-muted); font-size: 11px; min-width: 0; }
+.tangrow-engine-meta > span { overflow-wrap: anywhere; }
+.tangrow-engine-notice { display: flex; gap: 7px; align-items: flex-start; margin-top: 8px; padding: 8px 10px; border-radius: var(--tangrow-radius); border: 1px solid color-mix(in srgb, var(--text-warning) 40%, var(--tangrow-line)); background: color-mix(in srgb, var(--text-warning) 8%, var(--background-primary)); color: var(--text-normal); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.tangrow-engine-notice > .tangrow-icon { flex: none; color: var(--text-warning); }
+.tangrow-engine-group > [role="list"] { display: grid; gap: 8px; }
+.tangrow-engine-item { display: grid; gap: 5px; min-width: 0; padding: 9px 10px; border: 1px solid var(--tangrow-line); border-radius: var(--tangrow-radius); background: var(--background-primary); }
+.tangrow-engine-item.is-checked { border-color: color-mix(in srgb, var(--interactive-accent) 55%, var(--tangrow-line)); }
+.tangrow-engine-item:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--interactive-accent) 35%, transparent); }
+.tangrow-engine-item-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; min-width: 0; cursor: pointer; }
+.tangrow-engine-check { margin: 0; flex: none; }
+.tangrow-engine-kind { font-size: 12px; font-weight: 600; color: var(--text-normal); }
+.tangrow-engine-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.tangrow-engine-badge { padding: 0 6px; border-radius: 999px; font-size: 10px; line-height: 16px; white-space: nowrap; color: var(--text-muted); background: var(--background-modifier-hover); }
+.tangrow-engine-badge.is-high, .tangrow-engine-badge.is-warning { color: var(--text-warning); background: color-mix(in srgb, var(--text-warning) 12%, var(--background-primary)); }
+.tangrow-engine-badge.is-low { color: var(--text-success); background: color-mix(in srgb, var(--text-success) 12%, var(--background-primary)); }
+.tangrow-engine-target, .tangrow-engine-sources { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; font-size: 11px; }
+.tangrow-engine-target > .tangrow-muted, .tangrow-engine-sources > .tangrow-muted { margin: 0; }
+.tangrow-engine-path { min-width: 0; overflow-wrap: anywhere; font-family: var(--font-monospace); font-size: 11px; }
+.tangrow-engine-target > .tangrow-button, .tangrow-engine-sources > .tangrow-button { min-height: 0; padding: 0 2px; font-size: 11px; color: var(--text-accent); text-align: start; }
+.tangrow-engine-reason { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-normal); overflow-wrap: anywhere; }
+.tangrow-engine-needs, .tangrow-engine-where { font-size: 11px; color: var(--text-muted); }
+.tangrow-engine-diff { margin: 0; max-height: 220px; overflow: auto; padding: 6px 8px; border-radius: var(--radius-s); background: var(--background-secondary); font-family: var(--font-monospace); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.tangrow-engine-diff-context { color: var(--text-faint); }
+.tangrow-engine-diff-added { color: var(--text-success); }
+.tangrow-engine-editor { display: grid; gap: 6px; }
+.tangrow-engine-editor > input, .tangrow-engine-editor > textarea { width: 100%; min-width: 0; font-size: 12px; }
+.tangrow-engine-editor > textarea { resize: vertical; font-family: var(--font-text); line-height: 1.5; }
+.tangrow-engine-edit, .tangrow-engine-editor > .tangrow-button { justify-self: start; }
+.tangrow-engine-footer { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--tangrow-line); }
+.tangrow-engine-keys { font-size: 10px; margin: 6px 0 0; }
+.tangrow-engine-outcome { display: grid; gap: 6px; margin-bottom: 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--interactive-accent) 35%, var(--tangrow-line)); border-radius: var(--tangrow-radius); background: var(--tangrow-tint); overflow-wrap: anywhere; }
+.tangrow-engine-outcome > .tangrow-button { justify-self: start; }
+.tangrow-engine-outcome-list { margin: 0; padding-inline-start: 18px; font-size: 11px; }
+.tangrow-engine-section { margin-top: 18px; }
+.tangrow-engine-history { display: grid; gap: 6px; }
+.tangrow-engine-history-row { display: grid; gap: 2px; padding: 7px 0; border-bottom: 1px solid var(--tangrow-line); min-width: 0; }
+.tangrow-engine-history-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; font-size: 12px; }
+.tangrow-engine-history-heading > .tangrow-muted { margin: 0; font-size: 10px; }
+.tangrow-engine-history-detail { font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; }
+.tangrow-engine-undo { justify-self: start; }
+@container (max-width: 260px) {
+  .tangrow-engine-footer > .tangrow-button { flex: 1 1 100%; justify-content: center; }
+  .tangrow-engine-badges { flex-basis: 100%; }
+}
+
+/* Send preview before an organizing run (docs/AI-ENGINE.md section 9.1). */
+.tangrow-send-preview .tangrow-send-preview-list {
+  margin: 0 0 var(--size-4-3);
+  padding-inline-start: var(--size-4-5);
+}
+.tangrow-send-preview .tangrow-send-preview-warning {
+  color: var(--text-warning);
+}
+.tangrow-send-preview .tangrow-send-preview-check {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--size-4-2);
+  overflow-wrap: anywhere;
+}
+.tangrow-send-preview .tangrow-send-preview-check input:disabled {
+  cursor: not-allowed;
+}
