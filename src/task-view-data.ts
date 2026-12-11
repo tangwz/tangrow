@@ -17,6 +17,12 @@ export function sortScopeStart(tasksSince: string): string {
   return Number.isFinite(time) ? new Date(time - 7 * 86_400_000).toISOString().slice(0, 10) : tasksSince;
 }
 
+/** The `journal-date` of a note stamped as a daily journal; `journal: Daily` (as Tangrow writes it) matches in any case. */
+export function stampedDailyDate(fields: Record<string, unknown> | undefined): string | null {
+  const journal = fields?.journal;
+  return typeof journal === 'string' && journal.trim().toLowerCase() === 'daily' ? readTasksSince(fields?.['journal-date']) : null;
+}
+
 export function readTasksSince(value: unknown): string | null {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   const time = Date.parse(`${value}T00:00:00Z`);

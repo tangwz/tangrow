@@ -5,7 +5,7 @@ import type { WorkbenchArea, WorkbenchProject } from '../src/project-workbench-d
 import { buildTagTree } from '../src/tag-index';
 import { TagSuggest } from '../src/tag-suggest';
 import { quickPlanDays, taskList } from '../src/task-lists';
-import { buildTaskViewData, readTagPreferences, readTaskViewState, readTasksSince, sortScopeStart, type TaskNoteInfo } from '../src/task-view-data';
+import { buildTaskViewData, readTagPreferences, readTaskViewState, readTasksSince, sortScopeStart, stampedDailyDate, type TaskNoteInfo } from '../src/task-view-data';
 import type { TaskSummary } from '../src/types';
 import type { SidebarUI } from '../src/ui';
 
@@ -75,6 +75,12 @@ test('task view data joins open tasks with existing project and area membership'
 test('stored task view preferences are validated and normalized', () => {
   assert.equal(readTasksSince('2026-12-08'), '2026-12-08');
   assert.equal(readTasksSince('2026-02-30'), null);
+  // Tangrow stamps `journal: Daily`; the stamp names the day even when the filename no longer does.
+  assert.equal(stampedDailyDate({ journal: 'Daily', 'journal-date': '2026-12-08' }), '2026-12-08');
+  assert.equal(stampedDailyDate({ journal: ' daily ', 'journal-date': '2026-12-08' }), '2026-12-08');
+  assert.equal(stampedDailyDate({ journal: 'Weekly', 'journal-date': '2026-12-08' }), null);
+  assert.equal(stampedDailyDate({ 'journal-date': '2026-12-08' }), null);
+  assert.equal(stampedDailyDate(undefined), null);
   assert.equal(readTasksSince(42), null);
   assert.equal(sortScopeStart('2026-03-03'), '2026-02-24');
   assert.deepEqual(readTagPreferences({ pinned: ['#Work', 'work', 3], expanded: ['A/B'], collapsed: 'yes' }), { pinned: ['work'], expanded: ['a/b'], collapsed: false });

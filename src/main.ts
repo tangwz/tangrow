@@ -16,7 +16,7 @@ import { closeNativeSettings, openActivationSettings, openGlobalSearch, openNati
 import { TangrowSidebar, VIEW_TYPE } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
 import { TangrowTasks, TASKS_VIEW_TYPE } from './task-view';
-import { buildTaskViewData, readTagPreferences, readTaskViewState, readTasksSince } from './task-view-data';
+import { buildTaskViewData, readTagPreferences, readTaskViewState, readTasksSince, stampedDailyDate } from './task-view-data';
 import { editTaskLine, type TaskEdit, type TaskEditResult, type TaskLineRef } from './task-edit';
 import { buildTagTree, type TagNode } from './tag-index';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
@@ -1788,7 +1788,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   private dailyNoteDate(file: TFile): string | null {
     const fields = this.app.metadataCache.getFileCache(file)?.frontmatter;
-    const stamped = fields?.journal === 'daily' ? readTasksSince(fields['journal-date']) : null;
+    const stamped = stampedDailyDate(fields);
     if (stamped) return stamped;
     if (!inFolder(file.path, this.settings.journalFolder)) return null;
     const relative = file.path.slice(this.settings.journalFolder.length + 1).replace(/\.md$/i, '');
