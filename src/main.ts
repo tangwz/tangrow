@@ -1349,7 +1349,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   projectFor(path: string): WorkbenchProject | null {
     const projects = this.workbenchProjects();
     return projects.find((project) => project.notePath === path)
-      ?? projects.find((project) => project.notes.some((note) => note.path === path) || project.references.some((note) => note.path === path))
+      ?? projects.find((project) => [...project.notes, ...project.linkedCaptures, ...project.references].some((note) => note.path === path))
       ?? projects.find((project) => inFolder(path, project.path))
       ?? null;
   }
@@ -1363,8 +1363,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!notePath) throw new Error('This project has no project note.');
     const overviewFile = this.app.vault.getAbstractFileByPath(this.settings.taskOverviewPath);
     const overview = overviewFile instanceof TFile && overviewFile.extension === 'md' ? overviewFile.path : null;
-    const members = [...[...project.notes].sort((a, b) => b.modified - a.modified).map((note) => note.path), ...project.references.map((note) => note.path)];
-    const input = { taskId, taskVersion: taskId === 'project-brief' ? PROJECT_BRIEF_VERSION : PROJECT_PLAN_VERSION, notePath, members: [...new Set(members)], overview };
+    // Captures linked with `tangrow_project` are project material too and may hold the latest decisions.
+    const members = [...[...project.notes, ...project.linkedCaptures].sort((a, b) => b.modified - a.modified).map((note) => note.path), ...project.references.map((note) => note.path)];
+    const input = {
+      taskId, taskVersion: taskId === 'project-brief' ? PROJECT_BRIEF_VERSION : PROJECT_PLAN_VERSION, notePath, members: [...new Set(members)], overview,
+      resolveLink: (link: string, from: string) => this.app.metadataCache.getFirstLinkpathDest(link, from)?.path ?? null
+    };
     return {
       select: (deps) => projectContext(input, { ...deps, budget: PROJECT_TASK_BUDGET }),
       task: ({ selection }) => (taskId === 'project-brief' ? createProjectBriefTask({ selection })

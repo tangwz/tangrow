@@ -1608,15 +1608,27 @@ test('project tasks run on the open note\'s project: a read-only brief and a pla
   const overview = plugin.settings.taskOverviewPath;
   seed(app, '20-Project/Launch/Launch.md', '---\ntangrow_kind: project\n---\n# Launch\n\nGoal: ship the beta.\n');
   const member = seed(app, '20-Project/Launch/Venue options.md', '# Venue options\n\nThe hall or the café.\n');
-  seed(app, overview, '# Tasks\n\n- [ ] Book the venue [[Launch]]\n- [ ] Buy milk\n');
+  seed(app, overview, '# Tasks\n\n- [ ] Book the venue [[20-Project/Launch/Launch|Launch]]\n- [ ] Buy milk\n- [ ] Other launch party [[Launch]]\n');
   seed(app, 'Notes/Loose.md', '# Loose\n');
-  // Obsidian resolves the project link the plan adds; the mock cache resolves full paths only.
-  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => app.vault.getAbstractFileByPath(`${link.replace(/\.md$/u, '')}.md`) as MockFile | null);
+  // A capture linked to the project with tangrow_project, outside the project folder, is project material too.
+  const capture = seed(app, 'Inbox/Venue call.md', '---\ntangrow_kind: capture\ntangrow_project: "[[20-Project/Launch/Launch]]"\n---\nThe café can host 40 people.\n');
+  // Another project's note with the same name: its overview links must not reach this project.
+  seed(app, '20-Project/Other/Launch.md', '---\ntangrow_kind: project\n---\n# Launch\n');
+  // Like Obsidian: a full path, or a name that only one note has.
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => {
+    const exact = app.vault.getAbstractFileByPath(`${link.replace(/\.md$/u, '')}.md`) as MockFile | null;
+    if (exact) return exact;
+    const named = app.vault.getMarkdownFiles().filter((file) => file.basename === link);
+    return named.length === 1 ? named[0]! : null;
+  });
   await assert.rejects(plugin.organize('project-brief', null), /Open a note in a project first\./u);
   await assert.rejects(plugin.organize('project-brief', 'Notes/Loose.md'), /This note does not belong to a project\./u);
   reply({ goal: [{ text: 'Ship the beta.', notes: ['20-Project/Launch/Launch.md'] }], status: [], stuck: [{ text: 'The venue is open.', notes: [member.path] }], next: [] });
   const brief = await plugin.organize('project-brief', member.path);
   assert.ok(prompts[0]!.user.includes('Goal: ship the beta.') && prompts[0]!.user.includes('Book the venue') && !prompts[0]!.user.includes('Buy milk'));
+  assert.ok(!prompts[0]!.user.includes('Other launch party'), 'a same-named project\'s tasks stay out');
+  assert.ok(prompts[0]!.user.includes('The café can host 40 people.'), 'the linked capture is sent');
+  assert.equal((await plugin.organize('project-brief', capture.path)).state, 'proposal', 'a linked capture opens its project\'s tasks');
   const report = plugin.engine.proposal(brief.proposalId!)!.report!;
   assert.deepEqual(report.sections.map((section) => section.id), ['goal', 'stuck']);
   reply({ tasks: [{ text: 'Book the venue', reason: 'Already there.', confidence: 'high' }, { text: 'Ask the hall for dates', reason: 'The venue is open.', confidence: 'high' }] });
@@ -1626,7 +1638,7 @@ test('project tasks run on the open note\'s project: a read-only brief and a pla
     ['add-task', overview, 'Ask the hall for dates [[20-Project/Launch/Launch|Launch]]']
   ]);
   await plugin.engine.apply(plan.proposalId!, new Set(stored.proposal.changes.map((change) => change.id)));
-  assert.match(content(app, overview), /^# Tasks\n\n- \[ \] Book the venue \[\[Launch\]\]\n- \[ \] Buy milk\n- \[ \] Ask the hall for dates \[\[20-Project\/Launch\/Launch\|Launch\]\] <!-- tangrow:change:[^>]+ -->\n$/u);
+  assert.match(content(app, overview), /^# Tasks\n\n- \[ \] Book the venue \[\[20-Project\/Launch\/Launch\|Launch\]\]\n- \[ \] Buy milk\n- \[ \] Other launch party \[\[Launch\]\]\n- \[ \] Ask the hall for dates \[\[20-Project\/Launch\/Launch\|Launch\]\] <!-- tangrow:change:[^>]+ -->\n$/u);
 });
 
 test('a read-only result shows in the panel with its notes, copies as Markdown and can be dismissed', async (t) => {

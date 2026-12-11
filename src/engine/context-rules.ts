@@ -262,20 +262,55 @@ export interface TaskLine {
 
 const TASK_ITEM = /^[ \t]*(?:>[ \t]*)*(?:[-*+]|\d{1,9}[.)])[ \t]+\[(.)\][ \t]+(.*)$/u;
 
-/** Task list items outside code fences, in document order. */
+/**
+ * The part of `line` outside HTML (`<!-- -->`) and Obsidian (`%% %%`) comments, given the comment open at its start.
+ * Returns the visible text and the comment still open at its end.
+ */
+function visiblePart(line: string, open: '<!--' | '%%' | null): { text: string; open: '<!--' | '%%' | null } {
+  let text = '';
+  let rest = line;
+  for (;;) {
+    if (open) {
+      const close = open === '<!--' ? '-->' : '%%';
+      const end = rest.indexOf(close);
+      if (end < 0) return { text, open };
+      rest = rest.slice(end + close.length);
+      text += ' ';
+      open = null;
+      continue;
+    }
+    const html = rest.indexOf('<!--');
+    const obsidian = rest.indexOf('%%');
+    if (html < 0 && obsidian < 0) return { text: text + rest, open: null };
+    const start = html >= 0 && (obsidian < 0 || html < obsidian) ? html : obsidian;
+    open = start === html ? '<!--' : '%%';
+    text += rest.slice(0, start);
+    rest = rest.slice(start + open.length);
+  }
+}
+
+/** Task list items outside code fences and comments (HTML or Obsidian `%%`, on one line or several), in document order. */
 export function taskLines(body: string): TaskLine[] {
   const result: TaskLine[] = [];
   let fence: string | null = null;
+  let comment: '<!--' | '%%' | null = null;
   body.split(/\r?\n/u).forEach((raw, index) => {
-    const marker = /^[ \t]{0,3}(`{3,}|~{3,})/u.exec(raw);
-    if (fence !== null) {
-      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = null;
-      return;
+    if (comment === null) {
+      const marker = /^[ \t]{0,3}(`{3,}|~{3,})/u.exec(raw);
+      if (fence !== null) {
+        if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = null;
+        return;
+      }
+      if (marker) { fence = marker[1]!; return; }
     }
-    if (marker) { fence = marker[1]!; return; }
-    const match = TASK_ITEM.exec(raw);
+    const startsInComment = comment !== null;
+    const visible = visiblePart(raw, comment);
+    comment = visible.open;
+    // A line that begins inside a comment is not a list item even if visible text follows the comment's end.
+    if (startsInComment) return;
+    const match = TASK_ITEM.exec(visible.text);
     if (!match) return;
-    const text = match[2]!.replace(/<!--.*?-->/gu, ' ').replace(/\s+/gu, ' ').trim();
+    const text = match[2]!.replace(/\s+/gu, ' ').trim();
     if (text) result.push({ line: index + 1, status: match[1]!, text });
   });
   return result;
@@ -434,13 +469,19 @@ export interface ProjectInput {
   overview: string | null;
   /** Member notes sent as excerpts. Default 12. */
   memberLimit?: number;
+  /**
+   * Where a link in the note at `from` points, as Obsidian resolves it (null when it resolves nowhere). Without it,
+   * a link matches by path suffix, so two projects with the same note name would both claim `[[Name]]`.
+   */
+  resolveLink?: (link: string, from: string) => string | null;
 }
 
 /**
  * Whether a task line in the note at `from` links the note at `path`: a wikilink or Markdown link by full path,
- * partial path or name, or a `./` / `../` path relative to `from`.
+ * partial path or name, or a `./` / `../` path relative to `from`. With `resolve`, a non-relative link counts only
+ * when it resolves to `path`, as Obsidian would resolve it.
  */
-export function linksTo(text: string, path: string, from = ''): boolean {
+export function linksTo(text: string, path: string, from = '', resolve?: (link: string, from: string) => string | null): boolean {
   const bare = normalizePath(path).replace(/\.md$/iu, '').toLowerCase();
   const matches = (target: string): boolean => {
     let decoded = target;
@@ -451,7 +492,10 @@ export function linksTo(text: string, path: string, from = ''): boolean {
       return resolved !== null && normalizePath(resolved).replace(/\.md$/iu, '').toLowerCase() === bare;
     }
     const wanted = normalizePath(link).replace(/\.md$/iu, '').toLowerCase();
-    return wanted !== '' && (bare === wanted || bare.endsWith(`/${wanted}`));
+    if (wanted === '' || (bare !== wanted && !bare.endsWith(`/${wanted}`))) return false;
+    if (!resolve) return true;
+    const destination = resolve(link, from);
+    return destination !== null && normalizePath(destination).replace(/\.md$/iu, '').toLowerCase() === bare;
   };
   for (const match of text.matchAll(/\[\[([^\]]+)\]\]/gu)) if (matches(match[1]!)) return true;
   for (const match of text.matchAll(/\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/gu)) if (matches(match[1] ?? match[2]!)) return true;
@@ -470,7 +514,7 @@ export async function projectContext(input: ProjectInput, deps: ContextDeps): Pr
     .forEach((path, rank) => notes.push({ path, role: 'project-member', priority: 80 - rank * 0.01, send: 'excerpt', excerptChars: 600 }));
   if (overview) {
     notes.push(taskLinesRequest(overview, 90, (loaded) => capLines(
-      taskLines(loaded.body).filter((line) => linksTo(line.text, notePath, loaded.path)).map(checkbox), 60)));
+      taskLines(loaded.body).filter((line) => linksTo(line.text, notePath, loaded.path, input.resolveLink)).map(checkbox), 60)));
   }
   const plan = input.taskId === 'project-plan';
   return selectContext({

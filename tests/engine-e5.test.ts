@@ -108,6 +108,18 @@ test('task lines are read outside code fences, from lists, numbered lists and qu
   assert.ok(linksTo('Draft the post [Launch](20-Project/Launch/Launch.md)', '20-Project/Launch/Launch.md'));
   assert.ok(!linksTo('Draft the post [[Launch party]]', '20-Project/Launch/Launch.md'));
   assert.ok(!linksTo('Launch the site', '20-Project/Launch/Launch.md'));
+  // With Obsidian's resolution, a bare name links only the note it resolves to, not every note with that name.
+  const resolve = (link: string) => link === 'Launch' ? '20-Project/A/Launch.md' : null;
+  assert.ok(linksTo('Book [[Launch]]', '20-Project/A/Launch.md', 'Tasks.md', resolve));
+  assert.ok(!linksTo('Book [[Launch]]', '20-Project/B/Launch.md', 'Tasks.md', resolve));
+});
+
+test('task lines inside HTML or Obsidian comments are not tasks', () => {
+  const body = [
+    '- [ ] Visible', '<!--', '- [ ] Removed in an HTML comment', '-->', '%%', '- [ ] Removed in an Obsidian comment', '%%',
+    '- [ ] Inline %%hidden%% kept', '- [ ] Half <!-- starts here', '- [ ] still hidden -->', '- [x] After'
+  ].join('\n');
+  assert.deepEqual(taskLines(body).map((line) => [line.line, line.text]), [[1, 'Visible'], [8, 'Inline kept'], [9, 'Half'], [11, 'After']]);
 });
 
 // ---------------------------------------------------------------------------
