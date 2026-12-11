@@ -333,6 +333,10 @@ test('add-task keeps one due date and never links a done project', () => {
     const same = run(root, ['add-task', '--id', 'd-1', '--text', 'Pay rent 📅 2026-12-20', '--due', '2026-12-20']);
     assert.equal((String(same.line).match(/📅/gu) ?? []).length, 1);
     assert.equal(run(root, ['add-task', '--id', 'd-2', '--text', 'Pay rent 📅 2026-12-20', '--due', '2026-12-21']).code, 'invalid');
+    // A date shown as inline code is an example, not the task's deadline, as in Tangrow's task display.
+    const example = run(root, ['add-task', '--id', 'd-4', '--text', 'Document `📅 2026-12-20` syntax', '--due', '2026-12-20']);
+    assert.match(String(example.line), /syntax 📅 2026-12-20 /u);
+    assert.equal(run(root, ['add-task', '--id', 'd-5', '--text', 'Explain `📅 2026-12-20` dates', '--due', '2026-12-22']).code, undefined);
     const closed = run(root, ['add-task', '--id', 'd-3', '--text', 'Replace the router', '--project', 'Home network']);
     assert.equal(closed.code, 'project_closed');
     assert.equal(closed.status, 'done');

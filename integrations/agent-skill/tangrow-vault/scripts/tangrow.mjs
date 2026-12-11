@@ -209,6 +209,21 @@ function noteContent(title, body, fields) {
   return `---\n${properties}\n---\n\n# ${title}\n\n${text}${text ? '\n' : ''}`;
 }
 
+// Same tokens as Tangrow's parseTaskDisplay(): code, links and comments are matched first and stay literal.
+const TASK_TOKENS = new RegExp([
+  /(?<literal>`+[^`\n]+`+|[!\\]\[\[[^\]\n]+\]\]|\[[^\]\n]*\]\([^\n)]*\))/,
+  /(?<link>\[\[[^\]\n]+\]\])/,
+  /<!--[^\n]*?-->/,
+  /(?<dateMarker>📅)\uFE0F?\s*(?<date>\d{4}-\d{2}-\d{2})(?![\p{L}\p{M}\p{N}_-])/u
+].map((token) => token.source).join('|'), 'giu');
+
+/** The due date a task line's text already carries, as Tangrow reads it; dates in code or links do not count. */
+export function writtenDue(text) {
+  let due;
+  for (const { groups } of text.matchAll(TASK_TOKENS)) if (groups?.dateMarker && groups.date) due = groups.date;
+  return due;
+}
+
 function appendTaskLine(content, line) {
   const newline = content.includes('\r\n') ? '\r\n' : '\n';
   if (!content) return `${line}${newline}`;
@@ -688,7 +703,7 @@ const COMMANDS = {
     const text = taskText(options.text ?? '');
     let due = options.due ? taskDate(options.due) : undefined;
     // A due date written in the text counts; a second one from --due would give the task two.
-    const written = /📅\s*(\d{4}-\d{2}-\d{2})/u.exec(text)?.[1];
+    const written = writtenDue(text);
     if (written && due && written !== due) throw new Failure('invalid', `The text already has the due date ${written}, but --due says ${due}. Keep one.`);
     if (written) due = undefined;
     const ctx = await context(options, env);
