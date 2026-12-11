@@ -185,6 +185,8 @@ export interface DataBlock {
   sources?: string[];
   /** Block sources the user left out in an earlier preview of this run. */
   omittedSources?: string[];
+  /** Block sources whose quoted lines look like instructions (section 9.4). */
+  suspiciousSources?: string[];
 }
 
 export interface TargetRequest { path: string; role: string }
@@ -239,7 +241,7 @@ export interface PreviewTrimmed { path: string; title: string; role: string; tok
 /** Send preview data (section 9.1): what goes out, what was left out and why. */
 export interface ContextPreview {
   notes: PreviewNote[];
-  blocks: Array<{ id: string; label: string; tokens: number; sources?: Array<{ path: string; title: string }>; suspicious?: boolean }>;
+  blocks: Array<{ id: string; label: string; tokens: number; sources?: Array<{ path: string; title: string; suspicious?: true }> }>;
   titleOnly: ContextTitle[];
   trimmed: PreviewTrimmed[];
   /** Requested notes that do not exist. */
@@ -372,9 +374,8 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
   // A block with no text only carries sources the user left out; it is not sent.
   const blocks = (rule.blocks ?? []).filter((block) => block.text);
   const blockTokens = blocks.map((block) => ({ id: block.id, label: block.label, tokens: estimateTokens(block.text) + estimateTokens(block.label) + NOTE_OVERHEAD,
-    ...(block.sources?.length ? { sources: block.sources.map((path) => ({ path, title: titleOf(path) })) } : {}),
-    // Quoted note text (task lines) gets the same instruction check as notes sent whole.
-    ...(looksLikeInstructions(block.text) ? { suspicious: true } : {}) }));
+    ...(block.sources?.length ? { sources: block.sources.map((path) => ({ path, title: titleOf(path),
+      ...(block.suspiciousSources?.includes(path) ? { suspicious: true as const } : {}) })) } : {}) }));
   for (const block of rule.blocks ?? []) {
     for (const path of block.omittedSources ?? []) {
       if (!omitted.some((entry) => entry.path === path)) omitted.push({ path, title: titleOf(path), role: `${block.id}-source` });
@@ -414,12 +415,19 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
   const sources: ContextSource[] = sent.map((note) => ({
     path: note.path, revision: note.revision, role: note.role, sent: note.sent, ...(note.suspicious ? { suspicious: true } : {})
   }));
+  // A note quoted only in a block (due tasks) whose lines look like instructions becomes a source too, so the
+  // proposal shows the same warning as for a suspicious note; only its quoted lines were sent.
+  for (const block of blocks) {
+    for (const path of block.suspiciousSources ?? []) {
+      if (!block.sources?.includes(path) || sentPaths.has(path) || sources.some((source) => source.path === path)) continue;
+      sources.push({ path, revision: (await deps.loader.load(path)).revision, role: `${block.id}-source`, suspicious: true });
+    }
+  }
   const plan: ContextPlan = {
     taskId: rule.taskId, taskVersion: rule.taskVersion, sources, targets,
     createFolders: [...new Set(rule.createFolders.map(normalizePath).filter(Boolean))],
     allowedChanges: [...rule.allowedChanges],
     ...(titleOnly.length ? { titleOnly } : {}),
-    ...(blockTokens.some((block) => block.suspicious) ? { suspiciousData: true as const } : {}),
     ...(trimmed.length ? { trimmed: trimmed.map((entry) => entry.path) } : {}),
     estimatedTokens: used
   };
@@ -455,7 +463,8 @@ export function renderContextData(
   for (let n = 1; texts.some((text) => text.includes(tag)); n++) tag = `tangrow-data-${n}`;
   const parts: string[] = [`<${tag}>`];
   for (const block of selection.blocks) {
-    parts.push(`<${tag}:block id=${attribute(block.id)} label=${attribute(block.label)}>`, block.text, `</${tag}:block>`);
+    const flag = block.suspiciousSources?.length ? ' suspicious="true"' : '';
+    parts.push(`<${tag}:block id=${attribute(block.id)} label=${attribute(block.label)}${flag}>`, block.text, `</${tag}:block>`);
   }
   for (const note of selection.notes) {
     const flag = note.suspicious ? ' suspicious="true"' : '';
