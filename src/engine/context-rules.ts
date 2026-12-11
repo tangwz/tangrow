@@ -312,7 +312,22 @@ export function taskLines(body: string): TaskLine[] {
   const result: TaskLine[] = [];
   let fence: string | null = null;
   let comment: '<!--' | '%%' | null = null;
+  // Indented code (4+ columns after a blank line, outside a list) holds examples, not tasks; nested list items,
+  // indented under an open list, stay tasks.
+  let blankBefore = true;
+  let indentedCode = false;
+  let listOpen = false;
   body.split(/\r?\n/u).forEach((raw, index) => {
+    if (comment === null && fence === null) {
+      if (!raw.trim()) { blankBefore = true; return; }
+      const indent = (/^[ \t]*/u.exec(raw)![0]).replace(/\t/gu, '    ').length;
+      const wasBlank = blankBefore;
+      blankBefore = false;
+      if (indent >= 4 && (indentedCode || (wasBlank && !listOpen))) { indentedCode = true; return; }
+      indentedCode = false;
+      if (/^[ \t]*(?:>[ \t]?)*[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/u.test(raw)) listOpen = true;
+      else if (indent === 0) listOpen = false;
+    }
     if (comment === null) {
       // Fences inside blockquotes and list items count too: their container prefix is skipped first.
       const marker = /^[ \t]*(?:>[ \t]?)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})/u.exec(raw);

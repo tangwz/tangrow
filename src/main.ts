@@ -1344,11 +1344,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (path !== note && this.app.vault.getAbstractFileByPath(path) instanceof TFile) journals.push(path);
     }
     const state = this.snapshot();
-    const captures = state.captures.filter((capture) => capture.created >= startMs).sort((a, b) => b.created - a.created).map((capture) => capture.path);
+    // Notes excluded from AI are dropped before the capture and card limits, so they do not crowd out the rest.
+    const allowed = this.aiAllowed();
+    const captures = state.captures.filter((capture) => capture.created >= startMs).sort((a, b) => b.created - a.created).map((capture) => capture.path).filter(allowed);
     const index = this.knowledge.ready();
     const cards = index.ready ? index.byKind('card').map((path) => ({ path, created: parseNoteTimestamp(index.get(path)?.fields?.created) }))
       .filter((card): card is { path: string; created: number } => card.created !== null && card.created >= startMs)
-      .sort((a, b) => b.created - a.created).map((card) => card.path) : [];
+      .sort((a, b) => b.created - a.created).map((card) => card.path).filter(allowed) : [];
     const input = {
       taskVersion: PERIODIC_REVIEW_VERSION, period, start: interval.start, end: interval.end, today, title: interval.title,
       note: { path: note, exists: Boolean(existing) },

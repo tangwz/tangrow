@@ -130,6 +130,11 @@ test('fenced examples inside blockquotes and list items are not tasks', () => {
   assert.deepEqual(taskLines(body).map((line) => line.text), ['Real', 'Also real']);
 });
 
+test('indented code examples are not tasks, while nested list tasks still are', () => {
+  const body = ['Write tasks like this:', '', '    - [ ] Example only', '    - [x] Another example', '', '- [ ] Real', '    - [ ] Nested real', '', '        - [ ] Deep nested real', 'Paragraph.', '', '\t- [ ] Tab-indented example'].join('\n');
+  assert.deepEqual(taskLines(body).map((line) => line.text), ['Real', 'Nested real', 'Deep nested real']);
+});
+
 test('a comment opener written as inline code is literal text and hides nothing', () => {
   const body = ['- [ ] Document the `<!--` marker', '- [ ] Explain `%%` comments', '- [ ] Still a task', 'Use `<!--` in prose.', '- [x] Done too'].join('\n');
   assert.deepEqual(taskLines(body).map((line) => line.line), [1, 2, 3, 5]);

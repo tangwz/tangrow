@@ -1645,6 +1645,25 @@ async function organizingPlugin(t: import('node:test').TestContext, omit: string
   return { plugin, app, prompts, previews, reply: (value: unknown) => { reply = value; } };
 }
 
+test('captures excluded from AI do not use up the weekly review\'s capture limit', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t);
+  const inbox = plugin.settings.inboxFolder;
+  const now = Date.now();
+  const stamp = (at: number) => new Date(at).toISOString();
+  for (let index = 1; index <= 22; index++) {
+    const file = app.vault.seedFile(`${inbox}/Quiet ${index}.md`, `---\ntangrow_kind: capture\ntangrow_ai: false\ncreated: ${stamp(now - index * 1000)}\n---\nPrivate ${index}.\n`);
+    file.stat.ctime = now - index * 1000;
+    app.metadataCache.trigger('changed', file);
+  }
+  const older = app.vault.seedFile(`${inbox}/Seeds.md`, `---\ntangrow_kind: capture\ncreated: ${stamp(now - 60_000)}\n---\nOrder bean seeds.\n`);
+  older.stat.ctime = now - 60_000;
+  app.metadataCache.trigger('changed', older);
+  reply({ review: '- Ordered seeds.', reason: 'From the captures.', confidence: 'high' });
+  await plugin.organize('weekly-review', null);
+  assert.ok(prompts[0]!.user.includes('Order bean seeds.'), 'the capture that can be sent is still sent');
+  assert.ok(!prompts[0]!.user.includes('Private 1.'));
+});
+
 test('the weekly review proposes to create a missing weekly note and never sends task lines of an unchecked note', async (t) => {
   const { plugin, app, prompts, reply } = await organizingPlugin(t, ['Notes/Errands.md']);
   const overview = plugin.settings.taskOverviewPath;
