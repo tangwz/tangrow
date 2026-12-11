@@ -51,6 +51,12 @@ export interface Settings extends ReportPreferences {
   prepareDailyReview: boolean;
   /** Tag (without #) that sends a task to Later. Only recognition depends on it; tasks are never rewritten. */
   laterTag: string;
+  /** Skip the send preview for tasks whose preview was shown once (docs/AI-ENGINE.md 9.1). */
+  engineTrustedRuns: boolean;
+  /** Organizing tasks whose send preview has been shown and confirmed at least once. */
+  enginePreviewedTasks: string[];
+  /** Folders never sent to the model; notes there go by title only, like `tangrow_ai: false`. */
+  aiExcludedFolders: string[];
   /** Accept `obsidian://tangrow-capture` requests. Off by default because any page or app can open the URI. */
   externalCapture: boolean;
   /** Used only when the host has no secret storage. */
@@ -88,6 +94,9 @@ export const DEFAULT_SETTINGS: Settings = {
   showComingSoon: true,
   prepareDailyReview: false,
   laterTag: '以后',
+  engineTrustedRuns: false,
+  enginePreviewedTasks: [],
+  aiExcludedFolders: [],
   externalCapture: false,
   aiApiKey: '',
   aiProviderKeys: {},
@@ -207,7 +216,10 @@ export interface SidebarHost {
   engine: import('./engine/runtime').EngineRuntime;
   engineHost: Pick<import('./engine/types').EngineHost, 'read' | 'split'>;
   openEngineReview(proposalId?: string): Promise<void>;
-  suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
+  /** Runs PARA filing or card distilling on one capture; resolves true once the model was asked. */
+  runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean>;
+  startFollowUp(proposalId: string, path: string): Promise<void>;
+  suggestCapture(text: string, signal?: AbortSignal, sourcePath?: string): Promise<CaptureSuggestion>;
   agentStatus(): AgentStatus;
   agentBusy(): boolean;
   agentRun(): WorkflowRun | null;

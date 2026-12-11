@@ -126,7 +126,7 @@
   "Installed {created} skills. Type / in Claudian to use them.": "已安装 {created} 个技能，在 Claudian 中输入 / 即可使用。",
   "AI suggestions": "AI 建议设置",
   "Creates AGENTS.md in the companion folder: a plain description of your folders and Tangrow properties for Claudian and other agents. An existing file is opened, not overwritten.": "在补充目录中创建 AGENTS.md：向 Claudian 等代理说明你的目录和 Tangrow 属性。已有文件只会打开，不会覆盖。",
-  "Off by default. When on, quick add and capture processing send the text you are sorting to the model service you choose, with your own key, and only when you press an AI button. Vault workflows run in Claudian and do not use this key.": "默认关闭。开启后，只有在你点击 AI 按钮时，快速新建和速记处理才会把正在整理的内容用你自己的密钥发送到所选的模型服务商。笔记库工作流在 Claudian 中运行，不使用这个密钥。",
+  "Off by default. When on, quick add, capture processing and organizing tasks send the text you are sorting to the model service you choose, with your own key, and only when you press an AI button. Organizing tasks show what they send first. Claudian workflows do not use this key.": "默认关闭。开启后，只有在你点击 AI 按钮时，快速新建、速记处理和整理任务才会把正在整理的内容用你自己的密钥发送到所选的模型服务商。整理任务会先展示要发送的内容。Claudian 工作流不使用这个密钥。",
   "Add the API key for this model service in Tangrow settings first.": "请先在 Tangrow 设置中填写该模型服务商的 API 密钥。",
   "Choose a model in Tangrow settings first.": "请先在 Tangrow 设置中选择模型。",
   "Enter the address of the model service in Tangrow settings first.": "请先在 Tangrow 设置中填写模型服务的地址。",

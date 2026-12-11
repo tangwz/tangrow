@@ -5,6 +5,7 @@ import { UNDO_WINDOW_MS } from './apply';
 import { readChangeSetRecord } from './record';
 import { readChange } from './validate';
 import type { ProviderUsage } from './providers/types';
+import type { ChangeHint, FollowUp } from './registry';
 import type { ChangeSetRecord, ContextSource, DropReason, DroppedChange, Proposal } from './types';
 
 export const ENGINE_RUNS_VERSION = 1;
@@ -21,6 +22,10 @@ export interface StoredProposal {
   usage: ProviderUsage | null;
   /** Today's Journal at run time; appends there are low risk. */
   todayJournal?: string;
+  /** Review hints per change id (e.g. possible duplicates); display only. */
+  hints?: Record<string, ChangeHint>;
+  /** Other tasks the run suggests starting (e.g. distill a capture); the proposal stays while any are left. */
+  followUps?: FollowUp[];
 }
 
 export interface StoredChangeSet {
@@ -95,13 +100,43 @@ function readSources(value: unknown): ContextSource[] | null {
   return sources;
 }
 
+function readHints(value: unknown): Record<string, ChangeHint> {
+  const hints: Record<string, ChangeHint> = {};
+  if (!isRecord(value)) return hints;
+  for (const [id, hint] of Object.entries(value)) {
+    if (!isRecord(hint)) continue;
+    const list = (value: unknown): string[] => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string' && entry !== '') : [];
+    const duplicateOf = list(hint.duplicateOf);
+    const needs = list(hint.needs);
+    if (duplicateOf.length || needs.length) hints[id] = { ...(duplicateOf.length ? { duplicateOf } : {}), ...(needs.length ? { needs } : {}) };
+  }
+  return hints;
+}
+
+function readFollowUps(value: unknown): FollowUp[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => isRecord(entry) && entry.task === 'distill-cards' && typeof entry.path === 'string' && entry.path
+    && typeof entry.reason === 'string' ? [{ task: entry.task, path: entry.path, reason: entry.reason }] : []);
+}
+
 function readStoredProposal(value: unknown): StoredProposal | null {
   if (!isRecord(value)) return null;
   const proposal = readProposal(value.proposal);
   const sources = readSources(value.sources);
   if (!proposal || !sources) return null;
   const usage = isRecord(value.usage) ? { input: count(value.usage.input), output: count(value.usage.output) } : null;
-  return { proposal, sources, usage, ...(typeof value.todayJournal === 'string' ? { todayJournal: value.todayJournal } : {}) };
+  const hints = readHints(value.hints);
+  const followUps = readFollowUps(value.followUps);
+  if (!proposal.changes.length && !followUps.length) return null;
+  return {
+    proposal, sources, usage, ...(typeof value.todayJournal === 'string' ? { todayJournal: value.todayJournal } : {}),
+    ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {})
+  };
+}
+
+/** A proposal stays while it has changes to confirm or follow-up tasks to start. */
+export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUps'>): boolean {
+  return stored.proposal.changes.length > 0 || (stored.followUps?.length ?? 0) > 0;
 }
 
 function readStoredChangeSet(value: unknown): StoredChangeSet | null {
@@ -181,7 +216,8 @@ export function compactRecord(record: ChangeSetRecord): ChangeSetRecord {
 /** What stays in a proposal once part of it is fixed into a change set: every change that was not selected. */
 export function remainingProposal(stored: StoredProposal, applied: ReadonlySet<string>): StoredProposal | null {
   const left = stored.proposal.changes.filter((change) => !applied.has(change.id));
-  return left.length ? { ...stored, proposal: { ...stored.proposal, changes: left } } : null;
+  const next = { ...stored, proposal: { ...stored.proposal, changes: left } };
+  return proposalOpen(next) ? next : null;
 }
 
 /**
@@ -199,8 +235,21 @@ export function settleProposal(stored: StoredProposal, record: ChangeSetRecord):
   for (const [path, revision] of Object.entries(record.chain)) {
     if (revision !== null && !record.broken.includes(path)) revisions[path] = revision;
   }
+  // Companions from hints (a receipt needing its task) follow the same rule: one written in this change set is
+  // satisfied, one that ran without finishing takes the change out.
+  const ran = new Set(record.changes.map((change) => change.id));
+  const hints: Record<string, ChangeHint> = {};
+  const unmet = new Set<string>();
+  for (const [id, hint] of Object.entries(stored.hints ?? {})) {
+    const needs = (hint.needs ?? []).filter((need) => !(ran.has(need) && record.items[need]?.status === 'done'));
+    if ((hint.needs ?? []).some((need) => ran.has(need) && record.items[need]?.status !== 'done')) unmet.add(id);
+    const next: ChangeHint = { ...hint };
+    if (needs.length) next.needs = needs; else delete next.needs;
+    if (next.duplicateOf?.length || next.needs?.length) hints[id] = next;
+  }
   let changes = stored.proposal.changes.flatMap((change) => {
     const requires = change.requires ?? [];
+    if (unmet.has(change.id)) return [];
     if (requires.some((id) => created.has(id) && !createdOk(id))) return [];
     const left = requires.filter((id) => !created.has(id));
     const next = { ...change };
@@ -215,7 +264,18 @@ export function settleProposal(stored: StoredProposal, record: ChangeSetRecord):
     changed = kept.length !== changes.length;
     changes = kept;
   }
-  return changes.length ? { ...stored, proposal: { ...stored.proposal, changes, revisions } } : null;
+  // Hint companions still pending must stay in the proposal; otherwise the change cannot run any more.
+  for (let changed = true; changed;) {
+    const ids = new Set(changes.map((change) => change.id));
+    const kept = changes.filter((change) => (hints[change.id]?.needs ?? []).every((id) => ids.has(id)));
+    changed = kept.length !== changes.length;
+    changes = kept;
+  }
+  const left = new Set(changes.map((change) => change.id));
+  for (const id of Object.keys(hints)) if (!left.has(id)) delete hints[id];
+  const { hints: _old, ...rest } = stored;
+  const next: StoredProposal = { ...rest, ...(Object.keys(hints).length ? { hints } : {}), proposal: { ...stored.proposal, changes, revisions } };
+  return proposalOpen(next) ? next : null;
 }
 
 export function addUsage(runs: EngineRuns, usage: ProviderUsage, now: number): void {
