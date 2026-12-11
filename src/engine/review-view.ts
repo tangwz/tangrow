@@ -59,7 +59,8 @@ const DROP_LABELS: Record<DropReason, string> = {
   'duplicate-target': 'Duplicate new note target',
   'source-outside-context': 'Source is outside the proposal scope',
   'link-outside-context': 'Link is outside the proposal scope',
-  'duplicate-id': 'Duplicate change ID'
+  'duplicate-id': 'Duplicate change ID',
+  'multiple-captures': 'One task filed from several captures'
 };
 
 export const PAUSE_LABELS: Record<PauseReason, string> = {

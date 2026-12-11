@@ -108,7 +108,9 @@ export interface Proposal {
 export interface DroppedChange { id: string; kind: string; reason: DropReason }
 export type DropReason =
   | 'malformed' | 'kind-not-allowed' | 'property-not-allowed' | 'target-outside-context' | 'create-outside-folder'
-  | 'create-exists' | 'duplicate-target' | 'source-outside-context' | 'link-outside-context' | 'duplicate-id';
+  | 'create-exists' | 'duplicate-target' | 'source-outside-context' | 'link-outside-context' | 'duplicate-id'
+  /** An external task filed from more than one capture: a task line can name only one capture as its source. */
+  | 'multiple-captures';
 
 export type ItemStatus = 'pending' | 'writing' | 'done' | 'paused';
 export type UndoStatus = 'pending' | 'writing' | 'done' | 'skipped';
