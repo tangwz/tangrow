@@ -93,7 +93,7 @@ export class ExternalInbox {
         if (runtime.knowsExternal(key)) continue;
         const validated = await this.deps.validate(raw);
         if (!current()) return;
-        await runtime.importExternal({ key, digest, path, submissionId, scope: fingerprint }, validated.proposal, validated.sources);
+        await runtime.importExternal({ key, digest, path, submissionId, scope: fingerprint }, validated.proposal, validated.sources, validated.hints);
       } catch (error) { this.deps.onError?.(error); }
     }
     for (const submission of runtime.externalForArchive()) {

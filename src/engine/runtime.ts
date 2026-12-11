@@ -267,11 +267,12 @@ export class EngineRuntime {
   }
 
   /** Stores locally validated changes and their inbox identity together, before any archival or vault writes. */
-  importExternal(input: NewExternalSubmission, proposal: StoredProposal['proposal'], sources: StoredProposal['sources']): Promise<boolean> {
+  importExternal(input: NewExternalSubmission, proposal: StoredProposal['proposal'], sources: StoredProposal['sources'],
+    hints?: StoredProposal['hints']): Promise<boolean> {
     if (this.knowsExternal(input.key)) return Promise.resolve(false);
     return this.exclusive(async () => {
       if (this.knowsExternal(input.key) || input.scope !== this.deps.externalScope?.()) return false;
-      const stored: StoredProposal = { proposal: clone(proposal), sources: clone(sources), usage: null };
+      const stored: StoredProposal = { proposal: clone(proposal), sources: clone(sources), usage: null, ...(hints ? { hints: clone(hints) } : {}) };
       if (proposal.source !== 'external' || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
         || this.runs.changeSets.some((entry) => entry.proposalId === proposal.id)) return false;
       const previous = this.runs.external;
