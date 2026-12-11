@@ -186,7 +186,10 @@ export class TangrowTasks extends ItemView {
     const root = this.contentEl;
     // A popout window has its own HTMLElement constructor, so check containment rather than instanceof.
     const active = root.ownerDocument.activeElement;
-    const focused = active && root.contains(active) ? active.closest<HTMLElement>('[data-task-key]')?.dataset.taskKey ?? null : null;
+    // A detail panel sits beside its row, so it carries the row's key too; its focused control is found again by label.
+    const anchor = active && root.contains(active) ? active.closest<HTMLElement>('[data-task-key], [data-detail-key]') : null;
+    const focused = anchor ? anchor.dataset.taskKey ?? anchor.dataset.detailKey ?? null : null;
+    const control = anchor?.dataset.detailKey !== undefined && active ? controlName(active) : null;
     if (focused) this.focusKey = focused;
     const scroll = root.querySelector('.tangrow-tasks-main')?.scrollTop ?? 0;
     this.suggest?.dispose();
@@ -221,7 +224,13 @@ export class TangrowTasks extends ItemView {
     const rows = Array.from(listEl.querySelectorAll<HTMLElement>('[data-task-key]'));
     const target = rows.find((row) => row.dataset.taskKey === this.focusKey) ?? rows[0];
     if (target) target.tabIndex = 0;
-    if (focused && target) target.focus({ preventScroll: true });
+    if (focused && target) {
+      const detail = control && target.dataset.taskKey === focused
+        ? Array.from(listEl.querySelectorAll<HTMLElement>('[data-detail-key]')).find((panel) => panel.dataset.detailKey === focused)
+        : undefined;
+      const same = detail ? Array.from(detail.querySelectorAll<HTMLElement>('button, input, select')).find((el) => controlName(el) === control) : undefined;
+      (same ?? target).focus({ preventScroll: true });
+    }
   }
 
   private renderReadOnly(root: HTMLElement): void {
@@ -417,6 +426,7 @@ export class TangrowTasks extends ItemView {
 
   private renderDetail(parent: HTMLElement, item: TaskItem, done: boolean, today: Date): void {
     const detail = parent.createDiv({ cls: 'tangrow-tasks-detail' });
+    detail.dataset.detailKey = item.key;
     const writable = this.canWrite() && !item.pending && !done;
     const field = (label: string) => {
       const row = detail.createDiv({ cls: 'tangrow-tasks-field' });
@@ -567,4 +577,9 @@ export class TangrowTasks extends ItemView {
       if (laterTag) void this.write(item, { kind: 'tag', tag: laterTag, present: !isLater(item, laterTag) });
     }
   }
+}
+
+/** How a detail control is recognised across a re-render: its accessible label, else its text. */
+function controlName(el: Element): string | null {
+  return el.getAttribute('aria-label') ?? (el.textContent?.trim() || null);
 }
