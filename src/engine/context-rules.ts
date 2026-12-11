@@ -204,7 +204,7 @@ const TASK_BLOCK_LIMIT = 30;
 /**
  * Today's and yesterday's Journal in full, today's captures in full, other pending captures, the review queue and
  * recent unconnected cards as excerpts, and due tasks as a data block. Nothing is required: the budget trims by
- * priority, and an empty day is reported as `empty`.
+ * priority, due tasks alone are enough to review, and a day with neither notes nor due tasks is reported as `empty`.
  */
 export async function dailyReviewContext(input: DailyReviewInput, deps: ContextDeps): Promise<ContextSelection> {
   const journal = normalizePath(input.journal.path);
@@ -235,6 +235,7 @@ export async function dailyReviewContext(input: DailyReviewInput, deps: ContextD
     createFolders: !input.journal.exists && folder ? [folder] : [],
     notes,
     targets: input.journal.exists ? [{ path: journal, role: 'today-journal' }] : [],
+    blocksSuffice: true,
     blocks: tasks.length ? [{ id: 'tasks', label: 'Open tasks due today or overdue', text: `${tasks.join('\n')}${due.length > tasks.length ? `\n- … ${due.length - tasks.length} more` : ''}` }] : []
   }, deps);
 }
