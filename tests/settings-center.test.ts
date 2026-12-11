@@ -1389,7 +1389,7 @@ test('local agents appear only where available, show their status, and hide the 
   navigate('AI');
   const agent = (id: string) => row('aiProvider').descendants().find((element) => element.getAttribute('data-agent') === id)!;
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(agent('claude-code').children[1]!.textContent, 'Ready · Claude subscription · v2.1.335');
+  assert.equal(agent('claude-code').children[1]!.textContent, 'Available · Claude subscription · v2.1.335');
   assert.equal(agent('codex').children[1]!.textContent, 'Not installed');
   assert.equal(row('aiApiKey').hidden, false);
   await agent('claude-code').onclick?.();

@@ -281,7 +281,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
           if (!label) continue;
           label.textContent = status.state === 'missing' ? t('Not installed')
             : status.state === 'signed-out' ? t('Not signed in · run it in a terminal to sign in')
-            : [t('Ready'), status.method ? t(kit.methods[status.method] ?? status.method) : '', status.outdated ? t('update recommended') : `v${status.version}`].filter(Boolean).join(' · ');
+            : [t('Available'), status.method ? t(kit.methods[status.method] ?? status.method) : '', status.outdated ? t('update recommended') : `v${status.version}`].filter(Boolean).join(' · ');
           label.dataset.state = status.state;
         }
       }).catch(() => {
@@ -405,6 +405,33 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       toggle('knowledgeEnabled', () => plugin.settings.knowledgeEnabled, (enabled) => plugin.updateKnowledgeEnabled(enabled));
       integer('focusMinutes', 240, () => plugin.settings.focusMinutes, (focusMinutes) => plugin.saveSettings({ focusMinutes }));
       toggle('wideByDefault', () => plugin.settings.wideByDefault, (wideByDefault) => plugin.saveSettings({ wideByDefault }));
+      {
+        const row = addRow('laterTag');
+        const control = text(row, plugin.settings.laterTag);
+        control.maxLength = 80;
+        const error = row.infoEl.createDiv({ cls: 'tangrow-settings-error', attr: { role: 'status', id: 'tangrow-settings-laterTag-error' } });
+        control.setAttribute('aria-describedby', error.id);
+        error.hidden = true;
+        // Existing tasks keep their tag; the new name only changes which tag the task view reads as Later.
+        control.onchange = async () => {
+          if (!canEdit()) { control.value = plugin.settings.laterTag; return; }
+          const value = control.value.trim().replace(/^#/, '');
+          if (value === plugin.settings.laterTag) { error.hidden = true; return; }
+          control.disabled = true;
+          try {
+            await plugin.updateLaterTag(value);
+            error.hidden = true;
+            control.setAttribute('aria-invalid', 'false');
+          } catch (failure) {
+            error.hidden = false;
+            error.textContent = plugin.error(failure);
+            control.setAttribute('aria-invalid', 'true');
+          } finally {
+            control.disabled = false;
+            if (error.hidden) control.value = plugin.settings.laterTag;
+          }
+        };
+      }
       toggle('externalCapture', () => plugin.settings.externalCapture, (externalCapture) => plugin.saveSettings({ externalCapture }));
       renderShortcutSteps(rows.text(fields, 'externalCaptureSteps', 'div'), plugin);
       break;
