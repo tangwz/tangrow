@@ -91,7 +91,7 @@ export type DropReason =
 
 export type ItemStatus = 'pending' | 'writing' | 'done' | 'paused';
 export type UndoStatus = 'pending' | 'writing' | 'done' | 'skipped';
-export type PauseReason = 'conflict' | 'dependency' | 'missing' | 'chain-broken' | 'unsupported' | 'error';
+export type PauseReason = 'conflict' | 'source-changed' | 'dependency' | 'missing' | 'chain-broken' | 'unsupported' | 'error';
 
 export interface ItemState {
   status: ItemStatus;
@@ -106,6 +106,10 @@ export interface ItemState {
   previous?: { absent: true } | { value: unknown };
   /** The target had no properties block before this item; undo removes the block again if it ends up empty. */
   bare?: true;
+  /** Entries a list merge added (absent before), removed one by one on undo so later additions stay. */
+  added?: unknown[];
+  /** Order in which items finished writing; undo runs in reverse of it. */
+  seq?: number;
   /** Fixed Markdown fragment for body changes, rendered when the change set was confirmed. */
   fragment?: string;
   /** Exact text inserted into the body for undo. */
@@ -129,6 +133,8 @@ export interface ChangeSetRecord {
   chain: Record<string, string | null>;
   /** Files whose revision chain was broken during recovery. */
   broken: string[];
+  /** Revisions of every source the changes are based on, fixed at context selection. */
+  sources: Record<string, string | null>;
 }
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
@@ -138,9 +144,17 @@ export interface EngineHost {
   create(path: string, content: string): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
   replace(path: string, expected: string, next: string): Promise<boolean>;
-  processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void): Promise<void>;
-  /** Move to the vault trash (`.trash`), never a permanent delete. */
-  trash(path: string): Promise<void>;
+  /**
+   * Update properties through the host's properties API in one atomic step. When `unchanged` is given, the update
+   * runs only if it holds for the note's content at that moment (unsaved editor text included); returns false,
+   * writing nothing, when it does not.
+   */
+  processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void, unchanged?: (content: string) => boolean): Promise<boolean>;
+  /**
+   * Move to the vault trash (`.trash`), never a permanent delete, only if the file's content still equals
+   * `expected` at that moment. Returns false (and leaves the file) when it changed.
+   */
+  trash(path: string, expected: string): Promise<boolean>;
   split(content: string): { fields: Record<string, unknown> | null; body: string };
   serialize(fields: Record<string, unknown>, body: string): string;
   saveRecord(record: ChangeSetRecord): Promise<void>;

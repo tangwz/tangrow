@@ -2,7 +2,9 @@
 // every change must be whitelisted for the task and point only at context files or notes created by the same proposal.
 
 import { CHANGE_KINDS, type Change, type ChangeKind, type Confidence, type ContextPlan, type DropReason, type DroppedChange } from './types';
-import type { CardRelation } from '../knowledge-index';
+import { CONNECTION_HEADINGS, type CardRelation } from '../knowledge-index';
+import { leavesBlockOpen } from './markdown-edit';
+import { destinationAt, readMarkdownLinkTarget } from '../markdown-links';
 
 export interface ValidationHost {
   exists(path: string): boolean;
@@ -17,10 +19,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 function text(value: unknown): value is string { return typeof value === 'string'; }
+/** Names that would not become plain own keys of the record's item and revision maps. */
+const RESERVED_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+/** Ids end up inside Markdown comments, file properties and record keys, so they are plain tokens. */
+export function isSafeId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(value) && !RESERVED_IDS.has(value);
+}
 function nonEmpty(value: unknown): value is string { return typeof value === 'string' && value.trim() !== ''; }
 
 export function normalizePath(path: string): string {
   return path.replace(/\\/gu, '/').replace(/\/{2,}/gu, '/').replace(/^\/+|\/+$/gu, '');
+}
+
+/** Resolves `./x` and `../x` against the folder of `from`; null when the link is not relative or escapes the vault. */
+function resolveRelative(from: string, linkpath: string): string | null {
+  if (!/^\.\.?\//u.test(linkpath)) return null;
+  const parts = from.split('/').slice(0, -1);
+  for (const segment of linkpath.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') { if (!parts.length) return null; parts.pop(); }
+    else parts.push(segment);
+  }
+  return parts.join('/');
 }
 
 function insideFolder(path: string, folder: string): boolean {
@@ -37,14 +57,30 @@ function heading(value: unknown): value is string {
   return nonEmpty(value) && value.length <= 120 && !/[\n\r[\]()<>!`|#*_]/u.test(value);
 }
 
+/** A connection destination is exactly one note link (wikilink or relative Markdown link): not plain text, an embed or a URL. */
+function noteLink(value: unknown): value is string {
+  if (!nonEmpty(value) || /[\r\n]/u.test(value)) return false;
+  const link = value.trim();
+  return !link.startsWith('!') && readMarkdownLinkTarget(link) !== null && linkPaths(link).length === 1;
+}
+
+/** List merges add the given entries; null or empty entries would be written but could not be told apart on undo. */
+function mergeable(value: unknown): boolean {
+  const entries = Array.isArray(value) ? value : [value];
+  return entries.length > 0 && entries.every((entry) => entry !== null && entry !== undefined);
+}
+
+/** Text written into an existing note must not leave a code fence or comment open over the rest of that note. */
+function closed(value: string): boolean { return !leavesBlockOpen(value); }
+
 /** Shape check: turns model-mapped values into typed changes or null. */
 export function readChange(value: unknown): Change | null {
-  if (!isRecord(value) || !nonEmpty(value.id) || !nonEmpty(value.target) || !text(value.reason)) return null;
+  if (!isRecord(value) || !isSafeId(value.id) || !nonEmpty(value.target) || !text(value.reason)) return null;
   if (!(CHANGE_KINDS as readonly unknown[]).includes(value.kind)) return null;
   if (!Array.isArray(value.sources) || !value.sources.every(nonEmpty)) return null;
   const confidence = CONFIDENCE.includes(value.confidence as Confidence) ? value.confidence as Confidence : 'low';
-  if (value.dependsOn !== undefined && !nonEmpty(value.dependsOn)) return null;
-  if (value.requires !== undefined && !(Array.isArray(value.requires) && value.requires.every(nonEmpty))) return null;
+  if (value.dependsOn !== undefined && !isSafeId(value.dependsOn)) return null;
+  if (value.requires !== undefined && !(Array.isArray(value.requires) && value.requires.every(isSafeId))) return null;
   const requires = [...new Set([...(value.requires as string[] | undefined ?? []), ...(value.dependsOn ? [value.dependsOn] : [])])];
   const base = {
     id: value.id, target: normalizePath(value.target), reason: value.reason, sources: value.sources.map(normalizePath),
@@ -52,38 +88,55 @@ export function readChange(value: unknown): Change | null {
   };
   switch (value.kind as ChangeKind) {
     case 'create-note':
-      return nonEmpty(value.objectId) && isRecord(value.fields) && text(value.body)
+      return isSafeId(value.objectId) && isRecord(value.fields) && text(value.body)
         ? { ...base, kind: 'create-note', objectId: value.objectId, fields: value.fields, body: value.body } : null;
     case 'append-section':
-      return heading(value.heading) && nonEmpty(value.text) ? { ...base, kind: 'append-section', heading: value.heading.trim(), text: value.text } : null;
+      return heading(value.heading) && nonEmpty(value.text) && closed(value.text)
+        ? { ...base, kind: 'append-section', heading: value.heading.trim(), text: value.text } : null;
     case 'add-connection':
-      return heading(value.heading) && nonEmpty(value.link) && !value.link.includes('\n') && RELATIONS.includes(value.relation as CardRelation) && text(value.note)
-        ? { ...base, kind: 'add-connection', heading: value.heading.trim(), link: value.link, relation: value.relation as CardRelation, note: value.note } : null;
+      // Only sections the knowledge index reads relations from, so the relation and reason are not lost.
+      return heading(value.heading) && CONNECTION_HEADINGS.has(value.heading.trim().toLowerCase()) && noteLink(value.link)
+        && RELATIONS.includes(value.relation as CardRelation) && text(value.note) && closed(value.note)
+        ? { ...base, kind: 'add-connection', heading: value.heading.trim(), link: value.link.trim(), relation: value.relation as CardRelation, note: value.note } : null;
     case 'add-task':
-      return nonEmpty(value.text) && !value.text.includes('\n') ? { ...base, kind: 'add-task', text: value.text } : null;
+      return nonEmpty(value.text) && !value.text.includes('\n') && closed(value.text) ? { ...base, kind: 'add-task', text: value.text } : null;
     case 'update-managed-block':
-      return text(value.content) ? { ...base, kind: 'update-managed-block', content: value.content } : null;
+      return text(value.content) && closed(value.content) ? { ...base, kind: 'update-managed-block', content: value.content } : null;
     case 'set-property':
-      return text(value.key) && value.value !== undefined
+      return text(value.key) && value.value !== undefined && (value.merge !== true || mergeable(value.value))
         ? { ...base, kind: 'set-property', key: value.key as `tangrow_${string}`, value: value.value, ...(value.merge === true ? { merge: true } : {}) } : null;
     case 'mark-processed':
       return nonEmpty(value.at) && !Number.isNaN(Date.parse(value.at)) ? { ...base, kind: 'mark-processed', at: value.at } : null;
   }
 }
 
-/** Link paths written in a piece of Markdown: wikilinks and relative Markdown links. */
+/** Block-container markers that may precede a line's content: quotes and list items, nested in any order. */
+const CONTAINERS = String.raw`(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*`;
+/** `[label]:` at the start of a line (labels may span lines; `[^1]:` footnotes are not links), up to where the destination may start. */
+const REFERENCE_LABEL = new RegExp(String.raw`^${CONTAINERS}\[(?!\^)(?:\\.|[^\[\]\\]){1,999}\]:[ \t]*(?:\r?\n${CONTAINERS})?`, 'gmu');
+
+/**
+ * Link paths written in a piece of Markdown: wikilinks, inline Markdown links and reference definitions.
+ * Validation drops a change whose links do not resolve inside the context, so this errs on the side of reading
+ * too much: destinations are read wherever `](` or a line-start `[label]:` appears (code blocks included), and
+ * titles or other text after a destination are not checked.
+ */
 export function linkPaths(markdown: string): string[] {
   const found: string[] = [];
   for (const match of markdown.matchAll(/!?\[\[([^\]|#^]*)(?:[#^][^\]|]*)?(?:\|[^\]]*)?\]\]/gu)) {
     if (match[1]?.trim()) found.push(match[1].trim());
   }
-  for (const match of markdown.matchAll(/!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/gu)) {
-    const target = match[1] ?? '';
-    if (!target || /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(target)) continue;
+  const read = (offset: number): void => {
+    const range = destinationAt(markdown, offset);
+    if (!range) return;
+    const target = markdown.slice(range.start, range.end).replace(/\\([!-/:-@[-`{-~])/gu, '$1').trim();
+    if (!target || /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(target)) return;
     let decoded = target;
     try { decoded = decodeURIComponent(target); } catch { /* keep raw */ }
     found.push(decoded.split('#')[0]!);
-  }
+  };
+  for (const match of markdown.matchAll(/\]\(/gu)) read(match.index + match[0].length);
+  for (const match of markdown.matchAll(REFERENCE_LABEL)) read(match.index + match[0].length);
   return found;
 }
 
@@ -105,7 +158,7 @@ export function validateChanges(raw: readonly unknown[], plan: ContextPlan, host
   const dropped: DroppedChange[] = [];
   const drop = (value: unknown, reason: DropReason): void => {
     const record = isRecord(value) ? value : {};
-    dropped.push({ id: text(record.id) ? record.id : '', kind: text(record.kind) ? record.kind : '', reason });
+    dropped.push({ id: isSafeId(record.id) ? record.id : '', kind: typeof record.kind === 'string' && (CHANGE_KINDS as readonly string[]).includes(record.kind) ? record.kind : '', reason });
   };
   const sourcePaths = new Set(plan.sources.map((source) => normalizePath(source.path)));
   const contextPaths = new Set([...sourcePaths, ...plan.targets.map((target) => normalizePath(target.path))]);
@@ -165,10 +218,12 @@ export function validateChanges(raw: readonly unknown[], plan: ContextPlan, host
         const path = normalizePath(resolved);
         return contextPaths.has(path) ? '' : creatorOf.get(path) ?? null;
       }
-      const wanted = normalizePath(linkpath).replace(/\.md$/u, '').toLowerCase();
+      const bareOf = (path: string): string => path.replace(/\.md$/u, '').toLowerCase();
+      const wanted = bareOf(normalizePath(linkpath));
+      const relative = resolveRelative(from, linkpath);
       for (const path of createdPaths) {
-        const bare = path.replace(/\.md$/u, '').toLowerCase();
-        if (bare === wanted || bare.endsWith(`/${wanted}`)) return creatorOf.get(path)!;
+        const bare = bareOf(path);
+        if (bare === wanted || bare.endsWith(`/${wanted}`) || (relative !== null && bare === bareOf(relative))) return creatorOf.get(path)!;
       }
       return null;
     };

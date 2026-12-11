@@ -3,13 +3,15 @@
 // resumes from fixed content without calling the model again.
 
 import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment, removeInserted } from './markdown-edit';
+import { CONNECTION_HEADINGS } from '../knowledge-index';
 import { revisionOf, revisionOfParts } from './revision';
 import { closeSelection } from './risk';
+import { isSafeId } from './validate';
 import type { Change, ChangeKind, ChangeSetRecord, EngineHost, ItemState, PauseReason, Proposal } from './types';
 
 export const MAX_CREATED_PER_APPLY = 8;
 export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-const CONNECTION_ALIASES = ['connection', 'connections', '关联', '观点连接'];
+const CONNECTION_ALIASES = [...CONNECTION_HEADINGS];
 
 const ORDER: Record<ChangeKind, number> = {
   'create-note': 0, 'append-section': 1, 'add-connection': 1, 'add-task': 1,
@@ -17,7 +19,7 @@ const ORDER: Record<ChangeKind, number> = {
 };
 
 export class ChangeSetError extends Error {
-  constructor(readonly code: 'too-many-created' | 'nothing-selected' | 'unknown-revision') {
+  constructor(readonly code: 'too-many-created' | 'nothing-selected' | 'unknown-revision' | 'invalid-id') {
     super(code);
     this.name = 'ChangeSetError';
   }
@@ -39,6 +41,7 @@ function same(left: unknown, right: unknown): boolean {
 export function prepareChangeSet(
   proposal: Proposal, selected: ReadonlySet<string>, options: { id: string; now: string; locale: 'zh-CN' | 'en' }
 ): ChangeSetRecord {
+  if (!isSafeId(options.id)) throw new ChangeSetError('invalid-id');
   const closed = closeSelection(proposal.changes, selected);
   const changes = proposal.changes.filter((change) => closed.has(change.id))
     .map((change, index) => ({ change: clone(change), index }))
@@ -48,6 +51,7 @@ export function prepareChangeSet(
   if (changes.filter((change) => change.kind === 'create-note').length > MAX_CREATED_PER_APPLY) throw new ChangeSetError('too-many-created');
 
   const chain: Record<string, string | null> = {};
+  const sources: Record<string, string | null> = {};
   const items: Record<string, ItemState> = {};
   for (const change of changes) {
     if (change.kind === 'create-note') {
@@ -57,15 +61,19 @@ export function prepareChangeSet(
       if (!(change.target in proposal.revisions) && !change.dependsOn) throw new ChangeSetError('unknown-revision');
       chain[change.target] = change.dependsOn ? null : proposal.revisions[change.target] ?? null;
     }
+    for (const source of change.sources) {
+      if (!(source in proposal.revisions)) throw new ChangeSetError('unknown-revision');
+      sources[source] = proposal.revisions[source] ?? null;
+    }
     const item: ItemState = { status: 'pending' };
-    if (change.kind === 'append-section') item.fragment = markedFragment(change.text, markerId(options.id, change.id));
+    if (change.kind === 'append-section') item.fragment = markedFragment(change.text, markerId(options.id, change.id), true);
     if (change.kind === 'add-connection') item.fragment = markedFragment(connectionLine(change, options.locale), markerId(options.id, change.id));
     if (change.kind === 'add-task') item.fragment = markedFragment(`- [ ] ${change.text}`, markerId(options.id, change.id));
     items[change.id] = item;
   }
   return {
     version: 1, id: options.id, taskId: proposal.taskId, taskVersion: proposal.taskVersion, appliedAt: options.now,
-    state: 'applying', changes, items, chain, broken: []
+    state: 'applying', changes, items, chain, broken: [], sources
   };
 }
 
@@ -74,6 +82,7 @@ interface WritePlan {
   run(): Promise<void>;
   previous?: ItemState['previous'];
   bare?: true;
+  added?: unknown[];
   inserted?: string;
 }
 
@@ -95,10 +104,15 @@ function matchesPrevious(fields: Record<string, unknown>, key: string, previous:
   return 'absent' in previous ? !(key in fields) : same(fields[key], previous.value);
 }
 
+function asList(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
+}
+
 function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown {
   if (!merge) return clone(value);
   const list = Array.isArray(existing) ? clone(existing) : existing === undefined || existing === null ? [] : [clone(existing)];
-  for (const entry of Array.isArray(value) ? value : [value]) if (!list.some((item) => same(item, entry))) list.push(clone(entry));
+  // Same normalization as the undo record (`asList`), so every written entry is one undo can remove.
+  for (const entry of asList(value)) if (!list.some((item) => same(item, entry))) list.push(clone(entry));
   return list;
 }
 
@@ -114,14 +128,23 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
     const { body, fields } = bodyOf(host, current);
     const next = { ...(fields ?? {}) };
     const previous: ItemState['previous'] = property.key in next ? { value: clone(next[property.key]) } : { absent: true };
+    const before = asList(next[property.key]);
+    const added = property.merge
+      ? asList(property.value).filter((entry, index, all) => !before.some((item) => same(item, entry)) && all.findIndex((other) => same(other, entry)) === index).map(clone)
+      : undefined;
     next[property.key] = mergedValue(next[property.key], property.value, property.merge);
+    const planned = revisionOf(host, current);
     return {
-      predicted: revisionOfParts(next, body, current), previous, ...(fields ? {} : { bare: true as const }),
-      run: () => host.processFrontMatter(change.target, (latest) => {
-        // Checked inside the host's atomic update: a value changed since the revision check is never overwritten.
-        if (!matchesPrevious(latest, property.key, previous)) throw new Conflict();
-        latest[property.key] = mergedValue(latest[property.key], property.value, property.merge);
-      })
+      predicted: revisionOfParts(next, body, current), previous, ...(fields ? {} : { bare: true as const }), ...(added ? { added } : {}),
+      run: async () => {
+        // The whole note must still be what was checked (body and other properties too), at the moment of the
+        // host's atomic update, like the compare-and-write of body changes.
+        const written = await host.processFrontMatter(change.target, (latest) => {
+          if (!matchesPrevious(latest, property.key, previous)) throw new Conflict();
+          latest[property.key] = mergedValue(latest[property.key], property.value, property.merge);
+        }, (content) => revisionOf(host, content) === planned);
+        if (!written) throw new Conflict();
+      }
     };
   }
   const fragment = item.fragment ?? '';
@@ -170,6 +193,12 @@ function summary(record: ChangeSetRecord): ApplySummary {
   return result;
 }
 
+function nextSeq(record: ChangeSetRecord): number {
+  let max = -1;
+  for (const item of Object.values(record.items)) if (item.seq !== undefined && item.seq > max) max = item.seq;
+  return max + 1;
+}
+
 /** Executes or resumes a change set (steps 2–4). Safe to call again after any interruption. */
 export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost): Promise<ApplySummary> {
   if (record.state !== 'applying') return summary(record);
@@ -187,8 +216,29 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
       await pause('dependency');
       continue;
     }
+    // A capture is marked processed only after every other change derived from it in this set succeeded.
+    if (change.kind === 'mark-processed' && record.changes.some((other) => other !== change && other.kind !== 'mark-processed'
+      && other.sources.includes(change.target) && record.items[other.id]?.status !== 'done')) {
+      await pause('dependency');
+      continue;
+    }
     if (record.broken.includes(change.target)) { await pause('chain-broken'); continue; }
     if (change.kind === 'update-managed-block') { await pause('unsupported'); continue; }
+
+    // A source edited since the model read it makes this change stale. A source this change set writes itself
+    // (such as a capture marked processed last) is compared with its own registered revision instead.
+    const sourcesStale = async (): Promise<boolean> => {
+      for (const source of change.sources) {
+        if (source === change.target) continue;
+        // A source whose chain broke was edited by someone else after this set wrote it: its content is not what the model saw.
+        if (record.broken.includes(source)) return true;
+        if (!(source in record.chain) && !(source in record.sources)) return true;
+        const want = source in record.chain ? record.chain[source] : record.sources[source];
+        if (revisionOf(host, await host.read(source)) !== want) return true;
+      }
+      return false;
+    };
+    if (item.status === 'pending' && await sourcesStale()) { await pause('source-changed'); continue; }
 
     const current = await host.read(change.target);
     const revision = revisionOf(host, current);
@@ -196,6 +246,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     if (item.status === 'writing') {
       if (item.predicted !== undefined && revision === item.predicted) {
         item.status = 'done';
+        item.seq = nextSeq(record);
         item.after = revision ?? undefined;
         record.chain[change.target] = revision;
         await host.saveRecord(record);
@@ -206,12 +257,15 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
           // Written, then possibly edited, or interrupted before read-back: keep it, stop this file's chain.
           // Undo only matches the untouched predicted result, so later user edits are never reverted.
           item.status = 'done';
+          item.seq = nextSeq(record);
           item.after = item.predicted;
           record.broken.push(change.target);
           await host.saveRecord(record);
         } else await pause(current === null && expected !== null ? 'missing' : 'conflict');
         continue;
       }
+      // Interrupted before the write happened: check the sources again before running the saved plan.
+      if (await sourcesStale()) { await pause('source-changed'); continue; }
     } else if (revision !== expected) {
       await pause(current === null && expected !== null ? 'missing' : 'conflict');
       continue;
@@ -225,18 +279,22 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     if (plan.predicted !== null) item.predicted = plan.predicted;
     if (plan.previous) item.previous = plan.previous;
     if (plan.bare) item.bare = true;
+    if (plan.added) item.added = plan.added;
     if (plan.inserted !== undefined) item.inserted = plan.inserted;
     await host.saveRecord(record);
     try { await plan.run(); }
     catch (error) {
-      const latest = await host.read(change.target);
-      if (!alreadyApplied(host, record, change, latest) || revisionOf(host, latest) !== item.predicted) {
+      // A conflict is raised only when nothing was written. Any other failure may come after the write landed:
+      // a write that can be recognized counts as done (an edit since then breaks the chain below, as in recovery),
+      // so it keeps its undo information instead of being paused as an error.
+      if (error instanceof Conflict || !alreadyApplied(host, record, change, await host.read(change.target))) {
         await pause(error instanceof Conflict ? 'conflict' : 'error');
         continue;
       }
     }
     const after = revisionOf(host, await host.read(change.target));
     item.status = 'done';
+    item.seq = nextSeq(record);
     // Undo compares against the predicted result: a raced or normalized write is not "untouched".
     item.after = item.predicted ?? after ?? undefined;
     record.chain[change.target] = after;
@@ -247,6 +305,26 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
   record.state = 'applied';
   await host.saveRecord(record);
   return summary(record);
+}
+
+/**
+ * Puts items that stopped on a write error (and the items waiting on them) back in line, so a transient failure
+ * can be retried from the fixed content. Conflicts and stale sources are not retried: they need a new proposal.
+ * Returns false when nothing is retryable.
+ */
+export function retryFailedItems(record: ChangeSetRecord): boolean {
+  if (record.state !== 'applying' && record.state !== 'applied') return false;
+  let retried = false;
+  for (const change of record.changes) {
+    const item = record.items[change.id]!;
+    if (item.status === 'paused' && (item.pause === 'error' || item.pause === 'dependency')) {
+      item.status = 'pending';
+      delete item.pause;
+      retried = true;
+    }
+  }
+  if (retried) record.state = 'applying';
+  return retried;
 }
 
 export function canUndo(record: ChangeSetRecord, now: number): boolean {
@@ -264,42 +342,89 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
   if (!canUndo(record, now)) throw new Error('This change set can no longer be undone.');
   record.state = 'undoing';
   await host.saveRecord(record);
-  for (const change of [...record.changes].reverse()) {
+  // Reverse of the order writes actually finished (a retried item may finish after later ones); records from before
+  // the order was kept fall back to the proposal order.
+  const position = new Map(record.changes.map((change, index) => [change.id, index]));
+  const finished = (change: Change): number => record.items[change.id]?.seq ?? position.get(change.id)!;
+  for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
     const item = record.items[change.id]!;
     if (item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped') continue;
     const current = await host.read(change.target);
-    const revision = revisionOf(host, current);
     const skip = async (): Promise<void> => { item.undo = 'skipped'; await host.saveRecord(record); };
-    if (item.undo === 'writing' && revision === (item.before ?? null)) {
-      item.undo = 'done';
-      await host.saveRecord(record);
-      continue;
-    }
-    if (item.after === undefined || revision !== item.after || current === null) { await skip(); continue; }
-
-    let run: () => Promise<void>;
+    const finish = async (): Promise<void> => { item.undo = 'done'; await host.saveRecord(record); };
+    const resuming = item.undo === 'writing';
     const property = propertyTarget(change);
-    if (change.kind === 'create-note') run = () => host.trash(change.target);
-    else if (property) {
+    let run: () => Promise<void>;
+
+    if (change.kind === 'create-note') {
+      // A new note is trashed only when the whole file is exactly what this change set left there.
+      if (current === null) { if (resuming) await finish(); else await skip(); continue; }
+      if (item.after === undefined || revisionOf(host, current) !== item.after) { await skip(); continue; }
+      run = async () => { if (!await host.trash(change.target, current)) throw new Conflict(); };
+    } else if (current === null) {
+      await skip();
+      continue;
+    } else if (property) {
+      // Properties are checked by value, so unrelated edits elsewhere in the note do not block undo.
       const previous = item.previous;
       if (!previous) { await skip(); continue; }
-      const written = mergedValue('absent' in previous ? undefined : previous.value, property.value, property.merge);
       const parts = bodyOf(host, current);
-      const remaining = Object.keys(parts.fields ?? {}).filter((key) => key !== property.key);
-      if (item.bare && 'absent' in previous && remaining.length === 0) {
-        // The note had no properties before: drop the block entirely so the earlier revision comes back.
-        if (!same(parts.fields?.[property.key], written)) { await skip(); continue; }
+      const fields = parts.fields ?? {};
+      // A list merge removes only the entries it added, so entries added later by the user stay.
+      // Returns the value to restore (`undefined` deletes the key), or null when undo no longer applies.
+      const restored = (latest: unknown): { value: unknown } | null => {
+        if (property.merge) {
+          const added = item.added ?? [];
+          const list = [...asList(latest)];
+          for (const entry of added) {
+            const at = list.findIndex((existing) => same(existing, entry));
+            if (at < 0) return null;
+            list.splice(at, 1);
+          }
+          if ('absent' in previous) return { value: list.length ? list : undefined };
+          return { value: same(list, asList(previous.value)) ? clone(previous.value) : list };
+        }
+        const written = mergedValue('absent' in previous ? undefined : previous.value, property.value, false);
+        if (!same(latest, written)) return null;
+        return { value: 'absent' in previous ? undefined : clone(previous.value) };
+      };
+      // A merge that added no entries may still have turned a single value into a list; that is undone only once the value is back.
+      const nothingToRestore = (): boolean => {
+        const target = restored(fields[property.key]);
+        return !!target && (target.value === undefined ? !(property.key in fields) : same(target.value, fields[property.key]));
+      };
+      const alreadyUndone = property.merge
+        ? (item.added?.length
+          ? item.added.every((entry) => !asList(fields[property.key]).some((existing) => same(existing, entry)))
+          : nothingToRestore())
+        : matchesPrevious(fields, property.key, previous);
+      if (resuming && alreadyUndone) { await finish(); continue; }
+      const target = restored(fields[property.key]);
+      if (!target) { await skip(); continue; }
+      const remaining = Object.keys(fields).filter((key) => key !== property.key);
+      if (item.bare && target.value === undefined && remaining.length === 0) {
+        // The note had no properties before: drop the block entirely so the earlier text comes back.
         run = async () => { if (!await host.replace(change.target, current, parts.body)) throw new Conflict(); };
       } else {
-        run = () => host.processFrontMatter(change.target, (latest) => {
-          if (!same(latest[property.key], written)) throw new Conflict();
-          if ('absent' in previous) delete latest[property.key];
-          else latest[property.key] = clone(previous.value);
-        });
+        // Undo checks only its own property, so edits elsewhere in the note do not block it.
+        run = async () => {
+          await host.processFrontMatter(change.target, (latest) => {
+            const next = restored(latest[property.key]);
+            if (!next) throw new Conflict();
+            if (next.value === undefined) delete latest[property.key];
+            else latest[property.key] = next.value;
+          });
+        };
       }
     } else {
-      const next = item.inserted === undefined ? null : removeInserted(current, item.inserted);
-      if (next === null) { await skip(); continue; }
+      // Body insertions are found by their exact marked text, so edits elsewhere in the note do not block undo.
+      if (item.inserted === undefined) { await skip(); continue; }
+      const next = removeInserted(current, item.inserted);
+      if (next === null) {
+        if (resuming && !current.includes(changeMarker(markerId(record.id, change.id)))) await finish();
+        else await skip();
+        continue;
+      }
       run = async () => { if (!await host.replace(change.target, current, next)) throw new Conflict(); };
     }
     item.undo = 'writing';
