@@ -242,7 +242,8 @@ test('every existing preference and maintenance action renders once in its assig
     rendered.push(...ids);
     byText('Back to settings').click();
   }
-  const expectedSettings = Object.keys(DEFAULT_SETTINGS).filter((key) => !['journalFormat', 'journalFormats', 'journalTemplates', 'habits'].includes(key));
+  // Per-service models and fallback keys are edited through the aiModel and aiApiKey rows of the selected service.
+  const expectedSettings = Object.keys(DEFAULT_SETTINGS).filter((key) => !['journalFormat', 'journalFormats', 'journalTemplates', 'habits', 'aiProviderModels', 'aiProviderKeys'].includes(key));
   const periodic = ['daily', 'weekly', 'monthly', 'quarterly', 'yearly'].flatMap((period) => [`format-${period}`, `template-${period}`]);
   for (const id of [...expectedSettings, ...periodic, 'setup', 'migration', 'agentGuide']) {
     assert.equal(rendered.filter((entry) => entry === id).length, 1, id);
@@ -1156,8 +1157,32 @@ test('the model selector preserves custom IDs and rolls back a failed preset sav
   assert.equal(plugin.settings.aiModel, 'claude-sonnet-5-5');
   assert.equal(customControls.hidden, false);
   custom.value = 'claude-another-model';
+  // Unrelated activity refreshes every row; the ID being typed stays until it is saved.
+  (plugin as unknown as { notify(): void }).notify();
+  assert.deepEqual([select.value, custom.value, customControls.hidden], ['', 'claude-another-model', false]);
   await byText('Save model').onclick?.();
   assert.deepEqual([select.value, custom.value, plugin.settings.aiModel], ['', 'claude-another-model', 'claude-another-model']);
+  dispose();
+});
+
+test('choosing a model service redraws the address, model and key rows for that service', async () => {
+  const { plugin, navigate, row, dispose } = fixture();
+  navigate('AI');
+  const service = row('aiProvider').querySelector('select')!;
+  assert.equal(service.value, 'anthropic');
+  assert.ok(!row('aiCustomBaseUrl').querySelector('input'));
+  service.value = 'deepseek';
+  await service.onchange?.();
+  assert.equal(plugin.settings.aiProvider, 'deepseek');
+  assert.equal(plugin.settings.aiModel, 'claude-opus-5-5');
+  assert.equal(row('aiModel').querySelector('select')!.value, 'deepseek-v4-pro');
+  assert.ok(!row('aiCustomBaseUrl').querySelector('input'));
+  const custom = row('aiProvider').querySelector('select')!;
+  custom.value = 'custom';
+  await custom.onchange?.();
+  assert.equal(plugin.settings.aiProvider, 'custom');
+  assert.ok(row('aiCustomBaseUrl').querySelector('input'));
+  assert.equal(row('aiModel').querySelector('select')!.value, '');
   dispose();
 });
 

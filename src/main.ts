@@ -20,9 +20,13 @@ import { CapturePanel } from './capture-panel';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
 import { captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
-import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestion, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
+import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestionValue, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
 import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type ClaudianAPI, type WorkflowId, type WorkflowRun } from './claudian';
-import { runPrompt } from './ai-client';
+import { createProvider, missingKeyMessage, type ProviderConfig } from './engine/providers/factory';
+import { obsidianTransport } from './engine/providers/obsidian-transport';
+import { validateEndpoint } from './engine/providers/openai-compatible';
+import { isProviderPresetId, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ProviderPresetId } from './engine/providers/presets';
+import type { Provider } from './engine/providers/types';
 import { QuickAddModal } from './quick-add';
 import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
 import { parseTaskDisplay } from './task-display';
@@ -163,7 +167,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private noteImmersionAction?: HTMLElement;
   private noteImmersionActionView?: MarkdownView;
   /** Replaceable so tests never reach the network. */
-  aiRunner: typeof runPrompt = runPrompt;
+  /** Creates the model provider for instant suggestions; replaced in tests. */
+  providerFactory: (config: ProviderConfig) => Provider = (config) => createProvider(config, { transport: obsidianTransport });
   private workflow: WorkflowRun | null = null;
   private workflowStarting = false;
   private workflowInterrupt?: Promise<void>;
@@ -1773,32 +1778,45 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const storage = (this.app as unknown as { secretStorage?: Partial<SecretAccess> }).secretStorage;
     return typeof storage?.getSecret === 'function' && typeof storage.setSecret === 'function' ? storage as SecretAccess : null;
   }
-  /** Secret storage protects the key only when no plaintext fallback remains in data.json. */
-  aiKeyProtected(): boolean { return this.secrets() !== null && !this.settings.aiApiKey; }
-  private aiKey(): string {
-    try { return this.secrets()?.getSecret(AI_SECRET_ID)?.trim() || this.settings.aiApiKey; }
-    catch { return this.settings.aiApiKey; }
+  private keyFallback(id: ProviderPresetId, settings = this.settings): string {
+    return id === 'anthropic' ? settings.aiApiKey : settings.aiProviderKeys[id] ?? '';
   }
-  hasAiKey(): boolean { return Boolean(this.aiKey()); }
-  async setAiKey(value: string): Promise<void> {
+  private withKeyFallback(settings: Settings, id: ProviderPresetId, key: string): Settings {
+    if (id === 'anthropic') return { ...settings, aiApiKey: key };
+    const keys = { ...settings.aiProviderKeys };
+    if (key) keys[id] = key;
+    else delete keys[id];
+    return { ...settings, aiProviderKeys: keys };
+  }
+  /** Secret storage protects the key only when no plaintext fallback remains in data.json. */
+  aiKeyProtected(id: ProviderPresetId = this.settings.aiProvider): boolean { return this.secrets() !== null && !this.keyFallback(id); }
+  private aiKey(id: ProviderPresetId = this.settings.aiProvider): string {
+    try { return this.secrets()?.getSecret(providerSecretId(id, AI_SECRET_ID))?.trim() || this.keyFallback(id); }
+    catch { return this.keyFallback(id); }
+  }
+  hasAiKey(id: ProviderPresetId = this.settings.aiProvider): boolean { return Boolean(this.aiKey(id)); }
+  /** Saves the key of one service, by default the selected one. Other services' keys are never touched. */
+  async setAiKey(value: string, id: ProviderPresetId = this.settings.aiProvider): Promise<void> {
     const key = value.trim();
     if (key.length > 400 || /\s/.test(key)) throw new Error('This does not look like an API key.');
+    const secretId = providerSecretId(id, AI_SECRET_ID);
     await this.exclusive(async () => {
       const secrets = this.secrets();
-      const previous = this.settings.aiApiKey;
+      const previous = this.keyFallback(id);
       const next = secrets ? '' : key;
       // Only a legacy plaintext key requires a write to both stores.
-      const previousSecret = secrets && previous ? secrets.getSecret(AI_SECRET_ID) ?? '' : undefined;
-      if (secrets && key !== previousSecret) secrets.setSecret(AI_SECRET_ID, key);
+      const previousSecret = secrets && previous ? secrets.getSecret(secretId) ?? '' : undefined;
+      if (secrets && key !== previousSecret) secrets.setSecret(secretId, key);
       if (next !== previous) {
-        this.settings.aiApiKey = next;
+        const previousSettings = this.settings;
+        this.settings = this.withKeyFallback(previousSettings, id, next);
         try { await this.persist(); }
         catch (error) {
-          this.settings.aiApiKey = previous;
+          this.settings = this.withKeyFallback(this.settings, id, previous);
           try {
             // Preserve any key changed independently while the plugin data write was pending.
-            if (secrets && previousSecret !== undefined && previousSecret !== key && (secrets.getSecret(AI_SECRET_ID) ?? '') === key) {
-              secrets.setSecret(AI_SECRET_ID, previousSecret);
+            if (secrets && previousSecret !== undefined && previousSecret !== key && (secrets.getSecret(secretId) ?? '') === key) {
+              secrets.setSecret(secretId, previousSecret);
             }
           } finally { this.notifyAfterRollback(); }
           throw error;
@@ -1807,14 +1825,40 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.notify();
     });
   }
-  async updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string }): Promise<void> {
+  /** The model ID used with the selected service. */
+  aiProviderModel(id: ProviderPresetId = this.settings.aiProvider): string {
+    return id === 'anthropic' ? this.settings.aiModel : this.settings.aiProviderModels[id] ?? PROVIDER_PRESETS[id].defaultModel;
+  }
+  /** The base URL used with the selected service; empty when the custom address has not been set. */
+  aiProviderBaseUrl(id: ProviderPresetId = this.settings.aiProvider): string {
+    return id === 'custom' ? this.settings.aiCustomBaseUrl : PROVIDER_PRESETS[id].baseUrl;
+  }
+  async updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiCustomBaseUrl?: string }): Promise<void> {
     await this.exclusive(async () => {
       const previous = this.settings;
-      const next = { ...previous };
+      const next = { ...previous, aiProviderModels: { ...previous.aiProviderModels } };
       if (patch.aiEnabled !== undefined) next.aiEnabled = patch.aiEnabled;
+      if (patch.aiProvider !== undefined) {
+        if (!isProviderPresetId(patch.aiProvider)) throw new Error('Choose a model service from the list.');
+        next.aiProvider = patch.aiProvider;
+      }
       if (patch.aiModel !== undefined) {
         if (readAiModel(patch.aiModel) !== patch.aiModel.trim()) throw new Error('Use a model name such as claude-opus-5-5.');
         next.aiModel = patch.aiModel.trim();
+      }
+      if (patch.aiProviderModel !== undefined) {
+        const model = patch.aiProviderModel.trim();
+        if (next.aiProvider === 'anthropic') {
+          if (readAiModel(model) !== model) throw new Error('Use a model name such as claude-opus-5-5.');
+          next.aiModel = model;
+        } else {
+          if (readProviderModel(model) !== model) throw new Error('Enter a model ID without spaces, such as qwen3:8b.');
+          next.aiProviderModels[next.aiProvider] = model;
+        }
+      }
+      if (patch.aiCustomBaseUrl !== undefined) {
+        const address = patch.aiCustomBaseUrl.trim();
+        next.aiCustomBaseUrl = address ? validateEndpoint(address) : '';
       }
       this.settings = next;
       try { await this.persist(); }
@@ -1838,17 +1882,33 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.notify();
     });
   }
-  aiReady(): boolean { return this.settings.aiEnabled && this.hasAiKey(); }
-  private aiConfig(): { apiKey: string; model: string } {
-    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
-    const apiKey = this.aiKey();
-    if (!apiKey) throw new Error('Add your Anthropic API key in Tangrow settings first.');
-    return { apiKey, model: this.settings.aiModel };
+  aiReady(): boolean {
+    if (!this.settings.aiEnabled) return false;
+    try { this.aiProviderConfig(); return true; } catch { return false; }
+  }
+  private aiProviderConfig(effort?: 'low' | 'medium'): ProviderConfig {
+    const preset = this.settings.aiProvider;
+    const baseUrl = this.aiProviderBaseUrl(preset);
+    const model = this.aiProviderModel(preset);
+    if (preset === 'custom' && !baseUrl) throw new Error('Enter the address of the model service in Tangrow settings first.');
+    if (!model) throw new Error('Choose a model in Tangrow settings first.');
+    const apiKey = this.aiKey(preset);
+    if (!apiKey) throw new Error(missingKeyMessage(preset));
+    return { preset, baseUrl, model, apiKey, ...(effort ? { effort } : {}) };
   }
   async suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion> {
-    const config = this.aiConfig();
+    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    const provider = this.providerFactory(this.aiProviderConfig('low'));
     const projects = captureProjectFiles(this.app, this.settings).map((file) => file.path);
-    return parseSuggestion(await this.aiRunner(config, buildSuggestionPrompt(text, projects, this.settings.language, dayKey()), undefined, signal), projects);
+    const prompt = buildSuggestionPrompt(text, projects, this.settings.language, dayKey());
+    const result = await provider.generate({
+      system: prompt.system,
+      messages: [{ role: 'user', content: prompt.user }],
+      schema: prompt.schema ?? {},
+      maxTokens: prompt.maxTokens,
+      signal: signal ?? new AbortController().signal
+    });
+    return parseSuggestionValue(result.json, projects);
   }
   agentStatus(): AgentStatus {
     const api = claudianApi(this.app);

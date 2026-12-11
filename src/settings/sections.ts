@@ -1,5 +1,5 @@
 import { Notice, Setting } from 'obsidian';
-import { AI_MODEL_PRESETS, DEFAULT_AI_MODEL } from '../ai';
+import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS } from '../engine/providers/presets';
 import type TangrowPlugin from '../main';
 import { DEFAULT_SETTINGS, type Locale } from '../types';
 import { AI_SUGGESTIONS, ITEMS, type SectionId } from './catalog';
@@ -178,28 +178,42 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
   }
 
   function model(row: Setting): void {
+    const preset = PROVIDER_PRESETS[plugin.settings.aiProvider];
     const control = row.controlEl.createEl('select', { attr: { 'aria-label': t('Model') } });
-    for (const preset of AI_MODEL_PRESETS) {
-      control.createEl('option', { text: preset === DEFAULT_AI_MODEL ? t('{model} (default)', { model: preset }) : preset, attr: { value: preset } });
+    for (const option of preset.models) {
+      control.createEl('option', { text: option === preset.defaultModel ? t('{model} (default)', { model: option }) : option, attr: { value: option } });
     }
     control.createEl('option', { text: t('Custom…'), attr: { value: '' } });
     const custom = row.controlEl.createDiv({ cls: 'tangrow-settings-model-custom' });
     const input = custom.createEl('input', { type: 'text', attr: { 'aria-label': t('Custom model ID') } });
+    if (preset.modelExample) input.placeholder = preset.modelExample;
     const save = custom.createEl('button', { text: t('Save model'), attr: { type: 'button' } });
     const error = row.infoEl.createDiv({ cls: 'tangrow-settings-error', attr: { role: 'status' } });
     let saving = false;
+    /** The saved model the row last showed. */
+    let shown = '';
     const sync = () => {
-      const current = plugin.settings.aiModel;
-      control.value = AI_MODEL_PRESETS.includes(current) ? current : '';
+      const current = plugin.aiProviderModel(preset.id);
+      shown = current;
+      control.value = preset.models.includes(current) ? current : '';
       custom.hidden = control.value !== '';
       input.value = custom.hidden ? '' : current;
+    };
+    // Other settings and vault changes refresh every row. A custom model ID being typed is kept: the row follows
+    // only a change to the saved model, and not while the user is choosing or typing one.
+    const refreshFromStore = () => {
+      if (plugin.aiProviderModel(preset.id) === shown) return;
+      const editing = !custom.hidden && (input.value.trim() !== shown || input.ownerDocument.activeElement === input);
+      if (editing || saving) return;
+      sync();
     };
     const write = async (value: string, fromCustom: boolean) => {
       if (saving || !canEdit()) return;
       saving = control.disabled = input.disabled = save.disabled = true;
       error.textContent = '';
       try {
-        if (value.trim() !== plugin.settings.aiModel) await plugin.updateAiSettings({ aiModel: value });
+        if (plugin.settings.aiProvider !== preset.id) return;
+        if (value.trim() !== plugin.aiProviderModel(preset.id)) await plugin.updateAiSettings({ aiProviderModel: value });
         sync();
       } catch (failure) {
         error.textContent = plugin.error(failure);
@@ -217,9 +231,45 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     };
     input.oninput = () => { error.textContent = ''; };
     save.onclick = () => write(input.value, true);
+    syncs.push(refreshFromStore);
     sync();
   }
 
+  function provider(row: Setting): void {
+    const control = row.controlEl.createEl('select', { attr: { 'aria-label': t('Model service') } });
+    for (const id of PROVIDER_PRESET_IDS) control.createEl('option', { text: t(PROVIDER_PRESETS[id].label), attr: { value: id } });
+    const rendered = plugin.settings.aiProvider;
+    control.value = rendered;
+    control.onchange = async () => {
+      if (!canEdit() || !isProviderPresetId(control.value)) { control.value = plugin.settings.aiProvider; return; }
+      control.disabled = true;
+      try { await plugin.updateAiSettings({ aiProvider: control.value }); }
+      catch (failure) { presentError(failure); }
+      finally { control.disabled = false; control.value = plugin.settings.aiProvider; }
+      // The address, model and key rows depend on the service, so draw the section again.
+      if (plugin.settings.aiProvider !== rendered) refresh();
+    };
+    syncs.push(() => {
+      if (plugin.settings.aiProvider !== rendered && !control.disabled) refresh();
+    });
+  }
+
+  function address(row: Setting): void {
+    const preset = plugin.settings.aiProvider;
+    if (preset !== 'custom') {
+      row.setDesc(t(preset === 'anthropic' ? 'Claude requests go to the Anthropic API through its official SDK.' : 'Set by the selected service.'));
+      row.controlEl.createEl('code', { text: PROVIDER_PRESETS[preset].baseUrl });
+      return;
+    }
+    const control = text(row, plugin.settings.aiCustomBaseUrl);
+    control.placeholder = 'https://example.com/v1';
+    control.autocomplete = 'off';
+    button(row, 'Save address', async () => {
+      await plugin.updateAiSettings({ aiCustomBaseUrl: control.value });
+      control.value = plugin.settings.aiCustomBaseUrl;
+      new Notice(t('Address saved.'));
+    });
+  }
   switch (id) {
     case 'defaults': {
       const language = addRow('language', container);
@@ -258,19 +308,26 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       const ai = fields.createDiv();
       ai.createEl('h3', { text: t(AI_SUGGESTIONS) });
       toggle('aiEnabled', () => plugin.settings.aiEnabled, (aiEnabled) => plugin.updateAiSettings({ aiEnabled }), ai);
+      provider(addRow('aiProvider', ai));
+      address(addRow('aiCustomBaseUrl', ai));
       model(addRow('aiModel', ai));
+      const service = plugin.settings.aiProvider;
       const key = addRow('aiApiKey', ai);
-      const updateKeyDescription = () => key.setDesc(t(plugin.hasAiKey()
-        ? (plugin.aiKeyProtected() ? "A key is saved in Obsidian's secret storage. Enter a new one to replace it, or save an empty value to remove it." : "A key is saved in this plugin's data.json. Enter a new one to replace it, or save an empty value to remove it.")
-        : (plugin.aiKeyProtected() ? "Stored in Obsidian's secret storage, outside your notes." : "This Obsidian version has no secret storage, so the key is stored in this plugin's data.json. Keep that file out of shared or public sync.")));
+      key.setName(t(service === 'anthropic' ? 'Anthropic API key' : 'API key'));
+      const updateKeyDescription = () => {
+        key.setDesc(t(plugin.hasAiKey(service)
+          ? (plugin.aiKeyProtected(service) ? "A key is saved in Obsidian's secret storage. Enter a new one to replace it, or save an empty value to remove it." : "A key is saved in this plugin's data.json. Enter a new one to replace it, or save an empty value to remove it.")
+          : (plugin.aiKeyProtected(service) ? "Stored in Obsidian's secret storage, outside your notes." : "This Obsidian version has no secret storage, so the key is stored in this plugin's data.json. Keep that file out of shared or public sync.")));
+      };
       updateKeyDescription();
+      syncs.push(updateKeyDescription);
       const control = text(key, '');
       control.type = 'password';
       control.autocomplete = 'off';
-      control.placeholder = 'sk-ant-...';
+      control.placeholder = service === 'anthropic' ? 'sk-ant-...' : 'sk-...';
       button(key, 'Save', async () => {
         const value = control.value;
-        await plugin.setAiKey(value);
+        await plugin.setAiKey(value, service);
         if (control.value === value) control.value = '';
         updateKeyDescription();
         new Notice(t(value.trim() ? 'API key saved.' : 'API key removed.'));
