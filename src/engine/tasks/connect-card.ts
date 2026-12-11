@@ -143,24 +143,25 @@ const SUGGESTION = {
 
 export function hubHeading(section: unknown, titles: string, locale: Locale): string | null {
   const all = titles.split('\n');
-  const match = (wanted: string): string[] => {
-    const exact = all.filter((title) => title === wanted);
-    return exact.length ? exact : all.filter((title) => title.toLowerCase() === wanted.toLowerCase());
+  // The section writer (appendToSection) matches headings case-insensitively, so headings that differ only in case
+  // cannot be told apart and make the suggestion ambiguous.
+  const match = (wanted: string): string | null | undefined => {
+    const found = all.filter((title) => title.toLowerCase() === wanted.toLowerCase());
+    if (found.length > 1) return null;
+    return found[0];
   };
   // Models sometimes echo the Markdown marker or end the title with a colon. The title as written is tried first,
   // so a heading that really ends in a colon still matches; the colon is dropped only when nothing matched.
   const written = typeof section === 'string' ? section.trim().replace(/^#{1,6}\s+/u, '').trim() : '';
   if (written) {
-    const exact = match(written);
-    if (exact.length) return exact.length === 1 ? exact[0]! : null;
+    const found = match(written);
+    if (found !== undefined) return found;
     const loose = written.replace(/\s*[:：]$/u, '').trim();
-    const found = loose && loose !== written ? match(loose) : [];
-    return found.length === 1 ? found[0]! : null;
+    return loose && loose !== written ? match(loose) ?? null : null;
   }
   const heading = locale === 'zh-CN' ? '卡片' : 'Cards';
   const found = match(heading);
-  if (found.length === 1) return found[0]!;
-  return found.length === 0 ? heading : null;
+  return found === undefined ? heading : found;
 }
 
 /** Reasons are one plain line. Any link or markup is discarded along with the suggestion. */
