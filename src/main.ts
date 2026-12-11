@@ -26,10 +26,13 @@ import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data
 import { captureFilingEntries, captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
 import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestionValue, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
 import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type ClaudianAPI, type WorkflowId, type WorkflowRun } from './claudian';
-import { createProvider, missingKeyMessage, type ProviderConfig } from './engine/providers/factory';
+import { isAgentId, type AgentId } from './engine/providers/agent-ids';
+import type { AgentHost, LocalAgentStatus } from './engine/providers/agents';
+import { createProvider, isAgentConfig, missingKeyMessage, type ConnectionConfig } from './engine/providers/factory';
+import { localAgentKit, type LocalAgentKit } from './engine/providers/local-agents';
 import { obsidianTransport } from './engine/providers/obsidian-transport';
 import { validateEndpoint } from './engine/providers/openai-compatible';
-import { isProviderPresetId, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ProviderPresetId } from './engine/providers/presets';
+import { isProviderPresetId, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ModelTier, type ProviderPresetId } from './engine/providers/presets';
 import type { Provider } from './engine/providers/types';
 import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
 import { EngineRuntime } from './engine/runtime';
@@ -72,8 +75,19 @@ import { readCardReviewQueue, type CardReviewQueue } from './card-review';
 import { readKnowledgeRecord, resolvePropertyLink } from './knowledge-index';
 import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from './markdown-links';
 import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, ReportResource, ReportSnapshot, ReportStatusChange } from './report-contract';
-import { translate, describeError, type TranslationValues } from './i18n';
+import { addTranslations, translate, describeError, type TranslationValues } from './i18n';
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
+
+/** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
+export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string };
+export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null };
+
+declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
+/** Checked here directly, not through build-flags, so release builds can drop the local agent module entirely. */
+const LOCAL_AGENT_KIT: LocalAgentKit | null = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true ? localAgentKit : null;
+if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
+
+const TASK_TIERS: Record<'para-file' | 'distill-cards', ModelTier> = { 'para-file': 'fast', 'distill-cards': 'strong' };
 
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
 
@@ -192,7 +206,25 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private noteImmersionActionView?: MarkdownView;
   /** Replaceable so tests never reach the network. */
   /** Creates the model provider for instant suggestions; replaced in tests. */
-  providerFactory: (config: ProviderConfig) => Provider = (config) => createProvider(config, { transport: obsidianTransport });
+  /** Local agent CLIs: desktop owner build only until their terms are confirmed (docs/AI-ENGINE.md 16.6). */
+  agentKit: LocalAgentKit | null = LOCAL_AGENT_KIT;
+  // Windows is left out for now: npm installs there are .cmd shims, which need a shell to start safely.
+  localAgents = LOCAL_AGENT_KIT !== null && Platform.isDesktopApp && !Platform.isWin;
+  agentHostFactory: () => AgentHost | null = () => this.agentKit?.host() ?? null;
+  private agentHostCache: AgentHost | null | undefined;
+  agentHost(): AgentHost | null {
+    if (!this.localAgents) return null;
+    if (this.agentHostCache === undefined) this.agentHostCache = this.agentHostFactory();
+    return this.agentHostCache;
+  }
+  providerFactory: (config: ConnectionConfig) => Provider = (config) => createProvider(config, {
+    transport: obsidianTransport,
+    agentProvider: (agent) => {
+      const host = this.agentHost();
+      if (!host || !this.agentKit) throw new Error('Local agents are only available in the desktop app.');
+      return this.agentKit.provider(agent, host);
+    }
+  });
   /** Organizing engine host over the vault and open editors; also answers validation lookups. */
   readonly engineHost = new ObsidianEngineHost(this.app, (record) => this.engine.saveRecord(record));
   /** Organizing engine run records: pending proposals and change set credentials (docs/AI-ENGINE.md). */
@@ -862,8 +894,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
       throw error;
     }
-    const config = this.aiProviderConfig();
-    const service = `${this.t(PROVIDER_PRESETS[this.settings.aiProvider].label)} · ${config.model}`;
+    const config = this.aiProviderConfig('fast');
+    const service = this.serviceLabel(config);
     // Section 9.1: nothing leaves the vault until the user has seen what goes where.
     if (!(await new SendPreviewModal(this.app, context.selection.preview, service, this.settings.language).ask()).send) return;
     if (!this.alive || !this.requireAccess()) return;
@@ -896,9 +928,25 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * run), model, proposal, review. Needs access and AI settings; never writes notes before the user applies.
    */
   async runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean> {
-    if (!this.alive || !this.requireAccess()) return false;
+    const outcome = await this.organize(taskId, capturePath, {
+      onStep: (step) => { if (step.step === 'generating') new Notice(this.t(taskId === 'para-file' ? 'Filing the capture…' : 'Distilling cards…')); }
+    });
+    if (outcome.state === 'cancelled') return false;
+    if (!this.alive) return true;
+    if (outcome.state === 'empty') { new Notice(this.t('The model suggested no changes.')); return true; }
+    await this.openEngineReview(outcome.proposalId ?? undefined);
+    return true;
+  }
+  /**
+   * The steps of an organizing run without opening the review, for the AI panel (docs/AI-ENGINE.md 16.4): context
+   * and send preview, then the model. `cancelled` means nothing was sent (no access, preview declined, over budget,
+   * or stopped before the request); a stop during the request rejects with the provider's `aborted` error.
+   */
+  async organize(taskId: 'para-file' | 'distill-cards', capturePath: string, options: { signal?: AbortSignal; onStep?: (step: OrganizeStep) => void } = {}): Promise<OrganizeOutcome> {
+    const cancelled: OrganizeOutcome = { state: 'cancelled', proposalId: null };
+    if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
-    const config = this.aiProviderConfig();
+    const config = this.aiProviderConfig(TASK_TIERS[taskId]);
     const capture = this.captureFile(capturePath);
     const content = await this.engineHost.read(capture.path);
     const fields = content === null ? null : this.engineHost.split(content).fields;
@@ -912,7 +960,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         ? paraFileContext({ taskVersion: PARA_FILE_VERSION, items: [capture.path], destinations, taskOverviewPath: this.settings.taskOverviewPath }, { ...deps, budget: PARA_FILE_BUDGET })
         : distillCardsContext({ taskVersion: DISTILL_CARDS_VERSION, path: capture.path, cardFolder: this.settings.cardFolder }, { ...deps, budget: DISTILL_CARDS_BUDGET });
     };
-    const service = `${this.t(PROVIDER_PRESETS[this.settings.aiProvider].label)} · ${config.model}`;
+    const service = this.serviceLabel(config);
     let selection: ContextSelection | null;
     try {
       selection = await confirmContext({
@@ -929,21 +977,19 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (error.code === 'over-budget') {
         new Notice(this.t('The note data is too large for this run: about {needed} tokens, limit {available}.',
           { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
-        return false;
+        return cancelled;
       }
       throw error;
     }
-    if (!selection || !this.alive || !this.requireAccess()) return false;
+    if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
+    options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens });
     const common = { selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (path: string) => this.engineHost.exists(path) };
     const task: TaskSpec = taskId === 'para-file'
       ? createParaFileTask({ ...common, items: [capture.path], destinations, taskOverviewPath: this.settings.taskOverviewPath }) as TaskSpec
       : createDistillCardsTask({ ...common, source: capture.path, cardFolder: this.settings.cardFolder }) as TaskSpec;
-    new Notice(this.t(taskId === 'para-file' ? 'Filing the capture…' : 'Distilling cards…'));
-    const stored = await this.engine.run({ task, plan: selection.plan, provider: this.providerFactory(config) });
-    if (!this.alive) return true;
-    if (!stored) { new Notice(this.t('The model suggested no changes.')); return true; }
-    await this.openEngineReview(stored.proposal.id);
-    return true;
+    options.onStep?.({ step: 'generating', service });
+    const stored = await this.engine.run({ task, plan: selection.plan, provider: this.providerFactory(config), ...(options.signal ? { signal: options.signal } : {}) });
+    return stored ? { state: 'proposal', proposalId: stored.proposal.id } : { state: 'empty', proposalId: null };
   }
   /** Starts a follow-up a proposal suggested (para-file handing a capture to distill-cards). */
   async startFollowUp(proposalId: string, path: string): Promise<void> {
@@ -2133,18 +2179,78 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.notify();
     });
   }
-  /** The model ID used with the selected service. */
-  aiProviderModel(id: ProviderPresetId = this.settings.aiProvider): string {
-    return id === 'anthropic' ? this.settings.aiModel : this.settings.aiProviderModels[id] ?? PROVIDER_PRESETS[id].defaultModel;
+  /** The local agent in use, or null when an API key service is used (also whenever local agents are unavailable). */
+  aiAgent(): AgentId | null {
+    return this.localAgents && this.agentKit && isAgentId(this.settings.aiConnection) ? this.settings.aiConnection : null;
+  }
+  /** Model of a local agent for one tier; '' means the CLI's own default model. */
+  aiAgentModel(agent: AgentId, tier: ModelTier = 'strong'): string {
+    const preset = this.agentKit!.presets[agent];
+    const saved = this.settings.aiAgentModels[agent]?.[tier];
+    if (saved !== undefined) return saved;
+    return tier === 'fast' ? preset.fastModel : preset.defaultModel;
+  }
+  /** Model choices of the current connection, for the tier dropdowns. */
+  aiModelChoices(): { id: string; models: readonly string[]; defaultModel: string; fastModel: string; modelExample: string } {
+    const agent = this.aiAgent();
+    return agent ? this.agentKit!.presets[agent] : PROVIDER_PRESETS[this.settings.aiProvider];
+  }
+  /** Model of the current connection for one tier. */
+  aiTierModel(tier: ModelTier): string {
+    const agent = this.aiAgent();
+    return agent ? this.aiAgentModel(agent, tier) : this.aiProviderModel(this.settings.aiProvider, tier);
+  }
+  /** Version and sign-in status of each local agent; no model request is made. Null where agents are unavailable. */
+  async detectAgents(signal?: AbortSignal): Promise<Record<AgentId, LocalAgentStatus> | null> {
+    const host = this.agentHost();
+    const kit = this.agentKit;
+    if (!host || !kit) return null;
+    const [claude, codex] = await Promise.all([kit.detect('claude-code', host, signal), kit.detect('codex', host, signal)]);
+    return { 'claude-code': claude, codex };
+  }
+  /** "Service · strong model" of the current connection, or null when AI is off or not connected yet. */
+  aiConnectionLabel(): string | null {
+    if (!this.aiReady()) return null;
+    try { return this.serviceLabel(this.aiProviderConfig('strong')); } catch { return null; }
+  }
+  /** "Service · model" for the send preview. */
+  private serviceLabel(config: ConnectionConfig): string {
+    if (!isAgentConfig(config)) return `${this.t(PROVIDER_PRESETS[config.preset].label)} · ${config.model}`;
+    return `${this.agentKit?.presets[config.agent].label ?? config.agent} · ${config.model || this.t('default model')}`;
+  }
+  /**
+   * The model ID used with a service for one tier (docs/AI-ENGINE.md 16.3). The strong tier is the original model
+   * setting; the fast tier falls back to the service's recommended fast model, then to the strong model.
+   */
+  aiProviderModel(id: ProviderPresetId = this.settings.aiProvider, tier: ModelTier = 'strong'): string {
+    const strong = id === 'anthropic' ? this.settings.aiModel : this.settings.aiProviderModels[id] ?? PROVIDER_PRESETS[id].defaultModel;
+    if (tier === 'strong') return strong;
+    return this.settings.aiFastModels[id] ?? (PROVIDER_PRESETS[id].fastModel || strong);
   }
   /** The base URL used with the selected service; empty when the custom address has not been set. */
   aiProviderBaseUrl(id: ProviderPresetId = this.settings.aiProvider): string {
     return id === 'custom' ? this.settings.aiCustomBaseUrl : PROVIDER_PRESETS[id].baseUrl;
   }
-  async updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiCustomBaseUrl?: string }): Promise<void> {
+  async updateAiSettings(patch: { aiEnabled?: boolean; aiConnection?: 'api' | AgentId; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiFastModel?: string; aiCustomBaseUrl?: string }): Promise<void> {
     await this.exclusive(async () => {
       const previous = this.settings;
-      const next = { ...previous, aiProviderModels: { ...previous.aiProviderModels } };
+      const next = { ...previous, aiProviderModels: { ...previous.aiProviderModels }, aiFastModels: { ...previous.aiFastModels }, aiAgentModels: { ...previous.aiAgentModels } };
+      if (patch.aiConnection !== undefined) {
+        if (patch.aiConnection !== 'api' && !(this.localAgents && this.agentKit && isAgentId(patch.aiConnection))) throw new Error('Local agents are not available in this version.');
+        next.aiConnection = patch.aiConnection;
+      }
+      // Model patches apply to the connection in use after this patch: a local agent, or the selected service.
+      const agent = this.localAgents && this.agentKit && isAgentId(next.aiConnection) ? next.aiConnection : null;
+      if (agent && (patch.aiProviderModel !== undefined || patch.aiFastModel !== undefined)) {
+        const tiers = { ...next.aiAgentModels[agent] };
+        for (const [tier, value] of [['strong', patch.aiProviderModel], ['fast', patch.aiFastModel]] as const) {
+          if (value === undefined) continue;
+          const model = value.trim();
+          if (model && readProviderModel(model) !== model) throw new Error('Enter a model ID without spaces, such as qwen3:8b.');
+          tiers[tier] = model;
+        }
+        next.aiAgentModels[agent] = tiers;
+      }
       if (patch.aiEnabled !== undefined) next.aiEnabled = patch.aiEnabled;
       if (patch.aiProvider !== undefined) {
         if (!isProviderPresetId(patch.aiProvider)) throw new Error('Choose a model service from the list.');
@@ -2154,7 +2260,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         if (readAiModel(patch.aiModel) !== patch.aiModel.trim()) throw new Error('Use a model name such as claude-opus-5-5.');
         next.aiModel = patch.aiModel.trim();
       }
-      if (patch.aiProviderModel !== undefined) {
+      if (patch.aiProviderModel !== undefined && !agent) {
         const model = patch.aiProviderModel.trim();
         if (next.aiProvider === 'anthropic') {
           if (readAiModel(model) !== model) throw new Error('Use a model name such as claude-opus-5-5.');
@@ -2163,6 +2269,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           if (readProviderModel(model) !== model) throw new Error('Enter a model ID without spaces, such as qwen3:8b.');
           next.aiProviderModels[next.aiProvider] = model;
         }
+      }
+      if (patch.aiFastModel !== undefined && !agent) {
+        const model = patch.aiFastModel.trim();
+        const valid = next.aiProvider === 'anthropic' ? readAiModel(model) === model : readProviderModel(model) === model;
+        if (!valid) throw new Error(next.aiProvider === 'anthropic' ? 'Use a model name such as claude-opus-5-5.' : 'Enter a model ID without spaces, such as qwen3:8b.');
+        next.aiFastModels[next.aiProvider] = model;
       }
       if (patch.aiCustomBaseUrl !== undefined) {
         const address = patch.aiCustomBaseUrl.trim();
@@ -2211,15 +2323,40 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.settings.aiEnabled) return false;
     try { this.aiProviderConfig(); return true; } catch { return false; }
   }
-  private aiProviderConfig(effort?: 'low' | 'medium'): ProviderConfig {
+  private aiProviderConfig(tier: ModelTier = 'strong', effort?: 'low' | 'medium'): ConnectionConfig {
+    const agent = this.aiAgent();
+    if (agent) return { agent, model: this.aiAgentModel(agent, tier) };
     const preset = this.settings.aiProvider;
     const baseUrl = this.aiProviderBaseUrl(preset);
-    const model = this.aiProviderModel(preset);
+    const model = this.aiProviderModel(preset, tier);
     if (preset === 'custom' && !baseUrl) throw new Error('Enter the address of the model service in Tangrow settings first.');
     if (!model) throw new Error('Choose a model in Tangrow settings first.');
     const apiKey = this.aiKey(preset);
     if (!apiKey) throw new Error(missingKeyMessage(preset));
     return { preset, baseUrl, model, apiKey, ...(effort ? { effort } : {}) };
+  }
+  /**
+   * Sends one tiny structured request with the fast and strong models of the selected service (docs/AI-ENGINE.md
+   * 16.3), so a wrong key, model or address shows up in settings rather than on the first real run. No note content
+   * is sent. Works while AI features are off, because the user asked for this one request.
+   */
+  async testAiConnection(signal?: AbortSignal): Promise<{ models: string[]; ms: number }> {
+    const started = Date.now();
+    const models: string[] = [];
+    for (const tier of ['fast', 'strong'] as const) {
+      const config = this.aiProviderConfig(tier, 'low');
+      if (models.includes(config.model)) continue;
+      const result = await this.providerFactory(config).generate({
+        system: 'You check that a connection works. Reply with the JSON object {"ok": true} and nothing else.',
+        messages: [{ role: 'user', content: 'Connection check.' }],
+        schema: { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } },
+        maxTokens: 1024,
+        signal: signal ?? new AbortController().signal
+      });
+      if ((result.json as { ok?: unknown } | null)?.ok !== true) throw new Error('The model answered, but not in the expected format. Choose another model.');
+      models.push(config.model);
+    }
+    return { models, ms: Date.now() - started };
   }
   /**
    * `sourcePath` is the note the text was read from, if any. A note in an AI-excluded folder or marked
@@ -2233,7 +2370,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       try { fields = info.exists ? parseYaml(info.frontmatter) as Record<string, unknown> | null : null; } catch { fields = null; }
       if (exclusionReason(sourcePath, fields, { aiExcludedFolders: this.settings.aiExcludedFolders })) throw new Error('This note is excluded from AI features.');
     }
-    const provider = this.providerFactory(this.aiProviderConfig('low'));
+    const provider = this.providerFactory(this.aiProviderConfig('fast', 'low'));
     const projects = captureProjectFiles(this.app, this.settings).map((file) => file.path);
     const prompt = buildSuggestionPrompt(text, projects, this.settings.language, dayKey());
     const result = await provider.generate({
@@ -2382,6 +2519,31 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.alive) return;
     this.notify();
     new Notice(this.t('Captured in your inbox.'));
+  }
+
+  /** Saves a capture from the AI panel's composer and returns its path, so the panel can file it right away. */
+  async captureText(text: string): Promise<string> {
+    if (!text.trim()) throw new Error('Write something first.');
+    const file = await this.exclusive(() => {
+      if (!this.alive) throw new Error('Tangrow could not complete this action.');
+      if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+      return this.writeCaptureNote(text.trim());
+    });
+    this.notify();
+    await this.whenCaptureIndexed(file);
+    return file.path;
+  }
+
+  /** A run on a capture written a moment ago finds it only once Obsidian has indexed its frontmatter. */
+  private whenCaptureIndexed(file: TFile): Promise<void> {
+    const ready = (): boolean => this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind === 'capture';
+    if (ready()) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const finish = (): void => { this.app.metadataCache.offref(ref); window.clearTimeout(timer); resolve(); };
+      const ref = this.app.metadataCache.on('changed', (changed) => { if (changed === file && ready()) finish(); });
+      // A slow index must not hold the composer; the run then reports the capture as missing, which is retryable.
+      const timer = window.setTimeout(finish, 3000);
+    });
   }
 
   async captureOnboardingText(text: string, receipt: DraftSubmission): Promise<string> {

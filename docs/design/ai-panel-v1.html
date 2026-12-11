@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tangrow AI 面板 v1</title>
+<!--
+  Static mockup for docs/AI-ENGINE.md section 16. Not host proof: colors stand in for Obsidian CSS variables
+  (named in comments), and nothing here runs a model. Toggle theme and sidebar width with the controls at the top.
+-->
+<style>
+  :root {
+    --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: "JetBrains Mono", "IBM Plex Mono", "SFMono-Regular", Consolas, monospace; /* --font-monospace */
+    --panel-w: 360px;
+  }
+  [data-theme="dark"] {
+    --bg: #1e1e1e;          /* --background-primary */
+    --bg-2: #262626;        /* --background-secondary */
+    --bg-hover: #2c2c2c;    /* --background-modifier-hover */
+    --border: #363636;      /* --background-modifier-border */
+    --text: #dadada;        /* --text-normal */
+    --muted: #9a9a9a;       /* --text-muted */
+    --faint: #6e6e6e;       /* --text-faint */
+    --accent: #a88bfa;      /* --interactive-accent / --text-accent */
+    --accent-bg: #a88bfa1f;
+    --green: #7fc79a;       /* --color-green */
+    --amber: #e0b36a;       /* --color-yellow */
+    --red: #f07c7c;         /* --color-red */
+    --page: #141414;
+    color-scheme: dark;
+  }
+  [data-theme="light"] {
+    --bg: #ffffff; --bg-2: #f6f6f6; --bg-hover: #efefef; --border: #e3e3e3;
+    --text: #222222; --muted: #6b6b6b; --faint: #9b9b9b;
+    --accent: #7552e0; --accent-bg: #7552e014;
+    --green: #2f8f57; --amber: #a86d12; --red: #c93c3c; --page: #e9e9ec;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 13px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { background: none; border: 0; cursor: pointer; padding: 0; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .muted { color: var(--muted); } .faint { color: var(--faint); }
+  .ok { color: var(--green); } .run { color: var(--accent); } .warn { color: var(--amber); } .err { color: var(--red); }
+
+  header.top { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 16px; background: var(--page); border-bottom: 1px solid var(--border); }
+  header.top h1 { font-size: 14px; margin: 0 8px 0 0; font-weight: 600; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg button { padding: 4px 10px; font-size: 12px; color: var(--muted); }
+  .seg button[aria-pressed="true"] { background: var(--bg-2); color: var(--text); }
+  header.top p { margin: 0; font-size: 12px; color: var(--muted); flex-basis: 100%; }
+
+  .board { display: flex; flex-wrap: wrap; gap: 28px; padding: 24px 16px 48px; justify-content: center; align-items: flex-start; }
+  figure { margin: 0; display: flex; flex-direction: column; gap: 8px; max-width: 100%; }
+  figcaption { font-size: 12px; color: var(--muted); }
+  figcaption b { color: var(--text); font-weight: 600; margin-right: 6px; }
+
+  /* Obsidian right sidebar stand-in */
+  .pane { width: var(--panel-w); max-width: calc(100vw - 32px); height: 640px; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .tabs { display: flex; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--bg-2); }
+  .tabs span { padding: 3px 8px; border-radius: 4px; font-size: 12px; color: var(--muted); }
+  .tabs span.on { background: var(--bg); color: var(--text); }
+
+  .status { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .status .conn { display: inline-flex; align-items: center; gap: 6px; color: var(--text); padding: 2px 6px; margin-left: -6px; border-radius: 4px; }
+  .status .conn:hover { background: var(--bg-hover); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex: none; }
+  .status .spacer { flex: 1; }
+  .status .icon-btn { color: var(--faint); padding: 2px; border-radius: 4px; display: inline-grid; place-items: center; }
+  .status .icon-btn:hover { color: var(--text); background: var(--bg-hover); }
+  .narrow .status .label { display: none; }
+
+  .stream { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 14px; }
+
+  /* composer */
+  .composer { border-top: 1px solid var(--border); padding: 10px 12px 12px; position: relative; }
+  .box { border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); padding: 8px 10px 6px; }
+  .box:focus-within { border-color: var(--accent); }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 1px 6px; border-radius: 4px; background: var(--bg); border: 1px solid var(--border); color: var(--muted); }
+  .chip b { color: var(--text); font-weight: 500; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip .x { color: var(--faint); }
+  .box textarea { width: 100%; border: 0; background: transparent; resize: none; outline: none; min-height: 38px; line-height: 1.5; }
+  .box textarea::placeholder { color: var(--faint); }
+  .box .row { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--faint); }
+  .box .row .spacer { flex: 1; }
+  .send { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; background: var(--accent); color: #fff; }
+  .send[disabled] { opacity: .35; cursor: default; }
+  kbd { font-family: var(--mono); font-size: 10.5px; padding: 0 4px; border: 1px solid var(--border); border-radius: 3px; color: var(--muted); background: var(--bg); }
+
+  .menu { position: absolute; left: 12px; right: 12px; bottom: calc(100% - 4px); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 30px #0004; padding: 4px; }
+  .menu .item { display: flex; gap: 10px; align-items: baseline; padding: 6px 8px; border-radius: 5px; }
+  .menu .item.on { background: var(--accent-bg); }
+  .menu .cmd { font-family: var(--mono); font-size: 12px; color: var(--accent); min-width: 54px; }
+  .menu .desc { font-size: 12px; color: var(--muted); }
+  .menu .soon { margin-left: auto; font-size: 10.5px; color: var(--faint); }
+  .menu .item.dim .cmd { color: var(--faint); }
+
+  /* empty state */
+  .hello { padding: 18px 4px 4px; }
+  .hello h2 { font-size: 15px; font-weight: 600; margin: 0 0 4px; letter-spacing: -.01em; }
+  .hello p { margin: 0; color: var(--muted); font-size: 12.5px; }
+  .suggest { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+  .suggest button { display: flex; align-items: center; gap: 10px; text-align: left; padding: 9px 10px; border: 1px solid var(--border); border-radius: 7px; }
+  .suggest button:hover { background: var(--bg-hover); border-color: var(--faint); }
+  .suggest .k { font-family: var(--mono); font-size: 11.5px; color: var(--accent); min-width: 44px; }
+  .suggest .t { flex: 1; }
+  .suggest .n { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+  /* run block */
+  .runb { display: flex; flex-direction: column; gap: 3px; }
+  .runb .ask { font-size: 13px; display: flex; gap: 8px; align-items: baseline; }
+  .runb .ask .p { font-family: var(--mono); color: var(--faint); }
+  .runb .ask .cmd { font-family: var(--mono); color: var(--accent); font-size: 12px; }
+  .runb .ask .at { color: var(--muted); font-size: 12px; }
+  .step { font-family: var(--mono); font-size: 11.5px; color: var(--muted); display: flex; gap: 8px; padding-left: 2px; }
+  .step .s { width: 10px; flex: none; text-align: center; }
+  .step .stop { margin-left: auto; color: var(--faint); border: 1px solid var(--border); border-radius: 4px; padding: 0 6px; font-size: 10.5px; }
+  .pulse { animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
+
+  .proposal { margin-top: 6px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .proposal .head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--bg-2); font-size: 12px; }
+  .proposal .head b { font-weight: 600; }
+  .proposal .head .mono { color: var(--muted); margin-left: auto; font-size: 11px; }
+  .group { padding: 4px 0; }
+  .group + .group { border-top: 1px solid var(--border); }
+  .group .gl { font-size: 11px; color: var(--faint); padding: 4px 10px 2px; }
+  .chg { display: grid; grid-template-columns: 16px 1fr; gap: 2px 8px; padding: 5px 10px; align-items: start; }
+  .chg:hover { background: var(--bg-hover); }
+  .chg input { margin: 2px 0 0; accent-color: var(--accent); }
+  .chg .tgt { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+  .chg .kind { font-family: var(--mono); font-size: 10.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; flex: none; }
+  .chg .kind.new { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); }
+  .chg .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chg .why { grid-column: 2; font-size: 11.5px; color: var(--muted); }
+  .chg .flag { grid-column: 2; font-size: 11px; color: var(--amber); }
+  .proposal .foot { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--border); }
+  .btn { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border); font-size: 12px; }
+  .btn:hover { background: var(--bg-hover); }
+  .btn.cta { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.cta:hover { filter: brightness(1.08); background: var(--accent); }
+  .proposal .foot .spacer { flex: 1; }
+  .applied { font-family: var(--mono); font-size: 11.5px; display: flex; gap: 8px; color: var(--muted); padding-left: 2px; }
+  .applied a { color: var(--accent); text-decoration: none; margin-left: auto; font-family: var(--sans); font-size: 12px; }
+
+  /* connect card */
+  .connect { padding: 16px 14px; display: flex; flex-direction: column; gap: 14px; overflow: auto; flex: 1; }
+  .connect h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .connect > p { margin: -8px 0 0; color: var(--muted); font-size: 12.5px; }
+  .sect { font-size: 11px; color: var(--faint); text-transform: none; letter-spacing: .02em; margin-bottom: -6px; }
+  .agent { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+  .agent.found { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: var(--accent-bg); }
+  .agent .glyph { width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; background: var(--bg-2); border: 1px solid var(--border); font-family: var(--mono); font-size: 12px; color: var(--text); flex: none; }
+  .agent .meta { flex: 1; min-width: 0; }
+  .agent .meta b { display: block; font-weight: 600; font-size: 13px; }
+  .agent .meta span { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 6px; }
+  .svc { text-align: left; padding: 8px 9px; border: 1px solid var(--border); border-radius: 7px; }
+  .svc:hover { background: var(--bg-hover); }
+  .svc b { display: block; font-size: 12.5px; font-weight: 600; }
+  .svc span { font-size: 11px; color: var(--muted); }
+  .svc[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); }
+  .keyrow { display: flex; gap: 6px; }
+  .keyrow input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-2); font-family: var(--mono); font-size: 12px; }
+  .testline { font-family: var(--mono); font-size: 11.5px; display: flex; gap: 8px; }
+  .note { font-size: 11.5px; color: var(--muted); border-left: 2px solid var(--border); padding-left: 8px; }
+  .link { color: var(--accent); text-decoration: none; font-size: 12px; }
+
+  /* settings frame */
+  .settings { width: min(760px, calc(100vw - 32px)); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 20px 24px 24px; }
+  .settings h2 { margin: 0 0 2px; font-size: 18px; font-weight: 600; }
+  .settings .lead { margin: 0 0 14px; color: var(--muted); font-size: 12.5px; }
+  .settings h3 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 20px 0 4px; letter-spacing: .02em; }
+  .srow { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--border); }
+  .srow .info { flex: 1; min-width: 0; }
+  .srow .info b { display: block; font-weight: 500; }
+  .srow .info span { font-size: 12px; color: var(--muted); }
+  .srow select { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-2); color: var(--text); }
+  .toggle { width: 34px; height: 20px; border-radius: 10px; background: var(--accent); position: relative; flex: none; }
+  .toggle::after { content: ""; position: absolute; right: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; }
+  .conncard { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; margin-top: 6px; }
+  .conncard .meta { flex: 1; }
+  .conncard .meta b { font-weight: 600; }
+  .conncard .meta .mono { color: var(--muted); display: block; }
+  details { border-top: 1px solid var(--border); padding: 10px 0 0; margin-top: 20px; }
+  summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); }
+  @media (max-width: 520px) { .srow { flex-wrap: wrap; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Tangrow · AI 面板 v1</h1>
+  <div class="seg" role="group" aria-label="主题">
+    <button type="button" data-theme-set="dark" aria-pressed="true">深色</button>
+    <button type="button" data-theme-set="light" aria-pressed="false">浅色</button>
+  </div>
+  <div class="seg" role="group" aria-label="侧栏宽度">
+    <button type="button" data-width="360" aria-pressed="true">常规 360px</button>
+    <button type="button" data-width="280" aria-pressed="false">窄 280px</button>
+  </div>
+  <p>静态原型，对应 docs/AI-ENGINE.md 第 16 节。颜色代表 Obsidian 的 CSS 变量，实现时不使用自有配色；不代表宿主实测。</p>
+</header>
+
+<main class="board" id="board">
+
+  <!-- 1. Connect -->
+  <figure>
+    <figcaption><b>① 连接 AI</b>首次打开面板或设置时；自动检测本机代理，或粘贴密钥</figcaption>
+    <div class="pane">
+      <div class="tabs"><span>工作台</span><span>速记</span><span class="on">AI</span></div>
+      <div class="connect">
+        <h2>连接 AI</h2>
+        <p>选一种方式。整理结果都要经你确认才会写入。</p>
+
+        <div class="sect">在这台电脑上检测到</div>
+        <div class="agent found">
+          <div class="glyph">CC</div>
+          <div class="meta"><b>Claude Code</b><span>已登录 · Claude 订阅 · v2.4</span></div>
+          <button class="btn cta" type="button">使用</button>
+        </div>
+        <div class="agent">
+          <div class="glyph">CX</div>
+          <div class="meta"><b>Codex</b><span class="warn">已安装 · 未登录</span></div>
+          <button class="btn" type="button">如何登录</button>
+        </div>
+        <div class="note">本机代理只在桌面端可用，Tangrow 不读取它的登录信息；它不会读写你的笔记库，笔记内容由 Tangrow 选好后发送。</div>
+
+        <div class="sect">或使用 API 密钥</div>
+        <div class="grid">
+          <button class="svc" type="button" aria-pressed="false"><b>Anthropic</b><span>Claude</span></button>
+          <button class="svc" type="button" aria-pressed="false"><b>OpenAI</b><span>GPT</span></button>
+          <button class="svc" type="button" aria-pressed="true"><b>DeepSeek</b><span>国内可用</span></button>
+          <button class="svc" type="button" aria-pressed="false"><b>Kimi</b><span>国内可用</span></button>
+          <button class="svc" type="button" aria-pressed="false"><b>通义千问</b><span>阿里云百炼</span></button>
+          <button class="svc" type="button" aria-pressed="false"><b>更多…</b><span>Gemini、GLM、硅基流动、自定义</span></button>
+        </div>
+        <div class="keyrow">
+          <input type="text" value="sk-••••••••••••••••" readonly aria-label="DeepSeek API 密钥（原型中为遮盖后的示意值）">
+          <button class="btn" type="button">测试连接</button>
+        </div>
+        <div class="testline"><span class="ok">✓</span><span>已连接 · deepseek-v4-pro · 0.8s</span></div>
+        <a class="link" href="#">获取 DeepSeek 密钥 ↗</a>
+      </div>
+    </div>
+  </figure>
+
+  <!-- 2. Empty + slash menu -->
+  <figure>
+    <figcaption><b>② 空状态</b>按当前情况给建议；输入 / 选任务，@ 选笔记</figcaption>
+    <div class="pane">
+      <div class="tabs"><span>工作台</span><span>速记</span><span class="on">AI</span></div>
+      <div class="status">
+        <button class="conn" type="button"><span class="dot"></span><span>Claude Code · sonnet</span></button>
+        <span class="spacer"></span>
+        <span class="label">本月 48.2k tokens</span>
+        <button class="icon-btn" type="button" aria-label="运行记录"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg></button>
+      </div>
+      <div class="stream">
+        <div class="hello">
+          <h2>今天想整理什么？</h2>
+          <p>写一句话交给 AI 归位，或者从下面开始。</p>
+          <div class="suggest">
+            <button type="button"><span class="k">/归位</span><span class="t">整理待处理速记</span><span class="n">5 条</span></button>
+            <button type="button"><span class="k">/提炼</span><span class="t">从当前笔记提炼卡片</span><span class="n">读书笔记</span></button>
+            <button type="button"><span class="k">待确认</span><span class="t">昨天的归位提案</span><span class="n">2 项</span></button>
+          </div>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="menu" role="listbox" aria-label="任务">
+          <div class="item on" role="option" aria-selected="true"><span class="cmd">/提炼</span><span class="desc">把笔记里的观点提炼成卡片</span></div>
+          <div class="item" role="option"><span class="cmd">/归位</span><span class="desc">把速记放进项目、领域或资源</span></div>
+          <div class="item dim" role="option" aria-disabled="true"><span class="cmd">/回顾</span><span class="desc">写今天的回顾</span><span class="soon">即将推出</span></div>
+          <div class="item dim" role="option" aria-disabled="true"><span class="cmd">/连接</span><span class="desc">为卡片找关联</span><span class="soon">即将推出</span></div>
+        </div>
+        <div class="box">
+          <div class="chips"><span class="chip">@ <b>读书笔记-卡片写作法</b> <span class="x">×</span></span></div>
+          <textarea rows="1" aria-label="输入任务或想法">/</textarea>
+          <div class="row"><span><kbd>/</kbd> 任务</span><span><kbd>@</kbd> 笔记</span><span class="spacer"></span><button class="send" type="button" aria-label="运行"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div>
+        </div>
+      </div>
+    </div>
+  </figure>
+
+  <!-- 3. Run + inline proposal -->
+  <figure>
+    <figcaption><b>③ 运行与确认</b>步骤行显示进度；提案在原地勾选，⌘↵ 应用</figcaption>
+    <div class="pane">
+      <div class="tabs"><span>工作台</span><span>速记</span><span class="on">AI</span></div>
+      <div class="status">
+        <button class="conn" type="button"><span class="dot"></span><span>Claude Code · sonnet</span></button>
+        <span class="spacer"></span>
+        <span class="label">本月 51.4k tokens</span>
+      </div>
+      <div class="stream">
+        <div class="runb">
+          <div class="ask"><span class="p">›</span><span>周五前把书稿第三章发给编辑，顺便约下次碰面</span></div>
+          <div class="step"><span class="s ok">✓</span><span>已存为速记</span></div>
+          <div class="step"><span class="s ok">✓</span><span>读取 4 篇笔记 · 约 2.4k tokens</span></div>
+          <div class="step"><span class="s ok">✓</span><span>生成完成 · 9.1s</span></div>
+          <div class="proposal">
+            <div class="head"><b>归位</b><span>新建 0 · 修改 3</span><span class="mono">2.4k → 0.6k</span></div>
+            <div class="group">
+              <label class="chg"><input type="checkbox" checked><span class="tgt"><span class="kind">任务</span><span class="name">书稿 · 发第三章给编辑 📅 12-11</span></span><span class="why">速记提到「周五前」，项目「书稿」正在进行。</span></label>
+              <label class="chg"><input type="checkbox" checked><span class="tgt"><span class="kind">属性</span><span class="name">速记 → tangrow_project: 书稿</span></span><span class="why">内容属于该项目。</span></label>
+            </div>
+            <div class="group">
+              <div class="gl">需要你判断</div>
+              <label class="chg"><input type="checkbox"><span class="tgt"><span class="kind">任务</span><span class="name">约编辑下次碰面</span></span><span class="why">没有日期，可能只是顺带一提。</span></label>
+            </div>
+            <div class="foot">
+              <button class="btn" type="button">展开审阅</button>
+              <span class="spacer"></span>
+              <button class="btn cta" type="button">应用 2 项 <kbd style="background:transparent;color:inherit;border-color:#fff6">⌘↵</kbd></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="runb">
+          <div class="ask"><span class="p">›</span><span class="cmd">/提炼</span><span class="at">@读书笔记-卡片写作法</span></div>
+          <div class="step"><span class="s ok">✓</span><span>读取 3 篇笔记 · 约 3.1k tokens</span></div>
+          <div class="step"><span class="s run pulse">●</span><span>生成中 · Claude Code · sonnet · 12s</span><button class="stop" type="button">停止 Esc</button></div>
+        </div>
+
+        <div class="runb">
+          <div class="ask"><span class="p">›</span><span class="cmd">/归位</span><span class="at">5 条速记</span></div>
+          <div class="applied"><span class="ok">✓</span><span>已应用 7 项 · 新建 1 · 修改 6</span><a href="#">撤销</a></div>
+        </div>
+
+        <div class="runb">
+          <div class="ask"><span class="p">›</span><span class="cmd">/提炼</span><span class="at">@会议记录 12-08</span></div>
+          <div class="step"><span class="s err">✕</span><span>额度已用完 · Claude 订阅 · 约 2 小时后恢复</span></div>
+          <div class="step"><span class="s"></span><span class="muted">可以稍后重试，或在设置里换用 API 密钥。</span></div>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="box">
+          <textarea rows="1" aria-label="输入任务或想法" placeholder="写一句话交给 AI 归位，或输入 / 选任务"></textarea>
+          <div class="row"><span><kbd>/</kbd> 任务</span><span><kbd>@</kbd> 笔记</span><span class="spacer"></span><button class="send" type="button" aria-label="运行" disabled><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div>
+        </div>
+      </div>
+    </div>
+  </figure>
+
+  <!-- 4. Settings -->
+  <figure>
+    <figcaption><b>④ 设置 · AI</b>四组：连接、模型、隐私与范围、高级</figcaption>
+    <div class="settings">
+      <h2>AI</h2>
+      <p class="lead">整理建议都要经你确认才会写入笔记库。</p>
+      <div class="srow" style="border-top:0">
+        <div class="info"><b>AI 功能</b><span>开启后，快速新建、速记处理和整理任务可以使用 AI。只在你点击时发送内容。</span></div>
+        <span class="toggle" role="switch" aria-checked="true" aria-label="AI 功能"></span>
+      </div>
+
+      <h3>连接</h3>
+      <div class="conncard">
+        <span class="dot"></span>
+        <div class="meta"><b>Claude Code</b><span class="mono">本机代理 · Claude 订阅 · v2.4 · 仅桌面端</span></div>
+        <button class="btn" type="button">测试</button>
+        <button class="btn" type="button">更换</button>
+      </div>
+      <div class="srow">
+        <div class="info"><b>移动端备用</b><span>手机上没有本机代理。设置一个 API 密钥后，移动端自动改用它。</span></div>
+        <button class="btn" type="button">添加 API 密钥</button>
+      </div>
+
+      <h3>模型</h3>
+      <div class="srow">
+        <div class="info"><b>快速</b><span>归位、即时建议等简单判断。</span></div>
+        <select aria-label="快速模型"><option>haiku（推荐）</option><option>sonnet</option></select>
+      </div>
+      <div class="srow">
+        <div class="info"><b>强</b><span>卡片初稿、回顾等需要写作的任务。</span></div>
+        <select aria-label="强模型"><option>sonnet（推荐）</option><option>opus</option></select>
+      </div>
+
+      <h3>隐私与范围</h3>
+      <div class="srow">
+        <div class="info"><b>AI 排除目录</b><span>这些目录里的笔记最多只发送标题。</span></div>
+        <button class="btn" type="button">编辑 · 2 个</button>
+      </div>
+      <div class="srow">
+        <div class="info"><b>信任的任务直接运行</b><span>每个任务首次运行仍会展示发送预览。</span></div>
+        <span class="toggle" role="switch" aria-checked="true" aria-label="信任的任务直接运行"></span>
+      </div>
+
+      <details>
+        <summary>高级</summary>
+        <div class="srow"><div class="info"><b>自定义模型 ID</b><span>覆盖上面两档的选择。</span></div><button class="btn" type="button">设置</button></div>
+        <div class="srow"><div class="info"><b>Claudian 工作流</b><span>可选。已安装 Claudian 时，面板「更多」里可以运行尚未迁移的工作流。</span></div><span class="mono muted">未检测到</span></div>
+      </details>
+    </div>
+  </figure>
+</main>
+
+<script>
+  const root = document.documentElement;
+  const board = document.getElementById('board');
+  document.querySelectorAll('[data-theme-set]').forEach((button) => button.addEventListener('click', () => {
+    root.dataset.theme = button.dataset.themeSet;
+    document.querySelectorAll('[data-theme-set]').forEach((b) => b.setAttribute('aria-pressed', String(b === button)));
+  }));
+  document.querySelectorAll('[data-width]').forEach((button) => button.addEventListener('click', () => {
+    root.style.setProperty('--panel-w', `${button.dataset.width}px`);
+    board.classList.toggle('narrow', button.dataset.width === '280');
+    document.querySelectorAll('[data-width]').forEach((b) => b.setAttribute('aria-pressed', String(b === button)));
+  }));
+  document.querySelectorAll('.svc').forEach((button) => button.addEventListener('click', () => {
+    document.querySelectorAll('.svc').forEach((b) => b.setAttribute('aria-pressed', String(b === button)));
+  }));
+</script>
+</body>
+</html>

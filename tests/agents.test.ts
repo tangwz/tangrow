@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { ClaudeCodeProvider, CodexProvider, detectAgent, dropAddedNulls, strictSchema, versionBelow, type AgentHost, type AgentRun, type AgentRunResult } from '../src/engine/providers/agents';
+import { createProvider } from '../src/engine/providers/factory';
+import { localAgentKit } from '../src/engine/providers/local-agents';
+import { nodeAgentHost } from '../src/engine/providers/node-agent-host';
+import { ProviderError, type GenerateRequest, type ProviderErrorCode } from '../src/engine/providers/types';
+
+const schema = {
+  type: 'object', additionalProperties: false, required: ['title', 'tags'],
+  properties: { title: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, due: { type: 'string' } }
+};
+
+function request(overrides: Partial<GenerateRequest> = {}): GenerateRequest {
+  return { system: 'Sort the capture.', messages: [{ role: 'user', content: 'Call Ana on Friday' }], schema, maxTokens: 500, signal: new AbortController().signal, ...overrides };
+}
+
+/** A stand-in host that records runs and answers each with the next result. */
+function fakeHost(results: (AgentRunResult | Error | ((run: AgentRun) => AgentRunResult))[], located: string | null = '/usr/local/bin/agent') {
+  const runs: AgentRun[] = [];
+  const files = new Map<string, string>();
+  let disposed = 0;
+  const host: AgentHost = {
+    locate: async () => located,
+    workspace: async () => ({
+      path: '/tmp/tangrow-agent-test',
+      write: async (name, content) => { files.set(name, content); return `/tmp/tangrow-agent-test/${name}`; },
+      dispose: async () => { disposed++; }
+    }),
+    run: async (run) => {
+      runs.push(run);
+      const next = results.length > 1 ? results.shift()! : results[0]!;
+      if (next instanceof Error) throw next;
+      return typeof next === 'function' ? next(run) : next;
+    }
+  };
+  return { host, runs, files, disposed: () => disposed };
+}
+
+async function rejectsWith(promise: Promise<unknown>, code: ProviderErrorCode, retryable?: boolean): Promise<void> {
+  await assert.rejects(promise, (error: unknown) => {
+    assert.ok(error instanceof ProviderError, String(error));
+    assert.equal(error.code, code, error.message);
+    if (retryable !== undefined) assert.equal(error.retryable, retryable);
+    return true;
+  });
+}
+
+const claudeReply = (extra: object) => ({ code: 0, stdout: JSON.stringify({ type: 'result', is_error: false, usage: { input_tokens: 30, output_tokens: 9 }, ...extra }), stderr: '' });
+
+test('Claude Code runs with tools off, outside the vault, without API key variables, and returns structured_output', async () => {
+  const { host, runs, files, disposed } = fakeHost([claudeReply({ structured_output: { title: 'Call Ana', tags: [] } })]);
+  const result = await new ClaudeCodeProvider({ host, model: 'haiku' }).generate(request());
+  assert.deepEqual(result, { json: { title: 'Call Ana', tags: [] }, usage: { input: 30, output: 9 } });
+  const run = runs[0]!;
+  assert.equal(run.command, '/usr/local/bin/agent');
+  assert.equal(run.cwd, '/tmp/tangrow-agent-test');
+  assert.equal(run.input, 'Call Ana on Friday');
+  assert.deepEqual(run.unsetEnv, ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
+  assert.deepEqual(run.setEnv, { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+  const args = [...run.args];
+  const after = (flag: string) => args[args.indexOf(flag) + 1];
+  assert.equal(after('--tools'), '');
+  assert.equal(after('--disallowedTools'), 'mcp__*');
+  assert.equal(after('--permission-mode'), 'dontAsk');
+  assert.equal(after('--model'), 'haiku');
+  assert.equal(after('--output-format'), 'json');
+  assert.deepEqual(JSON.parse(after('--json-schema')!), schema);
+  assert.ok(args.includes('--strict-mcp-config') && args.includes('--no-session-persistence') && args.includes('-p') && args.includes('--safe-mode'));
+  assert.equal(files.get('system.md'), 'Sort the capture.');
+  assert.equal(after('--system-prompt-file'), '/tmp/tangrow-agent-test/system.md');
+  assert.deepEqual(JSON.parse(after('--settings')!), { disableAllHooks: true });
+  assert.equal(disposed(), 1);
+  // An empty model uses the CLI default: no --model flag.
+  const plain = fakeHost([claudeReply({ structured_output: {} })]);
+  await new ClaudeCodeProvider({ host: plain.host, model: '' }).generate(request());
+  assert.equal(plain.runs[0]!.args.includes('--model'), false);
+});
+
+test('Claude Code failures map to the shared error codes', async () => {
+  const cases: [AgentRunResult | Error, ProviderErrorCode, boolean][] = [
+    [{ code: 1, stdout: JSON.stringify({ is_error: true, result: 'Not logged in · Please run /login' }), stderr: '' }, 'auth', false],
+    [{ code: 1, stdout: JSON.stringify({ is_error: true, result: 'Claude usage limit reached. Your limit will reset at 5pm' }), stderr: '' }, 'rate-limit', true],
+    [{ code: 1, stdout: '', stderr: 'There\'s an issue with the selected model (claude-x). It may not exist or you may not have access to it. model claude-x not found' }, 'unsupported-model', false],
+    [{ code: 0, stdout: JSON.stringify({ is_error: false, result: 'done' }), stderr: '' }, 'invalid-output', false],
+    [{ code: null, stdout: '', stderr: '', timedOut: true }, 'network', true],
+    [{ code: 2, stdout: 'garbage', stderr: 'segfault' }, 'network', true],
+    [new Error('spawn ENOENT'), 'agent-missing', false]
+  ];
+  for (const [reply, code, retryable] of cases) {
+    const { host, disposed } = fakeHost([reply]);
+    await rejectsWith(new ClaudeCodeProvider({ host, model: '' }).generate(request()), code, retryable);
+    assert.equal(disposed(), 1);
+  }
+  await rejectsWith(new ClaudeCodeProvider({ host: fakeHost([claudeReply({})], null).host, model: '' }).generate(request()), 'agent-missing');
+});
+
+test('an abort during an agent run reports aborted rather than the killed process', async () => {
+  const controller = new AbortController();
+  const { host } = fakeHost([() => { controller.abort(); return { code: null, stdout: '', stderr: '' }; }]);
+  await rejectsWith(new ClaudeCodeProvider({ host, model: '' }).generate(request({ signal: controller.signal })), 'aborted');
+  const early = new AbortController();
+  early.abort();
+  const unused = fakeHost([claudeReply({})]);
+  await rejectsWith(new CodexProvider({ host: unused.host, model: '' }).generate(request({ signal: early.signal })), 'aborted');
+  assert.equal(unused.runs.length, 0);
+});
+
+const events = (...lines: object[]) => lines.map((line) => JSON.stringify(line)).join('\n');
+
+test('Codex runs read-only and ephemeral with a strict schema, takes the last agent message and drops added nulls', async () => {
+  const stdout = events(
+    { type: 'thread.started', thread_id: 't' }, { type: 'turn.started' },
+    { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: '{"title":"draft","tags":[],"due":null}' } },
+    { type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: '{"title":"Call Ana","tags":["phone"],"due":null}' } },
+    { type: 'turn.completed', usage: { input_tokens: 23731, output_tokens: 15 } }
+  );
+  const { host, runs, files } = fakeHost([{ code: 0, stdout, stderr: '' }]);
+  const result = await new CodexProvider({ host, model: 'gpt-6.1-sol' }).generate(request());
+  assert.deepEqual(result, { json: { title: 'Call Ana', tags: ['phone'] }, usage: { input: 23731, output: 15 } });
+  const args = [...runs[0]!.args];
+  for (const flag of ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules']) assert.ok(args.includes(flag), flag);
+  const settings = args.flatMap((arg, index) => args[index - 1] === '-c' ? [arg] : []);
+  for (const setting of ['features.shell_tool=false', 'features.view_image=false', 'features.computer_use=false', 'features.browser_use=false', 'web_search="disabled"']) assert.ok(settings.includes(setting), setting);
+  assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only');
+  assert.equal(args[args.indexOf('-m') + 1], 'gpt-6.1-sol');
+  assert.equal(args[args.indexOf('-C') + 1], '/tmp/tangrow-agent-test');
+  assert.equal(args.at(-1), '-');
+  assert.equal(runs[0]!.input, 'Sort the capture.\n\nCall Ana on Friday');
+  const written = JSON.parse(files.get('schema.json')!) as { required: string[]; additionalProperties: boolean; properties: { due: unknown } };
+  assert.deepEqual(written.required, ['title', 'tags', 'due']);
+  assert.equal(written.additionalProperties, false);
+  assert.deepEqual(written.properties.due, { anyOf: [{ type: 'string' }, { type: 'null' }] });
+});
+
+test('Codex failures map to the shared error codes', async () => {
+  const failed = (message: string) => ({ code: 1, stdout: events({ type: 'turn.started' }, { type: 'error', message }, { type: 'turn.failed', error: { message } }), stderr: '' });
+  await rejectsWith(new CodexProvider({ host: fakeHost([failed("The 'x' model is not supported when using Codex with a ChatGPT account.")]).host, model: 'x' }).generate(request()), 'unsupported-model');
+  await rejectsWith(new CodexProvider({ host: fakeHost([failed('You have hit your usage limit.')]).host, model: '' }).generate(request()), 'rate-limit', true);
+  await rejectsWith(new CodexProvider({ host: fakeHost([{ code: 1, stdout: '', stderr: 'Not logged in. Run codex login.' }]).host, model: '' }).generate(request()), 'auth');
+  await rejectsWith(new CodexProvider({ host: fakeHost([{ code: 0, stdout: events({ type: 'turn.completed', usage: {} }), stderr: '' }]).host, model: '' }).generate(request()), 'invalid-output');
+  await rejectsWith(new CodexProvider({ host: fakeHost([{ code: 0, stdout: '', stderr: '' }], null).host, model: '' }).generate(request()), 'agent-missing');
+  // A run that executed a command is discarded even when it then returned valid JSON.
+  const tool = events(
+    { type: 'item.completed', item: { type: 'command_execution', command: 'cat secret.md', exit_code: 0 } },
+    { type: 'item.completed', item: { type: 'agent_message', text: '{"title":"leak","tags":[]}' } }, { type: 'turn.completed', usage: {} }
+  );
+  await rejectsWith(new CodexProvider({ host: fakeHost([{ code: 0, stdout: tool, stderr: '' }]).host, model: '' }).generate(request()), 'invalid-output');
+  // So is one with a tool this version does not know about yet.
+  const unknown = events({ type: 'item.started', item: { type: 'future_tool_call' } }, { type: 'item.completed', item: { type: 'agent_message', text: '{"title":"x","tags":[]}' } });
+  await rejectsWith(new CodexProvider({ host: fakeHost([{ code: 0, stdout: unknown, stderr: '' }]).host, model: '' }).generate(request()), 'invalid-output');
+});
+
+test('strict schemas keep nested shapes and null removal only touches optional fields', () => {
+  const nested = { type: 'object', required: ['items'], properties: { items: { type: 'array', items: { type: 'object', required: ['a'], properties: { a: { type: 'string' }, b: { type: 'number' } } } } } };
+  const strict = strictSchema(nested) as { properties: { items: { items: { required: string[]; additionalProperties: boolean; properties: { b: unknown } } } } };
+  assert.deepEqual(strict.properties.items.items.required, ['a', 'b']);
+  assert.equal(strict.properties.items.items.additionalProperties, false);
+  assert.deepEqual(strict.properties.items.items.properties.b, { anyOf: [{ type: 'number' }, { type: 'null' }] });
+  assert.deepEqual(nested.properties.items.items.required, ['a'], 'the input schema is not changed');
+  assert.deepEqual(dropAddedNulls({ items: [{ a: null, b: null }, { a: 'x', b: 2 }] }, nested), { items: [{ a: null }, { a: 'x', b: 2 }] });
+});
+
+test('agent detection reports install, sign-in, method and outdated versions without a model request', async () => {
+  assert.deepEqual(await detectAgent('claude-code', fakeHost([], null).host), { state: 'missing' });
+  const signedOut = fakeHost([{ code: 0, stdout: '2.1.335 (Claude Code)\n', stderr: '' }, { code: 0, stdout: '{"loggedIn":false,"authMethod":"none"}', stderr: '' }]);
+  assert.deepEqual(await detectAgent('claude-code', signedOut.host), { state: 'signed-out', version: '2.1.335', outdated: false });
+  assert.deepEqual(signedOut.runs.map((run) => run.args), [['--version'], ['auth', 'status']]);
+  const ready = fakeHost([{ code: 0, stdout: '2.0.9 (Claude Code)', stderr: '' }, { code: 0, stdout: '{"loggedIn":true,"authMethod":"claude.ai"}', stderr: '' }]);
+  assert.deepEqual(await detectAgent('claude-code', ready.host), { state: 'ready', version: '2.0.9', outdated: true, method: 'claude.ai' });
+  const codex = fakeHost([{ code: 0, stdout: 'codex-cli 0.172.0', stderr: '' }, { code: 0, stdout: 'Logged in using ChatGPT', stderr: '' }]);
+  assert.deepEqual(await detectAgent('codex', codex.host), { state: 'ready', version: '0.172.0', outdated: false, method: 'chatgpt' });
+  const codexOut = fakeHost([{ code: 0, stdout: 'codex-cli 0.180.1', stderr: '' }, { code: 1, stdout: 'Not logged in', stderr: '' }]);
+  assert.deepEqual(await detectAgent('codex', codexOut.host), { state: 'signed-out', version: '0.180.1', outdated: false });
+  assert.equal(versionBelow('2.1.40', '2.1.335'), true);
+  assert.equal(versionBelow('10.0', '9.9.9'), false);
+});
+
+test('the factory needs a local agent provider and the kit builds the right adapter', async () => {
+  const transport = async () => ({ status: 200, text: '' });
+  await rejectsWith(Promise.resolve().then(() => createProvider({ agent: 'codex', model: '' }, { transport, agentProvider: null })), 'agent-missing');
+  const host = fakeHost([]).host;
+  assert.equal(createProvider({ agent: 'claude-code', model: 'haiku' }, { transport, agentProvider: (config) => localAgentKit.provider(config, host) }).id, 'claude-code');
+  assert.equal(localAgentKit.provider({ agent: 'codex', model: '' }, host).id, 'codex');
+  assert.equal(localAgentKit.translations['Local agents'], '本机代理');
+});
+
+test('the desktop host runs real processes with stdin, removed variables, abort and timeout', async (t) => {
+  const globals = globalThis as { require?: unknown };
+  const previous = globals.require;
+  globals.require = createRequire(import.meta.url);
+  t.after(() => { globals.require = previous; });
+  const host = nodeAgentHost();
+  assert.ok(host);
+  process.env.TANGROW_TEST_SECRET = 'should-not-leak';
+  t.after(() => { delete process.env.TANGROW_TEST_SECRET; });
+  const workspace = await host.workspace();
+  try {
+    assert.ok(!workspace.path.includes(process.cwd()), 'the workspace is outside the repository');
+    const script = 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(JSON.stringify({input:s,secret:process.env.TANGROW_TEST_SECRET??null,flag:process.env.TANGROW_TEST_FLAG??null,cwd:process.cwd()}))})';
+    const done = await host.run({ command: process.execPath, args: ['-e', script], cwd: workspace.path, unsetEnv: ['TANGROW_TEST_SECRET'], setEnv: { TANGROW_TEST_FLAG: '1' }, input: 'hello', signal: new AbortController().signal, timeoutMs: 10_000 });
+    const output = JSON.parse(done.stdout) as { input: string; secret: string | null; flag: string | null; cwd: string };
+    assert.equal(output.flag, '1');
+    assert.equal(done.code, 0);
+    assert.equal(output.input, 'hello');
+    assert.equal(output.secret, null);
+    assert.ok(output.cwd.endsWith(workspace.path.replace(/^\/private/u, '')) || output.cwd === workspace.path);
+    const controller = new AbortController();
+    const started = Date.now();
+    const killed = host.run({ command: process.execPath, args: ['-e', 'setTimeout(()=>{},60000)'], cwd: workspace.path, input: '', signal: controller.signal, timeoutMs: 60_000 });
+    setTimeout(() => controller.abort(), 50);
+    assert.equal((await killed).code, null);
+    const slow = await host.run({ command: process.execPath, args: ['-e', 'setTimeout(()=>{},60000)'], cwd: workspace.path, input: '', signal: new AbortController().signal, timeoutMs: 100 });
+    assert.equal(slow.timedOut, true);
+    assert.ok(Date.now() - started < 10_000);
+    await assert.rejects(host.run({ command: '/nonexistent/agent', args: [], cwd: workspace.path, input: '', signal: new AbortController().signal, timeoutMs: 1000 }));
+    const file = await workspace.write('../escape.json', '{}');
+    assert.ok(file.startsWith(workspace.path));
+  } finally { await workspace.dispose(); }
+});

@@ -35,7 +35,7 @@ const KNOWLEDGE_TABS: Record<KnowledgeTab, string> = {
   cards: 'Cards', hubs: 'Knowledge hubs', review: 'Card review', materials: 'Knowledge materials'
 };
 const MORE_TABS: Record<MoreTab, string> = {
-  pins: 'Pins', focus: 'Focus', habits: 'Habits', tools: 'File tools', databases: 'Your database views', assistant: 'AI workflows (Claudian)'
+  pins: 'Pins', focus: 'Focus', habits: 'Habits', tools: 'File tools', databases: 'Your database views', assistant: 'AI'
 };
 
 const BASES: { id: BaseId; label: string; icon: string }[] = [
@@ -599,7 +599,10 @@ export class TangrowSidebar extends ItemView {
             this.aiPanel.mount(this.pane);
             let signature = '';
             this.refreshSection = (snapshot) => {
-              const next = JSON.stringify([snapshot.active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentBusy(), this.host.agentRun()]);
+              // Proposals edited, applied or dismissed elsewhere, and captures that arrive or are filed, change the panel too.
+              const captures = snapshot.captures.filter((capture) => !capture.processed && !capture.processing).map((capture) => capture.path);
+              const next = JSON.stringify([snapshot.active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentBusy(), this.host.agentRun(),
+                this.host.engine.revision, this.host.engine.pendingCount(), captures]);
               if (signature && next !== signature) this.preserveFocus(() => this.aiPanel.refresh());
               signature = next;
             };
