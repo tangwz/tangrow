@@ -52,7 +52,9 @@ function bodyStats(content: string): BodyStats {
     const task = line.match(/^(?: {0,3}>[ \t]?)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[[^\]\n]\](?:[ \t]+(.*))?$/);
     if (task) {
       taskLines.set(index, task[1] ?? '');
-      const marker = /<!--\s*tangrow-capture:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\s*-->/iu.exec(line);
+      // Manual capture processing writes `tangrow-capture:<uuid>`; the organizing engine writes `tangrow:change:<set>.<change>`.
+      // Either way the capture is the final link before the receipt marker.
+      const marker = /<!--\s*(?:tangrow-capture:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|tangrow:change:[\w-]{1,64}\.[\w-]{1,64})\s*-->/iu.exec(line);
       if (marker) captureTaskLines.set(index, marker.index);
     }
     if (/[\])][ \t]*[-\u2013\u2014\u00b7][ \t]*\p{L}/u.test(line)) connectionLines.set(index, line);
