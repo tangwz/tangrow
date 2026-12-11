@@ -1,6 +1,6 @@
 {
-  "endpoint": "https://license.tangrow.invalid",
+  "endpoint": "https://tangrow.tangwz.com",
   "keys": {
-    "dev-1": "toLDfPrO8fWXuTTZlHlMvkN7bmE8ISLj0dwgpPq0FX4"
+    "prod-1": "C8eVELSCjtG8sLzZHX7B3SO6Q_U8nqmj_P8Q81zeEHs"
   }
 }

@@ -35,7 +35,8 @@ const RELATIONS = new Map<string, CardRelation>([
   ['related', 'related'], ['\u76f8\u5173', 'related']
 ]);
 const SOURCE_HEADINGS = new Set(['source', 'sources', '\u6765\u6e90', '\u63d0\u70bc\u6765\u6e90']);
-const CONNECTION_HEADINGS = new Set(['connection', 'connections', '\u5173\u8054', '\u89c2\u70b9\u8fde\u63a5']);
+/** Section titles (lowercased) whose links carry relation annotations; the organizing engine writes only under these. */
+export const CONNECTION_HEADINGS: ReadonlySet<string> = new Set(['connection', 'connections', '\u5173\u8054', '\u89c2\u70b9\u8fde\u63a5']);
 const ATTACHMENT_PATH = /\.(?:avif|bmp|canvas|flac|gif|heic|jpeg|jpg|mov|mp3|mp4|oga|ogg|pdf|png|svg|wav|webm|webp)$/iu;
 
 function decoded(text: string): string {
@@ -95,7 +96,9 @@ export function dedupeKnowledgeLinks(links: readonly CardRelationship[]): CardRe
 }
 
 export function connectionAnnotation(suffix: string): Pick<CardRelationship, 'relation' | 'reason'> | null {
-  const match = /^\s*(?:[-\u2013\u2014]|\u00b7)\s*([^:\uff1a]+?)(?:\s*[:\uff1a]\s*(.*))?\s*$/u.exec(suffix);
+  // Engine-written connections end with a change marker; it is not part of the relation or reason.
+  const text = suffix.replace(/\s*<!--\s*tangrow[:-][^>]*-->\s*$/u, '');
+  const match = /^\s*(?:[-\u2013\u2014]|\u00b7)\s*([^:\uff1a]+?)(?:\s*[:\uff1a]\s*(.*))?\s*$/u.exec(text);
   const relation = RELATIONS.get(match?.[1]?.trim().toLowerCase() ?? '');
   return relation ? { relation, reason: match?.[2]?.trim() || undefined } : null;
 }

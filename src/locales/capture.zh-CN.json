@@ -91,5 +91,16 @@
   "The task overview must be different from the capture.": "\u4efb\u52a1\u603b\u89c8\u4e0d\u80fd\u662f\u5f53\u524d\u901f\u8bb0\u3002",
   "Continue the unfinished capture action first.": "\u8bf7\u5148\u7ee7\u7eed\u5b8c\u6210\u4e0a\u6b21\u7684\u901f\u8bb0\u5904\u7406\u3002",
   "There is no unfinished capture action.": "\u5f53\u524d\u6ca1\u6709\u672a\u5b8c\u6210\u7684\u901f\u8bb0\u5904\u7406\u3002",
-  "The capture action changed. Review the source note before retrying.": "\u901f\u8bb0\u5904\u7406\u72b6\u6001\u5df2\u53d8\u5316\uff0c\u8bf7\u5148\u6838\u5bf9\u539f\u901f\u8bb0\u3002"
+  "The capture action changed. Review the source note before retrying.": "\u901f\u8bb0\u5904\u7406\u72b6\u6001\u5df2\u53d8\u5316\uff0c\u8bf7\u5148\u6838\u5bf9\u539f\u901f\u8bb0\u3002",
+  "External capture": "外部速记",
+  "Open capture": "打开",
+  "Capture saved.": "已记下速记",
+  "Too many external captures in a minute. Later requests were ignored.": "一分钟内收到的外部速记过多，之后的请求已忽略。",
+  "External capture is off. Turn on Settings → Tangrow → Sidebar modules → Allow captures from system links.": "外部速记未开启。请在「设置 → Tangrow → 侧栏模块」中打开「允许从系统链接记录速记」。",
+  "The external capture was empty, so nothing was saved.": "外部速记内容为空，未保存。",
+  "The external capture is longer than 20,000 characters, so nothing was saved.": "外部速记超过 20,000 个字符，未保存。",
+  "This capture was already recorded.": "这条速记已记录过。",
+  "The source was not an http or https address and was ignored.": "来源不是 http 或 https 网址，已忽略。",
+  "Activate Tangrow to use this feature. The external capture was kept as an unsaved draft.": "激活 Tangrow 后才能使用此功能。外部速记已保留为未保存的草稿。",
+  "{error} The external capture was kept as an unsaved draft on the captures page.": "{error} 外部速记已保留为速记页中的未保存草稿。"
 }

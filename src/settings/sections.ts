@@ -8,7 +8,7 @@ import { renderVaultStructure } from './vault-structure';
 
 export interface SettingRows {
   row(container: HTMLElement, id: string): Setting;
-  text(container: HTMLElement, id: string): HTMLElement;
+  text(container: HTMLElement, id: string, tag?: 'p' | 'div'): HTMLElement;
 }
 
 export function settingRows(plugin: TangrowPlugin, section: SectionId): SettingRows {
@@ -29,9 +29,9 @@ export function settingRows(plugin: TangrowPlugin, section: SectionId): SettingR
       mark(row.settingEl, id);
       return row;
     },
-    text(container, id) {
+    text(container, id, tag = 'p') {
       itemFor(id);
-      const element = container.createEl('p');
+      const element = container.createEl(tag);
       mark(element, id);
       return element;
     }
@@ -243,6 +243,8 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       toggle('knowledgeEnabled', () => plugin.settings.knowledgeEnabled, (enabled) => plugin.updateKnowledgeEnabled(enabled));
       integer('focusMinutes', 240, () => plugin.settings.focusMinutes, (focusMinutes) => plugin.saveSettings({ focusMinutes }));
       toggle('wideByDefault', () => plugin.settings.wideByDefault, (wideByDefault) => plugin.saveSettings({ wideByDefault }));
+      toggle('externalCapture', () => plugin.settings.externalCapture, (externalCapture) => plugin.saveSettings({ externalCapture }));
+      renderShortcutSteps(rows.text(fields, 'externalCaptureSteps', 'div'), plugin);
       break;
     case 'ai': {
       const planning = fields.createDiv();
@@ -319,4 +321,16 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
 export function wholeMinutes(value: string, max: number): number | null {
   const minutes = Number(value);
   return Number.isInteger(minutes) && minutes >= 1 && minutes <= max ? minutes : null;
+}
+
+/** Reproducible Shortcuts setup for `obsidian://tangrow-capture`; no .shortcut file is shipped. */
+function renderShortcutSteps(element: HTMLElement, plugin: TangrowPlugin): void {
+  const t = plugin.t.bind(plugin);
+  element.addClass('tangrow-settings-steps');
+  element.createEl('p', { text: t('Set up an iOS or iPadOS shortcut:') });
+  const list = element.createEl('ol');
+  list.createEl('li', { text: t('Create a shortcut that starts with “Ask for Input” (text), or receives text or URLs from the Share Sheet.') });
+  list.createEl('li', { text: t('Add “URL Encode” for that text.') });
+  list.createEl('li', { text: t('Add “Open URLs” with obsidian://tangrow-capture?vault={vault}&text=(encoded text)&id=(current date in ISO 8601 format).', { vault: encodeURIComponent(plugin.app.vault.getName()) }) });
+  element.createEl('p', { text: t('Add &source=(encoded web address) to keep where a shared page came from, or &open=true to show the captures page afterward.') });
 }
