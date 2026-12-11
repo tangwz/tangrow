@@ -41,7 +41,7 @@ import { distillCardsContext, paraFileContext, type ParaDestination } from './en
 import { ContextLoader, type ContextExclusions, type ContextSelection } from './engine/context';
 import { confirmContext } from './engine/launch';
 import type { TaskSpec } from './engine/registry';
-import { ContextError } from './engine/context';
+import { ContextError, exclusionReason } from './engine/context';
 import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
 import { SendPreviewModal } from './engine/send-preview';
 import { QuickAddModal } from './quick-add';
@@ -2241,8 +2241,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     return { models, ms: Date.now() - started };
   }
-  async suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion> {
+  /**
+   * `sourcePath` is the note the text was read from, if any. A note in an AI-excluded folder or marked
+   * `tangrow_ai: false` is never sent, the same rule as the organizing engine's context.
+   */
+  async suggestCapture(text: string, signal?: AbortSignal, sourcePath?: string): Promise<CaptureSuggestion> {
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    if (sourcePath !== undefined) {
+      const info = getFrontMatterInfo(text);
+      let fields: Record<string, unknown> | null = null;
+      try { fields = info.exists ? parseYaml(info.frontmatter) as Record<string, unknown> | null : null; } catch { fields = null; }
+      if (exclusionReason(sourcePath, fields, { aiExcludedFolders: this.settings.aiExcludedFolders })) throw new Error('This note is excluded from AI features.');
+    }
     const provider = this.providerFactory(this.aiProviderConfig('fast', 'low'));
     const projects = captureProjectFiles(this.app, this.settings).map((file) => file.path);
     const prompt = buildSuggestionPrompt(text, projects, this.settings.language, dayKey());
