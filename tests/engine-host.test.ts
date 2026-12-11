@@ -553,7 +553,10 @@ test('edited new notes are applied as edited; renames are refused when other cha
   const { runtime } = runtimeFor(host);
   const stored = await echoProposal(app, host, runtime);
   await assert.rejects(runtime.edit(stored.proposal.id, 'journal', { title: 'Renamed' }), /depend on this note/u);
+  const revision = runtime.revision;
   await runtime.edit(stored.proposal.id, 'journal', { body: '# My day\n' });
+  // Views compare the revision to notice an edit made elsewhere (the AI panel follows the review view).
+  assert.ok(runtime.revision > revision);
   await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: '   ' }), /Enter some text/u);
   // A saved proposal is read back with the same block check, so an unfinished fence would lose the change on reload.
   await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: 'Draft\n```js\nconst a = 1;' }), /Close the code block/u);

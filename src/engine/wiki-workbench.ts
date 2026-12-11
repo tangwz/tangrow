@@ -13,7 +13,7 @@ import { SendPreviewModal } from './send-preview';
 import { WIKI_COMPILE_BUDGET } from './tasks/wiki-compile';
 import type { ContextPlan } from './types';
 import { WikiAssignmentModal } from './wiki-assignment-modal';
-import { scanWikiQueue, wikiPathKey } from './wiki-queue';
+import { scanWikiQueue, WikiCountNotes, wikiPathKey } from './wiki-queue';
 import { followWikiSteps, runWikiBatch, type WikiRunStep } from './wiki-run';
 
 interface WikiWorkbenchDeps {
@@ -76,13 +76,21 @@ export interface WikiRunOutcome { state: 'proposal' | 'nothing' | 'empty' | 'can
 export class WikiWorkbench {
   private revision = 0;
   private count?: { key: string; value: Promise<number> };
+  private countNotes?: WikiCountNotes;
   private controller?: AbortController;
   private dialog?: Modal;
   private disposed = false;
 
   constructor(private readonly deps: WikiWorkbenchDeps) {}
 
-  invalidate(): void { this.revision++; }
+  /** A changed note is read again at the next count; without a path (a folder moved), every note is. */
+  invalidate(path?: string): void {
+    this.revision++;
+    this.countNotes?.forget(path);
+  }
+
+  /** Links or properties were indexed again; note text is unchanged. */
+  indexChanged(): void { this.revision++; }
 
   get running(): boolean { return !!this.controller; }
 
@@ -104,9 +112,13 @@ export class WikiWorkbench {
     const state = this.deps.engine.wikiState();
     const key = JSON.stringify([this.revision, this.contextKey(settings, exclusions), state.materials]);
     if (this.count?.key === key) return this.count.value;
-    const value = scanWikiQueue(this.paths(), { ...settings }, {
-      loader: new ContextLoader(this.deps.host), index: this.deps.index(), exclusions
-    }, state).then((queue) => queue.count).catch((error: unknown) => {
+    const notes = this.countNotes ??= new WikiCountNotes(this.deps.host);
+    // One count at a time: a request made while one runs waits for it, and is skipped (keeping the last count) if
+    // yet another request replaced it in the meantime, so a burst of saves scans the collection once more at most.
+    const previous = this.count?.value.catch(() => 0) ?? Promise.resolve(0);
+    const value = previous.then((before) => this.count?.key !== key ? before : scanWikiQueue(this.paths(), { ...settings }, {
+      loader: notes, index: this.deps.index(), exclusions
+    }, state).then((queue) => queue.count)).catch((error: unknown) => {
       if (this.count?.key === key) this.count = undefined;
       throw error;
     });
@@ -123,6 +135,7 @@ export class WikiWorkbench {
     this.disposed = true;
     this.stop();
     this.count = undefined;
+    this.countNotes = undefined;
   }
 
   private async ask<T>(modal: Modal & { ask(): Promise<T> }, signal: AbortSignal): Promise<T> {

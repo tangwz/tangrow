@@ -40,7 +40,8 @@ export function visibleMarkdown(body: string): string {
     if (marker) { fence = marker; lines.push(''); continue; }
     lines.push(line);
   }
-  return lines.join('\n').replace(/<!--[\s\S]*?(?:-->|$)|%%[\s\S]*?(?:%%|$)/gu, ' ').replace(/(`+)[^`]*?\1/gu, ' ');
+  // Code spans first: a comment opener written as inline code is literal text and hides nothing after it.
+  return lines.join('\n').replace(/(`+)(?:(?!\1)[^`]|`(?!`))*?\1/gu, ' ').replace(/<!--[\s\S]*?(?:-->|$)|%%[\s\S]*?(?:%%|$)/gu, ' ');
 }
 
 function outgoing(note: LoadedNote, resolve: ConnectCardInput['resolveLink']): Set<string> {
