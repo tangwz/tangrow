@@ -185,6 +185,8 @@ export interface DataBlock {
   omittedSources?: string[];
   /** Block sources whose quoted lines look like instructions (section 9.4). */
   suspiciousSources?: string[];
+  /** Revision of each block source when its quoted lines were taken; a later change then conflicts at apply. */
+  sourceRevisions?: Record<string, string | null>;
 }
 
 export interface TargetRequest { path: string; role: string }
@@ -417,7 +419,8 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
   for (const block of blocks) {
     for (const path of block.sources ?? []) {
       if (sentPaths.has(path) || sources.some((source) => source.path === path)) continue;
-      sources.push({ path, revision: (await deps.loader.load(path)).revision, role: `${block.id}-source`,
+      const revision = block.sourceRevisions && path in block.sourceRevisions ? block.sourceRevisions[path]! : (await deps.loader.load(path)).revision;
+      sources.push({ path, revision, role: `${block.id}-source`,
         ...(block.suspiciousSources?.includes(path) ? { suspicious: true } : {}) });
     }
   }

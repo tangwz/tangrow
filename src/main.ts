@@ -1277,7 +1277,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const input: DailyReviewInput = {
       taskVersion: DAILY_REVIEW_VERSION, journal: { path: journal, exists: Boolean(existing) },
       yesterday: this.app.vault.getAbstractFileByPath(yesterday) instanceof TFile ? yesterday : null,
-      newCaptures, pendingCaptures, tasks, reviewCards, recentCards
+      newCaptures, pendingCaptures, tasks, reviewCards, recentCards,
+      // Kept across the preview's reselections, so the quoted tasks and their recorded revisions stay together.
+      taskRevisions: new Map()
     };
     return {
       select: (deps) => dailyReviewContext(input, { ...deps, budget: DAILY_REVIEW_BUDGET }),

@@ -198,6 +198,11 @@ export interface DailyReviewInput {
   recentCards: readonly string[];
   /** Captures sent as excerpts past this many. Default 12. */
   pendingLimit?: number;
+  /**
+   * Revisions of the notes the due tasks come from, filled on the first selection and kept when the send preview
+   * selects again: `tasks` is not reread, so a task note edited in between must conflict at apply.
+   */
+  taskRevisions?: Map<string, string | null>;
 }
 
 const TASK_BLOCK_LIMIT = 30;
@@ -231,6 +236,9 @@ export async function dailyReviewContext(input: DailyReviewInput, deps: ContextD
   // Task lines are note text: instruction-like lines flag their note like a suspicious note sent whole.
   const suspiciousSources = sources.filter((path) => looksLikeInstructions(quoted.filter((task) => normalizePath(task.path) === path).map((task) => task.text).join('\n')));
   const omittedSources = [...allowed.keys()].filter((path) => deps.omit?.has(path));
+  const revisions = input.taskRevisions ?? new Map<string, string | null>();
+  for (const path of sources) if (!revisions.has(path)) revisions.set(path, (await deps.loader.load(path)).revision);
+  const sourceRevisions = Object.fromEntries(sources.map((path) => [path, revisions.get(path) ?? null]));
   const tasks = due.slice(0, TASK_BLOCK_LIMIT).map((task) =>
     `- [${task.overdue ? 'overdue' : 'due today'} ${task.due}] ${oneLine(task.text)} (in ${normalizePath(task.path)})`);
   const folder = journal.includes('/') ? journal.slice(0, journal.lastIndexOf('/')) : '';
@@ -243,6 +251,6 @@ export async function dailyReviewContext(input: DailyReviewInput, deps: ContextD
     targets: input.journal.exists ? [{ path: journal, role: 'today-journal' }] : [],
     blocksSuffice: true,
     blocks: tasks.length || omittedSources.length ? [{ id: 'tasks', label: 'Open tasks due today or overdue', text: tasks.length ? `${tasks.join('\n')}${due.length > tasks.length ? `\n- … ${due.length - tasks.length} more` : ''}` : '',
-      sources, omittedSources, ...(suspiciousSources.length ? { suspiciousSources } : {}) }] : []
+      sources, omittedSources, sourceRevisions, ...(suspiciousSources.length ? { suspiciousSources } : {}) }] : []
   }, deps);
 }
