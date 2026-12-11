@@ -7,10 +7,10 @@ test('task display separates due date, priority, recurrence, and complete nested
   const raw = '整理本周读书笔记 #目标/写作 #计划/2026-11 🔺️ 📅️ 2026-11-27 🔁 every 2 weeks when done';
   assert.deepEqual(parseTaskDisplay(raw), {
     title: '整理本周读书笔记', tags: ['#目标/写作', '#计划/2026-11'], links: [], priority: 'highest',
-    due: new Date('2026-11-27T00:00:00Z'), recurrence: 'every 2 weeks when done'
+    due: new Date('2026-11-27T00:00:00Z'), scheduled: null, start: null, recurrence: 'every 2 weeks when done'
   });
   assert.deepEqual(parseTaskDisplay('Read 🔁 every week #a/b 📅 2026-11-27'), {
-    title: 'Read', tags: ['#a/b'], links: [], priority: null, due: new Date('2026-11-27T00:00:00Z'), recurrence: 'every week'
+    title: 'Read', tags: ['#a/b'], links: [], priority: null, due: new Date('2026-11-27T00:00:00Z'), scheduled: null, start: null, recurrence: 'every week'
   });
 });
 
@@ -30,10 +30,19 @@ test('task display cleans each known priority and date marker while retaining ma
   assert.equal(parseTaskDisplay('Check #topic, #目标/写作。').tags.join(' '), '#topic #目标/写作');
   assert.equal(parseTaskDisplay('Read [[Capture]] <!-- tangrow-capture:example -->').title, 'Read');
   assert.deepEqual(parseTaskDisplay('Press 🔁 to resend the invitation #work'), {
-    title: 'Press 🔁 to resend the invitation', tags: ['#work'], links: [], priority: null, due: null, recurrence: null
+    title: 'Press 🔁 to resend the invitation', tags: ['#work'], links: [], priority: null, due: null, scheduled: null, start: null, recurrence: null
   });
   assert.equal(parseTaskDisplay('Compare 📅 2026-11-27th and 28th').due, null);
   assert.equal(parseTaskDisplay('Read 🔁 EVERY DAY').recurrence, 'EVERY DAY');
+});
+
+test('task display reads planned and start days without changing the due date', () => {
+  const display = parseTaskDisplay('Draft ⏳ 2026-12-09 🛫 2026-12-07 📅 2026-12-11 `⏳ 2026-01-01`');
+  assert.deepEqual(display.scheduled, new Date('2026-12-09T00:00:00Z'));
+  assert.deepEqual(display.start, new Date('2026-12-07T00:00:00Z'));
+  assert.deepEqual(display.due, new Date('2026-12-11T00:00:00Z'));
+  assert.equal(display.title, 'Draft `⏳ 2026-01-01`');
+  assert.equal(parseTaskDisplay('Draft ⏳ 2026-02-30').scheduled, null);
 });
 
 test('only real wikilinks become task metadata and code, embeds, and escapes stay literal', () => {
