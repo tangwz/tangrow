@@ -6,7 +6,7 @@
 import { renderContextData, type ContextSelection, type TokenBudget } from '../context';
 import type { ReviewPeriod } from '../context-rules';
 import type { TaskSpec } from '../registry';
-import { normalizePath } from '../validate';
+import { linkPaths, normalizePath } from '../validate';
 import { contextResolver, keepContextLinks, oneLine, readConfidence, text } from './shared';
 
 export const PERIODIC_REVIEW_VERSION = 1;
@@ -96,6 +96,10 @@ export function createPeriodicReviewTask(options: PeriodicReviewOptions): TaskSp
         ...(create ? { dependsOn: 'period-note' } : {})
       });
       return changes;
-    }
+    },
+    // A new periodic note comes from the user's template, whose links (e.g. [[Projects]]) are theirs, not the model's.
+    ...(options.note.create ? {
+      trustedLinks: { 'period-note': [options.note.create.body, JSON.stringify(options.note.create.fields)].flatMap(linkPaths) }
+    } : {})
   };
 }

@@ -279,8 +279,10 @@ function visiblePart(line: string, open: '<!--' | '%%' | null): { text: string; 
       open = null;
       continue;
     }
-    const html = rest.indexOf('<!--');
-    const obsidian = rest.indexOf('%%');
+    // Outside a comment, code spans are literal text: `<!--` or `%%` inside backticks opens nothing.
+    const masked = rest.replace(/(`+)(?:(?!\1)[^`]|`(?!`))*?\1/gu, (span) => ' '.repeat(span.length));
+    const html = masked.indexOf('<!--');
+    const obsidian = masked.indexOf('%%');
     if (html < 0 && obsidian < 0) return { text: text + rest, open: null };
     const start = html >= 0 && (obsidian < 0 || html < obsidian) ? html : obsidian;
     open = start === html ? '<!--' : '%%';

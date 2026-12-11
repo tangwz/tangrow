@@ -1387,8 +1387,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!notePath) throw new Error('This project has no project note.');
     const overviewFile = this.app.vault.getAbstractFileByPath(this.settings.taskOverviewPath);
     const overview = overviewFile instanceof TFile && overviewFile.extension === 'md' ? overviewFile.path : null;
-    // Captures linked with `tangrow_project` are project material too and may hold the latest decisions.
-    const members = [...[...project.notes, ...project.linkedCaptures].sort((a, b) => b.modified - a.modified).map((note) => note.path), ...project.references.map((note) => note.path)];
+    // Captures linked with `tangrow_project`, and cards or source material kept in the project folder without a
+    // link, are project material too and may hold the latest decisions and tasks.
+    const listed = new Set([...project.notes, ...project.linkedCaptures, ...project.references].map((note) => note.path));
+    const contained = this.app.vault.getMarkdownFiles().filter((note) => note.path !== notePath && !listed.has(note.path) && inFolder(note.path, project.path)
+      && !inFolder(note.path, this.settings.archiveFolder) && !inFolder(note.path, this.settings.supportFolder))
+      .map((note) => ({ path: note.path, modified: note.stat.mtime }));
+    const members = [...[...project.notes, ...project.linkedCaptures, ...contained].sort((a, b) => b.modified - a.modified).map((note) => note.path),
+      ...project.references.map((note) => note.path)];
     const input = {
       taskId, taskVersion: taskId === 'project-brief' ? PROJECT_BRIEF_VERSION : PROJECT_PLAN_VERSION, notePath, members: [...new Set(members)], overview,
       resolveLink: (link: string, from: string) => this.app.metadataCache.getFirstLinkpathDest(link, from)?.path ?? null

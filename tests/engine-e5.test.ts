@@ -122,6 +122,11 @@ test('task lines inside HTML or Obsidian comments are not tasks', () => {
   assert.deepEqual(taskLines(body).map((line) => [line.line, line.text]), [[1, 'Visible'], [8, 'Inline kept'], [9, 'Half'], [11, 'After']]);
 });
 
+test('a comment opener written as inline code is literal text and hides nothing', () => {
+  const body = ['- [ ] Document the `<!--` marker', '- [ ] Explain `%%` comments', '- [ ] Still a task', 'Use `<!--` in prose.', '- [x] Done too'].join('\n');
+  assert.deepEqual(taskLines(body).map((line) => line.line), [1, 2, 3, 5]);
+});
+
 // ---------------------------------------------------------------------------
 // Weekly and monthly review (8.7)
 
@@ -207,6 +212,16 @@ test('a missing weekly note is created first and the review depends on it; an em
   const quiet = new Vault({ [TASKS]: '- [ ] Someday maybe\n' });
   await assert.rejects(periodicReviewContext(weekInput({ note: { path: WEEK, exists: false }, previous: null, journals: [], captures: [], taskNotes: [TASKS] }), deps(quiet)),
     (error: unknown) => error instanceof ContextError && error.code === 'empty');
+});
+
+test('links from the user\'s periodic-note template are kept when the note is created', async () => {
+  const vault = weekFiles(false);
+  const selection = await periodicReviewContext(weekInput({ note: { path: WEEK, exists: false } }), deps(vault));
+  const create = { fields: { up: '[[Reviews]]' }, body: '# 2026-W50\n\nSee [[Projects]].\n' };
+  const task = createPeriodicReviewTask({ period: 'weekly', selection, note: { path: WEEK, create }, locale: 'en' });
+  const proposal = buildProposal(task as TaskSpec, { review: '- A good week.', reason: '', confidence: 'high' }, selection.plan, vault, { id: 'p', now: NOW });
+  assert.deepEqual(proposal.dropped, []);
+  assert.deepEqual(proposal.changes.map((change) => change.kind), ['create-note', 'append-section']);
 });
 
 test('the monthly review sends daily Journals as excerpts and writes under its own heading', async () => {

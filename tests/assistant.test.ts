@@ -1634,6 +1634,8 @@ test('project tasks run on the open note\'s project: a read-only brief and a pla
   seed(app, 'Notes/Loose.md', '# Loose\n');
   // A capture linked to the project with tangrow_project, outside the project folder, is project material too.
   const capture = seed(app, 'Inbox/Venue call.md', '---\ntangrow_kind: capture\ntangrow_project: "[[20-Project/Launch/Launch]]"\n---\nThe café can host 40 people.\n');
+  // A card kept in the project folder without a tangrow_project link is project material too.
+  seed(app, '20-Project/Launch/Hall card.md', '---\ntangrow_kind: card\n---\nThe hall needs a deposit by Friday.\n');
   // Another project's note with the same name: its overview links must not reach this project.
   seed(app, '20-Project/Other/Launch.md', '---\ntangrow_kind: project\n---\n# Launch\n');
   // Like Obsidian: a full path, or a name that only one note has.
@@ -1650,6 +1652,7 @@ test('project tasks run on the open note\'s project: a read-only brief and a pla
   assert.ok(prompts[0]!.user.includes('Goal: ship the beta.') && prompts[0]!.user.includes('Book the venue') && !prompts[0]!.user.includes('Buy milk'));
   assert.ok(!prompts[0]!.user.includes('Other launch party'), 'a same-named project\'s tasks stay out');
   assert.ok(prompts[0]!.user.includes('The café can host 40 people.'), 'the linked capture is sent');
+  assert.ok(prompts[0]!.user.includes('The hall needs a deposit by Friday.'), 'a card in the project folder is sent');
   assert.equal((await plugin.organize('project-brief', capture.path)).state, 'proposal', 'a linked capture opens its project\'s tasks');
   const report = plugin.engine.proposal(brief.proposalId!)!.report!;
   assert.deepEqual(report.sections.map((section) => section.id), ['goal', 'stuck']);
