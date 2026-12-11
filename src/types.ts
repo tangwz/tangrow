@@ -191,7 +191,7 @@ export interface SidebarHost {
   /** Runs PARA filing or card distilling on one capture; resolves true once the model was asked. */
   runOrganizeTask(taskId: 'para-file' | 'distill-cards', capturePath: string): Promise<boolean>;
   startFollowUp(proposalId: string, path: string): Promise<void>;
-  suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
+  suggestCapture(text: string, signal?: AbortSignal, sourcePath?: string): Promise<CaptureSuggestion>;
   agentStatus(): AgentStatus;
   agentBusy(): boolean;
   agentRun(): WorkflowRun | null;
