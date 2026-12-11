@@ -215,3 +215,16 @@ test('generated receipt IDs stay valid when long result IDs collide after shorte
   for (const id of ids) assert.match(id, /^[A-Za-z0-9_-]{1,64}$/u, id);
   assert.equal(result.proposal.changes.filter((item) => item.kind === 'set-property').length, 4);
 });
+
+test('a task filed from a capture ends with a link back to it, as reports read the task\'s capture', async () => {
+  const result = await intake(vault(), submission([
+    change('task', TASKS, { kind: 'add-task', text: 'Call the venue' }, [CAPTURE]),
+    change('linked', TASKS, { kind: 'add-task', text: 'Book it [[Inbox/Raw idea]]' }, [CAPTURE]),
+    change('loose', TASKS, { kind: 'add-task', text: 'Unrelated' }, [CARD]),
+    change('processed', CAPTURE, { kind: 'mark-processed' })
+  ], [TASKS]));
+  const text = (id: string) => { const item = result.proposal.changes.find((entry) => entry.id === id); return item?.kind === 'add-task' ? item.text : null; };
+  assert.equal(text('task'), 'Call the venue [[Inbox/Raw idea|Raw idea]]');
+  assert.equal(text('linked'), 'Book it [[Inbox/Raw idea]]', 'an existing final link to the capture is kept as is');
+  assert.equal(text('loose'), 'Unrelated', 'a task not filed from a capture is unchanged');
+});
