@@ -9,6 +9,7 @@ import { build } from 'esbuild';
 import type { WorkspaceLeaf } from 'obsidian';
 import { AI_INPUT_LIMIT, AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestion, readAiModel, type CaptureSuggestion } from '../src/ai';
 import { CLAUDIAN_ID, CLAUDIAN_OPEN_COMMAND, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type SendStatus, type WorkflowId, type WorkflowRun } from '../src/claudian';
+import { translate } from '../src/i18n';
 import { readSettings } from '../src/model';
 import { appendTaskLine, completeTaskLine, taskLine } from '../src/task-tools';
 import type { ProviderConfig } from '../src/engine/providers/factory';
@@ -1116,6 +1117,7 @@ function panelHost(options: { ready?: boolean; note?: Record<string, string> | n
   ];
   let stored: Record<string, unknown> | undefined;
   const calls: unknown[][] = [];
+  let undoSkipped: string[] = [];
   let organizeImpl = async (_task: string, _path: string, options: { signal?: AbortSignal; onStep?: (step: unknown) => void }): Promise<{ state: string; proposalId: string | null }> => {
     options.onStep?.({ step: 'context', notes: 3, tokens: 3100 });
     options.onStep?.({ step: 'generating', service: 'DeepSeek · deepseek-v4-pro' });
@@ -1148,12 +1150,12 @@ function panelHost(options: { ready?: boolean; note?: Record<string, string> | n
       apply: async (id: string, selected: Set<string>) => { calls.push(['apply', id, [...selected].sort()]); stored = undefined; return { changeSetId: 'cs1', summary: { done: [...selected], paused: [] } }; },
       changeSet: (id: string) => id === 'cs1' ? { record: { id: 'cs1' } } : undefined,
       undoable: () => true,
-      undo: async (id: string) => { calls.push(['undo', id]); },
+      undo: async (id: string) => { calls.push(['undo', id]); return { undone: ['task'], skipped: undoSkipped }; },
       dismiss: async () => undefined,
       takeFollowUp: async () => null
     }
   };
-  return { host, calls, setOrganize: (impl: typeof organizeImpl) => { organizeImpl = impl; } };
+  return { host, calls, setOrganize: (impl: typeof organizeImpl) => { organizeImpl = impl; }, setUndoSkipped: (ids: string[]) => { undoSkipped = ids; } };
 }
 function mountPanel(host: unknown): { root: Element; panel: TestAiPanel; view: { scope?: { handleEvent(event: KeyboardEvent): boolean } } } {
   const root = new Element();
@@ -1163,6 +1165,28 @@ function mountPanel(host: unknown): { root: Element; panel: TestAiPanel; view: {
   return { root, panel, view };
 }
 const byLabel = (root: Element, label: string) => root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === label);
+
+test('unsent composer text survives switching away from the panel and is cleared once sent', async () => {
+  const { host, calls } = panelHost();
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'A half-written thought';
+  input.dispatchEvent(new Event('input'));
+  panel.destroy();
+  const again = new Element();
+  panel.mount(again);
+  const restored = again.querySelectorAll('textarea')[0]!;
+  assert.equal(restored.value, 'A half-written thought');
+  restored.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', isComposing: false, keyCode: 13, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false }));
+  await flush();
+  assert.ok(calls.some((call) => call[0] === 'capture' && call[1] === 'A half-written thought'), JSON.stringify(calls));
+  assert.equal(restored.value, '');
+  panel.destroy();
+  const third = new Element();
+  panel.mount(third);
+  assert.equal(third.querySelectorAll('textarea')[0]!.value, '');
+  panel.destroy();
+});
 
 test('the AI panel asks to connect first and keeps the composer off until then', async () => {
   const { host, calls } = panelHost({ ready: false });
@@ -1203,6 +1227,22 @@ test('a suggested run shows its steps and the proposal inline, applies the check
   await flush();
   assert.deepEqual(calls.at(-1), ['undo', 'cs1']);
   assert.ok(texts(root).includes('Undone. The notes are back as they were.'));
+  panel.destroy();
+});
+
+test('an inline undo that leaves edited items alone says so instead of claiming a full restore', async () => {
+  const { host, setUndoSkipped } = panelHost();
+  setUndoSkipped(['done']);
+  const { root, panel } = mountPanel(host);
+  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  byLabel(root, 'Apply checked')!.dispatchEvent(new Event('click'));
+  await flush();
+  byLabel(root, 'Undo')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.ok(texts(root).includes('Undone, except 1 edited after writing (left as they are).'), texts(root).join(' | '));
+  assert.ok(!texts(root).includes('Undone. The notes are back as they were.'));
+  assert.equal(translate('zh-CN', 'Undone, except {count} edited after writing (left as they are).', { count: 1 }), '已撤销。1 项在写入后被编辑过，保持原样。');
   panel.destroy();
 });
 
