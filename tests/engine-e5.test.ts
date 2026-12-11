@@ -178,7 +178,10 @@ test('the weekly review sends the week by role and only the task lines due by it
     [TASKS, TASK_LINES_ROLE, 'section'], [CAPTURE, 'new-capture', 'excerpt'], [LAST_WEEK, 'previous-period-note', 'excerpt']
   ]);
   const tasks = selection.notes.find((note) => note.path === TASKS)!;
-  assert.equal(tasks.text, '- [ ] Send the flyers 📅 2026-12-12\n- [x] Print the flyers ✅ 2026-12-08');
+  // The review looks back from today: a task due later this week is not part of it yet.
+  assert.equal(tasks.text, '- [x] Print the flyers ✅ 2026-12-08');
+  const sunday = await periodicReviewContext(weekInput({ today: '2026-12-13' }), deps(weekFiles()));
+  assert.equal(sunday.notes.find((note) => note.path === TASKS)!.text, '- [ ] Send the flyers 📅 2026-12-12\n- [x] Print the flyers ✅ 2026-12-08');
   // A note with no task lines in the period is left out; an excluded one is title-only and never read.
   assert.ok(!selection.notes.some((note) => note.path === '10-Life/Errands.md'));
   assert.ok(!vault.reads.includes('Private/Diary.md'));
