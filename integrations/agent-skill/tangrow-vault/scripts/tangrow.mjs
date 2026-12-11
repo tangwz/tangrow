@@ -19,7 +19,8 @@ const PLUGIN_ID = 'tangrow';
 // Fixed namespace so that the same --id always derives the same task marker.
 const UUID_NAMESPACE = 'c0369bf4-79d2-45ac-a12c-3b5aef669c6b';
 const MAX_SCAN_BYTES = 512 * 1024;
-const CLOSED_STATUSES = new Set(['done', 'archived']);
+// The values Tangrow's reports read as done or archived (src/report-metrics.ts normalizeReportStatus).
+const CLOSED_STATUSES = new Set(['completed', 'complete', 'done', 'archived', 'archive']);
 const MAX_TEXT = 100_000;
 
 const DEFAULTS = Object.freeze({
@@ -266,12 +267,16 @@ class Vault {
     return this.files;
   }
 
-  /** Shortest link text, as Obsidian writes it: the base name when unique, else the full path. */
-  async linkText(relative) {
+  /**
+   * Shortest link text, as Obsidian writes it: the base name when unique, else the full path. `planned` are notes
+   * about to be created in the same run, which would make a bare base name ambiguous as soon as they exist.
+   */
+  async linkText(relative, planned = []) {
     const withoutExtension = relative.replace(/\.md$/i, '');
     const base = withoutExtension.split('/').at(-1);
-    const same = (await this.markdown()).filter((file) => key(file.path.replace(/\.md$/i, '').split('/').at(-1)) === key(base));
-    return same.length === 1 ? base : withoutExtension;
+    const paths = [...(await this.markdown()).map((file) => file.path), ...planned];
+    const same = new Set(paths.filter((file) => key(file.replace(/\.md$/i, '').split('/').at(-1)) === key(base)));
+    return same.size === 1 ? base : withoutExtension;
   }
 }
 
@@ -319,7 +324,12 @@ function excluded(settings) {
 async function assertWritable(vault, settings, relative, message) {
   const skip = excluded(settings);
   const real = await vault.resolved(relative);
-  if (skip(relative) || skip(real) || real.split('/').some((part) => part.startsWith('.'))) throw new Failure('config_conflict', message);
+  // A protected folder that is itself a link protects where it points, too. One that points outside the vault
+  // cannot receive a write that stays inside it.
+  const protectedReal = await Promise.all([settings.archiveFolder, settings.supportFolder].filter(Boolean)
+    .map((folder) => vault.resolved(folder).catch(() => null)));
+  if (skip(relative) || skip(real) || protectedReal.some((folder) => folder !== null && within(real, folder))
+    || real.split('/').some((part) => part.startsWith('.'))) throw new Failure('config_conflict', message);
   return relative;
 }
 
@@ -387,7 +397,7 @@ async function resolveEntity(vault, settings, role, query) {
   const named = list.filter((item) => [item.name, item.path, item.note?.replace(/\.md$/i, '')].some((value) => value && key(value) === wanted));
   const names = list.map((item) => item.name);
   // A done or archived project no longer takes new tasks; Tangrow leaves it off its open project lists.
-  const matches = role === 'project' ? named.filter((item) => !CLOSED_STATUSES.has(String(item.status ?? '').toLowerCase())) : named;
+  const matches = role === 'project' ? named.filter((item) => !CLOSED_STATUSES.has(String(item.status ?? '').trim().toLowerCase())) : named;
   if (matches.length > 1) throw new Failure('ambiguous', `More than one ${role} matches "${query}".`, { candidates: matches.map((item) => item.path) });
   const match = matches[0];
   if (!match && named.length) {
@@ -666,7 +676,7 @@ const COMMANDS = {
         tangrow_status: 'open',
         created: time.iso,
         tangrow_project_type: type,
-        tangrow_area: area ? `[[${await vault.linkText(area.note)}]]` : undefined,
+        tangrow_area: area ? `[[${await vault.linkText(area.note, [file])}]]` : undefined,
         tangrow_via: ctx.via,
         tangrow_external_id: id
       };

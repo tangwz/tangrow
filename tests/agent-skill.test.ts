@@ -349,3 +349,46 @@ test('a capture expanded past the scan size is still found by its id', () => {
     assert.deepEqual([again.created, again.path], [false, first.path]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('every status Tangrow reads as closed keeps a project from taking new tasks', () => {
+  const root = sampleVault();
+  try {
+    for (const status of ['completed', 'Complete', ' archive ', 'archived']) {
+      write(root, 'Projects/Finished.md', `---\ntangrow_kind: project\nstatus: "${status}"\n---\n`);
+      assert.equal(run(root, ['add-task', '--id', `c-${status.trim()}`, '--text', 'x', '--project', 'Finished']).code, 'project_closed', status);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a linked archive folder protects where it points', () => {
+  const root = sampleVault();
+  try {
+    // Archive is a link to Store; Inbox inside Store is the archive's content and must stay untouched.
+    rmSync(join(root, 'Archive'), { recursive: true, force: true });
+    mkdirSync(join(root, 'Store', 'Inbox'), { recursive: true });
+    symlinkSync(join(root, 'Store'), join(root, 'Archive'));
+    writeFileSync(join(root, '.obsidian', 'plugins', 'tangrow', 'data.json'), JSON.stringify({
+      settings: { inboxFolder: 'Store/Inbox', projectFolder: 'Projects', areaFolder: 'Areas', resourcesFolder: 'Resources', archiveFolder: 'Archive', supportFolder: 'Tangrow', taskOverviewPath: 'Tasks.md' }
+    }));
+    assert.equal(run(root, ['capture', '--id', 'l-1', '--text', 'x']).code, 'config_conflict');
+    assert.deepEqual(readdirSync(join(root, 'Store', 'Inbox')), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an area link stays unambiguous when the new project has the area\'s name', () => {
+  const root = sampleVault();
+  try {
+    const result = run(root, ['new-project', '--id', 'same-name', '--name', 'Health', '--area', 'Health']);
+    assert.equal(result.created, true);
+    assert.match(readFileSync(join(root, String(result.path)), 'utf8'), /tangrow_area: "\[\[Areas\/Health\/Health\]\]"/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a task overview in a missing folder answers no_task_overview', () => {
+  const root = sampleVault();
+  try {
+    writeFileSync(join(root, '.obsidian', 'plugins', 'tangrow', 'data.json'), JSON.stringify({ settings: { taskOverviewPath: 'Life/Tasks.md' } }));
+    assert.equal(run(root, ['add-task', '--id', 'm-1', '--text', 'x']).code, 'no_task_overview');
+    assert.equal(existsSync(join(root, 'Life')), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
