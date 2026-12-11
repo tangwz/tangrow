@@ -138,6 +138,19 @@ test('service errors are FAIL rows with the key redacted', async () => {
   for (const line of run.lines) assert.ok(!line.includes(KEY) && !line.includes('0123456789'), line);
 });
 
+test('a recorded failure with a bearer token is still valid JSON, with the token redacted', async () => {
+  const run = stub();
+  const deps = run.deps({ TANGROW_SMOKE_DEEPSEEK_KEY: KEY });
+  deps.transport = async () => ({ status: 401, text: JSON.stringify({ error: { message: 'Bad header: Bearer abc.def' } }) });
+  assert.equal(await main(['--task', 'distill-cards', '--record', 'out'], deps), 1);
+  assert.ok(run.saved.size > 0);
+  for (const content of run.saved.values()) {
+    const record = JSON.parse(content) as Record<string, unknown>;
+    assert.ok(!content.includes('abc.def') && !content.includes(KEY), content);
+    assert.equal(typeof record.status, 'string');
+  }
+});
+
 test('without a key it prints usage and exits 2; unknown options also exit 2', async () => {
   const run = stub();
   assert.equal(await main([], run.deps({})), 2);
