@@ -154,7 +154,9 @@ function markdownOf(change: Change): string[] {
 
 export interface ValidationResult { changes: Change[]; dropped: DroppedChange[] }
 
-export function validateChanges(raw: readonly unknown[], plan: ContextPlan, host: ValidationHost): ValidationResult {
+export function validateChanges(
+  raw: readonly unknown[], plan: ContextPlan, host: ValidationHost, trustedLinks: Readonly<Record<string, readonly string[]>> = {}
+): ValidationResult {
   const dropped: DroppedChange[] = [];
   const drop = (value: unknown, reason: DropReason): void => {
     const record = isRecord(value) ? value : {};
@@ -229,7 +231,8 @@ export function validateChanges(raw: readonly unknown[], plan: ContextPlan, host
     };
     const next = kept.filter((change) => {
       if ((change.requires ?? []).some((id) => !keptIds.has(id))) { drop(change, 'target-outside-context'); return false; }
-      const linked = markdownOf(change).flatMap(linkPaths).map((link) => linkTarget(link, change.target));
+      const trusted = new Set(trustedLinks[change.id] ?? []);
+      const linked = markdownOf(change).flatMap(linkPaths).filter((link) => !trusted.has(link)).map((link) => linkTarget(link, change.target));
       if (linked.some((target) => target === null)) { drop(change, 'link-outside-context'); return false; }
       // A link to a note created by this proposal makes that creation a prerequisite.
       const requires = new Set([...(change.requires ?? []), ...linked.filter((id): id is string => !!id && id !== change.id)]);

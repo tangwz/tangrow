@@ -178,6 +178,17 @@ test('a missing journal is created first, from the template the host passes, and
   assert.deepEqual(append!.requires, [journal!.id]);
 });
 
+test('links from the user\'s Journal template are kept; links the model writes are still checked', async () => {
+  const vault = files(false);
+  const template = { fields: { up: '[[Areas]]' }, body: '# 2026-12-09\n\nSee [[Projects]] and [weekly](Reviews/Weekly.md).\n' };
+  const { selection, task } = await review(vault, { journal: { path: JOURNAL, exists: false } }, template);
+  const proposal = buildProposal(task as TaskSpec, { review: '- 回看 [[Projects]]，再看 [[Nowhere]]。', reason: '', confidence: 'medium', nextSteps: [] }, selection.plan, vault, { id: 'p', now: NOW });
+  assert.deepEqual(proposal.changes.map((change) => change.kind), ['create-note', 'append-section']);
+  assert.equal((proposal.changes[0] as CreateNoteChange).body, template.body);
+  // The model's own links to notes outside the context are not trusted because the template has them.
+  assert.ok(!(proposal.changes[1] as { text: string }).text.includes('[[Nowhere]]'));
+});
+
 test('next steps only distill material and only file pending captures; they survive a reload', async () => {
   const vault = files();
   const { selection, task } = await review(vault);
