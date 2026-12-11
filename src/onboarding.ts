@@ -126,7 +126,7 @@ export class OnboardingModal extends Modal {
     const promises = body.createEl('ul', { cls: 'tangrow-onboarding-promises' });
     for (const [label, detail] of [
       ['No migration, no lock-in.', 'Tangrow uses your existing folders and only adds new files. Your notes and properties stay in Markdown.'],
-      ['AI organizing is coming.', 'AI will draft filing choices, cards, links, and reviews. You will see a checklist before any write. The workflow is manual today.']
+      ['AI proposes, you decide.', 'Connect a model service in AI settings, and AI drafts where captures belong and which cards to write. Nothing is written until you check the list and apply it. Without AI, the manual workflow works the same.']
     ] as const) {
       const item = promises.createEl('li');
       item.createEl('strong', { text: this.t(label) });

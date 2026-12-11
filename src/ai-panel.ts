@@ -1,70 +1,612 @@
-import { MarkdownRenderer, Notice, type ItemView } from 'obsidian';
+import { MarkdownRenderer, Notice, Scope, type ItemView, type KeymapEventHandler } from 'obsidian';
 import { CLAUDIAN_ID, WORKFLOWS, type Workflow } from './claudian';
 import { describeError } from './i18n';
-import type { NoteSummary, SidebarHost } from './types';
+import type { CaptureSummary, NoteSummary, SidebarHost } from './types';
 import { SidebarUI, icon } from './ui';
-import { TASK_LABELS, renderChangeSets } from './engine/review-view';
+import { CHANGE_KIND_LABELS, TASK_LABELS } from './engine/review-view';
+import { initialSelection, reviewItems, selectionScale, toggleSelection, type ReviewItem } from './engine/review-model';
+import type { StoredProposal } from './engine/runs';
+
+type TaskId = 'para-file' | 'distill-cards';
+
+/** Slash commands for the tasks that are live (docs/AI-ENGINE.md 16.4); later tasks join as they ship. */
+const COMMANDS: ReadonlyArray<{ id: TaskId; names: readonly string[]; en: string; zh: string; hint: string }> = [
+  { id: 'para-file', names: ['file', '归位'], en: 'file', zh: '归位', hint: 'Suggest where a capture belongs' },
+  { id: 'distill-cards', names: ['distill', '提炼'], en: 'distill', zh: '提炼', hint: 'Draft cards from a capture' }
+];
+
+type RunState = 'context' | 'generating' | 'proposal' | 'empty' | 'applied' | 'undone' | 'cancelled' | 'stopped' | 'error';
+
+interface PanelRun {
+  id: number;
+  task: TaskId;
+  path: string;
+  name: string;
+  state: RunState;
+  started: number;
+  generating?: number;
+  /** Items the last undo left alone because they were edited after writing. */
+  undoSkipped?: number;
+  ended?: number;
+  notes?: number;
+  tokens?: number;
+  service?: string;
+  proposalId?: string;
+  selected?: Set<string>;
+  changeSetId?: string;
+  applied?: { done: number; paused: number };
+  error?: string;
+  controller: AbortController;
+  /** Runs a follow-up suggested by another run's proposal. */
+  followUpOf?: string;
+}
+
+type Menu = { kind: 'command'; items: typeof COMMANDS[number][]; index: number } | { kind: 'note'; items: CaptureSummary[]; index: number; start: number };
+
+/** What a change writes, in one line, so two changes to the same note can be told apart. */
+function changeDetail(change: ReviewItem['change']): string {
+  if (change.kind === 'add-task') return change.text;
+  if (change.kind === 'set-property') return `${change.key}: ${Array.isArray(change.value) ? change.value.join(', ') : typeof change.value === 'object' && change.value !== null ? JSON.stringify(change.value) : String(change.value)}`;
+  return '';
+}
+function noteName(path: string): string { return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, ''); }
+function seconds(ms: number): string { return `${Math.max(0, Math.round(ms / 1000))}s`; }
+function compactTokens(value: number): string { return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value); }
 
 /**
- * The assistant workspace. Multi-step jobs are handed to the Claudian plugin, whose agent
- * reads and edits the vault itself; Tangrow supplies the vault conventions and the entry points.
+ * The AI panel (docs/AI-ENGINE.md 16.4): a status bar, an activity feed of this session's runs with their proposals
+ * inline, and a composer. Runs use the organizing engine; nothing is written until the user applies. Claudian
+ * workflows stay available under "More".
  */
 export class AiPanel {
   private readonly ui: SidebarUI;
   private root?: HTMLElement;
+  private status?: HTMLElement;
+  private feed?: HTMLElement;
+  private composer?: { input: HTMLTextAreaElement; chips: HTMLElement; menu: HTMLElement; send: HTMLButtonElement; error: HTMLElement };
+  /** Unsent composer text, kept when the panel is unmounted (switching sections, changing language). */
+  private draft = '';
+  private more?: HTMLElement;
   private sending = false;
-  private page: 'workflows' | 'organize' | 'suggestions' = 'workflows';
+  private readonly runs: PanelRun[] = [];
+  private nextId = 1;
+  private active: PanelRun | null = null;
+  /** The capture the next command works on; defaults to the active note when it is a capture. */
+  private context: { path: string; name: string } | null = null;
+  private contextDismissed: string | null = null;
+  private menu: Menu | null = null;
+  private history: string[] = [];
+  private ticker: ReturnType<typeof globalThis.setInterval> | null = null;
+  private readonly elapsed = new Map<number, HTMLElement>();
+  private keys: KeymapEventHandler[] = [];
 
   constructor(private readonly host: SidebarHost, private readonly view: ItemView) {
     this.ui = new SidebarUI(() => this.host.settings.language);
   }
 
-  /** Re-renders when the active note, Claudian's state or a running job changes. */
-  refresh(): void { if (this.root) this.render(); }
+  /** Re-renders the status bar, the feed and "More"; the composer keeps its text and focus. */
+  refresh(): void {
+    if (!this.root) return;
+    this.syncContext();
+    this.renderStatus();
+    this.renderFeed();
+    this.renderMore();
+  }
 
   mount(container: HTMLElement): void {
-    this.root = container.createDiv({ cls: 'tangrow-ai-panel' });
-    this.render();
+    const root = container.createDiv({ cls: 'tangrow-ai-panel' });
+    this.root = root;
+    root.addEventListener('keydown', (event) => this.onPanelKey(event as KeyboardEvent));
+    // Obsidian's keymap takes ⌘↵ and ⌘K before they reach the page, so they go through the view's scope.
+    const scope = this.view.scope ?? (this.view.scope = new Scope(this.host.app.scope));
+    this.keys = [
+      scope.register(['Mod'], 'Enter', () => (this.shown() && this.applyLatest() ? false : undefined)),
+      scope.register(['Mod'], 'k', () => { if (!this.shown()) return undefined; this.composer?.input.focus(); return false; })
+    ];
+    this.status = root.createDiv({ cls: 'tangrow-ai-status' });
+    this.feed = root.createDiv({ cls: 'tangrow-ai-feed', attr: { 'aria-live': 'polite' } });
+    // The composer comes last so that, pinned to the bottom, nothing of the panel sits below it.
+    this.more = root.createDiv({ cls: 'tangrow-ai-more' });
+    this.renderComposer(root);
+    this.refresh();
   }
 
   destroy(): void {
+    for (const key of this.keys) this.view.scope?.unregister(key);
+    this.keys = [];
+    this.stopTicker();
+    this.active?.controller.abort();
     this.root?.remove();
     this.root = undefined;
   }
 
-  private render(): void {
-    const root = this.root;
-    if (!root) return;
-    root.empty();
-    const nav = root.createDiv({ cls: 'tangrow-chips tangrow-subnav', attr: { role: 'group', 'aria-label': this.ui.t('AI views') } });
-    for (const [page, label] of [['workflows', 'Workflows'], ['organize', 'Organizing'], ['suggestions', 'Instant suggestions']] as const) {
-      this.ui.button(nav, label, () => {
-        if (this.page === page) return;
-        this.page = page;
-        this.render();
-        root.querySelector<HTMLButtonElement>('.tangrow-subnav button[aria-pressed="true"]')?.focus({ preventScroll: true });
-      }, { cls: 'tangrow-chip', pressed: this.page === page });
-    }
-    if (this.page === 'suggestions') {
-      this.renderBuiltIn(root);
+  private t(source: string, values?: Record<string, string | number>): string { return this.ui.t(source, values); }
+
+  // Status bar ---------------------------------------------------------------------------------------------------
+
+  private renderStatus(): void {
+    const bar = this.status;
+    if (!bar) return;
+    bar.empty();
+    const connection = this.host.aiConnectionLabel();
+    const label = connection ?? this.t(this.host.settings.aiEnabled ? 'Not connected' : 'AI features are off');
+    const service = this.ui.userButton(bar, label, () => this.host.action('settings'), { level: 'text', cls: 'tangrow-ai-connection-button', icon: 'circle', title: 'Change the connection in AI settings' });
+    service.setAttribute('data-state', connection ? 'ready' : 'off');
+    const usage = this.host.engine.usage();
+    bar.createSpan({ cls: 'tangrow-ai-usage', text: this.t('This month · {total} tokens', { total: compactTokens(usage.input + usage.output) }) });
+    const pending = this.host.engine.pendingCount();
+    this.ui.userButton(bar, this.t(pending ? 'Records · {count} to confirm' : 'Records', { count: pending }), () => this.host.openEngineReview(), { level: 'text', icon: 'history', cls: 'tangrow-ai-records' });
+  }
+
+  // Feed ---------------------------------------------------------------------------------------------------------
+
+  private renderFeed(): void {
+    const feed = this.feed;
+    if (!feed) return;
+    feed.empty();
+    this.elapsed.clear();
+    if (!this.host.aiReady()) { this.renderConnect(feed); return; }
+    if (!this.runs.length) { this.renderSuggestions(feed); return; }
+    for (const run of this.runs) this.renderRun(feed, run);
+  }
+
+  private renderConnect(feed: HTMLElement): void {
+    const card = feed.createDiv({ cls: 'tangrow-ai-connect' });
+    icon(card, 'plug');
+    card.createEl('strong', { text: this.t('Connect AI') });
+    this.ui.paragraph(card, this.host.settings.aiEnabled
+      ? 'Choose a model service and add its key in AI settings, then test the connection. Runs here only ever write what you apply.'
+      : 'Turn on AI features and connect a model service in AI settings. Runs here only ever write what you apply.');
+    this.ui.button(card, 'Open AI settings', () => this.host.action('settings'), { icon: 'settings-2', level: 'primary' });
+  }
+
+  /** Empty state: two to four things worth doing now, each the same as typing its command. */
+  private renderSuggestions(feed: HTMLElement): void {
+    const box = feed.createDiv({ cls: 'tangrow-ai-suggestions' });
+    box.createEl('strong', { text: this.t('What should AI sort out?') });
+    this.ui.paragraph(box, 'Write a thought below and AI saves it as a capture and suggests where it belongs. Type / for tasks and @ to pick a capture.');
+    const list = box.createDiv({ cls: 'tangrow-ai-suggestion-list' });
+    const pending = this.pendingCaptures();
+    const latest = pending[0];
+    if (latest) this.ui.userButton(list, this.t('File the latest capture · {name}', { name: latest.name }), () => this.start('para-file', latest.path, latest.name), { icon: 'folder-input', cls: 'tangrow-ai-suggestion' });
+    if (pending.length > 1) this.ui.userButton(list, this.t('{count} captures wait to be sorted', { count: pending.length }), () => this.host.openBase('captures'), { icon: 'inbox', cls: 'tangrow-ai-suggestion' });
+    const current = this.activeCapture();
+    if (current) this.ui.userButton(list, this.t('Distill cards from the current capture · {name}', { name: current.name }), () => this.start('distill-cards', current.path, current.name), { icon: 'layers', cls: 'tangrow-ai-suggestion' });
+    const proposals = this.host.engine.pendingCount();
+    if (proposals) this.ui.userButton(list, this.t('{count} proposals to confirm', { count: proposals }), () => this.host.openEngineReview(), { icon: 'list-checks', cls: 'tangrow-ai-suggestion' });
+  }
+
+  private renderRun(feed: HTMLElement, run: PanelRun): void {
+    const block = feed.createDiv({ cls: 'tangrow-ai-run' });
+    block.setAttribute('data-state', run.state);
+    const steps = block.createDiv({ cls: 'tangrow-ai-steps' });
+    const line = (mark: '›' | '✓' | '●' | '✕', text: string, tone: string) => {
+      const row = steps.createDiv({ cls: 'tangrow-ai-step' });
+      row.setAttribute('data-tone', tone);
+      row.createSpan({ cls: 'tangrow-ai-mark', text: mark, attr: { 'aria-hidden': 'true' } });
+      return row.createSpan({ text });
+    };
+    const head = line('›', `${this.t(TASK_LABELS[run.task] ?? run.task)}  @${run.name}`, 'muted');
+    head.setAttribute('title', run.path);
+    if (run.notes !== undefined) line('✓', this.t('Read {count} notes · about {tokens} tokens', { count: run.notes, tokens: compactTokens(run.tokens ?? 0) }), 'done');
+    else if (run.state === 'context') line('●', this.t('Choosing notes to send…'), 'active');
+    if (run.state === 'context') return;
+    if (run.state === 'generating') {
+      const text = line('●', '', 'active');
+      this.elapsed.set(run.id, text);
+      this.updateElapsed(run, text);
+      this.ui.button(steps.lastElementChild as HTMLElement ?? steps, 'Stop', () => { run.controller.abort(); }, { level: 'text', cls: 'tangrow-ai-stop', icon: 'square' });
       return;
     }
-    if (this.page === 'organize') {
-      this.renderOrganizing(root);
+    const took = run.ended !== undefined && run.generating !== undefined ? ` · ${seconds(run.ended - run.generating)}` : '';
+    if (run.state === 'cancelled') { line('✕', this.t('Cancelled. Nothing was sent.'), 'muted'); return; }
+    if (run.state === 'stopped') { line('✕', this.t('Stopped. Nothing was written.'), 'muted'); return; }
+    if (run.state === 'error') { line('✕', run.error ?? this.t('Tangrow could not complete this action.'), 'error'); return; }
+    if (run.state === 'empty') { line('✓', this.t('Done{took} · the model suggested no changes', { took }), 'done'); return; }
+    line('✓', this.t('Done{took}', { took }), 'done');
+    if (run.proposalId) this.renderProposal(block, run);
+  }
+
+  private updateElapsed(run: PanelRun, element: HTMLElement): void {
+    element.textContent = this.t('Generating · {service} · {elapsed}', { service: run.service ?? '', elapsed: seconds(Date.now() - (run.generating ?? run.started)) });
+  }
+
+  /** The proposal inline: scale, changes by risk group with checkboxes, then apply or the full review. */
+  private renderProposal(block: HTMLElement, run: PanelRun): void {
+    const engine = this.host.engine;
+    const id = run.proposalId!;
+    const stored = engine.proposal(id);
+    const box = block.createDiv({ cls: 'tangrow-ai-proposal' });
+    if (run.state === 'applied') this.renderApplied(box, run);
+    if (run.state === 'undone') {
+      // Items edited after they were written are left alone by undo; say so instead of claiming a full restore.
+      box.createDiv({ cls: 'tangrow-ai-applied', text: run.undoSkipped
+        ? this.t('Undone, except {count} edited after writing (left as they are).', { count: run.undoSkipped })
+        : this.t('Undone. The notes are back as they were.') });
+    }
+    if (!stored) {
+      if (run.state === 'proposal') this.ui.paragraph(box, 'This proposal was handled elsewhere.');
       return;
     }
+    const open = stored.proposal.changes.length > 0;
+    if (open) this.renderChanges(box, run, stored);
+    if (stored.followUps?.length) {
+      const follow = box.createDiv({ cls: 'tangrow-ai-followups' });
+      for (const followUp of stored.followUps) {
+        this.ui.userButton(follow, this.t('Next: {task} · {name}', { task: this.t(TASK_LABELS[followUp.task] ?? followUp.task), name: noteName(followUp.path) }),
+          () => this.start(followUp.task as TaskId, followUp.path, noteName(followUp.path), id), { icon: 'arrow-right', level: 'text', disabled: Boolean(this.active) || engine.expired(stored) });
+      }
+    }
+  }
+
+  private renderChanges(box: HTMLElement, run: PanelRun, stored: StoredProposal): void {
+    const engine = this.host.engine;
+    const items = reviewItems({ proposal: stored.proposal, sources: stored.sources, ...(stored.todayJournal ? { todayJournal: stored.todayJournal } : {}), ...(stored.hints ? { hints: stored.hints } : {}) });
+    const present = new Set(items.map((item) => item.change.id));
+    run.selected = run.selected ? new Set([...run.selected].filter((id) => present.has(id))) : initialSelection(items);
+    const selected = run.selected;
+    const scale = selectionScale(stored.proposal.changes, new Set(present));
+    box.createDiv({ cls: 'tangrow-ai-scale', text: this.t('Create {created} · modify {modified}', { created: scale.created, modified: scale.modified }) });
+    const list = box.createDiv({ cls: 'tangrow-ai-changes' });
+    let judging = false;
+    for (const item of items) {
+      if (item.group === 'judge' && !judging) {
+        judging = true;
+        list.createDiv({ cls: 'tangrow-ai-group', text: this.t('Needs your call') });
+      }
+      this.renderChange(list, item, selected.has(item.change.id), (on) => {
+        run.selected = toggleSelection(items, run.selected ?? selected, item.change.id, on);
+        this.renderFeed();
+      });
+    }
+    const expired = engine.expired(stored);
+    const actions = box.createDiv({ cls: 'tangrow-ai-proposal-actions' });
+    this.ui.button(actions, 'Apply checked ⌘↵', () => this.apply(run), { level: 'primary', icon: 'check', disabled: expired || !selected.size })
+      .setAttribute('aria-label', this.t('Apply checked'));
+    this.ui.button(actions, 'Review in full', () => this.host.openEngineReview(stored.proposal.id), { level: 'text', icon: 'maximize-2' });
+    this.ui.button(actions, 'Dismiss', async () => { await engine.dismiss(stored.proposal.id); this.renderFeed(); }, { level: 'text', icon: 'x' });
+    if (expired) this.ui.paragraph(box, 'This proposal has expired. Run the task again.', 'tangrow-muted tangrow-ai-note');
+  }
+
+  private renderChange(list: HTMLElement, item: ReviewItem, checked: boolean, toggle: (on: boolean) => void): void {
+    const row = list.createEl('label', { cls: 'tangrow-ai-change' });
+    const box = row.createEl('input', { type: 'checkbox', attr: { 'aria-label': `${this.t(CHANGE_KIND_LABELS[item.change.kind])} · ${noteName(item.change.target)}` } });
+    box.checked = checked;
+    box.addEventListener('change', () => toggle(box.checked));
+    const copy = row.createDiv({ cls: 'tangrow-ai-change-copy' });
+    const title = copy.createDiv({ cls: 'tangrow-ai-change-title' });
+    title.createSpan({ cls: 'tangrow-ai-change-kind', text: this.t(CHANGE_KIND_LABELS[item.change.kind]) });
+    title.createSpan({ text: noteName(item.change.target), attr: { title: item.change.target } });
+    if (item.suspicious) title.createSpan({ cls: 'tangrow-ai-change-flag', text: this.t('Check the source') });
+    const detail = changeDetail(item.change);
+    if (detail) copy.createDiv({ cls: 'tangrow-ai-change-detail', text: detail, attr: { title: detail } });
+    if (item.change.reason) copy.createDiv({ cls: 'tangrow-ai-change-reason', text: item.change.reason });
+  }
+
+  private renderApplied(box: HTMLElement, run: PanelRun): void {
+    const engine = this.host.engine;
+    const row = box.createDiv({ cls: 'tangrow-ai-applied' });
+    const applied = run.applied ?? { done: 0, paused: 0 };
+    row.createSpan({ text: this.t(applied.paused ? 'Applied {done} · {paused} paused' : 'Applied {done}', { done: applied.done, paused: applied.paused }) });
+    const entry = run.changeSetId ? engine.changeSet(run.changeSetId) : undefined;
+    if (entry && engine.undoable(entry)) {
+      this.ui.button(row, 'Undo', async () => {
+        const summary = await engine.undo(entry.record.id);
+        run.undoSkipped = summary.skipped.length;
+        run.state = 'undone';
+        run.changeSetId = undefined;
+        run.applied = undefined;
+        this.renderFeed();
+      }, { level: 'text', icon: 'undo-2' });
+    }
+    if (applied.paused) this.ui.button(row, 'See paused items', () => this.host.openEngineReview(), { level: 'text' });
+  }
+
+  private async apply(run: PanelRun): Promise<void> {
+    const id = run.proposalId;
+    if (!id || !run.selected?.size) return;
+    const result = await this.host.engine.apply(id, run.selected);
+    run.state = 'applied';
+    run.changeSetId = result.changeSetId;
+    run.applied = { done: result.summary.done.length, paused: result.summary.paused.length };
+    run.selected = undefined;
+    this.renderFeed();
+  }
+
+  // Runs ---------------------------------------------------------------------------------------------------------
+
+  private async start(task: TaskId, path: string, name: string, followUpOf?: string): Promise<void> {
+    if (this.active) return;
+    const run: PanelRun = { id: this.nextId++, task, path, name, state: 'context', started: Date.now(), controller: new AbortController(), ...(followUpOf ? { followUpOf } : {}) };
+    this.runs.push(run);
+    this.active = run;
+    this.renderFeed();
+    this.syncComposer();
+    try {
+      const outcome = await this.host.organize(task, path, {
+        signal: run.controller.signal,
+        onStep: (step) => {
+          if (step.step === 'context') { run.notes = step.notes; run.tokens = step.tokens; }
+          else { run.state = 'generating'; run.service = step.service; run.generating = Date.now(); this.startTicker(); }
+          this.renderFeed();
+        }
+      });
+      run.ended = Date.now();
+      if (run.controller.signal.aborted) run.state = 'stopped';
+      else if (outcome.state === 'proposal') { run.state = 'proposal'; run.proposalId = outcome.proposalId; }
+      else run.state = outcome.state;
+      if (followUpOf && outcome.state !== 'cancelled') await this.host.engine.takeFollowUp(followUpOf, path).catch(() => null);
+    } catch (error) {
+      run.ended = Date.now();
+      run.state = run.controller.signal.aborted ? 'stopped' : 'error';
+      run.error = describeError(this.host.settings.language, error);
+    } finally {
+      this.active = null;
+      this.stopTicker();
+      if (this.root) { this.renderFeed(); this.renderStatus(); this.syncComposer(); }
+    }
+  }
+
+  private startTicker(): void {
+    if (this.ticker !== null) return;
+    this.ticker = globalThis.setInterval(() => {
+      const run = this.active;
+      const element = run ? this.elapsed.get(run.id) : undefined;
+      if (run && element) this.updateElapsed(run, element);
+    }, 1000);
+  }
+
+  private stopTicker(): void {
+    if (this.ticker !== null) globalThis.clearInterval(this.ticker);
+    this.ticker = null;
+  }
+
+  // Composer -----------------------------------------------------------------------------------------------------
+
+  private renderComposer(root: HTMLElement): void {
+    const box = root.createDiv({ cls: 'tangrow-ai-composer' });
+    const menu = box.createDiv({ cls: 'tangrow-ai-menu', attr: { role: 'listbox', 'aria-label': this.t('Suggestions') } });
+    menu.hidden = true;
+    const chips = box.createDiv({ cls: 'tangrow-ai-chips' });
+    const input = box.createEl('textarea', {
+      cls: 'tangrow-ai-input',
+      attr: { rows: '2', 'aria-label': this.t('Message to AI'), placeholder: this.t('Write a thought for AI to file · / tasks · @ captures') }
+    });
+    const footer = box.createDiv({ cls: 'tangrow-ai-composer-footer' });
+    const error = footer.createSpan({ cls: 'tangrow-ai-composer-error', attr: { role: 'status' } });
+    const send = this.ui.button(footer, 'Send', () => this.submit(), { level: 'primary', icon: 'arrow-up', cls: 'tangrow-ai-send' });
+    this.composer = { input, chips, menu, send, error };
+    input.value = this.draft;
+    input.addEventListener('input', () => { this.draft = input.value; error.textContent = ''; this.updateMenu(); });
+    input.addEventListener('keydown', (event) => this.onInputKey(event as KeyboardEvent));
+    this.syncComposer();
+  }
+
+  private syncComposer(): void {
+    const composer = this.composer;
+    if (!composer) return;
+    const ready = this.host.aiReady();
+    composer.input.disabled = !ready;
+    composer.send.disabled = !ready || Boolean(this.active) || this.sending;
+    composer.chips.empty();
+    if (this.context) {
+      const chip = composer.chips.createSpan({ cls: 'tangrow-ai-chip', text: `@${this.context.name}`, attr: { title: this.context.path } });
+      const path = this.context.path;
+      this.ui.button(chip, 'Remove', () => { this.contextDismissed = path; this.context = null; this.syncComposer(); }, { level: 'text', icon: 'x', cls: 'tangrow-ai-chip-remove' })
+        .setAttribute('aria-label', this.t('Remove {name}', { name: this.context.name }));
+    }
+  }
+
+  /** The active note becomes the context chip while it is a pending capture, unless the user removed it. */
+  private syncContext(): void {
+    const current = this.activeCapture();
+    if (current && current.path !== this.contextDismissed && this.context?.path !== current.path && !this.contextPicked) this.context = { path: current.path, name: current.name };
+    if (this.context && !this.contextPicked && !current) this.context = null;
+    this.syncComposer();
+  }
+  private contextPicked = false;
+
+  private pendingCaptures(): CaptureSummary[] {
+    return this.host.snapshot(this.view.leaf).captures.filter((capture) => !capture.processed && !capture.processing).sort((a, b) => b.created - a.created);
+  }
+
+  private activeCapture(): NoteSummary | null {
+    const active = this.host.snapshot(this.view.leaf).active;
+    return active && this.pendingCaptures().some((capture) => capture.path === active.path) ? active : null;
+  }
+
+  private updateMenu(): void {
+    const composer = this.composer;
+    if (!composer) return;
+    const value = composer.input.value;
+    const caret = composer.input.selectionStart ?? value.length;
+    const before = value.slice(0, caret);
+    const command = /^\/(\S*)$/u.exec(before);
+    const mention = /(^|\s)@([^\s@]*)$/u.exec(before);
+    if (command) {
+      const query = command[1]!.toLowerCase();
+      const items = COMMANDS.filter((entry) => entry.names.some((name) => name.startsWith(query)));
+      this.menu = items.length ? { kind: 'command', items, index: 0 } : null;
+    } else if (mention) {
+      const query = mention[2]!.toLowerCase();
+      const items = this.pendingCaptures().filter((capture) => capture.name.toLowerCase().includes(query)).slice(0, 8);
+      this.menu = items.length ? { kind: 'note', items, index: 0, start: before.length - mention[2]!.length - 1 } : null;
+    } else this.menu = null;
+    this.renderMenu();
+  }
+
+  private renderMenu(): void {
+    const composer = this.composer;
+    if (!composer) return;
+    const menu = this.menu;
+    composer.menu.empty();
+    composer.menu.hidden = !menu;
+    if (!menu) return;
+    const zh = this.host.settings.language === 'zh-CN';
+    const labels = menu.kind === 'command'
+      ? menu.items.map((entry) => `/${zh ? entry.zh : entry.en} · ${this.t(entry.hint)}`)
+      : menu.items.map((capture) => `@${capture.name}`);
+    labels.forEach((label, index) => {
+      const option = this.ui.userButton(composer.menu, label, () => this.choose(index), { level: 'text', cls: 'tangrow-ai-menu-item' });
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', String(index === menu.index));
+    });
+  }
+
+  private choose(index: number): void {
+    const composer = this.composer;
+    const menu = this.menu;
+    if (!composer || !menu) return;
+    const input = composer.input;
+    if (menu.kind === 'command') {
+      const entry = menu.items[index];
+      if (!entry) return;
+      const zh = this.host.settings.language === 'zh-CN';
+      const rest = input.value.replace(/^\/\S*\s*/u, '');
+      input.value = `/${zh ? entry.zh : entry.en} ${rest}`;
+      this.draft = input.value;
+    } else {
+      const capture = menu.items[index];
+      if (!capture) return;
+      const caret = input.selectionStart ?? input.value.length;
+      // Only the mention goes, with one of the spaces around it; line breaks and indentation elsewhere stay.
+      const before = input.value.slice(0, menu.start);
+      const after = input.value.slice(caret);
+      input.value = /[ \t]$/u.test(before) && /^[ \t]/u.test(after) ? `${before}${after.slice(1)}` : `${before}${after}`;
+      this.draft = input.value;
+      this.context = { path: capture.path, name: capture.name };
+      this.contextPicked = true;
+      this.syncComposer();
+    }
+    this.menu = null;
+    this.renderMenu();
+    input.focus();
+  }
+
+  private onInputKey(event: KeyboardEvent): void {
+    // Keys that finish an IME composition belong to the input method, not to the composer.
+    if (event.isComposing || event.keyCode === 229) return;
+    const menu = this.menu;
+    if (menu) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        menu.index = (menu.index + (event.key === 'ArrowDown' ? 1 : menu.items.length - 1)) % menu.items.length;
+        this.renderMenu();
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); this.choose(menu.index); return; }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.menu = null; this.renderMenu(); return; }
+    }
+    const input = this.composer!.input;
+    if (event.key === 'ArrowUp' && !input.value && this.history.length) {
+      event.preventDefault();
+      input.value = this.history[this.history.length - 1]!;
+      this.draft = input.value;
+      return;
+    }
+    if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      void this.submit();
+    }
+  }
+
+  /** Esc stops the run; ⌘K and ⌘↵ arrive through the view's scope (see mount). */
+  private onPanelKey(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape' && this.active) { event.preventDefault(); this.active.controller.abort(); }
+  }
+
+  /** The AI page is the one showing in the sidebar. */
+  private shown(): boolean {
+    return Boolean(this.root && this.root.isConnected !== false && !this.root.closest?.('[hidden]'));
+  }
+
+  /** ⌘↵: applies the latest proposal's checked items; false when there is nothing to apply. */
+  private applyLatest(): boolean {
+    // The newest run whose proposal still has changes, including one already partly applied; never an older one.
+    const engine = this.host.engine;
+    const run = [...this.runs].reverse().find((entry) => {
+      if ((entry.state !== 'proposal' && entry.state !== 'applied') || !entry.proposalId) return false;
+      const stored = engine.proposal(entry.proposalId);
+      return !!stored && stored.proposal.changes.length > 0;
+    });
+    if (!run?.selected?.size) return false;
+    const stored = engine.proposal(run.proposalId!);
+    if (!stored || engine.expired(stored)) return false;
+    void this.apply(run).catch((error) => new Notice(describeError(this.host.settings.language, error)));
+    return true;
+  }
+
+  /**
+   * `/task` runs on the picked capture, or on the text after it saved as a new capture; plain text is saved as a
+   * capture and filed (16.4). The text stays in the composer until the capture is saved.
+   */
+  private async submit(): Promise<void> {
+    const composer = this.composer;
+    if (!composer || this.sending || this.active || !this.host.aiReady()) return;
+    const raw = composer.input.value.trim();
+    if (!raw) return;
+    let task: TaskId = 'para-file';
+    let text = raw;
+    const command = /^\/(\S+)\s*/u.exec(raw);
+    if (command) {
+      const entry = COMMANDS.find((item) => item.names.includes(command[1]!.toLowerCase()));
+      if (!entry) { composer.error.textContent = this.t('Unknown command. Type / to see the tasks.'); return; }
+      task = entry.id;
+      text = raw.slice(command[0].length).trim();
+    }
+    let target = this.context;
+    if (command && !text && !target) { composer.error.textContent = this.t('Pick a capture with @, or write the text to work on.'); return; }
+    const submitted = composer.input.value;
+    this.sending = true;
+    this.syncComposer();
+    try {
+      if (text) {
+        const path = await this.host.captureText(text);
+        target = { path, name: noteName(path) };
+      }
+      this.history.push(raw);
+      // Typing that continued while the capture was saved is not part of it, so it stays in the composer. The panel
+      // may have been remounted meanwhile, so the kept draft and the current field are both checked.
+      if (this.draft === submitted) this.draft = '';
+      const current = this.composer?.input ?? composer.input;
+      if (current.value === submitted) current.value = '';
+    } catch (error) {
+      composer.error.textContent = describeError(this.host.settings.language, error);
+      return;
+    } finally {
+      this.sending = false;
+      this.syncComposer();
+    }
+    if (target) await this.start(task, target.path, target.name);
+  }
+
+  // More: Claudian workflows -------------------------------------------------------------------------------------
+
+  private renderMore(): void {
+    const more = this.more;
+    if (!more) return;
+    const wasOpen = more.querySelector?.('details')?.hasAttribute('open') ?? false;
+    more.empty();
+    const details = more.createEl('details', { cls: 'tangrow-ai-more-details' });
+    if (wasOpen || this.host.agentRun()) details.setAttribute('open', '');
+    details.createEl('summary', { text: this.t('More · Claudian workflows') });
+    this.renderWorkflows(details);
+  }
+
+  private renderWorkflows(root: HTMLElement): void {
     this.ui.sectionHeading(root, 'Vault workflows', 'Multi-step jobs that Claudian\'s agent carries out with this vault\'s folders and properties.');
     const status = this.host.agentStatus();
     if (status === 'missing' || status === 'incompatible') {
       const box = root.createDiv({ cls: 'tangrow-empty' });
       icon(box, 'bot');
-      box.createEl('strong', { text: this.ui.t(status === 'missing' ? 'Claudian is not installed or enabled' : 'This Claudian version is not supported') });
+      box.createEl('strong', { text: this.t(status === 'missing' ? 'Claudian is not installed or enabled' : 'This Claudian version is not supported') });
       this.ui.paragraph(box, status === 'missing'
         ? 'Workflows run in Claudian, a separate community plugin that embeds Claude Code and other agents in Obsidian. It is desktop only.'
         : 'Tangrow uses version 1 of Claudian\'s plugin API. Update Claudian and Tangrow, then reopen this panel.');
       if (status === 'missing') this.ui.button(box, 'Find Claudian in Community plugins', () => { window.open(`obsidian://show-plugin?id=${CLAUDIAN_ID}`); }, { icon: 'external-link', cls: 'mod-cta' });
     } else {
-      this.renderRun(root);
+      this.renderWorkflowRun(root);
       const active = this.host.snapshot(this.view.leaf).active;
       const markdown = active?.path.toLowerCase().endsWith('.md') ? active : null;
       const busy = this.sending || this.host.agentBusy();
@@ -79,7 +621,9 @@ export class AiPanel {
       this.ui.button(row, 'Install skills', () => this.host.installAgentSkills(), { icon: 'package-plus' });
       this.ui.button(row, 'Open Claudian', () => this.host.openAgent(), { icon: 'bot' });
     }
-    this.renderGuide(root);
+    const guide = root.createDiv({ cls: 'tangrow-ai-guide' });
+    this.ui.sectionHeading(guide, 'Agent guide', 'A plain description of this vault\'s folders and properties. Every workflow tells the agent to read it first.');
+    this.ui.button(guide, 'Open agent guide', () => this.host.openAiGuide(), { icon: 'book-open', cls: 'tangrow-full-width' });
   }
 
   private renderWorkflow(list: HTMLElement, item: Workflow, busy: boolean, markdown: NoteSummary | null): void {
@@ -88,35 +632,35 @@ export class AiPanel {
     button.disabled = busy || blocked;
     icon(button, item.icon);
     const copy = button.createDiv({ cls: 'tangrow-workflow-copy' });
-    copy.createEl('strong', { text: this.ui.t(item.label) });
-    copy.createSpan({ text: this.ui.t(blocked ? 'Open a Markdown note first.' : item.description) });
+    copy.createEl('strong', { text: this.t(item.label) });
+    copy.createSpan({ text: this.t(blocked ? 'Open a Markdown note first.' : item.description) });
     if (item.needsNote && markdown) {
-      copy.createSpan({ text: this.ui.t('Reference note · {name}', { name: markdown.name }), attr: { title: markdown.path } });
+      copy.createSpan({ text: this.t('Reference note · {name}', { name: markdown.name }), attr: { title: markdown.path } });
     }
-    button.createSpan({ cls: 'tangrow-workflow-tag', text: this.ui.t(item.writes ? 'Asks before writing' : 'Read only') });
-    button.addEventListener('click', () => { void this.run(item); });
+    button.createSpan({ cls: 'tangrow-workflow-tag', text: this.t(item.writes ? 'Asks before writing' : 'Read only') });
+    button.addEventListener('click', () => { void this.runWorkflow(item); });
   }
 
-  private renderRun(root: HTMLElement): void {
+  private renderWorkflowRun(root: HTMLElement): void {
     const run = this.host.agentRun();
     if (!run) return;
     const item = WORKFLOWS.find((entry) => entry.id === run.workflow);
     const card = root.createDiv({ cls: 'tangrow-ai-output', attr: { 'aria-live': 'polite' } });
     const heading = card.createDiv({ cls: 'tangrow-ai-output-heading' });
     icon(heading, run.state === 'running' ? 'loader' : 'sparkles');
-    heading.createEl('strong', { text: this.ui.t(item?.label ?? 'Workflow') });
-    heading.createSpan({ cls: 'tangrow-muted', text: this.ui.t(run.state === 'running' ? 'Running in Claudian' : run.state === 'delegated' ? 'Continue in Claudian' : 'Latest reply') });
+    heading.createEl('strong', { text: this.t(item?.label ?? 'Workflow') });
+    heading.createSpan({ cls: 'tangrow-muted', text: this.t(run.state === 'running' ? 'Running in Claudian' : run.state === 'delegated' ? 'Continue in Claudian' : 'Latest reply') });
     const body = card.createDiv({ cls: 'tangrow-ai-output-body' });
     const footer = card.createDiv({ cls: 'tangrow-ai-output-actions' });
     if (run.state === 'running') {
       body.addClass('is-streaming');
-      body.textContent = this.ui.t('Claudian is working. Answer its questions and permission requests in the chat; its reply appears here when the turn ends.');
+      body.textContent = this.t('Claudian is working. Answer its questions and permission requests in the chat; its reply appears here when the turn ends.');
       this.ui.button(footer, 'Open Claudian', () => this.host.openAgent(), { icon: 'bot' });
       this.ui.button(footer, 'Stop', () => this.host.stopWorkflow(), { icon: 'circle-stop' });
       return;
     }
     if (run.state === 'delegated') {
-      body.textContent = this.ui.t('Follow this workflow and read its reply in Claudian.');
+      body.textContent = this.t('Follow this workflow and read its reply in Claudian.');
       this.ui.button(footer, 'Continue in Claudian', () => this.host.openAgent(), { icon: 'bot' });
       this.ui.button(footer, 'Dismiss', () => this.host.stopWorkflow(), { icon: 'x' });
       return;
@@ -126,62 +670,18 @@ export class AiPanel {
       body.addClass('markdown-rendered');
       try { void MarkdownRenderer.render(this.host.app, text, body, this.host.snapshot(this.view.leaf).active?.path ?? '', this.view); }
       catch { body.textContent = text; }
-      this.ui.button(footer, 'Copy', async () => { await navigator.clipboard.writeText(text); new Notice(this.ui.t('Copied.')); }, { icon: 'copy' });
-    } else body.textContent = this.ui.t('The turn ended without a reply that could be read. Check the chat in Claudian.');
+      this.ui.button(footer, 'Copy', async () => { await navigator.clipboard.writeText(text); new Notice(this.t('Copied.')); }, { icon: 'copy' });
+    } else body.textContent = this.t('The turn ended without a reply that could be read. Check the chat in Claudian.');
     this.ui.button(footer, 'Continue in Claudian', () => this.host.openAgent(), { icon: 'bot' });
     this.ui.button(footer, 'Dismiss', () => this.host.stopWorkflow(), { icon: 'x' });
   }
 
-  private renderGuide(root: HTMLElement): void {
-    const guide = root.createDiv({ cls: 'tangrow-ai-guide' });
-    this.ui.sectionHeading(guide, 'Agent guide', 'A plain description of this vault\'s folders and properties. Every workflow tells the agent to read it first.');
-    this.ui.button(guide, 'Open agent guide', () => this.host.openAiGuide(), { icon: 'book-open', cls: 'tangrow-full-width' });
-  }
-
-  private renderBuiltIn(root: HTMLElement): void {
-    const section = root.createDiv({ cls: 'tangrow-ai-guide' });
-    this.ui.sectionHeading(section, 'Instant suggestions', this.host.aiReady()
-      ? 'On. Quick add and capture processing can suggest a type, title, date and project with the model service you chose.'
-      : 'Off. Quick add and capture processing can suggest a type, title, date and project once you choose a model service and add its key.');
-    const actions = section.createDiv({ cls: 'tangrow-actions' });
-    this.ui.button(actions, 'Quick add', () => this.host.openQuickAdd(), { icon: 'plus' });
-    this.ui.button(actions, 'Open AI settings', () => this.host.action('settings'), { icon: 'settings-2' });
-  }
-
-  /** Pending proposals and recent change sets of the organizing engine (docs/AI-ENGINE.md section 6). */
-  private renderOrganizing(root: HTMLElement): void {
-    const engine = this.host.engine;
-    const proposals = engine.proposals();
-    this.ui.sectionHeading(root, 'Proposals to confirm', 'Organizing tasks never write on their own. Their suggestions wait here until you check and apply them.');
-    if (!proposals.length) this.ui.paragraph(root, 'Nothing to confirm.');
-    else {
-      const list = root.createDiv({ cls: 'tangrow-workflows' });
-      for (const entry of proposals) {
-        const expired = engine.expired(entry);
-        const button = list.createEl('button', { cls: 'tangrow-workflow', attr: { type: 'button' } });
-        icon(button, expired ? 'clock' : 'list-checks');
-        const copy = button.createDiv({ cls: 'tangrow-workflow-copy' });
-        copy.createEl('strong', { text: this.ui.t(TASK_LABELS[entry.proposal.taskId] ?? entry.proposal.taskId) });
-        copy.createSpan({ text: this.ui.t('Changes · {count}', { count: this.ui.number(entry.proposal.changes.length) }) });
-        copy.createSpan({ text: new Date(entry.proposal.createdAt).toLocaleString(this.host.settings.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) });
-        button.createSpan({ cls: 'tangrow-workflow-tag', text: this.ui.t(expired ? 'Expired' : 'To confirm') });
-        button.addEventListener('click', () => { void this.host.openEngineReview(entry.proposal.id).catch((error) => new Notice(describeError(this.host.settings.language, error))); });
-      }
-    }
-    const usage = engine.usage();
-    this.ui.paragraph(root, this.ui.t('This month · {total} tokens', { total: this.ui.number(usage.input + usage.output) }), 'tangrow-muted tangrow-ai-privacy');
-    const history = root.createDiv({ cls: 'tangrow-ai-guide' });
-    this.ui.sectionHeading(history, 'Run records', 'Changes applied in the last 7 days. Undo reverts only what nobody edited since.');
-    if (!engine.changeSets().length) this.ui.paragraph(history, 'No changes applied yet.');
-    renderChangeSets(history, this.host, this.ui, 10, () => this.render());
-  }
-
-  private async run(item: Workflow): Promise<void> {
+  private async runWorkflow(item: Workflow): Promise<void> {
     if (this.sending) return;
     this.sending = true;
-    this.render();
+    this.renderMore();
     try { await this.host.runWorkflow(item.id, this.view.leaf); }
     catch (error) { new Notice(describeError(this.host.settings.language, error)); }
-    finally { this.sending = false; this.render(); }
+    finally { this.sending = false; this.renderMore(); this.syncComposer(); }
   }
 }

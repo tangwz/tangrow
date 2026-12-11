@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { localAgentKit } from '../src/engine/providers/local-agents';
 import test from 'node:test';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -7,6 +8,7 @@ import { build } from 'esbuild';
 import type { WorkspaceLeaf } from 'obsidian';
 import { AI_INPUT_LIMIT, AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestion, readAiModel, type CaptureSuggestion } from '../src/ai';
 import { CLAUDIAN_ID, CLAUDIAN_OPEN_COMMAND, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type SendStatus, type WorkflowId, type WorkflowRun } from '../src/claudian';
+import { translate } from '../src/i18n';
 import { readSettings } from '../src/model';
 import { appendTaskLine, completeTaskLine, taskLine } from '../src/task-tools';
 import type { ProviderConfig } from '../src/engine/providers/factory';
@@ -21,7 +23,13 @@ interface TestPlugin extends MockPlugin {
   setAiKey(value: string, id?: ProviderPresetId): Promise<void>;
   hasAiKey(id?: ProviderPresetId): boolean;
   aiKeyProtected(id?: ProviderPresetId): boolean;
-  updateAiSettings(patch: { aiEnabled?: boolean; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiCustomBaseUrl?: string }): Promise<void>;
+  updateAiSettings(patch: { aiEnabled?: boolean; aiConnection?: 'api' | 'claude-code' | 'codex'; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiFastModel?: string; aiCustomBaseUrl?: string }): Promise<void>;
+  aiProviderModel(id?: ProviderPresetId, tier?: 'fast' | 'strong'): string;
+  testAiConnection(signal?: AbortSignal): Promise<{ models: string[]; ms: number }>;
+  localAgents: boolean;
+  agentHostFactory: () => import('../src/engine/providers/agents').AgentHost | null;
+  aiAgent(): string | null;
+  aiTierModel(tier: 'fast' | 'strong'): string;
   onload(): Promise<void>;
   onunload(): void;
   snapshot(): Snapshot;
@@ -78,6 +86,9 @@ class Element extends EventTarget {
   setAttribute(key: string, value: string): void { this.attributes.set(key, value); }
   getAttribute(key: string): string | null { return this.attributes.get(key) ?? null; }
   removeAttribute(key: string): void { this.attributes.delete(key); }
+  hidden = false;
+  checked = false;
+  focus(): void {}
   querySelectorAll(tag: string): Element[] {
     return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]);
   }
@@ -326,7 +337,8 @@ test('nothing is sent until AI is enabled and a key exists', async () => {
   assert.equal(plugin.aiReady(), true);
   useRunner(plugin, async (config, prompt) => { calls.push({ config, prompt }); return '{"kind":"task","title":"Try it","due":null,"project":null,"reason":"r"}'; });
   assert.equal((await plugin.suggestCapture('idea')).kind, 'task');
-  assert.deepEqual(calls[0]!.config, { apiKey: 'test-key-123', model: 'claude-opus-5-5' });
+  // Instant suggestions use the fast tier (docs/AI-ENGINE.md 16.3).
+  assert.deepEqual(calls[0]!.config, { apiKey: 'test-key-123', model: 'claude-haiku-5-5' });
   assert.match(calls[0]!.prompt.user, /idea/);
   await assert.rejects(plugin.updateAiSettings({ aiModel: 'not a model' }), /model name/);
   await plugin.setAiKey('');
@@ -808,6 +820,98 @@ test('an upgraded install keeps using its Anthropic model and key', () => {
   assert.deepEqual(unsafe.aiProviderKeys, { kimi: 'test-kimi-key' });
 });
 
+test('an upgrade keeps one model for both tiers, while new installs get the recommended fast model', () => {
+  const upgraded = readSettings({ aiEnabled: true, aiModel: 'claude-sonnet-5-5', aiProviderModels: { deepseek: 'deepseek-v4-pro' } });
+  assert.equal(upgraded.aiEnabled, true);
+  assert.deepEqual([upgraded.aiFastModels.anthropic, upgraded.aiFastModels.deepseek, upgraded.aiFastModels.kimi, upgraded.aiFastModels.custom], ['claude-sonnet-5-5', 'deepseek-v4-pro', 'kimi-k3.1-pro', undefined]);
+  // Once saved with tiers, the stored choice wins and invalid IDs are dropped.
+  const saved = readSettings({ aiModel: 'claude-opus-5-5', aiFastModels: { anthropic: 'claude-haiku-5-5', glm: 'bad model', nope: 'x' } });
+  assert.deepEqual(saved.aiFastModels, { anthropic: 'claude-haiku-5-5' });
+  assert.deepEqual(readSettings({}).aiFastModels, {});
+});
+
+test('the fast tier serves suggestions, falls back to the strong model, and can be changed per service', async () => {
+  const { plugin } = await loaded();
+  assert.deepEqual([plugin.aiProviderModel('anthropic', 'fast'), plugin.aiProviderModel('anthropic', 'strong')], ['claude-haiku-5-5', 'claude-opus-5-5']);
+  assert.equal(plugin.aiProviderModel('qwen', 'fast'), 'qwen4-max');
+  await plugin.updateAiSettings({ aiFastModel: 'claude-sonnet-5-5' });
+  assert.equal(plugin.aiProviderModel('anthropic', 'fast'), 'claude-sonnet-5-5');
+  assert.equal(plugin.settings.aiModel, 'claude-opus-5-5');
+  await assert.rejects(plugin.updateAiSettings({ aiFastModel: 'not a model' }), /model name/);
+  await plugin.updateAiSettings({ aiProvider: 'siliconflow', aiFastModel: 'Pro/zai-org/GLM-5.2' });
+  assert.deepEqual(plugin.settings.aiFastModels, { anthropic: 'claude-sonnet-5-5', siliconflow: 'Pro/zai-org/GLM-5.2' });
+  const reloaded = readSettings((plugin.savedData as { settings: unknown }).settings);
+  assert.deepEqual(reloaded.aiFastModels, plugin.settings.aiFastModels);
+});
+
+test('test connection checks both tiers without note content and works while AI features are off', async () => {
+  const { plugin } = await loaded();
+  await assert.rejects(plugin.testAiConnection(), /API key/);
+  await plugin.setAiKey('test-key-123');
+  const sent: { model: string; user: string }[] = [];
+  useRunner(plugin, async (config, prompt) => { sent.push({ model: config.model, user: prompt.user }); return '{"ok":true}'; });
+  const result = await plugin.testAiConnection();
+  assert.equal(plugin.settings.aiEnabled, false);
+  assert.deepEqual(result.models, ['claude-haiku-5-5', 'claude-opus-5-5']);
+  assert.deepEqual(sent.map((entry) => entry.user), ['Connection check.', 'Connection check.']);
+  // One model for both tiers sends one request.
+  await plugin.updateAiSettings({ aiFastModel: 'claude-opus-5-5' });
+  sent.length = 0;
+  assert.deepEqual((await plugin.testAiConnection()).models, ['claude-opus-5-5']);
+  assert.equal(sent.length, 1);
+  useRunner(plugin, async () => '{"ok":"yes"}');
+  await assert.rejects(plugin.testAiConnection(), /expected format/);
+});
+
+test('local agents stay off outside the desktop owner build, and a saved agent falls back to the API key service', async () => {
+  const { plugin } = await loaded();
+  assert.equal(plugin.localAgents, false);
+  await assert.rejects(plugin.updateAiSettings({ aiConnection: 'claude-code' }), /not available/);
+  // data.json written by an owner build keeps its choice, but this build ignores it.
+  plugin.settings = { ...plugin.settings, aiConnection: 'claude-code' };
+  assert.equal(plugin.aiAgent(), null);
+  await plugin.setAiKey('test-key-123');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  const services: unknown[] = [];
+  useRunner(plugin, async (_config, _prompt, service) => { services.push(service); return '{"kind":"note","title":"Idea","due":null,"project":null,"reason":"r"}'; });
+  await plugin.suggestCapture('idea');
+  assert.equal((services[0] as { preset: string }).preset, 'anthropic');
+});
+
+test('a local agent needs no key, uses its own model tiers, and keeps the API key settings untouched', async () => {
+  const { plugin } = await loaded();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.agentHostFactory = () => null;
+  await plugin.setAiKey('test-key-123');
+  await plugin.updateAiSettings({ aiEnabled: true, aiConnection: 'claude-code' });
+  assert.equal(plugin.aiAgent(), 'claude-code');
+  assert.deepEqual([plugin.aiTierModel('fast'), plugin.aiTierModel('strong')], ['haiku', 'sonnet']);
+  const configs: unknown[] = [];
+  plugin.providerFactory = (config) => {
+    configs.push(config);
+    return { id: 'claude-code', generate: async () => ({ json: config.model === 'haiku' ? { kind: 'note', title: 'Idea', due: null, project: null, reason: 'r' } : { ok: true }, usage: { input: 0, output: 0 } }) };
+  };
+  assert.equal((await plugin.suggestCapture('idea')).title, 'Idea');
+  assert.deepEqual(configs[0], { agent: 'claude-code', model: 'haiku' });
+  // Model patches go to the agent while it is in use; the Anthropic model stays as it was.
+  await plugin.updateAiSettings({ aiProviderModel: 'opus', aiFastModel: '' });
+  assert.deepEqual(plugin.settings.aiAgentModels, { 'claude-code': { strong: 'opus', fast: '' } });
+  assert.equal(plugin.settings.aiModel, 'claude-opus-5-5');
+  await assert.rejects(plugin.updateAiSettings({ aiProviderModel: 'bad model' }), /without spaces/);
+  configs.length = 0;
+  plugin.providerFactory = (config) => { configs.push(config); return { id: 'claude-code', generate: async () => ({ json: { ok: true }, usage: { input: 0, output: 0 } }) }; };
+  assert.deepEqual((await plugin.testAiConnection()).models, ['', 'opus']);
+  assert.deepEqual(configs, [{ agent: 'claude-code', model: '' }, { agent: 'claude-code', model: 'opus' }]);
+  const reloaded = readSettings((plugin.savedData as { settings: unknown }).settings);
+  assert.deepEqual([reloaded.aiConnection, reloaded.aiAgentModels], ['claude-code', { 'claude-code': { strong: 'opus', fast: '' } }]);
+  // Choosing an API key service again uses the saved key at once.
+  await plugin.updateAiSettings({ aiConnection: 'api' });
+  assert.equal(plugin.aiAgent(), null);
+  assert.equal(plugin.aiTierModel('strong'), 'claude-opus-5-5');
+  assert.equal(readSettings({ aiConnection: 'gemini-cli', aiAgentModels: { codex: { fast: 'bad model', strong: 'gpt-6.1-sol' }, other: { fast: 'x' } } }).aiConnection, 'api');
+  assert.deepEqual(readSettings({ aiAgentModels: { codex: { fast: 'bad model', strong: 'gpt-6.1-sol' }, other: { fast: 'x' } } }).aiAgentModels, { codex: { strong: 'gpt-6.1-sol' } });
+});
+
 test('each service keeps its own key in secret storage and switching services loses none', async () => {
   const { plugin, app } = await loaded();
   const secrets = new Map<string, string>([[AI_SECRET_ID, 'test-anthropic-key']]);
@@ -816,7 +920,7 @@ test('each service keeps its own key in secret storage and switching services lo
   useRunner(plugin, async (_config, _prompt, service) => { services.push(service); return '{"kind":"task","title":"Try it","due":null,"project":null,"reason":"r"}'; });
   await plugin.updateAiSettings({ aiEnabled: true });
   await plugin.suggestCapture('idea');
-  assert.deepEqual(services.at(-1), { preset: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-opus-5-5', apiKey: 'test-anthropic-key', effort: 'low' });
+  assert.deepEqual(services.at(-1), { preset: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-haiku-5-5', apiKey: 'test-anthropic-key', effort: 'low' });
 
   await plugin.updateAiSettings({ aiProvider: 'deepseek' });
   assert.equal(plugin.aiReady(), false);
@@ -868,4 +972,308 @@ test('every service needs a key and the custom service only accepts a hosted htt
   await plugin.setAiKey('test-custom-key');
   await plugin.suggestCapture('idea');
   assert.deepEqual(services.at(-1), { preset: 'custom', baseUrl: 'https://models.example.com/v1', model: 'my-model', apiKey: 'test-custom-key', effort: 'low' });
+});
+
+// AI panel (docs/AI-ENGINE.md 16.4) against a stand-in host: the engine and runs are stubbed, the panel logic is real.
+function texts(root: Element): string[] { return [root.textContent, ...root.children.flatMap(texts)].filter(Boolean); }
+function keyEvent(key: string, extra: Record<string, unknown> = {}): Event {
+  return Object.assign(new Event('keydown', { cancelable: true }), { key, isComposing: false, keyCode: 0, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...extra });
+}
+function panelHost(options: { ready?: boolean } = {}) {
+  const capture = { path: '00-Inbox/Idea.md', name: 'Idea', created: 2, processed: false };
+  const older = { path: '00-Inbox/Old.md', name: 'Old', created: 1, processed: false };
+  const changes = [
+    { id: 'task', kind: 'add-task', target: '10-Projects/Garden.md', text: 'Plant', reason: 'It is a garden task.', sources: [capture.path], confidence: 'high' },
+    { id: 'done', kind: 'mark-processed', target: capture.path, at: '2026-12-09T00:00:00Z', reason: 'Filed.', sources: [capture.path], confidence: 'medium' }
+  ];
+  let stored: Record<string, unknown> | undefined;
+  const calls: unknown[][] = [];
+  let undoSkipped: string[] = [];
+  let organizeImpl = async (_task: string, _path: string, options: { signal?: AbortSignal; onStep?: (step: unknown) => void }): Promise<{ state: string; proposalId: string | null }> => {
+    options.onStep?.({ step: 'context', notes: 3, tokens: 3100 });
+    options.onStep?.({ step: 'generating', service: 'DeepSeek · deepseek-v4-pro' });
+    stored = { proposal: { id: 'p1', taskId: 'para-file', changes, createdAt: '2026-12-09T00:00:00Z' }, sources: [{ path: capture.path }], usage: { input: 1, output: 1 } };
+    return { state: 'proposal', proposalId: 'p1' };
+  };
+  const host = {
+    app: {},
+    settings: { language: 'en', aiEnabled: true },
+    aiReady: () => options.ready ?? true,
+    aiConnectionLabel: () => (options.ready ?? true) ? 'DeepSeek · deepseek-v4-pro' : null,
+    snapshot: () => ({ active: { path: capture.path, name: capture.name }, captures: [capture, older] }),
+    organize: (task: string, path: string, opts: { signal?: AbortSignal; onStep?: (step: unknown) => void }) => { calls.push(['organize', task, path]); return organizeImpl(task, path, opts); },
+    captureText: async (text: string) => { calls.push(['capture', text]); return '00-Inbox/New capture.md'; },
+    openEngineReview: async (id?: string) => { calls.push(['review', id]); },
+    openBase: async () => undefined,
+    action: async (id: string) => { calls.push(['action', id]); },
+    agentStatus: () => 'missing', agentRun: () => null, agentBusy: () => false,
+    engine: {
+      usage: () => ({ input: 1200, output: 300 }),
+      pendingCount: () => 0,
+      proposal: (id: string) => stored && (stored.proposal as { id: string }).id === id ? stored : undefined,
+      expired: () => false,
+      apply: async (id: string, selected: Set<string>) => { calls.push(['apply', id, [...selected].sort()]); stored = undefined; return { changeSetId: 'cs1', summary: { done: [...selected], paused: [] } }; },
+      changeSet: (id: string) => id === 'cs1' ? { record: { id: 'cs1' } } : undefined,
+      undoable: () => true,
+      undo: async (id: string) => { calls.push(['undo', id]); return { undone: ['task'], skipped: undoSkipped }; },
+      dismiss: async () => undefined,
+      takeFollowUp: async () => null
+    }
+  };
+  return { host, calls, setOrganize: (impl: typeof organizeImpl) => { organizeImpl = impl; }, setUndoSkipped: (ids: string[]) => { undoSkipped = ids; } };
+}
+function mountPanel(host: unknown): { root: Element; panel: TestAiPanel; view: { scope?: { handleEvent(event: KeyboardEvent): boolean } } } {
+  const root = new Element();
+  const view: { scope?: { handleEvent(event: KeyboardEvent): boolean } } = {};
+  const panel = new harness.AiPanel(host as TestPlugin, view);
+  panel.mount(root);
+  return { root, panel, view };
+}
+const byLabel = (root: Element, label: string) => root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === label);
+
+test('unsent composer text survives switching away from the panel and is cleared once sent', async () => {
+  const { host, calls } = panelHost();
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'A half-written thought';
+  input.dispatchEvent(new Event('input'));
+  panel.destroy();
+  const again = new Element();
+  panel.mount(again);
+  const restored = again.querySelectorAll('textarea')[0]!;
+  assert.equal(restored.value, 'A half-written thought');
+  restored.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', isComposing: false, keyCode: 13, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false }));
+  await flush();
+  assert.ok(calls.some((call) => call[0] === 'capture' && call[1] === 'A half-written thought'), JSON.stringify(calls));
+  assert.equal(restored.value, '');
+  panel.destroy();
+  const third = new Element();
+  panel.mount(third);
+  assert.equal(third.querySelectorAll('textarea')[0]!.value, '');
+  panel.destroy();
+});
+
+test('a draft changed by autocomplete is saved as shown, so a sent command is not restored later', async () => {
+  const { host, calls } = panelHost();
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/distill @Id';
+  (input as unknown as { selectionStart: number }).selectionStart = input.value.length;
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value.trim(), '/distill');
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await flush();
+  assert.deepEqual(calls.at(-1), ['organize', 'distill-cards', '00-Inbox/Idea.md']);
+  panel.destroy();
+  const again = new Element();
+  panel.mount(again);
+  assert.equal(again.querySelectorAll('textarea')[0]!.value, '');
+  panel.destroy();
+});
+
+test('the AI panel asks to connect first and keeps the composer off until then', async () => {
+  const { host, calls } = panelHost({ ready: false });
+  const { root, panel } = mountPanel(host);
+  assert.ok(texts(root).includes('Connect AI'));
+  assert.equal(root.querySelectorAll('textarea')[0]!.disabled, true);
+  byLabel(root, 'Open AI settings')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(calls.at(-1), ['action', 'settings']);
+  assert.ok(texts(root).includes('Not connected'));
+  panel.destroy();
+});
+
+test('a suggested run shows its steps and the proposal inline, applies the checked items and can be undone', async () => {
+  const { host, calls } = panelHost();
+  const { root, panel } = mountPanel(host);
+  assert.ok(texts(root).some((text) => text.startsWith('DeepSeek · deepseek-v4-pro')));
+  assert.ok(texts(root).includes('This month · 1.5k tokens'));
+  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(calls[0], ['organize', 'para-file', '00-Inbox/Idea.md']);
+  const shown = texts(root);
+  assert.ok(shown.includes('PARA filing  @Idea'));
+  assert.ok(shown.includes('Read 3 notes · about 3.1k tokens'));
+  assert.ok(shown.some((text) => /^Done · \d+s$/u.test(text)), shown.join(' | '));
+  assert.ok(shown.includes('Create 0 · modify 2'));
+  const boxes = root.querySelectorAll('input');
+  assert.deepEqual(boxes.map((box) => [box.getAttribute('aria-label'), box.checked]), [['Add task · Garden', true], ['Mark processed · Idea', false]]);
+  // Every control has an accessible name.
+  assert.equal(root.querySelectorAll('button').some((button) => button.getAttribute('aria-label') === null && !button.attributes.has('type')), false);
+  boxes[1]!.checked = true;
+  boxes[1]!.dispatchEvent(new Event('change'));
+  byLabel(root, 'Apply checked')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']]);
+  assert.ok(texts(root).includes('Applied 2'));
+  byLabel(root, 'Undo')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(calls.at(-1), ['undo', 'cs1']);
+  assert.ok(texts(root).includes('Undone. The notes are back as they were.'));
+  panel.destroy();
+});
+
+test('an inline undo that leaves edited items alone says so instead of claiming a full restore', async () => {
+  const { host, setUndoSkipped } = panelHost();
+  setUndoSkipped(['done']);
+  const { root, panel } = mountPanel(host);
+  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  byLabel(root, 'Apply checked')!.dispatchEvent(new Event('click'));
+  await flush();
+  byLabel(root, 'Undo')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.ok(texts(root).includes('Undone, except 1 edited after writing (left as they are).'), texts(root).join(' | '));
+  assert.ok(!texts(root).includes('Undone. The notes are back as they were.'));
+  assert.equal(translate('zh-CN', 'Undone, except {count} edited after writing (left as they are).', { count: 1 }), '已撤销。1 项在写入后被编辑过，保持原样。');
+  panel.destroy();
+});
+
+test('free text becomes a capture that is filed; /distill works on the @ capture; IME Enter and unknown commands send nothing', async () => {
+  const { host, calls } = panelHost();
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  assert.ok(texts(root).includes('@Idea'), 'the active capture is the default context');
+  input.value = 'Buy seeds';
+  input.dispatchEvent(keyEvent('Enter', { isComposing: true }));
+  await flush();
+  assert.equal(calls.length, 0, 'Enter that ends an IME composition is not a submit');
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await flush();
+  assert.deepEqual(calls.slice(0, 2), [['capture', 'Buy seeds'], ['organize', 'para-file', '00-Inbox/New capture.md']]);
+  assert.equal(input.value, '');
+  input.dispatchEvent(keyEvent('ArrowUp'));
+  assert.equal(input.value, 'Buy seeds', 'Up brings back the last message');
+  input.value = '/distill';
+  input.dispatchEvent(new Event('input'));
+  assert.ok(texts(root).some((text) => text === '/distill · Draft cards from a capture'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/distill ');
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await flush();
+  assert.deepEqual(calls.at(-1), ['organize', 'distill-cards', '00-Inbox/Idea.md']);
+  const before = calls.length;
+  input.value = '/nope';
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  assert.equal(calls.length, before);
+  assert.ok(texts(root).includes('Unknown command. Type / to see the tasks.'));
+  panel.destroy();
+});
+
+test('stopping a run aborts its request and reports that nothing was written', async () => {
+  const { host, setOrganize } = panelHost();
+  setOrganize((_task, _path, options) => new Promise((_resolve, reject) => {
+    options.onStep?.({ step: 'context', notes: 1, tokens: 10 });
+    options.onStep?.({ step: 'generating', service: 'Codex · default model' });
+    options.signal?.addEventListener('abort', () => reject(new Error('The request was stopped.')));
+  }));
+  const { root, panel } = mountPanel(host);
+  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.ok(texts(root).some((text) => text.startsWith('Generating · Codex · default model')));
+  byLabel(root, 'Stop')!.dispatchEvent(new Event('click'));
+  await flush();
+  await flush();
+  assert.ok(texts(root).includes('Stopped. Nothing was written.'));
+  panel.destroy();
+});
+
+test('typing that continues while a capture is saved stays in the composer', async () => {
+  const { host } = panelHost();
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = () => new Promise<string>((resolve) => { finish = resolve; });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'First thought';
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  input.value = 'First thought, and a second';
+  finish('00-Inbox/First.md');
+  await flush();
+  assert.equal(input.value, 'First thought, and a second');
+  panel.destroy();
+});
+
+test('nothing reads Done while the send preview is open', async () => {
+  const { host, setOrganize } = panelHost();
+  let release: () => void = () => undefined;
+  setOrganize(async () => { await new Promise<void>((resolve) => { release = resolve; }); return { state: 'cancelled', proposalId: null }; });
+  const { root, panel } = mountPanel(host);
+  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.ok(texts(root).includes('Choosing notes to send…'));
+  assert.equal(texts(root).some((text) => text.startsWith('Done')), false);
+  release();
+  await flush();
+  assert.ok(texts(root).includes('Cancelled. Nothing was sent.'));
+  panel.destroy();
+});
+
+test('after a partial apply, ⌘↵ applies the changes checked from what is left', async () => {
+  const { host, calls } = panelHost();
+  let current: { proposal: { id: string; changes: Array<{ id: string }> } } | undefined;
+  const proposal = host.engine.proposal;
+  Object.assign(host.engine, {
+    proposal: (id: string) => current ?? (current = proposal(id) as typeof current),
+    apply: async (id: string, selected: Set<string>) => {
+      calls.push(['apply', id, [...selected].sort()]);
+      if (current) current = { ...current, proposal: { ...current.proposal, changes: current.proposal.changes.filter((change) => !selected.has(change.id)) } };
+      return { changeSetId: 'cs1', summary: { done: [...selected], paused: [] } };
+    }
+  });
+  const { root, panel, view } = mountPanel(host);
+  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  const mod = (): void => {
+    for (const flag of ['metaKey', 'ctrlKey']) if (view.scope!.handleEvent(keyEvent('Enter', { [flag]: true }) as KeyboardEvent)) return;
+  };
+  mod();
+  await flush();
+  assert.deepEqual(calls.filter((call) => call[0] === 'apply'), [['apply', 'p1', ['task']]]);
+  const box = root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Mark processed · Idea')!;
+  assert.ok(box, 'the remaining change is still offered');
+  box.checked = true;
+  box.dispatchEvent(new Event('change'));
+  mod();
+  await flush();
+  assert.deepEqual(calls.filter((call) => call[0] === 'apply'), [['apply', 'p1', ['task']], ['apply', 'p1', ['done']]]);
+  panel.destroy();
+});
+
+test('picking an @ capture removes only the mention and keeps the draft\'s line breaks', async () => {
+  const { host } = panelHost();
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'First paragraph.\n\n    indented line\nSecond paragraph. @Id';
+  (input as unknown as { selectionStart: number }).selectionStart = input.value.length;
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, 'First paragraph.\n\n    indented line\nSecond paragraph. ');
+  panel.destroy();
+});
+
+test('⌘↵ and ⌘K reach the panel through the view scope, and each change says what it writes', async () => {
+  const { host, calls } = panelHost();
+  const { root, panel, view } = mountPanel(host);
+  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.ok(texts(root).includes('Plant'), texts(root).join(' | '));
+  const mod = (key: string): KeyboardEvent | null => {
+    for (const flag of ['metaKey', 'ctrlKey']) {
+      const event = keyEvent(key, { [flag]: true }) as KeyboardEvent;
+      if (view.scope!.handleEvent(event)) return event;
+    }
+    return null;
+  };
+  assert.ok(mod('k')?.defaultPrevented, '⌘K is taken by the panel');
+  assert.ok(mod('Enter')?.defaultPrevented, '⌘↵ applies');
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['task']]);
+  panel.destroy();
+  assert.equal(view.scope!.handleEvent(keyEvent('k', { metaKey: true }) as KeyboardEvent), false, 'destroy removes the keys');
 });
