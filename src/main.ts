@@ -11,7 +11,7 @@ import { ONBOARDING_FOLDER_KEYS, planOnboardingVault, suggestOnboardingVault } f
 import { vaultPathKind } from './settings/vault-structure';
 import { randomBytes } from './license/format';
 import { focusMinutes, pauseSession, remainingMs, resumeSession, startSession } from './focus';
-import { dayKey, inFolder, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
+import { dayKey, inFolder, previousDayKey, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
 import { closeNativeSettings, openActivationSettings, openNativeSettings, revealInFileList, runNativeCommand } from './compat';
 import { TangrowSidebar, VIEW_TYPE } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
@@ -1100,7 +1100,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const day = dayKey();
     const format = (value: Date, pattern: string): string => dateTime(value).format(pattern);
     const journal = journalPath(this.settings, 'daily', day, format);
-    const yesterdayKey = dayKey(Date.now() - 86_400_000);
+    const yesterdayKey = previousDayKey(day);
     const yesterday = journalPath(this.settings, 'daily', yesterdayKey, format);
     const existing = this.app.vault.getAbstractFileByPath(journal);
     if (existing && !(existing instanceof TFile)) throw new Error('The journal path is occupied by a folder.');
