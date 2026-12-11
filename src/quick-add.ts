@@ -54,6 +54,7 @@ export class QuickAddModal extends Modal {
   private original: string | null = null;
   private reason = '';
   private includeSource = true;
+  private markCaptureProcessed = false;
 
   constructor(private readonly host: SidebarHost, kind: QuickKind = 'capture', text = '', private source?: CardSource, private readonly onDismiss?: () => void) {
     super(host.app);
@@ -207,6 +208,14 @@ export class QuickAddModal extends Modal {
     const options = this.contentEl.createDiv({ cls: 'tangrow-quick-options' });
     if (this.kind === 'card' && this.source?.captureFile) {
       options.createEl('p', { cls: 'tangrow-destination', text: this.ui.t('Source capture: {path}', { path: this.source.path }) });
+      if (this.source.capturePending) {
+        const row = options.createEl('label', { cls: 'tangrow-quick-row' });
+        const finish = row.createEl('input', { type: 'checkbox' });
+        finish.checked = this.markCaptureProcessed;
+        finish.disabled = this.saving;
+        finish.addEventListener('change', () => { this.markCaptureProcessed = finish.checked; });
+        row.createSpan({ text: this.ui.t('Also mark this capture processed') });
+      }
     } else if (this.kind === 'card' && this.source) {
       const row = options.createEl('label', { cls: 'tangrow-quick-row' });
       const source = row.createEl('input', { type: 'checkbox' });
@@ -393,7 +402,8 @@ export class QuickAddModal extends Modal {
         await this.host.createNote('project', first, this.projectFolder || undefined, body, this.projectFolder ? undefined : this.projectType.trim() || undefined);
       }
       else if (this.kind === 'card') {
-        const source = this.source && { ...this.source, includeLink: this.includeSource };
+        const source = this.source && { ...this.source, includeLink: this.includeSource,
+          markCaptureProcessed: !!this.source.captureFile && this.source.capturePending === true && this.markCaptureProcessed };
         await this.host.createCard(first, body, source);
       } else {
         await this.host.createNoteWithBody(first, body, this.noteSubmission?.receipt);
@@ -405,6 +415,7 @@ export class QuickAddModal extends Modal {
       this.saving = false;
       await this.syncRecovery();
       this.source = undefined;
+      this.markCaptureProcessed = false;
       if (this.editable()) {
         if (this.keepOpen) this.render();
         else this.close();

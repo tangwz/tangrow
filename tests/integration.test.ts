@@ -1686,13 +1686,14 @@ test('writing submissions keep the selected project across a failed save and ret
   });
 });
 
-test('writing submissions qualify a same-title project link when Obsidian prefers short links', async () => {
+test('writing submissions qualify a same-title root project link when Obsidian prefers short links', async () => {
   for (const [projectTitle, draftTitle] of [['Launch', 'Launch'], ['Café', 'cafe\u0301']] as const) {
     await withWindow(async (timers) => {
       const { plugin, app } = createPlugin();
-      const projectFolder = `20-Project/${projectTitle}`;
       const original = '# Project note\n';
-      const project = app.vault.seedFile(`${projectFolder}/${projectTitle}.md`, original);
+      // A root-level project note keeps its manuscripts in the inbox, where a same-title link would point to itself.
+      const project = app.vault.seedFile(`20-Project/${projectTitle}.md`, original);
+      const projectFolder = project.path;
       const projectTarget = project.path.slice(0, -3);
       app.metadataCache.fileToLinktext = (file) => file.basename;
       app.metadataCache.getFirstLinkpathDest = (link, sourcePath) => {
@@ -1712,6 +1713,38 @@ test('writing submissions qualify a same-title project link when Obsidian prefer
       app.metadataCache.trigger('changed', draft);
       timers.flush();
       assert.ok(plugin.workbenchProjects().find(({ path }) => path === projectFolder)?.notes.some(({ path }) => path === draft.path));
+      assert.deepEqual(plugin.workbenchDrafts(), []);
+      assert.equal(project.content, original);
+    });
+  }
+});
+
+test('a manuscript saved to a folder project is created beside the project note without a portable name collision', async () => {
+  for (const [projectTitle, draftTitle, expected] of [
+    ['Launch', 'Weekly plan', 'Weekly plan'],
+    ['Launch', 'Launch', 'Launch (2)'],
+    ['Launch', 'launch', 'launch (2)'],
+    ['Café', 'cafe\u0301', 'cafe\u0301 (2)']
+  ] as const) {
+    await withWindow(async (timers) => {
+      const { plugin, app } = createPlugin();
+      const projectFolder = `20-Project/${projectTitle}`;
+      const original = '# Project note\n';
+      const project = app.vault.seedFile(`${projectFolder}/${projectTitle}.md`, original);
+      await plugin.onload();
+      plugin.updateWritingDraft({ text: 'A project manuscript.', title: draftTitle }, plugin.loadWritingDraft().revision);
+
+      await plugin.submitWritingDraft(plugin.loadWritingDraft().revision, undefined, false, projectFolder);
+
+      const [draft] = draftFiles(app);
+      assert.ok(draft);
+      assert.equal(draft.path, `${projectFolder}/${expected}.md`);
+      assert.ok(app.metadataCache.getFileCache(draft).frontmatter?.tangrow_project);
+      assert.deepEqual(app.vault.getMarkdownFiles().filter((file) => file.path.startsWith('00-Inbox/')), []);
+      app.metadataCache.trigger('changed', draft);
+      timers.flush();
+      const workbench = plugin.workbenchProjects().find(({ path }) => path === projectFolder);
+      assert.equal(workbench?.notes.filter(({ path }) => path === draft.path).length, 1);
       assert.deepEqual(plugin.workbenchDrafts(), []);
       assert.equal(project.content, original);
     });
@@ -4181,6 +4214,7 @@ test('distilling a capture opens an editable card with its required source link 
     assert.ok(dialog);
     assert.equal(dialog.editor.value, `Capture 1\n\n${sourceBody}`);
     assert.ok(dialog.root.all().some((element) => element.textContent === `Source capture: ${source.path}`));
+    assert.equal(markProcessedToggle(dialog), undefined);
     assert.deepEqual(app.vault.createdPaths, []);
 
     dialog.editor.value = 'A distinct idea\n\nMy argument after reading [context](./Context.md).';
@@ -4194,6 +4228,106 @@ test('distilling a capture opens an editable card with its required source link 
     assert.equal(source.content, sourceText);
     assert.deepEqual(app.vault.createdPaths, [plugin.settings.cardFolder, cardPath]);
     assert.deepEqual(app.vault.processedPaths, []);
+  });
+});
+
+function markProcessedToggle(dialog: ReturnType<typeof openQuickAdd>) {
+  const row = dialog.root.all().find((element) => element.tag === 'label'
+    && element.children.some((child) => child.textContent === 'Also mark this capture processed'));
+  return row?.children.find((child) => child.tag === 'input');
+}
+
+function captureFields(app: MockApp, file: MockFile): Record<string, unknown> {
+  return app.metadataCache.getFileCache(file).frontmatter ?? {};
+}
+
+test('distilling a pending capture can mark it processed after the card is saved, and leaves it pending by default', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = createPlugin();
+    plugin.settings.language = 'en';
+    const sourceBody = '# Capture\n\nCaptured idea.\n';
+    const sourceText = `---\ntangrow_kind: "capture"\ncustom: "keep"\n---\n\n${sourceBody}`;
+    const source = app.vault.seedFile('00-Inbox/Capture.md', sourceText);
+    const opened: ReturnType<typeof openQuickAdd>[] = [];
+    Object.assign(plugin, { openQuickAdd: (kind: QuickKind, text: string, cardSource: CardSource) => {
+      opened.push(openQuickAdd(plugin, kind, text, cardSource));
+    } });
+
+    assert.equal(await plugin.openCardFromCapture(source.path), true);
+    const unchanged = opened[0]!;
+    const unchecked = markProcessedToggle(unchanged);
+    assert.ok(unchecked);
+    assert.equal((unchecked as GateElement & { checked?: boolean }).checked, false);
+    unchanged.editor.value = 'First idea\n\nOne use of the capture.';
+    await unchanged.modal.save();
+    assert.ok(app.vault.getAbstractFileByPath(`${plugin.settings.cardFolder}/First idea.md`) instanceof harness.TFile);
+    assert.equal(source.content, sourceText);
+
+    assert.equal(await plugin.openCardFromCapture(source.path), true);
+    const finishing = opened[1]!;
+    const toggle = markProcessedToggle(finishing);
+    assert.ok(toggle);
+    Object.assign(toggle, { checked: true });
+    toggle.dispatchEvent(new Event('change'));
+    finishing.editor.value = 'Second idea\n\nThe last use of the capture.';
+    await finishing.modal.save();
+
+    const card = app.vault.getAbstractFileByPath(`${plugin.settings.cardFolder}/Second idea.md`);
+    assert.ok(card instanceof harness.TFile);
+    assert.deepEqual(captureFields(app, card).tangrow_sources, ['[[00-Inbox/Capture]]']);
+    const fields = captureFields(app, source);
+    assert.ok(Number.isFinite(Date.parse(String(fields.tangrow_processed_at))));
+    assert.equal(fields.custom, 'keep');
+    assert.equal(fields.tangrow_capture_results, undefined);
+    assert.ok(source.content.endsWith(sourceBody));
+    assert.equal(source.path, '00-Inbox/Capture.md');
+
+    assert.equal(await plugin.openCardFromCapture(source.path), true);
+    assert.equal(markProcessedToggle(opened[2]!), undefined);
+  });
+});
+
+test('a capture with an unfinished action does not offer to be marked processed from the card editor', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = createPlugin();
+    plugin.settings.language = 'en';
+    const job = { id: '0f8fad5b-d9cb-469f-a165-70867728950e', action: 'note', target: '00-Inbox/Pending note.md', title: 'Pending note' };
+    const source = app.vault.seedFile('00-Inbox/Capture.md', `---\ntangrow_kind: "capture"\ntangrow_capture_processing: ${JSON.stringify(job)}\n---\n\nCaptured idea.\n`);
+    let dialog: ReturnType<typeof openQuickAdd> | undefined;
+    Object.assign(plugin, { openQuickAdd: (kind: QuickKind, text: string, cardSource: CardSource) => {
+      dialog = openQuickAdd(plugin, kind, text, cardSource);
+    } });
+    assert.equal(await plugin.openCardFromCapture(source.path), true);
+    assert.ok(dialog);
+    assert.equal(markProcessedToggle(dialog), undefined);
+  });
+});
+
+test('a saved card is kept, not duplicated, when its capture cannot be marked processed', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = createPlugin();
+    plugin.settings.language = 'en';
+    const sourceText = '---\ntangrow_kind: "capture"\n---\n\nCaptured idea.\n';
+    const source = app.vault.seedFile('00-Inbox/Capture.md', sourceText);
+    let dialog: ReturnType<typeof openQuickAdd> | undefined;
+    Object.assign(plugin, { openQuickAdd: (kind: QuickKind, text: string, cardSource: CardSource) => {
+      dialog = openQuickAdd(plugin, kind, text, cardSource);
+    } });
+    assert.equal(await plugin.openCardFromCapture(source.path), true);
+    assert.ok(dialog);
+    const toggle = markProcessedToggle(dialog);
+    assert.ok(toggle);
+    Object.assign(toggle, { checked: true });
+    toggle.dispatchEvent(new Event('change'));
+    app.fileManager.processFrontMatter = async () => { throw new Error('Simulated property failure'); };
+    dialog.editor.value = 'Kept idea\n\nStill worth keeping.';
+    await dialog.modal.save();
+
+    const cards = app.vault.getMarkdownFiles().filter((file) => file.path.startsWith(`${plugin.settings.cardFolder}/`));
+    assert.deepEqual(cards.map((file) => file.path), [`${plugin.settings.cardFolder}/Kept idea.md`]);
+    assert.equal(dialog.editor.value, '');
+    assert.equal(source.content, sourceText);
+    assert.ok(harness.notices.includes('Card saved, but the capture could not be marked processed: Simulated property failure'));
   });
 });
 

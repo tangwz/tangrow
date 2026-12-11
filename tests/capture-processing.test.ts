@@ -109,6 +109,18 @@ test('a converted note can use an existing project directory without changing th
   assert.equal(source.path, '00-Inbox/Capture.md');
 });
 
+test('a converted note filed with a root-level project note stays in the inbox instead of becoming another project', async () => {
+  const { app, plugin, source } = setup();
+  const project = app.vault.seedFile('20-Project/Solo.md', '# Solo project.\n');
+  await plugin.processCapture(source.path, { action: 'note', title: 'Solo insight', projectPath: project.path });
+  const result = notes(app)[0]!;
+  assert.equal(result.path, '00-Inbox/Solo insight.md');
+  assert.equal(fields(result).tangrow_project, wikiLink(project.path));
+  assert.equal(fields(source).tangrow_capture_result, wikiLink(result.path));
+  assert.equal(project.content, '# Solo project.\n');
+  assert.deepEqual(app.vault.getMarkdownFiles().map((file) => file.path).filter((path) => path.startsWith('20-Project/')), [project.path]);
+});
+
 test('note and project actions use property wikilinks when the host prefers Markdown links', async () => {
   const { app, plugin, source } = setup();
   const project = app.vault.seedFile('20-Project/Launch/Launch.md', '# Launch');

@@ -418,6 +418,21 @@ test('filing search shows grouped PARA entries and submits the selected destinat
   assert.deepEqual(requests, [{ action: 'note', title: 'Source', destination: { kind: 'area', path: area.path } }]);
 });
 
+test('the note destination shows the inbox for a root-level project note and the folder for a nested one', () => {
+  const service = host();
+  const root = service.app.vault.seedFile('20-Project/Solo.md', '# Solo');
+  const nested = service.app.vault.seedFile('20-Project/Launch/Launch.md', '# Launch');
+  const dialog = openDialog(service);
+  const form = dialog.contentEl.querySelector('form')!;
+  const [, picker] = form.querySelectorAll('select') as [Element, Element];
+  picker.value = root.path;
+  picker.dispatchEvent(new Event('change'));
+  assert.equal(form.querySelector('.tangrow-destination')?.textContent, `Destination: ${service.settings.inboxFolder}`);
+  picker.value = nested.path;
+  picker.dispatchEvent(new Event('change'));
+  assert.equal(form.querySelector('.tangrow-destination')?.textContent, 'Destination: 20-Project/Launch');
+});
+
 test('capture processing offers active project notes outside archive and companion folders', () => {
   const service = host();
   const { projectFolder } = service.settings;
