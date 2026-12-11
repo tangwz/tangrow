@@ -2,6 +2,7 @@
 // prompts, schemas and output mapping live with the task definitions.
 
 import { exclusionReason, folderExclusion, optedOut, selectContext, sectionText, type ContextDeps, type ContextSelection, type NoteRequest, type TargetRequest } from './context';
+import { looksLikeInstructions } from './injection';
 import type { ChangeKind } from './types';
 import { normalizePath } from './validate';
 
@@ -225,7 +226,10 @@ export async function dailyReviewContext(input: DailyReviewInput, deps: ContextD
     allowed.set(path, !excluded);
   }
   const due = input.tasks.filter((task) => allowed.get(normalizePath(task.path)));
-  const sources = [...new Set(due.slice(0, TASK_BLOCK_LIMIT).map((task) => normalizePath(task.path)))];
+  const quoted = due.slice(0, TASK_BLOCK_LIMIT);
+  const sources = [...new Set(quoted.map((task) => normalizePath(task.path)))];
+  // Task lines are note text: instruction-like lines flag their note like a suspicious note sent whole.
+  const suspiciousSources = sources.filter((path) => looksLikeInstructions(quoted.filter((task) => normalizePath(task.path) === path).map((task) => task.text).join('\n')));
   const omittedSources = [...allowed.keys()].filter((path) => deps.omit?.has(path));
   const tasks = due.slice(0, TASK_BLOCK_LIMIT).map((task) =>
     `- [${task.overdue ? 'overdue' : 'due today'} ${task.due}] ${oneLine(task.text)} (in ${normalizePath(task.path)})`);
@@ -239,6 +243,6 @@ export async function dailyReviewContext(input: DailyReviewInput, deps: ContextD
     targets: input.journal.exists ? [{ path: journal, role: 'today-journal' }] : [],
     blocksSuffice: true,
     blocks: tasks.length || omittedSources.length ? [{ id: 'tasks', label: 'Open tasks due today or overdue', text: tasks.length ? `${tasks.join('\n')}${due.length > tasks.length ? `\n- … ${due.length - tasks.length} more` : ''}` : '',
-      sources, omittedSources }] : []
+      sources, omittedSources, ...(suspiciousSources.length ? { suspiciousSources } : {}) }] : []
   }, deps);
 }

@@ -1374,3 +1374,18 @@ test('sorting the whole inbox sends no more items than one apply may create note
   const items = selection.notes.filter((note) => note.path.startsWith(`${folder}/Loose`));
   assert.equal(items.length, 8, 'eight items: each may create one note, and one apply creates at most eight');
 });
+
+test('sorting the whole inbox includes plain notes Tangrow created there and leaves out other kinds', async () => {
+  const { plugin, app } = await loaded();
+  plugin.settings.aiEnabled = true;
+  const folder = plugin.settings.inboxFolder;
+  for (const [name, kind] of [['Made in Tangrow', 'note'], ['A card', 'card']] as const) {
+    const note = app.vault.seedFile(`${folder}/${name}.md`, `---\ntangrow_kind: ${kind}\n---\n${name}.\n`);
+    app.metadataCache.trigger('changed', note);
+  }
+  const host = plugin as unknown as { prepareFiling(path: null): Promise<{ select(deps: unknown): Promise<{ notes: Array<{ path: string; role: string }> }> }>; engineHost: unknown; knowledge: { ready(): unknown }; engineExclusions(): unknown };
+  const run = await host.prepareFiling(null);
+  const { ContextLoader } = await import('../src/engine/context');
+  const selection = await run.select({ loader: new ContextLoader(host.engineHost as never), index: host.knowledge.ready(), exclusions: host.engineExclusions() });
+  assert.deepEqual(selection.notes.filter((note) => note.path.startsWith(`${folder}/`)).map((note) => [note.path, note.role]), [[`${folder}/Made in Tangrow.md`, 'inbox-note']]);
+});

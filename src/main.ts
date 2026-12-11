@@ -1035,8 +1035,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const captures = state.captures.filter((capture) => !capture.processed && !capture.processing).sort((a, b) => b.created - a.created)
         .map((capture) => capture.path).filter(allowed);
       const captureSet = new Set(state.captures.map((capture) => capture.path));
-      const plain = this.app.vault.getMarkdownFiles().filter((file) => this.inInbox(file.path) && !captureSet.has(file.path)
-        && this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind === undefined)
+      // Plain notes: no kind, or an ordinary note Tangrow created in the inbox (`tangrow_kind: note`); specialized kinds stay out.
+      const plain = this.app.vault.getMarkdownFiles().filter((file) => {
+        if (!this.inInbox(file.path) || captureSet.has(file.path)) return false;
+        const kind: unknown = this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind;
+        return kind === undefined || kind === 'note';
+      })
         .sort((a, b) => b.stat.mtime - a.stat.mtime).map((file) => file.path).filter(allowed);
       items.push(...captures, ...plain);
       items.splice(INBOX_BATCH);
