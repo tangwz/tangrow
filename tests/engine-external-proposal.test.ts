@@ -186,10 +186,32 @@ test('a filed capture gets Tangrow\'s own result receipts, each tied to the writ
     .map((item) => item.kind === 'set-property' ? [item.target, item.key, item.value, item.merge, item.requires] : []);
   assert.deepEqual(receipts, [
     [CAPTURE, 'tangrow_capture_results', ['[[Projects/Launch/Filed]]'], true, ['filed']],
-    [CAPTURE, 'tangrow_capture_results', ['[[Tasks]]'], true, ['task']],
-    [CAPTURE, 'tangrow_capture_task_results', ['[[Tasks]]'], true, ['task']]
+    [CAPTURE, 'tangrow_capture_results', ['[[Tasks]]'], true, undefined],
+    [CAPTURE, 'tangrow_capture_task_results', ['[[Tasks]]'], true, undefined]
   ]);
+  // A task's receipts wait on the task through hints, so a task applied in an earlier batch still satisfies them.
+  const taskReceipts = result.proposal.changes.filter((item) => item.kind === 'set-property' && !item.requires).map(({ id }) => id);
+  for (const id of taskReceipts) assert.deepEqual(result.hints?.[id]?.needs, ['task']);
+  const stored: StoredProposal = { proposal: result.proposal, sources: result.sources, usage: null, ...(result.hints ? { hints: result.hints } : {}) };
+  const rest = remainingProposal(stored, new Set(['task']))!;
+  const task = result.proposal.changes.find((item) => item.id === 'task')!;
+  const settled = settleProposal(rest, { version: 1, id: 'cs', taskId: 'external', taskVersion: 1, appliedAt: NOW, state: 'applied', broken: [],
+    sources: {}, changes: [task], items: { task: { status: 'done' } }, chain: {} });
+  assert.ok(settled && taskReceipts.every((id) => settled.proposal.changes.some((item) => item.id === id)), 'the receipts outlive the task\'s batch');
   // Without a processed marker nothing is filed, so no receipt is added.
   const unfiled = await intake(vault(), submission([change('filed', 'Projects/Launch/Filed.md', { kind: 'create-note', fields: {}, body: 'Filed.' }, [CAPTURE])]));
   assert.ok(!unfiled.proposal.changes.some((item) => item.kind === 'set-property'));
+});
+
+test('generated receipt IDs stay valid when long result IDs collide after shortening', async () => {
+  const long = (digit: number) => `task-${'a'.repeat(55)}${digit}`;
+  const result = await intake(vault(), submission([
+    change(long(1), TASKS, { kind: 'add-task', text: 'One' }, [CAPTURE]),
+    change(long(2), TASKS, { kind: 'add-task', text: 'Two' }, [CAPTURE]),
+    change('processed', CAPTURE, { kind: 'mark-processed' })
+  ], [TASKS]));
+  const ids = result.proposal.changes.map(({ id }) => id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const id of ids) assert.match(id, /^[A-Za-z0-9_-]{1,64}$/u, id);
+  assert.equal(result.proposal.changes.filter((item) => item.kind === 'set-property').length, 4);
 });
