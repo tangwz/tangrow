@@ -375,6 +375,31 @@ test('a linked archive folder protects where it points', () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('a linked archive folder keeps the folder it points to out of context and project lookup', () => {
+  const root = sampleVault();
+  try {
+    rmSync(join(root, 'Archive'), { recursive: true, force: true });
+    mkdirSync(join(root, 'Projects', 'Retired'), { recursive: true });
+    write(root, 'Projects/Retired/Retired.md', '---\ntangrow_kind: project\n---\nOld work.\n');
+    symlinkSync(join(root, 'Projects', 'Retired'), join(root, 'Archive'));
+    const context = run(root, ['context']);
+    assert.ok(!JSON.stringify(context).includes('Retired'), JSON.stringify(context));
+    assert.equal(run(root, ['add-task', '--id', 'r-1', '--text', 'x', '--project', 'Retired']).code, 'project_not_found');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a project folder without its own note takes no status from an ordinary child note', () => {
+  const root = sampleVault();
+  try {
+    write(root, 'Projects/Garden/Meeting.md', '---\nstatus: done\n---\nNotes.\n');
+    const context = run(root, ['context']);
+    const garden = context.projects.find((project: { name: string }) => project.name === 'Garden');
+    assert.ok(garden, JSON.stringify(context.projects));
+    assert.equal(garden.status, undefined);
+    assert.equal(run(root, ['add-task', '--id', 'g-1', '--text', 'Water the beds', '--project', 'Garden']).ok, true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('an area link stays unambiguous when the new project has the area\'s name', () => {
   const root = sampleVault();
   try {

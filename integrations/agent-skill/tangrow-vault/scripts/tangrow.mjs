@@ -337,15 +337,21 @@ function excluded(settings) {
  * as written and after following links, so a linked folder cannot smuggle writes into them.
  */
 async function assertWritable(vault, settings, relative, message) {
-  const skip = excluded(settings);
+  const guarded = await protectedFolders(vault, settings);
   const real = await vault.resolved(relative);
-  // A protected folder that is itself a link protects where it points, too. One that points outside the vault
-  // cannot receive a write that stays inside it.
-  const protectedReal = await Promise.all([settings.archiveFolder, settings.supportFolder].filter(Boolean)
-    .map((folder) => vault.resolved(folder).catch(() => null)));
-  if (skip(relative) || skip(real) || protectedReal.some((folder) => folder !== null && within(real, folder))
-    || real.split('/').some((part) => part.startsWith('.'))) throw new Failure('config_conflict', message);
+  if (guarded(relative) || guarded(real) || real.split('/').some((part) => part.startsWith('.'))) throw new Failure('config_conflict', message);
   return relative;
+}
+
+/**
+ * Like excluded(), but a protected folder that is itself a link protects where it points, too (one that points
+ * outside the vault cannot hold anything inside it).
+ */
+async function protectedFolders(vault, settings) {
+  const skip = excluded(settings);
+  const real = (await Promise.all([settings.archiveFolder, settings.supportFolder].filter(Boolean)
+    .map((folder) => vault.resolved(folder).catch(() => null)))).filter((folder) => folder !== null);
+  return (relative) => skip(relative) || real.some((folder) => within(relative, folder));
 }
 
 function writableFolder(vault, settings, folder, name) {
@@ -368,9 +374,11 @@ function canonicalNotes(notes, folder) {
 }
 
 async function entities(vault, settings, root, role) {
-  const skip = excluded(settings);
-  if (skip(root)) return [];
-  const files = (await vault.markdown()).filter((file) => inFolder(file.path, root) && !skip(file.path));
+  const guarded = await protectedFolders(vault, settings);
+  // Checked as written and where the path really is, so a linked archive or companion folder stays out.
+  const skip = async (relative) => guarded(relative) || guarded(await vault.resolved(relative).catch(() => relative));
+  if (await skip(root)) return [];
+  const files = (await vault.markdown()).filter((file) => inFolder(file.path, root) && !guarded(file.path));
   let entries = [];
   try { entries = await fs.readdir(await vault.abs(root), { withFileTypes: true }); }
   catch { return []; }
@@ -378,7 +386,7 @@ async function entities(vault, settings, root, role) {
   for (const entry of entries) {
     if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
     const relative = `${root}/${entry.name}`;
-    if (skip(relative)) continue;
+    if (await skip(relative)) continue;
     if (entry.isDirectory()) {
       const notes = files.filter((file) => inFolder(file.path, relative));
       const own = canonicalNotes(notes, relative);
@@ -397,7 +405,8 @@ async function entities(vault, settings, root, role) {
     let status = explicitStatus(fields);
     // Like Tangrow's canonicalEntityStatus(): the statuses written in all of the folder's own notes count, and
     // they decide only when they agree (a README marked done closes the project even if the main note has none).
-    if (item.own?.length > 1) {
+    // A folder without its own notes has no status: a finished meeting note does not close the project.
+    if (item.own) {
       const written = [];
       for (const path of item.own) {
         const value = explicitStatus(path === item.note ? fields : await noteFields(vault, path));
