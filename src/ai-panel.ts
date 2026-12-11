@@ -254,7 +254,7 @@ export class AiPanel {
 
   private renderChanges(box: HTMLElement, run: PanelRun, stored: StoredProposal): void {
     const engine = this.host.engine;
-    const items = reviewItems({ proposal: stored.proposal, sources: stored.sources, ...(stored.todayJournal ? { todayJournal: stored.todayJournal } : {}), ...(stored.hints ? { hints: stored.hints } : {}) });
+    const items = reviewItems({ proposal: stored.proposal, sources: stored.sources, ...(stored.suspiciousData ? { suspiciousData: true } : {}), ...(stored.todayJournal ? { todayJournal: stored.todayJournal } : {}), ...(stored.hints ? { hints: stored.hints } : {}) });
     const present = new Set(items.map((item) => item.change.id));
     run.selected = run.selected ? new Set([...run.selected].filter((id) => present.has(id))) : initialSelection(items);
     const selected = run.selected;

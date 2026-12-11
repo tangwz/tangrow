@@ -65,7 +65,8 @@ export class SendPreviewModal extends Modal {
     };
     // Notes that only contribute quoted lines (due tasks) are listed too, so they can be left out like any other.
     const listed = new Set(preview.notes.map((note) => note.path));
-    const quoted = preview.blocks.flatMap((block) => (block.sources ?? []).filter((source) => !listed.has(source.path) && listed.add(source.path)));
+    const quoted = preview.blocks.flatMap((block) => (block.sources ?? []).filter((source) => !listed.has(source.path) && listed.add(source.path))
+      .map((source) => ({ ...source, suspicious: !!block.suspicious })));
     if (preview.notes.some((note) => !note.required) || preview.omitted.length || quoted.length) {
       contentEl.createEl('p', { cls: 'tangrow-muted', text: t('Uncheck notes you do not want to send. The context is selected again without them.') });
     }
@@ -74,7 +75,7 @@ export class SendPreviewModal extends Modal {
       note: `${t(SENT_LABEL[note.sent])} · ${t('{tokens} tokens', { tokens: note.tokens })}${note.required ? ` · ${t('Required')}` : ''}`,
       warn: note.suspicious, check: { path: note.path, checked: true, required: !!note.required }
     })));
-    section(t('Tasks taken from (only the task lines are sent)'), quoted.map((source) => ({ text: source.title, check: { path: source.path, checked: true, required: false } })));
+    section(t('Tasks taken from (only the task lines are sent)'), quoted.map((source) => ({ text: source.title, warn: source.suspicious, check: { path: source.path, checked: true, required: false } })));
     section(t('Left out by you'), preview.omitted.map((entry) => ({ text: entry.title, check: { path: entry.path, checked: false, required: false } })));
     section(t('Sent by title only'), preview.titleOnly.map((entry) => ({ text: entry.title })));
     section(t('Left out to fit the budget'), preview.trimmed.map((entry) => ({ text: entry.title })));

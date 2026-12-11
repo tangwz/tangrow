@@ -88,6 +88,8 @@ export interface ContextPlan {
   titleOnly?: readonly ContextTitle[];
   /** Paths the rule picked but the token budget left out (listed in the send preview). */
   trimmed?: readonly string[];
+  /** A data block (quoted note text such as task lines) contains instruction-like text (section 9.4). */
+  suspiciousData?: true;
   /** Estimated input tokens of the note data. */
   estimatedTokens?: number;
 }
