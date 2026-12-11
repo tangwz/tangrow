@@ -6,7 +6,8 @@ import type { Change, ChangeKind, ContextPlan, Proposal } from './types';
 import { validateChanges, type ValidationHost } from './validate';
 
 /** `dev-echo` is a read-only test task registered only in owner and development builds. */
-export type TaskId = 'daily-review' | 'distill-cards' | 'para-file' | 'connect-card' | 'wiki-compile' | 'dev-echo';
+export const TASK_IDS = ['daily-review', 'distill-cards', 'para-file', 'connect-card', 'wiki-compile', 'dev-echo'] as const;
+export type TaskId = (typeof TASK_IDS)[number];
 
 export interface EnginePrompt {
   system: string;

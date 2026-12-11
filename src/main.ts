@@ -935,7 +935,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.alive || !this.requireAccess()) return;
     const provider = this.providerFactory(config);
     new Notice(this.t('Running the echo test…'));
-    const stored = await this.engine.run({ task: createEchoTask(context), plan: context.plan, provider, todayJournal: journal });
+    const stored = await this.engine.run({
+      task: createEchoTask(context), plan: context.plan, provider, todayJournal: journal,
+      usageContext: { provider: isAgentConfig(config) ? config.agent : config.preset, tier: 'fast' }
+    });
     if (!this.alive) return;
     if (!stored) { new Notice(this.t('The model suggested no changes.')); return; }
     await this.openEngineReview(stored.proposal.id);
@@ -980,7 +983,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const cancelled: OrganizeOutcome = { state: 'cancelled', proposalId: null };
     if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
-    const config = this.aiProviderConfig(TASK_TIERS[taskId]);
+    const tier = TASK_TIERS[taskId];
+    const config = this.aiProviderConfig(tier);
     const run = taskId === 'daily-review' ? await this.prepareReviewRun()
       : taskId === 'para-file' ? await this.prepareFiling(path)
       : await this.prepareDistill(path, options);
@@ -1013,7 +1017,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     options.onStep?.({ step: 'generating', service });
     const stored = await this.engine.run({
       task, plan: selection.plan, provider: this.providerFactory(config),
-      ...(run.todayJournal ? { todayJournal: run.todayJournal } : {}), ...(options.signal ? { signal: options.signal } : {})
+      ...(run.todayJournal ? { todayJournal: run.todayJournal } : {}), ...(options.signal ? { signal: options.signal } : {}),
+      usageContext: { provider: isAgentConfig(config) ? config.agent : config.preset, tier }
     });
     return stored ? { state: 'proposal', proposalId: stored.proposal.id } : { state: 'empty', proposalId: null };
   }

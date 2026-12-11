@@ -102,7 +102,7 @@ test('run records keep in-flight change sets, drop finished ones after the undo 
     ]
   }, now);
   assert.deepEqual(runs.changeSets.map((entry) => entry.record.id), ['old-applying', 'recent']);
-  assert.deepEqual(runs.usage, { month: '2026-12', input: 0, output: 0 }, 'monthly usage restarts in a new month');
+  assert.deepEqual(runs.usage, { month: '2026-11', input: 5, output: 5 }, 'the old aggregate survives without inventing per-run detail');
   assert.equal(runs.proposals.length, 1);
   assert.equal(pruneRuns(runs, now + 40 * 24 * 60 * 60 * 1000).proposals.length, 0);
   const compact = compactRecord(runs.changeSets[1]!.record);

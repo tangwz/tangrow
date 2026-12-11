@@ -1051,11 +1051,11 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-status { display: flex; align-items: center; gap: 4px; min-width: 0; padding-bottom: 8px; border-bottom: 1px solid var(--background-modifier-border); font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
 .tangrow-ai-status .tangrow-button { min-height: 24px; padding: 2px 6px; gap: 5px; font-family: inherit; font-size: inherit; }
 .tangrow-ai-status .tangrow-button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tangrow-ai-status .tangrow-ai-connection-button { flex: 0 0 auto; max-width: 60%; min-width: 0; justify-content: flex-start; color: var(--text-normal); }
+.tangrow-ai-status .tangrow-ai-connection-button { flex: 0 1 auto; max-width: 60%; min-width: 28px; justify-content: flex-start; color: var(--text-normal); }
 .tangrow-ai-connection-button .tangrow-icon svg { width: 8px; height: 8px; fill: currentColor; }
 .tangrow-ai-connection-button[data-state="ready"] .tangrow-icon { color: var(--color-green); }
 .tangrow-ai-connection-button[data-state="off"] .tangrow-icon { color: var(--text-faint); }
-.tangrow-ai-usage { flex: 1 1 0; min-width: 0; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tangrow-ai-status > .tangrow-ai-usage { flex: 1 1 auto; min-width: 0; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tangrow-ai-status .tangrow-ai-records { flex: 0 1 auto; min-width: 28px; color: var(--text-muted); }
 .tangrow-ai-tasks { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .tangrow-ai-tasks-title { color: var(--text-muted); font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); }
@@ -1120,7 +1120,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-composer .tangrow-ai-send { min-height: 28px; padding: 4px 10px; }
 .tangrow-ai-more-details > summary { cursor: pointer; font-size: var(--font-ui-smaller); color: var(--text-muted); }
 @container (max-width: 260px) {
-  .tangrow-ai-usage { display: none; }
+  .tangrow-ai-status > .tangrow-ai-usage { display: none; }
   .tangrow-ai-status .tangrow-ai-records > span { display: none; }
   .tangrow-ai-composer .tangrow-ai-send > span { display: none; }
 }
@@ -1314,6 +1314,33 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-settings .tangrow-ai-test[data-state="ok"] { color: var(--color-green); }
 .tangrow-settings .tangrow-ai-test[data-state="error"] { color: var(--text-error); }
 .tangrow-settings .tangrow-ai-advanced > summary { color: var(--text-muted); font-weight: var(--font-semibold); }
+.tangrow-settings .tangrow-settings-ai-usage .tangrow-usage-picker:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+}
+.tangrow-settings .tangrow-settings-ai-usage .tangrow-usage-list {
+  list-style: none;
+  padding: 0;
+  margin-block: var(--size-4-2);
+}
+.tangrow-settings .tangrow-settings-ai-usage .tangrow-usage-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--size-4-1) var(--size-4-3);
+  padding-block: var(--size-4-2);
+  border-block-end: 1px solid var(--background-modifier-border);
+  overflow-wrap: anywhere;
+}
+.tangrow-settings .tangrow-settings-ai-usage .tangrow-usage-metrics {
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  overflow-wrap: anywhere;
+}
 .tangrow-settings .tangrow-settings-fields {
   min-inline-size: 0;
   margin: 0;
@@ -1972,6 +1999,7 @@ button.tangrow-tag-tree-label {
 .tangrow-engine-scale { font-size: 14px; font-weight: 650; color: var(--text-normal); font-variant-numeric: tabular-nums; }
 .tangrow-engine-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--text-muted); font-size: 11px; min-width: 0; }
 .tangrow-engine-meta > span { overflow-wrap: anywhere; }
+.tangrow-engine-meta > .tangrow-engine-usage { font-family: var(--font-monospace); }
 .tangrow-engine-notice { display: flex; gap: 7px; align-items: flex-start; margin-top: 8px; padding: 8px 10px; border-radius: var(--tangrow-radius); border: 1px solid color-mix(in srgb, var(--text-warning) 40%, var(--tangrow-line)); background: color-mix(in srgb, var(--text-warning) 8%, var(--background-primary)); color: var(--text-normal); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .tangrow-engine-notice > .tangrow-icon { flex: none; color: var(--text-warning); }
 .tangrow-engine-group > [role="list"] { display: grid; gap: 8px; }

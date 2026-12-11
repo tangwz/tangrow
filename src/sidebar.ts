@@ -602,7 +602,7 @@ export class TangrowSidebar extends ItemView {
               // Proposals edited, applied or dismissed elsewhere, and captures that arrive or are filed, change the panel too.
               const captures = snapshot.captures.filter((capture) => !capture.processed && !capture.processing).map((capture) => capture.path);
               const next = JSON.stringify([snapshot.active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentBusy(), this.host.agentRun(),
-                this.host.engine.revision, this.host.engine.pendingCount(), captures]);
+                this.host.engine.revision, this.host.engine.pendingCount(), captures, this.host.engine.usage()]);
               if (signature && next !== signature) this.preserveFocus(() => this.aiPanel.refresh());
               signature = next;
             };

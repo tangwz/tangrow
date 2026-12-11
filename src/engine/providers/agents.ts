@@ -3,7 +3,8 @@
 // validation and writing stay in the engine. Desktop and owner build only until the terms are confirmed (16.6).
 import type { AgentId } from './agent-ids';
 import { parseJsonReply } from './json';
-import { ProviderError, type GenerateRequest, type GenerateResult, type JsonSchema, type Provider } from './types';
+import { ProviderError, type GenerateRequest, type GenerateResult, type JsonSchema, type Provider, type ProviderUsage } from './types';
+import { anthropicUsage, providerUsage, type AnthropicTokenCounts } from './usage';
 
 export interface AgentPreset {
   id: AgentId;
@@ -114,11 +115,8 @@ async function locateOrThrow(host: AgentHost, agent: AgentId): Promise<string> {
 
 async function start(host: AgentHost, label: string, run: AgentRun): Promise<AgentRunResult> {
   if (run.signal.aborted) throw aborted();
-  let result: AgentRunResult;
-  try { result = await host.run(run); }
+  try { return await host.run(run); }
   catch { throw new ProviderError('agent-missing', `${label} could not be started. Check that it is installed, then try again.`); }
-  if (run.signal.aborted) throw aborted();
-  return result;
 }
 
 export interface AgentOptions {
@@ -155,20 +153,22 @@ export class ClaudeCodeProvider implements Provider {
         setEnv: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
         input: promptText(req), signal: req.signal, timeoutMs: TIMEOUT_MS
       });
-      type Reply = { is_error?: unknown; result?: unknown; structured_output?: unknown; usage?: { input_tokens?: unknown; output_tokens?: unknown } };
-      let reply: Reply | null;
-      try { reply = JSON.parse(result.stdout) as Reply | null; } catch { reply = null; }
-      if (!reply || typeof reply !== 'object' || result.timedOut || reply.is_error === true || result.code !== 0) {
+      type Reply = { is_error?: unknown; result?: unknown; structured_output?: unknown; usage?: AnthropicTokenCounts; total_cost_usd?: unknown };
+      let parsed: unknown;
+      try { parsed = JSON.parse(result.stdout); } catch { parsed = null; }
+      const reply = parsed && typeof parsed === 'object' ? parsed as Reply : null;
+      const usage = anthropicUsage(reply?.usage, reply?.total_cost_usd);
+      const failed = !reply || result.timedOut || reply.is_error === true || result.code !== 0;
+      if (!failed || usage.input > 0 || usage.output > 0 || (usage.costUsd ?? 0) > 0) req.onUsage?.(usage);
+      // The process may have printed its final usage before closing in response to a stop.
+      if (req.signal.aborted) throw aborted();
+      if (failed) {
         throw agentFailure(label, `${typeof reply?.result === 'string' ? reply.result : ''}\n${result.stderr}\n${reply ? '' : result.stdout}`, result.timedOut);
       }
       if (reply.structured_output === undefined || reply.structured_output === null) {
         throw new ProviderError('invalid-output', `${label} answered without the expected structured result. Update it, or choose another model.`);
       }
-      const usage = reply.usage ?? {};
-      return {
-        json: reply.structured_output,
-        usage: { input: typeof usage.input_tokens === 'number' ? usage.input_tokens : 0, output: typeof usage.output_tokens === 'number' ? usage.output_tokens : 0 }
-      };
+      return { json: reply.structured_output, usage };
     } finally { await workspace.dispose(); }
   }
 }
@@ -197,24 +197,28 @@ export class CodexProvider implements Provider {
       let message: string | null = null;
       let failure = '';
       let toolUsed = false;
-      const usage = { input: 0, output: 0 };
+      let usage: ProviderUsage | undefined;
       for (const line of result.stdout.split(/\r?\n/u)) {
         if (!line.trim()) continue;
         let event: { type?: unknown; message?: unknown; error?: { message?: unknown }; item?: { type?: unknown; text?: unknown }; usage?: { input_tokens?: unknown; output_tokens?: unknown } };
         try { event = JSON.parse(line) as typeof event; } catch { continue; }
+        if (!event || typeof event !== 'object') continue;
         if (event.type === 'item.completed' && event.item?.type === 'agent_message' && typeof event.item.text === 'string') message = event.item.text;
         // Defense in depth: a run with any item other than text, reasoning or errors used a tool and is discarded.
         if ((event.type === 'item.started' || event.type === 'item.completed') && typeof event.item?.type === 'string' && !TEXT_ITEMS.has(event.item.type)) toolUsed = true;
         if (event.type === 'turn.failed' && typeof event.error?.message === 'string') failure = event.error.message;
         if (event.type === 'error' && typeof event.message === 'string' && !failure) failure = event.message;
-        if (event.type === 'turn.completed') {
-          usage.input = typeof event.usage?.input_tokens === 'number' ? event.usage.input_tokens : 0;
-          usage.output = typeof event.usage?.output_tokens === 'number' ? event.usage.output_tokens : 0;
-        }
+        if (event.type === 'turn.completed') usage = providerUsage(event.usage?.input_tokens, event.usage?.output_tokens);
       }
+      if (usage) req.onUsage?.(usage);
+      if (req.signal.aborted) throw aborted();
       if (result.timedOut || failure || result.code !== 0) throw agentFailure(label, `${failure}\n${result.stderr}`, result.timedOut);
       if (toolUsed) throw new ProviderError('invalid-output', `${label} tried to use a tool, so its answer was discarded. Try again.`);
       if (message === null) throw new ProviderError('invalid-output', `${label} answered without the expected structured result. Update it, or choose another model.`);
+      if (!usage) {
+        usage = providerUsage(undefined, undefined);
+        req.onUsage?.(usage);
+      }
       return { json: dropAddedNulls(parseJsonReply(message), req.schema), usage };
     } finally { await workspace.dispose(); }
   }

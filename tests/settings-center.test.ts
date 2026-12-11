@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { build } from 'esbuild';
 import { Access, type AccessResult, type AccessState } from '../src/access';
 import type { StoredRecoveryDraft } from '../src/draft-submissions';
+import type { UsageSummary, UsageTotals } from '../src/engine/usage';
 import { signLease, type Lease } from '../src/license/format';
 import type TangrowPlugin from '../src/main';
 import { ITEMS, SECTION_IDS, SECTIONS, searchSettings } from '../src/settings/catalog';
@@ -264,6 +265,55 @@ test('search ranks name prefixes, name substrings, then descriptions and include
     assert.equal(searchSettings('系统维护', locale).length, 3);
     assert.deepEqual(searchSettings('no-such-setting', locale), []);
   }
+});
+
+test('AI settings show usage by provider, task and day and require confirmation before clearing', async () => {
+  const { plugin, root, navigate, row, byText, access, dispose } = fixture();
+  const empty: UsageTotals = { runs: 0, input: null, output: null, costUsd: null, unknownRuns: 0 };
+  const totals: UsageTotals = { runs: 1, input: null, output: 135, costUsd: 0.00125, unknownRuns: 1 };
+  let usage: UsageSummary = {
+    total: totals, byProvider: [{ key: 'deepseek', ...totals }], byTask: [{ key: 'para-file', ...totals }],
+    byDay: [{ key: '2026-12-09', ...totals }], legacy: { ...empty, input: 42, output: 8, month: '2026-11' }
+  };
+  let clears = 0;
+  plugin.engine.usageSummary = () => usage;
+  plugin.engine.clearUsage = async () => {
+    clears++;
+    usage = { total: empty, byProvider: [], byTask: [], byDay: [], legacy: null };
+  };
+  navigate('AI');
+  byText('DeepSeek');
+  byText('Earlier monthly total · 2026-11 · 42 in, 8 out tokens');
+  const chooser = byText('Group usage by').parentElement!.querySelector('select')!;
+  chooser.value = 'byTask';
+  await chooser.onchange?.();
+  byText('PARA filing');
+  chooser.value = 'byDay';
+  await chooser.onchange?.();
+  byText('2026-12-09');
+  assert.ok(root.descendants().some((item) => /Unknown in, 135 out tokens · Runs with incomplete usage · 1 · Reported cost · USD\s0\.00125/u.test(item.textContent)));
+
+  // Clearing local history stays available with expired access and disabled AI features.
+  access.change('expired');
+  const clear = row('aiUsage').querySelector('button')!;
+  assert.equal(clear.disabled, false);
+  const activeModal = () => Modal.current;
+  clear.click();
+  const confirmation = activeModal();
+  assert.equal(confirmation?.title, 'Clear AI usage history?');
+  const cancel = confirmation?.contentEl.descendants().find((item) => item.textContent === 'Cancel');
+  assert.ok(cancel);
+  cancel.click();
+  assert.equal(clears, 0);
+  assert.equal(activeModal(), null);
+  clear.click();
+  const confirm = activeModal()?.contentEl.descendants().find((item) => item.textContent === 'Clear history');
+  assert.ok(confirm?.onclick);
+  await confirm.onclick();
+  assert.equal(clears, 1);
+  assert.equal(clear.disabled, true);
+  byText('No usage recorded.');
+  dispose();
 });
 
 test('selecting a weekly template result opens Periodic notes and focuses the field', async () => {

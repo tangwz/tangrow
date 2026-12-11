@@ -7,6 +7,7 @@ import { readChange } from './validate';
 import type { ProviderUsage } from './providers/types';
 import { FOLLOW_UP_TASKS, type ChangeHint, type FollowUp } from './registry';
 import type { ChangeSetRecord, ContextSource, DropReason, DroppedChange, Proposal } from './types';
+import { readLegacyUsage, readProposalUsage, readUsageLedger, type LegacyUsage, type UsageRecord } from './usage';
 
 export const ENGINE_RUNS_VERSION = 1;
 /** Proposals older than this are expired as a whole and can only be regenerated (section 6, item 6). */
@@ -35,13 +36,13 @@ export interface StoredChangeSet {
   record: ChangeSetRecord;
 }
 
-export interface EngineUsage { month: string; input: number; output: number }
-
 export interface EngineRuns {
   version: typeof ENGINE_RUNS_VERSION;
   proposals: StoredProposal[];
   changeSets: StoredChangeSet[];
-  usage: EngineUsage;
+  /** Monthly aggregate from earlier installs, with no per-run dimensions to recover. */
+  usage: LegacyUsage | null;
+  usageLedger: UsageRecord[];
 }
 
 const DROP_REASONS: readonly DropReason[] = [
@@ -52,15 +53,8 @@ const DROP_REASONS: readonly DropReason[] = [
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
-function count(value: unknown): number { return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0; }
-
-export function monthKey(now: number): string {
-  const date = new Date(now);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-}
-
-export function emptyRuns(now: number): EngineRuns {
-  return { version: ENGINE_RUNS_VERSION, proposals: [], changeSets: [], usage: { month: monthKey(now), input: 0, output: 0 } };
+export function emptyRuns(): EngineRuns {
+  return { version: ENGINE_RUNS_VERSION, proposals: [], changeSets: [], usage: null, usageLedger: [] };
 }
 
 export function readProposal(value: unknown): Proposal | null {
@@ -119,12 +113,12 @@ function readFollowUps(value: unknown): FollowUp[] {
     && typeof entry.reason === 'string' ? [{ task: entry.task as FollowUp['task'], path: entry.path, reason: entry.reason }] : []);
 }
 
-function readStoredProposal(value: unknown): StoredProposal | null {
+function readStoredProposal(value: unknown, legacy: boolean): StoredProposal | null {
   if (!isRecord(value)) return null;
   const proposal = readProposal(value.proposal);
   const sources = readSources(value.sources);
   if (!proposal || !sources) return null;
-  const usage = isRecord(value.usage) ? { input: count(value.usage.input), output: count(value.usage.output) } : null;
+  const usage = readProposalUsage(value.usage, legacy);
   const hints = readHints(value.hints);
   const followUps = readFollowUps(value.followUps);
   if (!proposal.changes.length && !followUps.length) return null;
@@ -147,11 +141,12 @@ function readStoredChangeSet(value: unknown): StoredChangeSet | null {
 
 /** Reads stored runs; a record that cannot be read whole is dropped, never half-used for writes. */
 export function readEngineRuns(value: unknown, now: number): EngineRuns {
-  const runs = emptyRuns(now);
+  const runs = emptyRuns();
   if (!isRecord(value) || value.version !== ENGINE_RUNS_VERSION) return runs;
+  const legacy = !Object.hasOwn(value, 'usageLedger');
   if (Array.isArray(value.proposals)) {
     for (const entry of value.proposals) {
-      const stored = readStoredProposal(entry);
+      const stored = readStoredProposal(entry, legacy);
       if (stored && !runs.proposals.some((item) => item.proposal.id === stored.proposal.id)) runs.proposals.push(stored);
     }
   }
@@ -161,9 +156,8 @@ export function readEngineRuns(value: unknown, now: number): EngineRuns {
       if (stored && !runs.changeSets.some((item) => item.record.id === stored.record.id)) runs.changeSets.push(stored);
     }
   }
-  if (isRecord(value.usage) && value.usage.month === runs.usage.month) {
-    runs.usage = { month: runs.usage.month, input: count(value.usage.input), output: count(value.usage.output) };
-  }
+  runs.usage = readLegacyUsage(value.usage);
+  runs.usageLedger = readUsageLedger(value.usageLedger);
   return pruneRuns(runs, now);
 }
 
@@ -192,8 +186,7 @@ export function pruneRuns(runs: EngineRuns, now: number): EngineRuns {
     return Number.isFinite(applied) && now - applied <= UNDO_WINDOW_MS;
   }).slice(-Math.max(0, MAX_CHANGE_SETS - active.length));
   const keep = new Set([...active, ...finished]);
-  const usage = runs.usage.month === monthKey(now) ? runs.usage : { month: monthKey(now), input: 0, output: 0 };
-  return { version: ENGINE_RUNS_VERSION, proposals, changeSets: runs.changeSets.filter((entry) => keep.has(entry)), usage };
+  return { ...runs, proposals, changeSets: runs.changeSets.filter((entry) => keep.has(entry)) };
 }
 
 /**
@@ -276,11 +269,4 @@ export function settleProposal(stored: StoredProposal, record: ChangeSetRecord):
   const { hints: _old, ...rest } = stored;
   const next: StoredProposal = { ...rest, ...(Object.keys(hints).length ? { hints } : {}), proposal: { ...stored.proposal, changes, revisions } };
   return proposalOpen(next) ? next : null;
-}
-
-export function addUsage(runs: EngineRuns, usage: ProviderUsage, now: number): void {
-  const month = monthKey(now);
-  if (runs.usage.month !== month) runs.usage = { month, input: 0, output: 0 };
-  runs.usage.input += count(usage.input);
-  runs.usage.output += count(usage.output);
 }

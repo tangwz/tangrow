@@ -3,6 +3,7 @@ import { AGENT_IDS, type AgentId } from '../engine/providers/agent-ids';
 import { PROVIDER_PRESET_IDS, PROVIDER_PRESETS, type ModelTier } from '../engine/providers/presets';
 import type TangrowPlugin from '../main';
 import { DEFAULT_SETTINGS, type Locale } from '../types';
+import { renderAiUsage } from './ai-usage';
 import { ITEMS, type SectionId } from './catalog';
 import { renderPeriodicSettings } from './periodic';
 import { renderVaultStructure } from './vault-structure';
@@ -456,6 +457,8 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       const syncClaudian = () => { status.textContent = t(statusLabels[plugin.agentStatus()]); };
       syncs.push(syncClaudian);
       syncClaudian();
+      const usage = container.createDiv({ cls: 'tangrow-settings-ai-usage' });
+      form = renderAiUsage(usage, plugin, (parent) => addRow('aiUsage', parent));
       break;
     }
     case 'reports': {

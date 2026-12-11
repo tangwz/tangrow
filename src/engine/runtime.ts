@@ -6,11 +6,13 @@ import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type FollowUp, type P
 import { leavesBlockOpen } from './markdown-edit';
 import { revisionOf } from './revision';
 import {
-  addUsage, compactRecord, emptyRuns, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
+  compactRecord, emptyRuns, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
   type EngineRuns, type StoredChangeSet, type StoredProposal
 } from './runs';
-import type { Provider } from './providers/types';
+import type { ModelTier } from './providers/presets';
+import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
+import { monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTotals } from './usage';
 import type { ValidationHost } from './validate';
 
 export const ACCESS_REQUIRED = 'Activate Tangrow to use this feature.';
@@ -31,6 +33,8 @@ export interface RunInput {
   task: TaskSpec;
   plan: ContextPlan;
   provider: Provider;
+  /** The actual connection and tier chosen before the preview, including any platform fallback. */
+  usageContext?: { provider: UsageProviderId; tier: ModelTier };
   todayJournal?: string;
   signal?: AbortSignal;
 }
@@ -44,14 +48,12 @@ function clone<T>(value: T): T { return structuredClone(value); }
 const UNSAFE_TITLE = /[\\/:*?"<>|#^[\]]/u;
 
 export class EngineRuntime {
-  private runs: EngineRuns;
+  private runs: EngineRuns = emptyRuns();
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
   private running = 0;
 
-  constructor(private readonly deps: EngineRuntimeDeps) {
-    this.runs = emptyRuns(deps.now());
-  }
+  constructor(private readonly deps: EngineRuntimeDeps) {}
 
   load(value: unknown): void { this.runs = readEngineRuns(value, this.deps.now()); }
   toJSON(): EngineRuns { return clone(pruneRuns(this.runs, this.deps.now())); }
@@ -76,7 +78,8 @@ export class EngineRuntime {
     const stored = this.runs.changeSets.find((entry) => entry.record.id === id);
     return stored ? clone(stored) : undefined;
   }
-  usage(): EngineRuns['usage'] { return { ...pruneRuns(this.runs, this.deps.now()).usage }; }
+  usage(): UsageTotals { return monthlyUsage(this.runs.usageLedger, this.runs.usage, this.deps.now()); }
+  usageSummary(): UsageSummary { return summarizeUsage(this.runs.usageLedger, this.runs.usage); }
   ownDevice(entry: StoredChangeSet): boolean { return entry.device === this.deps.device(); }
   undoable(entry: StoredChangeSet): boolean { return this.ownDevice(entry) && canUndo(entry.record, this.deps.now()); }
 
@@ -103,6 +106,24 @@ export class EngineRuntime {
     return this.exclusive(async () => { this.requireAccess(); return operation(); });
   }
 
+  /** Removes local usage history and the usage displayed on existing proposals. */
+  clearUsage(): Promise<void> {
+    return this.exclusive(async () => {
+      const { usage, usageLedger } = this.runs;
+      const proposals = this.runs.proposals.map((entry) => ({ entry, usage: entry.usage }));
+      this.runs.usage = null;
+      this.runs.usageLedger = [];
+      for (const { entry } of proposals) entry.usage = null;
+      try { await this.deps.persist(); }
+      catch (error) {
+        this.runs.usage = usage;
+        this.runs.usageLedger = usageLedger;
+        for (const proposal of proposals) proposal.entry.usage = proposal.usage;
+        throw error;
+      }
+    });
+  }
+
   /** Called by the executor before and after every write. */
   async saveRecord(record: ChangeSetRecord): Promise<void> {
     const entry = this.runs.changeSets.find((item) => item.record.id === record.id);
@@ -118,19 +139,43 @@ export class EngineRuntime {
   async run(input: RunInput): Promise<StoredProposal | null> {
     this.requireAccess();
     const prompt = input.task.buildPrompt(input.plan, this.deps.locale());
+    const provider = input.usageContext?.provider ?? input.provider.id;
+    const tier = input.usageContext?.tier ?? null;
+    const taskId = input.task.id;
+    const record = (at: number, usage: ProviderUsage | null): UsageRecord => ({
+      at, provider, tier, taskId, ...usageAmounts(usage)
+    });
+    // Successful runs save usage with the proposal. A rejected result may still report actual usage,
+    // including a response received after logical cancellation by the Obsidian transport.
+    let report: { at: number; usage: ProviderUsage | null } | undefined;
+    let rejected = false;
+    const saveRejectedUsage = (entry: UsageRecord): Promise<void> => this.exclusive(async () => {
+      this.runs.usageLedger.push(entry);
+      await this.deps.persist();
+    }).catch((error: unknown) => { console.error('Tangrow could not save AI usage', error); });
+    const onUsage = (usage: ProviderUsage): void => {
+      if (report) return;
+      report = { at: this.deps.now(), usage: readProposalUsage(usage) };
+      if (rejected) void saveRejectedUsage(record(report.at, report.usage));
+    };
     this.running++;
     this.changed();
     let result: Awaited<ReturnType<RunInput['provider']['generate']>>;
     try {
       result = await input.provider.generate({
         system: prompt.system, messages: prompt.messages, schema: prompt.schema, maxTokens: prompt.maxTokens,
-        signal: input.signal ?? new AbortController().signal
+        signal: input.signal ?? new AbortController().signal, onUsage
       });
+    } catch (error) {
+      rejected = true;
+      if (report) await saveRejectedUsage(record(report.at, report.usage));
+      throw error;
     } finally { this.running--; this.changed(); }
+    const { at, usage } = report ?? { at: this.deps.now(), usage: readProposalUsage(result.usage) };
     return this.exclusive(async () => {
       const now = this.deps.now();
-      // Usage is the user's cost even if access lapsed during the request; the proposal is kept either way.
-      addUsage(this.runs, result.usage, now);
+      // Usage is still recorded if access lapsed during the request or no changes were proposed.
+      this.runs.usageLedger.push(record(at, usage));
       const proposal = buildProposal(input.task, result.json, input.plan, this.deps.host, { id: this.deps.id(), now: new Date(now).toISOString() });
       let notes: ProposalNotes = {};
       try { notes = scopeNotes(input.task.annotate?.(result.json, input.plan, proposal.changes) ?? {}, input.plan, proposal.changes); }
@@ -138,7 +183,7 @@ export class EngineRuntime {
       // A change whose companion was rejected (a receipt without its task) goes too.
       proposal.changes = pruneNeeds(proposal.changes, notes.hints);
       const stored: StoredProposal = {
-        proposal, sources: clone([...input.plan.sources]), usage: result.usage,
+        proposal, sources: clone([...input.plan.sources]), usage,
         ...(input.todayJournal ? { todayJournal: input.todayJournal } : {}),
         ...(notes.hints ? { hints: notes.hints } : {}), ...(notes.followUps ? { followUps: notes.followUps } : {})
       };
