@@ -74,7 +74,7 @@ export class SendPreviewModal extends Modal {
       note: `${t(SENT_LABEL[note.sent])} · ${t('{tokens} tokens', { tokens: note.tokens })}${note.required ? ` · ${t('Required')}` : ''}`,
       warn: note.suspicious, check: { path: note.path, checked: true, required: !!note.required }
     })));
-    section(t('Tasks taken from (only the task lines are sent)'), quoted.map((source) => ({ text: source.title, check: { path: source.path, checked: true, required: false } })));
+    section(t('Tasks taken from (only the task lines are sent)'), quoted.map((source) => ({ text: source.title, warn: !!source.suspicious, check: { path: source.path, checked: true, required: false } })));
     section(t('Left out by you'), preview.omitted.map((entry) => ({ text: entry.title, check: { path: entry.path, checked: false, required: false } })));
     section(t('Sent by title only'), [...preview.titleOnly.map((entry) => entry.title), ...preview.catalogueTitles ?? []].map((title) => ({ text: title })));
     section(t('Left out to fit the budget'), preview.trimmed.map((entry) => ({ text: entry.title })));
