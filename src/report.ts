@@ -8,7 +8,7 @@ import { dayKey, inFolder, recentDays, safeFolder } from './model';
 import type { CompletionSummary, EditableReportStatus, ReportData, ReportDestination, ReportEntity, ReportPage, ReportRange, ReportRecord, ReportSnapshot, ReportStatus, ReportStatusChange, ReportTask, ReportTaskStatus } from './report-contract';
 import { reportTrendDay } from './report-data';
 import { ReportKnowledgeView } from './report-knowledge-view';
-import { canonicalEntityNotes, hasReportStatus, reportJournalDay, reportRecordStatus, reportStatusSource, sampleReportNotes } from './report-metrics';
+import { canonicalEntityNotes, hasReportStatus, isReportResourceNote, reportJournalDay, reportRecordStatus, reportStatusSource, sampleReportNotes } from './report-metrics';
 import type { SidebarHost } from './types';
 
 export const REPORT_VIEW_TYPE = 'tangrow-report';
@@ -35,7 +35,7 @@ type FilterStatus = ReportStatus | 'cancelled' | 'all';
 type ResourceTab = 'items' | 'clips' | 'materials';
 type NoteTab = 'all' | 'cards' | 'drafts';
 type ReportDays = { from: string; to: string };
-type NoteLocation = { path: string; kind: 'folder' | 'file' | 'project' | 'standalone-area' };
+type NoteLocation = { path: string; kind: 'folder' | 'resource' | 'project' | 'standalone-area' };
 interface PageSelection {
   resourceTab?: ResourceTab;
   noteTab?: NoteTab;
@@ -392,7 +392,7 @@ export class TangrowReport extends ItemView {
     this.completion(clips, data.completion.clips);
     this.gain(clips, data.gains90.clips, 'resources', { resourceTab: 'clips' });
     const resources = this.metric(inventory, 'Resource entries', data.resources.length, 'library', () => this.selectPage('resources'));
-    const location: NoteLocation = { path: this.host.settings.resourcesFolder, kind: 'folder' };
+    const location: NoteLocation = { path: this.host.settings.resourcesFolder, kind: 'resource' };
     this.countLink(this.detail(resources, ''), this.t('{count} resource notes', { count: this.number(data.counts.resourceNotes) }), 'Resource notes', () => this.selectPage('notes', { location }));
     this.gain(resources, data.gains90.resourceNotes, 'notes', { location });
     this.metric(inventory, 'Manuscripts', data.counts.drafts, 'file-pen-line', () => {
@@ -831,8 +831,9 @@ export class TangrowReport extends ItemView {
       const records = data.notes.filter((note) => {
         if (location?.kind === 'project' && !projectNotes?.has(note.path)) return false;
         if (location?.kind === 'standalone-area' && (!linkedAreaNotes || (note.path !== location.path && !linkedAreaNotes.has(note.path)))) return false;
-        if (location?.kind === 'file' && note.path !== location.path) return false;
         if (location?.kind === 'folder' && !inFolder(note.path, location.path)) return false;
+        if (location?.kind === 'resource' && (!isReportResourceNote(note, this.host.settings.resourcesFolder)
+          || (note.path !== location.path && !inFolder(note.path, location.path)))) return false;
         if (this.statusFilter !== 'all' && reportRecordStatus(note) !== this.statusFilter || !this.matches(note.name, note.path)) return false;
         const journalDay = this.noteRole === 'journals' ? reportJournalDay(note, this.host.settings) : null;
         if (this.dates && !this.matchesDay(this.noteRole === 'journals' ? journalDay : reportTrendDay(note, this.noteRole === 'captures' ? 'captures' : 'notes', snapshot.generatedAt))) return false;
@@ -923,7 +924,7 @@ export class TangrowReport extends ItemView {
       button.dataset.reportFocus = `resource-${entry.path}`;
       button.disabled = !entry.notePath;
       if (!entry.notePath) setTooltip(button, this.t('This resource folder has no notes to open.'));
-      this.renderMemberCount(row, entry);
+      this.renderMemberCount(row, entry, 'resource');
       let updated = this.t('Unknown');
       if (entry.modified !== null) {
         const days = Math.floor((this.snapshot!.generatedAt - entry.modified) / 86_400_000);
@@ -938,8 +939,7 @@ export class TangrowReport extends ItemView {
     }
   }
 
-  private renderMemberCount(row: HTMLTableRowElement, entry: Pick<ReportEntity, 'path' | 'notePath' | 'noteCount'>,
-    kind: NoteLocation['kind'] = entry.notePath === entry.path ? 'file' : 'folder'): void {
+  private renderMemberCount(row: HTMLTableRowElement, entry: Pick<ReportEntity, 'path' | 'noteCount'>, kind: NoteLocation['kind']): void {
     const count = this.number(entry.noteCount);
     const cell = row.createEl('td', entry.noteCount ? undefined : { text: count });
     if (!entry.noteCount) return;

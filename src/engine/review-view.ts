@@ -7,6 +7,8 @@ import type { Locale } from '../types';
 import { SidebarUI, icon } from '../ui';
 import type { ApplySummary, UndoSummary } from './apply';
 import { initialSelection, insertionPreview, reviewItems, selectionScale, toggleSelection, type InsertionPreview, type ReviewItem } from './review-model';
+import { readManagedBlock } from './managed-block';
+import { readWikiReceipt } from './wiki-receipt';
 import type { EngineRuntime } from './runtime';
 import type { StoredChangeSet, StoredProposal } from './runs';
 import type { Change, ChangeKind, EngineHost, PauseReason } from './types';
@@ -53,6 +55,7 @@ export const PAUSE_LABELS: Record<PauseReason, string> = {
   missing: 'The note no longer exists.',
   'chain-broken': 'An earlier change to this note was edited afterwards.',
   unsupported: 'This kind of change is not supported yet.',
+  'managed-block-changed': 'The managed block was edited or its markers are invalid. Review it in the note.',
   error: 'The write failed.'
 };
 
@@ -60,7 +63,7 @@ const RISK_LABELS = { low: 'Low risk', medium: 'Medium risk', high: 'High risk' 
 const CONFIDENCE_LABELS = { high: 'High confidence', medium: 'Medium confidence', low: 'Low confidence' } as const;
 
 function editable(change: Change): boolean {
-  return change.kind === 'create-note' || change.kind === 'append-section' || change.kind === 'add-task';
+  return (change.kind === 'create-note' && change.fields.tangrow_kind !== 'wiki') || change.kind === 'append-section' || change.kind === 'add-task';
 }
 function noteName(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, '');
@@ -170,8 +173,11 @@ export class TangrowEngineReview extends ItemView {
     this.contentEl.addClass('tangrow-engine-review');
     this.root = this.contentEl;
     this.registerDomEvent(this.contentEl, 'keydown', (event) => this.onKey(event));
-    // The plugin refreshes views for any vault change; rebuild only when engine state did change.
-    this.unsubscribe = this.host.subscribe(() => this.refresh());
+    this.unsubscribe = this.host.subscribe(() => {
+      const stored = this.current();
+      if (stored?.proposal.taskId === 'wiki-compile' && this.loaded === this.fingerprint(stored)) this.inspectTargets(stored);
+      this.refresh();
+    });
     this.render();
   }
 
@@ -182,6 +188,8 @@ export class TangrowEngineReview extends ItemView {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.root = undefined;
+    this.loaded = null;
+    this.loadGeneration++;
   }
 
   /** The proposal on screen: the requested one, else the oldest pending. */
@@ -197,7 +205,7 @@ export class TangrowEngineReview extends ItemView {
   }
 
   private selection(stored: StoredProposal, items: readonly ReviewItem[]): Set<string> {
-    const known = new Set(items.map((item) => item.change.id));
+    const known = new Set(items.filter(({ change }) => !this.protectedBlock(change)).map((item) => item.change.id));
     let selected = this.selections.get(stored.proposal.id);
     if (!selected) {
       selected = initialSelection(items);
@@ -207,18 +215,33 @@ export class TangrowEngineReview extends ItemView {
     return selected;
   }
 
+  private protectedBlock(change: Change): boolean {
+    return change.kind === 'update-managed-block' && this.previews.get(change.id)?.protected === true;
+  }
+
+  private fingerprint(stored: StoredProposal): string {
+    return JSON.stringify([stored.proposal.id, stored.proposal.changes, this.host.settings.language]);
+  }
+
+  private inspectTargets(stored: StoredProposal): void {
+    void this.loadTargets(stored).catch((error) => console.error('Tangrow could not read proposal targets', error));
+  }
+
   /** Reads targets once per proposal for insertion previews and changed-file hints. */
   private async loadTargets(stored: StoredProposal): Promise<void> {
     const generation = ++this.loadGeneration;
     const previews = new Map<string, InsertionPreview | null>();
     for (const change of stored.proposal.changes) {
-      if (change.kind !== 'append-section' && change.kind !== 'add-connection' && change.kind !== 'add-task') continue;
+      if (change.kind !== 'append-section' && change.kind !== 'add-connection' && change.kind !== 'add-task' && change.kind !== 'update-managed-block') continue;
       const creator = change.dependsOn ? stored.proposal.changes.find((item) => item.id === change.dependsOn) : undefined;
       const content = creator?.kind === 'create-note' ? creator.body : await this.host.engineHost.read(change.target);
-      previews.set(change.id, content === null ? null : insertionPreview(change, this.host.engineHost.split(content).body, this.host.settings.language));
+      const note = content === null ? null : this.host.engineHost.split(content);
+      const body = change.kind === 'update-managed-block' && note?.fields?.tangrow_kind !== 'wiki' ? '' : note?.body;
+      previews.set(change.id, body === undefined ? null : insertionPreview(change, body, this.host.settings.language));
     }
     const stale = await this.host.engine.staleTargets(stored.proposal);
-    if (generation !== this.loadGeneration) return;
+    if (generation !== this.loadGeneration || this.loaded !== this.fingerprint(stored)) return;
+    if (JSON.stringify([...previews, ...stale]) === JSON.stringify([...this.previews, ...this.stale])) return;
     this.previews = previews;
     this.stale = stale;
     this.deferred = true;
@@ -263,12 +286,12 @@ export class TangrowEngineReview extends ItemView {
 
   private build(root: HTMLElement): void {
     const stored = this.current();
-    const fingerprint = stored ? JSON.stringify(stored.proposal.changes) : null;
+    const fingerprint = stored ? this.fingerprint(stored) : null;
     if (stored && this.loaded !== fingerprint) {
       this.loaded = fingerprint;
       this.previews.clear();
       this.stale.clear();
-      void this.loadTargets(stored).catch((error) => console.error('Tangrow could not read proposal targets', error));
+      this.inspectTargets(stored);
     }
     const header = root.createDiv({ cls: 'tangrow-engine-header' });
     header.createEl('h2', { cls: 'tangrow-engine-title', text: this.ui.t('Proposals to confirm') });
@@ -389,7 +412,7 @@ export class TangrowEngineReview extends ItemView {
     const top = row.createEl('label', { cls: 'tangrow-engine-item-top' });
     const box = top.createEl('input', { cls: 'tangrow-engine-check', attr: { type: 'checkbox' } });
     box.checked = selected.has(change.id);
-    box.disabled = expired;
+    box.disabled = expired || this.protectedBlock(change);
     box.dataset.changeId = change.id;
     box.addEventListener('change', () => this.toggle(stored, items, change.id, box.checked));
     top.createEl('strong', { cls: 'tangrow-engine-kind', text: this.ui.t(CHANGE_KIND_LABELS[change.kind]) });
@@ -431,7 +454,9 @@ export class TangrowEngineReview extends ItemView {
   private renderPreview(row: HTMLElement, change: Change): void {
     if (change.kind === 'create-note') {
       const body = row.createEl('pre', { cls: 'tangrow-engine-diff' });
-      body.createSpan({ cls: 'tangrow-engine-diff-added', text: change.body.trim() || this.ui.t('(empty note)') });
+      const block = change.fields.tangrow_kind === 'wiki' ? readManagedBlock(change.body) : null;
+      const preview = block ? `${change.body.slice(0, block.start)}${readWikiReceipt(block.content).content}${change.body.slice(block.end)}` : change.body;
+      body.createSpan({ cls: 'tangrow-engine-diff-added', text: preview.trim() || this.ui.t('(empty note)') });
       return;
     }
     if (change.kind === 'set-property' || change.kind === 'mark-processed') {
@@ -442,13 +467,19 @@ export class TangrowEngineReview extends ItemView {
     }
     if (!this.previews.has(change.id)) return;
     const preview = this.previews.get(change.id);
-    if (!preview) { row.createDiv({ cls: 'tangrow-muted', text: this.ui.t('The note no longer exists.') }); return; }
-    const where = change.kind === 'add-task' ? this.ui.t('At the end of the note')
+    if (!preview) {
+      row.createDiv({ cls: 'tangrow-muted', text: this.ui.t(change.kind === 'update-managed-block' ? PAUSE_LABELS['managed-block-changed'] : 'The note no longer exists.') });
+      return;
+    }
+    if (preview.protected) this.notice(row, 'file-warning', PAUSE_LABELS['managed-block-changed']);
+    const where = preview.position === 'managed-block' ? this.ui.t('Replace managed block')
+      : change.kind === 'add-task' ? this.ui.t('At the end of the note')
       : preview.position === 'section' ? this.ui.t('At the end of section “{heading}”', { heading: change.kind === 'append-section' || change.kind === 'add-connection' ? change.heading : '' })
         : this.ui.t('New section “{heading}” at the end', { heading: change.kind === 'append-section' || change.kind === 'add-connection' ? change.heading : '' });
     row.createDiv({ cls: 'tangrow-engine-where', text: where });
     const diff = row.createEl('pre', { cls: 'tangrow-engine-diff', attr: { 'aria-label': this.ui.t('Preview of the change') } });
     for (const line of preview.before) diff.createDiv({ cls: 'tangrow-engine-diff-context', text: `  ${line}` });
+    for (const line of preview.removed ?? []) diff.createDiv({ text: `− ${line}` });
     for (const line of preview.added) diff.createDiv({ cls: 'tangrow-engine-diff-added', text: `+ ${line}` });
     for (const line of preview.after) diff.createDiv({ cls: 'tangrow-engine-diff-context', text: `  ${line}` });
   }
@@ -503,7 +534,7 @@ export class TangrowEngineReview extends ItemView {
   }
 
   private checkboxes(): HTMLInputElement[] {
-    return Array.from(this.contentEl.querySelectorAll<HTMLInputElement>('input.tangrow-engine-check'));
+    return Array.from(this.contentEl.querySelectorAll<HTMLInputElement>('input.tangrow-engine-check')).filter((box) => !box.disabled);
   }
 
   private focusChange(id: string): void {
@@ -513,8 +544,10 @@ export class TangrowEngineReview extends ItemView {
   private async apply(stored: StoredProposal): Promise<void> {
     if (!this.host.requireAccess()) return;
     (this.contentEl.ownerDocument?.activeElement as HTMLElement | null)?.blur?.();
+    if (stored.proposal.taskId === 'wiki-compile') await this.loadTargets(stored);
     const items = reviewItems(stored);
     const selected = this.selection(stored, items);
+    if (!selected.size) return;
     // Edits are saved when a field is left; let that save land before the content is fixed.
     await this.host.engine.whenIdle();
     const result = await this.host.engine.apply(stored.proposal.id, selected);

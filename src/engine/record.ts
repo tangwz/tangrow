@@ -7,7 +7,7 @@ import type { ChangeSetRecord, ChangeSetState, ItemState, ItemStatus, PauseReaso
 const STATES: readonly ChangeSetState[] = ['applying', 'applied', 'undoing', 'undone'];
 const STATUSES: readonly ItemStatus[] = ['pending', 'writing', 'done', 'paused'];
 const UNDO: readonly UndoStatus[] = ['pending', 'writing', 'done', 'skipped'];
-const PAUSES: readonly PauseReason[] = ['conflict', 'source-changed', 'dependency', 'missing', 'chain-broken', 'unsupported', 'error'];
+const PAUSES: readonly PauseReason[] = ['conflict', 'source-changed', 'dependency', 'missing', 'chain-broken', 'unsupported', 'managed-block-changed', 'error'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -22,6 +22,8 @@ function readItem(value: unknown): ItemState | null {
   if (value.added !== undefined && !Array.isArray(value.added)) return null;
   if (value.seq !== undefined && !(typeof value.seq === 'number' && Number.isInteger(value.seq) && value.seq >= 0)) return null;
   if (!optionalString(value.predicted) || !optionalString(value.after) || !optionalString(value.fragment) || !optionalString(value.inserted)) return null;
+  if (!optionalString(value.previousBlock)) return null;
+  if (value.managedRevision !== undefined && (typeof value.managedRevision !== 'string' || !/^[a-f0-9]{64}$/u.test(value.managedRevision))) return null;
   let previous: ItemState['previous'];
   if (value.previous !== undefined) {
     if (!isRecord(value.previous)) return null;
@@ -41,6 +43,8 @@ function readItem(value: unknown): ItemState | null {
     ...(typeof value.seq === 'number' ? { seq: value.seq } : {}),
     ...(value.fragment !== undefined ? { fragment: value.fragment } : {}),
     ...(value.inserted !== undefined ? { inserted: value.inserted } : {}),
+    ...(value.previousBlock !== undefined ? { previousBlock: value.previousBlock } : {}),
+    ...(value.managedRevision !== undefined ? { managedRevision: value.managedRevision } : {}),
     ...(value.undo !== undefined ? { undo: value.undo as UndoStatus } : {})
   };
 }

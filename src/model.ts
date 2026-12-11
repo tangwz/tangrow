@@ -69,6 +69,9 @@ export function readSettings(value: unknown): Settings {
   if (raw.cardFolder === undefined && result.supportFolder.normalize('NFC').toLowerCase() === DEFAULT_SETTINGS.cardFolder.toLowerCase()) {
     result.cardFolder = `${DEFAULT_SETTINGS.cardFolder}-Cards`;
   }
+  if (typeof raw.wikiFolder === 'string' && raw.wikiFolder.trim()) {
+    try { result.wikiFolder = safeFolder(raw.wikiFolder); } catch { /* Keep the default subfolder. */ }
+  }
   if (typeof raw.taskOverviewPath === 'string') {
     try { result.taskOverviewPath = safeFolder(raw.taskOverviewPath); } catch { /* Keep the existing Tasks note default. */ }
   }

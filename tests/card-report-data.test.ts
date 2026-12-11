@@ -150,6 +150,29 @@ test('material, draft and capture details derive from scoped files and keep unkn
   assert.equal(reportMaterials(snapshot(false), DEFAULT_SETTINGS).covered, null);
 });
 
+test('wiki pages stay out of default materials while explicit manuscript candidates can link them', () => {
+  const source = '40-Resources/Reference.md';
+  const topic = '40-Resources/Wiki/Topic.md';
+  const movedTopic = '00-Inbox/Moved topic.md';
+  const records = [
+    record(source),
+    record(topic, { tangrow_kind: 'wiki' }),
+    record(movedTopic, { tangrow_kind: 'wiki', source: 'https://example.com/reference', tags: ['clip'] }),
+    record('Card.md', { tangrow_kind: 'card' }, { sources: [link(topic), link(movedTopic)] }),
+    record('Manuscript.md', { tangrow_kind: 'draft' }, { materials: [link(topic)] })
+  ];
+  const snapshot: ReportSnapshot = {
+    records, data: aggregateReport(records, DEFAULT_SETTINGS, NOW), generatedAt: NOW, quality: { linksReady: true, unreadable: 0 },
+    activity: { minutes: 0, totalMs: 0, days: [], hours: [], startedAt: NOW }
+  };
+  const workbench = buildWorkbenchCards(records, DEFAULT_SETTINGS, true, NOW);
+  assert.deepEqual(workbench.materials.map(({ note }) => note.path), [source]);
+  const materials = reportMaterials(snapshot, DEFAULT_SETTINGS);
+  assert.deepEqual(materials.rows.map(({ note }) => note.path), [source]);
+  assert.equal(materials.covered, 0);
+  assert.deepEqual(reportDrafts(snapshot)[0]?.candidates.map(({ path }) => path), [topic]);
+});
+
 test('legacy capture receipts need a live task or a processed note with matching provenance', () => {
   const tasks = 'Overview.md';
   const createdNote = 'Converted.md';

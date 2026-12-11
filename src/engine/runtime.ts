@@ -2,7 +2,7 @@
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
 
 import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
-import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
+import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type EnginePrompt, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
 import { leavesBlockOpen } from './markdown-edit';
 import { revisionOf } from './revision';
 import {
@@ -14,6 +14,7 @@ import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import { monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTotals } from './usage';
 import type { ValidationHost } from './validate';
+import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState } from './wiki-state';
 
 export const ACCESS_REQUIRED = 'Activate Tangrow to use this feature.';
 
@@ -106,18 +107,21 @@ export class EngineRuntime {
     return this.exclusive(async () => { this.requireAccess(); return operation(); });
   }
 
-  /** Removes local usage history and the usage displayed on existing proposals. */
+  /** Removes local usage history, the Wiki's running total and the usage displayed on existing proposals. */
   clearUsage(): Promise<void> {
     return this.exclusive(async () => {
       const { usage, usageLedger } = this.runs;
+      const wikiUsage = this.runs.wiki?.usage;
       const proposals = this.runs.proposals.map((entry) => ({ entry, usage: entry.usage }));
       this.runs.usage = null;
       this.runs.usageLedger = [];
+      if (this.runs.wiki) this.runs.wiki.usage = { input: 0, output: 0 };
       for (const { entry } of proposals) entry.usage = null;
       try { await this.deps.persist(); }
       catch (error) {
         this.runs.usage = usage;
         this.runs.usageLedger = usageLedger;
+        if (this.runs.wiki && wikiUsage) this.runs.wiki.usage = wikiUsage;
         for (const proposal of proposals) proposal.entry.usage = proposal.usage;
         throw error;
       }
@@ -137,48 +141,119 @@ export class EngineRuntime {
    * outside the queue so a slow reply never holds up an apply, undo or recovery.
    */
   async run(input: RunInput): Promise<StoredProposal | null> {
-    this.requireAccess();
-    const prompt = input.task.buildPrompt(input.plan, this.deps.locale());
-    const provider = input.usageContext?.provider ?? input.provider.id;
-    const tier = input.usageContext?.tier ?? null;
-    const taskId = input.task.id;
-    const record = (at: number, usage: ProviderUsage | null): UsageRecord => ({
-      at, provider, tier, taskId, ...usageAmounts(usage)
+    const usageRecord = this.usageRecord(input.task.id, input.provider, input.usageContext);
+    const result = await this.generate(input.task.buildPrompt(input.plan, this.deps.locale()), input.provider, input.signal, usageRecord);
+    return this.storeProposal(input, result.json, result.usage, usageRecord(result.at, result.usage));
+  }
+
+  wikiState(): WikiState { return clone(this.runs.wiki ?? emptyWikiState()); }
+
+  saveWikiQueue(materials: Readonly<Record<string, WikiMaterialState>>, cursor: WikiCursor): Promise<void> {
+    return this.gated(async () => {
+      const previous = this.runs.wiki;
+      const next = { ...this.wikiState(), ...cursor };
+      Object.assign(next.materials, clone(materials));
+      this.runs.wiki = next;
+      try { await this.deps.persist(); }
+      catch (error) {
+        if (previous) this.runs.wiki = previous; else delete this.runs.wiki;
+        throw error;
+      }
     });
-    // Successful runs save usage with the proposal. A rejected result may still report actual usage,
-    // including a response received after logical cancellation by the Obsidian transport.
+  }
+
+  /**
+   * Each Wiki request counts even when the user stops before a proposal is generated: it goes into the usage
+   * history (E4) and the Wiki's own running total.
+   */
+  async generateWikiPrompt(
+    prompt: EnginePrompt, provider: Provider, signal: AbortSignal, usageContext?: RunInput['usageContext']
+  ): Promise<{ json: unknown; usage: ProviderUsage }> {
+    const usageRecord = this.usageRecord('wiki-compile', provider, usageContext);
+    const result = await this.generate(prompt, provider, signal, usageRecord, true);
+    const usage = result.usage ?? { input: 0, output: 0, inputReported: false as const, outputReported: false as const };
+    await this.exclusive(async () => {
+      this.runs.usageLedger.push(usageRecord(result.at, result.usage));
+      this.addWikiUsage(usage);
+      await this.deps.persist();
+    });
+    return { json: result.json, usage };
+  }
+
+  private addWikiUsage(usage: ProviderUsage | null): void {
+    if (!usage) return;
+    const wiki = this.runs.wiki ??= emptyWikiState();
+    wiki.usage.input += usage.input;
+    wiki.usage.output += usage.output;
+  }
+
+  /** The batch's usage is already in the history, request by request, so the proposal only carries it for display. */
+  proposeWiki(task: TaskSpec, plan: ContextPlan, output: unknown, usage: ProviderUsage, signal: AbortSignal): Promise<StoredProposal | null> {
+    return this.storeProposal({ task, plan }, output, readProposalUsage(usage), null, signal);
+  }
+
+  /** Builds the usage history entry for one request, with the connection and tier chosen before the preview. */
+  private usageRecord(taskId: TaskSpec['id'], provider: Provider, context?: RunInput['usageContext']): (at: number, usage: ProviderUsage | null) => UsageRecord {
+    const service = context?.provider ?? provider.id;
+    const tier = context?.tier ?? null;
+    return (at, usage) => ({ at, provider: service, tier, taskId, ...usageAmounts(usage) });
+  }
+
+  /**
+   * One model request, outside the queue so a slow reply never holds up an apply, undo or recovery. Usage that a
+   * request reports and then fails (including a reply after a logical cancel) is saved at once.
+   */
+  private async generate(
+    prompt: EnginePrompt, provider: Provider, signal: AbortSignal | undefined, record: (at: number, usage: ProviderUsage | null) => UsageRecord,
+    wiki = false
+  ): Promise<{ json: unknown; at: number; usage: ProviderUsage | null }> {
+    this.requireAccess();
+    signal?.throwIfAborted();
     let report: { at: number; usage: ProviderUsage | null } | undefined;
     let rejected = false;
-    const saveRejectedUsage = (entry: UsageRecord): Promise<void> => this.exclusive(async () => {
-      this.runs.usageLedger.push(entry);
+    // A Wiki request's rejected usage also goes into the Wiki's running total, like its successful ones.
+    const saveRejectedUsage = (at: number, usage: ProviderUsage | null): Promise<void> => this.exclusive(async () => {
+      this.runs.usageLedger.push(record(at, usage));
+      if (wiki) this.addWikiUsage(usage);
       await this.deps.persist();
     }).catch((error: unknown) => { console.error('Tangrow could not save AI usage', error); });
     const onUsage = (usage: ProviderUsage): void => {
       if (report) return;
       report = { at: this.deps.now(), usage: readProposalUsage(usage) };
-      if (rejected) void saveRejectedUsage(record(report.at, report.usage));
+      if (rejected) void saveRejectedUsage(report.at, report.usage);
     };
     this.running++;
     this.changed();
-    let result: Awaited<ReturnType<RunInput['provider']['generate']>>;
+    let result: Awaited<ReturnType<Provider['generate']>>;
     try {
-      result = await input.provider.generate({
+      result = await provider.generate({
         system: prompt.system, messages: prompt.messages, schema: prompt.schema, maxTokens: prompt.maxTokens,
-        signal: input.signal ?? new AbortController().signal, onUsage
+        signal: signal ?? new AbortController().signal, onUsage
       });
     } catch (error) {
       rejected = true;
-      if (report) await saveRejectedUsage(record(report.at, report.usage));
+      if (report) await saveRejectedUsage(report.at, report.usage);
       throw error;
     } finally { this.running--; this.changed(); }
     const { at, usage } = report ?? { at: this.deps.now(), usage: readProposalUsage(result.usage) };
+    return { json: result.json, at, usage };
+  }
+
+  /** Keeps a proposal for review. `ledger` is the usage history entry to add with it, if not added already. */
+  private storeProposal(
+    input: Pick<RunInput, 'task' | 'plan' | 'todayJournal'>, output: unknown, usage: ProviderUsage | null, ledger: UsageRecord | null, signal?: AbortSignal
+  ): Promise<StoredProposal | null> {
     return this.exclusive(async () => {
+      // Usage is still recorded if access lapsed during the request, no changes were proposed or the run was stopped.
+      if (ledger) this.runs.usageLedger.push(ledger);
+      if (signal?.aborted) {
+        if (ledger) await this.deps.persist();
+        signal.throwIfAborted();
+      }
       const now = this.deps.now();
-      // Usage is still recorded if access lapsed during the request or no changes were proposed.
-      this.runs.usageLedger.push(record(at, usage));
-      const proposal = buildProposal(input.task, result.json, input.plan, this.deps.host, { id: this.deps.id(), now: new Date(now).toISOString() });
+      const proposal = buildProposal(input.task, output, input.plan, this.deps.host, { id: this.deps.id(), now: new Date(now).toISOString() });
       let notes: ProposalNotes = {};
-      try { notes = scopeNotes(input.task.annotate?.(result.json, input.plan, proposal.changes) ?? {}, input.plan, proposal.changes); }
+      try { notes = scopeNotes(input.task.annotate?.(output, input.plan, proposal.changes) ?? {}, input.plan, proposal.changes); }
       catch { notes = {}; }
       // A change whose companion was rejected (a receipt without its task) goes too.
       proposal.changes = pruneNeeds(proposal.changes, notes.hints);
@@ -340,7 +415,7 @@ export class EngineRuntime {
       const stored = this.runs.proposals.find((entry) => entry.proposal.id === proposalId);
       const change = stored?.proposal.changes.find((item) => item.id === changeId);
       if (!stored || !change) throw new Error('This proposal is no longer available.');
-      if (change.kind === 'create-note') {
+      if (change.kind === 'create-note' && stored.proposal.taskId !== 'wiki-compile') {
         const target = patch.title !== undefined ? this.renamedTarget(stored, change.id, change.target, patch.title) : change.target;
         if (patch.body !== undefined) change.body = patch.body;
         change.target = target;

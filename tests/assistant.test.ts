@@ -1005,7 +1005,7 @@ function panelHost(options: { ready?: boolean; note?: Record<string, string> | n
   const host = {
     app: {},
     settings: { language: 'en', aiEnabled: true, showComingSoon: options.comingSoon ?? false },
-    organizeTasks: () => new Set(['para-file', 'distill-cards', 'daily-review']),
+    organizeTasks: () => new Set(['para-file', 'distill-cards', 'daily-review', 'wiki-compile']),
     noteFocus: () => options.note === undefined ? { path: '00-Inbox/Idea.md', name: 'Idea', kind: 'capture' } : options.note,
     aiReady: () => options.ready ?? true,
     aiConnectionLabel: () => (options.ready ?? true) ? 'DeepSeek · deepseek-v4-pro' : null,
@@ -1318,14 +1318,19 @@ test('one-click tasks stay visible, gather their own context and wait for what t
   {
     const { host, calls } = panelHost({ note: null });
     const { root, panel } = mountPanel(host);
-    assert.deepEqual(names(root), ['Sort the inbox', 'Distill cards', 'Today\'s review']);
-    assert.deepEqual(tasks(root).map((button) => button.disabled), [false, true, false]);
+    assert.deepEqual(names(root), ['Sort the inbox', 'Distill cards', 'Today\'s review', 'Compile the topic wiki']);
+    assert.deepEqual(tasks(root).map((button) => button.disabled), [false, true, false, false]);
     assert.equal(tasks(root)[1]!.getAttribute('aria-label'), 'Distill cards · Open a Markdown note first');
     tasks(root)[0]!.dispatchEvent(new Event('click'));
     await flush();
     await flush();
     assert.deepEqual(calls[0], ['organize', 'para-file', null]);
-    assert.ok(names(root).length === 3, 'the buttons stay after a run');
+    assert.ok(names(root).length === 4, 'the buttons stay after a run');
+    tasks(root)[3]!.dispatchEvent(new Event('click'));
+    await flush();
+    await flush();
+    assert.deepEqual(calls.at(-1), ['organize', 'wiki-compile', null]);
+    assert.ok(texts(root).includes('Wiki compile'), 'a run with no note is headed by its task alone');
     panel.destroy();
   }
   // With text selected, distilling sends just that passage and its section.
@@ -1346,7 +1351,7 @@ test('one-click tasks stay visible, gather their own context and wait for what t
     assert.deepEqual(names(root), ['Sort the inbox', 'Distill cards', 'Today\'s review', 'Connect this card', 'Compile the topic wiki']);
     assert.ok(tasks(root).every((button) => button.disabled));
     assert.deepEqual(tasks(root).map((button) => button.getAttribute('aria-label')!.split(' · ')[1]),
-      ['Connect AI first', 'Connect AI first', 'Connect AI first', 'Coming soon', 'Coming soon']);
+      ['Connect AI first', 'Connect AI first', 'Connect AI first', 'Coming soon', 'Connect AI first']);
     panel.destroy();
   }
 });

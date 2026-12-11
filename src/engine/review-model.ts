@@ -1,6 +1,8 @@
 // Review list logic (docs/AI-ENGINE.md section 6), kept apart from the DOM so defaults and linkage are testable.
 
 import { appendLine, appendToSection, connectionLine } from './markdown-edit';
+import { readManagedBlock } from './managed-block';
+import { readWikiReceipt } from './wiki-receipt';
 import { closeSelection, defaultSelected, riskOf, type RiskTier } from './risk';
 import type { Change, Confidence, Proposal } from './types';
 import type { ChangeHint } from './registry';
@@ -67,16 +69,26 @@ export function selectionScale(changes: readonly Change[], selected: ReadonlySet
 
 export interface InsertionPreview {
   /** `section`: end of an existing section; `new-section`: a new section at the end; `end`: end of the note. */
-  position: 'section' | 'new-section' | 'end';
+  position: 'section' | 'new-section' | 'end' | 'managed-block';
   before: string[];
   added: string[];
   after: string[];
+  removed?: string[];
+  protected?: boolean;
 }
 
 const CONNECTION_ALIASES = ['connection', 'connections', '关联', '观点连接'];
 
 /** Where a body change lands in the current text and what it adds, without the change marker. */
 export function insertionPreview(change: Change, body: string, locale: 'zh-CN' | 'en'): InsertionPreview | null {
+  if (change.kind === 'update-managed-block') {
+    const block = readManagedBlock(body);
+    const lines = (content: string): string[] => content === '' ? [] : content.split(/\r?\n/u);
+    return {
+      position: 'managed-block', before: [], after: [], protected: !block?.intact,
+      removed: block ? lines(readWikiReceipt(block.content).content) : [], added: lines(readWikiReceipt(change.content).content)
+    };
+  }
   let result: { body: string; inserted: string };
   let position: InsertionPreview['position'];
   if (change.kind === 'add-task') {

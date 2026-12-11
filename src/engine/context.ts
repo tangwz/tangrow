@@ -165,6 +165,8 @@ export interface NoteRequest {
   send: SendMode;
   /** Heading for `send: 'section'`. */
   section?: string;
+  /** A task-owned section boundary, for example a Wiki managed block. */
+  extractSection?: (note: LoadedNote) => string | null;
   /** Character cap for `send: 'excerpt'`. */
   excerptChars?: number;
   /** The run cannot go ahead without this note: exclusion, absence or budget shortfall is an error. */
@@ -243,6 +245,8 @@ export interface ContextPreview {
   missing: string[];
   /** Notes the user unchecked in an earlier preview of this run. */
   omitted: Array<{ path: string; title: string; role: string }>;
+  /** Titles from a task catalogue. Their note paths and bodies are not sent. */
+  catalogueTitles?: string[];
   targets: Array<{ path: string; role: string }>;
   estimatedTokens: number;
   /** Tokens available for note data (limit minus reserved). */
@@ -295,7 +299,7 @@ function noteText(loaded: LoadedNote, request: NoteRequest): string {
     case 'full': return loaded.body.trim();
     case 'excerpt': return excerptOf(loaded.body, request.excerptChars);
     case 'section': {
-      const text = sectionText(loaded.body, request.section ?? '');
+      const text = request.extractSection ? request.extractSection(loaded) : sectionText(loaded.body, request.section ?? '');
       if (text === null) throw new ContextError('section-missing', { path: loaded.path });
       return text;
     }

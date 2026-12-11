@@ -4,6 +4,7 @@
 import { UNDO_WINDOW_MS } from './apply';
 import { readChangeSetRecord } from './record';
 import { readChange } from './validate';
+import { readWikiState, type WikiState } from './wiki-state';
 import type { ProviderUsage } from './providers/types';
 import { FOLLOW_UP_TASKS, type ChangeHint, type FollowUp } from './registry';
 import type { ChangeSetRecord, ContextSource, DropReason, DroppedChange, Proposal } from './types';
@@ -43,6 +44,7 @@ export interface EngineRuns {
   /** Monthly aggregate from earlier installs, with no per-run dimensions to recover. */
   usage: LegacyUsage | null;
   usageLedger: UsageRecord[];
+  wiki?: WikiState;
 }
 
 const DROP_REASONS: readonly DropReason[] = [
@@ -158,6 +160,7 @@ export function readEngineRuns(value: unknown, now: number): EngineRuns {
   }
   runs.usage = readLegacyUsage(value.usage);
   runs.usageLedger = readUsageLedger(value.usageLedger);
+  if (isRecord(value.wiki)) runs.wiki = readWikiState(value.wiki);
   return pruneRuns(runs, now);
 }
 
@@ -191,17 +194,22 @@ export function pruneRuns(runs: EngineRuns, now: number): EngineRuns {
 
 /**
  * Once a change set has finished, keep only what undo needs (section 7, step 4): bodies and properties of created
- * notes and rendered fragments of written items are dropped; undo matches revisions and the exact inserted text.
+ * notes, replacement wiki text and rendered fragments of written items are dropped.
  */
 export function compactRecord(record: ChangeSetRecord): ChangeSetRecord {
   if (!changeSetFinished(record)) return record;
-  // Only written notes lose their snapshot; a creation that paused keeps the confirmed (possibly edited) content.
-  const changes = record.changes.map((change) => change.kind === 'create-note' && record.items[change.id]?.status === 'done' ? { ...change, fields: {}, body: '' } : change);
+  const changes = record.changes.map((change) => {
+    const item = record.items[change.id];
+    if (item?.status !== 'done') return change;
+    if (change.kind === 'create-note') return { ...change, fields: {}, body: '' };
+    if (change.kind === 'update-managed-block' && item.managedRevision) return { ...change, content: '' };
+    return change;
+  });
   // Items that did not run keep their fixed content, so a retry writes exactly what was confirmed.
   const items = Object.fromEntries(Object.entries(record.items).map(([id, item]) => {
     if (item.status !== 'done') return [id, item];
-    const { fragment: _fragment, ...rest } = item;
-    return [id, rest];
+    const { fragment: _fragment, previousBlock, ...rest } = item;
+    return [id, { ...rest, ...(record.state !== 'undone' && previousBlock !== undefined ? { previousBlock } : {}) }];
   }));
   return { ...record, changes, items };
 }

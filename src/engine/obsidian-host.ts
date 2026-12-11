@@ -74,10 +74,14 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
   }
 
   async read(path: string): Promise<string | null> {
+    return (await this.readForWrite(path)).content;
+  }
+
+  async readForWrite(path: string): Promise<{ content: string | null; fromEditor: boolean }> {
     const file = this.file(path);
-    if (!file) return null;
+    if (!file) return { content: null, fromEditor: false };
     const state = await this.unsaved(file);
-    return state.view ? state.content : state.disk;
+    return state.view ? { content: state.content, fromEditor: true } : { content: state.disk, fromEditor: false };
   }
 
   async create(path: string, content: string): Promise<void> {

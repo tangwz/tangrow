@@ -8,6 +8,7 @@ import type { TangrowEngineReview as ReviewClass, EngineReviewHost } from '../sr
 import type { StoredChangeSet, StoredProposal } from '../src/engine/runs';
 import type { ApplySummary } from '../src/engine/apply';
 import type { UsageTotals } from '../src/engine/usage';
+import { formatManagedBlock } from '../src/engine/managed-block';
 
 interface Options { cls?: string; text?: string; attr?: Record<string, string> }
 
@@ -95,10 +96,11 @@ function proposal(): StoredProposal {
   };
 }
 
-function setup(canUse = true) {
+function setup(canUse = true, stored = proposal()) {
   const document = new FakeDocument();
   const root = new FakeElement('div', document);
-  let current: StoredProposal | undefined = proposal();
+  let current: StoredProposal | undefined = stored;
+  let note: string | null = null;
   const applied: Array<Set<string>> = [];
   const edits: unknown[] = [];
   const listeners = new Set<() => void>();
@@ -134,7 +136,7 @@ function setup(canUse = true) {
   };
   const host = {
     app: {}, settings: { language: 'en' as const }, engine, access: { canUse: () => canUse },
-    engineHost: { read: async () => null, split: (content: string) => ({ fields: null, body: content }) },
+    engineHost: { read: async () => note, split: (content: string) => ({ fields: { tangrow_kind: 'wiki' }, body: content }) },
     requireAccess: () => canUse,
     openNote: async () => {},
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); }
@@ -151,7 +153,7 @@ function setup(canUse = true) {
     monthly = month;
     notify();
   };
-  return { view, root, document, applied, detached: () => detached, edits, notify, setUsage };
+  return { view, root, document, applied, detached: () => detached, edits, notify, setUsage, setNote: (content: string) => { note = content; } };
 }
 
 function key(target: FakeElement, name: string, extra: Partial<KeyboardEvent> = {}): void {
@@ -186,6 +188,31 @@ test('the review shows scale, usage and groups, and checks by risk with dependen
   echo.dispatchEvent(new Event('change'));
   assert.deepEqual(boxes().map((box) => box.checked), [true, true, false]);
   assert.match(root.text, /Create 1 · modify 0/u);
+});
+
+test('wiki review refreshes the diff after a manual edit and protects the edited block', async () => {
+  const stored = proposal();
+  stored.proposal.taskId = 'wiki-compile';
+  stored.proposal.changes = [{ id: 'wiki', kind: 'update-managed-block', target: 'Resources/Wiki/Topic.md',
+    reason: '', sources: [], confidence: 'high', content: 'Proposed synthesis' }];
+  const { view, root, setNote, notify } = setup(true, stored);
+  const block = formatManagedBlock('Previous synthesis');
+  setNote(`# Topic\n\n${block}\n\nMy private note`);
+  await view.onOpen();
+  await settle();
+  const checkbox = () => root.querySelector('input.tangrow-engine-check')!;
+  assert.equal(checkbox().disabled, false);
+  assert.match(root.text, /− Previous synthesis \+ Proposed synthesis/u);
+  checkbox().checked = true;
+  checkbox().dispatchEvent(new Event('change'));
+  setNote(`# Topic\n\n${block.replace('Previous synthesis', 'Hand-edited synthesis')}\n\nMy private note`);
+  notify();
+  await settle();
+  assert.equal(checkbox().disabled, true);
+  assert.equal(checkbox().checked, false);
+  assert.match(root.text, /− Hand-edited synthesis \+ Proposed synthesis/u);
+  assert.doesNotMatch(root.text, /My private note/u);
+  assert.ok(root.querySelectorAll('button').some((button) => button.text === 'Resources/Wiki/Topic.md'));
 });
 
 test('keyboard: J/K move between items, E edits, Esc closes the view and keeps the proposal', async () => {

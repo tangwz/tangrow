@@ -1,9 +1,10 @@
 import { captureCreated } from './capture-data';
 import { hasValidSupportFolder } from './folders';
 import { dayKey, inFolder, recentDays } from './model';
-import { collectReportAreas, collectReportProjects, collectReportResources, findOrphanNotes, isClipRecord, reportCompletion, reportRecordStatus, reportJournalDay, reportStreak } from './report-metrics';
+import { collectReportAreas, collectReportProjects, collectReportResources, findOrphanNotes, isClipRecord, isReportResourceNote, reportCompletion, reportRecordStatus, reportJournalDay, reportStreak } from './report-metrics';
 import type { AggregateReportOptions, CompletionSummary, DailyTrend, ReportData, ReportRecord, ReportStatus } from './report-contract';
 import type { Settings } from './types';
+import { wikiFolderPath } from './wiki-path';
 
 export type { AggregateReportOptions, ReportData, ReportRecord } from './report-contract';
 
@@ -42,7 +43,8 @@ export function aggregateReport(records: readonly ReportRecord[], settings: Sett
   const folders = (options.folders ?? []).filter(included);
   const projects = collectReportProjects(notes, settings, folders, now);
   const areas = collectReportAreas(notes, settings.areaFolder, folders, now);
-  const resources = collectReportResources(notes, settings.resourcesFolder, folders, now);
+  const wikiFolder = wikiFolderPath(settings.resourcesFolder, settings.wikiFolder);
+  const resources = collectReportResources(notes, settings.resourcesFolder, folders, now, wikiFolder);
   const clips = notes.filter(isClipRecord);
   const clipPaths = new Set(clips.map((record) => record.path));
   const orphans = findOrphanNotes(notes, settings);
@@ -70,9 +72,10 @@ export function aggregateReport(records: readonly ReportRecord[], settings: Sett
 
   for (const record of notes) {
     const fields = record.frontmatter;
+    const resourceNote = isReportResourceNote(record, settings.resourcesFolder);
     if (inFolder(record.path, settings.projectFolder)) counts.projectNotes++;
     if (inFolder(record.path, settings.areaFolder)) counts.areaNotes++;
-    if (inFolder(record.path, settings.resourcesFolder)) counts.resourceNotes++;
+    if (resourceNote) counts.resourceNotes++;
     if (hasSource(fields?.source) || hasSource(fields?.tangrow_source)) counts.sourceNotes++;
     if (fields?.tangrow_kind === 'draft') counts.drafts++;
     counts.words += safeCount(record.wordCount);
@@ -83,7 +86,7 @@ export function aggregateReport(records: readonly ReportRecord[], settings: Sett
       if (trend) trend.notes++;
       if (gainDays.has(created)) {
         gains90.notes++;
-        if (inFolder(record.path, settings.resourcesFolder)) gains90.resourceNotes++;
+        if (resourceNote) gains90.resourceNotes++;
       }
       if (clipPaths.has(record.path)) {
         if (trend) trend.clips++;

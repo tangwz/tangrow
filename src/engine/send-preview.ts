@@ -76,9 +76,11 @@ export class SendPreviewModal extends Modal {
     })));
     section(t('Tasks taken from (only the task lines are sent)'), quoted.map((source) => ({ text: source.title, warn: !!source.suspicious, check: { path: source.path, checked: true, required: false } })));
     section(t('Left out by you'), preview.omitted.map((entry) => ({ text: entry.title, check: { path: entry.path, checked: false, required: false } })));
-    section(t('Sent by title only'), preview.titleOnly.map((entry) => ({ text: entry.title })));
+    section(t('Sent by title only'), [...preview.titleOnly.map((entry) => entry.title), ...preview.catalogueTitles ?? []].map((title) => ({ text: title })));
     section(t('Left out to fit the budget'), preview.trimmed.map((entry) => ({ text: entry.title })));
-    section(t('Write targets (path only)'), preview.targets.map((target) => ({ text: target.path })));
+    const isWikiLink = (role: string) => role === 'wiki-related' || role === 'wiki-citation';
+    section(t('Write targets (path only)'), preview.targets.filter((target) => !isWikiLink(target.role)).map((target) => ({ text: target.path })));
+    section(t('Link targets (path only)'), preview.targets.filter((target) => isWikiLink(target.role)).map((target) => ({ text: target.path })));
 
     new Setting(contentEl)
       .addButton((button) => button.setButtonText(t('Cancel')).onClick(() => this.finish(false)))

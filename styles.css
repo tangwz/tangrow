@@ -1120,9 +1120,12 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-composer .tangrow-ai-send { min-height: 28px; padding: 4px 10px; }
 .tangrow-ai-more-details > summary { cursor: pointer; font-size: var(--font-ui-smaller); color: var(--text-muted); }
 @container (max-width: 260px) {
-  .tangrow-ai-status > .tangrow-ai-usage { display: none; }
-  .tangrow-ai-status .tangrow-ai-records > span { display: none; }
-  .tangrow-ai-composer .tangrow-ai-send > span { display: none; }
+  /* Narrow sidebars keep this month's usage on its own line under the connection instead of hiding it. */
+  .tangrow-ai-status { flex-wrap: wrap; row-gap: 2px; }
+  .tangrow-ai-status > .tangrow-ai-connection-button { flex: 1 1 0; max-width: none; }
+  .tangrow-ai-status > .tangrow-ai-usage { order: 3; flex: 1 0 100%; padding-inline-start: 6px; }
+  .tangrow-ai-status .tangrow-ai-records > span:not(.tangrow-icon) { display: none; }
+  .tangrow-ai-composer .tangrow-ai-send > span:not(.tangrow-icon) { display: none; }
 }
 .tangrow-ai-guide { margin-top: 22px; padding-top: 4px; border-top: 1px solid var(--tangrow-line); }
 .tangrow-ai-guide > .tangrow-section-title { margin-top: 16px; }
@@ -2060,3 +2063,4 @@ button.tangrow-tag-tree-label {
 .tangrow-send-preview .tangrow-send-preview-check input:disabled {
   cursor: not-allowed;
 }
+.tangrow-wiki-assignments { overflow-wrap: anywhere; }

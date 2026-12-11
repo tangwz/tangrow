@@ -500,16 +500,30 @@ export class TangrowSidebar extends ItemView {
         this.mountCapture(this.pane, 'today');
         const content = this.pane.createDiv({ cls: 'tangrow-today-content' });
         let signature = '';
+        let wikiCount = 0;
+        let wikiScan = 0;
         this.refreshSection = (snapshot) => {
-          const today = new Date();
-          const projects = this.host.workbenchProjects();
-          const pending = snapshot.captures.filter((capture) => !capture.processed);
-          const activity = this.workbenchCards.todayActivity;
-          const next = JSON.stringify([snapshot.tasks, pending.length, pending.at(-1)?.created, snapshot.captures.length,
-            projects, today.toDateString(), this.taskDraft.saving, this.host.settings.language, this.host.settings.knowledgeEnabled, this.host.settings.showComingSoon, activity]);
-          if (next === signature) return;
-          signature = next;
-          this.preserveFocus(() => this.renderToday(header, content, snapshot, projects, today));
+          const request = ++wikiScan;
+          const render = () => {
+            const today = new Date();
+            const projects = this.host.workbenchProjects();
+            const pending = snapshot.captures.filter((capture) => !capture.processed);
+            const activity = this.workbenchCards.todayActivity;
+            const wiki = this.host.settings.aiEnabled ? { count: wikiCount, ...this.host.wikiStatus() } : null;
+            const next = JSON.stringify([snapshot.tasks, pending.length, pending.at(-1)?.created, snapshot.captures.length,
+              projects, today.toDateString(), this.taskDraft.saving, this.host.settings.language, this.host.settings.knowledgeEnabled,
+              this.host.settings.showComingSoon, activity, this.host.engine.pendingCount(), wiki]);
+            if (next === signature) return;
+            signature = next;
+            this.preserveFocus(() => this.renderToday(header, content, snapshot, projects, today, wiki));
+          };
+          render();
+          if (!this.host.settings.aiEnabled) return;
+          void this.host.wikiPendingCount().then((count) => {
+            if (request !== wikiScan || !content.isConnected || wikiCount === count) return;
+            wikiCount = count;
+            render();
+          }).catch((error) => console.error('Tangrow could not count materials for the Wiki', error));
         };
         break;
       }
@@ -719,7 +733,10 @@ export class TangrowSidebar extends ItemView {
     return control;
   }
 
-  private renderToday(header: HTMLElement, content: HTMLElement, state: Snapshot, projects: WorkbenchProject[], today: Date): void {
+  private renderToday(
+    header: HTMLElement, content: HTMLElement, state: Snapshot, projects: WorkbenchProject[], today: Date,
+    wiki: { count: number; running: boolean; tokens: number } | null
+  ): void {
     header.empty();
     content.empty();
     const language = this.host.settings.language;
@@ -782,6 +799,18 @@ export class TangrowSidebar extends ItemView {
     if (proposals) {
       row('Confirm', this.ui.t('Proposals to confirm · {count}', { count: this.ui.number(proposals) }),
         this.ui.t('Check, edit and apply what the organizing tasks suggest.'), () => { void this.host.openEngineReview().catch((error) => new Notice(describeError(this.host.settings.language, error))); });
+    }
+    if (wiki && (wiki.count || wiki.running || wiki.tokens)) {
+      const title = wiki.running ? this.ui.t('Pause Wiki compilation')
+        : wiki.count ? this.ui.t('{count} materials waiting for the Wiki', { count: this.ui.number(wiki.count) })
+          : this.ui.t('Compile Wiki');
+      const detail = wiki.running
+        ? this.ui.t('{count} materials waiting for the Wiki', { count: this.ui.number(wiki.count) })
+        : this.ui.t('Wiki usage · {tokens} tokens', { tokens: this.ui.number(wiki.tokens) });
+      row('Wiki', title, detail, () => {
+        if (wiki.running) this.host.stopWikiCompile();
+        else void this.host.runWikiCompile().catch((error) => new Notice(describeError(this.host.settings.language, error)));
+      });
     }
     this.renderTaskPreview(content, state, projects, today);
   }
