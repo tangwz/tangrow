@@ -392,9 +392,9 @@ test('a project folder without its own note takes no status from an ordinary chi
   const root = sampleVault();
   try {
     write(root, 'Projects/Garden/Meeting.md', '---\nstatus: done\n---\nNotes.\n');
-    const context = run(root, ['context']);
-    const garden = context.projects.find((project: { name: string }) => project.name === 'Garden');
-    assert.ok(garden, JSON.stringify(context.projects));
+    const projects = run(root, ['context']).projects as Array<{ name: string; status?: string }>;
+    const garden = projects.find((project) => project.name === 'Garden');
+    assert.ok(garden, JSON.stringify(projects));
     assert.equal(garden.status, undefined);
     assert.equal(run(root, ['add-task', '--id', 'g-1', '--text', 'Water the beds', '--project', 'Garden']).ok, true);
   } finally { rmSync(root, { recursive: true, force: true }); }
