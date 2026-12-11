@@ -2,7 +2,7 @@ import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TF
 import { baseDefinitions, setupReadme, managedFileTranslations } from './bases';
 import { Platform, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
-import { OWNER_BUILD } from './build-flags';
+import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
 import { TangrowSettings } from './settings/tab';
 import { OnboardingModal } from './onboarding';
@@ -27,6 +27,14 @@ import { obsidianTransport } from './engine/providers/obsidian-transport';
 import { validateEndpoint } from './engine/providers/openai-compatible';
 import { isProviderPresetId, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ProviderPresetId } from './engine/providers/presets';
 import type { Provider } from './engine/providers/types';
+import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
+import { EngineRuntime } from './engine/runtime';
+import type { EngineRuns } from './engine/runs';
+import { ENGINE_REVIEW_VIEW_TYPE, TangrowEngineReview } from './engine/review-view';
+import { createEchoTask, selectEchoContext } from './engine/tasks/dev-echo';
+import { ContextError } from './engine/context';
+import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
+import { SendPreviewModal } from './engine/send-preview';
 import { QuickAddModal } from './quick-add';
 import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
 import { parseTaskDisplay } from './task-display';
@@ -59,7 +67,7 @@ import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerSt
 
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
 
-interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; captureUriIds: CaptureUriId[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[] }
+interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; captureUriIds: CaptureUriId[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[]; engine: EngineRuns }
 interface PersistenceCoordinator { owner?: symbol; tail: Promise<void> }
 type WorkbenchCards = Awaited<ReturnType<SidebarHost['loadWorkbenchCards']>>;
 const PERSISTENCE_COORDINATOR = Symbol.for('tangrow.persistence-coordinator');
@@ -169,6 +177,22 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   /** Replaceable so tests never reach the network. */
   /** Creates the model provider for instant suggestions; replaced in tests. */
   providerFactory: (config: ProviderConfig) => Provider = (config) => createProvider(config, { transport: obsidianTransport });
+  /** Organizing engine host over the vault and open editors; also answers validation lookups. */
+  readonly engineHost = new ObsidianEngineHost(this.app, (record) => this.engine.saveRecord(record));
+  /** Organizing engine run records: pending proposals and change set credentials (docs/AI-ENGINE.md). */
+  readonly engine: EngineRuntime = new EngineRuntime({
+    host: this.engineHost,
+    persist: () => this.persistEngine(),
+    canUse: () => this.access?.canUse() ?? false,
+    device: () => this.engineDevice(),
+    now: () => Date.now(),
+    id: () => crypto.randomUUID(),
+    locale: () => this.settings.language,
+    notify: () => this.notify()
+  });
+  private engineDeviceId?: string;
+  /** Queryable knowledge index for context selection, rebuilt lazily from the metadata cache. */
+  readonly knowledge = new ObsidianKnowledgeIndex(this.app);
   private workflow: WorkflowRun | null = null;
   private workflowStarting = false;
   private workflowInterrupt?: Promise<void>;
@@ -190,6 +214,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
     }
     this.editingActivity = normalizeActivityState(stored?.activity);
+    this.engine.load(stored?.engine);
     if (!hasValidSupportFolder(this.settings)) {
       new Notice(this.t('The companion folder conflicts with a content folder. Update the folder settings before creating companion files.'));
     }
@@ -246,6 +271,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowSidebar(leaf, this));
     this.registerView(REPORT_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowReport(leaf, this));
     this.registerView(CAPTURE_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowCapture(leaf, this));
+    this.registerView(ENGINE_REVIEW_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowEngineReview(leaf, this));
     // Obsidian runs registered cleanups in reverse order before calling onunload.
     this.register(() => CapturePanel.flushPendingCompositions(this));
     if (stored?.version !== 5 || !hasHistory || JSON.stringify(stored.recentOpened) !== JSON.stringify(this.recentOpened)) {
@@ -291,8 +317,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       .on(CLAUDIAN_TURN_ENDED, (event) => { void this.finishWorkflow(event?.sessionId); }));
     this.registerEvent(this.app.workspace.on('window-open', (_workspaceWindow, win) => this.watchWindow(win)));
     if (typeof window !== 'undefined' && window.document) this.watchWindow(window);
-    this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
-    this.registerEvent(this.app.metadataCache.on('resolved', () => { this.reportSource.markLinksResolved(); refresh(); }));
+    this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.knowledge.invalidate(); this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
+    this.registerEvent(this.app.metadataCache.on('resolved', () => { this.knowledge.invalidate(); this.reportSource.markLinksResolved(); refresh(); }));
     this.registerEvent(this.app.vault.on('modify', (file) => {
       if (file instanceof TFile && file.extension === 'md') { this.invalidateNoteData(file.path); refresh(); }
     }));
@@ -333,6 +359,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }, 1000));
     this.app.workspace.onLayoutReady(() => {
       if (!this.alive) return;
+      // Interrupted change sets finish from their fixed content once the vault is indexed, whatever the access state.
+      void this.recoverEngine();
       this.bindNoteImmersionAction();
       this.applyWidths();
       if (!this.onboardingCompleted) this.openOnboarding(true);
@@ -372,6 +400,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.app.workspace.getLeavesOfType(VIEW_TYPE).forEach((leaf) => leaf.detach());
       this.app.workspace.getLeavesOfType(REPORT_VIEW_TYPE).forEach((leaf) => leaf.detach());
       this.app.workspace.getLeavesOfType(CAPTURE_VIEW_TYPE).forEach((leaf) => leaf.detach());
+      this.app.workspace.getLeavesOfType(ENGINE_REVIEW_VIEW_TYPE).forEach((leaf) => leaf.detach());
       void this.persist(true).catch((error) => console.error('Tangrow save failed', error));
       const pending = [...quickAddSettlements, ...this.inlineTaskSettlements];
       if (pending.length) {
@@ -425,13 +454,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return true;
       } });
     } else {
-      this.addCommand({ ...command, callback: () => { if (id === 'open-companion' || this.requireAccess()) callback?.(); } });
+      // Opening the companion or the proposal review stays available: the review hosts undo and results, which are always allowed.
+      this.addCommand({ ...command, callback: () => { if (id === 'open-companion' || id === 'open-engine-review' || this.requireAccess()) callback?.(); } });
     }
   }
 
   private registerCommands(): void {
     if (this.commandsRegistered) {
-      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note']) this.removeCommand(id);
+      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'engine-dev-echo']) this.removeCommand(id);
     }
     this.registerAccessCommand({ id: 'open-companion', name: this.t('Open companion'), callback: () => { void this.openSidebar({ reveal: true }).catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'quick-add', name: this.t('Quick add'), callback: () => this.openQuickAdd() });
@@ -466,6 +496,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!checking) void this.action('toggle-pin').catch((error) => new Notice(this.error(error)));
       return true;
     } });
+    this.registerAccessCommand({ id: 'open-engine-review', name: this.t('Open proposals to confirm'), callback: () => { void this.openEngineReview().catch((error) => new Notice(this.error(error))); } });
+    if (DEV_TASKS) {
+      this.registerAccessCommand({ id: 'engine-dev-echo', name: this.t('Run organizing echo test on current note'), checkCallback: (checking) => {
+        if (!this.activeMarkdown()) return false;
+        if (!checking) void this.runDevEcho().catch((error) => new Notice(this.error(error)));
+        return true;
+      } });
+    }
     this.commandsRegistered = true;
   }
 
@@ -738,7 +776,79 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return app[PERSISTENCE_COORDINATOR] ??= { tail: Promise.resolve() };
   }
   private persistenceSnapshot(): SavedData {
-    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()] });
+    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()], engine: this.engine.toJSON() });
+  }
+  /** Persists engine records; rejects unless this instance actually wrote them, so no file is touched unrecorded. */
+  private async persistEngine(): Promise<void> {
+    await this.persist();
+    if (!this.alive || this.persistenceCoordinator().owner !== this.persistenceOwner) throw new Error('Tangrow could not complete this action.');
+  }
+  /** Identifies this device for change set ownership; shared by every vault on the device. */
+  private engineDevice(): string {
+    if (this.engineDeviceId) return this.engineDeviceId;
+    const key = 'tangrow:engine-device:v1';
+    try {
+      const storage = window.localStorage;
+      let id = storage.getItem(key);
+      if (!id) { id = crypto.randomUUID(); storage.setItem(key, id); }
+      this.engineDeviceId = id;
+    } catch { this.engineDeviceId = 'local'; }
+    return this.engineDeviceId;
+  }
+  private async recoverEngine(): Promise<void> {
+    try {
+      const resumed = await this.engine.recover();
+      if (resumed.length && this.alive) new Notice(this.t('Finished {count} interrupted organizing changes.', { count: resumed.length }));
+    } catch (error) { if (this.alive) new Notice(this.error(error)); }
+  }
+  async openEngineReview(proposalId?: string): Promise<void> {
+    const workspace = this.app.workspace;
+    const existing = workspace.getLeavesOfType(ENGINE_REVIEW_VIEW_TYPE)[0];
+    const leaf = existing ?? workspace.getRightLeaf(false) ?? workspace.getLeaf('tab');
+    await leaf.setViewState({ type: ENGINE_REVIEW_VIEW_TYPE, active: true, state: proposalId ? { proposal: proposalId } : {} });
+    await workspace.revealLeaf(leaf);
+  }
+  /** Development-only echo task: one note in, one append to today's Journal out, through the full review flow. */
+  async runDevEcho(): Promise<void> {
+    if (!DEV_TASKS || !this.requireAccess()) return;
+    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    const note = this.activeMarkdown();
+    if (!note) throw new Error('Open a Markdown note first.');
+    const day = dayKey();
+    const journal = journalPath(this.settings, 'daily', day, (value, pattern) => dateTime(value).format(pattern));
+    let context: Awaited<ReturnType<typeof selectEchoContext>>;
+    try {
+      context = await selectEchoContext(this.engineHost, note.path, journal, () => {
+        const parts = splitNote(defaultJournal(journalInterval('daily', day)));
+        return { fields: parts.fields ?? {}, body: parts.body };
+      }, {
+        index: this.knowledge.ready(),
+        exclusions: {
+          supportFolder: this.settings.supportFolder, archiveFolder: this.settings.archiveFolder,
+          reportExcludedFolders: this.settings.reportExcludedFolders
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof ContextError)) throw error;
+      if (error.code === 'source-excluded') throw new Error('This note is excluded from AI features.');
+      if (error.code === 'over-budget') {
+        new Notice(this.t('The note data is too large for this run: about {needed} tokens, limit {available}.',
+          { needed: error.detail.needed ?? 0, available: error.detail.available ?? 0 }));
+        return;
+      }
+      throw error;
+    }
+    const config = this.aiProviderConfig();
+    const service = `${this.t(PROVIDER_PRESETS[this.settings.aiProvider].label)} · ${config.model}`;
+    // Section 9.1: nothing leaves the vault until the user has seen what goes where.
+    if (!await new SendPreviewModal(this.app, context.selection.preview, service, this.settings.language).ask()) return;
+    if (!this.alive || !this.requireAccess()) return;
+    const provider = this.providerFactory(config);
+    new Notice(this.t('Running the echo test…'));
+    const stored = await this.engine.run({ task: createEchoTask(context), plan: context.plan, provider, todayJournal: journal });
+    if (!this.alive) return;
+    if (!stored) { new Notice(this.t('The model suggested no changes.')); return; }
+    await this.openEngineReview(stored.proposal.id);
   }
   private persist(finalFlush = false, settle?: Promise<unknown>): Promise<void> {
     if (!this.alive && !finalFlush) return Promise.resolve();

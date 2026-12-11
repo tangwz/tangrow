@@ -81,7 +81,8 @@
 
 .tangrow-sidebar,
 .tangrow-capture-panel,
-.tangrow-capture-window {
+.tangrow-capture-window,
+.tangrow-engine-review {
   --tangrow-tint: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-primary));
   --tangrow-line: var(--background-modifier-border);
   --tangrow-radius: var(--radius-m);
@@ -1587,3 +1588,63 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
   border-top: 1px solid var(--background-modifier-border);
 }
 .tangrow-onboarding .tangrow-onboarding-footer > button { white-space: normal; }
+
+/* Organizing engine: proposal review (docs/AI-ENGINE.md section 6) */
+.tangrow-engine-review { container-type: inline-size; padding: 16px 14px; overflow-y: auto; font-size: var(--font-ui-small); }
+.tangrow-engine-title { margin: 0 0 10px; font-size: 15px; font-weight: 650; }
+.tangrow-engine-header > .tangrow-chips { margin-bottom: 10px; }
+.tangrow-engine-summary { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--tangrow-line); border-radius: var(--tangrow-radius); background: var(--tangrow-tint); }
+.tangrow-engine-scale { font-size: 14px; font-weight: 650; color: var(--text-normal); font-variant-numeric: tabular-nums; }
+.tangrow-engine-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--text-muted); font-size: 11px; min-width: 0; }
+.tangrow-engine-meta > span { overflow-wrap: anywhere; }
+.tangrow-engine-notice { display: flex; gap: 7px; align-items: flex-start; margin-top: 8px; padding: 8px 10px; border-radius: var(--tangrow-radius); border: 1px solid color-mix(in srgb, var(--text-warning) 40%, var(--tangrow-line)); background: color-mix(in srgb, var(--text-warning) 8%, var(--background-primary)); color: var(--text-normal); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.tangrow-engine-notice > .tangrow-icon { flex: none; color: var(--text-warning); }
+.tangrow-engine-group > [role="list"] { display: grid; gap: 8px; }
+.tangrow-engine-item { display: grid; gap: 5px; min-width: 0; padding: 9px 10px; border: 1px solid var(--tangrow-line); border-radius: var(--tangrow-radius); background: var(--background-primary); }
+.tangrow-engine-item.is-checked { border-color: color-mix(in srgb, var(--interactive-accent) 55%, var(--tangrow-line)); }
+.tangrow-engine-item:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--interactive-accent) 35%, transparent); }
+.tangrow-engine-item-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; min-width: 0; cursor: pointer; }
+.tangrow-engine-check { margin: 0; flex: none; }
+.tangrow-engine-kind { font-size: 12px; font-weight: 600; color: var(--text-normal); }
+.tangrow-engine-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.tangrow-engine-badge { padding: 0 6px; border-radius: 999px; font-size: 10px; line-height: 16px; white-space: nowrap; color: var(--text-muted); background: var(--background-modifier-hover); }
+.tangrow-engine-badge.is-high, .tangrow-engine-badge.is-warning { color: var(--text-warning); background: color-mix(in srgb, var(--text-warning) 12%, var(--background-primary)); }
+.tangrow-engine-badge.is-low { color: var(--text-success); background: color-mix(in srgb, var(--text-success) 12%, var(--background-primary)); }
+.tangrow-engine-target, .tangrow-engine-sources { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; font-size: 11px; }
+.tangrow-engine-target > .tangrow-muted, .tangrow-engine-sources > .tangrow-muted { margin: 0; }
+.tangrow-engine-path { min-width: 0; overflow-wrap: anywhere; font-family: var(--font-monospace); font-size: 11px; }
+.tangrow-engine-target > .tangrow-button, .tangrow-engine-sources > .tangrow-button { min-height: 0; padding: 0 2px; font-size: 11px; color: var(--text-accent); text-align: start; }
+.tangrow-engine-reason { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-normal); overflow-wrap: anywhere; }
+.tangrow-engine-needs, .tangrow-engine-where { font-size: 11px; color: var(--text-muted); }
+.tangrow-engine-diff { margin: 0; max-height: 220px; overflow: auto; padding: 6px 8px; border-radius: var(--radius-s); background: var(--background-secondary); font-family: var(--font-monospace); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.tangrow-engine-diff-context { color: var(--text-faint); }
+.tangrow-engine-diff-added { color: var(--text-success); }
+.tangrow-engine-editor { display: grid; gap: 6px; }
+.tangrow-engine-editor > input, .tangrow-engine-editor > textarea { width: 100%; min-width: 0; font-size: 12px; }
+.tangrow-engine-editor > textarea { resize: vertical; font-family: var(--font-text); line-height: 1.5; }
+.tangrow-engine-edit, .tangrow-engine-editor > .tangrow-button { justify-self: start; }
+.tangrow-engine-footer { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--tangrow-line); }
+.tangrow-engine-keys { font-size: 10px; margin: 6px 0 0; }
+.tangrow-engine-outcome { display: grid; gap: 6px; margin-bottom: 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--interactive-accent) 35%, var(--tangrow-line)); border-radius: var(--tangrow-radius); background: var(--tangrow-tint); overflow-wrap: anywhere; }
+.tangrow-engine-outcome > .tangrow-button { justify-self: start; }
+.tangrow-engine-outcome-list { margin: 0; padding-inline-start: 18px; font-size: 11px; }
+.tangrow-engine-section { margin-top: 18px; }
+.tangrow-engine-history { display: grid; gap: 6px; }
+.tangrow-engine-history-row { display: grid; gap: 2px; padding: 7px 0; border-bottom: 1px solid var(--tangrow-line); min-width: 0; }
+.tangrow-engine-history-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; font-size: 12px; }
+.tangrow-engine-history-heading > .tangrow-muted { margin: 0; font-size: 10px; }
+.tangrow-engine-history-detail { font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; }
+.tangrow-engine-undo { justify-self: start; }
+@container (max-width: 260px) {
+  .tangrow-engine-footer > .tangrow-button { flex: 1 1 100%; justify-content: center; }
+  .tangrow-engine-badges { flex-basis: 100%; }
+}
+
+/* Send preview before an organizing run (docs/AI-ENGINE.md section 9.1). */
+.tangrow-send-preview .tangrow-send-preview-list {
+  margin: 0 0 var(--size-4-3);
+  padding-inline-start: var(--size-4-5);
+}
+.tangrow-send-preview .tangrow-send-preview-warning {
+  color: var(--text-warning);
+}
