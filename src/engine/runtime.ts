@@ -2,11 +2,11 @@
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
 
 import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
-import { buildProposal, type TaskSpec } from './registry';
+import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
 import { leavesBlockOpen } from './markdown-edit';
 import { revisionOf } from './revision';
 import {
-  addUsage, compactRecord, emptyRuns, proposalExpired, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
+  addUsage, compactRecord, emptyRuns, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
   type EngineRuns, type StoredChangeSet, type StoredProposal
 } from './runs';
 import type { Provider } from './providers/types';
@@ -128,13 +128,20 @@ export class EngineRuntime {
       // Usage is the user's cost even if access lapsed during the request; the proposal is kept either way.
       addUsage(this.runs, result.usage, now);
       const proposal = buildProposal(input.task, result.json, input.plan, this.deps.host, { id: this.deps.id(), now: new Date(now).toISOString() });
+      let notes: ProposalNotes = {};
+      try { notes = scopeNotes(input.task.annotate?.(result.json, input.plan, proposal.changes) ?? {}, input.plan, proposal.changes); }
+      catch { notes = {}; }
+      // A change whose companion was rejected (a receipt without its task) goes too.
+      proposal.changes = pruneNeeds(proposal.changes, notes.hints);
       const stored: StoredProposal = {
         proposal, sources: clone([...input.plan.sources]), usage: result.usage,
-        ...(input.todayJournal ? { todayJournal: input.todayJournal } : {})
+        ...(input.todayJournal ? { todayJournal: input.todayJournal } : {}),
+        ...(notes.hints ? { hints: notes.hints } : {}), ...(notes.followUps ? { followUps: notes.followUps } : {})
       };
-      if (proposal.changes.length) this.runs.proposals.push(stored);
+      const open = proposalOpen(stored);
+      if (open) this.runs.proposals.push(stored);
       await this.deps.persist();
-      return proposal.changes.length ? clone(stored) : null;
+      return open ? clone(stored) : null;
     });
   }
 
@@ -146,7 +153,10 @@ export class EngineRuntime {
       if (!stored) throw new Error('This proposal is no longer available.');
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
       const now = this.deps.now();
-      const record = prepareChangeSet(clone(stored.proposal), selected, { id: this.deps.id(), now: new Date(now).toISOString(), locale: this.deps.locale() });
+      // Companions from hints become prerequisites in the fixed change set, so selection, execution, retry and
+      // recovery all keep a receipt from being written without its task.
+      const fixed = { ...clone(stored.proposal), changes: withNeeds(clone(stored.proposal.changes), stored.hints) };
+      const record = prepareChangeSet(fixed, selected, { id: this.deps.id(), now: new Date(now).toISOString(), locale: this.deps.locale() });
       // Sources edited since the context was read make their suggestions outdated: those items pause, the rest go ahead.
       // Source revisions travel in the record: the executor pauses items whose source changed, now and on recovery.
       const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record) };
@@ -237,6 +247,27 @@ export class EngineRuntime {
     if (next) this.runs.proposals[index] = next;
     else this.runs.proposals.splice(index, 1);
     await this.deps.persist();
+  }
+
+  /**
+   * Takes a follow-up out of its proposal once the user starts it (the proposal goes when nothing is left).
+   * Local data only, like dismissing. Returns the follow-up, or null when it is no longer there.
+   */
+  takeFollowUp(proposalId: string, path: string): Promise<FollowUp | null> {
+    return this.exclusive(async () => {
+      const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);
+      const stored = this.runs.proposals[index];
+      const followUp = stored?.followUps?.find((entry) => entry.path === path);
+      if (!stored || !followUp) return null;
+      const followUps = stored.followUps!.filter((entry) => entry !== followUp);
+      const { followUps: _old, ...rest } = stored;
+      const next: StoredProposal = { ...rest, ...(followUps.length ? { followUps } : {}) };
+      if (proposalOpen(next)) this.runs.proposals[index] = next;
+      else this.runs.proposals.splice(index, 1);
+      try { await this.deps.persist(); }
+      catch (error) { this.runs.proposals.splice(index, proposalOpen(next) ? 1 : 0, stored); throw error; }
+      return clone(followUp);
+    });
   }
 
   dismiss(proposalId: string): Promise<void> {

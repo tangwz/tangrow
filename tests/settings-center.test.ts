@@ -243,7 +243,8 @@ test('every existing preference and maintenance action renders once in its assig
     byText('Back to settings').click();
   }
   // Per-service models and fallback keys are edited through the aiModel and aiApiKey rows of the selected service.
-  const expectedSettings = Object.keys(DEFAULT_SETTINGS).filter((key) => !['journalFormat', 'journalFormats', 'journalTemplates', 'habits', 'aiProviderModels', 'aiProviderKeys'].includes(key));
+  // enginePreviewedTasks is a record of shown previews, not a preference.
+  const expectedSettings = Object.keys(DEFAULT_SETTINGS).filter((key) => !['journalFormat', 'journalFormats', 'journalTemplates', 'habits', 'aiProviderModels', 'aiProviderKeys', 'enginePreviewedTasks'].includes(key));
   const periodic = ['daily', 'weekly', 'monthly', 'quarterly', 'yearly'].flatMap((period) => [`format-${period}`, `template-${period}`]);
   for (const id of [...expectedSettings, ...periodic, 'setup', 'migration', 'agentGuide']) {
     assert.equal(rendered.filter((entry) => entry === id).length, 1, id);

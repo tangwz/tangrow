@@ -4,6 +4,12 @@ import type { Change, ContextPlan } from './types';
 
 export type RiskTier = 'low' | 'medium' | 'high';
 
+/**
+ * Capture receipt lists: merging a result link into them only adds an entry (undo removes it again), the same
+ * bookkeeping manual capture processing does, so they rank with `mark-processed` instead of other property writes.
+ */
+export const RECEIPT_KEYS: readonly string[] = ['tangrow_capture_results', 'tangrow_capture_task_results'];
+
 export interface RiskContext {
   /** Path of today's Journal, if any; appends there count as low risk. */
   todayJournal?: string;
@@ -20,7 +26,8 @@ export function riskOf(change: Change, context: RiskContext = {}): RiskTier {
     case 'mark-processed':
       return 'medium';
     case 'set-property':
-      return change.dependsOn ? 'low' : 'high';
+      if (change.dependsOn) return 'low';
+      return change.merge && RECEIPT_KEYS.includes(change.key) ? 'medium' : 'high';
     case 'update-managed-block':
       return 'high';
   }

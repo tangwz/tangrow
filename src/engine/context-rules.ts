@@ -85,6 +85,11 @@ export interface ParaDestination {
   notePath: string | null;
   /** Optional one-line description supplied by the host. */
   description?: string;
+  /**
+   * A standalone area note (an area that is a single note, not a folder): a new note filed here sits next to
+   * it and must carry `tangrow_area_member` linking it, or it would read as another area (PARA 4.2).
+   */
+  areaMember?: boolean;
 }
 
 export interface ParaFileInput {

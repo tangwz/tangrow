@@ -1648,3 +1648,12 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-send-preview .tangrow-send-preview-warning {
   color: var(--text-warning);
 }
+.tangrow-send-preview .tangrow-send-preview-check {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--size-4-2);
+  overflow-wrap: anywhere;
+}
+.tangrow-send-preview .tangrow-send-preview-check input:disabled {
+  cursor: not-allowed;
+}
