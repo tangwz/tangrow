@@ -276,3 +276,30 @@ test('usage errors explain the missing id and the vault', () => {
     assert.equal(run(root, ['config'], undefined, { TANGROW_VAULT: join(root, 'missing') }).code, 'no_vault');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('concurrent runs with the same message id write one capture and one project', async () => {
+  const root = sampleVault();
+  try {
+    const runAsync = (args: string[]) => new Promise<Result>((resolve, reject) => {
+      const child = spawn(process.execPath, [SCRIPT, ...args], {
+        env: { PATH: process.env.PATH ?? '', TANGROW_VAULT: root, TANGROW_TZ: 'Asia/Shanghai', TANGROW_NOW: NOW }
+      });
+      let out = '';
+      child.stdout.on('data', (chunk) => { out += chunk; });
+      child.on('error', reject);
+      child.on('close', () => { try { resolve(JSON.parse(out) as Result); } catch (error) { reject(error); } });
+    });
+    // An agent that times out and retries while the first run is still writing sends the same id again.
+    const captures = await Promise.all(Array.from({ length: 6 }, () => runAsync(['capture', '--id', 'tg-1-retry', '--text', '同一条消息'])));
+    assert.ok(captures.every((result) => result.ok), JSON.stringify(captures));
+    assert.equal(captures.filter((result) => result.created === true).length, 1, JSON.stringify(captures));
+    assert.equal(new Set(captures.map((result) => result.path)).size, 1);
+    assert.equal(readdirSync(join(root, 'Inbox')).filter((name) => name.endsWith('.md')).length, 1);
+
+    const projects = await Promise.all(Array.from({ length: 4 }, () => runAsync(['new-project', '--id', 'tg-2-retry', '--name', 'Garden'])));
+    assert.ok(projects.every((result) => result.ok), JSON.stringify(projects));
+    assert.equal(projects.filter((result) => result.created === true).length, 1, JSON.stringify(projects));
+    assert.ok(projects.every((result) => result.path === 'Projects/Garden/Garden.md'));
+    assert.ok(!readdirSync(root).some((name) => name.includes('tangrow-lock')));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

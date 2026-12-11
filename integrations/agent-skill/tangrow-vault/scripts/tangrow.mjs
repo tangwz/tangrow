@@ -466,6 +466,20 @@ async function withLock(target, work) {
 }
 
 /**
+ * Runs `work` while holding a lock for one message id, so a retry that starts while the first run is still
+ * writing waits, then finds the first run's note instead of writing a second one. The lock is a hidden file
+ * at the vault root; the file list is read again inside the lock so the waiting run sees the new note.
+ */
+async function withIdLock(vault, id, work) {
+  const held = await withLock(path.join(vault.real, `tangrow-agent-${uuidv5(`id:${id}`)}`), () => {
+    vault.files = null;
+    return work();
+  });
+  if (!held) throw new Failure('busy', `Another run is still writing message ${id}. Try again in a moment.`);
+  return held.value;
+}
+
+/**
  * Appends to an existing note without touching what is already there. The note is re-read just
  * before the swap; if it changed in the meantime (Obsidian or a sync client wrote to it), the
  * append starts over. A temporary dot file keeps Obsidian from indexing the half-written copy.
@@ -562,13 +576,16 @@ const COMMANDS = {
     const ctx = await context(options, env);
     const { vault, settings } = ctx;
     const folder = await writableFolder(vault, settings, settings.inboxFolder, 'inbox');
-    const existing = await existingFor(vault, id, 'capture');
-    if (existing) return { created: false, kind: 'capture', path: existing.path };
-    const time = zoned(ctx.now, ctx.timeZone);
-    const title = `${settings.language === 'en' ? 'Capture' : '速记'} ${time.stamp}`;
-    const content = noteContent(title, body, { tangrow_kind: 'capture', created: time.iso, tangrow_via: ctx.via, tangrow_external_id: id });
-    if (options['dry-run']) return { created: false, dryRun: true, kind: 'capture', path: await plannedPath(vault, folder, title) };
-    return { created: true, kind: 'capture', path: await createExclusive(vault, folder, title, content) };
+    const write = async () => {
+      const existing = await existingFor(vault, id, 'capture');
+      if (existing) return { created: false, kind: 'capture', path: existing.path };
+      const time = zoned(ctx.now, ctx.timeZone);
+      const title = `${settings.language === 'en' ? 'Capture' : '速记'} ${time.stamp}`;
+      const content = noteContent(title, body, { tangrow_kind: 'capture', created: time.iso, tangrow_via: ctx.via, tangrow_external_id: id });
+      if (options['dry-run']) return { created: false, dryRun: true, kind: 'capture', path: await plannedPath(vault, folder, title) };
+      return { created: true, kind: 'capture', path: await createExclusive(vault, folder, title, content) };
+    };
+    return options['dry-run'] ? write() : withIdLock(vault, id, write);
   },
 
   async 'add-task'(options, env) {
@@ -604,34 +621,37 @@ const COMMANDS = {
     const ctx = await context(options, env);
     const { vault, settings } = ctx;
     const root = await writableFolder(vault, settings, settings.projectFolder, 'project');
-    const existing = await existingFor(vault, id, 'project');
-    if (existing) return { created: false, kind: 'project', path: existing.path };
-    const folder = `${root}/${name}`;
-    await assertWritable(vault, settings, folder, 'That project folder would be inside the archive, companion or a hidden folder.');
-    // An empty folder is what an interrupted earlier attempt leaves behind; anything else is a real project.
-    const reuse = await emptyFolder(await vault.abs(folder));
-    if (!reuse && await exists(await vault.abs(folder))) throw new Failure('project_exists', `A project folder named ${name} already exists. Link to it instead of creating it again.`, { path: folder });
-    const area = options.area ? await resolveEntity(vault, settings, 'area', options.area) : null;
-    const time = zoned(ctx.now, ctx.timeZone);
-    const file = `${folder}/${name}.md`;
-    const fields = {
-      tangrow_kind: 'project',
-      tangrow_status: 'open',
-      created: time.iso,
-      tangrow_project_type: type,
-      tangrow_area: area ? `[[${await vault.linkText(area.note)}]]` : undefined,
-      tangrow_via: ctx.via,
-      tangrow_external_id: id
+    const write = async () => {
+      const existing = await existingFor(vault, id, 'project');
+      if (existing) return { created: false, kind: 'project', path: existing.path };
+      const folder = `${root}/${name}`;
+      await assertWritable(vault, settings, folder, 'That project folder would be inside the archive, companion or a hidden folder.');
+      // An empty folder is what an interrupted earlier attempt leaves behind; anything else is a real project.
+      const reuse = await emptyFolder(await vault.abs(folder));
+      if (!reuse && await exists(await vault.abs(folder))) throw new Failure('project_exists', `A project folder named ${name} already exists. Link to it instead of creating it again.`, { path: folder });
+      const area = options.area ? await resolveEntity(vault, settings, 'area', options.area) : null;
+      const time = zoned(ctx.now, ctx.timeZone);
+      const file = `${folder}/${name}.md`;
+      const fields = {
+        tangrow_kind: 'project',
+        tangrow_status: 'open',
+        created: time.iso,
+        tangrow_project_type: type,
+        tangrow_area: area ? `[[${await vault.linkText(area.note)}]]` : undefined,
+        tangrow_via: ctx.via,
+        tangrow_external_id: id
+      };
+      if (options['dry-run']) return { created: false, dryRun: true, kind: 'project', path: file };
+      await fs.mkdir(await vault.abs(root), { recursive: true });
+      try { if (!reuse) await fs.mkdir(await vault.abs(folder)); }
+      catch (error) {
+        if (error.code === 'EEXIST') throw new Failure('project_exists', `A project folder named ${name} already exists. Link to it instead of creating it again.`, { path: folder });
+        throw error;
+      }
+      await fs.writeFile(await vault.abs(file), noteContent(name, body, fields), { flag: 'wx' });
+      return { created: true, kind: 'project', path: file, ...(area ? { area: area.note } : {}) };
     };
-    if (options['dry-run']) return { created: false, dryRun: true, kind: 'project', path: file };
-    await fs.mkdir(await vault.abs(root), { recursive: true });
-    try { if (!reuse) await fs.mkdir(await vault.abs(folder)); }
-    catch (error) {
-      if (error.code === 'EEXIST') throw new Failure('project_exists', `A project folder named ${name} already exists. Link to it instead of creating it again.`, { path: folder });
-      throw error;
-    }
-    await fs.writeFile(await vault.abs(file), noteContent(name, body, fields), { flag: 'wx' });
-    return { created: true, kind: 'project', path: file, ...(area ? { area: area.note } : {}) };
+    return options['dry-run'] ? write() : withIdLock(vault, id, write);
   }
 };
 
