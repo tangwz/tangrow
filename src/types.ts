@@ -9,6 +9,9 @@ import type { AgentId } from './engine/providers/agent-ids';
 import type { ModelTier, ProviderPresetId } from './engine/providers/presets';
 import type { DraftSubmission, RecoveryDraft, RecoveryLabel } from './draft-submissions';
 import type { AgentStatus, WorkflowId, WorkflowRun } from './claudian';
+import type { TagNode } from './tag-index';
+import type { TaskEdit, TaskEditResult, TaskLineRef } from './task-edit';
+import type { TaskItem, TaskOwner } from './task-lists';
 
 export type Locale = 'zh-CN' | 'en';
 export type Section = 'tools' | 'capture' | 'pins' | 'studio' | 'focus' | 'habits' | 'ai';
@@ -53,6 +56,8 @@ export interface Settings extends ReportPreferences {
   aiCustomBaseUrl: string;
   showComingSoon: boolean;
   prepareDailyReview: boolean;
+  /** Tag (without #) that sends a task to Later. Only recognition depends on it; tasks are never rewritten. */
+  laterTag: string;
   /** Skip the send preview for tasks whose preview was shown once (docs/AI-ENGINE.md 9.1). */
   engineTrustedRuns: boolean;
   /** Organizing tasks whose send preview has been shown and confirmed at least once. */
@@ -98,6 +103,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiCustomBaseUrl: '',
   showComingSoon: true,
   prepareDailyReview: false,
+  laterTag: '以后',
   engineTrustedRuns: false,
   enginePreviewedTasks: [],
   aiExcludedFolders: [],
@@ -115,7 +121,7 @@ export interface WritingSaveOrigin {
   editor: HTMLTextAreaElement;
 }
 export interface NoteSummary { path: string; name: string; folder: string; modified: number; kind?: string; status?: string }
-export interface CaptureSummary extends NoteSummary { created: number; processed?: boolean; processing?: boolean }
+export interface CaptureSummary extends NoteSummary { created: number; processed?: boolean; processing?: boolean; tags?: string[] }
 export interface CaptureFilingDestination { kind: 'area' | 'resource'; path: string }
 export type CaptureRequest =
   | { action: 'note'; title: string; projectPath?: string; destination?: CaptureFilingDestination }
@@ -124,7 +130,7 @@ export type CaptureRequest =
   | { action: 'done' }
   | { action: 'pending' }
   | { action: 'resume' };
-export interface TaskSummary { path: string; line: number; text: string; done: boolean; labelPending?: true }
+export interface TaskSummary { path: string; line: number; text: string; done: boolean; labelPending?: true; /** Checkbox character, when indexed. */ status?: string }
 export interface FocusSession {
   id: string;
   startedAt: number;
@@ -132,6 +138,18 @@ export interface FocusSession {
   remainingMs: number;
   endsAt: number | null;
   filePath: string | null;
+}
+/** Interface preferences kept in data.json, never in notes. Keys are lowercase full tags. */
+export interface TagPreferences { pinned: string[]; expanded: string[]; collapsed: boolean }
+export interface TaskViewState { list: string; collapsed: string[] }
+export interface TaskViewArea extends TaskOwner { projects: TaskOwner[] }
+export interface TaskViewData {
+  items: TaskItem[];
+  areas: TaskViewArea[];
+  /** Open projects that serve no area. */
+  projects: TaskOwner[];
+  /** Tasks whose text is still being read. */
+  pending: number;
 }
 export interface HabitSummary extends Habit { completedToday: boolean; streak: number; days: boolean[] }
 export interface Snapshot {
@@ -190,6 +208,16 @@ export interface SidebarHost {
   addTask(text: string, options?: { due?: string; target?: 'overview' | 'daily' }): Promise<string>;
   addProjectTask(projectNotePath: string, title: string): Promise<void>;
   completeTask(path: string, line: number, expectedLabel?: string): Promise<void>;
+  taskViewData(): TaskViewData;
+  editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<TaskEditResult>;
+  openTasks(options?: { tag?: string }): Promise<void>;
+  /** Tags of capture notes (`captures`) or of all included notes (`all`). */
+  tagTree(scope: 'captures' | 'all'): TagNode[];
+  tagPreferences(): TagPreferences;
+  updateTagPreferences(patch: Partial<TagPreferences>): void;
+  loadTaskViewState(): TaskViewState;
+  saveTaskViewState(state: TaskViewState): void;
+  searchTag(tag: string): Promise<void>;
   openQuickAdd(kind?: QuickKind, text?: string): void;
   openCardFromCapture(path: string, beforeOpen?: () => boolean): Promise<boolean>;
   openNewHub(): void;

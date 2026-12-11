@@ -4314,7 +4314,7 @@ test('every registered command and editor menu item has a purchase-scope classif
       'open-daily-note', 'open-weekly-note', 'open-monthly-note', 'open-quarterly-note', 'open-yearly-note', 'engine-dev-echo'
     ];
     // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
-    assert.deepEqual([...commands.keys()].sort(), [...restricted, 'open-companion', 'open-engine-review', 'toggle-note-immersion'].sort());
+    assert.deepEqual([...commands.keys()].sort(), [...restricted, 'open-companion', 'open-engine-review', 'open-tasks', 'toggle-note-immersion'].sort());
     // Note commands are only offered with an open note, locked or not.
     const open = new harness.MarkdownView();
     open.file = app.vault.seedFile('Open note.md', '# Open note\n');
@@ -4345,6 +4345,13 @@ test('every registered command and editor menu item has a purchase-scope classif
     assert.ok(exited);
     commands.get('open-companion')!.callback!();
     assert.equal(opened, ribbons + 1);
+    // The task view opens read-only without activation, so its command never prompts.
+    let tasksOpened = 0;
+    Object.assign(plugin, { openTasks: async () => { tasksOpened++; } });
+    const beforeTasks = shown;
+    commands.get('open-tasks')!.callback!();
+    assert.equal(tasksOpened, 1);
+    assert.equal(shown, beforeTasks);
     const prompts = shown;
     commands.get('open-engine-review')!.callback!();
     assert.equal(reviews, 1);
