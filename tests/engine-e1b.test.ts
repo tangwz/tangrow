@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ContextLoader, type ContextReader } from '../src/engine/context';
+import { ContextError, ContextLoader, type ContextReader } from '../src/engine/context';
 import { dailyReviewContext, distillCardsContext, paraFileContext, type DailyReviewInput, type ParaDestination } from '../src/engine/context-rules';
 import { KnowledgeIndex, type NoteSnapshot } from '../src/engine/knowledge-query';
 import { buildProposal, scopeNotes, type TaskSpec } from '../src/engine/registry';
@@ -127,6 +127,25 @@ test('due tasks from excluded folders or opted-out notes are not sent', async ()
     loader: new ContextLoader(vault), index: index(vault), exclusions: { ...EXCLUSIONS, aiExcludedFolders: ['Private'] }, budget: BUDGET
   });
   assert.equal(selection.blocks[0]!.text, '- [overdue 2026-12-08] Send the flyers (in 10-Life/Tasks.md)');
+  // Unchecking a note in the send preview also leaves out its tasks.
+  const journalTask = { text: 'Call the printer', due: '2026-12-09', overdue: false, path: JOURNAL };
+  const unchecked = await dailyReviewContext(input({ tasks: [...tasks, journalTask] }), {
+    loader: new ContextLoader(vault), index: index(vault), exclusions: EXCLUSIONS, budget: BUDGET, omit: new Set([JOURNAL])
+  });
+  assert.ok(!unchecked.notes.some((note) => note.path === JOURNAL));
+  assert.doesNotMatch(unchecked.blocks[0]!.text, /Call the printer/u);
+});
+
+test('due tasks alone are enough for a daily review; a day without notes or due tasks is empty', async () => {
+  const vault = files(false);
+  const quiet = { journal: { path: JOURNAL, exists: false }, yesterday: null, newCaptures: [], pendingCaptures: [], reviewCards: [], recentCards: [] };
+  const { selection, task } = await review(vault, quiet, { fields: {}, body: '' });
+  assert.deepEqual(selection.notes, []);
+  assert.match(selection.blocks[0]!.text, /Send the flyers/u);
+  const proposal = buildProposal(task as TaskSpec, { review: '- 先把传单寄出去。', reason: '', confidence: 'medium', nextSteps: [] }, selection.plan, vault, { id: 'p', now: NOW });
+  assert.deepEqual(proposal.dropped, []);
+  assert.deepEqual(proposal.changes.map((change) => change.kind), ['create-note', 'append-section']);
+  await assert.rejects(review(vault, { ...quiet, tasks: [] }), (error: unknown) => error instanceof ContextError && error.code === 'empty');
 });
 
 test('the review becomes one low-risk append under a fixed heading, with links kept to context notes and no headings', async () => {
@@ -157,6 +176,17 @@ test('a missing journal is created first, from the template the host passes, and
   const [journal, append] = proposal.changes;
   assert.deepEqual([journal?.kind, journal?.target, (journal as CreateNoteChange).fields], ['create-note', JOURNAL, { journal: 'Daily' }]);
   assert.deepEqual(append!.requires, [journal!.id]);
+});
+
+test('links from the user\'s Journal template are kept; links the model writes are still checked', async () => {
+  const vault = files(false);
+  const template = { fields: { up: '[[Areas]]' }, body: '# 2026-12-09\n\nSee [[Projects]] and [weekly](Reviews/Weekly.md).\n' };
+  const { selection, task } = await review(vault, { journal: { path: JOURNAL, exists: false } }, template);
+  const proposal = buildProposal(task as TaskSpec, { review: '- 回看 [[Projects]]，再看 [[Nowhere]]。', reason: '', confidence: 'medium', nextSteps: [] }, selection.plan, vault, { id: 'p', now: NOW });
+  assert.deepEqual(proposal.changes.map((change) => change.kind), ['create-note', 'append-section']);
+  assert.equal((proposal.changes[0] as CreateNoteChange).body, template.body);
+  // The model's own links to notes outside the context are not trusted because the template has them.
+  assert.ok(!(proposal.changes[1] as { text: string }).text.includes('[[Nowhere]]'));
 });
 
 test('next steps only distill material and only file pending captures; they survive a reload', async () => {

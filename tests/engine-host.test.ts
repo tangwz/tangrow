@@ -538,6 +538,9 @@ test('edited new notes are applied as edited; renames are refused when other cha
   await assert.rejects(runtime.edit(stored.proposal.id, 'journal', { title: 'Renamed' }), /depend on this note/u);
   await runtime.edit(stored.proposal.id, 'journal', { body: '# My day\n' });
   await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: '   ' }), /Enter some text/u);
+  // A saved proposal is read back with the same block check, so an unfinished fence would lose the change on reload.
+  await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: 'Draft\n```js\nconst a = 1;' }), /Close the code block/u);
+  await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: 'Draft <!-- note' }), /Close the code block/u);
   const result = await runtime.apply(stored.proposal.id, new Set(['journal', 'echo']));
   assert.deepEqual(result.summary.done, ['journal', 'echo']);
   const journal = app.vault.getAbstractFileByPath(JOURNAL) as MockFile;

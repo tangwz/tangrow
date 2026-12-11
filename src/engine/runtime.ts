@@ -3,6 +3,7 @@
 
 import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
 import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type EnginePrompt, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
+import { leavesBlockOpen } from './markdown-edit';
 import { revisionOf } from './revision';
 import {
   compactRecord, emptyRuns, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
@@ -409,6 +410,8 @@ export class EngineRuntime {
       } else if ((change.kind === 'append-section' || change.kind === 'add-task') && patch.text !== undefined) {
         const text = change.kind === 'add-task' ? patch.text.replace(/\s+/gu, ' ').trim() : patch.text;
         if (!text.trim()) throw new Error('Enter some text first.');
+        // Saved proposals are read back with the same check, so an open block would drop the change on reload.
+        if (leavesBlockOpen(text)) throw new Error('Close the code block or comment first.');
         change.text = text;
       } else throw new Error('This change cannot be edited.');
     } catch (error) { return Promise.reject(error); }

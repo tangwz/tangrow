@@ -204,7 +204,7 @@ const TASK_BLOCK_LIMIT = 30;
 /**
  * Today's and yesterday's Journal in full, today's captures in full, other pending captures, the review queue and
  * recent unconnected cards as excerpts, and due tasks as a data block. Nothing is required: the budget trims by
- * priority, and an empty day is reported as `empty`.
+ * priority, due tasks alone are enough to review, and a day with neither notes nor due tasks is reported as `empty`.
  */
 export async function dailyReviewContext(input: DailyReviewInput, deps: ContextDeps): Promise<ContextSelection> {
   const journal = normalizePath(input.journal.path);
@@ -216,10 +216,11 @@ export async function dailyReviewContext(input: DailyReviewInput, deps: ContextD
   input.pendingCaptures.slice(0, limit).forEach((path, rank) => notes.push({ path, role: 'pending-capture', priority: 60 - rank * 0.01, send: 'excerpt', excerptChars: 300 }));
   input.reviewCards.forEach((path, rank) => notes.push({ path, role: 'review-card', priority: 55 - rank * 0.01, send: 'excerpt', excerptChars: 300 }));
   input.recentCards.forEach((path, rank) => notes.push({ path, role: 'unconnected-card', priority: 50 - rank * 0.01, send: 'excerpt', excerptChars: 200 }));
-  // Task lines carry note text, so the notes they come from follow the same exclusions as notes sent whole.
+  // Task lines carry note text, so the notes they come from follow the same exclusions as notes sent whole,
+  // and a note the user unchecked in the send preview sends none of its tasks either.
   const allowed = new Map<string, boolean>();
   for (const path of new Set(input.tasks.map((task) => normalizePath(task.path)))) {
-    const excluded = folderExclusion(path, deps.exclusions) !== null
+    const excluded = deps.omit?.has(path) || folderExclusion(path, deps.exclusions) !== null
       || optedOut(deps.index.get(path)?.fields) || optedOut((await deps.loader.load(path)).fields);
     allowed.set(path, !excluded);
   }
@@ -234,6 +235,7 @@ export async function dailyReviewContext(input: DailyReviewInput, deps: ContextD
     createFolders: !input.journal.exists && folder ? [folder] : [],
     notes,
     targets: input.journal.exists ? [{ path: journal, role: 'today-journal' }] : [],
+    blocksSuffice: true,
     blocks: tasks.length ? [{ id: 'tasks', label: 'Open tasks due today or overdue', text: `${tasks.join('\n')}${due.length > tasks.length ? `\n- … ${due.length - tasks.length} more` : ''}` }] : []
   }, deps);
 }

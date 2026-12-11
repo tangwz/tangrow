@@ -26,6 +26,7 @@
   "Echo test": "回声测试",
   "Edit": "编辑",
   "Enter some text first.": "请先输入内容。",
+  "Close the code block or comment first.": "请先闭合代码块或注释。",
   "Finished {count} interrupted organizing changes.": "已续完 {count} 个中断的整理变更。",
   "High confidence": "置信度高",
   "High risk": "高风险",
