@@ -400,6 +400,34 @@ test('a project folder without its own note takes no status from an ordinary chi
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('a project root that is a link inside the vault still finds its projects and their notes', () => {
+  const root = sampleVault();
+  try {
+    rmSync(join(root, 'Projects'), { recursive: true, force: true });
+    mkdirSync(join(root, 'StoredProjects', 'Garden'), { recursive: true });
+    write(root, 'StoredProjects/Garden/Garden.md', '---\ntangrow_kind: project\n---\nBeds.\n');
+    symlinkSync(join(root, 'StoredProjects'), join(root, 'Projects'));
+    const projects = run(root, ['context']).projects as Array<{ name: string; note: string | null }>;
+    assert.deepEqual(projects.find((project) => project.name === 'Garden')?.note, 'Projects/Garden/Garden.md');
+    assert.equal(run(root, ['add-task', '--id', 'sp-1', '--text', 'Water the beds', '--project', 'Garden']).ok, true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('project type and area come from whichever of the project\'s own notes sets them', () => {
+  const root = sampleVault();
+  try {
+    write(root, 'Projects/Book/Book.md', '---\ntangrow_kind: project\n---\nChapters.\n');
+    write(root, 'Projects/Book/README.md', '---\ntangrow_project_type: Writing\ntangrow_area: "[[Areas/Work]]"\n---\n');
+    write(root, 'Projects/Essay/Essay.md', '---\ntangrow_kind: project\ntangrow_project_type:\n---\n');
+    write(root, 'Projects/Essay/README.md', '---\ntangrow_project_type: Writing\n---\n');
+    const projects = run(root, ['context']).projects as Array<{ name: string; type?: string; area?: string }>;
+    const book = projects.find((project) => project.name === 'Book');
+    assert.deepEqual([book?.type, book?.area], ['Writing', '[[Areas/Work]]']);
+    // A cleared value on the main note owns the property even though the README still has one.
+    assert.equal(projects.find((project) => project.name === 'Essay')?.type, undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('an area link stays unambiguous when the new project has the area\'s name', () => {
   const root = sampleVault();
   try {

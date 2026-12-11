@@ -167,7 +167,12 @@ export function frontmatter(content) {
     const line = lines[index];
     if (line.trim() === '---' || line.trim() === '...') return fields;
     const match = /^([A-Za-z0-9_-]+):[ \t]*(.*?)[ \t]*$/.exec(line);
-    if (!match || !match[2]) continue;
+    if (!match) continue;
+    // An empty value is an explicit clear (null), unless an indented block (a list) follows it.
+    if (!match[2]) {
+      if (!/^[ \t]+\S/.test(lines[index + 1] ?? '')) fields[match[1]] = null;
+      continue;
+    }
     let value = match[2];
     // A quoted value may be followed by a YAML comment: `status: "done" # finished`.
     if (value.startsWith('"')) {
@@ -378,7 +383,11 @@ async function entities(vault, settings, root, role) {
   // Checked as written and where the path really is, so a linked archive or companion folder stays out.
   const skip = async (relative) => guarded(relative) || guarded(await vault.resolved(relative).catch(() => relative));
   if (await skip(root)) return [];
-  const files = (await vault.markdown()).filter((file) => inFolder(file.path, root) && !guarded(file.path));
+  // The scan lists notes where they really are; a root that is a link inside the vault is matched by its real
+  // location and its notes are reported under the configured spelling, which reads and writes go through.
+  const realRoot = await vault.resolved(root).catch(() => root);
+  const files = (await vault.markdown()).filter((file) => inFolder(file.path, realRoot) && !guarded(file.path))
+    .map((file) => realRoot === root ? file : { ...file, path: `${root}${file.path.slice(realRoot.length)}` });
   let entries = [];
   try { entries = await fs.readdir(await vault.abs(root), { withFileTypes: true }); }
   catch { return []; }
@@ -393,7 +402,7 @@ async function entities(vault, settings, root, role) {
       const note = own[0] ?? [...notes].sort((left, right) => right.modified - left.modified)[0];
       found.push({ name: entry.name, path: relative, note: note?.path ?? null, own: own.map((file) => file.path) });
     } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
-      found.push({ name: entry.name.slice(0, -3), path: relative, note: relative });
+      found.push({ name: entry.name.slice(0, -3), path: relative, note: relative, own: [relative] });
     }
   }
   const result = [];
@@ -402,26 +411,28 @@ async function entities(vault, settings, root, role) {
     if (fields.tangrow_ai === 'false') continue;
     // A note at the area root that names its area is a member, not an area of its own.
     if (role === 'area' && item.path === item.note && fields.tangrow_kind === 'note' && fields.tangrow_area_member) continue;
-    let status = explicitStatus(fields);
+    const own = [];
+    for (const path of item.own) own.push(path === item.note ? fields : await noteFields(vault, path));
     // Like Tangrow's canonicalEntityStatus(): the statuses written in all of the folder's own notes count, and
     // they decide only when they agree (a README marked done closes the project even if the main note has none).
     // A folder without its own notes has no status: a finished meeting note does not close the project.
-    if (item.own) {
-      const written = [];
-      for (const path of item.own) {
-        const value = explicitStatus(path === item.note ? fields : await noteFields(vault, path));
-        if (value !== undefined) written.push(value);
-      }
-      const kinds = new Set(written.map(normalizeStatus));
-      status = kinds.size === 1 ? (written.find((value) => value === status) ?? written[0]) : undefined;
-    }
+    const preferred = explicitStatus(fields);
+    const written = own.map(explicitStatus).filter((value) => value !== undefined);
+    const status = new Set(written.map(normalizeStatus)).size === 1 ? (written.find((value) => value === preferred) ?? written[0]) : undefined;
+    // Like Tangrow's projectMetadataOwner(): each property belongs to the first own note that sets or clears it.
+    const owned = (property) => {
+      const value = own.find((note) => note[property] === null || (typeof note[property] === 'string' && note[property].trim()))?.[property];
+      return typeof value === 'string' ? value : undefined;
+    };
+    const type = role === 'project' ? owned('tangrow_project_type') : undefined;
+    const area = role === 'project' ? owned('tangrow_area') : undefined;
     result.push({
       name: item.name,
       path: item.path,
       note: item.note,
       ...(role !== 'resource' && status ? { status } : {}),
-      ...(role === 'project' && fields.tangrow_project_type ? { type: fields.tangrow_project_type } : {}),
-      ...(role === 'project' && fields.tangrow_area ? { area: fields.tangrow_area } : {})
+      ...(type ? { type } : {}),
+      ...(area ? { area } : {})
     });
   }
   return result;
