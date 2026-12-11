@@ -33,6 +33,8 @@ interface PanelRun {
   state: RunState;
   started: number;
   generating?: number;
+  /** Items the last undo left alone because they were edited after writing. */
+  undoSkipped?: number;
   ended?: number;
   notes?: number;
   tokens?: number;
@@ -73,6 +75,8 @@ export class AiPanel {
   private tasks?: HTMLElement;
   private feed?: HTMLElement;
   private composer?: { input: HTMLTextAreaElement; chips: HTMLElement; menu: HTMLElement; send: HTMLButtonElement; error: HTMLElement };
+  /** Unsent composer text, kept when the panel is unmounted (switching sections, changing language). */
+  private draft = '';
   private more?: HTMLElement;
   private sending = false;
   private readonly runs: PanelRun[] = [];
@@ -227,7 +231,12 @@ export class AiPanel {
     const stored = engine.proposal(id);
     const box = block.createDiv({ cls: 'tangrow-ai-proposal' });
     if (run.state === 'applied') this.renderApplied(box, run);
-    if (run.state === 'undone') box.createDiv({ cls: 'tangrow-ai-applied', text: this.t('Undone. The notes are back as they were.') });
+    if (run.state === 'undone') {
+      // Items edited after they were written are left alone by undo; say so instead of claiming a full restore.
+      box.createDiv({ cls: 'tangrow-ai-applied', text: run.undoSkipped
+        ? this.t('Undone, except {count} edited after writing (left as they are).', { count: run.undoSkipped })
+        : this.t('Undone. The notes are back as they were.') });
+    }
     if (!stored) {
       if (run.state === 'proposal') this.ui.paragraph(box, 'This proposal was handled elsewhere.');
       return;
@@ -295,7 +304,8 @@ export class AiPanel {
     const entry = run.changeSetId ? engine.changeSet(run.changeSetId) : undefined;
     if (entry && engine.undoable(entry)) {
       this.ui.button(row, 'Undo', async () => {
-        await engine.undo(entry.record.id);
+        const summary = await engine.undo(entry.record.id);
+        run.undoSkipped = summary.skipped.length;
         run.state = 'undone';
         run.changeSetId = undefined;
         run.applied = undefined;
@@ -450,7 +460,8 @@ export class AiPanel {
     const error = footer.createSpan({ cls: 'tangrow-ai-composer-error', attr: { role: 'status' } });
     const send = this.ui.button(footer, 'Send', () => this.submit(), { level: 'primary', icon: 'arrow-up', cls: 'tangrow-ai-send' });
     this.composer = { input, chips, menu, send, error };
-    input.addEventListener('input', () => { error.textContent = ''; this.updateMenu(); });
+    input.value = this.draft;
+    input.addEventListener('input', () => { this.draft = input.value; error.textContent = ''; this.updateMenu(); });
     input.addEventListener('keydown', (event) => this.onInputKey(event as KeyboardEvent));
     this.syncComposer();
   }
@@ -640,8 +651,11 @@ export class AiPanel {
         if (task !== 'daily-review') target = { path, name: noteName(path) };
       }
       this.history.push(raw);
-      // Typing that continued while the capture was saved is not part of it, so it stays in the composer.
-      if (composer.input.value === submitted) composer.input.value = '';
+      // Typing that continued while the capture was saved is not part of it, so it stays in the composer. The panel
+      // may have been remounted meanwhile, so the kept draft and the current field are both checked.
+      if (this.draft === submitted) this.draft = '';
+      const current = this.composer?.input ?? composer.input;
+      if (current.value === submitted) current.value = '';
     } catch (error) {
       composer.error.textContent = describeError(this.host.settings.language, error);
       return;

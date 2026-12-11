@@ -179,6 +179,8 @@ export interface ContextRule {
   /** Write targets registered by path and revision only; their content is never sent. */
   targets?: readonly TargetRequest[];
   blocks?: readonly DataBlock[];
+  /** A run whose data blocks alone are worth sending (the daily review's due tasks) is not `empty` without notes. */
+  blocksSuffice?: boolean;
 }
 
 export interface TokenBudget {
@@ -369,7 +371,7 @@ export async function selectContext(rule: ContextRule, deps: ContextDeps): Promi
     }
     trimmed.push({ path: note.path, title: note.title, role: note.role, tokens: note.tokens });
   }
-  if (!sent.length) throw new ContextError('empty', { preview: preview() });
+  if (!sent.length && !(rule.blocksSuffice && blockTokens.length)) throw new ContextError('empty', { preview: preview() });
 
   // Registered targets: path and revision only, from the same single read.
   const sentPaths = new Set(sent.map((note) => note.path));
