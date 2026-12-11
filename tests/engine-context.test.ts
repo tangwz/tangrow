@@ -339,6 +339,11 @@ test('section and excerpt extraction', () => {
   const body = '# Title\n\nFirst paragraph.\n\n## Part\n\nInside part.\n\n```\n## not a heading\n```\n\n### Sub\n\nDeeper.\n\n## Next\n\nOther.';
   assert.equal(sectionText(body, 'part'), '## Part\n\nInside part.\n\n```\n## not a heading\n```\n\n### Sub\n\nDeeper.');
   assert.equal(sectionText(body, 'missing'), null);
+  // Setext headings (a line underlined with = or -) are sections too, as Obsidian's heading cache reports them.
+  const setext = 'Intro\n\nChapter 5\n---------\n\nThe passage.\n\n- [ ] item\n\nChapter 6\n=========\n\nNext.';
+  assert.equal(sectionText(setext, 'Chapter 5'), 'Chapter 5\n---------\n\nThe passage.\n\n- [ ] item');
+  assert.equal(sectionText(setext, 'Chapter 6'), 'Chapter 6\n=========\n\nNext.');
+  assert.equal(sectionText('- list item\n---\n', 'list item'), null);
   assert.equal(sectionText('# T\r\n\r\n## Part\r\nInside.\r\n## Next\r\n', 'Part'), '## Part\nInside.', 'CRLF notes');
   assert.equal(excerptOf(body, 30), 'First paragraph.\n\nInside part.');
   assert.equal(excerptOf('# T\n\n' + 'x'.repeat(50), 10), `${'x'.repeat(10)}…`);
