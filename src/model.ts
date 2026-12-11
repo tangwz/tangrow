@@ -84,6 +84,7 @@ export function readSettings(value: unknown): Settings {
   if (typeof raw.prepareDailyReview === 'boolean') result.prepareDailyReview = raw.prepareDailyReview;
   // Missing on first run: follow the interface language once. A saved value is kept when the language changes.
   result.laterTag = readLaterTag(raw.laterTag) ?? (result.language === 'en' ? 'later' : '以后');
+  if (typeof raw.externalCapture === 'boolean') result.externalCapture = raw.externalCapture;
   result.aiModel = readAiModel(raw.aiModel);
   if (typeof raw.aiApiKey === 'string' && raw.aiApiKey.length <= 400) result.aiApiKey = raw.aiApiKey.trim();
   if (typeof raw.trackEditingActivity === 'boolean') result.trackEditingActivity = raw.trackEditingActivity;

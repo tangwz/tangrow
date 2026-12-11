@@ -44,6 +44,8 @@ export interface Settings extends ReportPreferences {
   prepareDailyReview: boolean;
   /** Tag (without #) that sends a task to Later. Only recognition depends on it; tasks are never rewritten. */
   laterTag: string;
+  /** Accept `obsidian://tangrow-capture` requests. Off by default because any page or app can open the URI. */
+  externalCapture: boolean;
   /** Used only when the host has no secret storage. */
   aiApiKey: string;
 }
@@ -74,6 +76,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showComingSoon: true,
   prepareDailyReview: false,
   laterTag: '以后',
+  externalCapture: false,
   aiApiKey: '',
   reportExcludedFolders: [],
   trackEditingActivity: true,

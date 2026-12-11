@@ -1220,6 +1220,15 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
   padding: var(--size-4-3);
 }
 .tangrow-settings .tangrow-settings-error { color: var(--text-error); }
+.tangrow-settings .tangrow-settings-steps {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  padding-block-end: var(--size-4-3);
+  overflow-wrap: anywhere;
+}
+.tangrow-settings .tangrow-settings-steps p { margin-block: var(--size-4-1); }
+.tangrow-settings .tangrow-settings-steps ol { margin-block: var(--size-4-1); padding-inline-start: var(--size-4-5); }
+.notice .tangrow-notice-action { margin-inline-start: var(--size-4-2); }
 .tangrow-settings .tangrow-settings-status:not([hidden]) {
   display: inline-flex;
   align-items: center;

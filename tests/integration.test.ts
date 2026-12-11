@@ -71,6 +71,7 @@ interface TestPlugin extends MockPlugin {
   submitCaptureDraft(rescue?: boolean): Promise<void>;
   loadRecoveryDrafts(): (RecoveryDraft & { saving: boolean })[];
   submitRecoveryDraft(id: string): Promise<void>;
+  captureFromUri(params: Record<string, unknown>, now?: number): Promise<void>;
   discardRecoveryDraft(id: string): void;
   openSidebar(options?: { reveal?: boolean }): Promise<void>;
   readCapture(path: string): Promise<string>;
@@ -4324,6 +4325,16 @@ test('every registered command and editor menu item has a purchase-scope classif
     delete (app as unknown as { setting?: unknown }).setting;
     commands.get('quick-add')!.callback!();
     assert.equal(harness.notices.at(-1), 'Open Settings → Tangrow → Activation and updates.');
+    // The external capture URI is a restricted capture entry: it keeps the text as a draft and opens the gate.
+    assert.deepEqual([...plugin.protocolHandlers.keys()], ['tangrow-capture']);
+    plugin.settings.externalCapture = true;
+    const before = opened;
+    await plugin.protocolHandlers.get('tangrow-capture')!({ action: 'tangrow-capture', text: 'Locked capture' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(opened, before + 1);
+    assert.equal(harness.notices.at(-1), 'Activate Tangrow to use this feature. The external capture was kept as an unsaved draft.');
+    assert.equal(captureFiles(app).length, 0);
+    assert.deepEqual(plugin.loadRecoveryDrafts().map(draft => draft.text), ['Locked capture']);
   });
 });
 
@@ -5196,4 +5207,141 @@ test('custom focus stays in the same row, rejects invalid values, and supports k
   refresh();
   await pane.clickButton('Discard session');
   assert.equal(plugin.focus, null);
+});
+
+function externalCapturePlugin(): { plugin: TestPlugin; app: MockApp; opened: number[] } {
+  const { plugin, app } = createPlugin();
+  plugin.settings.language = 'en';
+  plugin.settings.externalCapture = true;
+  const opened: number[] = [];
+  Object.assign(plugin, { openSidebar: async () => { opened.push(1); } });
+  return { plugin, app, opened };
+}
+
+function withoutSubmissionDetails(content: string): string {
+  return content.replace(/tangrow_submission_id: \S+/, 'tangrow_submission_id: <id>').replace(/\d{4}-\d{2}-\d{2}[ T]\d{2}:?\d{2}:?\d{2}[^\n]*/g, '<time>');
+}
+
+test('an external capture writes the same note as a sidebar capture, plus an http(s) source', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = externalCapturePlugin();
+    const text = '外部速记 🌱\nSecond line';
+    plugin.saveComposer({ capture: `  ${text}  ` });
+    await plugin.submitCaptureDraft();
+    const [sidebar] = captureFiles(app);
+    await plugin.captureFromUri({ action: 'tangrow-capture', text: `  ${text}  `, folder: '90-Archive', title: 'Ignored' });
+    const external = captureFiles(app).find(file => file !== sidebar)!;
+    assert.ok(external.path.startsWith(`${plugin.settings.inboxFolder}/`));
+    assert.equal(withoutSubmissionDetails(external.content), withoutSubmissionDetails(sidebar!.content));
+    assert.equal(harness.notices.at(-1), 'Capture saved.');
+    assert.deepEqual(plugin.loadRecoveryDrafts(), []);
+    await plugin.captureFromUri({ text: 'From the web', source: 'https://example.com/page' });
+    const sourced = captureFiles(app).find(file => file.content.includes('From the web'))!;
+    assert.match(sourced.content, /^---\ntangrow_kind: "capture"\ncreated: .+\nsource: "https:\/\/example\.com\/page"\ntangrow_submission_id: /);
+    await plugin.captureFromUri({ text: 'Bad source', source: 'javascript:alert(1)' });
+    const unsourced = captureFiles(app).find(file => file.content.includes('Bad source'))!;
+    assert.doesNotMatch(unsourced.content, /source:/);
+    assert.ok(harness.notices.includes('The source was not an http or https address and was ignored.'));
+    assert.equal(captureFiles(app).length, 4);
+  });
+});
+
+test('external capture rejects empty, oversized, disabled, repeated and too-frequent requests without writing', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = externalCapturePlugin();
+    const now = Date.UTC(2026, 11, 9, 8);
+    plugin.settings.externalCapture = false;
+    await plugin.captureFromUri({ text: 'Off by default' }, now);
+    assert.match(harness.notices.at(-1)!, /^External capture is off\./);
+    plugin.settings.externalCapture = true;
+    await plugin.captureFromUri({ text: '   ' }, now + 1);
+    assert.equal(harness.notices.at(-1), 'The external capture was empty, so nothing was saved.');
+    await plugin.captureFromUri({ text: 'x'.repeat(20_001) }, now + 2);
+    assert.equal(harness.notices.at(-1), 'The external capture is longer than 20,000 characters, so nothing was saved.');
+    assert.deepEqual(captureFiles(app), []);
+    assert.deepEqual(plugin.loadRecoveryDrafts(), []);
+    await plugin.captureFromUri({ text: 'Once', id: 'shortcut-1' }, now + 3);
+    await plugin.captureFromUri({ text: 'Once', id: 'shortcut-1' }, now + 4);
+    assert.equal(harness.notices.at(-1), 'This capture was already recorded.');
+    assert.equal(captureFiles(app).length, 1);
+    const saved = plugin.savedData as { captureUriIds: unknown };
+    assert.deepEqual(saved.captureUriIds, [{ id: 'shortcut-1', at: now + 3 }]);
+    assert.doesNotMatch(JSON.stringify(saved.captureUriIds), /Once/);
+    // The ID survives a restart for 7 days.
+    const { plugin: restarted } = externalCapturePlugin();
+    restarted.savedData = structuredClone(plugin.savedData);
+    await restarted.onload();
+    restarted.settings.externalCapture = true;
+    Object.assign(restarted, { access: { canUse: () => true, refresh() {}, dispose() {}, subscribe: () => () => {}, snapshot: () => ({ state: 'active' }) } });
+    await restarted.captureFromUri({ text: 'Once', id: 'shortcut-1' }, now + 5);
+    assert.equal(harness.notices.at(-1), 'This capture was already recorded.');
+    restarted.onunload();
+    // Five requests are already counted in this minute; five more fill it, then one warning and silent drops.
+    for (let index = 0; index < 5; index++) await plugin.captureFromUri({ text: `Burst ${index}` }, now + 10 + index);
+    const notices = harness.notices.length;
+    await plugin.captureFromUri({ text: 'Dropped' }, now + 20);
+    await plugin.captureFromUri({ text: 'Dropped too' }, now + 21);
+    assert.deepEqual(harness.notices.slice(notices), ['Too many external captures in a minute. Later requests were ignored.']);
+    assert.equal(captureFiles(app).length, 6);
+    await plugin.captureFromUri({ text: 'Next minute' }, now + 60_001);
+    assert.equal(captureFiles(app).length, 7);
+  });
+});
+
+test('a restricted external capture keeps the text as a draft and opens the gate without writing', async () => {
+  await withWindow(async () => {
+    const { plugin, app, opened } = externalCapturePlugin();
+    let refreshed = 0;
+    Object.assign(plugin.access, { canUse: () => false, refresh: () => { refreshed++; } });
+    await plugin.captureFromUri({ text: 'Locked thought', source: 'https://example.com/', id: 'locked-1' });
+    assert.deepEqual(captureFiles(app), []);
+    assert.deepEqual(app.vault.createdPaths, []);
+    assert.equal(refreshed, 1);
+    assert.deepEqual(opened, [1]);
+    assert.equal(harness.notices.at(-1), 'Activate Tangrow to use this feature. The external capture was kept as an unsaved draft.');
+    assert.deepEqual(plugin.loadRecoveryDrafts().map(({ label, text, saving }) => ({ label, text, saving })), [{ label: 'External capture', text: 'Locked thought', saving: false }]);
+    const stored = (plugin.savedData as { recoveryDrafts: StoredRecoveryDraft[] }).recoveryDrafts;
+    assert.deepEqual(stored.map(({ label, text, source }) => ({ label, text, source })), [{ label: 'External capture', text: 'Locked thought', source: 'https://example.com/' }]);
+    // The gate page's "Save to Inbox" writes it later with its source.
+    await plugin.submitRecoveryDraft(stored[0]!.id);
+    const [note] = captureFiles(app);
+    assert.match(note!.content, /\nsource: "https:\/\/example\.com\/"\n/);
+    assert.ok(note!.content.endsWith('\n\nLocked thought\n'));
+    assert.deepEqual(plugin.loadRecoveryDrafts(), []);
+  });
+});
+
+test('a failed external capture write keeps the text as a retryable draft', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = externalCapturePlugin();
+    app.vault.failCreates = 1;
+    await plugin.captureFromUri({ text: 'Do not lose me', source: 'https://example.com/a' });
+    assert.deepEqual(captureFiles(app), []);
+    assert.match(harness.notices.at(-1)!, /The external capture was kept as an unsaved draft on the captures page\.$/);
+    const [draft] = plugin.loadRecoveryDrafts();
+    assert.deepEqual({ label: draft!.label, text: draft!.text, saving: draft!.saving }, { label: 'External capture', text: 'Do not lose me', saving: false });
+    await plugin.submitRecoveryDraft(draft!.id);
+    const [note] = captureFiles(app);
+    assert.match(note!.content, /\nsource: "https:\/\/example\.com\/a"\n/);
+    assert.deepEqual(plugin.loadRecoveryDrafts(), []);
+  });
+});
+
+test('an external capture interrupted after its receipt is recovered on restart without a duplicate', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = externalCapturePlugin();
+    await plugin.captureFromUri({ text: 'Written before the crash' });
+    const [note] = captureFiles(app);
+    // Simulate a crash after the note was written but before the draft was cleared.
+    const saved = structuredClone(plugin.savedData) as { recoveryDrafts: StoredRecoveryDraft[] };
+    const id = /tangrow_submission_id: "?([^"\s]+)/.exec(note!.content)![1]!;
+    saved.recoveryDrafts = [{ id: crypto.randomUUID(), label: 'External capture', text: 'Written before the crash', submission: { id, path: note!.path } }];
+    const restarted = new harness.TangrowPlugin(app) as unknown as TestPlugin;
+    restarted.savedData = saved;
+    await restarted.onload();
+    Object.assign(restarted.access, { dispose() {} });
+    assert.deepEqual(restarted.loadRecoveryDrafts(), []);
+    assert.equal(captureFiles(app).length, 1);
+    restarted.onunload();
+  });
 });
