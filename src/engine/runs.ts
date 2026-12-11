@@ -81,7 +81,7 @@ export interface EngineRuns {
 
 const DROP_REASONS: readonly DropReason[] = [
   'malformed', 'kind-not-allowed', 'property-not-allowed', 'target-outside-context', 'create-outside-folder',
-  'create-exists', 'duplicate-target', 'source-outside-context', 'link-outside-context', 'duplicate-id'
+  'create-exists', 'duplicate-target', 'source-outside-context', 'link-outside-context', 'duplicate-id', 'multiple-captures'
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {

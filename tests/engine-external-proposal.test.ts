@@ -228,3 +228,16 @@ test('a task filed from a capture ends with a link back to it, as reports read t
   assert.equal(text('linked'), 'Book it [[Inbox/Raw idea]]', 'an existing final link to the capture is kept as is');
   assert.equal(text('loose'), 'Unrelated', 'a task not filed from a capture is unchanged');
 });
+
+test('a task filed from several captures is rejected, and those captures are not marked processed', async () => {
+  const host = vault();
+  host.contents.set('Inbox/Second idea.md', file({ tangrow_kind: 'capture' }));
+  const result = await intake(host, submission([
+    change('both', TASKS, { kind: 'add-task', text: 'Call the venue' }, [CAPTURE, 'Inbox/Second idea.md']),
+    change('done-1', CAPTURE, { kind: 'mark-processed' }),
+    change('done-2', 'Inbox/Second idea.md', { kind: 'mark-processed' })
+  ], [TASKS]));
+  assert.deepEqual(result.proposal.changes, []);
+  assert.deepEqual(result.proposal.dropped.map(({ id, reason }) => [id, reason]).sort(),
+    [['both', 'multiple-captures'], ['done-1', 'target-outside-context'], ['done-2', 'target-outside-context']]);
+});

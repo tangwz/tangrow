@@ -164,6 +164,7 @@
   "Source is outside the proposal scope": "来源超出提案范围",
   "Link is outside the proposal scope": "链接超出提案范围",
   "Duplicate change ID": "变更标识重复",
+  "One task filed from several captures": "一条任务来自多条速记",
   "Distilling cards…": "正在提炼卡片…",
   "Uncheck notes you do not want to send. The context is selected again without them.": "取消勾选不想发送的笔记，会按剩余笔记重新选择上下文。",
   "Required": "必选",

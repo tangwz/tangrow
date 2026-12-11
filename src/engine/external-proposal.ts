@@ -196,9 +196,13 @@ export async function prepareExternalProposal(raw: unknown, host: IntakeHost, sc
   const candidates: Change[] = [];
   // A task filed from a capture ends with a link back to it, as PARA filing writes it: reports read a task's
   // capture from the last link before its change marker.
+  // A task line names only one capture as its source, so a task filed from several captures is rejected; the
+  // captures it came from are then not marked processed either.
   const filed = new Set(changes.filter((change) => change.kind === 'mark-processed').map((change) => change.target));
+  const tooMany = new Set<string>();
   for (const change of changes) {
     if (change.kind === 'add-task') {
+      if (change.sources.filter((source) => filed.has(source)).length > 1) { tooMany.add(change.id); continue; }
       const capture = change.sources.find((source) => filed.has(source));
       const last = capture ? [...change.text.matchAll(/\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/gu)].at(-1)?.[1] : undefined;
       const resolved = last ? host.resolveLink(last.trim(), change.target) : null;
@@ -206,6 +210,7 @@ export async function prepareExternalProposal(raw: unknown, host: IntakeHost, sc
     }
   }
   for (const change of changes) {
+    if (tooMany.has(change.id)) { drop(change, 'multiple-captures'); continue; }
     const failure = writeScope(change, notes, scope, host);
     if (failure) { drop(change, failure); continue; }
     const scoped = new Set(change.sources);
