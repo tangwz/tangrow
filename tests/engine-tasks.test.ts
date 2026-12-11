@@ -470,3 +470,17 @@ test('reference-style definitions and stray link syntax never reach validation a
   const proposal = buildProposal(distillTask(files, selection) as TaskSpec, { cards: [card('Idea', { body: 'Body.\n[Note]: see later' })] }, selection.plan, files, { id: 'p', now: NOW });
   assert.equal(proposal.changes.filter((change) => change.kind === 'create-note').length, 1, 'the card survives validation');
 });
+
+test('notes quoted in a data block count as sent: new ones need another preview, instruction-like text blocks trust', () => {
+  const withBlock = (sources: string[], suspicious = false): ContextPreview => ({
+    ...preview([]), blocks: [{ id: 'tasks', label: 'Tasks', tokens: 5, sources: sources.map((path) => ({ path, title: path })), ...(suspicious ? { suspicious } : {}) }]
+  });
+  // Leaving out the first of many task notes brings an unseen one into the block: show the preview again.
+  assert.equal(withinApproved(withBlock(['T1', 'T2']), new Set(['T1']), withBlock(['T2', 'T31'])), false);
+  assert.equal(withinApproved(withBlock(['T1', 'T2']), new Set(['T1']), withBlock(['T2'])), true);
+  assert.equal(canSkipPreview(withBlock(['T1']), true, true), true);
+  assert.equal(canSkipPreview(withBlock(['T1'], true), true, true), false, 'instruction-like task text always shows the preview');
+  const proposal = { changes: [{ id: 'review', kind: 'append-section', target: 'Journal/today.md', heading: 'Review', text: 'x', reason: '', sources: [], confidence: 'high' }] } as never;
+  const items = reviewItems({ proposal, sources: [], suspiciousData: true });
+  assert.deepEqual(items.map((item) => [item.group, item.suspicious]), [['judge', true]]);
+});

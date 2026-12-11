@@ -1587,3 +1587,19 @@ test('sorting the whole inbox sends no more items than one apply may create note
   const items = selection.notes.filter((note) => note.path.startsWith(`${folder}/Loose`));
   assert.equal(items.length, 8, 'eight items: each may create one note, and one apply creates at most eight');
 });
+
+test('sorting the whole inbox includes plain notes Tangrow created there, but not ones already filed', async () => {
+  const { plugin, app } = await loaded();
+  plugin.settings.aiEnabled = true;
+  const folder = plugin.settings.inboxFolder;
+  const fresh = app.vault.seedFile(`${folder}/Made here.md`, '---\ntangrow_kind: note\n---\n# Made here\n\nA thought.\n');
+  const filed = app.vault.seedFile(`${folder}/Filed.md`, '---\ntangrow_kind: note\ntangrow_processed_at: 2026-12-01T00:00:00Z\n---\n# Filed\n');
+  const card = app.vault.seedFile(`${folder}/A card.md`, '---\ntangrow_kind: card\n---\n# A card\n');
+  for (const file of [fresh, filed, card]) app.metadataCache.trigger('changed', file);
+  const host = plugin as unknown as { prepareFiling(path: null): Promise<{ select(deps: unknown): Promise<{ notes: Array<{ path: string }> }> }>; engineHost: unknown; knowledge: { ready(): unknown }; engineExclusions(): unknown };
+  const run = await host.prepareFiling(null);
+  const { ContextLoader } = await import('../src/engine/context');
+  const selection = await run.select({ loader: new ContextLoader(host.engineHost as never), index: host.knowledge.ready(), exclusions: host.engineExclusions() });
+  const sent = selection.notes.map((note) => note.path).filter((path) => path.startsWith(`${folder}/`));
+  assert.deepEqual(sent, [fresh.path]);
+});

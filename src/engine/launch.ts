@@ -20,16 +20,20 @@ export interface LaunchDeps {
 
 /** Whether the run may skip the preview. */
 export function canSkipPreview(preview: ContextPreview, trusted: boolean, previewed: boolean): boolean {
-  return trusted && previewed && !preview.notes.some((note) => note.suspicious);
+  return trusted && previewed && !preview.notes.some((note) => note.suspicious) && !preview.blocks.some((block) => block.suspicious);
 }
 
 /**
  * Whether a selection made after unchecking sends nothing the user has not already seen and approved:
- * every sent note was sent before and is still checked. Notes that only now fit the budget need a new preview.
+ * every sent note, and every note quoted in a data block (task lines), was shown before and is still checked.
+ * Notes that only now fit the budget or the block need a new preview.
  */
 export function withinApproved(approved: ContextPreview, omit: ReadonlySet<string>, next: ContextPreview): boolean {
-  const allowed = new Set(approved.notes.map((note) => note.path).filter((path) => !omit.has(path)));
-  return next.notes.every((note) => allowed.has(note.path));
+  const quoted = (preview: ContextPreview): string[] => preview.blocks.flatMap((block) => (block.sources ?? []).map((source) => source.path));
+  const allowedNotes = new Set(approved.notes.map((note) => note.path).filter((path) => !omit.has(path)));
+  const allowedQuoted = new Set([...allowedNotes, ...quoted(approved).filter((path) => !omit.has(path))]);
+  return next.notes.every((note) => allowedNotes.has(note.path)) && quoted(next).every((path) => allowedQuoted.has(path))
+    && !next.blocks.some((block) => block.suspicious && !approved.blocks.some((seen) => seen.id === block.id && seen.suspicious));
 }
 
 /** Returns the context to send, or null when the user cancelled. Context errors propagate to the caller. */
