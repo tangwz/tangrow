@@ -102,11 +102,15 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
     .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)\[(?!\^)((?:\\.|[^[\]\\\n]){1,999})\]:/gmu, '$1$2:');
 }
 
-/** `folder/title.md`, numbered `title (2).md`, … past paths that exist or are already taken in this proposal. */
-export function uniqueTarget(folder: string, title: string, taken: Set<string>, exists: (path: string) => boolean): string {
+/**
+ * `folder/title.md`, numbered `title (2).md`, … past paths that exist or are already taken in this proposal, and past
+ * the lowercased note names in `avoid`.
+ */
+export function uniqueTarget(folder: string, title: string, taken: Set<string>, exists: (path: string) => boolean, avoid: readonly string[] = []): string {
   const base = normalizePath(folder);
   let path = `${base}/${title}.md`;
-  for (let n = 2; taken.has(path.toLowerCase()) || exists(path); n++) path = `${base}/${title} (${n}).md`;
+  const avoided = (candidate: string) => avoid.includes(candidate.slice(base.length + 1, -3).toLowerCase());
+  for (let n = 2; taken.has(path.toLowerCase()) || exists(path) || avoided(path); n++) path = `${base}/${title} (${n}).md`;
   taken.add(path.toLowerCase());
   return path;
 }

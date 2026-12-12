@@ -23,7 +23,7 @@ import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWi
 import { CapturePanel } from './capture-panel';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
-import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
+import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, filedNoteNamesToAvoid, processCapturedNote } from './capture-processing';
 import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestionValue, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
 import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type ClaudianAPI, type WorkflowId, type WorkflowRun } from './claudian';
 import { isAgentId, type AgentId } from './engine/providers/agent-ids';
@@ -1233,9 +1233,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     const destinations = this.paraDestinations();
     const taskOverviewPath = this.settings.taskOverviewPath;
+    const { projectFolder, areaFolder } = this.settings;
+    const avoidNames = (folder: string) => filedNoteNamesToAvoid({ projectFolder, areaFolder }, folder);
     return {
       select: (deps) => paraFileContext({ taskVersion: PARA_FILE_VERSION, items, plainNotes, destinations, taskOverviewPath }, { ...deps, budget: PARA_FILE_BUDGET }),
-      task: (common) => createParaFileTask({ ...common, items, destinations, taskOverviewPath }) as TaskSpec
+      task: (common) => createParaFileTask({ ...common, items, destinations, taskOverviewPath, avoidNames }) as TaskSpec
     };
   }
   /** Card distilling (8.2): any Markdown note, one section of it, or a selected passage with its section. */

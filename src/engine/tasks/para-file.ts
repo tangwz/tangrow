@@ -39,6 +39,11 @@ export interface ParaFileOptions {
   /** New `tangrow_id` for each note. */
   id(): string;
   exists(path: string): boolean;
+  /**
+   * Lowercased note names a new note in `folder` must not take: in a project or area folder, the names that would make it
+   * the entity's canonical note (PARA 4.1, 5.2). The host supplies them; without it every name is allowed.
+   */
+  avoidNames?(folder: string): readonly string[];
 }
 
 interface ItemOutput {
@@ -191,7 +196,7 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
           const draft = keepContextLinks(text(item.body).trim(), () => null);
           const project = destination.kind === 'project' && destination.notePath ? destination.notePath : null;
           const id = `note-${n}`;
-          const target = uniqueTarget(destination.folder, title, taken, options.exists);
+          const target = uniqueTarget(destination.folder, title, taken, options.exists, options.avoidNames?.(destination.folder));
           changes.push({
             id, kind: 'create-note', target, objectId: options.id(),
             fields: {
