@@ -23,7 +23,7 @@ import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWi
 import { CapturePanel } from './capture-panel';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
-import { captureFilingEntries, captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
+import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
 import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestionValue, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
 import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type ClaudianAPI, type WorkflowId, type WorkflowRun } from './claudian';
 import { isAgentId, type AgentId } from './engine/providers/agent-ids';
@@ -71,7 +71,7 @@ import { ImmersiveCapture, NoteImmersion } from './immersive';
 import { normalizeRecentOpened, recordRecentOpened, renameRecentOpened, removeRecentOpened } from './recent-opened';
 import { stampHeadingDate } from './note-tools';
 import { matchesGeneratedContent } from './managed-files';
-import { hasValidSupportFolder, SupportFolderConflictError, validateFolderSettings, type FolderSettingKey } from './folders';
+import { hasValidSupportFolder, portableCollisionKey, SupportFolderConflictError, validateFolderSettings, type FolderSettingKey } from './folders';
 import { moveSupportFolder } from './support-migration';
 import { addEditingActivity, createActivityState, normalizeActivityState, summarizeActivity, type EditingActivityState } from './activity';
 import { isActivityNote } from './activity-data';
@@ -82,7 +82,7 @@ import { isStandaloneAreaMember, resolveParaPropertyPath, workbenchPathIncluded 
 import { buildWorkbenchPara, hasProjectMetadataValue, projectMetadataOwner, readProjectType, type ProjectNoteProperty, type WorkbenchArea,
   type WorkbenchLinkCandidate, type WorkbenchParaData, type WorkbenchProject, type WorkbenchProjectRecord, type WorkbenchProjectTaskSource,
   type WorkbenchProjectType } from './project-workbench-data';
-import { canonicalEntityNotes, reportStatusSource } from './report-metrics';
+import { canonicalEntityNames, canonicalEntityNotes, reportStatusSource } from './report-metrics';
 import { writeReportStatus } from './report-editing';
 import { buildCardReport, buildWorkbenchCards, type CardFilter } from './card-report-data';
 import { readCardReviewQueue, type CardReviewQueue } from './card-review';
@@ -770,14 +770,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async openCardFromCapture(path: string, beforeOpen?: () => boolean): Promise<boolean> {
     if (!this.alive || !this.requireAccess()) return false;
     if (!this.settings.knowledgeEnabled) throw new Error('Knowledge features are disabled.');
-    const { file, body } = await this.readCaptureSource(path);
+    const { file, body, fields } = await this.readCaptureSource(path);
     if (!this.alive || !this.requireAccess()) return false;
     if (!this.settings.knowledgeEnabled) throw new Error('Knowledge features are disabled.');
     const heading = /^# ([^\r\n]+)(?:\r?\n|$)/.exec(body);
     const duplicateTitle = heading && (heading[1] === file.basename || heading[1] === file.basename.replace(/ \(\d+\)$/, ''));
     const text = duplicateTitle ? body.slice(heading[0].length).replace(/^(?:\r?\n)+/, '') : body;
     if (beforeOpen && !beforeOpen()) return false;
-    this.openQuickAdd('card', `${file.basename}\n\n${text}`, { path, captureFile: file });
+    this.openQuickAdd('card', `${file.basename}\n\n${text}`, { path, captureFile: file, capturePending: captureCanBeMarkedProcessed(fields) });
     return true;
   }
   openNewHub(): void {
@@ -2206,16 +2206,26 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const saved = await findSubmittedNote(this.app, submission, kind);
       if (saved) return saved;
     } else {
-      const folder = safeFolder(this.settings.inboxFolder);
+      let project: DraftSubmission['project'];
+      if (kind === 'draft' && projectPath) {
+        const note = this.workbenchProjectNote(projectPath);
+        project = { path: safeFolder(projectPath), notePath: safeFolder(note.path) };
+      }
+      // A folder project keeps its manuscripts; a root-level project note would turn a sibling file into another project.
+      const projectFolder = project && this.app.vault.getAbstractFileByPath(project.path);
+      const folder = projectFolder instanceof TFolder ? projectFolder.path : safeFolder(this.settings.inboxFolder);
+      // Beside the project note, a case or Unicode variant of its name is the same file on common desktop disks.
+      const siblings = projectFolder instanceof TFolder ? new Set(projectFolder.children.map((child) => portableCollisionKey(child.path))) : undefined;
+      // A manuscript named like the project's canonical note would be read as the project note and leave its content list.
+      const canonical = projectFolder instanceof TFolder ? canonicalEntityNames(projectFolder.path) : [];
       title = safeTitle(title);
       let path = `${folder}/${title}.md`;
       let suffix = 2;
       const reserved = kind === 'capture' ? this.reservedCapturePaths() : undefined;
-      while (reserved?.has(path) || this.app.vault.getAbstractFileByPath(path)) path = `${folder}/${title} (${suffix++}).md`;
-      if (kind === 'draft' && projectPath) {
-        const project = this.workbenchProjectNote(projectPath);
-        submission.project = { path: safeFolder(projectPath), notePath: safeFolder(project.path) };
-      }
+      const taken = (candidate: string) => reserved?.has(candidate) || this.app.vault.getAbstractFileByPath(candidate)
+        || siblings?.has(portableCollisionKey(candidate)) || canonical.includes(candidate.slice(folder.length + 1, -3).toLowerCase());
+      while (taken(path)) path = `${folder}/${title} (${suffix++}).md`;
+      if (project) submission.project = project;
       submission.path = path;
     }
     // Persist the receipt before creating Markdown. A failed barrier must not write a note.
@@ -2346,13 +2356,28 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     await this.openCreatedNote(file);
   }
   async createCard(title: string, body: string, source?: CardSource): Promise<void> {
+    const finishCapture = !!source?.captureFile && source.markCaptureProcessed === true;
+    let finishError: unknown;
     const file = await this.exclusive(async () => {
       if (!this.settings.knowledgeEnabled) throw new Error('Knowledge features are disabled.');
       validateFolderSettings(this.settings);
       if (source?.captureFile) await this.readCaptureSource(source.path, source.captureFile);
       const fields = { tangrow_kind: 'card', tangrow_id: uid(), tangrow_stage: 'seed', created: new Date().toISOString() };
-      return this.createUnique(this.settings.cardFolder, title, body, fields, { source });
+      const card = await this.createUnique(this.settings.cardFolder, title, body, fields, { source });
+      if (finishCapture) {
+        // The card is already saved: a failure here must not make a retry create a second card.
+        try {
+          if (this.app.vault.getAbstractFileByPath(source!.path) !== source!.captureFile) throw new Error('This capture no longer exists.');
+          await processCapturedNote(this.app, this.settings, source!.path, { action: 'done' });
+        } catch (error) { finishError = error; }
+      }
+      return card;
     });
+    if (finishCapture) {
+      this.reportSource.invalidate();
+      this.notify();
+      if (finishError !== undefined) new Notice(this.t('Card saved, but the capture could not be marked processed: {error}', { error: this.error(finishError) }));
+    }
     try { await this.openNote(file.path); }
     catch (error) { new Notice(this.error(error)); }
   }
@@ -3222,14 +3247,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!(file instanceof TFile) || file.extension !== 'md' || this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind !== 'capture') throw new Error('This capture no longer exists.');
     return file;
   }
-  private async readCaptureSource(path: string, expectedFile?: TFile): Promise<{ file: TFile; body: string }> {
+  private async readCaptureSource(path: string, expectedFile?: TFile): Promise<{ file: TFile; body: string; fields: Record<string, unknown> }> {
     const file = this.captureFile(path);
     if (expectedFile && expectedFile !== file) throw new Error('This capture no longer exists.');
     const content = await this.app.vault.read(file);
     const info = getFrontMatterInfo(content);
     const fields = info.exists ? parseYaml(info.frontmatter) as Record<string, unknown> | null : null;
     if (fields?.tangrow_kind !== 'capture' || this.app.vault.getAbstractFileByPath(path) !== file) throw new Error('This capture no longer exists.');
-    return { file, body: content.slice(info.contentStart).replace(/^(?:\r?\n)+/, '') };
+    return { file, body: content.slice(info.contentStart).replace(/^(?:\r?\n)+/, ''), fields };
   }
   async readCapture(path: string): Promise<string> {
     return this.app.vault.cachedRead(this.captureFile(path));

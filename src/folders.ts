@@ -18,7 +18,7 @@ export class SupportFolderConflictError extends Error {
   }
 }
 
-function portableCollisionKey(path: string): string {
+export function portableCollisionKey(path: string): string {
   return path.normalize('NFC').toLowerCase();
 }
 
