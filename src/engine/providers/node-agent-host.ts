@@ -1,7 +1,8 @@
 // Desktop host for local agents: Node's child_process, fs, os and path, loaded at run time so the bundle stays
 // usable on mobile, where `require` does not exist. Never touches the vault.
 import type { AgentId } from './agent-ids';
-import { AGENT_PRESETS, type AgentHost, type AgentRun, type AgentRunResult, type AgentWorkspace } from './agents';
+import { AGENT_PRESETS, type AgentHost, type AgentLaunch, type AgentRun, type AgentRunResult, type AgentWorkspace } from './agents';
+import { findWorkBuddy } from './workbuddy-desktop';
 
 interface NodeModules {
   childProcess: typeof import('child_process');
@@ -27,7 +28,7 @@ function nodeModules(): NodeModules | null {
 function searchFolders(node: NodeModules): string[] {
   const home = node.os.homedir();
   const fromPath = (process.env.PATH ?? '').split(node.path.delimiter).filter(Boolean);
-  // macOS and Linux only: main.ts does not offer local agents on Windows.
+  // Only used for standalone CLIs on macOS and Linux.
   const usual = [node.path.join(home, '.local', 'bin'), node.path.join(home, '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin',
       node.path.join(home, '.npm-global', 'bin'), node.path.join(home, '.bun', 'bin'), node.path.join(home, '.volta', 'bin'), '/usr/bin'];
   return [...new Set([...fromPath, ...usual])];
@@ -38,19 +39,26 @@ export function nodeAgentHost(): AgentHost | null {
   const node = nodeModules();
   if (!node) return null;
   const folders = () => searchFolders(node);
-  const executable = (file: string): boolean => {
+  const isFile = (file: string, executable = false): boolean => {
     try {
-      node.fs.accessSync(file, node.fs.constants.X_OK);
+      node.fs.accessSync(file, executable ? node.fs.constants.X_OK : node.fs.constants.R_OK);
       return node.fs.statSync(file).isFile();
     } catch { return false; }
   };
   return {
-    async locate(agent: AgentId): Promise<string | null> {
+    async locate(agent: AgentId): Promise<AgentLaunch | null> {
+      if (agent === 'workbuddy') {
+        return findWorkBuddy({
+          platform: process.platform, home: node.os.homedir(), env: process.env, path: node.path, isFile,
+          list: (folder) => { try { return node.fs.readdirSync(folder); } catch { return []; } }
+        });
+      }
+      if (process.platform === 'win32') return null;
       const names = AGENT_PRESETS[agent].commands;
       for (const folder of folders()) {
         for (const name of names) {
           const file = node.path.join(folder, name);
-          if (executable(file)) return file;
+          if (isFile(file, true)) return { command: file };
         }
       }
       return null;
@@ -70,11 +78,12 @@ export function nodeAgentHost(): AgentHost | null {
     },
     run(run: AgentRun): Promise<AgentRunResult> {
       return new Promise((resolve, reject) => {
-        const env: NodeJS.ProcessEnv = { ...process.env, PATH: [node.path.dirname(run.command), ...folders()].join(node.path.delimiter) };
+        const env: NodeJS.ProcessEnv = run.env ? { ...run.env } : { ...process.env, PATH: [node.path.dirname(run.command), ...folders()].join(node.path.delimiter) };
         for (const name of run.unsetEnv ?? []) delete env[name];
         Object.assign(env, run.setEnv);
         let child: ReturnType<typeof node.childProcess.spawn>;
-        try { child = node.childProcess.spawn(run.command, [...run.args], { cwd: run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }); }
+        const args = run.script ? [run.script, ...run.args] : [...run.args];
+        try { child = node.childProcess.spawn(run.command, args, { cwd: run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }); }
         catch (error) { reject(error); return; }
         let stdout = '';
         let stderr = '';

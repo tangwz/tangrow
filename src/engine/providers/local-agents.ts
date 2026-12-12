@@ -1,12 +1,13 @@
 // The owner-build bundle of local agent support (docs/AI-ENGINE.md 16.2, 16.6). main.ts references this module only
 // behind a direct __TANGROW_OWNER_BUILD__ check, so release builds drop it with its strings and process code.
 import translations from '../../locales/local-agents.zh-CN.json';
-import type { AgentConfig, AgentId } from './agent-ids';
-import { AGENT_PRESETS, ClaudeCodeProvider, CodexProvider, detectAgent, type AgentHost, type AgentPreset, type LocalAgentStatus } from './agents';
+import { AGENT_IDS, type AgentConfig, type AgentId } from './agent-ids';
+import { AGENT_PRESETS, ClaudeCodeProvider, CodexProvider, WorkBuddyProvider, detectAgent, type AgentHost, type AgentPreset, type LocalAgentStatus, type WorkBuddyReply } from './agents';
 import { nodeAgentHost } from './node-agent-host';
 import type { Provider } from './types';
 
 export interface LocalAgentKit {
+  ids(windows: boolean): readonly AgentId[];
   presets: Readonly<Record<AgentId, AgentPreset>>;
   /** Sign-in methods reported by the status commands, as English labels. */
   methods: Readonly<Record<string, string>>;
@@ -14,14 +15,20 @@ export interface LocalAgentKit {
   translations: Readonly<Record<string, string>>;
   host(): AgentHost | null;
   detect(agent: AgentId, host: AgentHost, signal?: AbortSignal): Promise<LocalAgentStatus>;
-  provider(config: AgentConfig, host: AgentHost): Provider;
+  provider(config: AgentConfig, host: AgentHost, ask?: WorkBuddyReply): Provider;
 }
 
 export const localAgentKit: LocalAgentKit = {
+  // Standalone npm CLIs use .cmd shims on Windows. WorkBuddy ships a native executable on each platform.
+  ids: (windows) => windows ? ['workbuddy'] : AGENT_IDS,
   presets: AGENT_PRESETS,
   methods: { 'claude.ai': 'Claude subscription', oauth_token: 'Claude subscription', console: 'Anthropic Console', apiKey: 'API key', 'api-key': 'API key', chatgpt: 'ChatGPT sign-in' },
   translations,
   host: nodeAgentHost,
   detect: detectAgent,
-  provider: (config, host) => config.agent === 'claude-code' ? new ClaudeCodeProvider({ host, model: config.model }) : new CodexProvider({ host, model: config.model })
+  provider({ agent, model }, host, ask) {
+    if (agent === 'workbuddy') return new WorkBuddyProvider({ host, model }, ask);
+    const Adapter = { 'claude-code': ClaudeCodeProvider, codex: CodexProvider }[agent];
+    return new Adapter({ host, model });
+  }
 };
