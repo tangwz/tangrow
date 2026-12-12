@@ -23,7 +23,7 @@ import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWi
 import { CapturePanel } from './capture-panel';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
-import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
+import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, captureProjectNoteFolder, processCapturedNote } from './capture-processing';
 import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestionValue, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
 import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type ClaudianAPI, type WorkflowId, type WorkflowRun } from './claudian';
 import { isAgentId, type AgentId } from './engine/providers/agent-ids';
@@ -1085,10 +1085,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       return AGENT_CONTRACT_PATH;
     });
   }
-  /** Existing projects, areas and resources for PARA filing (PARA 4.2): only folders and notes that exist. */
+  /**
+   * Existing projects, areas and resources for PARA filing (PARA 4.2, 4.3): only folders and notes that exist. A note filed
+   * with a project note at the project root goes to the inbox, as in manual processing: beside it, it would be another project.
+   */
   private paraDestinations(): ParaDestination[] {
-    const projects = captureProjectFiles(this.app, this.settings).flatMap((file): ParaDestination[] => file.parent
-      ? [{ kind: 'project', title: file.basename, folder: file.parent.path, notePath: file.path }] : []);
+    const projects = captureProjectFiles(this.app, this.settings).map((file): ParaDestination => ({
+      kind: 'project', title: file.basename, folder: captureProjectNoteFolder(this.settings, file.path) ?? this.settings.inboxFolder, notePath: file.path
+    }));
     const filing = captureFilingEntries(this.app, this.settings).map((entry): ParaDestination => ({
       kind: entry.kind, title: entry.path.replace(/^.*\//u, '').replace(/\.md$/iu, ''), folder: entry.folder, notePath: entry.notePath,
       ...(entry.kind === 'area' && entry.entryType === 'note' ? { areaMember: true } : {})

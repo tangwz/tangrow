@@ -8,6 +8,7 @@ import { validManagedContent } from './managed-block';
 import { destinationAt, readMarkdownLinkTarget } from '../markdown-links';
 
 export interface ValidationHost {
+  /** A note or folder exists at this vault path. */
   exists(path: string): boolean;
   /** Resolves a link path as written in `from`; null when it does not resolve. */
   resolveLink(linkpath: string, from: string): string | null;

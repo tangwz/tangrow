@@ -37,7 +37,8 @@ function vault() {
       const parts = /^---\n(.*?)\n---\n(.*)$/su.exec(content);
       return parts ? { fields: JSON.parse(parts[1]!), body: parts[2]! } : { fields: null, body: content };
     },
-    exists: (path: string) => contents.has(path),
+    // Like the vault: a folder exists while it holds a note.
+    exists: (path: string) => contents.has(path) || [...contents.keys()].some((key) => key.startsWith(`${path}/`)),
     resolveLink: (path: string) => [...contents.keys()].find((candidate) => candidate === path || candidate.slice(0, -3) === path) ?? null
   };
 }
@@ -129,6 +130,41 @@ test('external changes cannot supply protected fields or incomplete capture fili
   assert.deepEqual(new Map(result.proposal.dropped.map(({ id, reason }) => [id, reason])), new Map([
     ['forged-field', 'property-not-allowed'], ['forged-note', 'property-not-allowed'], ['protected-marker', 'malformed'], ['loose', 'create-outside-folder'],
     ['bad-stage', 'property-not-allowed'], ['processed', 'target-outside-context']
+  ]));
+});
+
+test('an external note under the project root goes into an existing project folder, never beside it', async () => {
+  const note = { kind: 'create-note', fields: {}, body: 'Filed.' };
+  const result = await intake(vault(), submission([
+    change('root', 'Projects/Loose.md', note, [CAPTURE]), change('new-folder', 'Projects/Fresh/Start.md', note, [CAPTURE]),
+    change('project', 'Projects/Launch/Filed.md', note, [CAPTURE]), change('deeper', 'Projects/Launch/Research/Filed.md', note, [CAPTURE]),
+    change('inbox', 'Inbox/Filed.md', note, [CAPTURE])
+  ]));
+  assert.deepEqual(result.proposal.changes.map(({ id }) => id), ['project', 'deeper', 'inbox']);
+  assert.deepEqual(new Map(result.proposal.dropped.map(({ id, reason }) => [id, reason])), new Map([
+    ['root', 'create-outside-folder'], ['new-folder', 'create-outside-folder']
+  ]));
+});
+
+test('an external note under the area root goes into an existing area folder, and cannot join a standalone area', async () => {
+  const host = vault();
+  host.contents.set('Areas/Health/Health.md', file({ tangrow_kind: 'area' }));
+  host.contents.set('Areas/Money.md', file({ tangrow_kind: 'area' }));
+  host.contents.set('Resources/Topic.md', file({ tangrow_kind: 'note' }));
+  const note = { kind: 'create-note', fields: {}, body: 'Filed.' };
+  // Only the built-in filing writes `tangrow_area_member`; external proposals cannot set it anywhere.
+  const member = { ...note, fields: { tangrow_area_member: '[[Areas/Money]]' } };
+  const result = await intake(host, submission([
+    change('area-root', 'Areas/Loose.md', note, [CAPTURE]), change('area-member', 'Areas/Budget.md', member, [CAPTURE]),
+    change('new-area', 'Areas/Fresh/Start.md', note, [CAPTURE]), change('area', 'Areas/Health/Filed.md', note, [CAPTURE]),
+    change('deeper', 'Areas/Health/Runs/Filed.md', note, [CAPTURE]), change('member-inside', 'Areas/Health/Member.md', member, [CAPTURE]),
+    // A new resource entry is intended: resources have no status or completion rate.
+    change('resource-root', 'Resources/New topic.md', note, [CAPTURE]), change('new-resource', 'Resources/Fresh/Start.md', note, [CAPTURE])
+  ], ['Areas/Money.md']));
+  assert.deepEqual(result.proposal.changes.map(({ id }) => id), ['area', 'deeper', 'resource-root', 'new-resource']);
+  assert.deepEqual(new Map(result.proposal.dropped.map(({ id, reason }) => [id, reason])), new Map([
+    ['area-root', 'create-outside-folder'], ['area-member', 'create-outside-folder'], ['new-area', 'create-outside-folder'],
+    ['member-inside', 'property-not-allowed']
   ]));
 });
 

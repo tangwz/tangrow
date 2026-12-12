@@ -53,6 +53,21 @@ function inside(path: string, folder: string): boolean {
   return root !== '' && path.startsWith(`${root}/`);
 }
 
+/**
+ * Under the project or area root a new note goes into an existing project or area folder. A note directly at the root,
+ * or one that would start a new folder there, is counted as another project or area (PARA 5.2), and external
+ * proposals can create neither. A root note joins a standalone area only through `tangrow_area_member`, which
+ * external proposals cannot set.
+ */
+function startsEntity(path: string, scope: ExternalProposalScope, host: IntakeHost): boolean {
+  return [scope.projectFolder, scope.areaFolder].some((folder) => {
+    const root = normalizePath(folder);
+    if (!inside(path, root)) return false;
+    const [first, ...rest] = path.slice(root.length + 1).split('/');
+    return !rest.length || !host.exists(`${root}/${first}`);
+  });
+}
+
 function excluded(path: string, scope: ExternalProposalScope): boolean {
   return ['Records', scope.supportFolder, scope.archiveFolder, ...scope.reportExcludedFolders, ...scope.aiExcludedFolders]
     .some((folder) => inside(path.toLowerCase(), folder.toLowerCase()));
@@ -107,7 +122,7 @@ function writeScope(change: Change, notes: ReadonlyMap<string, LoadedNote>, scop
       if (!(EXTERNAL_NOTE_KINDS as readonly unknown[]).includes(createdKind)) return 'property-not-allowed';
       const roots = createdKind === 'card' || createdKind === 'hub' ? [scope.cardFolder]
         : [scope.inboxFolder, scope.projectFolder, scope.areaFolder, scope.resourcesFolder];
-      if (!roots.some((folder) => inside(change.target, folder))) return 'create-outside-folder';
+      if (!roots.some((folder) => inside(change.target, folder)) || startsEntity(change.target, scope, host)) return 'create-outside-folder';
       if (Object.entries(change.fields).some(([key, value]) => key !== 'tangrow_kind'
         && !propertyAllowed(key, value, false, createdKind, change, notes, host))) return 'property-not-allowed';
       return null;
