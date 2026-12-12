@@ -17,6 +17,7 @@
   "Note cover": "笔记封面",
   "Could not save focus session: {error}": "无法保存专注记录：{error}",
   "Tangrow: created {count} Bases. Existing files were preserved.": "Tangrow：已新增 {count} 个数据库，已有文件保持不变。",
+  "Tangrow: created {created} Bases and updated {updated} unmodified Bases to the current version. Customized Bases were left unchanged.": "Tangrow：已新增 {created} 个数据库，并将 {updated} 个未改动的数据库更新到当前版本；自定义过的数据库保持不变。",
   "Focus saved: {minutes} minutes.": "已保存 {minutes} 分钟的专注记录。",
   "{name} · line {line}": "{name} · 第 {line} 行",
   "A file already exists at {path}.": "路径 {path} 已被文件占用。",

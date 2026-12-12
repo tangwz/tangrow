@@ -38,7 +38,7 @@ interface TestPlugin extends MockPlugin {
   finishOnboarding(): Promise<void>;
   setup(): Promise<void>;
   openNote(path: string, line?: number): Promise<void>;
-  openBase(id: 'captures'): Promise<void>;
+  openBase(id: 'captures' | 'inbox'): Promise<void>;
   snapshot(origin?: WorkspaceLeaf): Snapshot;
   workbenchProjects(): WorkbenchProject[];
   workbenchProjectTypes(): WorkbenchProjectType[];
@@ -109,6 +109,8 @@ interface Harness {
   FileView: typeof MockFileView;
   ItemView: typeof MockItemView;
   notices: string[];
+  yamlBehavior: { parse(content: string): Record<string, unknown> };
+  parseBlockYaml(content: string): Record<string, unknown>;
   tooltipBehavior: { set(element: GateElement, text: string): void };
   Platform: { isDesktopApp: boolean; isMacOS: boolean; isMobile?: boolean; isMobileApp?: boolean; isAndroidApp?: boolean; isIosApp?: boolean };
   compositionTiming: { later(callback: () => void, owner: Window): void };
@@ -497,6 +499,134 @@ test('failed language saves restore the locale before any generated file is proc
   assert.deepEqual(new Map(app.vault.getFiles().map((file) => [file.path, file.stat.mtime])), modified);
   await plugin.setLanguage('zh-CN');
   assert.deepEqual(currentContents(app), generatedFiles(plugin.settings));
+});
+
+// Earlier releases differ from the current Base only below the top level, which the flat mock reader cannot see.
+async function withBlockYaml(run: () => Promise<void>): Promise<void> {
+  const flat = harness.yamlBehavior.parse;
+  harness.yamlBehavior.parse = harness.parseBlockYaml;
+  try { await run(); } finally { harness.yamlBehavior.parse = flat; }
+}
+
+function inboxBase(settings: Settings): { path: string; current: string; legacy: string } {
+  const definition = baseDefinitions(settings).find((base) => base.id === 'inbox')!;
+  return { path: `${settings.supportFolder}/${definition.filename}`, current: definition.content, legacy: definition.legacyContents[0]! };
+}
+
+/** Seeds every generated file at its current version except the Inbox Base, which gets `inbox`. */
+function seedWithInbox(app: MockApp, settings: Settings, inbox: string): void {
+  const { path } = inboxBase(settings);
+  for (const [file, content] of generatedFiles(settings)) app.vault.seedFile(file, file === path ? inbox : content);
+}
+
+test('opening the Inbox Base upgrades an untouched earlier version once and touches nothing else', async () => {
+  await withBlockYaml(async () => {
+    const { plugin, app } = createPlugin();
+    plugin.settings.language = 'en';
+    const inbox = inboxBase(plugin.settings);
+    seedWithInbox(app, plugin.settings, inbox.legacy);
+    app.vault.seedFile('00-Inbox/Capture.md', '---\ntangrow_kind: capture\n---\nKeep this capture.\n');
+    const before = currentContents(app);
+    await plugin.openBase('inbox');
+    assert.equal(app.workspace.rootOpenedFiles.at(-1), inbox.path);
+    assert.deepEqual(app.vault.processedPaths, [inbox.path]);
+    const after = currentContents(app);
+    assert.equal(after.get(inbox.path), inbox.current);
+    for (const [path, content] of before) if (path !== inbox.path) assert.equal(after.get(path), content, path);
+    await plugin.openBase('inbox');
+    await plugin.setup();
+    await plugin.setLanguage('en');
+    assert.deepEqual(app.vault.processedPaths, [inbox.path]);
+    assert.deepEqual(app.vault.createdPaths, []);
+    assert.equal(harness.notices.at(-1), 'Tangrow: created 0 Bases. Existing files were preserved.');
+  });
+});
+
+test('setup creates missing Bases and upgrades an untouched earlier Inbox Base', async () => {
+  await withBlockYaml(async () => {
+    const { plugin, app } = createPlugin();
+    plugin.settings.language = 'en';
+    const inbox = inboxBase(plugin.settings);
+    app.vault.seedFile(inbox.path, inbox.legacy);
+    await plugin.setup();
+    assert.deepEqual(currentContents(app), generatedFiles(plugin.settings));
+    assert.deepEqual(app.vault.processedPaths, [inbox.path]);
+    assert.equal(harness.notices.at(-1), 'Tangrow: created 12 Bases and updated 1 unmodified Bases to the current version. Customized Bases were left unchanged.');
+    assert.equal(plugin.snapshot().supportReady, true);
+  });
+});
+
+test('customized Inbox Bases survive setup, opening and language switches', async () => {
+  await withBlockYaml(async () => {
+    const customizations: ((legacy: string) => string)[] = [
+      (legacy) => legacy.replace('file.inFolder(\\"00-Inbox\\")', 'file.inFolder(\\"00-Inbox/Today\\")'),
+      (legacy) => legacy.replace('    name: "Inbox"', '    name: "Morning inbox"'),
+      (legacy) => `${legacy}  - type: cards\n    name: "Gallery"\n`,
+      (legacy) => `# Keep my comment\n${legacy}`
+    ];
+    for (const customize of customizations) {
+      const { plugin, app } = createPlugin();
+      plugin.settings.language = 'en';
+      const inbox = inboxBase(plugin.settings);
+      const custom = customize(inbox.legacy);
+      assert.notEqual(custom, inbox.legacy);
+      seedWithInbox(app, plugin.settings, custom);
+      const file = app.vault.getAbstractFileByPath(inbox.path) as MockFile;
+      const modified = file.stat.mtime;
+      await plugin.openBase('inbox');
+      await plugin.setup();
+      await plugin.setLanguage('zh-CN');
+      await plugin.openBase('inbox');
+      await plugin.setLanguage('en');
+      assert.equal(file.content, custom);
+      assert.equal(file.stat.mtime, modified);
+      assert.ok(!app.vault.processedPaths.includes(inbox.path), custom);
+      assert.equal(app.vault.processedPaths.length, 26);
+      assert.equal(app.workspace.rootOpenedFiles.at(-1), inbox.path);
+    }
+  });
+});
+
+test('language switches move an untouched earlier Inbox Base to the current version in the new language', async () => {
+  await withBlockYaml(async () => {
+    for (const [from, to] of [['en', 'zh-CN'], ['zh-CN', 'en']] as const) {
+      const { plugin, app } = createPlugin();
+      plugin.settings.language = from;
+      seedWithInbox(app, plugin.settings, inboxBase(plugin.settings).legacy);
+      await plugin.setLanguage(to);
+      assert.deepEqual(currentContents(app), generatedFiles(plugin.settings));
+      assert.equal(app.vault.processedPaths.length, 14);
+      await plugin.setLanguage(from);
+      assert.deepEqual(currentContents(app), generatedFiles(plugin.settings));
+    }
+  });
+});
+
+test('loading the plugin never upgrades an earlier Inbox Base', async () => {
+  await withBlockYaml(() => withWindow(async () => {
+    const { plugin, app } = createPlugin();
+    seedWithInbox(app, plugin.settings, inboxBase(plugin.settings).legacy);
+    const original = currentContents(app);
+    await plugin.onload();
+    assert.equal(plugin.settings.language, 'zh-CN');
+    assert.deepEqual(currentContents(app), original);
+    assert.deepEqual(app.vault.processedPaths, []);
+    plugin.onunload();
+  }));
+});
+
+test('an invalid companion folder opens an earlier Inbox Base without upgrading it', async () => {
+  await withBlockYaml(async () => {
+    const { plugin, app } = createPlugin();
+    plugin.settings.language = 'en';
+    plugin.settings.supportFolder = plugin.settings.projectFolder;
+    const inbox = inboxBase(plugin.settings);
+    app.vault.seedFile(inbox.path, inbox.legacy);
+    await plugin.openBase('inbox');
+    assert.equal(app.workspace.rootOpenedFiles.at(-1), inbox.path);
+    assert.equal((app.vault.getAbstractFileByPath(inbox.path) as MockFile).content, inbox.legacy);
+    assert.deepEqual(app.vault.processedPaths, []);
+  });
 });
 
 test('organizing preferences serialize edits, roll back a failed save and reject locked edits', async () => {

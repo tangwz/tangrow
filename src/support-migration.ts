@@ -10,11 +10,16 @@ export interface SupportMigrationResult {
   preservedFiles: string[];
 }
 
-function managedContents(settings: Settings): Map<string, string> {
-  return new Map([
-    ...baseDefinitions(settings).map((definition) => [definition.filename, definition.content] as const),
-    ['README.md', setupReadme(settings)]
+/** Known generated versions of every managed file, current first; Bases also list earlier releases. */
+function managedVersions(settings: Settings): Map<string, string[]> {
+  return new Map<string, string[]>([
+    ...baseDefinitions(settings).map((definition): [string, string[]] => [definition.filename, [definition.content, ...definition.legacyContents]]),
+    ['README.md', [setupReadme(settings)]]
   ]);
+}
+
+function managedContents(settings: Settings): Map<string, string> {
+  return new Map([...managedVersions(settings)].map(([filename, versions]) => [filename, versions[0]!]));
 }
 
 function normalizeReadmeLinks(content: string, filenames: ReadonlySet<string>, folders: readonly string[]): string {
@@ -45,18 +50,21 @@ export async function moveSupportFolder(app: App, settings: Settings, destinatio
   if (app.vault.getAbstractFileByPath(target)) throw new Error('The new companion folder already exists. No files were moved.');
   const source = app.vault.getAbstractFileByPath(previous);
   if (source && !(source instanceof TFolder)) throw new Error('The current companion path is not a folder.');
-  const oldContents = managedContents(settings);
+  const oldVersions = managedVersions(settings);
   const nextContents = managedContents({ ...settings, supportFolder: target });
-  const filenames = new Set(oldContents.keys());
+  const filenames = new Set(oldVersions.keys());
   const folders = [previous, target];
   const plans: Array<{ file: TFile; filename: string; original: string; before: string; after: string }> = [];
   const preservedFiles = new Set<string>();
-  for (const [filename, expected] of oldContents) {
+  for (const [filename, versions] of oldVersions) {
     const file = app.vault.getAbstractFileByPath(`${previous}/${filename}`);
     if (!(file instanceof TFile)) continue;
     const original = await app.vault.cachedRead(file);
-    if (rewriteGeneratedContent(filename, original, expected, expected, filenames, folders) === undefined) preservedFiles.add(filename);
-    else plans.push({ file, filename, original, before: expected, after: nextContents.get(filename)! });
+    // An untouched earlier release is still generated output; it moves to the current version for the new folder.
+    const before = versions.find((expected) => original === expected)
+      ?? versions.find((expected) => rewriteGeneratedContent(filename, original, expected, expected, filenames, folders) !== undefined);
+    if (before === undefined) preservedFiles.add(filename);
+    else plans.push({ file, filename, original, before, after: nextContents.get(filename)! });
   }
   let moved = false;
   let configurationChanged = false;
