@@ -77,7 +77,7 @@ AI 分成两部分，各自独立。
 
 **即时建议（内置，默认关闭）。** 在设置的 AI 分区打开「AI 功能」，在「连接」里点选模型服务商、填写该服务商的 API 密钥（旁边有「获取密钥」链接），再点「测试连接」确认显示「已连接」。之后，快速新建里的「AI 分拣」和速记处理弹窗里的「AI 建议」会给出类型、标题、截止日期和关联项目的建议，只填表单，不保存。每个服务商的密钥分开保存，切换服务商不会丢失其他服务商的密钥；密钥优先保存在 Obsidian 的密钥存储中（1.11.4 及以上），旧版本保存在本插件的 `data.json`。从旧版本升级后默认仍是 Anthropic，原有模型和密钥照常使用。
 
-模型分两档：「快速」用于即时建议和速记归位，「强」用于起草卡片，各服务商都给出推荐值，也可以填写自定义模型 ID。「测试连接」只用两档模型各发一个极小的请求，不发送笔记内容，在「AI 功能」关闭时也可以使用。从旧版本升级后两档都沿用原来的那个模型，直到你在设置中更改。
+模型分两档：「快速」用于即时建议和速记归位，「强」用于起草卡片，各服务商都给出推荐值，也可以填写自定义模型 ID。「测试连接」向每个不同的模型发送一条短测试消息，不发送笔记内容，可能消耗额度。在「AI 功能」关闭时也可以测试。从旧版本升级后两档都沿用原来的那个模型，直到你在设置中更改。
 
 可选的服务商：
 
@@ -283,6 +283,13 @@ npm run package
 正式打包前，在 [客户端授权配置](src/license/client.json) 填入生产 HTTPS 源站和按 `kid` 索引的 Ed25519 公钥（32 字节，无填充 base64url），并把这一改动单独提交到发布提交上，再执行 `npm run build` 和 `npm run package`。不要用未提交的配置打包：发布标签必须打在实际用于打包的那个提交上，否则标签缺少 ZIP 对应的源码。完整步骤见 [发布流程](.agents/skills/tangrow-release/SKILL.md)。打包会检查开发占位值、包版本、GPL 元数据、六文件清单，并重新编译比对待分发的 `main.js`。日常开发和临时库验收可直接使用 `npm run build`，这种构建会检查使用权限，需要先开始试用或激活。
 
 维护者自己日常使用的笔记库请改用主人版：先执行 `npm run build:owner`，再用 `npm run install:vault` 安装。主人版从不限制使用、不占用本机试用，也不连接激活服务；安装器会说明这次装的是哪一种构建。主人版的 `main.js` 首行标有 `owner build`，打包脚本会拒绝它。
+
+**桌面主人版使用 WorkBuddy。** 在默认位置安装 [WorkBuddy 国内版](https://www.workbuddy.cn/work/) 并登录，打开「Tangrow 设置 → AI → 连接」，选择 WorkBuddy，保留两档默认模型，点「测试连接」。无需另装 CLI 或 Node.js，也不用向 Tangrow 填写 API 密钥。开启「AI 功能」后，即时建议和整理任务共用这个连接。暂不支持国际版 WorkBuddy AI。
+
+- 显示「已连接」时，Tangrow 可通过内置 CLI 直接请求模型。请求可能发往在线服务并消耗额度。
+- 桌面版的登录状态未必能供内置 CLI 使用。如果测试提示未登录，启动 AI 任务时可先查看要复制的内容，再点「复制请求并打开 WorkBuddy」。在 WorkBuddy 新建任务，选择[仅问答（Ask）](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Task-Bar)和笔记库外的空工作空间，确认已关闭[允许完全访问](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Permission-Modes)。粘贴并发送请求，再把 JSON 回复粘回 Tangrow。Tangrow 仍会校验结果，由你确认是否保存。
+
+兼容范围与数据边界见[整理引擎设计第 16.2 节](docs/AI-ENGINE.md#162-两种连接方式)。
 
 安装后的人工验收：
 

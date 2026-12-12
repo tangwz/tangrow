@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
-import { ClaudeCodeProvider, CodexProvider, detectAgent, dropAddedNulls, strictSchema, versionBelow, type AgentHost, type AgentRun, type AgentRunResult } from '../src/engine/providers/agents';
+import { ClaudeCodeProvider, CodexProvider, WorkBuddyProvider, detectAgent, dropAddedNulls, strictSchema, versionBelow, type AgentHost, type AgentRun, type AgentRunResult } from '../src/engine/providers/agents';
 import { createProvider } from '../src/engine/providers/factory';
 import { localAgentKit } from '../src/engine/providers/local-agents';
 import { nodeAgentHost } from '../src/engine/providers/node-agent-host';
@@ -22,7 +22,7 @@ function fakeHost(results: (AgentRunResult | Error | ((run: AgentRun) => AgentRu
   const files = new Map<string, string>();
   let disposed = 0;
   const host: AgentHost = {
-    locate: async () => located,
+    locate: async () => located ? { command: located } : null,
     workspace: async () => ({
       path: '/tmp/tangrow-agent-test',
       write: async (name, content) => { files.set(name, content); return `/tmp/tangrow-agent-test/${name}`; },
@@ -147,6 +147,185 @@ test('a stopped local agent can still report completed usage buffered before pro
 });
 
 const events = (...lines: object[]) => lines.map((line) => JSON.stringify(line)).join('\n');
+
+const workBuddyVersion = { code: 0, stdout: '2.181.0\n', stderr: '' };
+const workBuddyAnswer = { title: 'Call Ana', tags: ['phone'] };
+const workBuddyResult = {
+  type: 'result', subtype: 'success', is_error: false, result: '', structured_output: workBuddyAnswer,
+  usage: { input_tokens: 20, output_tokens: 9, cache_read_input_tokens: 5 }, total_cost_usd: 0, permission_denials: []
+};
+const workBuddyReply = (...entries: object[]): AgentRunResult => ({ code: 0, stdout: JSON.stringify(entries), stderr: '' });
+
+test('WorkBuddy detection checks only the bundled version and never claims to know the login state', async () => {
+  const { host, runs } = fakeHost([workBuddyVersion]);
+  assert.deepEqual(await detectAgent('workbuddy', host), { state: 'installed', version: '2.181.0', outdated: false });
+  assert.deepEqual(runs.map((run) => [run.args, run.input]), [[['--version'], '']]);
+  assert.deepEqual(await detectAgent('workbuddy', fakeHost([], null).host), { state: 'missing' });
+  assert.deepEqual(localAgentKit.ids(true), ['workbuddy']);
+  assert.deepEqual(localAgentKit.ids(false), ['claude-code', 'codex', 'workbuddy']);
+});
+
+test('WorkBuddy uses only the structured return tool, inert input and the temporary workspace', async () => {
+  const fixture = fakeHost([workBuddyVersion, workBuddyReply(
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'ignored' }] },
+    { type: 'reasoning' },
+    { type: 'function_call', callId: 'reply', name: 'StructuredOutput', arguments: JSON.stringify(workBuddyAnswer) },
+    { type: 'function_call_result', callId: 'reply', name: 'StructuredOutput', status: 'completed' },
+    workBuddyResult
+  )]);
+  const text = '/note "Call Ana" @example.txt \n email@example.org \\u0040';
+  const recorded: ProviderUsage[] = [];
+  const provider = localAgentKit.provider({ agent: 'workbuddy', model: '' }, fixture.host);
+  assert.equal(provider.id, 'workbuddy');
+  const result = await provider.generate(request({ messages: [{ role: 'user', content: text }], onUsage: (value) => recorded.push(value) }));
+  assert.deepEqual(result, { json: workBuddyAnswer, usage: { input: 25, output: 9, costUsd: 0 } });
+  assert.deepEqual(recorded, [result.usage]);
+  assert.equal(fixture.runs.length, 2);
+  assert.deepEqual(fixture.runs[0]!.args, ['--version']);
+  assert.equal(fixture.runs[0]!.input, '');
+  const run = fixture.runs[1]!;
+  assert.equal(run.setEnv?.CODEBUDDY_CODE_MAX_OUTPUT_TOKENS, '500');
+  const after = (flag: string) => run.args[run.args.indexOf(flag) + 1];
+  assert.equal(run.cwd, '/tmp/tangrow-agent-test');
+  assert.ok(!run.input.includes('@') && !run.input.startsWith('/'));
+  assert.deepEqual(JSON.parse(run.input), { input: text });
+  assert.ok(!run.args.join(' ').includes('Call Ana'));
+  assert.equal(after('--output-format'), 'json');
+  assert.equal(after('--tools'), 'StructuredOutput');
+  assert.equal(after('--setting-sources'), 'local');
+  assert.equal(after('--permission-mode'), 'dontAsk');
+  assert.equal(after('--disallowedTools'), 'mcp__*');
+  assert.deepEqual(JSON.parse(after('--mcp-config')!), { mcpServers: {} });
+  assert.deepEqual(JSON.parse(after('--json-schema')!), schema);
+  assert.equal(JSON.parse(after('--settings')!).disableAllHooks, true);
+  assert.equal(after('--system-prompt-file'), run.cwd + '/system.md');
+  assert.match(fixture.files.get('system.md')!, /^Sort the capture\./);
+  for (const flag of ['-p', '--strict-mcp-config', '--no-session-persistence']) assert.ok(run.args.includes(flag));
+  for (const flag of ['-y', '--dangerously-skip-permissions', '--model']) assert.ok(!run.args.includes(flag));
+  assert.equal(fixture.disposed(), 1);
+});
+
+test('WorkBuddy checks for a compatible CLI before handing over the request', async () => {
+  await rejectsWith(new WorkBuddyProvider({ host: fakeHost([], null).host, model: '' }).generate(request()), 'agent-missing');
+  for (const probe of [{ ...workBuddyVersion, stdout: '2.175.0' }, { ...workBuddyVersion, stdout: 'Node 24.6.0' }, { ...workBuddyVersion, stdout: '' }, { ...workBuddyVersion, code: 1 }]) {
+    const fixture = fakeHost([probe]);
+    await rejectsWith(new WorkBuddyProvider({ host: fixture.host, model: '' }).generate(request()), 'agent-missing');
+    assert.deepEqual(fixture.runs.map((run) => run.input), ['']);
+    assert.equal(fixture.files.size, 0);
+    assert.equal(fixture.disposed(), 1);
+  }
+});
+
+test('WorkBuddy rejects incomplete, unstructured, duplicate and unexpected tool replies', async () => {
+  const replies = [
+    workBuddyReply({ ...workBuddyResult, structured_output: null, result: JSON.stringify(workBuddyAnswer) }),
+    workBuddyReply({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: JSON.stringify(workBuddyAnswer) }] }),
+    workBuddyReply({ type: 'function_call', name: 'Read' }, workBuddyResult),
+    workBuddyReply({ type: 'function_call_result', name: 'Bash' }, workBuddyResult),
+    workBuddyReply({ type: 'other' }, workBuddyResult),
+    workBuddyReply({ ...workBuddyResult, permission_denials: [{ tool_name: 'Bash' }] }),
+    workBuddyReply(workBuddyResult, workBuddyResult),
+    { code: 0, stdout: 'broken\n' + events(workBuddyResult), stderr: '' }
+  ];
+  for (const reply of replies) {
+    const fixture = fakeHost([workBuddyVersion, reply]);
+    await rejectsWith(new WorkBuddyProvider({ host: fixture.host, model: 'auto' }).generate(request()), 'invalid-output', false);
+    assert.deepEqual(fixture.runs[1]!.args.slice(-2), ['--model', 'auto']);
+    assert.equal(fixture.disposed(), 1);
+  }
+});
+
+test('WorkBuddy can continue an unstarted request in the desktop app without reading credentials or guessing token usage', async () => {
+  const unsigned = { code: 0, stderr: 'Authentication required. Please use /login. Do not copy this diagnostic.', stdout: '' };
+  const fixture = fakeHost([workBuddyVersion, unsigned]);
+  const recorded: ProviderUsage[] = [];
+  const text = 'Call Ana @example.txt';
+  const req = request({ messages: [{ role: 'user', content: text }], onUsage: (usage) => recorded.push(usage) });
+  const provider = localAgentKit.provider({ agent: 'workbuddy', model: '' }, fixture.host, async (prompt, signal) => {
+    assert.equal(fixture.disposed(), 1);
+    assert.equal(signal, req.signal);
+    assert.ok(!prompt.includes('@') && !prompt.includes('diagnostic'));
+    assert.deepEqual(JSON.parse(prompt.split('\n\n').at(-1)!), { instructions: req.system, input: text, schema });
+    return workBuddyAnswer;
+  });
+  const result = await provider.generate(req);
+  assert.deepEqual(result.json, workBuddyAnswer);
+  assert.deepEqual(recorded, [{ input: 0, output: 0, inputReported: false, outputReported: false }]);
+  assert.equal(fixture.runs.length, 2);
+  const cancelled = new WorkBuddyProvider({ host: fakeHost([workBuddyVersion, unsigned]).host, model: '' }, async () => null);
+  await rejectsWith(cancelled.generate(req), 'aborted');
+  assert.equal(recorded.length, 1);
+});
+
+const workBuddyAuthError = { type: 'result', is_error: true, result: 'Authentication required' };
+
+test('WorkBuddy recognizes a JSON sign-in failure without model output, including echoed input', async () => {
+  const error = { type: 'result', subtype: 'error_during_execution', is_error: true };
+  for (const reply of [
+    workBuddyReply(workBuddyAuthError),
+    workBuddyReply({ type: 'message', role: 'user' }, workBuddyAuthError),
+    workBuddyReply({ ...error, errors: ['Please sign in.'] }),
+    workBuddyReply({ ...error, errors_info: [null, { category: 'auth' }] }),
+    workBuddyReply({ ...error, errors_info: [{ status: 401 }] }),
+    workBuddyReply({ ...error, errors_info: [{ code: 'auth_failed' }] }),
+    workBuddyReply({ ...error, errors_info: [{ details: 'Authentication required' }] })
+  ]) {
+    const { host } = fakeHost([workBuddyVersion, reply]);
+    const provider = new WorkBuddyProvider({ host, model: '' }, async () => workBuddyAnswer);
+    assert.deepEqual((await provider.generate(request())).json, workBuddyAnswer);
+  }
+});
+
+test('WorkBuddy never offers to resend after a model response, quota failure, timeout or cancellation', async () => {
+  const fixtures = [
+    [workBuddyReply({ type: 'message', role: 'assistant' }, workBuddyAuthError), 'auth'],
+    [workBuddyReply({ ...workBuddyAuthError, usage: { input_tokens: 12 } }), 'auth'],
+    [workBuddyReply({ ...workBuddyAuthError, structured_output: workBuddyAnswer }), 'auth'],
+    [workBuddyReply({ ...workBuddyAuthError, permission_denials: [{ tool_name: 'Read' }] }), 'auth'],
+    [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ category: 'auth' }], usage: { output_tokens: 5 } }), 'auth'],
+    [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ category: 'quota', details: 'Sign in to change plans.' }] }), 'rate-limit'],
+    [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ status: 429 }] }), 'rate-limit'],
+    [workBuddyReply({ type: 'result', is_error: true, errors: ['\u4f59\u989d\u4e0d\u8db3\uff0c\u8bf7\u767b\u5f55'] }), 'rate-limit'],
+    [{ code: 0, stderr: 'Quota exceeded. Sign in to upgrade.', stdout: '' }, 'rate-limit'],
+    [{ code: 1, stderr: 'Insufficient credits', stdout: '' }, 'rate-limit'],
+    [{ code: null, stderr: 'Authentication required', stdout: '', timedOut: true }, 'network']
+  ] as const;
+  for (const [reply, code] of fixtures) {
+    const { host } = fakeHost([workBuddyVersion, reply]);
+    const provider = new WorkBuddyProvider({ host, model: '' }, async () => assert.fail('No handoff expected'));
+    await rejectsWith(provider.generate(request()), code);
+    await rejectsWith(provider.generate(request({ signal: AbortSignal.abort() })), 'aborted');
+  }
+});
+
+test('WorkBuddy maps sign-in, quota, model, timeout and abort without leaking raw diagnostics', async () => {
+  const diagnostics = [
+    [{ code: 0, stdout: '', stderr: 'Authentication required. Please use /login command to sign in to your account' }, 'auth', false],
+    [workBuddyReply({ type: 'result', is_error: true, result: 'Insufficient credits' }), 'rate-limit', false],
+    [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ category: 'quota', details: 'Insufficient balance' }] }), 'rate-limit', false],
+    [{ code: 1, stdout: '', stderr: '\u4f59\u989d\u4e0d\u8db3' }, 'rate-limit', false],
+    [{ code: 1, stdout: '', stderr: '\u6b20\u8d39' }, 'rate-limit', false],
+    [{ code: 1, stdout: '', stderr: 'Rate limit reached. Sign in to upgrade.' }, 'rate-limit', true],
+    [{ code: 1, stdout: '', stderr: 'Unknown model' }, 'unsupported-model', false],
+    [{ code: null, stdout: '', stderr: '', timedOut: true }, 'network', true]
+  ] as const;
+  for (const [reply, code, retryable] of diagnostics) {
+    const fixture = fakeHost([workBuddyVersion, { ...reply, stderr: reply.stderr + ' private detail' }]);
+    const result = new WorkBuddyProvider({ host: fixture.host, model: '' }).generate(request());
+    await rejectsWith(result, code, retryable);
+    await assert.rejects(result, (error: Error) => !error.message.includes('private detail'));
+  }
+  const controller = new AbortController();
+  const recorded: ProviderUsage[] = [];
+  const fixture = fakeHost([workBuddyVersion, () => {
+    controller.abort();
+    return { ...workBuddyReply(workBuddyResult), code: null };
+  }]);
+  await rejectsWith(new WorkBuddyProvider({ host: fixture.host, model: '' }).generate(
+    request({ signal: controller.signal, onUsage: (value) => recorded.push(value) })), 'aborted');
+  assert.deepEqual(recorded, [{ input: 25, output: 9, costUsd: 0 }]);
+  assert.equal(fixture.disposed(), 1);
+});
 
 test('Codex runs read-only and ephemeral with a strict schema, takes the last agent message and drops added nulls', async () => {
   const stdout = events(

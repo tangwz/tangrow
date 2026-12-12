@@ -1,5 +1,5 @@
 import { Notice, Setting } from 'obsidian';
-import { AGENT_IDS, type AgentId } from '../engine/providers/agent-ids';
+import type { AgentId } from '../engine/providers/agent-ids';
 import { PROVIDER_PRESET_IDS, PROVIDER_PRESETS, type ModelTier } from '../engine/providers/presets';
 import type TangrowPlugin from '../main';
 import { DEFAULT_SETTINGS, type Locale } from '../types';
@@ -260,11 +260,14 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       if (plugin.aiAgent() !== renderedAgent || plugin.settings.aiProvider !== rendered) refresh();
     };
     const kit = plugin.localAgents ? plugin.agentKit : null;
+    let services = row.settingEl;
     if (kit) {
+      const hint = renderedAgent && kit.presets[renderedAgent].hint;
+      row.setDesc(t(hint || 'Local agents need no API key here. Both connection types may use online models.'));
       row.settingEl.createDiv({ cls: 'tangrow-ai-services-title', text: t('Local agents') });
       const agents = row.settingEl.createDiv({ cls: 'tangrow-ai-services', attr: { role: 'group', 'aria-label': t('Local agents') } });
       const statuses = new Map<AgentId, HTMLElement>();
-      for (const id of AGENT_IDS) {
+      for (const id of plugin.localAgentIds) {
         const choice = agents.createEl('button', { cls: 'tangrow-ai-service', attr: { type: 'button', 'aria-pressed': String(id === renderedAgent), 'data-agent': id } });
         choice.createEl('strong', { text: kit.presets[id].label });
         statuses.set(id, choice.createSpan({ text: t('Checking…') }));
@@ -274,22 +277,26 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       const controller = new AbortController();
       pending.push(() => controller.abort());
       void plugin.detectAgents(controller.signal).then((found) => {
-        if (!found || controller.signal.aborted) return;
-        for (const id of AGENT_IDS) {
-          const status = found[id];
-          const label = statuses.get(id);
-          if (!label) continue;
-          label.textContent = status.state === 'missing' ? t('Not installed')
+        if (controller.signal.aborted) return;
+        for (const [id, label] of statuses) {
+          const status = found?.[id];
+          if (!status) { label.textContent = t('Could not check'); continue; }
+          label.textContent = status.state === 'missing' ? t(kit.presets[id].missingLabel ?? 'Not installed')
+            : status.state === 'installed' ? t(status.outdated ? 'Update the desktop app' : 'Desktop app detected')
             : status.state === 'signed-out' ? t('Not signed in · run it in a terminal to sign in')
             : [t('Available'), status.method ? t(kit.methods[status.method] ?? status.method) : '', status.outdated ? t('update recommended') : `v${status.version}`].filter(Boolean).join(' · ');
           label.dataset.state = status.state;
         }
       }).catch(() => {
+        if (controller.signal.aborted) return;
         for (const label of statuses.values()) label.textContent = t('Could not check');
       });
-      row.settingEl.createDiv({ cls: 'tangrow-ai-services-title', text: t('API key') });
+      if (renderedAgent) {
+        services = row.settingEl.createEl('details', { cls: 'tangrow-ai-services-title' });
+        services.createEl('summary', { text: t('Switch to an API key service') });
+      } else row.settingEl.createDiv({ cls: 'tangrow-ai-services-title', text: t('API key') });
     }
-    const grid = row.settingEl.createDiv({ cls: 'tangrow-ai-services', attr: { role: 'group', 'aria-label': t('Model service') } });
+    const grid = services.createDiv({ cls: 'tangrow-ai-services', attr: { role: 'group', 'aria-label': t('Model service') } });
     for (const id of PROVIDER_PRESET_IDS) {
       const preset = PROVIDER_PRESETS[id];
       const choice = grid.createEl('button', { cls: 'tangrow-ai-service', attr: { type: 'button', 'aria-pressed': String(!renderedAgent && id === rendered), 'data-service': id } });
