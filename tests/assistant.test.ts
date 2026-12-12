@@ -1796,6 +1796,29 @@ test('a linked card that is the newest project material is sent even when the pr
   assert.ok(prompts[0]!.user.includes('We chose the café.'), 'the newest linked card is among the members sent');
 });
 
+test('PARA filing offers the inbox for a project note at the project root, never the project root itself', async (t) => {
+  const { plugin, app, prompts, reply } = await organizingPlugin(t);
+  const inbox = plugin.settings.inboxFolder;
+  const root = plugin.settings.projectFolder;
+  seed(app, `${root}/Solo.md`, '---\ntangrow_kind: project\n---\n# Solo\n');
+  seed(app, `${root}/Launch/Launch.md`, '---\ntangrow_kind: project\n---\n# Launch\n');
+  const [solo, stray, launch] = ['Solo idea', 'Stray idea', 'Launch idea'].map((name) => seed(app, `${inbox}/${name}.md`, `---\ntangrow_kind: capture\n---\n${name}.\n`));
+  const note = (capture: MockFile, title: string, destination: string) => ({
+    path: capture.path, action: 'note', title, body: 'Kept.', destination, project: '', reason: 'Fits.', confidence: 'high'
+  });
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => app.vault.getAbstractFileByPath(`${link.replace(/\.md$/u, '')}.md`));
+  reply({ items: [note(solo!, 'Solo material', `${root}/Solo.md`), note(stray!, 'Stray project', root), note(launch!, 'Launch material', `${root}/Launch`)] });
+  const outcome = await plugin.organize('para-file', null);
+  const sent = prompts[0]!.user;
+  assert.ok(sent.includes(`- [project] Solo | folder: ${inbox} | note: ${root}/Solo.md`), 'a project note at the project root files into the inbox');
+  assert.ok(sent.includes(`- [project] Launch | folder: ${root}/Launch | note: ${root}/Launch/Launch.md`), 'a project folder keeps its own folder');
+  assert.ok(!sent.includes(`folder: ${root} |`), 'the project root is not offered');
+  const created = plugin.engine.proposal(outcome.proposalId!)!.proposal.changes.flatMap((change) => change.kind === 'create-note' ? [change] : []);
+  assert.deepEqual(created.map((change) => [change.target, change.fields.tangrow_project]), [
+    [`${inbox}/Solo material.md`, `[[${root}/Solo|Solo]]`], [`${root}/Launch/Launch material.md`, `[[${root}/Launch/Launch|Launch]]`]
+  ]);
+});
+
 test('a read-only result shows in the panel with its notes, copies as Markdown and can be dismissed', async (t) => {
   const { host, calls, setOrganize } = panelHost({ note: null, tasks: ['task-review'] });
   let stored: Record<string, unknown> | undefined = {

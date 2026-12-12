@@ -14,7 +14,7 @@ import { createDistillCardsTask, type DistillOutput } from '../src/engine/tasks/
 import { createParaFileTask, type ParaOutput } from '../src/engine/tasks/para-file';
 import { keepContextLinks } from '../src/engine/tasks/shared';
 import type { Change, CreateNoteChange } from '../src/engine/types';
-import { linkPaths, type ValidationHost } from '../src/engine/validate';
+import { linkPaths, validateChanges, type ValidationHost } from '../src/engine/validate';
 import { getFrontMatterInfo, parseYaml, stringifyYaml } from './obsidian-mock';
 import { EngineRuntime } from '../src/engine/runtime';
 import type { ChangeSetRecord, EngineHost } from '../src/engine/types';
@@ -315,23 +315,36 @@ test('a task applied on its own lets its receipts be applied in a later batch', 
   assert.equal(runtime.proposal(stored.proposal.id), undefined);
 });
 
-test('a folder shared by several projects is still a valid note destination', async () => {
+test('project notes at the project root share the inbox as their folder, and the project root takes no new note', async () => {
   const files = vault();
   files.files.set('20-Project/Beta.md', '# Beta\n');
   files.files.set('20-Project/Gamma.md', '# Gamma\n');
+  // As the host lists them (PARA 4.3): beside a project note at the project root, a new note would be another project.
   const destinations: ParaDestination[] = [
-    { kind: 'project', title: 'Beta', folder: '20-Project', notePath: '20-Project/Beta.md' },
-    { kind: 'project', title: 'Gamma', folder: '20-Project', notePath: '20-Project/Gamma.md' }
+    { kind: 'project', title: 'Beta', folder: '00-Inbox', notePath: '20-Project/Beta.md' },
+    { kind: 'project', title: 'Gamma', folder: '00-Inbox', notePath: '20-Project/Gamma.md' },
+    ...DESTINATIONS
   ];
   const selection = await paraFileContext({ taskVersion: 1, items: [CAPTURE], destinations, taskOverviewPath: '10-Life/Tasks.md' },
     { loader: new ContextLoader(files), index: index(files), exclusions: EXCLUSIONS, budget: BUDGET });
+  assert.deepEqual(selection.plan.createFolders, ['00-Inbox', '20-Project/Launch', '30-Area/Health']);
   const task = createParaFileTask({ selection, items: [CAPTURE], destinations, taskOverviewPath: '10-Life/Tasks.md', locale: 'en', now: NOW, id: nextId, exists: (path) => files.exists(path) });
   const run = (extra: Record<string, unknown>): Change[] => buildProposal(task as TaskSpec, { items: [item(extra)] }, selection.plan, files, { id: 'p', now: NOW }).changes;
-  const [shared] = run({ action: 'note', title: 'Plan', destination: '20-Project' }) as CreateNoteChange[];
-  assert.equal(shared?.target, '20-Project/Plan.md');
-  assert.equal(shared?.fields.tangrow_project, undefined, 'no single project owns the shared folder');
   const [owned] = run({ action: 'note', title: 'Plan', destination: '20-Project/Gamma.md' }) as CreateNoteChange[];
+  assert.equal(owned?.target, '00-Inbox/Plan.md');
   assert.equal(owned?.fields.tangrow_project, '[[20-Project/Gamma|Gamma]]');
+  const [shared] = run({ action: 'note', title: 'Plan', destination: '00-Inbox' }) as CreateNoteChange[];
+  assert.equal(shared?.target, '00-Inbox/Plan.md');
+  assert.equal(shared?.fields.tangrow_project, undefined, 'no single project owns the shared folder');
+  const [nested] = run({ action: 'note', title: 'Plan', destination: '20-Project/Launch' }) as CreateNoteChange[];
+  assert.equal(nested?.target, '20-Project/Launch/Plan.md', 'a project folder keeps its own folder');
+  assert.deepEqual(run({ action: 'note', title: 'Plan', destination: '20-Project' }), [], 'the project root is not a destination');
+  // A change that names the project root directly is rejected by validation.
+  const stray = { id: 'stray', kind: 'create-note', target: '20-Project/Stray.md', objectId: 'stray-object', fields: { tangrow_kind: 'note' },
+    body: '# Stray\n', reason: 'Because.', sources: [CAPTURE], confidence: 'high' };
+  const checked = validateChanges([stray, { ...stray, id: 'nested', target: '20-Project/Launch/Stray.md' }], selection.plan, files);
+  assert.deepEqual(checked.dropped, [{ id: 'stray', kind: 'create-note', reason: 'create-outside-folder' }]);
+  assert.deepEqual(checked.changes.map((change) => change.target), ['20-Project/Launch/Stray.md']);
 });
 
 test('para-file drops destinations and projects that do not exist or are excluded', async () => {

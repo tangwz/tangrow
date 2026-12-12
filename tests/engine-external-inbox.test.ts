@@ -50,7 +50,8 @@ function fixture() {
   const host: EngineHost & ValidationHost = {
     read: async (path) => notes.get(path) ?? null,
     split,
-    exists: (path) => notes.has(path),
+    // The submission files into an existing project folder.
+    exists: (path) => notes.has(path) || path === `${DEFAULT_SETTINGS.projectFolder}/Launch`,
     resolveLink: (link) => [...notes.keys()].find((path) => path === `${link.replace(/\.md$/iu, '')}.md`) ?? null,
     create: async (path, content) => { assert.ok(!notes.has(path)); notes.set(path, content); },
     processFrontMatter: async (path, update, unchanged) => {
