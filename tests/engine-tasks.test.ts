@@ -362,6 +362,28 @@ test('para-file hands distilling over as a follow-up and the whitelist still hol
   assert.deepEqual(buildProposal(rogue, {}, selection.plan, files, { id: 'r', now: NOW }).dropped.map((entry) => entry.reason), ['kind-not-allowed']);
 });
 
+test('para-file numbers a new note past the names the host keeps for canonical notes', async () => {
+  const files = vault();
+  const selection = await paraFileContext({ taskVersion: 1, items: [CAPTURE], destinations: DESTINATIONS, taskOverviewPath: '10-Life/Tasks.md' },
+    { loader: new ContextLoader(files), index: index(files), exclusions: EXCLUSIONS, budget: BUDGET });
+  const asked: string[] = [];
+  const avoidNames = (folder: string): string[] => {
+    asked.push(folder);
+    return folder === '20-Project/Launch' || folder === '30-Area/Health' ? [folder.split('/').at(-1)!.toLowerCase(), 'readme', 'index', 'overview'] : [];
+  };
+  const options = { selection, items: [CAPTURE], destinations: DESTINATIONS, taskOverviewPath: '10-Life/Tasks.md', locale: 'en' as const, now: NOW, id: nextId, exists: (path: string) => files.exists(path) };
+  const target = (title: string, destination: string, avoid = true): string | undefined => buildProposal(
+    createParaFileTask({ ...options, ...(avoid ? { avoidNames } : {}) }) as TaskSpec,
+    { items: [item({ action: 'note', title, destination })] }, selection.plan, files, { id: 'p', now: NOW }).changes[0]?.target;
+  assert.equal(target('README', '20-Project/Launch'), '20-Project/Launch/README (2).md');
+  assert.equal(target('Overview', '20-Project/Launch'), '20-Project/Launch/Overview (2).md');
+  assert.equal(target('health', '30-Area/Health'), '30-Area/Health/health (2).md', 'the folder name is kept even though no such note exists');
+  assert.equal(target('Index', 'Health'), '30-Area/Health/Index (2).md');
+  assert.equal(target('Launch checklist', '20-Project/Launch'), '20-Project/Launch/Launch checklist.md', 'an ordinary title is unchanged');
+  assert.deepEqual([...new Set(asked)], ['20-Project/Launch', '30-Area/Health']);
+  assert.equal(target('README', '20-Project/Launch', false), '20-Project/Launch/README.md', 'without the host rule every name is allowed');
+});
+
 test('hints and follow-ups survive a reload; a proposal with only follow-ups stays open', () => {
   const stored: StoredProposal = {
     proposal: { id: 'p', taskId: 'para-file', taskVersion: 1, createdAt: NOW, changes: [], revisions: {}, dropped: [] },

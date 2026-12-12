@@ -1859,3 +1859,21 @@ test('sorting the whole inbox includes plain notes Tangrow created there and lea
   const selection = await run.select({ loader: new ContextLoader(host.engineHost as never), index: host.knowledge.ready(), exclusions: host.engineExclusions() });
   assert.deepEqual(selection.notes.filter((note) => note.path.startsWith(`${folder}/`)).map((note) => [note.path, note.role]), [[`${folder}/Made in Tangrow.md`, 'inbox-note']]);
 });
+
+test('PARA filing never names a new note in a project or area folder like the canonical note', async (t) => {
+  const { plugin, app, reply } = await organizingPlugin(t);
+  const { inboxFolder: inbox, projectFolder: projects, areaFolder: areas, resourcesFolder: resources } = plugin.settings;
+  seed(app, `${projects}/Launch/README.md`, '---\ntangrow_kind: project\n---\n# Launch\n');
+  seed(app, `${areas}/Health/Health.md`, '---\ntangrow_kind: area\n---\n# Health\n');
+  seed(app, `${resources}/Rust/Book.md`, '# Book\n');
+  const captures = ['Launch idea', 'Health idea', 'Rust idea', 'Plain idea'].map((name) => seed(app, `${inbox}/${name}.md`, `---\ntangrow_kind: capture\n---\n${name}.\n`));
+  const note = (capture: MockFile, title: string, destination: string) => ({
+    path: capture.path, action: 'note', title, body: 'Kept.', destination, project: '', reason: 'Fits.', confidence: 'high'
+  });
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => app.vault.getAbstractFileByPath(`${link.replace(/\.md$/u, '')}.md`));
+  reply({ items: [note(captures[0]!, 'Launch', `${projects}/Launch`), note(captures[1]!, 'README', `${areas}/Health`),
+    note(captures[2]!, 'README', `${resources}/Rust`), note(captures[3]!, 'Checklist', `${projects}/Launch`)] });
+  const outcome = await plugin.organize('para-file', null);
+  const created = plugin.engine.proposal(outcome.proposalId!)!.proposal.changes.flatMap((change) => change.kind === 'create-note' ? [change.target] : []);
+  assert.deepEqual(created, [`${projects}/Launch/Launch (2).md`, `${areas}/Health/README (2).md`, `${resources}/Rust/README.md`, `${projects}/Launch/Checklist.md`]);
+});

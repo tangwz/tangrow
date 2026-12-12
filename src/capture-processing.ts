@@ -2,7 +2,7 @@ import { getFrontMatterInfo, parseYaml, stringifyYaml, TFile, TFolder, type App 
 import { inFolder, safeFolder, safeTitle } from './model';
 import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from './markdown-links';
 import { isStandaloneAreaMember, workbenchPathIncluded } from './para-membership';
-import { collectReportAreas, collectReportResources } from './report-metrics';
+import { canonicalEntityNames, collectReportAreas, collectReportResources } from './report-metrics';
 import type { CaptureFilingDestination, CaptureRequest, Settings } from './types';
 
 interface PreparedFilingDestination extends CaptureFilingDestination { entryType: 'folder' | 'note' }
@@ -164,11 +164,23 @@ async function ensureFolder(app: App, folder: string): Promise<void> {
     if (!found) await app.vault.createFolder(path);
   }
 }
-function uniquePath(app: App, folder: string, title: string): string {
-  let path = `${safeFolder(folder)}/${title}.md`;
-  let suffix = 2;
-  while (app.vault.getAbstractFileByPath(path)) path = `${folder}/${title} (${suffix++}).md`;
-  return path;
+/**
+ * Lowercased note names a new note filed into `folder` must not take, even before such a file exists. In a project or
+ * area folder they would make the note the entity's canonical note (PARA 5.2): a project drops it from its content
+ * list, report status edits write into it, and its creation date can date the entity in the new-project and new-area
+ * counts. A resource's canonical note only picks the note that opens and an entry date no count uses, and the note
+ * stays counted, so resource folders keep every name.
+ */
+export function filedNoteNamesToAvoid(settings: Pick<Settings, 'projectFolder' | 'areaFolder'>, folder: string): string[] {
+  const parent = containingFolder(folder);
+  return parent === settings.projectFolder || parent === settings.areaFolder ? canonicalEntityNames(folder) : [];
+}
+function uniquePath(app: App, settings: Settings, folder: string, title: string): string {
+  const base = safeFolder(folder);
+  const avoid = filedNoteNamesToAvoid(settings, base);
+  let name = title;
+  for (let suffix = 2; avoid.includes(name.toLowerCase()) || app.vault.getAbstractFileByPath(`${base}/${name}.md`); suffix++) name = `${title} (${suffix})`;
+  return `${base}/${name}.md`;
 }
 async function savedResult(app: App, job: CaptureJob, searchMoved: boolean): Promise<TFile | null> {
   const expected = app.vault.getAbstractFileByPath(job.target);
@@ -274,7 +286,7 @@ export async function processCapturedNote(app: App, settings: Settings, path: st
     const title = request.action === 'note' ? safeTitle(request.title) : taskTitle(request.title);
     const destination = request.action === 'note' && request.destination ? filingEntry(app, settings, request.destination) : undefined;
     const target = request.action === 'task' ? markdownFile(app, settings.taskOverviewPath).path
-      : uniquePath(app, destination?.folder ?? captureProjectNoteFolder(settings, project?.path) ?? settings.inboxFolder, title);
+      : uniquePath(app, settings, destination?.folder ?? captureProjectNoteFolder(settings, project?.path) ?? settings.inboxFolder, title);
     if (target === source.path) throw new Error('The task overview must be different from the capture.');
     const area = request.action === 'task' && request.areaPath ? areaFile(app, settings, request.areaPath, source) : undefined;
     job = { id: crypto.randomUUID(), action: request.action, target, title,

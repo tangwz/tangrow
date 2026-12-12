@@ -121,6 +121,45 @@ test('a converted note filed with a root-level project note stays in the inbox i
   assert.deepEqual(app.vault.getMarkdownFiles().map((file) => file.path).filter((path) => path.startsWith('20-Project/')), [project.path]);
 });
 
+test('a converted note in a project or area folder never takes a name that would make it the canonical note', async () => {
+  const cases: Array<{ title: string; seed: string[]; project?: string; area?: string; resource?: string; expected: string }> = [
+    { title: 'README', seed: ['20-Project/Launch/Launch.md'], project: '20-Project/Launch/Launch.md', expected: '20-Project/Launch/README (2).md' },
+    { title: 'index', seed: ['20-Project/Launch/Launch.md'], project: '20-Project/Launch/Launch.md', expected: '20-Project/Launch/index (2).md' },
+    { title: 'Overview', seed: ['20-Project/Launch/Launch.md'], project: '20-Project/Launch/Launch.md', expected: '20-Project/Launch/Overview (2).md' },
+    // No `Launch.md` exists yet; the folder's own name is reserved anyway, and an existing numbered note is still skipped.
+    { title: 'launch', seed: ['20-Project/Launch/README.md', '20-Project/Launch/launch (2).md'], project: '20-Project/Launch/README.md', expected: '20-Project/Launch/launch (3).md' },
+    { title: 'Health', seed: ['30-Area/Health/Routine.md'], area: '30-Area/Health', expected: '30-Area/Health/Health (2).md' },
+    { title: 'ReadMe', seed: ['30-Area/Health/Health.md'], area: '30-Area/Health', expected: '30-Area/Health/ReadMe (2).md' },
+    { title: 'Launch insight', seed: ['20-Project/Launch/Launch.md'], project: '20-Project/Launch/Launch.md', expected: '20-Project/Launch/Launch insight.md' },
+    { title: 'README (2)', seed: ['20-Project/Launch/Launch.md'], project: '20-Project/Launch/Launch.md', expected: '20-Project/Launch/README (2).md' },
+    // Only a project's or area's own folder has a canonical note: a deeper folder, a resource and the inbox keep the title.
+    { title: 'README', seed: ['20-Project/Launch/Launch.md', '20-Project/Launch/Docs/Spec.md'], project: '20-Project/Launch/Docs/Spec.md', expected: '20-Project/Launch/Docs/README.md' },
+    { title: 'README', seed: ['40-Resources/Rust/Book.md'], resource: '40-Resources/Rust', expected: '40-Resources/Rust/README.md' },
+    { title: 'Index', seed: [], expected: '00-Inbox/Index.md' }
+  ];
+  for (const { title, seed, project, area, resource, expected } of cases) {
+    const { app, plugin, source } = setup();
+    for (const path of seed) app.vault.seedFile(path, '# Existing\n');
+    const destination = area ? { kind: 'area' as const, path: area } : resource ? { kind: 'resource' as const, path: resource } : undefined;
+    const result = await plugin.processCapture(source.path, { action: 'note', title, ...(project ? { projectPath: project } : {}), ...(destination ? { destination } : {}) });
+    assert.equal(result, expected, title);
+    assert.deepEqual(app.vault.createdPaths, [expected], title);
+  }
+});
+
+test('a capture titled like the project note stays in the project content list and leaves its canonical note alone', async () => {
+  const { app, plugin, source } = setup();
+  const project = app.vault.seedFile('20-Project/Launch/README.md', '---\ntangrow_kind: project\ntangrow_status: done\n---\n# Launch\n');
+  const result = await plugin.processCapture(source.path, { action: 'note', title: 'Launch', projectPath: project.path });
+  assert.equal(result, '20-Project/Launch/Launch (2).md');
+  plugin.snapshot();
+  await new Promise((resolve) => setImmediate(resolve));
+  const launch = plugin.workbenchProjects().find((entry) => entry.path === '20-Project/Launch');
+  assert.equal(launch?.notePath, project.path);
+  assert.equal(launch?.status, 'done');
+  assert.deepEqual(launch?.notes.map((note) => note.path), [result]);
+});
+
 test('note and project actions use property wikilinks when the host prefers Markdown links', async () => {
   const { app, plugin, source } = setup();
   const project = app.vault.seedFile('20-Project/Launch/Launch.md', '# Launch');
