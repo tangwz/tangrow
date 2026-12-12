@@ -146,6 +146,28 @@ test('an external note under the project root goes into an existing project fold
   ]));
 });
 
+test('an external note under the area root goes into an existing area folder, and cannot join a standalone area', async () => {
+  const host = vault();
+  host.contents.set('Areas/Health/Health.md', file({ tangrow_kind: 'area' }));
+  host.contents.set('Areas/Money.md', file({ tangrow_kind: 'area' }));
+  host.contents.set('Resources/Topic.md', file({ tangrow_kind: 'note' }));
+  const note = { kind: 'create-note', fields: {}, body: 'Filed.' };
+  // Only the built-in filing writes `tangrow_area_member`; external proposals cannot set it anywhere.
+  const member = { ...note, fields: { tangrow_area_member: '[[Areas/Money]]' } };
+  const result = await intake(host, submission([
+    change('area-root', 'Areas/Loose.md', note, [CAPTURE]), change('area-member', 'Areas/Budget.md', member, [CAPTURE]),
+    change('new-area', 'Areas/Fresh/Start.md', note, [CAPTURE]), change('area', 'Areas/Health/Filed.md', note, [CAPTURE]),
+    change('deeper', 'Areas/Health/Runs/Filed.md', note, [CAPTURE]), change('member-inside', 'Areas/Health/Member.md', member, [CAPTURE]),
+    // A new resource entry is intended: resources have no status or completion rate.
+    change('resource-root', 'Resources/New topic.md', note, [CAPTURE]), change('new-resource', 'Resources/Fresh/Start.md', note, [CAPTURE])
+  ], ['Areas/Money.md']));
+  assert.deepEqual(result.proposal.changes.map(({ id }) => id), ['area', 'deeper', 'resource-root', 'new-resource']);
+  assert.deepEqual(new Map(result.proposal.dropped.map(({ id, reason }) => [id, reason])), new Map([
+    ['area-root', 'create-outside-folder'], ['area-member', 'create-outside-folder'], ['new-area', 'create-outside-folder'],
+    ['member-inside', 'property-not-allowed']
+  ]));
+});
+
 test('a capture is not marked processed when its write was rejected before validation', async () => {
   for (const rejected of [
     change('filed', 'Projects/Launch/Filed.md', { kind: 'create-note', fields: {}, body: 'Kept <!-- tangrow:change:reserved -->' }, [CAPTURE]),
