@@ -1720,17 +1720,22 @@ test('writing submissions qualify a same-title root project link when Obsidian p
 });
 
 test('a manuscript saved to a folder project is created beside the project note without a portable name collision', async () => {
-  for (const [projectTitle, draftTitle, expected] of [
-    ['Launch', 'Weekly plan', 'Weekly plan'],
-    ['Launch', 'Launch', 'Launch (2)'],
-    ['Launch', 'launch', 'launch (2)'],
-    ['Café', 'cafe\u0301', 'cafe\u0301 (2)']
+  // Canonical project-note names (folder name, README, index, overview) stay reserved even when no such file exists.
+  for (const [projectTitle, projectNote, draftTitle, expected] of [
+    ['Launch', 'Launch', 'Weekly plan', 'Weekly plan'],
+    ['Launch', 'Launch', 'Launch', 'Launch (2)'],
+    ['Launch', 'Launch', 'launch', 'launch (2)'],
+    ['Launch', 'Launch', 'README', 'README (2)'],
+    ['Launch', 'Launch', 'index', 'index (2)'],
+    ['Launch', 'Launch', 'Overview', 'Overview (2)'],
+    ['Launch', 'README', 'Launch', 'Launch (2)'],
+    ['Café', 'Café', 'cafe\u0301', 'cafe\u0301 (2)']
   ] as const) {
     await withWindow(async (timers) => {
       const { plugin, app } = createPlugin();
       const projectFolder = `20-Project/${projectTitle}`;
       const original = '# Project note\n';
-      const project = app.vault.seedFile(`${projectFolder}/${projectTitle}.md`, original);
+      const project = app.vault.seedFile(`${projectFolder}/${projectNote}.md`, original);
       await plugin.onload();
       plugin.updateWritingDraft({ text: 'A project manuscript.', title: draftTitle }, plugin.loadWritingDraft().revision);
 

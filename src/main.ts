@@ -82,7 +82,7 @@ import { isStandaloneAreaMember, resolveParaPropertyPath, workbenchPathIncluded 
 import { buildWorkbenchPara, hasProjectMetadataValue, projectMetadataOwner, readProjectType, type ProjectNoteProperty, type WorkbenchArea,
   type WorkbenchLinkCandidate, type WorkbenchParaData, type WorkbenchProject, type WorkbenchProjectRecord, type WorkbenchProjectTaskSource,
   type WorkbenchProjectType } from './project-workbench-data';
-import { canonicalEntityNotes, reportStatusSource } from './report-metrics';
+import { canonicalEntityNames, canonicalEntityNotes, reportStatusSource } from './report-metrics';
 import { writeReportStatus } from './report-editing';
 import { buildCardReport, buildWorkbenchCards, type CardFilter } from './card-report-data';
 import { readCardReviewQueue, type CardReviewQueue } from './card-review';
@@ -2216,11 +2216,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const folder = projectFolder instanceof TFolder ? projectFolder.path : safeFolder(this.settings.inboxFolder);
       // Beside the project note, a case or Unicode variant of its name is the same file on common desktop disks.
       const siblings = projectFolder instanceof TFolder ? new Set(projectFolder.children.map((child) => portableCollisionKey(child.path))) : undefined;
+      // A manuscript named like the project's canonical note would be read as the project note and leave its content list.
+      const canonical = projectFolder instanceof TFolder ? canonicalEntityNames(projectFolder.path) : [];
       title = safeTitle(title);
       let path = `${folder}/${title}.md`;
       let suffix = 2;
       const reserved = kind === 'capture' ? this.reservedCapturePaths() : undefined;
-      while (reserved?.has(path) || this.app.vault.getAbstractFileByPath(path) || siblings?.has(portableCollisionKey(path))) path = `${folder}/${title} (${suffix++}).md`;
+      const taken = (candidate: string) => reserved?.has(candidate) || this.app.vault.getAbstractFileByPath(candidate)
+        || siblings?.has(portableCollisionKey(candidate)) || canonical.includes(candidate.slice(folder.length + 1, -3).toLowerCase());
+      while (taken(path)) path = `${folder}/${title} (${suffix++}).md`;
       if (project) submission.project = project;
       submission.path = path;
     }
