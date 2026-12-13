@@ -39,6 +39,10 @@ function assertCapture(fields: Record<string, unknown>): void {
 export function captureIsProcessed(fields: Record<string, unknown>): boolean {
   return typeof fields.tangrow_processed_at === 'string' && Number.isFinite(Date.parse(fields.tangrow_processed_at));
 }
+/** A pending capture with no unfinished two-step action can be finished with "Mark processed". */
+export function captureCanBeMarkedProcessed(fields: Record<string, unknown>): boolean {
+  return !captureIsProcessed(fields) && fields[JOB_FIELD] == null;
+}
 function readJob(value: unknown): CaptureJob | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error('The saved capture action is invalid.');
@@ -92,6 +96,11 @@ function validFilingDestination(value: unknown): value is CaptureFilingDestinati
 
 function containingFolder(path: string): string {
   return path.slice(0, Math.max(0, path.lastIndexOf('/')));
+}
+/** A note filed with a project sits beside its note, except at the project root, where a sibling note is another project. */
+export function captureProjectNoteFolder(settings: Settings, projectPath: string | undefined): string | undefined {
+  const folder = projectPath ? containingFolder(projectPath) : '';
+  return folder && folder !== settings.projectFolder ? folder : undefined;
 }
 
 function filingTargetMatches(destination: PreparedFilingDestination, target: string): boolean {
@@ -265,7 +274,7 @@ export async function processCapturedNote(app: App, settings: Settings, path: st
     const title = request.action === 'note' ? safeTitle(request.title) : taskTitle(request.title);
     const destination = request.action === 'note' && request.destination ? filingEntry(app, settings, request.destination) : undefined;
     const target = request.action === 'task' ? markdownFile(app, settings.taskOverviewPath).path
-      : uniquePath(app, destination?.folder ?? project?.parent?.path ?? settings.inboxFolder, title);
+      : uniquePath(app, destination?.folder ?? captureProjectNoteFolder(settings, project?.path) ?? settings.inboxFolder, title);
     if (target === source.path) throw new Error('The task overview must be different from the capture.');
     const area = request.action === 'task' && request.areaPath ? areaFile(app, settings, request.areaPath, source) : undefined;
     job = { id: crypto.randomUUID(), action: request.action, target, title,

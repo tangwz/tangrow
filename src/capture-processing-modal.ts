@@ -1,5 +1,5 @@
 import { Modal } from 'obsidian';
-import { captureFilingEntries, captureProjectFiles } from './capture-processing';
+import { captureFilingEntries, captureProjectFiles, captureProjectNoteFolder } from './capture-processing';
 import { describeError, translate } from './i18n';
 import { safeTitle } from './model';
 import type { CaptureRequest, CaptureSummary, SidebarHost } from './types';
@@ -109,7 +109,7 @@ export class CaptureProcessingModal extends Modal {
         cls: 'tangrow-button', text: t('Distill a card'), attr: { type: 'button', 'aria-describedby': detailId }
       });
       cardAction.createEl('p', {
-        cls: 'tangrow-muted', attr: { id: detailId }, text: t('Keeps this capture as the source and preserves its processing status.')
+        cls: 'tangrow-muted', attr: { id: detailId }, text: t('Keeps this capture as the source. You can also mark it processed when saving the card.')
       });
       distill.addEventListener('click', async () => {
         if (saving || openingCard || !this.host.settings.knowledgeEnabled || !this.host.requireAccess()) return;
@@ -157,7 +157,7 @@ export class CaptureProcessingModal extends Modal {
       } catch (failure) { valid = false; error.textContent = describeError(this.host.settings.language, failure); }
       save.disabled = busy || !valid;
       const filingChoice = filing.get(project.value);
-      const folder = filingChoice?.folder ?? (project.value ? project.value.slice(0, project.value.lastIndexOf('/')) : this.host.settings.inboxFolder);
+      const folder = filingChoice?.folder ?? captureProjectNoteFolder(this.host.settings, project.value || undefined) ?? this.host.settings.inboxFolder;
       const linkTarget = filingChoice?.notePath ?? project.value;
       destination.textContent = mode === 'task'
         ? linkTarget ? translate(this.host.settings.language, 'Destination: {path} · Link: {target}', { path: this.host.settings.taskOverviewPath, target: linkTarget })
