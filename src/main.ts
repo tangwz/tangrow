@@ -2828,8 +2828,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const own = secrets?.getSecret(id)?.trim();
       if (own) return own;
       // A token saved under the shared id before tokens were kept per vault moves to the first vault that set up
-      // flomo and reads it; the shared id is cleared so no other vault picks it up.
-      const legacy = secrets && this.settings.flomoStartDate ? secrets.getSecret(FLOMO_SECRET_ID)?.trim() : '';
+      // flomo and reads it; the shared id is cleared so no other vault picks it up. A vault that has saved a token of
+      // its own since (its fingerprint is recorded) never adopts it, also after removing that token.
+      const legacy = secrets && this.settings.flomoStartDate && this.flomo.token === null ? secrets.getSecret(FLOMO_SECRET_ID)?.trim() : '';
       if (secrets && legacy) {
         secrets.setSecret(id, legacy);
         secrets.setSecret(FLOMO_SECRET_ID, '');

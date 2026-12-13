@@ -603,8 +603,9 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
         // A note moved or edited during the sync holds up only itself; a failure to create a note stops the pass.
         if (!index.has(memo.id) || error instanceof FlomoError || host.fatal?.(error)) throw error;
         console.warn('flomo sync left a note for later', error);
+        // The edit was not applied: it keeps waiting however often this failed, since the cursor may already be past
+        // its day and the retry list is then the only way back to it.
         later(memo);
-        if (state.retry[memo.id]! >= FLOMO_ATTACHMENT_ATTEMPTS) settle(memo.id);
       }
     }
   };

@@ -5866,6 +5866,17 @@ test('a flomo token can be removed while a sync runs, but not replaced', async (
   assert.equal(plugin.hasFlomoToken(), false);
 });
 
+test('a vault that saved and removed its own flomo token never takes the shared one left from before', async () => {
+  const secrets = new Map<string, string>([['tangrow-flomo-token', 'legacy-test-token']]);
+  const storage = { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => { secrets.set(id, value); } };
+  const fresh = createPlugin();
+  Object.assign(fresh.app, { secretStorage: storage, appId: 'vault-fresh' });
+  await fresh.plugin.setFlomoToken('flomo-test-token');
+  await fresh.plugin.setFlomoToken('');
+  assert.equal(fresh.plugin.hasFlomoToken(), false, 'removing leaves the vault without a token');
+  assert.equal(secrets.get('tangrow-flomo-token'), 'legacy-test-token', 'the shared token stays for the vault it belongs to');
+});
+
 test('a flomo token saved under the shared id moves to this vault, and a token another device switched to stops this one', async () => {
   const { app, plugin } = createPlugin();
   const secrets = new Map<string, string>([['tangrow-flomo-token', 'flomo-test-token']]);

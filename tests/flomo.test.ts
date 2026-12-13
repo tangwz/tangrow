@@ -579,6 +579,26 @@ test('a note moved during a sync holds up only itself', async () => {
   assert.equal(report.pending, 1);
 });
 
+test('a note that cannot be written keeps waiting past the retry limit, also when its day is behind the cursor', async () => {
+  const flomo = fakeFlomo([memo('old', '2026-03-10'), memo('new', '2026-12-10')]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  flomo.memos[0]!.content = 'old edited';
+  flomo.memos[0]!.updatedAt = '2026-12-11T09:00:00+08:00';
+  // An earlier start day: the next sync scans everything again, and its cursor then moves past March.
+  state.cursor = null;
+  const read = vault.read;
+  vault.read = async (path) => { if (path.endsWith('Capture old.md')) throw new Error('This file or folder no longer exists.'); return read(path); };
+  for (let run = 0; run <= FLOMO_ATTACHMENT_ATTEMPTS; run++) await runFlomoSync(flomo, vault, state, options());
+  assert.ok(state.retry.old! > FLOMO_ATTACHMENT_ATTEMPTS, 'the unapplied edit is still waiting');
+  vault.read = read;
+  const recovered = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(recovered.updated, 1);
+  assert.match(vault.files.get('00-Inbox/Capture old.md')!, /old edited/u);
+  assert.equal(state.retry.old, undefined);
+});
+
 test('a full check never judges a day whose page was full', async () => {
   const crowded = Array.from({ length: FLOMO_SEARCH_LIMIT }, (_, n) => memo(`d${n}`, '2026-10-10'));
   const flomo = fakeFlomo([memo('keep', '2026-10-09'), memo('late', '2026-10-10'), ...crowded]);
