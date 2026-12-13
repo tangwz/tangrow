@@ -88,7 +88,10 @@ export interface ParaDestination {
   kind: 'project' | 'area' | 'resource';
   /** Display name. */
   title: string;
-  /** Folder a new note for this destination goes into. */
+  /**
+   * Folder a new note for this destination goes into. Never the project root: for a project note there, the host
+   * gives the inbox, since a new note beside it would be another project (PARA 4.3).
+   */
   folder: string;
   /** Project or area note, when the destination has one; registered as a link target. */
   notePath: string | null;
