@@ -50,7 +50,7 @@
   "Capture moved back to pending.": "\u901f\u8bb0\u5df2\u6062\u590d\u4e3a\u5f85\u5904\u7406\u3002",
   "Process capture": "\u5904\u7406\u901f\u8bb0",
   "Distill a card": "提炼为卡片",
-  "Keeps this capture as the source and preserves its processing status.": "将这条速记记为卡片来源，保留速记的处理状态。",
+  "Keeps this capture as the source. You can also mark it processed when saving the card.": "将这条速记记为卡片来源。保存卡片时可以一并标记速记已处理。",
   "Processing capture...": "\u6b63\u5728\u5904\u7406\u901f\u8bb0\u2026\u2026",
   "Capture processed.": "\u901f\u8bb0\u5df2\u5904\u7406\u3002",
   "Continue processing": "\u7ee7\u7eed\u5904\u7406",
