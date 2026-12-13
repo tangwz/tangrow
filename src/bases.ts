@@ -1,4 +1,5 @@
 import { translate } from './i18n';
+import { matchesGeneratedContent } from './managed-files';
 import type { BaseId, Locale, Settings } from './types';
 
 export interface BaseDefinition {
@@ -7,6 +8,18 @@ export interface BaseDefinition {
   filename: string;
   description: string;
   content: string;
+  /**
+   * Earlier generated contents for the same settings and language, newest first.
+   * A file that still matches one of them is untouched generated output, never a customization.
+   */
+  legacyContents: string[];
+}
+
+interface ViewSpec {
+  name: string;
+  /** View filters, combined with the Base filters. */
+  filters?: string[];
+  columns?: string[];
 }
 
 interface BaseSpec {
@@ -15,9 +28,17 @@ interface BaseSpec {
   description: string;
   filters: string[];
   columns?: string[];
+  /** Table views after the first one, which is named after the Base. */
+  views?: ViewSpec[];
+  /**
+   * Earlier generated versions, newest first, each written as the fields that differed.
+   * Keep every released version here so upgrades and language switches still recognize it.
+   */
+  legacy?: Array<Partial<Pick<BaseSpec, 'filters' | 'columns' | 'views'>>>;
 }
 
 const DEFAULT_COLUMNS = ['file.name', 'file.folder', 'file.mtime'];
+const CAPTURE_COLUMNS = ['file.name', 'file.ctime', 'note.tangrow_source', 'file.folder'];
 const PROPERTY_LABELS: Record<string, string> = {
   'file.name': 'Note',
   'file.folder': 'Folder',
@@ -43,7 +64,8 @@ function inFolder(folder: string): string {
 }
 
 function renderBase(spec: BaseSpec, language: Locale): string {
-  const columns = spec.columns ?? DEFAULT_COLUMNS;
+  const views: ViewSpec[] = [{ name: spec.name, columns: spec.columns }, ...(spec.views ?? [])];
+  const columns = [...new Set(views.flatMap((view) => view.columns ?? DEFAULT_COLUMNS))];
   const properties = columns.flatMap((column) => [
     `  ${quote(column)}:`,
     `    displayName: ${quote(translate(language, PROPERTY_LABELS[column] ?? column))}`
@@ -55,10 +77,13 @@ function renderBase(spec: BaseSpec, language: Locale): string {
     'properties:',
     ...properties,
     'views:',
-    '  - type: table',
-    `    name: ${quote(translate(language, spec.name))}`,
-    '    order:',
-    ...columns.map((column) => `      - ${quote(column)}`),
+    ...views.flatMap((view) => [
+      '  - type: table',
+      `    name: ${quote(translate(language, view.name))}`,
+      ...(view.filters?.length ? ['    filters:', '      and:', ...view.filters.map((filter) => `        - ${quote(filter)}`)] : []),
+      '    order:',
+      ...(view.columns ?? DEFAULT_COLUMNS).map((column) => `      - ${quote(column)}`)
+    ]),
     ''
   ].join('\n');
 }
@@ -95,7 +120,14 @@ export function baseDefinitions(settings: Settings): BaseDefinition[] {
     {
       id: 'inbox', name: 'Inbox',
       description: 'Notes in the existing inbox directory.',
-      filters: [inFolder(settings.inboxFolder), userNotes]
+      filters: [inFolder(settings.inboxFolder), userNotes],
+      // Processing keeps a capture in the inbox, so only tangrow_processed_at tells pending from processed.
+      views: [{
+        name: 'Captures to process',
+        filters: [kind('capture'), '(note.tangrow_processed_at == null || note.tangrow_processed_at == "")'],
+        columns: CAPTURE_COLUMNS
+      }],
+      legacy: [{ views: [] }]
     },
     {
       id: 'sources', name: 'Sources',
@@ -107,7 +139,7 @@ export function baseDefinitions(settings: Settings): BaseDefinition[] {
       id: 'captures', name: 'Captures',
       description: 'Quick captures created by Tangrow in the configured inbox.',
       filters: [kind('capture')],
-      columns: ['file.name', 'file.ctime', 'note.tangrow_source', 'file.folder']
+      columns: CAPTURE_COLUMNS
     },
     {
       id: 'pins', name: 'Pins',
@@ -145,8 +177,24 @@ export function baseDefinitions(settings: Settings): BaseDefinition[] {
     name: translate(settings.language, spec.name),
     filename: `Tangrow ${spec.name}.base`,
     description: translate(settings.language, spec.description),
-    content: renderBase(spec, settings.language)
+    content: renderBase(spec, settings.language),
+    legacyContents: (spec.legacy ?? []).map((version) => renderBase({ ...spec, ...version }, settings.language))
   }));
+}
+
+/** Returns the known generated version a managed file still matches, trying exact text before parsed equality. */
+export function matchingGeneratedVersion(filename: string, content: string, versions: readonly string[], parse: (text: string) => unknown): string | undefined {
+  return versions.find((version) => content === version)
+    ?? versions.find((version) => matchesGeneratedContent(filename, content, version, parse));
+}
+
+/**
+ * Returns the current content when a Base file is untouched output of an earlier version.
+ * Current, customized and unparseable files yield undefined and are left alone.
+ */
+export function upgradedBaseContent(definition: BaseDefinition, content: string, parse: (text: string) => unknown): string | undefined {
+  const matched = matchingGeneratedVersion(definition.filename, content, [definition.content, ...definition.legacyContents], parse);
+  return matched === undefined || matched === definition.content ? undefined : definition.content;
 }
 
 export function setupReadme(settings: Settings): string {
@@ -187,18 +235,21 @@ export function setupReadme(settings: Settings): string {
 export interface ManagedFileTranslation {
   filename: string;
   previous: string;
+  /** Earlier generated versions in the previous language; a file matching one also moves to `next`. */
+  legacy: string[];
   next: string;
 }
 
 export function managedFileTranslations(settings: Settings, previousLanguage: Locale): ManagedFileTranslation[] {
   const previousSettings = { ...settings, language: previousLanguage };
-  const previousBases = new Map(baseDefinitions(previousSettings).map((definition) => [definition.filename, definition.content]));
+  const previousBases = new Map(baseDefinitions(previousSettings).map((definition) => [definition.filename, definition]));
   return [
     ...baseDefinitions(settings).map((definition) => ({
       filename: definition.filename,
-      previous: previousBases.get(definition.filename)!,
+      previous: previousBases.get(definition.filename)!.content,
+      legacy: previousBases.get(definition.filename)!.legacyContents,
       next: definition.content
     })),
-    { filename: 'README.md', previous: setupReadme(previousSettings), next: setupReadme(settings) }
+    { filename: 'README.md', previous: setupReadme(previousSettings), legacy: [], next: setupReadme(settings) }
   ];
 }
