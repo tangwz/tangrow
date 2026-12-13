@@ -411,7 +411,7 @@ test('an existing binding must be released before a second code can consume a se
   assert.equal(access.snapshot().state, 'active');
 });
 
-test('only a renewal bad_request with the reactivation hint recommends reactivation', async () => {
+test('a bad_request keeps the lease, including one carrying the retired reactivation hint', async () => {
   const { access, state, records } = fixture();
   state.request = async () => ({ status: 400, text: '{"error":"bad_request","action":"reactivate"}' });
   assert.deepEqual(await access.activate(vector.code), { ok: false, error: 'bad_request' });
@@ -420,7 +420,7 @@ test('only a renewal bad_request with the reactivation hint recommends reactivat
   state.request = async () => ({ status: 400, text: '{"error":"bad_request"}' });
   assert.deepEqual(await access.renew(), { ok: false, error: 'bad_request' });
   state.request = async () => ({ status: 400, text: '{"error":"bad_request","action":"reactivate"}' });
-  assert.deepEqual(await access.renew(), { ok: false, error: 'reactivate_required' });
+  assert.deepEqual(await access.renew(), { ok: false, error: 'bad_request' });
   assert.deepEqual(await access.release(), { ok: false, error: 'bad_request' });
   assert.equal(records.get(leaseKey), JSON.stringify(vector.lease));
 });

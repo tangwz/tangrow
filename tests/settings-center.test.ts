@@ -2629,17 +2629,17 @@ test('activation shows the device limit response and releasing this device requi
   dispose();
 });
 
-test('renewal recovery explains how to reactivate and keeps the existing lease controls available', async () => {
+test('a failed renewal explains the error and keeps the existing lease controls available', async () => {
   for (const language of ['en', 'zh-CN'] as const) {
     const { access, plugin, navigate, row, byText, dispose } = fixture(language);
     access.change('needs_network');
     navigate(plugin.t('Activation and updates'));
     assert.equal(row('redemption').querySelector('input')!.disabled, true);
     assert.equal(byText(plugin.t('Activate this device')).disabled, true);
-    access.renew = async () => ({ ok: false, error: 'reactivate_required' });
+    access.renew = async () => ({ ok: false, error: 'upstream_unavailable' });
     byText(plugin.t('Renew online')).click();
     await Promise.resolve();
-    const instruction = 'In Activation and updates, release this device and enter your original redemption code to reactivate it.';
+    const instruction = 'The activation service is temporarily unavailable. Try again later.';
     if (language === 'zh-CN') assert.notEqual(plugin.t(instruction), instruction);
     assert.equal(byText(plugin.t(instruction)).hidden, false);
     assert.equal(byText(plugin.t('Release this device')).hidden, false);
