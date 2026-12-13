@@ -462,7 +462,7 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
       report.pending++;
       return;
     }
-    delete state.retry[memo.id];
+    // The retry entry is cleared only once the note is written: a failed write leaves it for the next sync.
     const body = flomoNoteBody(memo, attachments, options.labels, failed);
     if (note && tail !== null) {
       const next = replaceTail(tail, body);
@@ -473,6 +473,7 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
         report.changed++;
         return;
       }
+      delete state.retry[memo.id];
       note.fields = { ...note.fields, tangrow_flomo_updated: memo.updatedAt };
       delete note.fields.tangrow_flomo_changed;
       state.synced[memo.id] = tailDigest(next);
@@ -480,6 +481,7 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
     } else {
       // The baseline is what was written, not a later read that may already include someone's edit.
       const { path, tail: written } = await host.create(memo, body);
+      delete state.retry[memo.id];
       index.set(memo.id, [{ path, fields: { tangrow_flomo_id: memo.id, tangrow_flomo_updated: memo.updatedAt } }]);
       state.synced[memo.id] = tailDigest(written);
       report.created++;

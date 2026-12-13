@@ -5764,3 +5764,25 @@ test('a flomo capture reports exactly the text it wrote after the frontmatter', 
   const { splitFrontmatter } = await import('../src/flomo');
   assert.equal(splitFrontmatter(await app.vault.read(app.vault.getAbstractFileByPath(path) as never)).tail, tail);
 });
+
+test('a flomo sync stops writing once access ends, even mid-run', async () => {
+  const { app, plugin } = createPlugin();
+  const host = (plugin as unknown as { flomoHost(): import('../src/flomo').FlomoSyncHost }).flomoHost();
+  Object.assign(plugin.access, { canUse: () => false });
+  const memo = { id: 'late', url: null, content: 'late', truncated: false, createdAt: '2026-12-10T10:00:00+08:00', updatedAt: '2026-12-10T10:00:00+08:00', files: [] };
+  await assert.rejects(host.create(memo, 'late'), /Activate Tangrow/);
+  await assert.rejects(host.download(memo, { type: 'image', url: 'https://static.flomoapp.com/x.jpg' }, 1), /Activate Tangrow/);
+  assert.deepEqual(app.vault.createdPaths, []);
+});
+
+test('a flomo token whose settings save fails is taken back out of secret storage', async () => {
+  const { app, plugin } = createPlugin();
+  const secrets = new Map<string, string>();
+  (app as unknown as { secretStorage: unknown }).secretStorage = { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => { secrets.set(id, value); } };
+  plugin.saveFailures = 1;
+  await assert.rejects(plugin.setFlomoToken('flomo-test-token'), /Simulated settings write failure/);
+  assert.equal(plugin.hasFlomoToken(), false);
+  assert.equal(plugin.settings.flomoStartDate, '');
+  await plugin.setFlomoToken('flomo-test-token');
+  assert.equal(plugin.hasFlomoToken(), true);
+});

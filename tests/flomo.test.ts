@@ -425,3 +425,23 @@ test('a retry stops once the note will only be marked, so it is not reported as 
   assert.equal(marked.pending, 0);
   assert.deepEqual(state.retry, {});
 });
+
+test('a memo waiting on attachments keeps its retry when writing the note fails', async () => {
+  const pic = memo('pic', '2026-01-05', { files: [{ type: 'image', url: 'https://static.flomoapp.com/x.jpg' }] });
+  const flomo = fakeFlomo([pic]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  vault.failDownloads(true);
+  await runFlomoSync(flomo, vault, state, options());
+  assert.equal(state.retry.pic, 1);
+  // The memo is now older than the lookback window; only its retry entry brings it back.
+  vault.failDownloads(false);
+  const create = vault.create.bind(vault);
+  vault.create = async () => { throw new Error('disk full'); };
+  await assert.rejects(runFlomoSync(flomo, vault, state, options()), /disk full/);
+  assert.equal(state.retry.pic, 1, 'still waiting');
+  vault.create = create;
+  const report = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(report.created, 1);
+  assert.deepEqual(state.retry, {});
+});

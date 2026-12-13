@@ -2820,13 +2820,22 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       // Removing a credential is always allowed, also after the trial ends.
       if (token && !this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
       const secrets = this.secrets();
-      if (secrets) secrets.setSecret(FLOMO_SECRET_ID, token);
+      const previousSecret = secrets ? secrets.getSecret(FLOMO_SECRET_ID) ?? '' : undefined;
+      if (secrets && token !== previousSecret) secrets.setSecret(FLOMO_SECRET_ID, token);
       const previous = this.settings;
       const next = { ...previous, flomoToken: secrets ? '' : token, flomoStartDate: previous.flomoStartDate || (token ? dayKey() : '') };
       if (JSON.stringify(next) !== JSON.stringify(previous)) {
         this.settings = next;
         try { await this.persist(); }
-        catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
+        catch (error) {
+          this.settings = previous;
+          // A failed save leaves the token as it was, so automatic syncs do not start with a token the user saw fail.
+          if (secrets && previousSecret !== undefined && previousSecret !== token && (secrets.getSecret(FLOMO_SECRET_ID) ?? '') === token) {
+            secrets.setSecret(FLOMO_SECRET_ID, previousSecret);
+          }
+          this.notifyAfterRollback();
+          throw error;
+        }
       }
       this.notify();
     });
@@ -2927,9 +2936,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private flomoAlive(): void {
     if (!this.alive) throw new Error('Tangrow was turned off while syncing from flomo.');
   }
+  /** Checked before every vault write: access may end while a long sync waits for flomo. */
+  private flomoWritable(): void {
+    this.flomoAlive();
+    if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+  }
   private flomoHost(): FlomoSyncHost {
     const vault = this.app.vault;
-    const live = <T>(write: () => Promise<T>): Promise<T> => this.exclusive(async () => { this.flomoAlive(); return write(); });
+    const live = <T>(write: () => Promise<T>): Promise<T> => this.exclusive(async () => { this.flomoWritable(); return write(); });
     const fileAt = (path: string): TFile => {
       const file = vault.getAbstractFileByPath(path);
       if (!(file instanceof TFile)) throw new Error('This file or folder no longer exists.');
@@ -2972,7 +2986,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return true;
       }),
       mark: (path, fields) => live(() => this.app.fileManager.processFrontMatter(fileAt(path), (current: Record<string, unknown>) => { Object.assign(current, fields); })),
-      download: (memo, file, index) => { this.flomoAlive(); return this.downloadFlomoFile(memo, file, index); },
+      download: async (memo, file, index) => { this.flomoWritable(); return this.downloadFlomoFile(memo, file, index); },
       save: async (state) => {
         this.flomoAlive();
         this.flomo = state;
@@ -2993,7 +3007,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const saved = existing(extension);
     if (saved) return saved.path;
     return this.exclusive(async () => {
-      this.flomoAlive();
+      this.flomoWritable();
       const name = flomoFileName(memo, index, extension, file);
       const path = await this.app.fileManager.getAvailablePathForAttachment(name, `${safeFolder(this.settings.inboxFolder)}/flomo.md`);
       const folder = path.split('/').slice(0, -1).join('/');
