@@ -2153,6 +2153,32 @@ test('new area notes are additive in both folder and standalone note areas', asy
   assert.deepEqual(app.vault.processedPaths, []);
 });
 
+test('a new area note never takes the area folder\'s canonical note name', async () => {
+  const { plugin, app } = createPlugin();
+  const work = app.vault.seedFolder('30-Area/Work');
+  const workNote = app.vault.seedFile('30-Area/Work/Work.md', '---\ntangrow_status: archived\n---\n# Work\n');
+  const empty = app.vault.seedFolder('30-Area/Money');
+  const standalone = app.vault.seedFile('30-Area/Health.md', '# Health\n');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === '30-Area/Health' ? standalone : null;
+  for (const title of ['README', 'work', 'Index', 'overview', 'README', 'README (2)', 'Readme notes']) await plugin.createAreaNote(work.path, title);
+  // Reserved before any such file exists, as in an empty area folder.
+  await plugin.createAreaNote(empty.path, 'money');
+  // A standalone area's members sit at the area root, which has no canonical note.
+  await plugin.createAreaNote(standalone.path, 'README');
+  const created = app.vault.getMarkdownFiles().map((file) => file.path).filter((path) => path !== workNote.path && path !== standalone.path).sort();
+  assert.deepEqual(created, [
+    '30-Area/Money/money (2).md',
+    '30-Area/README.md',
+    '30-Area/Work/Index (2).md', '30-Area/Work/README (2) (2).md', '30-Area/Work/README (2).md', '30-Area/Work/README (3).md',
+    '30-Area/Work/Readme notes.md', '30-Area/Work/overview (2).md', '30-Area/Work/work (2).md'
+  ]);
+  const member = app.vault.getAbstractFileByPath('30-Area/README.md');
+  assert.ok(member instanceof harness.TFile);
+  assert.equal(app.metadataCache.getFileCache(member).frontmatter?.tangrow_area_member, '[[30-Area/Health]]');
+  assert.equal(plugin.workbenchAreas().find((area) => area.path === work.path)?.notePath, workNote.path);
+  assert.equal(workNote.content, '---\ntangrow_status: archived\n---\n# Work\n');
+});
+
 test('capture history exposes every record with its creation timestamp and lazy content reads', async () => {
   const { plugin, app } = createPlugin();
   const expected = new Map<string, number>();
