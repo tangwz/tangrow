@@ -484,7 +484,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       const token = addRow('flomoToken');
       const describeToken = () => {
         token.setDesc(t(plugin.hasFlomoToken()
-          ? (plugin.flomoTokenProtected() ? "A token is saved in Obsidian's secret storage. Enter a new one to replace it, or save an empty value to remove it." : "A token is saved in this plugin's data.json. Enter a new one to replace it, or save an empty value to remove it.")
+          ? (plugin.flomoTokenProtected() ? "A token is saved in Obsidian's secret storage for this vault. Enter a new one to replace it." : "A token is saved in this plugin's data.json. Enter a new one to replace it.")
           : 'Requires flomo PRO or MAX. In flomo, open Settings → MCP / API → MCP → Add other apps → Token connection, create a token named Tangrow, and paste it here.'));
       };
       describeToken();
@@ -492,11 +492,13 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       const tokenInput = text(token, '');
       tokenInput.type = 'password';
       tokenInput.autocomplete = 'off';
+      // An empty field never removes the token: that takes the Remove token button.
       button(token, 'Save', async () => {
         const value = tokenInput.value;
+        if (!value.trim()) throw new Error('Paste a flomo token first. To remove the saved one, use Remove token.');
         await plugin.setFlomoToken(value);
         if (tokenInput.value === value) tokenInput.value = '';
-        new Notice(t(value.trim() ? 'flomo token saved.' : 'flomo token removed.'));
+        new Notice(t('flomo token saved.'));
         // Sync buttons and the start date depend on whether a token is saved.
         refresh();
       });

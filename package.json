@@ -14,7 +14,8 @@
     "install:vault": "node scripts/install.mjs",
     "package": "node scripts/package.mjs",
     "smoke:providers": "tsx scripts/provider-smoke.ts",
-    "smoke:engine": "tsx scripts/engine-smoke.ts"
+    "smoke:engine": "tsx scripts/engine-smoke.ts",
+    "smoke:flomo": "tsx scripts/flomo-smoke.ts"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",
