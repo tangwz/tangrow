@@ -3,6 +3,7 @@
 
 export const AGENT_IDS = ['claude-code', 'codex', 'workbuddy'] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
+export type WorkBuddyRoute = 'desktop' | 'cli';
 
 export function isAgentId(value: unknown): value is AgentId {
   return typeof value === 'string' && (AGENT_IDS as readonly string[]).includes(value);
@@ -12,4 +13,5 @@ export function isAgentId(value: unknown): value is AgentId {
 export interface AgentConfig {
   agent: AgentId;
   model: string;
+  workBuddyRoute?: WorkBuddyRoute;
 }

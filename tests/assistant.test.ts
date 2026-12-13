@@ -1015,6 +1015,17 @@ test('local agents stay off outside the desktop owner build, and a saved agent f
   assert.equal((services[0] as { preset: string }).preset, 'anthropic');
 });
 
+test('WorkBuddy keeps one saved connection and one pair of model tiers for both installations', async () => {
+  const { plugin } = await loaded();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  assert.deepEqual([plugin.aiTierModel('fast'), plugin.aiTierModel('strong')], ['', '']);
+  await plugin.updateAiSettings({ aiFastModel: 'quick-model', aiProviderModel: 'write-model' });
+  const saved = readSettings((plugin.savedData as { settings: unknown }).settings);
+  assert.equal(saved.aiConnection, 'workbuddy');
+  assert.deepEqual(saved.aiAgentModels, { workbuddy: { fast: 'quick-model', strong: 'write-model' } });
+});
+
 test('a local agent needs no key, uses its own model tiers, and keeps the API key settings untouched', async () => {
   const { plugin } = await loaded();
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });

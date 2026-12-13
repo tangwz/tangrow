@@ -1,6 +1,6 @@
 // Desktop host for local agents: Node's child_process, fs, os and path, loaded at run time so the bundle stays
 // usable on mobile, where `require` does not exist. Never touches the vault.
-import type { AgentId } from './agent-ids';
+import type { AgentId, WorkBuddyRoute } from './agent-ids';
 import { AGENT_PRESETS, type AgentHost, type AgentLaunch, type AgentRun, type AgentRunResult, type AgentWorkspace } from './agents';
 import { findWorkBuddy } from './workbuddy-desktop';
 
@@ -28,9 +28,14 @@ function nodeModules(): NodeModules | null {
 function searchFolders(node: NodeModules): string[] {
   const home = node.os.homedir();
   const fromPath = (process.env.PATH ?? '').split(node.path.delimiter).filter(Boolean);
-  // Only used for standalone CLIs on macOS and Linux.
+  if (process.platform === 'win32') {
+    const usual = [node.path.join(home, '.local', 'bin')];
+    if (process.env.APPDATA) usual.push(node.path.join(process.env.APPDATA, 'npm'));
+    if (process.env.ProgramFiles) usual.push(node.path.join(process.env.ProgramFiles, 'nodejs'));
+    return [...new Set([...fromPath, ...usual])];
+  }
   const usual = [node.path.join(home, '.local', 'bin'), node.path.join(home, '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin',
-      node.path.join(home, '.npm-global', 'bin'), node.path.join(home, '.bun', 'bin'), node.path.join(home, '.volta', 'bin'), '/usr/bin'];
+    node.path.join(home, '.npm-global', 'bin'), node.path.join(home, '.bun', 'bin'), node.path.join(home, '.volta', 'bin'), '/usr/bin'];
   return [...new Set([...fromPath, ...usual])];
 }
 
@@ -46,12 +51,12 @@ export function nodeAgentHost(): AgentHost | null {
     } catch { return false; }
   };
   return {
-    async locate(agent: AgentId): Promise<AgentLaunch | null> {
+    async locate(agent: AgentId, route?: WorkBuddyRoute): Promise<AgentLaunch | null> {
       if (agent === 'workbuddy') {
         return findWorkBuddy({
           platform: process.platform, home: node.os.homedir(), env: process.env, path: node.path, isFile,
           list: (folder) => { try { return node.fs.readdirSync(folder); } catch { return []; } }
-        });
+        }, folders(), route);
       }
       if (process.platform === 'win32') return null;
       const names = AGENT_PRESETS[agent].commands;

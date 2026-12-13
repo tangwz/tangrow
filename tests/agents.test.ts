@@ -158,11 +158,132 @@ const workBuddyReply = (...entries: object[]): AgentRunResult => ({ code: 0, std
 
 test('WorkBuddy detection checks only the bundled version and never claims to know the login state', async () => {
   const { host, runs } = fakeHost([workBuddyVersion]);
-  assert.deepEqual(await detectAgent('workbuddy', host), { state: 'installed', version: '2.181.0', outdated: false });
+  assert.deepEqual(await detectAgent('workbuddy', host), { state: 'installed', source: 'desktop', version: '2.181.0', outdated: false });
   assert.deepEqual(runs.map((run) => [run.args, run.input]), [[['--version'], '']]);
   assert.deepEqual(await detectAgent('workbuddy', fakeHost([], null).host), { state: 'missing' });
   assert.deepEqual(localAgentKit.ids(true), ['workbuddy']);
   assert.deepEqual(localAgentKit.ids(false), ['claude-code', 'codex', 'workbuddy']);
+});
+
+const codeBuddyVersion = { code: 0, stdout: '2.191.0\n', stderr: '' };
+
+function standaloneHost(replies: (AgentRunResult | Error)[], source: 'cli' | 'both' = 'cli') {
+  const fixture = fakeHost(replies);
+  fixture.host.locate = async (id, route) => {
+    assert.equal(id, 'workbuddy');
+    if (route === 'desktop') return source === 'both' ? { command: '/app/WorkBuddy', workBuddy: 'desktop' } : null;
+    return { command: '/usr/local/bin/codebuddy', workBuddy: source };
+  };
+  return fixture;
+}
+
+test('WorkBuddy checks the standalone version before any note text and never probes an interactive login', async () => {
+  const { host, runs } = standaloneHost([codeBuddyVersion]);
+  assert.deepEqual(await detectAgent('workbuddy', host), { state: 'installed', source: 'cli', version: '2.191.0', outdated: false });
+  assert.deepEqual(runs.map((run) => [run.args, run.input]), [[['--version'], '']]);
+  const config = { agent: 'workbuddy', workBuddyRoute: 'cli', model: '' } as const;
+  for (const stdout of ['2.190.9', 'node 26.15.0', 'unexpected', '']) {
+    const fixture = standaloneHost([{ ...codeBuddyVersion, stdout }]);
+    assert.deepEqual(await detectAgent('workbuddy', fixture.host), { state: 'installed', source: 'cli', version: stdout === '2.190.9' ? stdout : '', outdated: true });
+    await rejectsWith(localAgentKit.provider(config, fixture.host).generate(request()), 'agent-missing');
+    assert.deepEqual(fixture.runs.map((run) => run.input), ['', '']);
+    assert.equal(fixture.files.size, 0);
+    assert.equal(fixture.disposed(), 2);
+  }
+});
+
+test('a broken or outdated CLI cannot hide the desktop profile or receive an old connection request', async () => {
+  for (const probe of [new Error('No interpreter'), { code: 127, stdout: '', stderr: 'node not found' }, { ...codeBuddyVersion, stdout: '2.190.0' }]) {
+    const fixture = standaloneHost([probe, workBuddyVersion, workBuddyVersion, workBuddyReply(workBuddyResult)], 'both');
+    assert.deepEqual(await detectAgent('workbuddy', fixture.host), {
+      state: 'installed', source: 'desktop', version: '2.181.0', outdated: false, unavailable: 'cli'
+    });
+    const provider = localAgentKit.provider({ agent: 'workbuddy', model: '' }, fixture.host);
+    assert.deepEqual((await provider.generate(request())).json, workBuddyAnswer);
+    assert.deepEqual(fixture.runs.map((r) => r.command), ['/usr/local/bin/codebuddy', '/app/WorkBuddy', '/app/WorkBuddy', '/app/WorkBuddy']);
+    assert.ok(fixture.runs.slice(0, -1).every((r) => r.input === ''));
+  }
+});
+
+test('a healthy standalone CLI cannot mask an unsupported or unavailable default desktop runtime', async () => {
+  for (const desktop of [workBuddyVersion, new Error('Cannot start'), { ...workBuddyVersion, stdout: '2.175.0' }]) {
+    const { host, runs } = standaloneHost([codeBuddyVersion, desktop], 'both');
+    const status = await detectAgent('workbuddy', host);
+    assert.deepEqual(status, {
+      state: 'installed', version: '2.191.0', outdated: false,
+      ...(desktop === workBuddyVersion ? { source: 'both' } : { source: 'cli', unavailable: 'desktop' })
+    });
+    assert.deepEqual(runs.map((r) => r.command), ['/usr/local/bin/codebuddy', '/app/WorkBuddy']);
+    assert.ok(runs.every((r) => r.input === '' && r.args.join(' ') === '--version'));
+  }
+});
+
+test('a saved WorkBuddy connection does not send through a newly installed CLI, even when the app is gone', async () => {
+  const onlyCli = standaloneHost([codeBuddyVersion]);
+  const config = { agent: 'workbuddy', model: '' } as const;
+  await rejectsWith(localAgentKit.provider(config, onlyCli.host).generate(request()), 'agent-missing');
+  assert.equal(onlyCli.runs.length, 0);
+  const both = standaloneHost([workBuddyVersion, workBuddyReply(workBuddyResult)], 'both');
+  await localAgentKit.provider(config, both.host).generate(request());
+  assert.ok(both.runs.every((r) => r.command === '/app/WorkBuddy'));
+});
+
+test('WorkBuddy uses one provider ID and the explicitly enabled standalone CLI when both installations are present', async () => {
+  const fixture = standaloneHost([codeBuddyVersion, workBuddyReply({ type: 'function_call', name: 'StructuredOutput' }, workBuddyResult)], 'both');
+  const provider = localAgentKit.provider({ agent: 'workbuddy', workBuddyRoute: 'cli', model: 'my-model' }, fixture.host);
+  assert.equal(provider.id, 'workbuddy');
+  const response = await provider.generate(request({ messages: [{ role: 'user', content: 'Remember @draft.md' }] }));
+  assert.deepEqual(response.json, workBuddyAnswer);
+  assert.equal(response.usage?.output, 9);
+  const run = fixture.runs[1]!;
+  assert.equal(run.command, '/usr/local/bin/codebuddy');
+  assert.equal(run.args[run.args.indexOf('--model') + 1], 'my-model');
+  assert.equal(run.args[run.args.indexOf('--tools') + 1], 'StructuredOutput');
+  assert.ok(run.args.includes('--strict-mcp-config') && run.args.includes('--no-session-persistence'));
+  assert.ok(!run.input.includes('@'));
+  assert.equal(JSON.parse(run.input).input, 'Remember @draft.md');
+  assert.equal(fixture.disposed(), 1);
+});
+
+test('WorkBuddy gives localized CLI errors and never offers desktop handoff without the app', async () => {
+  const failures: [AgentRunResult, ProviderErrorCode][] = [
+    [{ code: 0, stdout: '', stderr: 'Authentication required. Use /login' }, 'auth'],
+    [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ status: 401 }] }), 'auth'],
+    [{ code: 1, stdout: '', stderr: 'Insufficient balance. Sign in to upgrade.' }, 'rate-limit'],
+    [{ code: 1, stdout: '', stderr: 'Unknown model' }, 'unsupported-model'],
+    [workBuddyReply({ type: 'function_call', name: 'Read' }, workBuddyResult), 'invalid-output'],
+    [{ code: null, stdout: '', stderr: '', timedOut: true }, 'network']
+  ];
+  for (const [reply, code] of failures) {
+    const fixture = standaloneHost([codeBuddyVersion, reply]);
+    const provider = localAgentKit.provider({ agent: 'workbuddy', workBuddyRoute: 'cli', model: '' }, fixture.host, async () => assert.fail('No desktop fallback'));
+    await assert.rejects(provider.generate(request()), (error: ProviderError) => {
+      assert.equal(error.code, code);
+      assert.ok(localAgentKit.translations[error.message], error.message);
+      if (code === 'auth') assert.match(error.message, /codebuddy.*Chinese Site/);
+      return true;
+    });
+    assert.equal(fixture.runs.length, 2);
+    assert.equal(fixture.disposed(), 1);
+  }
+});
+
+test('when both installations are present, only an unstarted sign-in failure can offer manual handoff', async () => {
+  const auth = { code: 0, stderr: 'Authentication required.', stdout: '' };
+  const config = { agent: 'workbuddy', workBuddyRoute: 'cli', model: '' } as const;
+  const fixture = standaloneHost([codeBuddyVersion, auth], 'both');
+  let offered = 0;
+  const provider = localAgentKit.provider(config, fixture.host, async () => { offered++; return workBuddyAnswer; });
+  assert.deepEqual((await provider.generate(request())).json, workBuddyAnswer);
+  assert.equal(offered, 1);
+  assert.deepEqual(fixture.runs.map((run) => run.command), ['/usr/local/bin/codebuddy', '/usr/local/bin/codebuddy']);
+  const partial = workBuddyReply({ type: 'message', role: 'assistant' }, { type: 'result', is_error: true, result: 'Authentication required.' });
+  for (const failure of [partial, { ...auth, stderr: 'Quota reached. Sign in to upgrade.' }, { ...auth, timedOut: true }]) {
+    const failed = standaloneHost([codeBuddyVersion, failure], 'both');
+    const agent = localAgentKit.provider(config, failed.host, async () => assert.fail('No repeat or handoff'));
+    await assert.rejects(agent.generate(request()), ProviderError);
+    assert.equal(failed.runs.length, 2);
+  }
 });
 
 test('WorkBuddy uses only the structured return tool, inert input and the temporary workspace', async () => {
@@ -178,7 +299,7 @@ test('WorkBuddy uses only the structured return tool, inert input and the tempor
   const provider = localAgentKit.provider({ agent: 'workbuddy', model: '' }, fixture.host);
   assert.equal(provider.id, 'workbuddy');
   const result = await provider.generate(request({ messages: [{ role: 'user', content: text }], onUsage: (value) => recorded.push(value) }));
-  assert.deepEqual(result, { json: workBuddyAnswer, usage: { input: 25, output: 9, costUsd: 0 } });
+  assert.deepEqual(result, { json: workBuddyAnswer, usage: { input: 25, output: 9 } });
   assert.deepEqual(recorded, [result.usage]);
   assert.equal(fixture.runs.length, 2);
   assert.deepEqual(fixture.runs[0]!.args, ['--version']);
@@ -203,6 +324,15 @@ test('WorkBuddy uses only the structured return tool, inert input and the tempor
   for (const flag of ['-p', '--strict-mcp-config', '--no-session-persistence']) assert.ok(run.args.includes(flag));
   for (const flag of ['-y', '--dangerously-skip-permissions', '--model']) assert.ok(!run.args.includes(flag));
   assert.equal(fixture.disposed(), 1);
+});
+
+test('WorkBuddy preserves positive USD charges but does not equate a zero placeholder with free credits', async () => {
+  for (const [total, expected] of [[0, undefined], [undefined, undefined], [0.012, 0.012]] as const) {
+    const { host } = fakeHost([workBuddyVersion, workBuddyReply({ ...workBuddyResult, total_cost_usd: total })]);
+    const result = await new WorkBuddyProvider({ host, model: '' }).generate(request());
+    assert.equal(result.usage?.costUsd, expected);
+    assert.equal(result.usage?.input, 25);
+  }
 });
 
 test('WorkBuddy checks for a compatible CLI before handing over the request', async () => {
@@ -259,15 +389,17 @@ test('WorkBuddy can continue an unstarted request in the desktop app without rea
 
 const workBuddyAuthError = { type: 'result', is_error: true, result: 'Authentication required' };
 
-test('WorkBuddy recognizes a JSON sign-in failure without model output, including echoed input', async () => {
+test('WorkBuddy recognizes an explicit sign-in failure without model output, including echoed input', async () => {
   const error = { type: 'result', subtype: 'error_during_execution', is_error: true };
   for (const reply of [
+    { code: 1, stderr: 'HTTP 401', stdout: '' },
+    { code: 1, stderr: '\u8bf7\u91cd\u65b0\u767b\u5f55', stdout: '' },
     workBuddyReply(workBuddyAuthError),
     workBuddyReply({ type: 'message', role: 'user' }, workBuddyAuthError),
     workBuddyReply({ ...error, errors: ['Please sign in.'] }),
-    workBuddyReply({ ...error, errors_info: [null, { category: 'auth' }] }),
+    workBuddyReply({ ...error, errors_info: [null, { category: 'auth', status: 401 }] }),
     workBuddyReply({ ...error, errors_info: [{ status: 401 }] }),
-    workBuddyReply({ ...error, errors_info: [{ code: 'auth_failed' }] }),
+    workBuddyReply({ ...error, errors_info: [{ code: 'auth_failed', details: 'Not logged in' }] }),
     workBuddyReply({ ...error, errors_info: [{ details: 'Authentication required' }] })
   ]) {
     const { host } = fakeHost([workBuddyVersion, reply]);
@@ -276,24 +408,77 @@ test('WorkBuddy recognizes a JSON sign-in failure without model output, includin
   }
 });
 
+test('failed WorkBuddy transcripts with a denied or unexpected tool are never retryable', async () => {
+  const failed = { type: 'result', subtype: 'error_during_execution', is_error: true, result: 'Permission denied' };
+  const tool = { type: 'function_call', name: 'Read' };
+  for (const response of [
+    workBuddyReply({ ...failed, permission_denials: [{ tool_name: 'Read' }] }),
+    workBuddyReply(tool, failed),
+    workBuddyReply(tool, workBuddyAuthError),
+    { ...workBuddyReply(tool), code: 1, stderr: 'HTTP 401' }
+  ]) {
+    const { host, runs } = standaloneHost([codeBuddyVersion, response], 'both');
+    const provider = new WorkBuddyProvider({ host, model: '', route: 'cli' }, async () => assert.fail('No handoff'));
+    await rejectsWith(provider.generate(request()), 'invalid-output', false);
+    assert.equal(runs.length, 2);
+  }
+});
+
+test('WorkBuddy never treats permission errors as an invitation to sign in or resend', async () => {
+  const error = { type: 'result', is_error: true, result: 'Please sign in' };
+  for (const response of [
+    { code: 1, stderr: 'Permission denied. Please sign in', stdout: '' },
+    { code: 0, stderr: 'HTTP 403 Forbidden', stdout: '' },
+    { code: 0, stderr: '400 The current account cannot use this model. Please sign in.', stdout: '' },
+    workBuddyReply({ ...error, errors_info: [{ status: 400, category: 'auth' }] }),
+    workBuddyReply({ type: 'result', is_error: true, errors_info: [{ status: '400', category: 'auth', code: 'auth_failed' }] }),
+    workBuddyReply({ type: 'result', is_error: true, errors_info: [{ category: 'auth' }] }),
+    workBuddyReply({ ...error, errors_info: [{ status: 403, category: 'auth' }] }),
+    workBuddyReply({ ...error, errors: [{ code: 'permission_denied' }] }),
+    workBuddyReply({ ...error, errors_info: [{ category: 'permission' }] })
+  ]) {
+    const { host } = standaloneHost([codeBuddyVersion, response], 'both');
+    const provider = new WorkBuddyProvider({ host, model: '', route: 'cli' }, async () => assert.fail('No handoff'));
+    await assert.rejects(provider.generate(request()), (failure: ProviderError) => {
+      assert.equal(failure.code, 'auth');
+      assert.equal(failure.retryable, false);
+      assert.match(failure.message, /denied access/);
+      assert.ok(localAgentKit.translations[failure.message]);
+      return true;
+    });
+  }
+});
+
 test('WorkBuddy never offers to resend after a model response, quota failure, timeout or cancellation', async () => {
   const fixtures = [
     [workBuddyReply({ type: 'message', role: 'assistant' }, workBuddyAuthError), 'auth'],
     [workBuddyReply({ ...workBuddyAuthError, usage: { input_tokens: 12 } }), 'auth'],
+    [workBuddyReply({ ...workBuddyAuthError, usage: { cache_read_input_tokens: 12 } }), 'auth'],
     [workBuddyReply({ ...workBuddyAuthError, structured_output: workBuddyAnswer }), 'auth'],
-    [workBuddyReply({ ...workBuddyAuthError, permission_denials: [{ tool_name: 'Read' }] }), 'auth'],
-    [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ category: 'auth' }], usage: { output_tokens: 5 } }), 'auth'],
+    [workBuddyReply({ ...workBuddyAuthError, permission_denials: [{ tool_name: 'Read' }] }), 'invalid-output'],
+    [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ category: 'auth', status: 401 }], usage: { output_tokens: 5 } }), 'auth'],
     [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ category: 'quota', details: 'Sign in to change plans.' }] }), 'rate-limit'],
     [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ status: 429 }] }), 'rate-limit'],
     [workBuddyReply({ type: 'result', is_error: true, errors: ['\u4f59\u989d\u4e0d\u8db3\uff0c\u8bf7\u767b\u5f55'] }), 'rate-limit'],
     [{ code: 0, stderr: 'Quota exceeded. Sign in to upgrade.', stdout: '' }, 'rate-limit'],
     [{ code: 1, stderr: 'Insufficient credits', stdout: '' }, 'rate-limit'],
+    [{ code: 1, stderr: 'HTTP 402. Please sign in to pay.', stdout: '' }, 'rate-limit'],
+    [{ code: 1, stderr: 'Authentication service unavailable', stdout: '' }, 'network'],
+    [{ code: 1, stderr: 'Credential lookup timed out', stdout: '' }, 'network'],
+    [workBuddyReply({ type: 'result', is_error: true, result: 'Login service unavailable' }), 'network'],
     [{ code: null, stderr: 'Authentication required', stdout: '', timedOut: true }, 'network']
   ] as const;
   for (const [reply, code] of fixtures) {
     const { host } = fakeHost([workBuddyVersion, reply]);
     const provider = new WorkBuddyProvider({ host, model: '' }, async () => assert.fail('No handoff expected'));
-    await rejectsWith(provider.generate(request()), code);
+    const generating = provider.generate(request());
+    await rejectsWith(generating, code);
+    if (code === 'auth') await assert.rejects(generating, (error: ProviderError) => {
+      assert.match(error.message, /Check usage/);
+      assert.doesNotMatch(error.message, /start a task|paste back/);
+      assert.ok(localAgentKit.translations[error.message]);
+      return true;
+    });
     await rejectsWith(provider.generate(request({ signal: AbortSignal.abort() })), 'aborted');
   }
 });
@@ -302,6 +487,8 @@ test('WorkBuddy maps sign-in, quota, model, timeout and abort without leaking ra
   const diagnostics = [
     [{ code: 0, stdout: '', stderr: 'Authentication required. Please use /login command to sign in to your account' }, 'auth', false],
     [workBuddyReply({ type: 'result', is_error: true, result: 'Insufficient credits' }), 'rate-limit', false],
+    [{ code: 1, stdout: '', stderr: 'HTTP 402 Payment Required' }, 'rate-limit', false],
+    [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ code: 'payment_required' }] }), 'rate-limit', false],
     [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ category: 'quota', details: 'Insufficient balance' }] }), 'rate-limit', false],
     [{ code: 1, stdout: '', stderr: '\u4f59\u989d\u4e0d\u8db3' }, 'rate-limit', false],
     [{ code: 1, stdout: '', stderr: '\u6b20\u8d39' }, 'rate-limit', false],
@@ -323,7 +510,7 @@ test('WorkBuddy maps sign-in, quota, model, timeout and abort without leaking ra
   }]);
   await rejectsWith(new WorkBuddyProvider({ host: fixture.host, model: '' }).generate(
     request({ signal: controller.signal, onUsage: (value) => recorded.push(value) })), 'aborted');
-  assert.deepEqual(recorded, [{ input: 25, output: 9, costUsd: 0 }]);
+  assert.deepEqual(recorded, [{ input: 25, output: 9 }]);
   assert.equal(fixture.disposed(), 1);
 });
 

@@ -504,7 +504,7 @@ E0 内部按依赖拆成三条可以并行的线，接口在动手前固定：
 
 本机代理调用的仍是在线模型，不违背第 10 节「AI 功能不接本机或局域网里的模型」的决定。移动端没有本机代理：设置了 API 密钥时移动端自动改用它，否则移动端的 AI 入口显示「在桌面端可用」。
 
-**独立 CLI 的调用方式**见 `src/engine/providers/agents.ts` 和 `node-agent-host.ts`。WorkBuddy 使用桌面应用内置的 CLI，差异见下文。
+**本机代理的调用方式**见 `src/engine/providers/agents.ts` 和 `node-agent-host.ts`。下表列出前两项，WorkBuddy 的启动选择见下文。
 
 | | Claude Code | Codex |
 | --- | --- | --- |
@@ -533,15 +533,17 @@ E0 内部按依赖拆成三条可以并行的线，接口在动手前固定：
 - 两档模型：Claude Code 快速档 `haiku`、强档 `sonnet`（可选 `opus` 或完整模型 ID）；Codex 默认用 CLI 自己的模型（不传 `-m`），因为可用模型取决于账户类型。
 - 已验证版本：Claude Code 2.1.335（`--help` 中各参数存在）、Codex 0.172.0（真实结构化生成：严格 schema、事件流解析、可选字段、用量均通过）。Claude Code 还没有完成真实生成：本机只有 Claude 桌面应用内置的副本，它没有登录，也不在查找路径里。需要在已安装并登录 Claude Code 的机器上补测，确认 `--tools ""` 时 `--json-schema` 仍返回 `structured_output`。
 
-**WorkBuddy 国内版（2026-12-13）。** 沿用 16.6 的主人版边界。`workbuddy` 和其他本机代理共用模型分档、发送预览、结果校验和确认写入。macOS 识别 `WorkBuddy.app`，暂不支持国际版 [WorkBuddy AI.app](https://formulae.brew.sh/cask/workbuddy-ai)。Claudian 对话与工作流仍走原有连接。
+**WorkBuddy 国内版（2026-12-13）。** 沿用 16.6 的主人版边界。设置中只有一个 WorkBuddy 连接，沿用 `workbuddy` 标识、快速和强模型设置、用量记录。两档默认使用当前 CLI 选择的模型，也可另填模型 ID。即时建议和整理任务共用该连接。Claudian 对话与工作流仍走原有连接。
 
-- `workbuddy-desktop.ts` 在 macOS 的系统或用户「应用程序」、Windows 的常用安装目录（含 `versions/<version>`）以及 Linux 的 `/opt/WorkBuddy` 和 `/opt/apps/workbuddy` 中查找同一份安装的运行时、脚本和产品配置。无需单装 Node.js，也不调用 PATH 上的独立 CodeBuddy。登录由应用内置 CLI 通过自己的 WorkBuddy 配置处理。Tangrow 不读凭据，不把其他连接的密钥交给它。
-- 打开设置只执行 `--version`。每次生成前也检查内置 CLI 版本，低于 2.176.0 或无法识别时不传入正文。选择 WorkBuddy 后两档都默认沿用内置 CLI 的模型，可另填模型 ID。点击「测试连接」只发送固定测试消息，同一模型只测一次。直连时通过 [`CODEBUDDY_CODE_MAX_OUTPUT_TOKENS`](https://www.codebuddy.cn/docs/cli/env-vars) 传递每次请求的输出上限。CLI 内部可能重试，测试和生成都可能消耗账户额度。
-- 按[腾讯无头模式](https://www.codebuddy.cn/docs/cli/headless)使用 `-p --output-format json --json-schema`。只允许返回结果的 `StructuredOutput`，禁用 MCP、钩子、记忆和会话持久化，配置来源限定为临时目录的 `local`。用户输入通过标准输入传入 JSON 字符串，转义 `@` 以免 CLI 自动展开文件引用。只采纳最后一条成功结果的 `structured_output`，其他工具调用、拒绝记录、残缺结果都报错。用量来自最终结果，插件不推算积分。
-- **桌面登录未共享时**，即使应用已登录，单独启动内置 CLI 也可能[要求重新认证](https://github.com/jiang198012/workbuddian/issues/10)。Tangrow 不提取桌面凭据。「测试连接」只测直连。实际任务在 CLI 明确报告未认证且尚无输出时，提供「在 WorkBuddy 中继续」窗口。可先查看请求，点击复制后才写入系统剪贴板，并用空的 `workbuddy://` 链接尝试打开应用。正文不进链接。剪贴板可能由系统同步，用户可取消或改用其他连接。
-- 使用者在 WorkBuddy 的新任务中选择[仅问答（Ask）](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Task-Bar)和笔记库外的空工作空间，确认[允许完全访问](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Permission-Modes)已关闭，再粘贴请求、自行发送并粘回 JSON。Tangrow 不读取剪贴板。此时使用桌面应用中所选模型及其工具权限，直连的工具限制不适用。回复仍由任务校验并进入原有确认流程，用量未知。取消、超时、额度不足或已有模型输出时不再次交接。
-- **macOS 实测边界。** 国内版 5.12.3（CLI 2.181.0）和 5.13.1（CLI 2.185.0）在桌面已登录的情况下，直连检查均返回未认证。5.13.1 内置的是非交互版，无法按错误提示执行 `/login`。已登录桌面版的用户无需再次登录。5.13.1 通过「更多操作 → 模式 → 仅问答」发送示例请求，粘回在线模型的回复后，速记建议和卡片提炼均可用。每次新建任务需重新检查模式。
-- **其他验证。** 模拟模型覆盖了 macOS 版 5.12.3（CLI 2.181.0）和 Linux 版 5.11.8（CLI 2.176.0）的结构化返回。Windows 版 5.12.3 按安装包布局覆盖路径测试。真实账号直连生成以及 Windows、Linux 原生启动仍未验证。
+- **启动选择。** 默认沿用桌面应用。设置页通过 `findWorkBuddy` 探测两种安装，只检查版本，不自动安装、登录或调用模型。同时安装时分别检查两者，提示需要升级或无法启动的一方。在同一张卡片点「使用 CLI 自动回传」切到独立 CLI，可点「改用桌面版」切回。桌面版不可用时仍可点「停用 CLI 自动回传」撤回选择。使用 Obsidian 的笔记库本地存储记录本机选择（`tangrow:workbuddy-route:v1`）。在生成发送预览前固定本次连接。所选方式不可用时提示检查设置，不会改用另一个账号发送或重试。
+- **独立 CLI。** `findCodeBuddy` 从 PATH 的绝对路径和常用安装目录查找可执行文件。Windows 支持 `codebuddy.exe`，也可用 Node 直接执行 npm 包的脚本，不运行 `.cmd`。子进程使用[国内站环境](https://www.codebuddy.cn/docs/cli/env-vars)和 CLI 默认配置目录，环境变量不带入桌面配置路径、API 密钥或自定义服务地址。首次在终端运行 `codebuddy`，用 WorkBuddy 同一账号完成[国内站授权](https://www.workbuddy.cn/docs/cli/quickstart)。仅安装 CLI 时，认证失败提示在终端登录。
+- **桌面应用。** `workbuddy-desktop.ts` 在 macOS 的系统或用户「应用程序」、Windows 的常用安装目录（含 `versions/<version>`）以及 Linux 的 `/opt/WorkBuddy` 和 `/opt/apps/workbuddy` 中查找同一份安装的运行时、脚本和产品配置。无需单装 Node.js。登录由应用内置 CLI 通过自己的 WorkBuddy 配置处理。Tangrow 不读凭据，不把其他连接的密钥交给它。暂不支持国际版 [WorkBuddy AI.app](https://formulae.brew.sh/cask/workbuddy-ai)。
+- **直连。** 每次生成前检查当前 CLI 版本。独立版低于 2.191.0、桌面内置版低于 2.176.0 或版本无法识别时，均不传入正文。点击「测试连接」只发送固定测试消息，同一模型只测一次。直连时通过 [`CODEBUDDY_CODE_MAX_OUTPUT_TOKENS`](https://www.codebuddy.cn/docs/cli/env-vars) 传递每次请求的输出上限。CLI 内部可能重试，测试和生成都可能消耗账户额度。
+- 按[腾讯无头模式](https://www.codebuddy.cn/docs/cli/headless)使用 `-p --output-format json --json-schema`。只允许返回结果的 `StructuredOutput`，禁用 MCP、钩子、记忆和会话持久化，配置来源限定为临时目录的 `local`。用户输入通过标准输入传入 JSON 字符串，转义 `@` 以免 CLI 自动展开文件引用。只采纳最后一条成功结果的 `structured_output`，其他工具调用、拒绝记录、残缺结果都报错。Token 计数来自最终结果。[积分不计入美元字段](https://www.codebuddy.cn/docs/cli/headless)，因此仅在 CLI 明确报告正的美元金额时显示费用。插件不推算积分。
+- **桌面登录未共享时**，即使应用已登录，单独启动内置 CLI 也可能[要求重新认证](https://github.com/jiang198012/workbuddian/issues/10)。Tangrow 不提取桌面凭据。「测试连接」只测直连。实际任务仅在检测到桌面应用、所用 CLI 明确报告未认证且尚无输出时，提供「在 WorkBuddy 中继续」窗口。请求预览可滚动，不支持选取文字。必须确认已选仅问答、空工作空间和关闭完全访问。若点击复制后系统拒绝写入剪贴板，才显示可选取文字的备用输入框。点击复制后才写入系统剪贴板，并用空的 `workbuddy://` 链接尝试打开应用。正文不进链接。剪贴板可能由系统同步，用户可取消或改用其他连接。
+- 使用者在 WorkBuddy 的新任务中选择[仅问答（Ask）](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Task-Bar)和笔记库外的空工作空间，确认[允许完全访问](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Permission-Modes)已关闭，再粘贴请求、自行发送并粘回 JSON。Tangrow 不读取剪贴板。此时使用桌面应用中所选模型及其工具权限。Tangrow 无法从外部验证这些设置，直连的工具限制不适用。回复仍由任务校验并进入原有确认流程，用量未知。取消、超时、账号无权使用模型、额度不足或已有模型输出时不再次交接。仅有 `auth` 分类不足以判定未登录。
+- **macOS 实测边界。** 国内版 5.12.3（CLI 2.181.0）和 5.13.1（CLI 2.185.0）在桌面已登录的情况下，直连检查均返回未认证。5.13.1 内置的是非交互版，无法按错误提示执行 `/login`。手动交接可直接使用已登录的桌面应用。5.13.1 通过「更多操作 → 模式 → 仅问答」发送示例请求，粘回在线模型的回复后，速记建议和卡片提炼均可用。每次新建任务需重新检查模式。
+- **其他验证。** macOS 上的独立 CLI 2.191.0 搭配本机模拟模型覆盖了连接检查、即时建议和 10 项整理任务。内置 CLI 的模拟模型检查覆盖了 macOS 版 5.12.3（CLI 2.181.0）和 Linux 版 5.11.8（CLI 2.176.0）的结构化返回。Windows 版 5.12.3 按安装包布局覆盖路径测试。真实账号直连生成以及 Windows、Linux 原生启动仍未验证。
 
 **条款风险（发布前必须处理）**：Anthropic 的条款不允许第三方产品提供 Claude.ai 登录，或代用户使用订阅额度；同时说明不妨碍最终用户用自己的订阅登录未经修改的 Claude Code。本设计只调用用户自己安装并登录的 CLI、不接触凭据，属于后一种情形最接近的做法，但 Tangrow 是付费插件，公开发布前应向 Anthropic 确认；OpenAI 对 Codex 登录用于第三方集成的条款同样需要核实。确认之前，本机代理只在主人版或标注「实验」的设置中开放，宣传材料不使用 Claude Code、Codex 的名称或标志作为卖点。
 

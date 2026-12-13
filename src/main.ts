@@ -31,6 +31,7 @@ import type { AgentHost, LocalAgentStatus } from './engine/providers/agents';
 import { createProvider, isAgentConfig, missingKeyMessage, type ConnectionConfig } from './engine/providers/factory';
 import { localAgentKit } from './engine/providers/local-agents';
 import { requestAgentReply } from './engine/agent-reply';
+import { renderWorkBuddySetup, workBuddyRoute } from './settings/workbuddy';
 import { obsidianTransport } from './engine/providers/obsidian-transport';
 import { validateEndpoint } from './engine/providers/openai-compatible';
 import { isProviderPresetId, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ModelTier, type ProviderPresetId } from './engine/providers/presets';
@@ -111,7 +112,7 @@ export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { stat
 declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 /** Checked here directly, not through build-flags, so release builds can drop the local agent module entirely. */
 const LOCAL_AGENT_KIT = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true
-  ? { ...localAgentKit, requestAgentReply } : null;
+  ? { ...localAgentKit, requestAgentReply, renderWorkBuddySetup, workBuddyRoute } : null;
 if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
 
 const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = {
@@ -2765,7 +2766,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   /** "Service · model" for the send preview. */
   private serviceLabel(config: ConnectionConfig): string {
     if (!isAgentConfig(config)) return `${this.t(PROVIDER_PRESETS[config.preset].label)} · ${config.model}`;
-    return `${this.agentKit?.presets[config.agent].label ?? config.agent} · ${config.model || this.t('default model')}`;
+    const label = this.agentKit?.presets[config.agent].label ?? config.agent;
+    return `${label}${config.workBuddyRoute === 'cli' ? ' CLI' : ''} · ${config.model || this.t('default model')}`;
   }
   /**
    * The model ID used with a service for one tier (docs/AI-ENGINE.md 16.3). The strong tier is the original model
@@ -2874,7 +2876,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   private aiProviderConfig(tier: ModelTier = 'strong', effort?: 'low' | 'medium'): ConnectionConfig {
     const agent = this.aiAgent();
-    if (agent) return { agent, model: this.aiAgentModel(agent, tier) };
+    if (agent) {
+      const model = this.aiAgentModel(agent, tier);
+      // Pin the sign-in before preview, even if the settings change while the user is reviewing a request.
+      return agent === 'workbuddy' ? { agent, model, workBuddyRoute: this.agentKit!.workBuddyRoute(this.app) } : { agent, model };
+    }
     const preset = this.settings.aiProvider;
     const baseUrl = this.aiProviderBaseUrl(preset);
     const model = this.aiProviderModel(preset, tier);

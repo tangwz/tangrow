@@ -281,10 +281,13 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
         for (const [id, label] of statuses) {
           const status = found?.[id];
           if (!status) { label.textContent = t('Could not check'); continue; }
-          label.textContent = status.state === 'missing' ? t(kit.presets[id].missingLabel ?? 'Not installed')
-            : status.state === 'installed' ? t(status.outdated ? 'Update the desktop app' : 'Desktop app detected')
-            : status.state === 'signed-out' ? t('Not signed in · run it in a terminal to sign in')
-            : [t('Available'), status.method ? t(kit.methods[status.method] ?? status.method) : '', status.outdated ? t('update recommended') : `v${status.version}`].filter(Boolean).join(' · ');
+          if (status.state === 'installed' || (id === 'workbuddy' && status.state === 'missing')) {
+            label.textContent = kit.renderWorkBuddySetup(plugin, status, renderedAgent === id ? row : null, button, refresh);
+          } else {
+            label.textContent = status.state === 'missing' ? t('Not installed')
+              : status.state === 'signed-out' ? t('Not signed in · run it in a terminal to sign in')
+              : [t('Available'), status.method ? t(kit.methods[status.method] ?? status.method) : '', status.outdated ? t('update recommended') : `v${status.version}`].filter(Boolean).join(' · ');
+          }
           label.dataset.state = status.state;
         }
       }).catch(() => {

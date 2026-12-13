@@ -12,21 +12,79 @@ function desktop(platform: NodeJS.Platform) {
   const env = {
     HOME: home, LANG: 'en_US.UTF-8', PATH: '/other/bin', CODEBUDDY_CONFIG_DIR: 'unrelated', NODE_OPTIONS: 'unrelated',
     CODEBUDDY_API_KEY: 'unrelated', CODEBUDDY_AUTH_TOKEN: 'unrelated', CODEBUDDY_PLUGIN_DIRS: 'unrelated',
+    CODEBUDDY_BASE_URL: 'unrelated', WORKBUDDY_CONFIG_DIR: 'unrelated', ACC_PRODUCT_CONFIG_PATH: 'unrelated',
+    ELECTRON_RUN_AS_NODE: 'unrelated', CODEBUDDY_INTERNET_ENVIRONMENT: 'unrelated',
     HTTPS_PROXY: 'http://proxy.example.org:3100', http_proxy: 'http://proxy.example.org:3101', NO_PROXY: 'localhost',
     LOCALAPPDATA: path.join(home, 'AppData', 'Local'), ProgramFiles: 'C:\\Program Files'
   };
-  const locate = () => findWorkBuddy({
-    platform, home, path, env, isFile: (file, executable) => (executable ? binaries : files).has(file),
-    list: (folder) => versions.get(folder) ?? []
-  });
+  const host = {
+    platform, home, path, env, isFile: (file: string, executable?: boolean) => (executable ? binaries : files).has(file),
+    list: (folder: string) => versions.get(folder) ?? []
+  };
+  const locate = (...dirs: string[]) => findWorkBuddy(host, dirs);
   function install(runtime: string, resources: string) {
     binaries.add(runtime);
     const cli = path.join(resources, 'app.asar.unpacked', 'cli');
     for (const file of ['bin/codebuddy', 'product.json', 'dist/codebuddy-lite-wb.mjs']) files.add(path.join(cli, file));
     return cli;
   }
-  return { locate, install, home, files, binaries, versions, env };
+  return { host, locate, install, home, files, binaries, versions, env };
 }
+
+test('WorkBuddy prefers an absolute standalone CLI and keeps its sign-in separate from the desktop app', () => {
+  for (const platform of ['darwin', 'linux'] as const) {
+    const { host, home, locate, install, binaries, env } = desktop(platform);
+    const bin = posix.join(home, '.local/bin');
+    binaries.add(posix.join(bin, 'workbuddy'));
+    binaries.add('codebuddy');
+    assert.equal(locate('.', bin), null);
+    binaries.add(posix.join(bin, 'codebuddy'));
+    const launch = locate('.', bin, '/opt/homebrew/bin');
+    assert.equal(launch?.command, posix.join(bin, 'codebuddy'));
+    assert.equal(launch.script, undefined);
+    assert.equal(launch.workBuddy, 'cli');
+    assert.equal(findWorkBuddy(host, [bin], 'desktop'), null);
+    if (platform === 'darwin') install('/Applications/WorkBuddy.app/Contents/MacOS/Electron', '/Applications/WorkBuddy.app/Contents/Resources');
+    else install('/opt/WorkBuddy/workbuddy', '/opt/WorkBuddy/resources');
+    assert.equal(locate(bin)?.workBuddy, 'both');
+    assert.equal(locate(bin)?.command, launch.command);
+    assert.equal(locate(bin)?.env?.CODEBUDDY_CONFIG_DIR, undefined);
+    assert.equal(locate()?.workBuddy, 'desktop');
+    assert.equal(findWorkBuddy(host, [bin], 'desktop')?.command, locate()?.command);
+    assert.equal(findWorkBuddy(host, [bin], 'cli')?.command, launch.command);
+    binaries.delete(launch.command);
+    assert.equal(findWorkBuddy(host, [bin], 'cli'), null);
+    assert.equal(launch.env?.HOME, home);
+    assert.equal(launch.env?.PATH, bin + ':/opt/homebrew/bin');
+    assert.equal(launch.env?.CODEBUDDY_INTERNET_ENVIRONMENT, 'internal');
+    assert.equal(launch.env?.CODEBUDDY_DISABLE_PARENT_MEMORY, '1');
+    assert.equal(launch.env?.CBC_ENABLE_FUNCTION_HOOKS, '0');
+    assert.equal(launch.env?.HTTPS_PROXY, env.HTTPS_PROXY);
+    assert.ok(!Object.values(launch.env ?? {}).includes('unrelated'));
+    assert.equal(env.CODEBUDDY_INTERNET_ENVIRONMENT, 'unrelated');
+  }
+});
+
+test('WorkBuddy on Windows launches the native executable or Node with the npm entry, never a cmd shim', () => {
+  const { home, locate, files, binaries } = desktop('win32');
+  const npm = win32.join(home, 'AppData', 'Roaming', 'npm');
+  const dir = win32.join('C:\\Program Files', 'nodejs');
+  const node = win32.join(dir, 'node.exe');
+  const script = win32.join(npm, 'node_modules', '@tencent-ai', 'codebuddy-code', 'bin', 'codebuddy');
+  binaries.add(win32.join(npm, 'codebuddy.cmd'));
+  assert.equal(locate(npm, dir), null);
+  files.add(script);
+  assert.equal(locate(npm, dir), null);
+  binaries.add(node);
+  const installed = locate(npm, dir);
+  assert.equal(installed?.command, node);
+  assert.equal(installed.script, script);
+  assert.equal(installed.env?.PATH, npm + ';' + dir);
+  const native = win32.join(npm, 'codebuddy.exe');
+  binaries.add(native);
+  assert.equal(locate(npm, dir)?.command, native);
+  assert.equal(locate(npm, dir)?.script, undefined);
+});
 
 test('WorkBuddy pairs the Mac app runtime with its own script and profile, without relying on shell setup', () => {
   const { locate, install, home, files, binaries, env } = desktop('darwin');

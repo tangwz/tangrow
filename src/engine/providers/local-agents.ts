@@ -19,15 +19,15 @@ export interface LocalAgentKit {
 }
 
 export const localAgentKit: LocalAgentKit = {
-  // Standalone npm CLIs use .cmd shims on Windows. WorkBuddy ships a native executable on each platform.
+  // Only WorkBuddy has a Windows launcher that does not rely on a shell shim.
   ids: (windows) => windows ? ['workbuddy'] : AGENT_IDS,
   presets: AGENT_PRESETS,
   methods: { 'claude.ai': 'Claude subscription', oauth_token: 'Claude subscription', console: 'Anthropic Console', apiKey: 'API key', 'api-key': 'API key', chatgpt: 'ChatGPT sign-in' },
   translations,
   host: nodeAgentHost,
   detect: detectAgent,
-  provider({ agent, model }, host, ask) {
-    if (agent === 'workbuddy') return new WorkBuddyProvider({ host, model }, ask);
+  provider({ agent, model, workBuddyRoute }, host, ask) {
+    if (agent === 'workbuddy') return new WorkBuddyProvider({ host, model, route: workBuddyRoute }, ask);
     const Adapter = { 'claude-code': ClaudeCodeProvider, codex: CodexProvider }[agent];
     return new Adapter({ host, model });
   }
