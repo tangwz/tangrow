@@ -104,7 +104,6 @@
   "There is no activation to renew or release on this device.": "本机没有可续期或解除的绑定。",
   "An activation is already in progress. Wait for it to finish before trying again.": "正在激活本机，请等本次激活完成后再试。",
   "To use a different redemption code, release this device in Activation and updates first.": "如需更换兑换码，请先在「激活与更新」中解除本机绑定。",
-  "In Activation and updates, release this device and enter your original redemption code to reactivate it.": "请在「激活与更新」中解除本机绑定，再输入原兑换码重新激活。",
   "The activation service timed out. Try again.": "授权服务请求超时，请重试。",
   "The activation service is temporarily unavailable. Try again later.": "授权服务暂时不可用，请稍后重试。",
   "Could not reach the activation service. Check your connection and try again.": "无法连接授权服务，请检查网络后重试。",

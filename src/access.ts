@@ -308,7 +308,6 @@ export class Access {
           this.deviceResponse = { list, limited: true, token: null };
           this.refresh(true);
         }
-        if (response.status === 400 && action === 'renew' && parsed.action === 'reactivate') return fail('reactivate_required');
         return fail(expected[response.status]!);
       }
       const list = deviceList(parsed);
