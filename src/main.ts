@@ -1,5 +1,5 @@
 import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
-import { baseDefinitions, setupReadme, managedFileTranslations } from './bases';
+import { baseDefinitions, setupReadme, managedFileTranslations, matchingGeneratedVersion, upgradedBaseContent } from './bases';
 import { Platform, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
@@ -23,7 +23,7 @@ import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWi
 import { CapturePanel } from './capture-panel';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
-import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, processCapturedNote } from './capture-processing';
+import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, captureProjectNoteFolder, processCapturedNote } from './capture-processing';
 import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestionValue, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
 import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type ClaudianAPI, type WorkflowId, type WorkflowRun } from './claudian';
 import { isAgentId, type AgentId } from './engine/providers/agent-ids';
@@ -70,7 +70,6 @@ import { JOURNAL_PERIODS, JOURNAL_LABELS, defaultJournal, journalFormat, journal
 import { ImmersiveCapture, NoteImmersion } from './immersive';
 import { normalizeRecentOpened, recordRecentOpened, renameRecentOpened, removeRecentOpened } from './recent-opened';
 import { stampHeadingDate } from './note-tools';
-import { matchesGeneratedContent } from './managed-files';
 import { hasValidSupportFolder, portableCollisionKey, SupportFolderConflictError, validateFolderSettings, type FolderSettingKey } from './folders';
 import { moveSupportFolder } from './support-migration';
 import { addEditingActivity, createActivityState, normalizeActivityState, summarizeActivity, type EditingActivityState } from './activity';
@@ -679,11 +678,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     for (const change of managedFileTranslations(this.settings, previousLanguage)) {
       const file = this.app.vault.getAbstractFileByPath(`${this.settings.supportFolder}/${change.filename}`);
       if (!(file instanceof TFile) || change.previous === change.next) continue;
-      if (!matchesGeneratedContent(change.filename, await this.app.vault.cachedRead(file), change.previous, parseYaml)) continue;
+      // An untouched earlier release is generated output too; it moves straight to the current version.
+      const known = [change.previous, ...change.legacy];
+      if (matchingGeneratedVersion(change.filename, await this.app.vault.cachedRead(file), known, parseYaml) === undefined) continue;
       if (!this.alive) break;
       await this.app.vault.process(file, (content) => {
         if (!this.alive) return content;
-        if (!matchesGeneratedContent(change.filename, content, change.previous, parseYaml)) return content;
+        if (matchingGeneratedVersion(change.filename, content, known, parseYaml) === undefined) return content;
         updated++;
         return change.next;
       });
@@ -1085,10 +1086,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       return AGENT_CONTRACT_PATH;
     });
   }
-  /** Existing projects, areas and resources for PARA filing (PARA 4.2): only folders and notes that exist. */
+  /**
+   * Existing projects, areas and resources for PARA filing (PARA 4.2, 4.3): only folders and notes that exist. A note filed
+   * with a project note at the project root goes to the inbox, as in manual processing: beside it, it would be another project.
+   */
   private paraDestinations(): ParaDestination[] {
-    const projects = captureProjectFiles(this.app, this.settings).flatMap((file): ParaDestination[] => file.parent
-      ? [{ kind: 'project', title: file.basename, folder: file.parent.path, notePath: file.path }] : []);
+    const projects = captureProjectFiles(this.app, this.settings).map((file): ParaDestination => ({
+      kind: 'project', title: file.basename, folder: captureProjectNoteFolder(this.settings, file.path) ?? this.settings.inboxFolder, notePath: file.path
+    }));
     const filing = captureFilingEntries(this.app, this.settings).map((entry): ParaDestination => ({
       kind: entry.kind, title: entry.path.replace(/^.*\//u, '').replace(/\.md$/iu, ''), folder: entry.folder, notePath: entry.notePath,
       ...(entry.kind === 'area' && entry.entryType === 'note' ? { areaMember: true } : {})
@@ -2264,9 +2269,37 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       validateFolderSettings(this.settings);
       await this.ensureFolder(this.settings.supportFolder);
       const created = await this.createMissingBases(this.settings);
+      const upgraded = await this.upgradeGeneratedBases();
       this.notify();
-      new Notice(this.t('Tangrow: created {count} Bases. Existing files were preserved.', { count: created }));
+      new Notice(upgraded
+        ? this.t('Tangrow: created {created} Bases and updated {updated} unmodified Bases to the current version. Customized Bases were left unchanged.', { created, updated: upgraded })
+        : this.t('Tangrow: created {count} Bases. Existing files were preserved.', { count: created }));
     });
+  }
+  /**
+   * Replaces Bases that still match an earlier generated version with the current one.
+   * Runs only from setup and openBase, never on load: a startup write could race sync and
+   * overwrite a customization another device made, and writing waits for a valid companion folder.
+   * The match is checked again inside Vault.process, so repeated or concurrent runs write the same bytes once.
+   */
+  private async upgradeGeneratedBases(ids?: readonly BaseId[]): Promise<number> {
+    const settings = this.settings;
+    if (!this.alive || !hasValidSupportFolder(settings)) return 0;
+    let upgraded = 0;
+    for (const definition of baseDefinitions(settings)) {
+      if (!definition.legacyContents.length || (ids && !ids.includes(definition.id))) continue;
+      const file = this.app.vault.getAbstractFileByPath(`${settings.supportFolder}/${definition.filename}`);
+      if (!(file instanceof TFile) || file.extension !== 'base') continue;
+      if (upgradedBaseContent(definition, await this.app.vault.cachedRead(file), parseYaml) === undefined) continue;
+      if (!this.alive) break;
+      await this.app.vault.process(file, (content) => {
+        const next = this.alive ? upgradedBaseContent(definition, content, parseYaml) : undefined;
+        if (next === undefined) return content;
+        upgraded++;
+        return next;
+      });
+    }
+    return upgraded;
   }
   private async createMissingBases(settings: Settings): Promise<number> {
     let created = 0;
@@ -2285,6 +2318,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!definition) throw new Error('Unknown Base.');
     const path = `${this.settings.supportFolder}/${definition.filename}`;
     if (!this.app.vault.getAbstractFileByPath(path)) await this.setup();
+    else {
+      // A failed upgrade still opens the Base as it is.
+      try { await this.exclusive(() => this.upgradeGeneratedBases([id])); }
+      catch (error) { new Notice(this.error(error)); }
+    }
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile) || file.extension !== 'base') throw new Error('The Base path is occupied by another file.');
     await this.app.workspace.getLeaf('tab').openFile(file);

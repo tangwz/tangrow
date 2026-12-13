@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { baseDefinitions, managedFileTranslations, setupReadme } from '../src/bases';
+import { baseDefinitions, managedFileTranslations, matchingGeneratedVersion, setupReadme, upgradedBaseContent, type BaseDefinition } from '../src/bases';
 import chinese from '../src/locales/bases.zh-CN.json';
 import { DEFAULT_SETTINGS, type Settings } from '../src/types';
+import { parseBlockYaml } from './yaml-block';
 
 const EN_SETTINGS: Settings = { ...DEFAULT_SETTINGS, language: 'en' };
 const LEGACY_EN_SETTINGS: Settings = { ...EN_SETTINGS, supportFolder: '10-Life(Meta)/Tangrow' };
@@ -75,15 +76,123 @@ const LEGACY_ENGLISH_HASHES: Record<string, string> = {
   'README.md': 'd8c6e0657b9d3c952f5cceafc49d2b6f805801fa6820f43a7cd795517e940c03'
 };
 
-test('English managed output remains byte-for-byte compatible with the initial release', () => {
-  const files = [
-    ...baseDefinitions(LEGACY_EN_SETTINGS).map((base) => ({ filename: base.filename, content: base.content })),
-    { filename: 'README.md', content: setupReadme(LEGACY_EN_SETTINGS) }
-  ];
-  assert.deepEqual(files.map((file) => file.filename).sort(), Object.keys(LEGACY_ENGLISH_HASHES).sort());
-  for (const file of files) {
-    assert.equal(createHash('sha256').update(file.content).digest('hex'), LEGACY_ENGLISH_HASHES[file.filename], file.filename);
+// Released output changes only by adding a version: move the old output into the spec's `legacy` list and pin the new hash here.
+const CURRENT_ENGLISH_HASHES: Record<string, string> = {
+  ...LEGACY_ENGLISH_HASHES,
+  'Tangrow Inbox.base': 'c85d17a97cdeb6e632e79ce261ea5cdcee9d3cd0026beeb4df5a13658747be8b'
+};
+
+function sha256(content: string): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+function knownVersions(settings: Settings): Map<string, string[]> {
+  return new Map<string, string[]>([
+    ...baseDefinitions(settings).map((base): [string, string[]] => [base.filename, [base.content, ...base.legacyContents]]),
+    ['README.md', [setupReadme(settings)]]
+  ]);
+}
+
+test('the initial-release English output is still recognized as generated', () => {
+  const versions = knownVersions(LEGACY_EN_SETTINGS);
+  assert.deepEqual([...versions.keys()].sort(), Object.keys(LEGACY_ENGLISH_HASHES).sort());
+  for (const [filename, contents] of versions) {
+    const hashes = contents.map(sha256);
+    assert.ok(hashes.includes(LEGACY_ENGLISH_HASHES[filename]!), filename);
+    assert.equal(hashes[0], CURRENT_ENGLISH_HASHES[filename], filename);
+    assert.equal(new Set(hashes).size, hashes.length, filename);
   }
+  const inbox = baseDefinitions(LEGACY_EN_SETTINGS).find((base) => base.id === 'inbox')!;
+  assert.deepEqual(inbox.legacyContents.map(sha256), [LEGACY_ENGLISH_HASHES['Tangrow Inbox.base']]);
+  for (const base of baseDefinitions(LEGACY_EN_SETTINGS)) {
+    if (base.id !== 'inbox') assert.deepEqual(base.legacyContents, [], base.filename);
+  }
+});
+
+function inbox(settings: Settings): BaseDefinition {
+  return baseDefinitions(settings).find((base) => base.id === 'inbox')!;
+}
+
+interface ParsedView { type: string; name: string; filters?: { and: string[] }; order: string[] }
+interface ParsedBase { filters: { and: string[] }; properties: Record<string, { displayName: string }>; views: ParsedView[] }
+
+test('the Inbox Base keeps its first view and adds a view of captures still to process', () => {
+  for (const language of ['en', 'zh-CN'] as const) {
+    const definition = inbox({ ...EN_SETTINGS, language });
+    const current = parseBlockYaml(definition.content) as unknown as ParsedBase;
+    const initial = parseBlockYaml(definition.legacyContents[0]!) as unknown as ParsedBase;
+    assert.deepEqual(current.filters, initial.filters);
+    assert.deepEqual(current.filters.and, ['file.ext == "md"', 'file.inFolder("00-Inbox")', '!file.inFolder("99-Tangrow")']);
+    assert.equal(current.views.length, 2);
+    assert.deepEqual(current.views[0], initial.views[0]);
+    assert.deepEqual(initial.views.length, 1);
+    const pending = current.views[1]!;
+    assert.equal(pending.type, 'table');
+    assert.equal(pending.name, language === 'en' ? 'Captures to process' : '待处理速记');
+    assert.deepEqual(pending.filters, { and: ['note.tangrow_kind == "capture"', '(note.tangrow_processed_at == null || note.tangrow_processed_at == "")'] });
+    assert.deepEqual(pending.order, ['file.name', 'file.ctime', 'note.tangrow_source', 'file.folder']);
+    for (const column of [...current.views[0]!.order, ...pending.order]) assert.ok(current.properties[column]?.displayName, column);
+    for (const [key, value] of Object.entries(initial.properties)) assert.deepEqual(current.properties[key], value, key);
+  }
+  assert.equal(chinese['Captures to process'], '待处理速记');
+  const custom = inbox({ ...EN_SETTINGS, inboxFolder: 'Inbox "Mine"' });
+  assert.ok(filters(custom.content).includes(`file.inFolder(${JSON.stringify('Inbox "Mine"')})`));
+});
+
+test('only an untouched earlier Inbox Base is upgraded, whatever formatting the host applied', () => {
+  const definition = inbox(EN_SETTINGS);
+  const legacy = definition.legacyContents[0]!;
+  const parsed = parseBlockYaml(legacy) as unknown as ParsedBase;
+  const reformatted = [
+    'views:',
+    '- type: table',
+    `  name: ${parsed.views[0]!.name}`,
+    '  order:',
+    ...parsed.views[0]!.order.map((column) => `  - ${column}`),
+    'properties:',
+    ...Object.entries(parsed.properties).flatMap(([key, value]) => [`  ${key}:`, `    displayName: '${value.displayName}'`]),
+    'filters:',
+    '  and:',
+    ...parsed.filters.and.map((filter) => `  - '${filter}'`),
+    ''
+  ].join('\n');
+  assert.deepEqual(parseBlockYaml(reformatted), parseBlockYaml(legacy));
+  assert.equal(upgradedBaseContent(definition, legacy, parseBlockYaml), definition.content);
+  assert.equal(upgradedBaseContent(definition, reformatted, parseBlockYaml), definition.content);
+  assert.equal(upgradedBaseContent(definition, definition.content, parseBlockYaml), undefined);
+  const customized = [
+    legacy.replace('file.inFolder(\\"00-Inbox\\")', 'file.inFolder(\\"00-Inbox/Today\\")'),
+    legacy.replace('    name: "Inbox"', '    name: "My inbox"'),
+    `${legacy}  - type: cards\n    name: "Gallery"\n`,
+    legacy.replace('      - "file.mtime"\n', ''),
+    `# Keep my notes\n${legacy}`,
+    `${legacy}formulas:\n  age: "now() - file.ctime"\n`,
+    'views: []\n',
+    'not: [valid\n'
+  ];
+  for (const content of customized) {
+    assert.notEqual(content, legacy);
+    assert.equal(upgradedBaseContent(definition, content, parseBlockYaml), undefined, content);
+  }
+  // Another language, inbox or companion folder means a different generated file, left to its own setting.
+  for (const other of [{ language: 'zh-CN' as const }, { inboxFolder: 'Inbox' }, { supportFolder: 'Meta/Tangrow' }]) {
+    const otherLegacy = inbox({ ...EN_SETTINGS, ...other }).legacyContents[0]!;
+    assert.equal(upgradedBaseContent(definition, otherLegacy, parseBlockYaml), undefined, JSON.stringify(other));
+  }
+  for (const base of baseDefinitions(EN_SETTINGS)) {
+    if (base.id !== 'inbox') assert.equal(upgradedBaseContent(base, base.content, parseBlockYaml), undefined, base.filename);
+  }
+});
+
+test('version matching prefers exact text so a loose parser cannot pick the wrong release', () => {
+  const definition = inbox(EN_SETTINGS);
+  const legacy = definition.legacyContents[0]!;
+  const versions = [definition.content, legacy];
+  const everythingEqual = (): unknown => ({});
+  assert.equal(matchingGeneratedVersion(definition.filename, legacy, versions, everythingEqual), legacy);
+  assert.equal(matchingGeneratedVersion(definition.filename, definition.content, versions, everythingEqual), definition.content);
+  assert.equal(upgradedBaseContent(definition, legacy, everythingEqual), definition.content);
+  assert.equal(matchingGeneratedVersion(definition.filename, `# note\n${legacy}`, versions, everythingEqual), undefined);
 });
 
 function withoutPresentation(content: string): string {
@@ -122,12 +231,16 @@ test('translation migration plans are reversible and change only generated prese
   assert.equal(forward.length, 14);
   assert.equal(new Set(forward.map((file) => file.filename)).size, 14);
   for (const file of forward) {
-    const originalHash = createHash('sha256').update(file.previous).digest('hex');
-    assert.equal(originalHash, LEGACY_ENGLISH_HASHES[file.filename]);
+    assert.equal(sha256(file.previous), CURRENT_ENGLISH_HASHES[file.filename]);
+    assert.ok([file.previous, ...file.legacy].map(sha256).includes(LEGACY_ENGLISH_HASHES[file.filename]!), file.filename);
     assert.notEqual(file.previous, file.next);
     assert.equal(reverse.get(file.filename)?.next, file.previous);
     assert.equal(reverse.get(file.filename)?.previous, file.next);
-    if (file.filename.endsWith('.base')) assert.equal(withoutPresentation(file.previous), withoutPresentation(file.next));
+    assert.deepEqual(file.legacy.length, reverse.get(file.filename)?.legacy.length);
+    if (file.filename.endsWith('.base')) {
+      assert.equal(withoutPresentation(file.previous), withoutPresentation(file.next));
+      for (const [index, legacy] of file.legacy.entries()) assert.equal(withoutPresentation(legacy), withoutPresentation(reverse.get(file.filename)!.legacy[index]!));
+    }
   }
   assert.ok(managedFileTranslations(settings, 'zh-CN').every((file) => file.previous === file.next));
 });
