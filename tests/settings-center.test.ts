@@ -1645,7 +1645,7 @@ async function configureUnsignedWorkBuddy(plugin: TangrowPlugin): Promise<void> 
     locate: async () => ({ command: '/test/agent' }),
     workspace: async () => ({ path: '/tmp/test', write: async (name) => name, dispose: async () => undefined }),
     run: async ({ args }) => args[0] === '--version' ? { code: 0, stdout: '2.181.0', stderr: '' }
-      : { code: 0, stdout: '', stderr: 'Authentication required.' }
+      : { code: 0, stdout: '', stderr: 'Authentication required. Please use /login command to sign in to your account' }
   });
   await plugin.updateAiSettings({ aiConnection: 'workbuddy', aiEnabled: true });
 }
@@ -1667,7 +1667,12 @@ test('WorkBuddy opens without AbortSignal.any and closes on plugin unload', asyn
 test('a failed direct connection test does not open the WorkBuddy reply dialog or change the selected service', async () => {
   const { plugin, dispose } = fixture();
   await configureUnsignedWorkBuddy(plugin);
-  await assert.rejects(plugin.testAiConnection(), /could not connect directly/);
+  await assert.rejects(plugin.testAiConnection(), (error: Error) => {
+    assert.match(error.message, /could not connect directly.*already signed in.*start a task/i);
+    assert.doesNotMatch(error.message, /\/login|sign in and retry/i);
+    assert.ok(localAgentKit.translations[error.message]);
+    return true;
+  });
   assert.equal(plugin.aiAgent(), 'workbuddy');
   assert.equal(Modal.current, null);
   const suggestion = plugin.suggestCapture('An idea');
@@ -1675,7 +1680,7 @@ test('a failed direct connection test does not open the WorkBuddy reply dialog o
   const dialog = Modal.current as Modal | null;
   assert.equal(dialog?.title, 'Continue in WorkBuddy');
   const elements = dialog!.contentEl.descendants();
-  assert.ok(elements.some((item) => /Ask mode.*empty workspace.*Full Access is off/.test(item.textContent)));
+  assert.ok(elements.some((item) => /More actions → Mode → Ask.*empty workspace.*Full Access is off/.test(item.textContent)));
   const copy = elements.find((item) => item.textContent === 'Copy request and open WorkBuddy')!;
   const reply = elements.find((item) => item.getAttribute('aria-label') === 'WorkBuddy reply')!;
   const use = elements.find((item) => item.textContent === 'Use reply')!;

@@ -284,10 +284,11 @@ npm run package
 
 维护者自己日常使用的笔记库请改用主人版：先执行 `npm run build:owner`，再用 `npm run install:vault` 安装。主人版从不限制使用、不占用本机试用，也不连接激活服务；安装器会说明这次装的是哪一种构建。主人版的 `main.js` 首行标有 `owner build`，打包脚本会拒绝它。
 
-**桌面主人版使用 WorkBuddy。** 在默认位置安装 [WorkBuddy 国内版](https://www.workbuddy.cn/work/) 并登录，打开「Tangrow 设置 → AI → 连接」，选择 WorkBuddy，保留两档默认模型，点「测试连接」。无需另装 CLI 或 Node.js，也不用向 Tangrow 填写 API 密钥。开启「AI 功能」后，即时建议和整理任务共用这个连接。暂不支持国际版 WorkBuddy AI。
+**桌面主人版使用 WorkBuddy。** 在默认位置安装 [WorkBuddy 国内版](https://www.workbuddy.cn/work/) 并登录桌面应用。在「Tangrow 设置 → AI → 连接」选择 WorkBuddy，保留两档默认模型，开启「AI 功能」。即时建议和整理任务共用这个连接。无需另装 CLI 或 Node.js，也不用向 Tangrow 填写 API 密钥。暂不支持国际版 WorkBuddy AI。
 
-- 显示「已连接」时，Tangrow 可通过内置 CLI 直接请求模型。请求可能发往在线服务并消耗额度。
-- 桌面版的登录状态未必能供内置 CLI 使用。如果测试提示未登录，启动 AI 任务时可先查看要复制的内容，再点「复制请求并打开 WorkBuddy」。在 WorkBuddy 新建任务，选择[仅问答（Ask）](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Task-Bar)和笔记库外的空工作空间，确认已关闭[允许完全访问](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Permission-Modes)。粘贴并发送请求，再把 JSON 回复粘回 Tangrow。Tangrow 仍会校验结果，由你确认是否保存。
+- 「测试连接」只检查内置 CLI 能否直连。显示「已连接」时，Tangrow 可直接请求模型。测试和实际任务都可能消耗在线服务额度。
+- 内置 CLI 可能无法沿用桌面登录。**已登录桌面版就无需重复登录。** 发起 AI 任务后，若弹出「在 WorkBuddy 中继续」，先核对内容，再点「复制请求并打开 WorkBuddy」。
+- 每次在 WorkBuddy 新建任务，选择「更多操作 → 模式 → [仅问答（Ask）](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Task-Bar)」。使用笔记库外的空工作空间，确认[允许完全访问](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Permission-Modes)已关闭。粘贴并发送请求，把 JSON 回复粘回 Tangrow，点「使用回复」。Tangrow 仍会校验结果，由你确认是否保存。
 
 兼容范围与数据边界见[整理引擎设计第 16.2 节](docs/AI-ENGINE.md#162-两种连接方式)。
 

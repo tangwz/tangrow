@@ -35,7 +35,7 @@ export const AGENT_PRESETS: Readonly<Record<AgentId, AgentPreset>> = {
   workbuddy: {
     id: 'workbuddy', label: 'WorkBuddy', commands: [], models: [''], defaultModel: '', fastModel: '', modelExample: 'auto', minVersion: '2.176.0',
     missingLabel: 'China edition not detected',
-    hint: 'Test the direct connection to WorkBuddy (China edition). If its CLI cannot use your desktop sign-in, AI tasks let you copy the request and paste back the reply.'
+    hint: 'Sign in to WorkBuddy (China edition) on this computer. Test connection checks direct access only. AI tasks also let you copy the request and paste back the reply.'
   }
 };
 
@@ -117,7 +117,7 @@ function agentFailure(label: string, text: string, timedOut = false): ProviderEr
   const needsLogin = /not logged in|log ?in|\/login|sign in|unauthori[sz]ed|authentication|invalid api key|credential|\u767b\u5f55/u.test(lower);
   // WorkBuddy may suggest signing in to upgrade when the actual error is a usage limit.
   if (needsLogin && !(workBuddy && limited)) {
-    if (workBuddy) return new ProviderError('auth', 'WorkBuddy could not connect directly. Sign in and retry. If the desktop sign-in is not shared, start an AI task to copy the request and paste back the reply.');
+    if (workBuddy) return new ProviderError('auth', 'WorkBuddy could not connect directly. If you are already signed in to the desktop app, skip this test. Turn on AI features and start a task to copy the request and paste back the reply.');
     return new ProviderError('auth', `${label} is not signed in. Sign in to it in a terminal, then try again.`);
   }
   if (limited) {

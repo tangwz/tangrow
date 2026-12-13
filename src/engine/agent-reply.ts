@@ -13,7 +13,7 @@ export function requestAgentReply(app: App, locale: Locale, prompt: string, sign
   let closed = false;
   dialog.setTitle(t('Continue in WorkBuddy'));
   contentEl.addClass('tangrow-dialog', 'tangrow-agent-reply');
-  contentEl.createEl('p', { text: t('The built-in CLI is not signed in. Start a new WorkBuddy task in Ask mode with an empty workspace outside your vault. Check that Full Access is off.') });
+  contentEl.createEl('p', { text: t('WorkBuddy could not connect directly. Start a new task in the desktop app and choose More actions → Mode → Ask each time. Use an empty workspace outside your vault and check that Full Access is off.') });
   contentEl.createEl('p', { text: t('Paste and send the request there, then paste the JSON reply here. Do not grant file access.') });
   const preview = contentEl.createEl('details');
   preview.createEl('summary', { text: t('Review what will be copied') });
