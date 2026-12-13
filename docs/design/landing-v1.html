@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tangrow — 让记下的东西，长成你的作品</title>
+<meta name="description" content="Tangrow 是开箱即用的 AI-Native Obsidian 个人工作台：用卡片笔记让想法生长，以 PARA 存放，由 AI 整理和回顾，由你来产出。">
+<style>
+/* ============================================================
+   Tangrow landing — design v1 (static prototype, not host proof)
+   Concept: the page IS a Zettelkasten card box.
+   - Every section is an index card with a Folgezettel ID (1, 2, 2a…)
+   - PARA is the card cabinet: one drawer per folder
+   - The only accent colour is a vermilion seal (朱印) = "commit / buy"
+   ============================================================ */
+:root{
+  --paper:#f3eee3;        /* desk */
+  --card:#fbf8f1;         /* index card */
+  --card-2:#f6f1e6;
+  --ink:#1c1b18;
+  --ink-2:#3b3933;
+  --muted:#6f695d;
+  --faint:#9a9384;
+  --rule:#d9e2ea;         /* blue ruled lines of an index card */
+  --rule-strong:#b9c8d6;
+  --margin:#e0a59a;       /* the red header line */
+  --seal:#c23a22;         /* vermilion seal: the ONLY accent */
+  --seal-soft:#f6e1da;
+  --wood:#2a2621;
+  --line:#e3dccd;
+  --serif:"Songti SC","Noto Serif SC","Source Han Serif SC","STSong",Georgia,serif;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans SC","Segoe UI",sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  --shadow:0 1px 0 #fff8 inset,0 1px 2px #2a1d0a14,0 10px 30px -12px #2a1d0a30;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.75 var(--sans);-webkit-font-smoothing:antialiased;
+  background-image:radial-gradient(#00000006 1px,transparent 1px);background-size:4px 4px}
+a{color:inherit}
+::selection{background:var(--seal-soft)}
+.wrap{max-width:1080px;margin:0 auto;padding:0 28px}
+.mono{font-family:var(--mono)}
+.serif{font-family:var(--serif)}
+
+/* ---------- top bar ---------- */
+.top{position:sticky;top:0;z-index:20;background:#f3eee3e6;backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.top .wrap{display:flex;align-items:center;gap:28px;height:60px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;font-weight:600;letter-spacing:.02em}
+.brand-mark{width:26px;height:26px;position:relative}
+.brand-mark i{position:absolute;width:18px;height:13px;border:1.5px solid var(--ink);background:var(--card);border-radius:2px}
+.brand-mark i:nth-child(1){left:0;top:0}
+.brand-mark i:nth-child(2){left:7px;top:10px;border-color:var(--seal);background:var(--seal-soft)}
+.nav{display:flex;gap:22px;font-size:14px;color:var(--muted);margin-left:auto}
+.nav a{text-decoration:none}
+.nav a:hover{color:var(--ink)}
+.nav a .mono{font-size:11px;color:var(--faint);margin-right:4px}
+.lang{font:12px var(--mono);color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:3px 7px;background:none;cursor:pointer}
+
+/* ---------- buttons ---------- */
+.btn{display:inline-flex;align-items:center;gap:10px;height:46px;padding:0 20px;border-radius:6px;font:500 15px var(--sans);text-decoration:none;cursor:pointer;border:1px solid var(--ink);transition:transform .15s,box-shadow .15s}
+.btn:hover{transform:translateY(-1px);box-shadow:0 6px 16px -8px #0006}
+.btn-ink{background:var(--ink);color:var(--card)}
+.btn-ghost{background:transparent;color:var(--ink)}
+.btn small{font:12px var(--mono);opacity:.65}
+.btn-seal{background:var(--seal);border-color:var(--seal);color:#fff}
+
+/* ---------- index card primitive ---------- */
+.card{position:relative;background:var(--card);border-radius:3px;box-shadow:var(--shadow);
+  background-image:linear-gradient(var(--card) 0 56px,transparent 56px),
+                   repeating-linear-gradient(to bottom,transparent 0 27px,var(--rule) 27px 28px);
+  background-position:0 0,0 0}
+.card::before{content:"";position:absolute;left:0;right:0;top:55px;height:1.5px;background:var(--margin);opacity:.8}
+.card-head{height:56px;display:flex;align-items:center;gap:14px;padding:0 22px}
+.zid{font:600 12px var(--mono);color:var(--seal);border:1px solid currentColor;border-radius:3px;padding:1px 6px;letter-spacing:.04em}
+.card-title{font:600 15px var(--serif);color:var(--ink-2)}
+.card-meta{margin-left:auto;font:12px var(--mono);color:var(--faint)}
+.card-body{padding:2px 22px 22px;line-height:28px}
+.links{font:12px var(--mono);color:var(--muted);padding:0 22px 16px;display:flex;gap:14px;flex-wrap:wrap}
+.links a{text-decoration:none;border-bottom:1px dashed var(--rule-strong)}
+.links a:hover{color:var(--seal);border-color:var(--seal)}
+
+/* ---------- section scaffold ---------- */
+section{padding:96px 0 0}
+.sec-label{display:flex;align-items:baseline;gap:14px;margin-bottom:28px}
+.sec-label .zid{font-size:13px}
+.sec-label h2{margin:0;font:600 clamp(26px,3.4vw,36px)/1.3 var(--serif);letter-spacing:.01em}
+.sec-label p{margin:0 0 0 auto;color:var(--muted);font-size:14px;max-width:340px;text-align:right}
+.tag{display:inline-block;font:11px/18px var(--mono);padding:0 7px;border-radius:3px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.tag-soon{border-style:dashed}
+.tag-now{border-color:#9db8a3;color:#3d6b4a;background:#eaf2ea}
+
+/* ---------- hero ---------- */
+.hero{padding:72px 0 24px}
+.hero .wrap{display:grid;grid-template-columns:1.05fr 1fr;gap:56px;align-items:center}
+.eyebrow{font:12px var(--mono);color:var(--muted);letter-spacing:.06em;display:flex;gap:10px;align-items:center}
+.eyebrow b{color:var(--seal);font-weight:600}
+h1{font:600 clamp(32px,4.3vw,52px)/1.22 var(--serif);margin:18px 0 22px;letter-spacing:-.005em}
+h1 .l{display:block;white-space:nowrap}
+h1 em{font-style:normal;background:linear-gradient(transparent 62%,var(--seal-soft) 62% 92%,transparent 92%)}
+.lede{font-size:17px;color:var(--ink-2);max-width:30em;margin:0 0 32px}
+.cta{display:flex;gap:12px;flex-wrap:wrap}
+.fine{margin-top:16px;font-size:13px;color:var(--muted)}
+.fine span+span::before{content:"·";margin:0 8px;color:var(--faint)}
+
+/* hero card box + travelling card */
+.box{position:relative;height:440px}
+.box-tray{position:absolute;inset:auto 0 0 0;height:120px;background:var(--wood);border-radius:6px 6px 10px 10px;box-shadow:0 20px 40px -20px #000a;
+  background-image:linear-gradient(180deg,#3a342c,#221f1b)}
+.box-tray::after{content:"TANGROW · ZETTELKASTEN";position:absolute;bottom:16px;left:50%;transform:translateX(-50%);font:10px var(--mono);letter-spacing:.3em;color:#c9b99a;white-space:nowrap;
+  border:1px solid #6b5f4c;padding:3px 10px;background:#2f2a24}
+.stack{position:absolute;left:28px;right:28px;bottom:84px;height:40px}
+.stack i{position:absolute;left:0;right:0;height:60px;background:var(--card-2);border-radius:2px;box-shadow:0 -1px 0 #0000000f}
+.stack i:nth-child(1){bottom:0}.stack i:nth-child(2){bottom:8px;left:6px;right:-4px}.stack i:nth-child(3){bottom:16px;left:-3px;right:4px}
+.travel{position:absolute;left:40px;right:12px;top:10px;height:300px;transition:transform .6s cubic-bezier(.2,.8,.2,1)}
+.travel .card{height:100%}
+.travel .card-body{font:17px/28px var(--serif);color:var(--ink)}
+.travel .src{font:12px/28px var(--mono);color:var(--muted)}
+.travel .path{font:12px var(--mono);color:var(--muted)}
+.stamp{position:absolute;right:22px;bottom:22px;width:84px;height:84px;border:2.5px solid var(--seal);border-radius:50%;color:var(--seal);
+  display:grid;place-items:center;text-align:center;font:600 15px/1.2 var(--serif);transform:rotate(-12deg) scale(1);opacity:.88;
+  transition:transform .35s cubic-bezier(.3,1.6,.5,1),opacity .2s;mix-blend-mode:multiply}
+.stamp small{display:block;font:9px var(--mono);letter-spacing:.1em}
+.stamp.hit{transform:rotate(-12deg) scale(1.18);opacity:0}
+.loopbar{display:flex;justify-content:space-between;margin-top:16px;padding:0 4px;counter-reset:s}
+.loopbar button{flex:1;background:none;border:0;border-top:2px solid var(--line);padding:8px 0 0;font:13px var(--sans);color:var(--faint);cursor:pointer;text-align:left}
+.loopbar button .mono{font-size:10px;display:block;color:inherit}
+.loopbar button.on{border-color:var(--seal);color:var(--ink)}
+.loopbar button.on .mono{color:var(--seal)}
+
+/* ---------- 1. problem ---------- */
+.problem{display:grid;grid-template-columns:1fr 1fr 1fr;gap:20px}
+.problem .card-body{font:18px/28px var(--serif);min-height:112px}
+.problem .card-body .q{color:var(--muted);font:13px/28px var(--sans);display:block}
+
+/* ---------- 2. loop ---------- */
+.loop{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
+.loop .card{transition:transform .2s}
+.loop .card:hover{transform:translateY(-3px) rotate(-.3deg)}
+.loop .pain{color:var(--muted);font-size:14px;display:block}
+.loop .fix{font:16px/28px var(--serif);display:block}
+.loop .ai{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--ink-2)}
+.loop-return{margin-top:18px;display:flex;align-items:center;gap:12px;font:13px var(--mono);color:var(--muted)}
+.loop-return svg{flex:none}
+
+/* ---------- 3. PARA cabinet ---------- */
+.cab-wrap{display:grid;grid-template-columns:1.25fr 1fr;gap:40px;align-items:start}
+.cabinet{background:var(--wood);border-radius:8px;padding:16px;display:grid;grid-template-columns:1fr 1fr;gap:12px;
+  background-image:linear-gradient(160deg,#3b342b,#1f1c18);box-shadow:0 30px 50px -30px #000c}
+.drawer{position:relative;background:linear-gradient(#4a4237,#3a332a);border-radius:4px;padding:18px 16px 16px;color:#efe6d2;cursor:pointer;
+  border:1px solid #5a5043;transition:transform .2s,background .2s;text-align:left;font:inherit}
+.drawer:hover,.drawer.on{transform:translateY(4px);background:linear-gradient(#564c3f,#433b30)}
+.drawer .holder{display:inline-flex;gap:8px;align-items:baseline;background:#f4ecd8;color:var(--ink);padding:4px 10px;border-radius:2px;box-shadow:inset 0 0 0 2px #b9a98a;font:600 14px var(--serif)}
+.drawer .holder .mono{font-size:11px;color:var(--muted);font-weight:400}
+.drawer .pull{display:block;width:44px;height:8px;margin:14px auto 0;border-radius:4px;background:#b9a98a;box-shadow:inset 0 2px 2px #0004}
+.drawer .what{display:block;margin-top:10px;font-size:13px;line-height:1.6;color:#d8ccb2}
+.drawer.wide{grid-column:1/-1}
+.drawer.seal .holder{box-shadow:inset 0 0 0 2px var(--seal)}
+.tree{font:13px/26px var(--mono);color:var(--ink-2);padding:6px 22px 18px;white-space:pre}
+.tree .new{color:var(--seal)}
+.tree .dim{color:var(--faint)}
+.para-note{font:15px/28px var(--serif);padding:0 22px 6px}
+
+/* ---------- 4. promises ---------- */
+.promises{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
+.promises .big{font:600 22px/28px var(--serif);display:block;margin:0 0 0}
+
+/* ---------- 5. pricing ---------- */
+.pricing{display:grid;grid-template-columns:1.1fr .9fr;gap:28px;align-items:stretch}
+.ticket{position:relative;background:var(--card);border-radius:4px;box-shadow:var(--shadow);padding:30px 34px 30px;overflow:hidden}
+.ticket::after{content:"";position:absolute;top:0;bottom:0;right:-10px;width:20px;background:radial-gradient(circle at 0 50%,var(--paper) 8px,transparent 8.5px) 0 0/20px 24px repeat-y}
+.price{display:flex;align-items:baseline;gap:10px;margin:8px 0 2px}
+.price b{font:600 64px/1 var(--serif);letter-spacing:-.02em}
+.price b sup{font-size:24px;vertical-align:top;margin-right:4px;position:relative;top:10px}
+.price span{color:var(--muted)}
+.ticket ul{list-style:none;padding:0;margin:22px 0 26px;display:grid;gap:4px}
+.ticket li{display:flex;gap:12px;line-height:28px;border-bottom:1px solid var(--rule)}
+.ticket li::before{content:"□";font-family:var(--mono);color:var(--seal)}
+.ticket li.x::before{content:"—";color:var(--faint)}
+.ticket li.x{color:var(--muted)}
+.seal-big{position:absolute;right:42px;top:28px;width:112px;height:112px;border:3px solid var(--seal);border-radius:8px;color:var(--seal);display:grid;place-items:center;
+  font:700 30px/1.05 var(--serif);text-align:center;transform:rotate(8deg);opacity:.9;mix-blend-mode:multiply;letter-spacing:.1em}
+.seal-big::after{content:"";position:absolute;inset:5px;border:1px solid var(--seal);border-radius:4px}
+.stores{display:flex;gap:10px;flex-wrap:wrap}
+.flow{display:grid;gap:14px}
+.flow .step{display:grid;grid-template-columns:34px 1fr;gap:12px;align-items:start}
+.flow .n{font:600 12px/26px var(--mono);color:var(--seal);border:1px solid var(--seal);border-radius:50%;width:26px;height:26px;text-align:center}
+.flow .t{font:15px/26px var(--sans)}
+.flow .t small{display:block;color:var(--muted);font-size:13px;line-height:1.6}
+.code{font:13px var(--mono);background:var(--card-2);border:1px dashed var(--rule-strong);padding:2px 8px;border-radius:3px;letter-spacing:.06em}
+
+/* ---------- 6. install ---------- */
+.install{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
+.install .card-body .mono{font-size:13px}
+.install .card-body code{font:12.5px var(--mono);background:var(--card-2);padding:1px 6px;border-radius:3px;word-break:break-all}
+
+/* ---------- 7. FAQ ---------- */
+.faq{columns:2;column-gap:22px}
+.faq details{break-inside:avoid;margin:0 0 14px;background:var(--card);border-radius:3px;box-shadow:var(--shadow);padding:0 20px}
+.faq summary{list-style:none;cursor:pointer;padding:16px 0;font:600 15px/1.5 var(--serif);display:flex;gap:12px}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::before{content:"+";font:14px var(--mono);color:var(--seal);width:12px;flex:none}
+.faq details[open] summary::before{content:"−"}
+.faq details p{margin:0;padding:0 0 18px 24px;color:var(--ink-2);font-size:14px;line-height:1.8}
+
+/* ---------- final + footer ---------- */
+.final{padding:120px 0 96px;text-align:center}
+.final h2{font:600 clamp(28px,4vw,44px)/1.3 var(--serif);margin:0 0 12px}
+.final p{color:var(--muted);margin:0 0 30px}
+.final .cta{justify-content:center}
+footer{border-top:1px solid var(--line);padding:28px 0 40px;font-size:13px;color:var(--muted)}
+footer .wrap{display:flex;gap:24px;flex-wrap:wrap}
+footer .r{margin-left:auto}
+
+/* ---------- design annotations (handoff only; strip in production) ---------- */
+.note{position:absolute;z-index:5;max-width:220px;background:#fff6b8;color:#4a4320;font:12px/1.55 var(--sans);padding:8px 10px;border-radius:2px;
+  box-shadow:0 6px 14px -6px #0005;transform:rotate(-1.2deg)}
+.note b{font-family:var(--mono);font-size:10px;display:block;opacity:.7}
+.notes-off .note{display:none}
+.rel{position:relative}
+.note-toggle{position:fixed;right:16px;bottom:16px;z-index:30;font:12px var(--mono);background:#fff6b8;border:1px solid #d9c96a;border-radius:4px;padding:6px 10px;cursor:pointer}
+
+/* ---------- responsive ---------- */
+@media (max-width:900px){
+  .hero .wrap,.cab-wrap,.pricing{grid-template-columns:1fr}
+  .loop,.problem,.promises,.install{grid-template-columns:1fr 1fr}
+  .faq{columns:1}
+  .nav{display:none}
+  .lang{margin-left:auto}
+  .sec-label{flex-wrap:wrap}.sec-label p{margin:0;text-align:left}
+  .note{display:none}
+}
+@media (max-width:600px){
+  h1 .l{white-space:normal}
+  .wrap{padding:0 18px}
+  .loop,.problem,.promises,.install{grid-template-columns:1fr}
+  .box{height:400px}.travel{left:12px;right:0}
+  .loopbar button{font-size:11px}
+  .seal-big{width:84px;height:84px;font-size:22px;right:20px}
+  .price b{font-size:52px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Tangrow 首页">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i></span>Tangrow
+    </a>
+    <nav class="nav" aria-label="主导航">
+      <a href="#loop"><span class="mono">2</span>闭环</a>
+      <a href="#para"><span class="mono">3</span>PARA</a>
+      <a href="#pricing"><span class="mono">5</span>定价</a>
+      <a href="#install"><span class="mono">6</span>安装</a>
+      <a href="#faq"><span class="mono">7</span>FAQ</a>
+    </nav>
+    <button class="lang" type="button" aria-label="Switch to English">中 / EN</button>
+    <a class="btn btn-ink" href="#install" style="height:36px;font-size:14px;padding:0 14px">下载</a>
+  </div>
+</header>
+
+<main id="top">
+
+<!-- ======================= 0 · HERO ======================= -->
+<section class="hero">
+  <div class="wrap">
+    <div class="rel">
+      <div class="eyebrow"><b>0</b><span>AI-Native Obsidian 工作台</span><span>·</span><span>卡片笔记 × PARA</span></div>
+      <h1><span class="l">收藏很多，产出很少？</span><span class="l">让记下的东西，</span><span class="l"><em>长成你的作品</em>。</span></h1>
+      <p class="lede">Tangrow 给 Obsidian 加上一条闭环：随手捕获，按 PARA 归位，提炼成卡片，连接成主题，每日回顾，最后在项目里写成文章、拍成 vlog、做成代码。</p>
+      <div class="cta">
+        <a class="btn btn-ink" href="#install">免费下载 <small>24 小时试用</small></a>
+        <a class="btn btn-ghost" href="#pricing">买断 ¥129 <small>3 台设备</small></a>
+      </div>
+      <p class="fine"><span>零迁移，沿用你的目录</span><span>原生 Markdown</span><span>macOS · Windows · iOS · Android</span></p>
+      <div class="note" style="left:300px;top:-64px"><b>NOTE · 价格</b>¥129 是占位，最终价格由你定；全页只在这里和 §5 出现两次。</div>
+    </div>
+
+    <div class="rel">
+      <div class="box" aria-label="一条速记走完闭环的演示">
+        <div class="box-tray"></div>
+        <div class="stack" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="travel" id="travel">
+          <div class="card">
+            <div class="card-head">
+              <span class="zid" id="tz">INBOX</span>
+              <span class="card-title" id="tt">速记 · 09:41</span>
+              <span class="card-meta" id="tm">00-Inbox</span>
+            </div>
+            <div class="card-body">
+              <div id="tb">重试必须绑定操作身份，否则「再试一次」会变成「再扣一次款」。</div>
+              <div class="src" id="ts">↳ 来自：侧栏速记</div>
+            </div>
+            <div class="stamp" id="stamp"><div><small>STEP 1</small>捕获</div></div>
+          </div>
+        </div>
+      </div>
+      <div class="loopbar" role="tablist" aria-label="闭环六步" id="loopbar">
+        <button class="on" data-i="0"><span class="mono">2a</span>捕获</button>
+        <button data-i="1"><span class="mono">2b</span>整理</button>
+        <button data-i="2"><span class="mono">2c</span>提炼</button>
+        <button data-i="3"><span class="mono">2d</span>连接</button>
+        <button data-i="4"><span class="mono">2e</span>回顾</button>
+        <button data-i="5"><span class="mono">2f</span>产出</button>
+      </div>
+      <div class="note" style="right:-14px;top:-30px"><b>NOTE · 首屏动图</b>同一张卡片每 2.6 秒走一步，盖一次章。上线时可换成真机录屏；未实现的步骤按 POSITIONING §4 标「即将推出」。</div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= 1 · PROBLEM ======================= -->
+<section id="why">
+  <div class="wrap">
+    <div class="sec-label"><span class="zid">1</span><h2>笔记不缺，缺的是出口。</h2><p>这三张卡片，你可能都写过。</p></div>
+    <div class="problem">
+      <div class="card"><div class="card-head"><span class="zid">1a</span><span class="card-title">收件箱</span></div>
+        <div class="card-body"><span class="q">每天都在记</span>收件箱越堆越多，不知道每条该放哪。</div></div>
+      <div class="card"><div class="card-head"><span class="zid">1b</span><span class="card-title">收藏夹</span></div>
+        <div class="card-body"><span class="q">剪藏了上千篇</span>收藏了很多，属于自己的观点很少。</div></div>
+      <div class="card"><div class="card-head"><span class="zid">1c</span><span class="card-title">项目</span></div>
+        <div class="card-body"><span class="q">真到要写的时候</span>找不到自己积累的东西，又从零开始。</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= 2 · LOOP ======================= -->
+<section id="loop">
+  <div class="wrap">
+    <div class="sec-label"><span class="zid">2</span><h2>一条闭环，六张卡片。</h2><p>每一环都有明确的出口。AI 负责起草，你负责判断。</p></div>
+    <div class="loop">
+      <article class="card"><div class="card-head"><span class="zid">2a</span><span class="card-title">捕获</span><span class="card-meta"><span class="tag tag-now">可用</span></span></div>
+        <div class="card-body"><span class="pain">灵感来得快，去得也快</span><span class="fix">侧栏、独立小窗、右键菜单，一步记下。</span></div>
+        <div class="links"><a href="#loop">→ 2b 整理</a></div></article>
+      <article class="card"><div class="card-head"><span class="zid">2b</span><span class="card-title">整理 · PARA 归位</span><span class="card-meta"><span class="tag tag-now">可用</span></span></div>
+        <div class="card-body"><span class="pain">收件箱只进不出</span><span class="fix">每条速记都有出口：转笔记、加任务、关联项目、标记已处理。</span>
+          <span class="ai"><span class="tag tag-soon">即将推出</span>AI 逐条建议去向</span></div>
+        <div class="links"><a href="#para">→ 3 PARA</a><a href="#loop">→ 2c 提炼</a></div></article>
+      <article class="card"><div class="card-head"><span class="zid">2c</span><span class="card-title">提炼 · 卡片</span><span class="card-meta"><span class="tag tag-now">可用</span></span></div>
+        <div class="card-body"><span class="pain">收藏很多，观点很少</span><span class="fix">从速记、日记、素材里提炼卡片，保留来源。</span>
+          <span class="ai"><span class="tag tag-soon">即将推出</span>AI 起草，提示你用自己的话改写</span></div>
+        <div class="links"><a href="#loop">→ 2d 连接</a></div></article>
+      <article class="card"><div class="card-head"><span class="zid">2d</span><span class="card-title">连接 · 主题</span><span class="card-meta"><span class="tag tag-now">可用</span></span></div>
+        <div class="card-body"><span class="pain">卡片孤立，用不起来</span><span class="fix">结构笔记组织论证，主题百科汇总素材。</span>
+          <span class="ai"><span class="tag tag-soon">即将推出</span>带理由的连接建议</span></div>
+        <div class="links"><a href="#loop">→ 2e 回顾</a></div></article>
+      <article class="card"><div class="card-head"><span class="zid">2e</span><span class="card-title">回顾 · 每日</span><span class="card-meta"><span class="tag tag-now">可用</span></span></div>
+        <div class="card-body"><span class="pain">记了就忘，从不回看</span><span class="fix">每日回顾队列：孤立的、久未回顾的卡片优先。</span>
+          <span class="ai"><span class="tag tag-soon">即将推出</span>AI 起草今日回顾</span></div>
+        <div class="links"><a href="#loop">→ 2f 产出</a></div></article>
+      <article class="card"><div class="card-head"><span class="zid">2f</span><span class="card-title">产出 · 项目</span><span class="card-meta"><span class="tag tag-now">可用</span></span></div>
+        <div class="card-body"><span class="pain">积累很多，作品很少</span><span class="fix">项目汇总任务、素材、卡片和稿件，写作时候选素材就在手边。</span></div>
+        <div class="links"><a href="#loop">↺ 2a 新想法再次进入闭环</a></div></article>
+    </div>
+    <div class="loop-return">
+      <svg width="40" height="16" viewBox="0 0 40 16" aria-hidden="true"><path d="M38 8H6m0 0 5-5M6 8l5 5" fill="none" stroke="#c23a22" stroke-width="1.5"/></svg>
+      产出中的新想法，再次成为一张速记。
+    </div>
+  </div>
+</section>
+
+<!-- ======================= 3 · PARA ======================= -->
+<section id="para">
+  <div class="wrap">
+    <div class="sec-label"><span class="zid">3</span><h2>PARA 是柜子，卡片是内容。</h2><p>沿用你已有的目录。Tangrow 只新增，不搬动。</p></div>
+    <div class="cab-wrap">
+      <div class="cabinet" id="cabinet">
+        <button class="drawer wide seal" data-d="inbox"><span class="holder"><span class="mono">00</span>收件箱</span><span class="what">速记先落在这里，等你处理。</span><span class="pull"></span></button>
+        <button class="drawer" data-d="p"><span class="holder"><span class="mono">P</span>项目</span><span class="what">有终点的事：一篇文章、一期视频、一个版本。</span><span class="pull"></span></button>
+        <button class="drawer" data-d="a"><span class="holder"><span class="mono">A</span>领域</span><span class="what">长期负责、没有终点：健康、写作、职业。</span><span class="pull"></span></button>
+        <button class="drawer" data-d="r"><span class="holder"><span class="mono">R</span>资源</span><span class="what">以后可能用得上的素材和剪藏。</span><span class="pull"></span></button>
+        <button class="drawer" data-d="ar"><span class="holder"><span class="mono">A</span>归档</span><span class="what">完成的项目，由你决定何时放进来。</span><span class="pull"></span></button>
+        <button class="drawer wide" data-d="z"><span class="holder"><span class="mono">Z</span>卡片盒</span><span class="what">你用自己的话写下的观点。一张卡片只讲一件事，靠链接生长。</span><span class="pull"></span></button>
+      </div>
+      <div class="card rel">
+        <div class="card-head"><span class="zid">3a</span><span class="card-title">你的笔记库</span><span class="card-meta">vault/</span></div>
+        <div class="tree" id="tree">00-Inbox/
+20-Project/
+30-Area/
+40-Resources/
+50-Zettel/
+90-Archive/
+<span class="dim">…你原有的一切</span></div>
+        <div class="para-note">目录名不必一样。首次使用时，Tangrow 识别你已有的目录，只补齐你确认的缺失项。</div>
+        <div class="links"><a href="#promise">→ 4a 零迁移</a></div>
+        <div class="note" style="right:-30px;bottom:-40px"><b>NOTE · 交互</b>悬停或点击左侧抽屉，高亮右侧对应目录（已用 JS 实现）。</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= 4 · PROMISES ======================= -->
+<section id="promise">
+  <div class="wrap">
+    <div class="sec-label"><span class="zid">4</span><h2>为什么敢把笔记库交给它。</h2></div>
+    <div class="promises">
+      <div class="card"><div class="card-head"><span class="zid">4a</span><span class="card-title">零迁移，不锁定</span></div>
+        <div class="card-body">装上就接入现有笔记库，多年积累当天进入闭环。不移动、不重命名、不删除。卸载后，一切仍是原生 Markdown。</div></div>
+      <div class="card"><div class="card-head"><span class="zid">4b</span><span class="card-title">AI 起草，你来确认</span><span class="card-meta"><span class="tag tag-soon">整理引擎即将推出</span></span></div>
+        <div class="card-body">每一次写入都先给你看清单，逐项勾选、编辑或拒绝。AI 能写什么由代码白名单限定，不靠提示词约束。</div></div>
+      <div class="card"><div class="card-head"><span class="zid">4c</span><span class="card-title">开箱即用</span></div>
+        <div class="card-body">不用另装插件、不用学一套新方法。首次引导四步走完，记下第一条速记就开始了。</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= 5 · PRICING ======================= -->
+<section id="pricing">
+  <div class="wrap">
+    <div class="sec-label"><span class="zid">5</span><h2>一次买断，以后的版本都给你。</h2><p>先免费试用 24 小时，满意再买。</p></div>
+    <div class="pricing">
+      <div class="ticket rel">
+        <div class="seal-big">买<br>断</div>
+        <div class="eyebrow"><span>tangrow-local-lifetime</span></div>
+        <div class="price"><b><sup>¥</sup>129</b><span>一次付清</span></div>
+        <ul>
+          <li>全部本地功能，含以后的大版本更新</li>
+          <li>一个兑换码，同时激活 3 台设备</li>
+          <li>同一台设备上的多个笔记库，只算一台</li>
+          <li>日常完全离线，30 天内联网一次续期即可</li>
+          <li class="x">AI 调用使用你自己的 API 密钥，费用不含在内</li>
+        </ul>
+        <div class="stores">
+          <a class="btn btn-seal" href="#" aria-label="在小红书店铺购买">小红书店铺购买</a>
+          <a class="btn btn-ghost" href="#" aria-label="在抖音店铺购买">抖音店铺购买</a>
+        </div>
+        <div class="note" style="left:-24px;bottom:-56px"><b>NOTE · 店铺链接</b>两个按钮都填店铺商品页的外链。首版不在站内收款，也不收集任何个人信息。</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span class="zid">5a</span><span class="card-title">从购买到激活</span><span class="card-meta">约 1 分钟</span></div>
+        <div class="card-body flow">
+          <div class="step"><span class="n">1</span><span class="t">在店铺下单<small>自动发货，收到兑换码、下载链接和激活指引。</small></span></div>
+          <div class="step"><span class="n">2</span><span class="t">复制兑换码<small><span class="code">TGRW-XXXX-XXXX-XXXX-XXXX</span><br>全角字符、空格、破折号都能自动识别。</small></span></div>
+          <div class="step"><span class="n">3</span><span class="t">设置 → Tangrow → 激活与更新<small>粘贴兑换码，点「激活本机」。另外两台设备输入同一个码。</small></span></div>
+        </div>
+        <div class="links"><a href="#faq">→ 7 换设备怎么办</a></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= 6 · INSTALL ======================= -->
+<section id="install">
+  <div class="wrap">
+    <div class="sec-label"><span class="zid">6</span><h2>三步装好。</h2><p>需要 Obsidian 1.10 或以上。</p></div>
+    <div class="install">
+      <div class="card"><div class="card-head"><span class="zid">6a</span><span class="card-title">下载</span><span class="card-meta">v0.4.0</span></div>
+        <div class="card-body">从 GitHub Releases 下载官方 ZIP。<br><a class="btn btn-ink" href="#" style="margin-top:12px">下载 tangrow-0.4.0.zip</a></div>
+        <div class="links"><a href="#">更新日志</a><a href="#">源码</a></div></div>
+      <div class="card"><div class="card-head"><span class="zid">6b</span><span class="card-title">解压</span></div>
+        <div class="card-body">解压到笔记库的插件目录：<br><code>你的笔记库/.obsidian/plugins/tangrow/</code><br><span class="mono" style="color:var(--muted)">手机端：用同步工具把这个文件夹带过去。</span></div></div>
+      <div class="card"><div class="card-head"><span class="zid">6c</span><span class="card-title">启用</span></div>
+        <div class="card-body">设置 → 第三方插件 → 启用 Tangrow。<br>点「开始 24 小时试用」，或直接输入兑换码。</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= 7 · FAQ ======================= -->
+<section id="faq">
+  <div class="wrap">
+    <div class="sec-label"><span class="zid">7</span><h2>常见问题</h2></div>
+    <div class="faq">
+      <details open><summary>我的笔记存在哪里？会被上传吗？</summary><p>全部在你自己的笔记库里，原生 Markdown 和属性。激活和续期只发送兑换码、设备摘要、平台和版本号，不发送笔记正文、目录、标签或使用统计，也不保存你的姓名、邮箱或手机号。</p></details>
+      <details><summary>离线能用吗？</summary><p>能。日常完全离线，只在激活、续期和解除绑定时联网。每 30 天内联网一次即可。</p></details>
+      <details><summary>AI 要另外付费吗？</summary><p>AI 功能使用你自己的 API 密钥，费用由模型服务商收取，不包含在买断价格里。不填密钥，捕获、整理、卡片、回顾和项目照常可用。</p></details>
+      <details><summary>手机能用吗？</summary><p>能，iOS 和 Android 的 Obsidian 都支持，和电脑共用一个兑换码的 3 台名额。手机端 AI 仍在规划中。</p></details>
+      <details><summary>换了电脑，或者 3 台都用满了？</summary><p>在旧设备的「激活与更新」里解除本机绑定，名额立即让出；旧设备 45 天没用也会自动让出。重装 Obsidian 或清理应用数据后，需要重新激活。</p></details>
+      <details><summary>为什么开源还要付费？</summary><p>Tangrow 以 GPL-3.0-or-later 开源，你可以阅读、修改和自行编译源码。购买的是官方安装包的便利、持续维护和售后支持。</p></details>
+      <details><summary>如果你们不做了怎么办？</summary><p>如果授权服务停止运营，会在 GitHub Releases 发布不需要激活的官方包，买断用户照常使用。授权服务临时故障时，已激活的设备不受影响。</p></details>
+      <details><summary>不想用了，笔记会怎样？</summary><p>什么都不会发生。卸载后笔记原样留在原处，Tangrow 写入的属性都以 tangrow_ 开头，可以留着，也可以删掉。</p></details>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= FINAL ======================= -->
+<section class="final">
+  <div class="wrap">
+    <div class="eyebrow" style="justify-content:center;margin-bottom:14px"><b>↺</b><span>回到 2a</span></div>
+    <h2>今天记下的第一条，<br>会是你下一件作品的开头。</h2>
+    <p>24 小时免费试用，不需要注册。</p>
+    <div class="cta">
+      <a class="btn btn-ink" href="#install">免费下载</a>
+      <a class="btn btn-seal" href="#pricing">买断 ¥129</a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Tangrow · GPL-3.0-or-later</span>
+    <a href="#">GitHub</a><a href="#">更新日志</a><a href="#">隐私说明</a><a href="#">联系作者</a>
+    <span class="r mono">Obsidian 是 Dynalist Inc. 的商标，Tangrow 与其无关联。</span>
+  </div>
+</footer>
+
+<button class="note-toggle" id="noteToggle" type="button">隐藏设计标注</button>
+
+<script>
+/* ---- hero: one note travels the loop ---- */
+const steps=[
+  {z:'INBOX',t:'速记 · 09:41',m:'00-Inbox',b:'重试必须绑定操作身份，否则「再试一次」会变成「再扣一次款」。',s:'↳ 来自：侧栏速记',st:'捕获'},
+  {z:'INBOX',t:'去向：留作提炼',m:'→ 50-Zettel',b:'重试必须绑定操作身份，否则「再试一次」会变成「再扣一次款」。',s:'↳ 链接已归入 40-Resources/支付',st:'整理'},
+  {z:'1a',t:'重试要带幂等键',m:'50-Zettel',b:'同一操作的每次重试都携带同一个幂等键，服务端据此只执行一次。',s:'↳ 来源：速记 2026-12-04',st:'提炼'},
+  {z:'1a1',t:'重试要带幂等键',m:'50-Zettel',b:'同一操作的每次重试都携带同一个幂等键，服务端据此只执行一次。',s:'↳ 延伸 [[超时不等于失败]] · 主题：分布式系统',st:'连接'},
+  {z:'1a1',t:'今日回顾 · 第 3 张',m:'Journal',b:'这张卡片还没有被任何稿件引用。下一步：放进「重试与幂等」的候选素材。',s:'↳ 孤立卡片优先',st:'回顾'},
+  {z:'PRJ',t:'重试与幂等 · 稿件',m:'20-Project',b:'……所以，重试本身不是问题，忘记「我是谁」才是。[[1a1 重试要带幂等键]]',s:'↳ 引用 3 张卡片 · 2 份素材',st:'产出'}
+];
+const $=id=>document.getElementById(id);
+const bar=[...document.querySelectorAll('#loopbar button')];
+let i=0,timer;
+function show(n){
+  i=n;const s=steps[n];
+  const stamp=$('stamp');stamp.classList.add('hit');
+  $('travel').style.transform='translateY(-6px) rotate('+(n%2?.6:-.6)+'deg)';
+  setTimeout(()=>{
+    $('tz').textContent=s.z;$('tt').textContent=s.t;$('tm').textContent=s.m;$('tb').textContent=s.b;$('ts').textContent=s.s;
+    stamp.innerHTML='<div><small>STEP '+(n+1)+'</small>'+s.st+'</div>';
+    stamp.classList.remove('hit');$('travel').style.transform='none';
+  },220);
+  bar.forEach((b,k)=>{b.classList.toggle('on',k===n);b.setAttribute('aria-selected',k===n)});
+}
+function auto(){clearInterval(timer);timer=setInterval(()=>show((i+1)%steps.length),2600)}
+bar.forEach(b=>b.addEventListener('click',()=>{show(+b.dataset.i);auto()}));
+if(!matchMedia('(prefers-reduced-motion: reduce)').matches)auto();
+
+/* ---- PARA drawers highlight the tree ---- */
+const lines={inbox:'00-Inbox/',p:'20-Project/',a:'30-Area/',r:'40-Resources/',ar:'90-Archive/',z:'50-Zettel/'};
+const base=$('tree').innerHTML;
+document.querySelectorAll('.drawer').forEach(d=>{
+  const on=()=>{document.querySelectorAll('.drawer').forEach(x=>x.classList.toggle('on',x===d));
+    $('tree').innerHTML=base.replace(lines[d.dataset.d],'<span class="new">'+lines[d.dataset.d]+'  ←</span>')};
+  d.addEventListener('mouseenter',on);d.addEventListener('focus',on);d.addEventListener('click',on);
+});
+
+/* ---- annotations toggle ---- */
+$('noteToggle').addEventListener('click',e=>{
+  const off=document.body.classList.toggle('notes-off');
+  e.target.textContent=off?'显示设计标注':'隐藏设计标注';
+});
+</script>
+</body>
+</html>
