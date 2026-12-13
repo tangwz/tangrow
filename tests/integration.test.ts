@@ -5755,3 +5755,12 @@ test('the flomo start day cannot change while a sync runs, so its save cannot un
   await plugin.updateFlomoSettings({ flomoAutoSync: false });
   assert.equal(plugin.settings.flomoAutoSync, false, 'other flomo settings still change');
 });
+
+test('a flomo capture reports exactly the text it wrote after the frontmatter', async () => {
+  const { app, plugin } = createPlugin();
+  const host = (plugin as unknown as { flomoHost(): import('../src/flomo').FlomoSyncHost }).flomoHost();
+  const memo = { id: 'm1', url: null, content: 'memo text', truncated: false, createdAt: '2026-12-10T10:00:00+08:00', updatedAt: '2026-12-10T10:00:00+08:00', files: [] };
+  const { path, tail } = await host.create(memo, 'memo text #tag');
+  const { splitFrontmatter } = await import('../src/flomo');
+  assert.equal(splitFrontmatter(await app.vault.read(app.vault.getAbstractFileByPath(path) as never)).tail, tail);
+});

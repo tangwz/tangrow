@@ -54,7 +54,7 @@ function fakeVault() {
       const path = `00-Inbox/Capture ${entry.id}.md`;
       fields.set(path, { tangrow_kind: 'capture', created: entry.createdAt, tangrow_flomo_id: entry.id, tangrow_flomo_updated: entry.updatedAt });
       files.set(path, `---\ntangrow_kind: capture\n---\n\n# Capture ${entry.id}\n\n${body}\n`);
-      return path;
+      return { path, tail: `\n# Capture ${entry.id}\n\n${body}\n` };
     },
     async rewrite(path, expected, next, updatedAt) {
       const { head, tail } = splitFrontmatter(files.get(path)!);
@@ -384,4 +384,44 @@ test('a note processed while the sync was running is marked, not rewritten', asy
   assert.equal(report.changed, 1);
   assert.doesNotMatch(vault.files.get(path)!, /edited a/);
   assert.equal(vault.fields.get(path)?.tangrow_flomo_changed, '2026-12-10T09:00:00+08:00');
+});
+
+test('an edit made right after a capture is created is not taken for what the sync wrote', async () => {
+  const a = memo('a', '2026-12-09');
+  const flomo = fakeFlomo([a]);
+  const vault = fakeVault();
+  const create = vault.create.bind(vault);
+  // Another plugin edits the new note before the sync could read it back.
+  vault.create = async (entry, body) => {
+    const created = await create(entry, body);
+    vault.files.set(created.path, `${vault.files.get(created.path)!}\nadded at once\n`);
+    return created;
+  };
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  a.content = 'edited a';
+  a.updatedAt = '2026-12-10T09:00:00+08:00';
+  const report = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(report.updated, 0);
+  assert.equal(report.changed, 1);
+  assert.match(vault.files.get('00-Inbox/Capture a.md')!, /added at once/);
+});
+
+test('a retry stops once the note will only be marked, so it is not reported as waiting forever', async () => {
+  const pic = memo('pic', '2026-12-09', { files: [{ type: 'image', url: 'https://static.flomoapp.com/x.jpg' }] });
+  const flomo = fakeFlomo([pic]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  const path = '00-Inbox/Capture pic.md';
+  pic.content = 'edited';
+  pic.updatedAt = '2026-12-10T09:00:00+08:00';
+  vault.failDownloads(true);
+  const failed = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(failed.pending, 1);
+  vault.files.set(path, `${vault.files.get(path)!}\nmy own thought\n`);
+  const marked = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(marked.changed, 1);
+  assert.equal(marked.pending, 0);
+  assert.deepEqual(state.retry, {});
 });

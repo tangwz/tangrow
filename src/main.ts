@@ -2949,10 +2949,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       create: (memo, body) => live(async () => {
         const time = dateTime(memo.createdAt);
         const title = this.t('Capture {date}', { date: time.format('YYYY-MM-DD HHmmss') });
-        const file = await this.createUnique(this.settings.inboxFolder, title, body, {
-          tangrow_kind: 'capture', created: time.format('YYYY-MM-DDTHH:mm:ssZ'), tangrow_flomo_id: memo.id, tangrow_flomo_updated: memo.updatedAt
-        });
-        return file.path;
+        const fields = { tangrow_kind: 'capture', created: time.format('YYYY-MM-DDTHH:mm:ssZ'), tangrow_flomo_id: memo.id, tangrow_flomo_updated: memo.updatedAt };
+        const file = await this.createUnique(this.settings.inboxFolder, title, body, { ...fields });
+        // The same text createUnique writes (no source, so the body is not rebased), not a later read of the file.
+        return { path: file.path, tail: splitFrontmatter(newNoteContent(safeTitle(title), body, fields)).tail };
       }),
       rewrite: (path, expected, next, updatedAt) => live(async () => {
         const file = fileAt(path);

@@ -384,8 +384,8 @@ export interface FlomoSyncHost {
   /** Notes carrying `tangrow_flomo_id`, by memo id. */
   notes(): Map<string, FlomoVaultNote[]>;
   read(path: string): Promise<string>;
-  /** Writes a new capture for the memo and returns its path. */
-  create(memo: FlomoMemo, body: string): Promise<string>;
+  /** Writes a new capture for the memo; returns its path and the exact text written after the frontmatter. */
+  create(memo: FlomoMemo, body: string): Promise<{ path: string; tail: string }>;
   /**
    * Replaces everything after the frontmatter and records the memo's update time, checked at the moment of writing:
    * returns false and writes nothing when the body no longer equals `expected` or the capture was processed meanwhile.
@@ -436,14 +436,16 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
     handled.add(memo.id);
     const notes = index.get(memo.id) ?? [];
     const note = notes[0];
-    if (!note && state.synced[memo.id] !== undefined) return;
-    if (note && !newer(memo.updatedAt, note.fields.tangrow_flomo_updated)) return;
+    // A memo that will not be written after all (its note was deleted, is current, or is only marked) stops retrying.
+    if (!note && state.synced[memo.id] !== undefined) { delete state.retry[memo.id]; return; }
+    if (note && !newer(memo.updatedAt, note.fields.tangrow_flomo_updated)) { delete state.retry[memo.id]; return; }
     let tail: string | null = null;
     if (note) {
       tail = splitFrontmatter(await host.read(note.path)).tail;
       // A body flomo could only return in part never replaces a complete note.
       if (state.synced[memo.id] !== tailDigest(tail) || processed(note.fields) || memo.truncated) {
         if (note.fields.tangrow_flomo_changed !== memo.updatedAt) await host.mark(note.path, { tangrow_flomo_changed: memo.updatedAt });
+        delete state.retry[memo.id];
         report.changed++;
         return;
       }
@@ -467,6 +469,7 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
       if (!await host.rewrite(note.path, tail, next, memo.updatedAt)) {
         // Edited or processed while this sync was running: marked like any other edited note.
         await host.mark(note.path, { tangrow_flomo_changed: memo.updatedAt });
+        delete state.retry[memo.id];
         report.changed++;
         return;
       }
@@ -475,9 +478,10 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
       state.synced[memo.id] = tailDigest(next);
       report.updated++;
     } else {
-      const path = await host.create(memo, body);
+      // The baseline is what was written, not a later read that may already include someone's edit.
+      const { path, tail: written } = await host.create(memo, body);
       index.set(memo.id, [{ path, fields: { tangrow_flomo_id: memo.id, tangrow_flomo_updated: memo.updatedAt } }]);
-      state.synced[memo.id] = tailDigest(splitFrontmatter(await host.read(path)).tail);
+      state.synced[memo.id] = tailDigest(written);
       report.created++;
     }
   };
@@ -491,6 +495,7 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
 
   const writeAll = async (memos: readonly FlomoMemo[]): Promise<void> => {
     const pending = memos.filter(needsWriting);
+    for (const memo of memos) if (!pending.includes(memo)) delete state.retry[memo.id];
     const short = pending.filter((memo) => memo.truncated).map((memo) => memo.id);
     const full = new Map((short.length ? (await reader.batchGet(short)).memos : []).map((memo) => [memo.id, memo]));
     for (const memo of [...pending].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))) {
