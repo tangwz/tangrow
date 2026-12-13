@@ -2835,6 +2835,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (patch.flomoStartDate !== undefined && !isFlomoDay(patch.flomoStartDate)) throw new Error('Enter a date as YYYY-MM-DD.');
     await this.exclusive(async () => {
       if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+      // A running sync saves its own cursor when it finishes, which would undo a rewind made meanwhile.
+      if (this.flomoRun && patch.flomoStartDate !== undefined && patch.flomoStartDate !== this.settings.flomoStartDate) {
+        throw new Error('Wait for the flomo sync to finish, then change the start date.');
+      }
       const previous = this.settings;
       const next = { ...previous, flomoStartDate: patch.flomoStartDate ?? previous.flomoStartDate, flomoAutoSync: patch.flomoAutoSync ?? previous.flomoAutoSync };
       if (JSON.stringify(next) === JSON.stringify(previous)) return;

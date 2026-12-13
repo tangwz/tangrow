@@ -47,5 +47,6 @@
   "Remove flomo token": "删除 flomo Token",
   "Deletes the token saved on this device. Available even when Tangrow is not activated. To revoke it everywhere, delete it in flomo too.": "删除本设备保存的 Token。未激活 Tangrow 时也可以使用。要让它彻底失效，请同时在 flomo 中注销。",
   "Remove token": "删除 Token",
-  "Tangrow was turned off while syncing from flomo.": "同步 flomo 时 Tangrow 被关闭了。"
+  "Tangrow was turned off while syncing from flomo.": "同步 flomo 时 Tangrow 被关闭了。",
+  "Wait for the flomo sync to finish, then change the start date.": "请等 flomo 同步完成后再修改开始日期。"
 }

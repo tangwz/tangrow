@@ -5744,3 +5744,14 @@ test('a flomo sync still running when the plugin unloads writes nothing more', a
   await assert.rejects(host.save({ cursor: null, synced: {}, retry: {}, last: null }), /turned off while syncing from flomo/);
   assert.deepEqual(app.vault.createdPaths, []);
 });
+
+test('the flomo start day cannot change while a sync runs, so its save cannot undo the rescan', async () => {
+  const { plugin } = createPlugin();
+  await plugin.setFlomoToken('flomo-test-token');
+  await plugin.updateFlomoSettings({ flomoStartDate: '2026-12-01' });
+  Object.assign(plugin, { flomoRun: new Promise(() => {}) });
+  await assert.rejects(plugin.updateFlomoSettings({ flomoStartDate: '2026-01-01' }), /Wait for the flomo sync to finish/);
+  assert.equal(plugin.settings.flomoStartDate, '2026-12-01');
+  await plugin.updateFlomoSettings({ flomoAutoSync: false });
+  assert.equal(plugin.settings.flomoAutoSync, false, 'other flomo settings still change');
+});

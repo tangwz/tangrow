@@ -83,7 +83,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
   };
   const presentError = (error: unknown) => new Notice(plugin.error(error));
 
-  function button(row: Setting, label: string, save: () => Promise<void>, disabled = () => false, done?: () => void): void {
+  function button(row: Setting, label: string, save: () => Promise<void>, disabled = () => false, done?: () => void): HTMLButtonElement {
     const control = row.controlEl.createEl('button', { text: t(label), attr: { type: 'button' } });
     control.disabled = disabled();
     control.onclick = async () => {
@@ -93,6 +93,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       catch (error) { presentError(error); }
       finally { control.disabled = disabled(); }
     };
+    return control;
   }
 
   function text(row: Setting, value: string): HTMLInputElement {
@@ -533,8 +534,12 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       showStatus();
       syncs.push(showStatus);
       const unavailable = () => !plugin.hasFlomoToken() || plugin.flomoSyncing();
-      button(sync, 'Sync now', async () => { await plugin.syncFlomo('incremental'); }, unavailable);
-      button(addRow('flomoFullCheck'), 'Run full check', async () => { await plugin.syncFlomo('full'); }, unavailable);
+      const syncButtons = [
+        button(sync, 'Sync now', async () => { await plugin.syncFlomo('incremental'); }, unavailable),
+        button(addRow('flomoFullCheck'), 'Run full check', async () => { await plugin.syncFlomo('full'); }, unavailable)
+      ];
+      // A sync started elsewhere, such as the automatic one, enables the buttons again when it ends.
+      syncs.push(() => { for (const control of syncButtons) control.disabled = unavailable(); });
       // Outside the activation lock: a saved credential can always be removed.
       const removal = addRow('flomoTokenRemove', container);
       const remove = removal.controlEl.createEl('button', { text: t('Remove token'), attr: { type: 'button' } });
