@@ -179,7 +179,7 @@ export class AiPanel {
     icon(card, 'plug');
     card.createEl('strong', { text: this.t('Connect AI') });
     this.ui.paragraph(card, this.host.settings.aiEnabled
-      ? 'Choose a model service and add its key in AI settings, then test the connection. Runs here only ever write what you apply.'
+      ? 'Choose a model service in AI settings, then test the connection. Runs here only ever write what you apply.'
       : 'Turn on AI features and connect a model service in AI settings. Runs here only ever write what you apply.');
     this.ui.button(card, 'Open AI settings', () => this.host.action('settings'), { icon: 'settings-2', level: 'primary' });
   }

@@ -27,7 +27,7 @@ interface TestPlugin extends MockPlugin {
   setAiKey(value: string, id?: ProviderPresetId): Promise<void>;
   hasAiKey(id?: ProviderPresetId): boolean;
   aiKeyProtected(id?: ProviderPresetId): boolean;
-  updateAiSettings(patch: { aiEnabled?: boolean; aiConnection?: 'api' | 'claude-code' | 'codex'; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiFastModel?: string; aiCustomBaseUrl?: string }): Promise<void>;
+  updateAiSettings(patch: { aiEnabled?: boolean; aiConnection?: Settings['aiConnection']; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiFastModel?: string; aiCustomBaseUrl?: string }): Promise<void>;
   aiProviderModel(id?: ProviderPresetId, tier?: 'fast' | 'strong'): string;
   testAiConnection(signal?: AbortSignal): Promise<{ models: string[]; ms: number }>;
   localAgents: boolean;
@@ -1002,8 +1002,10 @@ test('local agents stay off outside the desktop owner build, and a saved agent f
   const { plugin } = await loaded();
   assert.equal(plugin.localAgents, false);
   await assert.rejects(plugin.updateAiSettings({ aiConnection: 'claude-code' }), /not available/);
+  await assert.rejects(plugin.updateAiSettings({ aiConnection: 'workbuddy' }), /not available/);
   // data.json written by an owner build keeps its choice, but this build ignores it.
-  plugin.settings = { ...plugin.settings, aiConnection: 'claude-code' };
+  plugin.settings = readSettings({ ...plugin.settings, aiConnection: 'workbuddy' });
+  assert.equal(plugin.settings.aiConnection, 'workbuddy');
   assert.equal(plugin.aiAgent(), null);
   await plugin.setAiKey('test-key-123');
   await plugin.updateAiSettings({ aiEnabled: true });
@@ -1011,6 +1013,17 @@ test('local agents stay off outside the desktop owner build, and a saved agent f
   useRunner(plugin, async (_config, _prompt, service) => { services.push(service); return '{"kind":"note","title":"Idea","due":null,"project":null,"reason":"r"}'; });
   await plugin.suggestCapture('idea');
   assert.equal((services[0] as { preset: string }).preset, 'anthropic');
+});
+
+test('WorkBuddy keeps one saved connection and one pair of model tiers for both installations', async () => {
+  const { plugin } = await loaded();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  assert.deepEqual([plugin.aiTierModel('fast'), plugin.aiTierModel('strong')], ['', '']);
+  await plugin.updateAiSettings({ aiFastModel: 'quick-model', aiProviderModel: 'write-model' });
+  const saved = readSettings((plugin.savedData as { settings: unknown }).settings);
+  assert.equal(saved.aiConnection, 'workbuddy');
+  assert.deepEqual(saved.aiAgentModels, { workbuddy: { fast: 'quick-model', strong: 'write-model' } });
 });
 
 test('a local agent needs no key, uses its own model tiers, and keeps the API key settings untouched', async () => {

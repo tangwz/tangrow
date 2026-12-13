@@ -165,7 +165,7 @@
   "Connect a model service, choose models, and limit what AI may read.": "连接模型服务商、选择模型，并限定 AI 能读取的内容。",
   "Anthropic or a hosted OpenAI-compatible service. Each service keeps its own key and models.": "Anthropic 或在线的 OpenAI 兼容服务。每个服务商的密钥和模型分开保存。",
   "Test connection": "测试连接",
-  "Sends one tiny request with both models of the selected service. No note content is sent.": "用所选服务商的两个模型各发一个极小的请求，不发送任何笔记内容。",
+  "Sends a short test message to each selected model. This may use your quota. No note content is sent.": "向每个选中的模型发送一条简短测试消息，可能消耗额度。不会发送笔记内容。",
   "Fast model": "快速模型",
   "Used for quick judgments: instant suggestions and filing captures.": "用于快速判断：即时建议和速记归位。",
   "Strong model": "强模型",

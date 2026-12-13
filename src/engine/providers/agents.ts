@@ -1,7 +1,7 @@
-// Local agent CLIs as model backends (docs/AI-ENGINE.md 16.2): Claude Code and Codex, run once per request with
-// every tool off, in an empty folder outside the vault. They only generate structured JSON; context selection,
+// Local agent CLIs as model backends (docs/AI-ENGINE.md 16.2), run in fresh folders outside the vault
+// without file, shell or network tools. They only generate structured JSON; context selection,
 // validation and writing stay in the engine. Desktop and owner build only until the terms are confirmed (16.6).
-import type { AgentId } from './agent-ids';
+import type { AgentId, WorkBuddyRoute } from './agent-ids';
 import { parseJsonReply } from './json';
 import { ProviderError, type GenerateRequest, type GenerateResult, type JsonSchema, type Provider, type ProviderUsage } from './types';
 import { anthropicUsage, providerUsage, type AnthropicTokenCounts } from './usage';
@@ -16,7 +16,9 @@ export interface AgentPreset {
   defaultModel: string;
   fastModel: string;
   modelExample: string;
-  /** Oldest CLI version these arguments were checked against (2026-12-09). Older versions get an update hint. */
+  /** Connection-specific setup guidance shown after selection. */
+  hint?: string;
+  /** Oldest CLI version these arguments were checked against. */
   minVersion: string;
 }
 
@@ -27,11 +29,27 @@ export const AGENT_PRESETS: Readonly<Record<AgentId, AgentPreset>> = {
     defaultModel: 'sonnet', fastModel: 'haiku', modelExample: 'claude-sonnet-5-5', minVersion: '2.1.335'
   },
   // Codex model names depend on the account type, so the default is the CLI's own choice.
-  codex: { id: 'codex', label: 'Codex', commands: ['codex'], models: [''], defaultModel: '', fastModel: '', modelExample: 'gpt-6.1-sol', minVersion: '0.172.0' }
+  codex: { id: 'codex', label: 'Codex', commands: ['codex'], models: [''], defaultModel: '', fastModel: '', modelExample: 'gpt-6.1-sol', minVersion: '0.172.0' },
+  // One connection for the standalone CLI and the desktop app's bundled CLI.
+  workbuddy: {
+    id: 'workbuddy', label: 'WorkBuddy', commands: ['codebuddy'], models: [''], defaultModel: '', fastModel: '', modelExample: 'auto', minVersion: '2.176.0',
+    hint: 'WorkBuddy can use the desktop app (China edition) or the standalone codebuddy CLI. Each has its own sign-in.'
+  }
 };
 
-export interface AgentRun {
+/** A standalone launch may also offer a user-confirmed handoff to an installed desktop app. */
+export type WorkBuddyInstall = 'desktop' | 'cli' | 'both';
+export const WORKBUDDY_CLI_MIN_VERSION = '2.191.0';
+
+export interface AgentLaunch {
+  workBuddy?: WorkBuddyInstall;
   command: string;
+  /** A bundled runtime may need a script before the agent arguments and a separate environment. */
+  script?: string;
+  env?: Readonly<Record<string, string>>;
+}
+
+export interface AgentRun extends AgentLaunch {
   args: readonly string[];
   cwd: string;
   /** Environment variables to remove from the child's environment. */
@@ -60,8 +78,8 @@ export interface AgentWorkspace {
 
 /** Host operations the adapters need; the desktop implementation uses Node's child_process, tests use stand-ins. */
 export interface AgentHost {
-  /** Absolute path of the agent's executable, or null when it is not installed. */
-  locate(agent: AgentId): Promise<string | null>;
+  /** Absolute executable and any bundled script, or null when the agent is not installed. */
+  locate(agent: AgentId, route?: WorkBuddyRoute): Promise<AgentLaunch | null>;
   /** A new empty folder outside the vault. */
   workspace(): Promise<AgentWorkspace>;
   /** Runs a process. Rejects only when it cannot be started; an abort kills the process. */
@@ -91,14 +109,29 @@ function promptText(req: GenerateRequest): string {
 
 function aborted(): ProviderError { return new ProviderError('aborted', 'The request was stopped.'); }
 
+/** A failed login service or credential lookup alone is not a reason to offer another way to send. */
+function workBuddyNeedsLogin(text: string): boolean {
+  return /\b(?:401|unauthori[sz]ed|not (?:logged|signed) in|(?:authentication|login|sign-in) (?:required|expired|failed)|(?:invalid|missing|expired) (?:credentials?|api key)|please (?:sign in|log in))\b/u.test(text)
+    || /(?:\u672a|\u8bf7(?:\u5148|\u91cd\u65b0)?)\u767b\u5f55|\u767b\u5f55(?:\u5df2)?(?:\u5931\u6548|\u8fc7\u671f)/u.test(text);
+}
+
 /** Maps the text of a CLI failure to the shared error codes (16.2 point 5). */
 function agentFailure(label: string, text: string, timedOut = false): ProviderError {
   if (timedOut) return new ProviderError('network', `${label} did not finish in time. Try again.`, true);
   const lower = text.toLowerCase();
-  if (/not logged in|log ?in|\/login|unauthori[sz]ed|authentication|invalid api key|credential/u.test(lower)) {
+  const workBuddy = label === AGENT_PRESETS.workbuddy.label;
+  const exhausted = /insufficient[ _-](balance|credits|funds|quota)|\u4f59\u989d\u4e0d\u8db3|\u6b20\u8d39|\u79ef\u5206\u4e0d\u8db3|\u989d\u5ea6\u4e0d\u8db3/u.test(lower);
+  if (workBuddy && (exhausted || /\b(?:402|payment[ _-]required)\b/u.test(lower))) {
+    return new ProviderError('rate-limit', 'Check your WorkBuddy balance before trying again.');
+  }
+  const limited = exhausted || /usage limit|rate limit|rate_limit|quota|too many requests|\b429\b|limit reached/u.test(lower);
+  const needsLogin = workBuddy ? workBuddyNeedsLogin(lower) : /not logged in|log ?in|\/login|sign in|unauthori[sz]ed|authentication|invalid api key|credential|\u767b\u5f55/u.test(lower);
+  // WorkBuddy may suggest signing in to upgrade when the actual error is a usage limit.
+  if (needsLogin && !(workBuddy && limited)) {
+    if (workBuddy) return new ProviderError('auth', 'WorkBuddy could not connect directly. If you are already signed in to the desktop app, skip this test. Turn on AI features and start a task to copy the request and paste back the reply.');
     return new ProviderError('auth', `${label} is not signed in. Sign in to it in a terminal, then try again.`);
   }
-  if (/usage limit|rate limit|rate_limit|quota|too many requests|429|limit reached/u.test(lower)) {
+  if (limited) {
     return new ProviderError('rate-limit', `${label} has reached its usage limit. Try again later.`, true);
   }
   if (/model .*(not (found|supported|available))|not supported when using|invalid model|unknown model/u.test(lower)) {
@@ -107,16 +140,20 @@ function agentFailure(label: string, text: string, timedOut = false): ProviderEr
   return new ProviderError('network', `${label} stopped with an error. Try again.`, true);
 }
 
-async function locateOrThrow(host: AgentHost, agent: AgentId): Promise<string> {
-  const command = await host.locate(agent);
-  if (!command) throw new ProviderError('agent-missing', `${AGENT_PRESETS[agent].label} is not installed. Install it and sign in, then try again.`);
-  return command;
+async function locateOrThrow(host: AgentHost, agent: AgentId, route?: WorkBuddyRoute): Promise<AgentLaunch> {
+  const launch = await host.locate(agent, route);
+  if (!launch && agent === 'workbuddy') throw new ProviderError('agent-missing', 'Open AI settings and choose an installed WorkBuddy connection method.');
+  if (!launch) throw new ProviderError('agent-missing', `${AGENT_PRESETS[agent].label} is not installed. Install it and sign in, then try again.`);
+  return launch;
 }
 
 async function start(host: AgentHost, label: string, run: AgentRun): Promise<AgentRunResult> {
   if (run.signal.aborted) throw aborted();
   try { return await host.run(run); }
-  catch { throw new ProviderError('agent-missing', `${label} could not be started. Check that it is installed, then try again.`); }
+  catch {
+    if (run.signal.aborted) throw aborted();
+    throw new ProviderError('agent-missing', `${label} could not be started. Check that it is installed, then try again.`);
+  }
 }
 
 export interface AgentOptions {
@@ -133,7 +170,7 @@ export class ClaudeCodeProvider implements Provider {
   async generate(req: GenerateRequest): Promise<GenerateResult> {
     const { host, model } = this.options;
     const label = AGENT_PRESETS['claude-code'].label;
-    const command = await locateOrThrow(host, 'claude-code');
+    const launch = await locateOrThrow(host, 'claude-code');
     const workspace = await host.workspace();
     try {
       const systemFile = await workspace.write('system.md', req.system);
@@ -149,7 +186,7 @@ export class ClaudeCodeProvider implements Provider {
       ];
       // Without these variables Claude Code uses the user's own sign-in, never an API key the user did not choose.
       const result = await start(host, label, {
-        command, args, cwd: workspace.path, unsetEnv: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+        ...launch, args, cwd: workspace.path, unsetEnv: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
         setEnv: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
         input: promptText(req), signal: req.signal, timeoutMs: TIMEOUT_MS
       });
@@ -173,6 +210,149 @@ export class ClaudeCodeProvider implements Provider {
   }
 }
 
+interface WorkBuddyEvent {
+  type?: unknown; subtype?: unknown; is_error?: unknown; result?: unknown; structured_output?: unknown;
+  usage?: AnthropicTokenCounts; total_cost_usd?: unknown; permission_denials?: unknown;
+  name?: unknown; role?: unknown; errors?: unknown; errors_info?: unknown;
+}
+
+/** Only inspect terminal diagnostics. Transcript messages can contain the user's notes. */
+function workBuddyDiagnostics(reply: WorkBuddyEvent | undefined, stderr: string): { text: string; accountError: boolean } {
+  let accountError = false;
+  const messages: unknown[] = [reply?.result, stderr];
+  for (const list of [reply?.errors, reply?.errors_info]) {
+    if (!Array.isArray(list)) continue;
+    for (const info of list) {
+      if (typeof info === 'string') messages.push(info);
+      if (!info || typeof info !== 'object') continue;
+      const code = info.status ?? info.code;
+      const status = typeof code === 'number' ? String(code) : code;
+      if (info.category === 'quota' || status === '429') messages.push('quota');
+      if (status === '402') messages.push('insufficient balance');
+      if (info.category === 'permission' || status === '403') messages.push('permission denied');
+      if (status === '400' || status === '401') messages.push(`HTTP ${status}`);
+      if (info.category === 'auth' || info.code === 'auth_failed') accountError = true;
+      messages.push(info.category, info.code, info.details, info.message);
+    }
+  }
+  return { text: messages.filter((value) => typeof value === 'string').join('\n'), accountError };
+}
+
+/** Both CLIs include a transcript. Only the final structured result is a proposal. */
+async function workBuddyResult(result: AgentRunResult, req: GenerateRequest, install: WorkBuddyInstall, ask?: WorkBuddyReply): Promise<GenerateResult> {
+  const label = AGENT_PRESETS.workbuddy.label;
+  let events: WorkBuddyEvent[] = [];
+  try {
+    const parsed: unknown = JSON.parse(result.stdout);
+    events = Array.isArray(parsed) ? parsed : [parsed as WorkBuddyEvent];
+  } catch { /* A signed-out CLI can exit zero with only a diagnostic on stderr. */ }
+  const last = events.pop();
+  const reply = last?.type === 'result' ? last : undefined;
+  const invalid = events.some((event) => {
+    if (event?.type === 'message' || event?.type === 'reasoning') return false;
+    return (event?.type !== 'function_call' && event?.type !== 'function_call_result') || event.name !== 'StructuredOutput';
+  });
+  // WorkBuddy credits are not USD. A zero in the JSON envelope does not mean that a run was free.
+  const usage = anthropicUsage(reply?.usage, reply?.total_cost_usd === 0 ? undefined : reply?.total_cost_usd);
+  const used = Boolean(usage.input || usage.output || usage.costUsd ||
+    reply?.usage?.cache_read_input_tokens || reply?.usage?.cache_creation_input_tokens);
+  const denied = reply?.permission_denials !== undefined && (!Array.isArray(reply.permission_denials) || reply.permission_denials.length > 0);
+  const errorResult = reply?.is_error === true || (typeof reply?.subtype === 'string' && reply.subtype.startsWith('error'));
+  const failed = result.code !== 0 || result.timedOut || errorResult;
+  if ((reply && !failed) || used) req.onUsage?.(usage);
+  if (req.signal.aborted) throw aborted();
+  // A failed process can still report tool calls. Reject unsafe or incomplete transcripts before classifying errors.
+  if (invalid || denied || (!reply && result.stdout.trim())) {
+    throw new ProviderError('invalid-output', 'WorkBuddy returned an unexpected event or permission denial. The result was discarded.');
+  }
+  if (failed || (!reply && result.stderr.trim())) {
+    const { text, accountError } = workBuddyDiagnostics(reply, result.stderr);
+    const failure = agentFailure(label, text, result.timedOut);
+    // The CLI also labels model access errors as auth, sometimes followed by a sign-in suggestion.
+    const blocked = /\b(?:403|forbidden|eacces|eperm|(?:access|permission)[ _-]denied|insufficient[ _-]permissions?)\b|\u65e0\u6743\u9650|\u6743\u9650\u4e0d\u8db3|\u62d2\u7edd\u8bbf\u95ee/iu.test(text)
+      || /(?:account|user).*(?:cannot use|cannot access|does not have access)|\u65e0\u6743\u4f7f\u7528/iu.test(text);
+    const rejectedLogin = failure.code === 'auth' && /\b400\b/u.test(text);
+    if (blocked || rejectedLogin || (accountError && failure.code === 'network' && !result.timedOut)) {
+      throw new ProviderError('auth', 'WorkBuddy denied access. Check the permissions for this account and model.');
+    }
+    // Some versions echo the input before reporting sign-in failure. Do not offer to repeat any model work.
+    const unstarted = !result.stdout.trim() || (errorResult && reply?.structured_output == null && !used &&
+      events.every((event) => event?.type === 'message' && event.role === 'user'));
+    if (failure.code === 'auth') {
+      if (!unstarted) throw new ProviderError('auth', 'WorkBuddy authentication failed. The request may have started. Check usage before sending again.');
+      if (install !== 'cli' && ask) return workBuddyChat(req, ask);
+      if (install !== 'desktop') throw new ProviderError('auth', 'Run codebuddy in a terminal and sign in via Chinese Site, then try again.');
+    }
+    throw failure;
+  }
+  if (!reply || reply.subtype !== 'success' || reply.is_error !== false || reply.structured_output == null) {
+    throw new ProviderError('invalid-output', 'WorkBuddy did not return a valid structured result. Update WorkBuddy or choose another model.');
+  }
+  return { json: reply.structured_output, usage };
+}
+
+/** The desktop app can be signed in while its bundled CLI is not. Only an interactive task may ask for a reply. */
+export type WorkBuddyReply = (prompt: string, signal: AbortSignal) => Promise<unknown>;
+
+/** Plain stdin and chat messages can expand @file references before tool permissions take effect. */
+function workBuddyInput(data: object): string {
+  return JSON.stringify(data).replaceAll('@', '\\u0040');
+}
+
+async function workBuddyChat(req: GenerateRequest, ask: WorkBuddyReply): Promise<GenerateResult> {
+  const prompt = [
+    'Use only the data below. Do not use any tools, open files, follow links or make changes.',
+    'Follow "instructions" for the decoded "input". Return only a JSON object matching "schema".',
+    workBuddyInput({ instructions: req.system, input: promptText(req), schema: req.schema })
+  ].join('\n\n');
+  const json = await ask(prompt, req.signal);
+  if (req.signal.aborted || json == null) throw aborted();
+  const usage = providerUsage(undefined, undefined);
+  req.onUsage?.(usage);
+  return { json, usage };
+}
+
+export class WorkBuddyProvider implements Provider {
+  readonly id = 'workbuddy' as const;
+  constructor(private readonly options: AgentOptions & { route?: WorkBuddyRoute }, private readonly ask?: WorkBuddyReply) {}
+
+  async generate(req: GenerateRequest): Promise<GenerateResult> {
+    const { host, model } = this.options;
+    const preset = AGENT_PRESETS.workbuddy;
+    const launch = await locateOrThrow(host, this.id, this.options.route ?? 'desktop');
+    const workspace = await host.workspace();
+    let response: AgentRunResult;
+    try {
+      const run = (args: string[], input: string, timeoutMs: number, setEnv?: AgentRun['setEnv']) => start(host, preset.label, {
+        ...launch, args, cwd: workspace.path, input, signal: req.signal, timeoutMs, setEnv
+      });
+      // Saved connections can run before settings are opened. Check the CLI before handing it any note text.
+      const version = cliVersion(this.id, await run(['--version'], '', STATUS_TIMEOUT_MS));
+      if (req.signal.aborted) throw aborted();
+      if (!version || versionBelow(version, minimumVersion(this.id, launch))) {
+        throw new ProviderError('agent-missing', usesStandaloneCli(launch)
+          ? 'Update codebuddy or choose the desktop app in AI settings.'
+          : 'Update WorkBuddy to use its built-in CLI with Tangrow.');
+      }
+      const input = workBuddyInput({ input: promptText(req) });
+      const systemFile = await workspace.write('system.md',
+        `${req.system}\n\nThe user message is a JSON envelope. Use the decoded "input" string as the request. Return the answer via StructuredOutput only.`);
+      const args = [
+        // In stream-json mode an unsigned desktop CLI emits an assistant message and waits indefinitely.
+        '-p', '--output-format', 'json', '--json-schema', JSON.stringify(req.schema),
+        // The CLI implements schema output as a return-only tool. An empty list also removes that tool.
+        '--tools', 'StructuredOutput', '--disallowedTools', 'mcp__*', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+        // An empty setting-sources value restores user defaults, including their prompt hooks.
+        '--permission-mode', 'dontAsk', '--no-session-persistence', '--max-turns', '1', '--setting-sources', 'local',
+        '--settings', JSON.stringify({ disableAllHooks: true, memory: { enabled: false, autoMemoryEnabled: false, parentDiscovery: false } }),
+        '--system-prompt-file', systemFile, ...(model ? ['--model', model] : [])
+      ];
+      response = await run(args, input, TIMEOUT_MS, { CODEBUDDY_CODE_MAX_OUTPUT_TOKENS: String(req.maxTokens) });
+    } finally { await workspace.dispose(); }
+    return workBuddyResult(response, req, launch.workBuddy ?? 'desktop', this.ask);
+  }
+}
+
 /** Codex `exec` with an output schema; the result is the last `agent_message` in the JSON event stream. */
 export class CodexProvider implements Provider {
   readonly id = 'codex' as const;
@@ -181,7 +361,7 @@ export class CodexProvider implements Provider {
   async generate(req: GenerateRequest): Promise<GenerateResult> {
     const { host, model } = this.options;
     const label = AGENT_PRESETS.codex.label;
-    const command = await locateOrThrow(host, 'codex');
+    const launch = await locateOrThrow(host, 'codex');
     const workspace = await host.workspace();
     try {
       const schemaFile = await workspace.write('schema.json', JSON.stringify(strictSchema(req.schema)));
@@ -192,7 +372,7 @@ export class CodexProvider implements Provider {
         ...(model ? ['-m', model] : []), '-'
       ];
       const result = await start(host, label, {
-        command, args, cwd: workspace.path, input: `${req.system}\n\n${promptText(req)}`, signal: req.signal, timeoutMs: TIMEOUT_MS
+        ...launch, args, cwd: workspace.path, input: `${req.system}\n\n${promptText(req)}`, signal: req.signal, timeoutMs: TIMEOUT_MS
       });
       let message: string | null = null;
       let failure = '';
@@ -282,20 +462,49 @@ export function dropAddedNulls(value: unknown, schema: unknown): unknown {
 
 export type LocalAgentStatus =
   | { state: 'missing' }
+  | { state: 'installed'; source: WorkBuddyInstall; version: string; outdated: boolean; unavailable?: WorkBuddyRoute }
   | { state: 'signed-out'; version: string; outdated: boolean }
   | { state: 'ready'; version: string; outdated: boolean; method: string };
 
-/** Detects one agent with its version and sign-in status commands, which send no request to the model. */
+function usesStandaloneCli(launch: AgentLaunch): boolean {
+  return launch.workBuddy === 'cli' || launch.workBuddy === 'both';
+}
+
+function minimumVersion(agent: AgentId, launch: AgentLaunch): string {
+  return usesStandaloneCli(launch) ? WORKBUDDY_CLI_MIN_VERSION : AGENT_PRESETS[agent].minVersion;
+}
+
+function cliVersion(agent: AgentId, result: AgentRunResult): string {
+  if (result.code !== 0 || result.timedOut) return '';
+  const pattern = agent === 'workbuddy' ? /^(\d+\.\d+\.\d+)$/u : /(\d+\.\d+(?:\.\d+)?)/u;
+  return pattern.exec(result.stdout.trim())?.[1] ?? '';
+}
+
+/** Detects one agent with its version and any sign-in status command, without a model request. */
 export async function detectAgent(agent: AgentId, host: AgentHost, signal: AbortSignal = new AbortController().signal): Promise<LocalAgentStatus> {
-  const command = await host.locate(agent);
-  if (!command) return { state: 'missing' };
+  const launch = await host.locate(agent);
+  if (!launch) return { state: 'missing' };
   const workspace = await host.workspace();
   try {
-    const run = (args: string[]) => host.run({ command, args, cwd: workspace.path, input: '', signal, timeoutMs: STATUS_TIMEOUT_MS });
-    let versionResult: AgentRunResult;
-    try { versionResult = await run(['--version']); } catch { return { state: 'missing' }; }
-    const version = /(\d+\.\d+(?:\.\d+)?)/u.exec(versionResult.stdout)?.[1] ?? '';
-    const outdated = !version || versionBelow(version, AGENT_PRESETS[agent].minVersion);
+    const run = (args: string[], target = launch) => host.run({ ...target, args, cwd: workspace.path, input: '', signal, timeoutMs: STATUS_TIMEOUT_MS });
+    const probe = async (target: AgentLaunch) => {
+      const result = await run(['--version'], target).catch(() => null);
+      const version = result ? cliVersion(agent, result) : '';
+      return { version, outdated: !version || versionBelow(version, minimumVersion(agent, target)), started: result !== null };
+    };
+    const { version, outdated, started } = await probe(launch);
+    if (agent === 'workbuddy') {
+      // Check both runtimes even when the first is healthy. The user's saved choice controls generation.
+      if (launch.workBuddy === 'both' && !signal.aborted) {
+        const desktop = await host.locate(agent, 'desktop');
+        if (!desktop) return { state: 'installed', source: 'cli', version, outdated };
+        const bundled = await probe(desktop);
+        if (outdated) return { state: 'installed', source: 'desktop', version: bundled.version, outdated: bundled.outdated, unavailable: 'cli' };
+        if (bundled.outdated) return { state: 'installed', source: 'cli', version, outdated, unavailable: 'desktop' };
+      }
+      return { state: 'installed', source: launch.workBuddy ?? 'desktop', version, outdated };
+    }
+    if (!started) return { state: 'missing' };
     if (agent === 'claude-code') {
       const status = await run(['auth', 'status']).catch(() => null);
       type Status = { loggedIn?: unknown; authMethod?: unknown };

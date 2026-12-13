@@ -1,6 +1,6 @@
 # Tangrow 整理引擎设计
 
-状态：已实现，真实宿主与真实服务商验收未完成。更新于 2026-12-10。
+状态：已实现，真实宿主与真实服务商验收未完成。更新于 2026-12-12。
 
 - **已实现**：E0 引擎核心（变更项、结果校验、风险分档、执行、恢复与撤销）、服务商层（第 10 节）、上下文选择与可查询的知识索引、宿主接入、确认界面与发送前预览；E1a 卡片提炼与 PARA 归位；E1b 每日回顾，卡片提炼扩展到普通笔记和选段，PARA 归位扩展到收件箱里的普通笔记；E2 卡片连接；E3 主题百科（归类、托管区块、增量编译与队列）；E4 用量统计；E5 只读结果、周期回顾（周、月）、检查未完成任务、项目简报与拆解项目（8.6～8.10）；第 16 节的连接方式 C1～C3 与 16.7 的一键任务；[外部助手协作契约](AGENT-CONTRACT.md)的导出与 JSON 提案。
 - **已验证**：`npm test` 的确定性测试（范围见第 14 节）；`scripts/engine-smoke.ts` 的离线测试用替身回复覆盖全部任务从提示、生成、映射到校验的链路（`tests/engine-smoke.test.ts`）。真实 Obsidian 桌面端用 Codex 0.172.0 验收过 C3 的 AI 面板（16.5）和 E2 的「连接这张卡片」（第 15 节）；协作契约用手写提交在真实桌面端验收过一轮（[AGENT-CONTRACT.md](AGENT-CONTRACT.md) 第 4 节）。
@@ -336,11 +336,11 @@ E5 的「检查未完成任务」和「项目简报」只回答问题、不写�
 
 ## 10. 模型适配层
 
-接口定义在 `src/engine/providers/types.ts`，引擎核心只依赖这个文件（`claude-code`、`codex` 是 16.2 的本机代理，只在主人版提供；`ProviderUsage` 与 `onUsage` 见第 15 节的 E4 记录）：
+接口定义在 `src/engine/providers/types.ts`，引擎核心只依赖这个文件。本机代理见 16.2，仅桌面主人版提供。`ProviderUsage` 与 `onUsage` 见第 15 节的 E4 记录。
 
 ```ts
 interface Provider {
-  id: 'anthropic' | 'openai-compatible' | 'claude-code' | 'codex';
+  id: 'anthropic' | 'openai-compatible' | 'claude-code' | 'codex' | 'workbuddy';
   generate(req: {
     system: string; messages: EngineMessage[]; schema: JsonSchema;
     maxTokens: number; signal: AbortSignal; onProgress?(chars: number): void;
@@ -499,12 +499,12 @@ E0 内部按依赖拆成三条可以并行的线，接口在动手前固定：
 
 | 连接方式 | 包含 | 计费 | 平台 | 用户要做的 |
 | --- | --- | --- | --- | --- |
-| **本机代理** | Claude Code、Codex | 用户自己的订阅或这些工具已配置的账户 | 仅桌面端 | 自行安装并登录对应工具，Tangrow 自动检测后一键选用 |
+| **本机代理** | Claude Code、Codex、WorkBuddy | 用户自己的订阅或对应工具配置的账户 | 仅桌面主人版，Windows 只提供 WorkBuddy | 安装并登录对应工具，选择连接后点「测试连接」 |
 | **API 密钥（BYOK）** | Anthropic、OpenAI、Gemini、DeepSeek、通义千问、Kimi、智谱 GLM、硅基流动、自定义（第 10 节） | 服务商按用量收费 | 桌面端和移动端 | 选服务商，粘贴密钥，点「测试连接」 |
 
 本机代理调用的仍是在线模型，不违背第 10 节「AI 功能不接本机或局域网里的模型」的决定。移动端没有本机代理：设置了 API 密钥时移动端自动改用它，否则移动端的 AI 入口显示「在桌面端可用」。
 
-**本机代理的调用方式**（`src/engine/providers/claude-code.ts`、`codex.ts`，桌面端经 Node 的 `child_process` 启动，每次运行一个进程）：
+**本机代理的调用方式**见 `src/engine/providers/agents.ts` 和 `node-agent-host.ts`。下表列出前两项，WorkBuddy 的启动选择见下文。
 
 | | Claude Code | Codex |
 | --- | --- | --- |
@@ -512,7 +512,7 @@ E0 内部按依赖拆成三条可以并行的线，接口在动手前固定：
 | 结构化输出 | `claude -p --output-format json --json-schema <schema>`，结果在 `structured_output` | `codex exec --output-schema <file> --json`，结果在最后一条 `agent_message` |
 | 禁用工具与写入 | `--tools "" --disallowedTools "mcp__*" --strict-mcp-config --permission-mode dontAsk --no-session-persistence` | `--sandbox read-only --skip-git-repo-check --ephemeral` |
 | 系统提示与模型 | `--system-prompt-file`，`--model` | 系统提示并入输入，`-m` |
-| 工作目录 | 插件数据目录下的空目录，不是笔记库，避免读到库里的 `CLAUDE.md`、`AGENTS.md` 和技能 | 同左 |
+| 工作目录 | 系统临时目录下的新目录，用完即清理 | 同左 |
 | 用量 | 结果中的用量与 `total_cost_usd` | `turn.completed` 事件中的 `usage` |
 
 要点：
@@ -523,17 +523,27 @@ E0 内部按依赖拆成三条可以并行的线，接口在动手前固定：
 4. **版本与参数漂移。** 上表的参数来自 2026-12-09 的公开文档，其中「空 MCP 配置是否完全不加载」「`--setting-sources` 是否影响 `CLAUDE.md`」「Codex 只读沙箱是否为默认值」尚未实测。适配器启动时检查 CLI 版本，低于已验证版本时在连接卡片提示升级；结果缺少结构化字段时报 `invalid-output`，不猜测解析。
 5. **错误映射。** 未安装 → 新增错误码 `agent-missing`；未登录 → `auth`；额度用尽 → `rate-limit`；进程超时或崩溃 → `network`（可重试）。
 
-**C2 实现情况（2026-12-09）。** 适配器在 `src/engine/providers/agents.ts`，桌面进程宿主在 `node-agent-host.ts`，两者只经 `local-agents.ts` 接入。`main.ts` 直接检查 `__TANGROW_OWNER_BUILD__` 后才引用它，所以发布包不含这些代码、参数和文案（只保留设置里的两个代理 ID，以便各版本读同一份 `data.json`）。与上表不同或补充的地方：
+**C2 实现情况（2026-12-09）。** 适配器和桌面进程宿主只经 `local-agents.ts` 接入。`main.ts` 直接检查 `__TANGROW_OWNER_BUILD__` 后才引用它，所以发布包不含这些代码、参数和文案，仅保留设置中的代理 ID，以便各版本读同一份 `data.json`。
 
 - Claude Code 另加 `--safe-mode`、`--settings '{"disableAllHooks":true}'`，并设置环境变量 `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`、`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`。只关工具不够：用户的 hooks 以用户的全部权限运行，`~/.claude/CLAUDE.md` 和规则文件可以引用库里的笔记，都可能让发送预览之外的内容进入上下文。`--bare` 也能关掉这些，但它不读取 OAuth 和钥匙串，订阅登录会失效，所以不用。这些参数已在 2.1.335 上确认能被接受，而且不会跳过正常的登录检查；登录后的完整效果随真实生成一起补测。
-- 暂不支持 Windows：npm 在 Windows 上安装的是 `.cmd` 包装脚本，安全启动需要经过 shell 并处理参数转义，留待以后。
+- Claude Code 和 Codex 暂不支持 Windows。npm 在 Windows 上安装的是 `.cmd` 包装脚本，启动需要经过 shell 并处理参数转义。
 - 工作目录用系统临时目录下的新目录，每次运行后删除。插件数据目录在笔记库的 `.obsidian` 里，向上查找 `CLAUDE.md` 时仍会进入笔记库，所以不用它。
 - Codex 另加 `--ignore-user-config --ignore-rules -C <工作目录>`，不加载用户 `config.toml` 里的 MCP 服务器和配置档（登录仍然有效）。**只读沙箱不够**：实测中 Codex 在 `--sandbox read-only` 下仍能用 shell 命令读取工作目录以外的文件（包括笔记库），所以所以用 `-c features.<名称>=false` 关掉 0.172.0 默认开启、能读文件、运行代码、浏览或向外调用的全部功能（shell、统一执行、看图、生图、应用、插件、浏览器、电脑操作等，清单见 `agents.ts` 的 `CODEX_TOOLS_OFF`），并用 `-c web_search="disabled"` 关闭默认开启的网页搜索（搜索词可能带上笔记内容）。加上后，要求它读取库外文件的注入提示没有拿到文件内容。作为第二道保险，事件流里只要出现文字、推理、错误以外的条目（也就是用过任何工具，包括以后新版本才有的工具），这次运行的结果就丢弃并报错。这道保险只能拦住结果，拦不住已经发生的读取，所以 Codex 升级后要重新检查默认开启的功能。Codex 的结构化输出是严格模式：每个对象都必须列出全部字段并禁止额外字段，所以适配器把可选字段改成「必填但可为 null」，收到结果后再去掉这些 null。
 - 从 Dock 或访达启动的 Obsidian 的 PATH 很短，查找可执行文件时除 PATH 外还查 `~/.local/bin`、`~/.claude/local`、`/opt/homebrew/bin`、`/usr/local/bin` 等常见安装目录。
 - 两档模型：Claude Code 快速档 `haiku`、强档 `sonnet`（可选 `opus` 或完整模型 ID）；Codex 默认用 CLI 自己的模型（不传 `-m`），因为可用模型取决于账户类型。
 - 已验证版本：Claude Code 2.1.335（`--help` 中各参数存在）、Codex 0.172.0（真实结构化生成：严格 schema、事件流解析、可选字段、用量均通过）。Claude Code 还没有完成真实生成：本机只有 Claude 桌面应用内置的副本，它没有登录，也不在查找路径里。需要在已安装并登录 Claude Code 的机器上补测，确认 `--tools ""` 时 `--json-schema` 仍返回 `structured_output`。
 
-**需要确认的接口变化**：`src/engine/providers/types.ts` 的 `ProviderId` 增加 `'claude-code' | 'codex'`，`ProviderErrorCode` 增加 `'agent-missing'`。两者都是扩充联合类型，已有实现不受影响，但这是第 15 节约定「动手前固定」的接口，须先确认。
+**WorkBuddy 国内版（2026-12-13）。** 沿用 16.6 的主人版边界。设置中只有一个 WorkBuddy 连接，沿用 `workbuddy` 标识、快速和强模型设置、用量记录。两档默认使用当前 CLI 选择的模型，也可另填模型 ID。即时建议和整理任务共用该连接。Claudian 对话与工作流仍走原有连接。
+
+- **启动选择。** 默认沿用桌面应用。设置页通过 `findWorkBuddy` 探测两种安装，只检查版本，不自动安装、登录或调用模型。同时安装时分别检查两者，提示需要升级或无法启动的一方。在同一张卡片点「使用 CLI 自动回传」切到独立 CLI，可点「改用桌面版」切回。桌面版不可用时仍可点「停用 CLI 自动回传」撤回选择。使用 Obsidian 的笔记库本地存储记录本机选择（`tangrow:workbuddy-route:v1`）。在生成发送预览前固定本次连接。所选方式不可用时提示检查设置，不会改用另一个账号发送或重试。
+- **独立 CLI。** `findCodeBuddy` 从 PATH 的绝对路径和常用安装目录查找可执行文件。Windows 支持 `codebuddy.exe`，也可用 Node 直接执行 npm 包的脚本，不运行 `.cmd`。子进程使用[国内站环境](https://www.codebuddy.cn/docs/cli/env-vars)和 CLI 默认配置目录，环境变量不带入桌面配置路径、API 密钥或自定义服务地址。首次在终端运行 `codebuddy`，用 WorkBuddy 同一账号完成[国内站授权](https://www.workbuddy.cn/docs/cli/quickstart)。仅安装 CLI 时，认证失败提示在终端登录。
+- **桌面应用。** `workbuddy-desktop.ts` 在 macOS 的系统或用户「应用程序」、Windows 的常用安装目录（含 `versions/<version>`）以及 Linux 的 `/opt/WorkBuddy` 和 `/opt/apps/workbuddy` 中查找同一份安装的运行时、脚本和产品配置。无需单装 Node.js。登录由应用内置 CLI 通过自己的 WorkBuddy 配置处理。Tangrow 不读凭据，不把其他连接的密钥交给它。暂不支持国际版 [WorkBuddy AI.app](https://formulae.brew.sh/cask/workbuddy-ai)。
+- **直连。** 每次生成前检查当前 CLI 版本。独立版低于 2.191.0、桌面内置版低于 2.176.0 或版本无法识别时，均不传入正文。点击「测试连接」只发送固定测试消息，同一模型只测一次。直连时通过 [`CODEBUDDY_CODE_MAX_OUTPUT_TOKENS`](https://www.codebuddy.cn/docs/cli/env-vars) 传递每次请求的输出上限。CLI 内部可能重试，测试和生成都可能消耗账户额度。
+- 按[腾讯无头模式](https://www.codebuddy.cn/docs/cli/headless)使用 `-p --output-format json --json-schema`。只允许返回结果的 `StructuredOutput`，禁用 MCP、钩子、记忆和会话持久化，配置来源限定为临时目录的 `local`。用户输入通过标准输入传入 JSON 字符串，转义 `@` 以免 CLI 自动展开文件引用。只采纳最后一条成功结果的 `structured_output`，其他工具调用、拒绝记录、残缺结果都报错。Token 计数来自最终结果。[积分不计入美元字段](https://www.codebuddy.cn/docs/cli/headless)，因此仅在 CLI 明确报告正的美元金额时显示费用。插件不推算积分。
+- **桌面登录未共享时**，即使应用已登录，单独启动内置 CLI 也可能[要求重新认证](https://github.com/jiang198012/workbuddian/issues/10)。Tangrow 不提取桌面凭据。「测试连接」只测直连。实际任务仅在检测到桌面应用、所用 CLI 明确报告未认证且尚无输出时，提供「在 WorkBuddy 中继续」窗口。请求预览可滚动，不支持选取文字。必须确认已选仅问答、空工作空间和关闭完全访问。若点击复制后系统拒绝写入剪贴板，才显示可选取文字的备用输入框。点击复制后才写入系统剪贴板，并用空的 `workbuddy://` 链接尝试打开应用。正文不进链接。剪贴板可能由系统同步，用户可取消或改用其他连接。
+- 使用者在 WorkBuddy 的新任务中选择[仅问答（Ask）](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Task-Bar)和笔记库外的空工作空间，确认[允许完全访问](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Permission-Modes)已关闭，再粘贴请求、自行发送并粘回 JSON。Tangrow 不读取剪贴板。此时使用桌面应用中所选模型及其工具权限。Tangrow 无法从外部验证这些设置，直连的工具限制不适用。回复仍由任务校验并进入原有确认流程，用量未知。取消、超时、账号无权使用模型、额度不足或已有模型输出时不再次交接。仅有 `auth` 分类不足以判定未登录。
+- **macOS 实测边界。** 国内版 5.12.3（CLI 2.181.0）和 5.13.1（CLI 2.185.0）在桌面已登录的情况下，直连检查均返回未认证。5.13.1 内置的是非交互版，无法按错误提示执行 `/login`。手动交接可直接使用已登录的桌面应用。5.13.1 通过「更多操作 → 模式 → 仅问答」发送示例请求，粘回在线模型的回复后，速记建议和卡片提炼均可用。每次新建任务需重新检查模式。
+- **其他验证。** macOS 上的独立 CLI 2.191.0 搭配本机模拟模型覆盖了连接检查、即时建议和 10 项整理任务。内置 CLI 的模拟模型检查覆盖了 macOS 版 5.12.3（CLI 2.181.0）和 Linux 版 5.11.8（CLI 2.176.0）的结构化返回。Windows 版 5.12.3 按安装包布局覆盖路径测试。真实账号直连生成以及 Windows、Linux 原生启动仍未验证。
 
 **条款风险（发布前必须处理）**：Anthropic 的条款不允许第三方产品提供 Claude.ai 登录，或代用户使用订阅额度；同时说明不妨碍最终用户用自己的订阅登录未经修改的 Claude Code。本设计只调用用户自己安装并登录的 CLI、不接触凭据，属于后一种情形最接近的做法，但 Tangrow 是付费插件，公开发布前应向 Anthropic 确认；OpenAI 对 Codex 登录用于第三方集成的条款同样需要核实。确认之前，本机代理只在主人版或标注「实验」的设置中开放，宣传材料不使用 Claude Code、Codex 的名称或标志作为卖点。
 
@@ -541,7 +551,7 @@ E0 内部按依赖拆成三条可以并行的线，接口在动手前固定：
 
 设置的 AI 分区和 AI 面板的首次打开状态共用一个「连接 AI」卡片，替代现在的服务商 / 地址 / 模型 / 密钥四行：
 
-1. **自动检测。** 打开卡片时并行检测 Claude Code 和 Codex 是否已安装、是否已登录（只运行状态命令，不发请求）。检测到已登录的代理排在最前，一键「使用」。
+1. **自动检测。** 打开设置时并行检查当前平台支持的本机代理，不请求模型。Claude Code 和 Codex 可报告登录方式。WorkBuddy 只显示检测结果，需点「测试连接」确认账户和模型可用。选择连接不会打开 AI 总开关。
 2. **API 密钥。** 服务商以网格列出（名称 + 一行说明，例如「DeepSeek · 国内可用」），选中后只出现一个密钥输入框和「获取密钥」链接；地址只在「自定义」时出现。
 3. **测试连接。** 用最小的结构化请求（固定 schema，几个 token）验证密钥、模型和结构化输出都可用，结果用一行状态显示：`✓ 已连接 · deepseek-v4-pro · 0.8s`，失败时显示第 10 节错误码对应的可操作提示。
 4. **模型分两档。** 连接后只问一件事：「快速」和「强」两档各用哪个模型（第 10 节），给出推荐默认值；自定义模型 ID 放进「高级」。
