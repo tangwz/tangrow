@@ -208,12 +208,17 @@ test('para-file turns a capture into a new note in an existing destination, with
   assert.deepEqual(proposal.dropped, []);
 });
 
-test('para-file offers no task while the task overview note does not exist yet', async () => {
+test('para-file offers a task when the missing task overview can be created, and none when it cannot', async () => {
   const files = vault();
   files.files.delete('10-Life/Tasks.md');
   const { selection, task } = await para(files);
-  assert.match(task.buildPrompt(selection.plan, 'en').system, /"task" is not available/u);
-  const proposal = buildProposal(task as TaskSpec, { items: [item({ action: 'task', title: 'Write the test' })] }, selection.plan, files, { id: 'p', now: NOW });
+  assert.match(task.buildPrompt(selection.plan, 'en').system, /- "task": the capture is something to do/u);
+  // A missing overview at the vault root has no folder to offer, so filing cannot create it.
+  const root = await paraFileContext({ taskVersion: 1, items: [CAPTURE], destinations: DESTINATIONS, taskOverviewPath: 'Tasks.md' },
+    { loader: new ContextLoader(files), index: index(files), exclusions: EXCLUSIONS, budget: BUDGET });
+  const rootTask = createParaFileTask({ selection: root, items: [CAPTURE], destinations: DESTINATIONS, taskOverviewPath: 'Tasks.md', locale: 'en', now: NOW, id: nextId, exists: (path) => files.exists(path) });
+  assert.match(rootTask.buildPrompt(root.plan, 'en').system, /"task" is not available/u);
+  const proposal = buildProposal(rootTask as TaskSpec, { items: [item({ action: 'task', title: 'Write the test' })] }, root.plan, files, { id: 'p', now: NOW });
   assert.deepEqual(proposal.changes, []);
 });
 
@@ -272,6 +277,91 @@ test('a task write that fails keeps its receipts and processed status from being
   assert.equal(record.items['task-1']?.pause, 'conflict');
   for (const id of ['result-1', 'task-result-1', 'processed-1']) assert.equal(record.items[id]?.pause, 'dependency', id);
   assert.equal(files.files.get(CAPTURE), before, 'the capture is untouched');
+});
+
+test('on a fresh vault without the task overview, filing a task creates the overview first and applies without a pause', async () => {
+  const files = vault();
+  files.files.delete('10-Life/Tasks.md');
+  const second = '00-Inbox/Call back.md';
+  files.files.set(second, '---\ntangrow_kind: capture\ncreated: 2026-12-08\n---\nCall the vendor back.\n');
+  const items = [CAPTURE, second];
+  const selection = await paraFileContext({ taskVersion: 1, items, destinations: DESTINATIONS, taskOverviewPath: '10-Life/Tasks.md' },
+    { loader: new ContextLoader(files), index: index(files), exclusions: EXCLUSIONS, budget: BUDGET });
+  assert.ok(!selection.plan.targets.some((target) => target.path === '10-Life/Tasks.md'), 'a missing overview is not a write target');
+  assert.ok(selection.plan.createFolders.includes('10-Life'));
+  const task = createParaFileTask({ selection, items, destinations: DESTINATIONS, taskOverviewPath: '10-Life/Tasks.md', locale: 'zh-CN', now: NOW, id: nextId, exists: (path) => files.exists(path) });
+  let n = 0;
+  const runtime: EngineRuntime = new EngineRuntime({
+    host: files, persist: async () => undefined, canUse: () => true, device: () => 'd', now: () => Date.parse(NOW),
+    id: () => `id${++n}`, locale: () => 'zh-CN', notify: () => undefined
+  });
+  files.saveRecord = (record) => runtime.saveRecord(record);
+  const output = { items: [item({ action: 'task', title: 'Write it' }), item({ path: second, action: 'task', title: 'Call the vendor' })] };
+  const provider = { id: 'fake', generate: async () => ({ json: output, text: '', usage: { input: 1, output: 1 } }) };
+  const stored = await runtime.run({ task: task as TaskSpec, plan: selection.plan, provider: provider as never });
+  const changes = stored!.proposal.changes;
+  assert.deepEqual(stored!.proposal.dropped, []);
+  const creations = changes.filter((change) => change.kind === 'create-note');
+  assert.deepEqual(creations.map((change) => change.target), ['10-Life/Tasks.md'], 'one creation for both tasks');
+  assert.equal(creations[0]!.reason, '设置中的任务总览笔记还不存在，先新建它，任务再追加到这里。');
+  for (const id of ['task-1', 'task-2']) assert.equal(changes.find((change) => change.id === id)?.dependsOn, 'task-overview', id);
+  // Every task needs the creation, so the review keeps them together.
+  const review = reviewItems({ proposal: stored!.proposal, sources: selection.plan.sources });
+  assert.ok(initialSelection(review).has('task-overview'));
+  assert.deepEqual([...toggleSelection(review, initialSelection(review), 'task-overview', false)].filter((id) => id.startsWith('task-')), []);
+
+  const result = await runtime.apply(stored!.proposal.id, new Set(changes.map((change) => change.id)));
+  assert.deepEqual(result.summary.paused, []);
+  const overview = files.files.get('10-Life/Tasks.md')!;
+  assert.match(overview, /# Tasks\n/u);
+  assert.match(overview, /- \[ \] Write it \[\[00-Inbox\/Retry idea\|Retry idea\]\]/u);
+  assert.match(overview, /- \[ \] Call the vendor \[\[00-Inbox\/Call back\|Call back\]\]/u);
+  for (const path of items) {
+    const fields = split(files.files.get(path)!).fields!;
+    assert.deepEqual(fields.tangrow_capture_task_results, ['[[10-Life/Tasks]]'], path);
+    assert.equal(fields.tangrow_processed_at, NOW, path);
+  }
+  // Undo takes the tasks out and, since nobody edited it, the overview this filing created.
+  const undone = await runtime.undo(result.changeSetId);
+  assert.deepEqual(undone.skipped, []);
+  assert.equal(files.files.has('10-Life/Tasks.md'), false);
+});
+
+test('a note filed into the folder of the missing task overview never takes its path', async () => {
+  const files = vault();
+  files.files.delete('10-Life/Tasks.md');
+  const second = '00-Inbox/Call back.md';
+  files.files.set(second, '---\ntangrow_kind: capture\ncreated: 2026-12-08\n---\nCall the vendor back.\n');
+  const items = [CAPTURE, second];
+  const overview = '30-Area/Health/Tasks.md';
+  const selection = await paraFileContext({ taskVersion: 1, items, destinations: DESTINATIONS, taskOverviewPath: overview },
+    { loader: new ContextLoader(files), index: index(files), exclusions: EXCLUSIONS, budget: BUDGET });
+  const task = createParaFileTask({ selection, items, destinations: DESTINATIONS, taskOverviewPath: overview, locale: 'en', now: NOW, id: nextId, exists: (path) => files.exists(path) });
+  const output = { items: [
+    item({ action: 'note', title: 'Tasks', body: 'Reference.', destination: '30-Area/Health' }),
+    item({ path: second, action: 'task', title: 'Call the vendor' })
+  ] };
+  const proposal = buildProposal(task as TaskSpec, output, selection.plan, files, { id: 'p', now: NOW });
+  assert.deepEqual(proposal.dropped, []);
+  const creations = proposal.changes.filter((change) => change.kind === 'create-note');
+  assert.deepEqual(creations.map((change) => [change.id, change.target]).sort(),
+    [['note-1', '30-Area/Health/Tasks (2).md'], ['task-overview', overview]]);
+  assert.equal(proposal.changes.find((change) => change.kind === 'add-task')?.dependsOn, 'task-overview');
+});
+
+test('an existing or excluded task overview is never created by filing', async () => {
+  const files = vault();
+  const { selection, task } = await para(files);
+  const proposal = buildProposal(task as TaskSpec, { items: [item({ action: 'task', title: 'Write it' })] }, selection.plan, files, { id: 'p', now: NOW });
+  assert.ok(!proposal.changes.some((change) => change.kind === 'create-note'));
+  files.files.delete('10-Life/Tasks.md');
+  const excluded = await paraFileContext({ taskVersion: 1, items: [CAPTURE], destinations: DESTINATIONS, taskOverviewPath: 'Secret/Tasks.md' },
+    { loader: new ContextLoader(files), index: index(files), exclusions: EXCLUSIONS, budget: BUDGET });
+  assert.ok(!excluded.plan.createFolders.includes('Secret'));
+  const hidden = createParaFileTask({ selection: excluded, items: [CAPTURE], destinations: DESTINATIONS, taskOverviewPath: 'Secret/Tasks.md', locale: 'en', now: NOW, id: nextId, exists: (path) => files.exists(path) });
+  assert.match(hidden.buildPrompt(excluded.plan, 'en').system, /"task" is not available/u);
+  const none = buildProposal(hidden as TaskSpec, { items: [item({ action: 'task', title: 'Write it' })] }, excluded.plan, files, { id: 'q', now: NOW });
+  assert.deepEqual(none.changes, [], 'a task with no usable overview is dropped, never written elsewhere');
 });
 
 test('filing under a standalone area note links the new note as its member', async () => {

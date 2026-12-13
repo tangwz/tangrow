@@ -20,9 +20,11 @@ import { cleanTitle, contextResolver, keepContextLinks, noteLink, oneLine, plain
 export const RESULTS_FIELD = 'tangrow_capture_results';
 export const TASK_RESULTS_FIELD = 'tangrow_capture_task_results';
 
-export const PARA_FILE_VERSION = 2;
+export const PARA_FILE_VERSION = 3;
 export const PARA_FILE_BUDGET: TokenBudget = { limit: 24000, reserved: 2500 };
 const ACTIONS = ['note', 'task', 'distill', 'processed', 'project', 'keep'] as const;
+/** Change id of the `create-note` that creates a missing task overview. */
+export const OVERVIEW_CHANGE_ID = 'task-overview';
 type Action = (typeof ACTIONS)[number];
 const CAPTURE_ACTIONS: ReadonlySet<Action> = new Set(['note', 'task', 'distill', 'processed']);
 const NOTE_ACTIONS: ReadonlySet<Action> = new Set(['project', 'distill', 'keep']);
@@ -97,6 +99,16 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
   const overview = normalizePath(options.taskOverviewPath);
   const overviewExists = (plan: Pick<ContextPlan, 'targets'>): boolean =>
     plan.targets.some((target) => normalizePath(target.path) === overview && !!target.revision);
+  /**
+   * A task overview that does not exist yet (a fresh vault) can be created by the proposal when the context rule
+   * offered its folder for new notes; an excluded folder or a note at the vault root is never offered. An existing
+   * note is never recreated.
+   */
+  const overviewCreatable = (plan: Pick<ContextPlan, 'targets' | 'createFolders'>): boolean => {
+    const folder = overview.includes('/') ? overview.slice(0, overview.lastIndexOf('/')) : '';
+    return !overviewExists(plan) && folder !== '' && overview.endsWith('.md')
+      && plan.createFolders.map(normalizePath).includes(folder) && !options.exists(overview);
+  };
 
   /** One decision per capture, first one wins; shared by `toChanges` and `annotate`. */
   const decisions = (output: ParaOutput, plan: ContextPlan): Array<{ path: string; action: Action; item: ItemOutput }> => {
@@ -128,7 +140,7 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
           'Notes with role "inbox-item" are captures. Notes with role "inbox-note" are plain notes that sit in the inbox. The block "Existing PARA destinations" lists every destination that exists; nothing else exists.',
           'For each capture choose exactly one of "note", "task", "distill" or "processed":',
           '- "note": the capture is reference material or a thought that belongs to a project, area or resource. Give a title and a body for a new note; keep the capture\'s own wording in the body, lightly tidied, without links. Set destination to the folder of one listed destination, or to its note path when several destinations share that folder.',
-          ...(overviewExists(plan)
+          ...(overviewExists(plan) || overviewCreatable(plan)
             ? ['- "task": the capture is something to do. Give the task text as title, one line. Set project to the note path of a listed project when the task clearly belongs to it, otherwise "".']
             : ['- "task" is not available: the vault has no task overview note yet. Choose "note" or leave the capture for later instead.']),
           '- "distill": the capture holds an idea worth turning into permanent cards. Nothing else is needed.',
@@ -175,6 +187,11 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
       const taken = new Set<string>();
       const changes: unknown[] = [];
       let index = 0;
+      // A missing task overview (fresh vault) is created once, by the first task; every task then waits for it.
+      const creatable = overviewCreatable(plan);
+      // The configured path belongs to the overview: a new note with the same name in that folder gets a numbered name.
+      if (creatable) taken.add(overview.toLowerCase());
+      let overviewCreated = false;
       for (const { path, action, item } of decisions(output, plan)) {
         const n = ++index;
         const confidence = readConfidence(item.confidence);
@@ -214,9 +231,20 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
           const project = wantsProject ? findDestination(destinations, item.project, projects) : null;
           // A project that does not exist (or is not a link target) drops the suggestion, like instant suggestions.
           // The capture link comes last: reports take the last link before the change marker as the task's source.
-          // A task overview that does not exist yet cannot take tasks (add-task appends to an existing note).
-          if (!title || !overviewExists(plan) || (wantsProject && !project?.notePath)) continue;
+          // A task needs the overview: an existing note, or a missing one this proposal may create first.
+          if (!title || !(overviewExists(plan) || creatable) || (wantsProject && !project?.notePath)) continue;
           const links = [...(project?.notePath ? [noteLink(project.notePath, project.title)] : []), capture].join(' ');
+          if (creatable && !overviewCreated) {
+            overviewCreated = true;
+            const heading = overview.slice(overview.lastIndexOf('/') + 1).replace(/\.md$/u, '');
+            changes.push({
+              id: OVERVIEW_CHANGE_ID, kind: 'create-note', target: overview, objectId: options.id(), fields: {},
+              body: `# ${heading}\n`, sources: [path], confidence: 'high',
+              reason: options.locale === 'zh-CN'
+                ? '设置中的任务总览笔记还不存在，先新建它，任务再追加到这里。'
+                : 'The task overview note set in Tangrow settings does not exist yet. Create it first, then add the task to it.'
+            });
+          }
           changes.push({ id: `task-${n}`, kind: 'add-task', target: overview, text: `${title} ${links}`, reason, sources: [path], confidence });
           changes.push(receipt(RESULTS_FIELD, 'result', plainLink(overview)));
           changes.push(receipt(TASK_RESULTS_FIELD, 'task-result', plainLink(overview)));

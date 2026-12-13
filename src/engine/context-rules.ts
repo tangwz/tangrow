@@ -111,7 +111,10 @@ export interface ParaFileInput {
   /** Which of `items` are plain notes rather than captures; they are sent with role `inbox-note`. */
   plainNotes?: readonly string[];
   destinations: readonly ParaDestination[];
-  /** `taskOverviewPath` from settings: registered for `add-task`, never sent. */
+  /**
+   * `taskOverviewPath` from settings: registered for `add-task`, never sent. When the note does not exist yet,
+   * its folder is offered for `create-note` instead, so filing can create it first.
+   */
   taskOverviewPath: string;
   /** Titles of notes linked to each project to show. Default 5. */
   memberLimit?: number;
@@ -166,14 +169,20 @@ export async function paraFileContext(input: ParaFileInput, deps: ContextDeps): 
     }
     destinations.push(destination);
   }
+  // A task overview that does not exist yet (a fresh vault) is not a write target: its folder is offered for
+  // creation instead, so the proposal can create the note before adding tasks to it, with the user's review.
+  const overview = normalizePath(input.taskOverviewPath);
+  const overviewFolder = overview.includes('/') ? overview.slice(0, overview.lastIndexOf('/')) : '';
+  const overviewMissing = overview.endsWith('.md') && !folderExclusion(overview, deps.exclusions)
+    && (await deps.loader.load(overview)).content === null;
   const targets: TargetRequest[] = [
-    { path: input.taskOverviewPath, role: 'task-target' },
+    ...(overviewMissing ? [] : [{ path: overview, role: 'task-target' }]),
     ...destinations.flatMap((destination) => destination.notePath ? [{ path: destination.notePath, role: destination.kind }] : [])
   ];
   return selectContext({
     taskId: 'para-file', taskVersion: input.taskVersion,
     allowedChanges: ['create-note', 'add-task', 'set-property', 'mark-processed'],
-    createFolders: destinations.map((destination) => destination.folder),
+    createFolders: [...destinations.map((destination) => destination.folder), ...(overviewMissing && overviewFolder ? [overviewFolder] : [])],
     notes, targets,
     blocks: destinations.length ? [{ id: 'destinations', label: 'Existing PARA destinations', text: destinationCatalogue(destinations, deps, input.memberLimit) }] : []
   }, deps);
