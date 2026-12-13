@@ -131,6 +131,45 @@ test('thinking models get room for reasoning on top of the task budget, and low 
   }
 });
 
+test('official MiniMax endpoints pass the schema in the prompt and use low effort within the task budget', async () => {
+  const cases = [
+    { baseUrl: 'https://API.minimax.cn/v1/', endpoint: 'https://api.minimax.cn/v1', model: 'MiniMax-M3.1-Flash', effort: 'low' },
+    { baseUrl: 'https://api.minimax.io/v1', endpoint: 'https://api.minimax.io/v1', model: 'MiniMax-M4', effort: 'low' },
+    { baseUrl: 'https://api.minimax.cn/v1', endpoint: 'https://api.minimax.cn/v1', model: 'MiniMax-M3', effort: undefined }
+  ];
+  for (const { baseUrl, endpoint, model, effort } of cases) {
+    const stub = stubTransport(completion(JSON.stringify(answer)));
+    const usage: ProviderUsage[] = [];
+    const provider = createProvider({ preset: 'custom', baseUrl, model, apiKey: 'test-key' }, { transport: stub.transport });
+    const result = await provider.generate(request({ maxTokens: 3500, onUsage: (value) => usage.push(value) }));
+
+    assert.deepEqual(result.json, answer);
+    assert.deepEqual(usage, [{ input: 12, output: 7 }]);
+    assert.deepEqual(stub.sent.map((req) => req.url), [`${endpoint}/chat/completions`]);
+    const body = stub.body(0);
+    assert.equal(body.max_tokens, 3500);
+    assert.equal(body.reasoning_effort, effort);
+    assert.equal('response_format' in body, false);
+    const [system, user] = body.messages as GenerateRequest['messages'];
+    assert.equal(system?.role, 'system');
+    assert.match(system?.content ?? '', /^Sort the capture\.\n\nReply with exactly one JSON object/u);
+    assert.ok(system?.content.includes(JSON.stringify(schema)));
+    assert.deepEqual(user, { role: 'user', content: 'Call Ana on Friday' });
+  }
+});
+
+test('a MiniMax model on another custom endpoint keeps the standard request format', async () => {
+  for (const baseUrl of ['https://api.minimax.cn.example.com/v1', 'https://api.minimax.cn:8443/v1', 'https://api.minimax.cn/proxy/v1']) {
+    const { transport, body } = stubTransport(completion(JSON.stringify(answer)));
+    const provider = createProvider({ preset: 'custom', baseUrl, model: 'MiniMax-M3.1-Flash', apiKey: 'test-key' }, { transport });
+    await provider.generate(request());
+
+    assert.equal(body(0).max_tokens, 500);
+    assert.equal('reasoning_effort' in body(0), false);
+    assert.deepEqual(body(0).response_format, { type: 'json_schema', json_schema: { name: 'tangrow_output', strict: true, schema } });
+  }
+});
+
 // Excerpt of a recorded deepseek-v4-pro reply (engine smoke, connect-card): the reasoning used the whole limit.
 const REASONING_ONLY = {
   status: 200,

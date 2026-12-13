@@ -18,14 +18,14 @@ export interface HttpResponse {
 /** Sends one request without throwing on HTTP error statuses. Obsidian's `requestUrl` in the plugin, a stub in tests. */
 export type HttpTransport = (request: HttpRequest) => Promise<HttpResponse>;
 
-export type StructuredOutputMode = 'json_schema' | 'json_object';
+export type StructuredOutputMode = 'json_schema' | 'json_object' | 'json_prompt';
 
 export interface OpenAiCompatibleOptions {
   baseUrl: string;
   apiKey: string;
   model: string;
   transport: HttpTransport;
-  /** Mode to try first. `json_object` skips the `json_schema` attempt for services that only document JSON mode. */
+  /** Use `json_prompt` for services where the schema must be sent as instructions without `response_format`. */
   structuredOutput?: StructuredOutputMode;
   /** OpenAI's current models take `max_completion_tokens`; most compatible services take `max_tokens`. */
   maxTokensField?: 'max_tokens' | 'max_completion_tokens';
@@ -147,7 +147,8 @@ export class OpenAiCompatibleProvider implements Provider {
 
   private async complete(baseUrl: string, req: GenerateRequest): Promise<GenerateResult> {
     const cacheKey = `${baseUrl}\n${this.options.model}`;
-    const mode: StructuredOutputMode = this.options.structuredOutput === 'json_object' || jsonSchemaUnsupported.has(cacheKey) ? 'json_object' : 'json_schema';
+    const preferredMode = this.options.structuredOutput ?? 'json_schema';
+    const mode = preferredMode === 'json_schema' && jsonSchemaUnsupported.has(cacheKey) ? 'json_object' : preferredMode;
     let response = await this.send(baseUrl, req, mode);
     if (mode === 'json_schema' && rejectsJsonSchema(response.status, errorMessage(response.text))) {
       if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
@@ -172,16 +173,17 @@ export class OpenAiCompatibleProvider implements Provider {
   }
 
   private async send(baseUrl: string, req: GenerateRequest, mode: StructuredOutputMode): Promise<HttpResponse> {
-    const system = mode === 'json_object' ? `${req.system}\n\n${jsonObjectInstructions(req.schema)}` : req.system;
+    const system = mode === 'json_schema' ? req.system : `${req.system}\n\n${jsonObjectInstructions(req.schema)}`;
+    const responseFormat = mode === 'json_schema'
+      ? { type: 'json_schema', json_schema: { name: 'tangrow_output', strict: true, schema: req.schema } }
+      : { type: 'json_object' };
     const body = {
       model: this.options.model,
       messages: [{ role: 'system', content: system }, ...req.messages.map(({ role, content }) => ({ role, content }))],
       [this.options.maxTokensField ?? 'max_tokens']: req.maxTokens + (this.options.reasoning?.reserve ?? 0),
       ...(this.options.reasoning?.effort ? { reasoning_effort: this.options.reasoning.effort } : {}),
       stream: false,
-      response_format: mode === 'json_schema'
-        ? { type: 'json_schema', json_schema: { name: 'tangrow_output', strict: true, schema: req.schema } }
-        : { type: 'json_object' }
+      ...(mode === 'json_prompt' ? {} : { response_format: responseFormat })
     };
     const url = `${baseUrl}/chat/completions`;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
