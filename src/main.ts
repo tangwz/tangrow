@@ -2163,14 +2163,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return paths;
   }
   private async createUnique(folder: string, title: string, body: string, fields: Record<string, unknown>,
-    { source, noteSubmission }: { source?: CardSource; noteSubmission?: DraftSubmission } = {}): Promise<TFile> {
+    { source, noteSubmission, avoidNames = [] }: { source?: CardSource; noteSubmission?: DraftSubmission; avoidNames?: readonly string[] } = {}): Promise<TFile> {
     folder = safeFolder(folder);
     title = safeTitle(title);
     await this.ensureFolder(folder);
     let path = `${folder}/${title}.md`;
     let suffix = 2;
     const reserved = fields.tangrow_kind === 'capture' ? this.reservedCapturePaths() : undefined;
-    while (reserved?.has(path) || this.app.vault.getAbstractFileByPath(path)) path = `${folder}/${title} (${suffix++}).md`;
+    const avoided = (candidate: string) => avoidNames.includes(candidate.slice(folder.length + 1, -3).toLowerCase());
+    while (reserved?.has(path) || this.app.vault.getAbstractFileByPath(path) || avoided(path)) path = `${folder}/${title} (${suffix++}).md`;
     if (noteSubmission) {
       noteSubmission.path = path;
       fields.tangrow_submission_id = noteSubmission.id;
@@ -2575,8 +2576,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const area = this.workbenchArea(areaPath);
       const folder = area instanceof TFolder ? area.path : this.settings.areaFolder;
       const link = area instanceof TFile ? newNotePropertyWikiLink(this.app.metadataCache, area, `${folder}/${safeTitle(title)}.md`) : '';
+      // A typed title is still an ordinary member note: as the area's canonical note its `tangrow_status: open` would
+      // become the area's status, and its creation date could count the area as new (PARA 4.1).
       return this.createUnique(folder, title, link, { tangrow_kind: 'note', tangrow_status: 'open', created: dateTime().format('YYYY-MM-DDTHH:mm:ssZ'),
-        ...(link ? { tangrow_area_member: link } : {}) });
+        ...(link ? { tangrow_area_member: link } : {}) }, { avoidNames: filedNoteNamesToAvoid(this.settings, folder) });
     });
     if (!file || !this.alive) return;
     try { await this.openNote(file.path); }

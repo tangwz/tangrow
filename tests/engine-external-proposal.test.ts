@@ -168,6 +168,28 @@ test('an external note under the area root goes into an existing area folder, an
   ]));
 });
 
+test('an external note cannot take a project or area folder\'s canonical note name', async () => {
+  const host = vault();
+  host.contents.set('Areas/Health/Plan.md', file({ tangrow_kind: 'note' }));
+  host.contents.set('Resources/Topic/Source.md', file({ tangrow_kind: 'note' }));
+  const note = { kind: 'create-note', fields: {}, body: 'Filed.' };
+  const result = await intake(host, submission([
+    // Rejected even though none of these files exists yet: the name alone makes a note the entity's canonical note.
+    change('readme', 'Projects/Launch/README.md', note, [CAPTURE]), change('folder-name', 'Projects/Launch/launch.md', note, [CAPTURE]),
+    change('index', 'Projects/Launch/Index.md', note, [CAPTURE]), change('overview', 'Areas/Health/OVERVIEW.md', note, [CAPTURE]),
+    change('area-name', 'Areas/Health/health.md', note, [CAPTURE]),
+    change('numbered', 'Projects/Launch/README (2).md', note, [CAPTURE]), change('longer', 'Areas/Health/Readme notes.md', note, [CAPTURE]),
+    // Deeper folders have no canonical note, and a resource's canonical note carries no status.
+    change('deeper', 'Projects/Launch/Research/README.md', note, [CAPTURE]), change('resource', 'Resources/Topic/README.md', note, [CAPTURE]),
+    change('inbox', 'Inbox/README.md', note, [CAPTURE])
+  ]));
+  assert.deepEqual(result.proposal.changes.map(({ id }) => id), ['numbered', 'longer', 'deeper', 'resource', 'inbox']);
+  assert.deepEqual(new Map(result.proposal.dropped.map(({ id, reason }) => [id, reason])), new Map([
+    ['readme', 'create-outside-folder'], ['folder-name', 'create-outside-folder'], ['index', 'create-outside-folder'],
+    ['overview', 'create-outside-folder'], ['area-name', 'create-outside-folder']
+  ]));
+});
+
 test('a capture is not marked processed when its write was rejected before validation', async () => {
   for (const rejected of [
     change('filed', 'Projects/Launch/Filed.md', { kind: 'create-note', fields: {}, body: 'Kept <!-- tangrow:change:reserved -->' }, [CAPTURE]),

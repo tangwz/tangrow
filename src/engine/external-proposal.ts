@@ -1,5 +1,6 @@
 // Read-only intake. The external file supplies candidate changes, and Tangrow fixes their scope and revisions.
 import { readMarkdownLinkTarget } from '../markdown-links';
+import { canonicalEntityNames } from '../report-metrics';
 import type { Settings } from '../types';
 import { ContextLoader, optedOut, type LoadedNote } from './context';
 import { looksLikeInstructions } from './injection';
@@ -68,6 +69,21 @@ function startsEntity(path: string, scope: ExternalProposalScope, host: IntakeHo
   });
 }
 
+/**
+ * Directly in a project or area folder, a note named like the folder, `README`, `index` or `overview` is that entity's
+ * canonical note (PARA 5.2): it would supply the entity's status, receive report status edits, leave a project's content
+ * list and could date the entity as new. Built-in filing numbers past these names; an external target is the
+ * assistant's exact path, so it is rejected instead. Deeper folders and resources have no such note to take.
+ */
+function takesEntityNote(path: string, scope: ExternalProposalScope): boolean {
+  return [scope.projectFolder, scope.areaFolder].some((folder) => {
+    const root = normalizePath(folder);
+    if (!inside(path, root)) return false;
+    const [first, name, ...rest] = path.slice(root.length + 1).split('/');
+    return !!first && !!name && !rest.length && canonicalEntityNames(`${root}/${first}`).includes(name.slice(0, -3).toLowerCase());
+  });
+}
+
 function excluded(path: string, scope: ExternalProposalScope): boolean {
   return ['Records', scope.supportFolder, scope.archiveFolder, ...scope.reportExcludedFolders, ...scope.aiExcludedFolders]
     .some((folder) => inside(path.toLowerCase(), folder.toLowerCase()));
@@ -122,7 +138,8 @@ function writeScope(change: Change, notes: ReadonlyMap<string, LoadedNote>, scop
       if (!(EXTERNAL_NOTE_KINDS as readonly unknown[]).includes(createdKind)) return 'property-not-allowed';
       const roots = createdKind === 'card' || createdKind === 'hub' ? [scope.cardFolder]
         : [scope.inboxFolder, scope.projectFolder, scope.areaFolder, scope.resourcesFolder];
-      if (!roots.some((folder) => inside(change.target, folder)) || startsEntity(change.target, scope, host)) return 'create-outside-folder';
+      if (!roots.some((folder) => inside(change.target, folder)) || startsEntity(change.target, scope, host)
+        || takesEntityNote(change.target, scope)) return 'create-outside-folder';
       if (Object.entries(change.fields).some(([key, value]) => key !== 'tangrow_kind'
         && !propertyAllowed(key, value, false, createdKind, change, notes, host))) return 'property-not-allowed';
       return null;
