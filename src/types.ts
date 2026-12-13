@@ -80,6 +80,12 @@ export interface Settings extends ReportPreferences {
   aiApiKey: string;
   /** Keys for other services, used only when the host has no secret storage. */
   aiProviderKeys: Partial<Record<Exclude<ProviderPresetId, 'anthropic'>, string>>;
+  /** flomo personal token, used only when the host has no secret storage (docs/FLOMO.md). */
+  flomoToken: string;
+  /** `YYYY-MM-DD`: memos created earlier are not synced. Set to the day a token is first saved. */
+  flomoStartDate: string;
+  /** Sync from flomo on startup and every 30 minutes while a token is saved. */
+  flomoAutoSync: boolean;
 }
 export const DEFAULT_SETTINGS: Settings = {
   language: 'zh-CN',
@@ -121,6 +127,9 @@ export const DEFAULT_SETTINGS: Settings = {
   externalCapture: false,
   aiApiKey: '',
   aiProviderKeys: {},
+  flomoToken: '',
+  flomoStartDate: '',
+  flomoAutoSync: true,
   reportExcludedFolders: [],
   trackEditingActivity: true,
   activityGoalMinutes: 60

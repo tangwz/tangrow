@@ -21,6 +21,7 @@ import { editTaskLine, type TaskEdit, type TaskEditResult, type TaskLineRef } fr
 import { buildTagTree, type TagNode } from './tag-index';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
 import { CapturePanel } from './capture-panel';
+import { FLOMO_AUTO_SYNC_MS, FLOMO_SECRET_ID, FlomoClient, addDays as addFlomoDays, emptyFlomoState, flomoFileExtension, flomoFileName, isFlomoDay, readFlomoState, runFlomoSync, splitFrontmatter, type FlomoFile, type FlomoMemo, type FlomoReport, type FlomoState, type FlomoSyncHost, type FlomoVaultNote, type HttpPost } from './flomo';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
 import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, captureProjectNoteFolder, filedNoteNamesToAvoid, processCapturedNote } from './capture-processing';
@@ -134,7 +135,7 @@ interface PreparedRun {
 
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
 
-interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; captureUriIds: CaptureUriId[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[]; tasksSince?: string; tagPreferences?: TagPreferences; taskViewState?: TaskViewState; engine: EngineRuns }
+interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; captureUriIds: CaptureUriId[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[]; tasksSince?: string; tagPreferences?: TagPreferences; taskViewState?: TaskViewState; engine: EngineRuns; flomo?: FlomoState }
 interface PersistenceCoordinator { owner?: symbol; tail: Promise<void> }
 type WorkbenchCards = Awaited<ReturnType<SidebarHost['loadWorkbenchCards']>>;
 const PERSISTENCE_COORDINATOR = Symbol.for('tangrow.persistence-coordinator');
@@ -202,6 +203,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private recoverySaves = new Map<StoredRecoveryDraft, Promise<void>>();
   /** External capture request IDs from the last 7 days; never their text. */
   private captureUriIds: CaptureUriId[] = [];
+  private flomo: FlomoState = emptyFlomoState();
+  private flomoRun: Promise<FlomoReport | null> | null = null;
   private readonly captureUriRate = new CaptureRateLimiter();
   private recentOpened: string[] = [];
   private listeners = new Set<() => void>();
@@ -343,6 +346,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.submissions = readDraftSubmissions(stored?.submissions);
     this.recoveryDrafts = readRecoveryDrafts(stored?.recoveryDrafts);
     this.captureUriIds = readCaptureUriIds(stored?.captureUriIds, Date.now());
+    this.flomo = readFlomoState(stored?.flomo);
     const hasHistory = stored !== null && Object.hasOwn(stored, 'recentOpened');
     this.recentOpened = normalizeRecentOpened(hasHistory ? stored.recentOpened : this.app.workspace.getLastOpenFiles(), (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile);
     // A first run records today on its next ordinary save; loading alone never rewrites stored data.
@@ -503,6 +507,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!this.onboardingCompleted) this.openOnboarding(true);
       else if (this.settings.autoOpen) void this.openSidebar().catch((error) => new Notice(this.error(error)));
       this.prepareTodaysReview();
+      this.scheduleFlomoSync();
     });
   }
 
@@ -604,7 +609,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
 
   private registerCommands(): void {
     if (this.commandsRegistered) {
-      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-tasks', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'export-agent-contract', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan', 'engine-wiki-compile', 'engine-wiki-pause', 'engine-dev-echo']) this.removeCommand(id);
+      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-tasks', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'export-agent-contract', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan', 'engine-wiki-compile', 'engine-wiki-pause', 'engine-dev-echo', 'flomo-sync']) this.removeCommand(id);
     }
     this.registerAccessCommand({ id: 'open-companion', name: this.t('Open companion'), callback: () => { void this.openSidebar({ reveal: true }).catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'quick-add', name: this.t('Quick add'), callback: () => this.openQuickAdd() });
@@ -640,6 +645,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!checking) void this.action('toggle-pin').catch((error) => new Notice(this.error(error)));
       return true;
     } });
+    this.registerAccessCommand({ id: 'flomo-sync', name: this.t('Sync from flomo'), callback: () => { void this.syncFlomo().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'open-engine-review', name: this.t('Open proposals to confirm'), callback: () => { void this.openEngineReview().catch((error) => new Notice(this.error(error))); } });
     this.addCommand({ id: 'export-agent-contract', name: this.t('Export collaboration contract'), callback: () => {
       void this.exportAgentContract().then((path) => new Notice(this.t('Collaboration contract exported to {path}.', { path })))
@@ -955,7 +961,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return app[PERSISTENCE_COORDINATOR] ??= { tail: Promise.resolve() };
   }
   private persistenceSnapshot(): SavedData {
-    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()], tasksSince: this.tasksSince, tagPreferences: this.tagPrefs, taskViewState: this.taskViewPrefs, engine: this.engine.toJSON() });
+    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()], tasksSince: this.tasksSince, tagPreferences: this.tagPrefs, taskViewState: this.taskViewPrefs, engine: this.engine.toJSON(), flomo: this.flomo });
   }
   /** Persists engine records; rejects unless this instance actually wrote them, so no file is touched unrecorded. */
   private async persistEngine(): Promise<void> {
@@ -2790,6 +2796,184 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.notify();
     });
   }
+  // ── flomo sync (docs/FLOMO.md) ──
+  private flomoToken(): string {
+    try { return this.secrets()?.getSecret(FLOMO_SECRET_ID)?.trim() || this.settings.flomoToken; }
+    catch { return this.settings.flomoToken; }
+  }
+  hasFlomoToken(): boolean { return Boolean(this.flomoToken()); }
+  /** Secret storage protects the token only when no plaintext fallback remains in data.json. */
+  flomoTokenProtected(): boolean { return this.secrets() !== null && !this.settings.flomoToken; }
+  /** Saves or, with an empty value, removes the token. The first token sets the day syncing starts from. */
+  async setFlomoToken(value: string): Promise<void> {
+    const token = value.trim();
+    if (token.length > 400 || /\s/.test(token)) throw new Error('This does not look like a flomo token.');
+    await this.exclusive(async () => {
+      // Removing a credential is always allowed, also after the trial ends.
+      if (token && !this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+      const secrets = this.secrets();
+      if (secrets) secrets.setSecret(FLOMO_SECRET_ID, token);
+      const previous = this.settings;
+      const next = { ...previous, flomoToken: secrets ? '' : token, flomoStartDate: previous.flomoStartDate || (token ? dayKey() : '') };
+      if (JSON.stringify(next) !== JSON.stringify(previous)) {
+        this.settings = next;
+        try { await this.persist(); }
+        catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
+      }
+      this.notify();
+    });
+  }
+  async updateFlomoSettings(patch: { flomoStartDate?: string; flomoAutoSync?: boolean }): Promise<void> {
+    if (patch.flomoStartDate !== undefined && !isFlomoDay(patch.flomoStartDate)) throw new Error('Enter a date as YYYY-MM-DD.');
+    await this.exclusive(async () => {
+      if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+      const previous = this.settings;
+      const next = { ...previous, flomoStartDate: patch.flomoStartDate ?? previous.flomoStartDate, flomoAutoSync: patch.flomoAutoSync ?? previous.flomoAutoSync };
+      if (JSON.stringify(next) === JSON.stringify(previous)) return;
+      this.settings = next;
+      try { await this.persist(); }
+      catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
+      this.notify();
+    });
+  }
+  /** The last finished sync, for the settings page. */
+  flomoReport(): FlomoReport | null { return this.flomo.last; }
+  flomoSyncing(): boolean { return this.flomoRun !== null; }
+  private readonly flomoPost: HttpPost = async (url, headers, body) => {
+    const response = await requestUrl({ url, method: 'POST', headers, body, throw: false });
+    return { status: response.status, headers: response.headers ?? {}, text: response.text };
+  };
+  async testFlomoConnection(): Promise<void> {
+    const token = this.flomoToken();
+    if (!token) throw new Error('Save a flomo token first.');
+    await new FlomoClient(token, this.flomoPost).check();
+  }
+  /** One sync pass; manual runs report problems, automatic ones only record them for the settings page. */
+  async syncFlomo(mode: 'incremental' | 'full' = 'incremental', manual = true): Promise<FlomoReport | null> {
+    if (this.flomoRun) {
+      if (manual) new Notice(this.t('A flomo sync is already running.'));
+      return this.flomoRun;
+    }
+    const token = this.flomoToken();
+    if (!token) {
+      if (manual) throw new Error('Save a flomo token in Settings → Tangrow → flomo sync first.');
+      return null;
+    }
+    if (!this.access.canUse()) {
+      if (manual) this.requireAccess();
+      return null;
+    }
+    const run = runFlomoSync(new FlomoClient(token, this.flomoPost), this.flomoHost(), this.flomo, {
+      mode, startDate: this.settings.flomoStartDate || dayKey(), endDate: addFlomoDays(dayKey(), 1), now: Date.now,
+      labels: {
+        open: this.t('Open in flomo'),
+        missingAttachments: this.t('Some flomo attachments could not be downloaded.'),
+        truncated: this.t('flomo returned only part of this memo because it is very long.')
+      }
+    }).then((report) => report, (error: unknown) => {
+      if (manual) throw error;
+      console.warn('Tangrow flomo sync failed', error);
+      return null;
+    });
+    this.flomoRun = run;
+    this.notify();
+    try {
+      const report = await run;
+      if (!report || !this.alive) return report;
+      const written = report.created + report.updated;
+      if (manual || written) new Notice(this.flomoSummary(report));
+      if (report.overflowDays.length) new Notice(this.t('Some days have more than 50 flomo memos, and only 50 were synced for each: {days}.', { days: report.overflowDays.join(', ') }), 10000);
+      return report;
+    } finally {
+      this.flomoRun = null;
+      this.notify();
+    }
+  }
+  flomoSummary(report: FlomoReport): string {
+    const parts = [this.t('flomo: {created} new, {updated} updated', { created: report.created, updated: report.updated })];
+    if (report.changed) parts.push(this.t('{count} edited in both places, marked only', { count: report.changed }));
+    if (report.deleted) parts.push(this.t('{count} deleted in flomo, marked only', { count: report.deleted }));
+    if (report.pending) parts.push(this.t('{count} waiting for the next sync', { count: report.pending }));
+    if (report.error) parts.push(this.error(new Error(report.error)));
+    return parts.join(this.settings.language === 'zh-CN' ? '；' : '; ');
+  }
+  private scheduleFlomoSync(): void {
+    const auto = (): void => {
+      if (this.alive && this.settings.flomoAutoSync && this.hasFlomoToken() && this.access.canUse()) void this.syncFlomo('incremental', false);
+    };
+    this.registerInterval(window.setInterval(auto, FLOMO_AUTO_SYNC_MS));
+    // Startup is busy indexing; the first sync waits a little.
+    const timer = window.setTimeout(auto, 15_000);
+    this.register(() => window.clearTimeout(timer));
+  }
+  private flomoHost(): FlomoSyncHost {
+    const vault = this.app.vault;
+    const fileAt = (path: string): TFile => {
+      const file = vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile)) throw new Error('This file or folder no longer exists.');
+      return file;
+    };
+    return {
+      notes: () => {
+        const notes = new Map<string, FlomoVaultNote[]>();
+        for (const file of vault.getMarkdownFiles()) {
+          const fields = this.app.metadataCache.getFileCache(file)?.frontmatter;
+          const id = fields?.tangrow_flomo_id;
+          if (typeof id === 'string') notes.set(id, [...notes.get(id) ?? [], { path: file.path, fields: { ...fields } }]);
+        }
+        return notes;
+      },
+      read: (path) => vault.read(fileAt(path)),
+      create: (memo, body) => this.exclusive(async () => {
+        const time = dateTime(memo.createdAt);
+        const title = this.t('Capture {date}', { date: time.format('YYYY-MM-DD HHmmss') });
+        const file = await this.createUnique(this.settings.inboxFolder, title, body, {
+          tangrow_kind: 'capture', created: time.format('YYYY-MM-DDTHH:mm:ssZ'), tangrow_flomo_id: memo.id, tangrow_flomo_updated: memo.updatedAt
+        });
+        return file.path;
+      }),
+      rewrite: (path, expected, next, updatedAt) => this.exclusive(async () => {
+        const file = fileAt(path);
+        await vault.process(file, (content) => {
+          const parts = splitFrontmatter(content);
+          if (parts.tail !== expected) throw new Error('A note changed while syncing from flomo and was left as it is. Sync again.');
+          return parts.head + next;
+        });
+        await this.app.fileManager.processFrontMatter(file, (fields: Record<string, unknown>) => {
+          fields.tangrow_flomo_updated = updatedAt;
+          delete fields.tangrow_flomo_changed;
+        });
+      }),
+      mark: (path, fields) => this.exclusive(() => this.app.fileManager.processFrontMatter(fileAt(path), (current: Record<string, unknown>) => { Object.assign(current, fields); })),
+      download: (memo, file, index) => this.downloadFlomoFile(memo, file, index),
+      save: async (state) => {
+        this.flomo = state;
+        await this.persist();
+      }
+    };
+  }
+  private async downloadFlomoFile(memo: FlomoMemo, file: FlomoFile, index: number): Promise<string> {
+    const existing = (extension: string | null): TFile | null =>
+      extension ? this.app.metadataCache.getFirstLinkpathDest(flomoFileName(memo, index, extension), '') : null;
+    const known = existing(flomoFileExtension(file));
+    if (known) return known.path;
+    // Signed addresses expire soon, so the file is saved now; no token is sent with it.
+    const response = await requestUrl({ url: file.url, method: 'GET', throw: false });
+    if (response.status < 200 || response.status >= 300) throw new Error(`HTTP ${response.status}`);
+    const contentType = Object.entries(response.headers ?? {}).find(([key]) => key.toLowerCase() === 'content-type')?.[1] ?? '';
+    const extension = flomoFileExtension(file, contentType) ?? 'bin';
+    const saved = existing(extension);
+    if (saved) return saved.path;
+    return this.exclusive(async () => {
+      const name = flomoFileName(memo, index, extension);
+      const path = await this.app.fileManager.getAvailablePathForAttachment(name, `${safeFolder(this.settings.inboxFolder)}/flomo.md`);
+      const folder = path.split('/').slice(0, -1).join('/');
+      if (folder) await this.ensureFolder(folder);
+      await this.app.vault.createBinary(path, response.arrayBuffer);
+      return path;
+    });
+  }
+
   /** A saved choice may come from a different build or platform. */
   aiAgent(connection = this.settings.aiConnection): AgentId | null {
     return connection !== 'api' && this.localAgentIds.includes(connection) ? connection : null;

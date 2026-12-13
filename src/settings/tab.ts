@@ -186,6 +186,7 @@ export class TangrowSettings extends PluginSettingTab {
       case 'sidebar': return t(settings.knowledgeEnabled ? 'Knowledge on' : 'Knowledge off');
       case 'ai': return t(settings.aiEnabled ? 'Suggestions on' : 'Suggestions off');
       case 'reports': return t(settings.trackEditingActivity ? 'Activity on' : 'Activity off');
+      case 'flomo': return t(!this.host.hasFlomoToken() ? 'Not connected' : settings.flomoAutoSync ? 'Auto sync on' : 'Manual sync');
       default: return '';
     }
   }

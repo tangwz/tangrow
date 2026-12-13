@@ -2,6 +2,7 @@ import { readAiModel } from './ai';
 import { validateEndpoint } from './engine/providers/openai-compatible';
 import { AGENT_IDS, isAgentId } from './engine/providers/agent-ids';
 import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, readProviderModel } from './engine/providers/presets';
+import { isFlomoDay } from './flomo';
 import { DEFAULT_SETTINGS, type FocusSession, type Settings } from './types';
 
 export function safeFolder(value: string): string {
@@ -97,6 +98,9 @@ export function readSettings(value: unknown): Settings {
   // Missing on first run: follow the interface language once. A saved value is kept when the language changes.
   result.laterTag = readLaterTag(raw.laterTag) ?? (result.language === 'en' ? 'later' : '以后');
   if (typeof raw.externalCapture === 'boolean') result.externalCapture = raw.externalCapture;
+  if (typeof raw.flomoToken === 'string' && raw.flomoToken.length <= 400) result.flomoToken = raw.flomoToken.trim();
+  if (isFlomoDay(raw.flomoStartDate)) result.flomoStartDate = raw.flomoStartDate;
+  if (typeof raw.flomoAutoSync === 'boolean') result.flomoAutoSync = raw.flomoAutoSync;
   if (typeof raw.engineTrustedRuns === 'boolean') result.engineTrustedRuns = raw.engineTrustedRuns;
   if (Array.isArray(raw.enginePreviewedTasks)) {
     result.enginePreviewedTasks = [...new Set(raw.enginePreviewedTasks.filter((id): id is string => typeof id === 'string' && /^[a-z][a-z0-9-]{0,40}$/u.test(id)))].slice(0, 20);

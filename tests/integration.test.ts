@@ -61,6 +61,8 @@ interface TestPlugin extends MockPlugin {
   updateFolderSetting(key: FolderSettingKey, path: string): Promise<void>;
   setLanguage(language: Locale, options?: { localizeManagedFiles?: boolean }): Promise<void>;
   updateOrganizingPreferences(patch: { showComingSoon?: boolean; prepareDailyReview?: boolean }): Promise<void>;
+  setFlomoToken(value: string): Promise<void>;
+  hasFlomoToken(): boolean;
   loadScratch(): string;
   saveScratch(value: string): void;
   loadWritingDraft(): WritingDraft;
@@ -4615,7 +4617,7 @@ test('every registered command and editor menu item has a purchase-scope classif
       'quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'quick-capture', 'open-capture-window',
       'open-immersive-capture', 'open-assistant', 'open-report', 'pin-note', 'setup-bases', 'migrate-companion-folder',
       'open-daily-note', 'open-weekly-note', 'open-monthly-note', 'open-quarterly-note', 'open-yearly-note',
-      'engine-dev-echo', 'engine-wiki-compile'
+      'engine-dev-echo', 'engine-wiki-compile', 'flomo-sync'
     ];
     // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
     // Organizing commands are restricted too, and listed only while AI features are on.
@@ -5701,4 +5703,15 @@ test('an external capture interrupted after its receipt is recovered on restart 
     assert.equal(captureFiles(app).length, 1);
     restarted.onunload();
   });
+});
+
+test('a saved flomo token can always be removed, but a new one needs access', async () => {
+  const { plugin } = createPlugin();
+  await plugin.setFlomoToken('flomo-test-token');
+  assert.equal(plugin.hasFlomoToken(), true);
+  Object.assign(plugin.access, { canUse: () => false });
+  await assert.rejects(plugin.setFlomoToken('another-test-token'), /Activate Tangrow/);
+  await plugin.setFlomoToken('');
+  assert.equal(plugin.hasFlomoToken(), false);
+  assert.equal((plugin.savedData as { settings: Settings }).settings.flomoToken, '');
 });
