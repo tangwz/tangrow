@@ -1,7 +1,7 @@
 // Creates the Provider for the service chosen in settings.
 import type { AgentConfig } from './agent-ids';
 import { AnthropicProvider } from './anthropic';
-import { OpenAiCompatibleProvider, validateEndpoint, type HttpTransport } from './openai-compatible';
+import { OpenAiCompatibleProvider, validateEndpoint, type HttpTransport, type OpenAiCompatibleOptions } from './openai-compatible';
 import { PROVIDER_PRESETS, type ProviderPresetId } from './presets';
 import { ProviderError, type Provider } from './types';
 
@@ -42,13 +42,20 @@ export function createProvider(config: ConnectionConfig, deps: ProviderDependenc
   if (preset.adapter === 'anthropic') {
     return new AnthropicProvider({ apiKey: config.apiKey, model: config.model, ...(config.effort ? { effort: config.effort } : {}) });
   }
+  const endpoint = validateEndpoint(baseUrl);
+  const model = config.model.trim();
+  const miniMax = config.preset === 'custom' && (endpoint === 'https://api.minimax.cn/v1' || endpoint === 'https://api.minimax.io/v1');
+  let reasoning: OpenAiCompatibleOptions['reasoning'];
+  if (miniMax && (model === 'MiniMax-M3.1-Flash' || model === 'MiniMax-M4')) {
+    reasoning = { reserve: 0, effort: 'low' };
+  } else if (preset.reasoning && preset.models.includes(model)) {
+    // Presets reserve extra tokens only for listed models with a known output limit.
+    reasoning = { reserve: preset.reasoning.reserve, effort: preset.reasoning.lowEffortModels.includes(model) ? 'low' : undefined };
+  }
   return new OpenAiCompatibleProvider({
-    baseUrl: validateEndpoint(baseUrl), apiKey: config.apiKey, model: config.model, transport: deps.transport,
-    structuredOutput: preset.structuredOutput, maxTokensField: preset.maxTokensField,
-    // Only listed models are known to think and to allow the larger limit; a typed-in model ID (for example an
-    // older model with a 16K output cap) keeps the plain task budget.
-    ...(preset.reasoning && preset.models.includes(config.model.trim()) ? { reasoning: {
-      reserve: preset.reasoning.reserve, ...(preset.reasoning.lowEffortModels.includes(config.model.trim()) ? { effort: 'low' as const } : {})
-    } } : {})
+    baseUrl: endpoint, apiKey: config.apiKey, model: config.model, transport: deps.transport,
+    // MiniMax can return HTTP 200 while ignoring response_format. Include the schema in the prompt.
+    structuredOutput: miniMax ? 'json_prompt' : preset.structuredOutput,
+    maxTokensField: preset.maxTokensField, reasoning
   });
 }
