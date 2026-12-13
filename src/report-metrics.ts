@@ -168,9 +168,13 @@ function validCreated(value: number, now: number): number | null {
   return Number.isFinite(value) && value >= 0 && value <= now && !Number.isNaN(new Date(value).getTime()) ? value : null;
 }
 
+/** Lowercased note names that make a note directly in `folder` its canonical entity note, in priority order. */
+export function canonicalEntityNames(folder: string): string[] {
+  return [folder.split('/').at(-1)?.toLowerCase() ?? '', 'readme', 'index', 'overview'];
+}
+
 export function canonicalEntityNotes<T extends MetricNote>(records: readonly T[], folder: string): T[] {
-  const name = folder.split('/').at(-1)?.toLowerCase() ?? '';
-  const names = [name, 'readme', 'index', 'overview'];
+  const names = canonicalEntityNames(folder);
   return records.filter((record) => {
     const slash = record.path.lastIndexOf('/');
     return record.path.slice(0, slash) === folder && record.path.toLowerCase().endsWith('.md') && names.includes(record.path.slice(slash + 1, -3).toLowerCase());

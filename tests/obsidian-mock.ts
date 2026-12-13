@@ -56,7 +56,16 @@ export function stringifyYaml(value: Record<string, unknown>): string {
   return Object.entries(value).map(([key, item]) => `${key}: ${JSON.stringify(item)}\n`).join('');
 }
 
+export { parseBlockYaml } from './yaml-block';
+
+/** Generated Base tests switch to parseBlockYaml; frontmatter fixtures are written for the flat reader. */
+export const yamlBehavior: { parse(content: string): Record<string, unknown> } = { parse: parseFlatYaml };
+
 export function parseYaml(content: string): Record<string, unknown> {
+  return yamlBehavior.parse(content);
+}
+
+function parseFlatYaml(content: string): Record<string, unknown> {
   const parsed: Record<string, unknown> = {};
   for (const line of content.split('\n')) {
     const match = /^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$/.exec(line);
@@ -301,7 +310,7 @@ export function createMockApp() {
         const task = /^\s*(?:[-*+]|\d+[.)])\s+\[([^\]])\]/.exec(line)?.[1];
         return task === undefined ? [] : [{ task, position: { start: { line: index } } }];
       });
-      return { frontmatter: frontmatter ? parseYaml(frontmatter) : undefined, listItems };
+      return { frontmatter: frontmatter ? parseFlatYaml(frontmatter) : undefined, listItems };
     },
     on: cacheEvents.on,
     trigger: cacheEvents.trigger
@@ -312,7 +321,7 @@ export function createMockApp() {
     processFrontMatter: async (file: TFile, update: (fields: Record<string, unknown>) => void): Promise<void> => {
       await vault.process(file, (content) => {
         const info = getFrontMatterInfo(content);
-        const fields = info.exists ? parseYaml(info.frontmatter) : {};
+        const fields = info.exists ? parseFlatYaml(info.frontmatter) : {};
         update(fields);
         return `---\n${stringifyYaml(fields)}---\n${info.exists ? content.slice(info.contentStart) : content}`;
       });

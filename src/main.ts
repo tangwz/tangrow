@@ -1,5 +1,5 @@
 import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
-import { baseDefinitions, setupReadme, managedFileTranslations } from './bases';
+import { baseDefinitions, setupReadme, managedFileTranslations, matchingGeneratedVersion, upgradedBaseContent } from './bases';
 import { Platform, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
@@ -70,7 +70,6 @@ import { JOURNAL_PERIODS, JOURNAL_LABELS, defaultJournal, journalFormat, journal
 import { ImmersiveCapture, NoteImmersion } from './immersive';
 import { normalizeRecentOpened, recordRecentOpened, renameRecentOpened, removeRecentOpened } from './recent-opened';
 import { stampHeadingDate } from './note-tools';
-import { matchesGeneratedContent } from './managed-files';
 import { hasValidSupportFolder, portableCollisionKey, SupportFolderConflictError, validateFolderSettings, type FolderSettingKey } from './folders';
 import { moveSupportFolder } from './support-migration';
 import { addEditingActivity, createActivityState, normalizeActivityState, summarizeActivity, type EditingActivityState } from './activity';
@@ -82,7 +81,7 @@ import { isStandaloneAreaMember, resolveParaPropertyPath, workbenchPathIncluded 
 import { buildWorkbenchPara, hasProjectMetadataValue, projectMetadataOwner, readProjectType, type ProjectNoteProperty, type WorkbenchArea,
   type WorkbenchLinkCandidate, type WorkbenchParaData, type WorkbenchProject, type WorkbenchProjectRecord, type WorkbenchProjectTaskSource,
   type WorkbenchProjectType } from './project-workbench-data';
-import { canonicalEntityNotes, reportStatusSource } from './report-metrics';
+import { canonicalEntityNames, canonicalEntityNotes, reportStatusSource } from './report-metrics';
 import { writeReportStatus } from './report-editing';
 import { buildCardReport, buildWorkbenchCards, type CardFilter } from './card-report-data';
 import { readCardReviewQueue, type CardReviewQueue } from './card-review';
@@ -679,11 +678,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     for (const change of managedFileTranslations(this.settings, previousLanguage)) {
       const file = this.app.vault.getAbstractFileByPath(`${this.settings.supportFolder}/${change.filename}`);
       if (!(file instanceof TFile) || change.previous === change.next) continue;
-      if (!matchesGeneratedContent(change.filename, await this.app.vault.cachedRead(file), change.previous, parseYaml)) continue;
+      // An untouched earlier release is generated output too; it moves straight to the current version.
+      const known = [change.previous, ...change.legacy];
+      if (matchingGeneratedVersion(change.filename, await this.app.vault.cachedRead(file), known, parseYaml) === undefined) continue;
       if (!this.alive) break;
       await this.app.vault.process(file, (content) => {
         if (!this.alive) return content;
-        if (!matchesGeneratedContent(change.filename, content, change.previous, parseYaml)) return content;
+        if (matchingGeneratedVersion(change.filename, content, known, parseYaml) === undefined) return content;
         updated++;
         return change.next;
       });
@@ -2220,11 +2221,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const folder = projectFolder instanceof TFolder ? projectFolder.path : safeFolder(this.settings.inboxFolder);
       // Beside the project note, a case or Unicode variant of its name is the same file on common desktop disks.
       const siblings = projectFolder instanceof TFolder ? new Set(projectFolder.children.map((child) => portableCollisionKey(child.path))) : undefined;
+      // A manuscript named like the project's canonical note would be read as the project note and leave its content list.
+      const canonical = projectFolder instanceof TFolder ? canonicalEntityNames(projectFolder.path) : [];
       title = safeTitle(title);
       let path = `${folder}/${title}.md`;
       let suffix = 2;
       const reserved = kind === 'capture' ? this.reservedCapturePaths() : undefined;
-      while (reserved?.has(path) || this.app.vault.getAbstractFileByPath(path) || siblings?.has(portableCollisionKey(path))) path = `${folder}/${title} (${suffix++}).md`;
+      const taken = (candidate: string) => reserved?.has(candidate) || this.app.vault.getAbstractFileByPath(candidate)
+        || siblings?.has(portableCollisionKey(candidate)) || canonical.includes(candidate.slice(folder.length + 1, -3).toLowerCase());
+      while (taken(path)) path = `${folder}/${title} (${suffix++}).md`;
       if (project) submission.project = project;
       submission.path = path;
     }
@@ -2264,9 +2269,37 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       validateFolderSettings(this.settings);
       await this.ensureFolder(this.settings.supportFolder);
       const created = await this.createMissingBases(this.settings);
+      const upgraded = await this.upgradeGeneratedBases();
       this.notify();
-      new Notice(this.t('Tangrow: created {count} Bases. Existing files were preserved.', { count: created }));
+      new Notice(upgraded
+        ? this.t('Tangrow: created {created} Bases and updated {updated} unmodified Bases to the current version. Customized Bases were left unchanged.', { created, updated: upgraded })
+        : this.t('Tangrow: created {count} Bases. Existing files were preserved.', { count: created }));
     });
+  }
+  /**
+   * Replaces Bases that still match an earlier generated version with the current one.
+   * Runs only from setup and openBase, never on load: a startup write could race sync and
+   * overwrite a customization another device made, and writing waits for a valid companion folder.
+   * The match is checked again inside Vault.process, so repeated or concurrent runs write the same bytes once.
+   */
+  private async upgradeGeneratedBases(ids?: readonly BaseId[]): Promise<number> {
+    const settings = this.settings;
+    if (!this.alive || !hasValidSupportFolder(settings)) return 0;
+    let upgraded = 0;
+    for (const definition of baseDefinitions(settings)) {
+      if (!definition.legacyContents.length || (ids && !ids.includes(definition.id))) continue;
+      const file = this.app.vault.getAbstractFileByPath(`${settings.supportFolder}/${definition.filename}`);
+      if (!(file instanceof TFile) || file.extension !== 'base') continue;
+      if (upgradedBaseContent(definition, await this.app.vault.cachedRead(file), parseYaml) === undefined) continue;
+      if (!this.alive) break;
+      await this.app.vault.process(file, (content) => {
+        const next = this.alive ? upgradedBaseContent(definition, content, parseYaml) : undefined;
+        if (next === undefined) return content;
+        upgraded++;
+        return next;
+      });
+    }
+    return upgraded;
   }
   private async createMissingBases(settings: Settings): Promise<number> {
     let created = 0;
@@ -2285,6 +2318,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!definition) throw new Error('Unknown Base.');
     const path = `${this.settings.supportFolder}/${definition.filename}`;
     if (!this.app.vault.getAbstractFileByPath(path)) await this.setup();
+    else {
+      // A failed upgrade still opens the Base as it is.
+      try { await this.exclusive(() => this.upgradeGeneratedBases([id])); }
+      catch (error) { new Notice(this.error(error)); }
+    }
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile) || file.extension !== 'base') throw new Error('The Base path is occupied by another file.');
     await this.app.workspace.getLeaf('tab').openFile(file);
