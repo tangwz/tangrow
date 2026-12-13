@@ -16,19 +16,27 @@ function memo(id: string, created: string, extra: Partial<FlomoMemo> = {}): Flom
 /** flomo as seen through the two read tools; search filters by creation day. */
 function fakeFlomo(all: FlomoMemo[]) {
   const calls: Array<{ tool: string; args: unknown }> = [];
+  /** Ids flomo leaves out of every fetch by id, as if too long or unreadable. */
+  const unreadable = new Set<string>();
   return {
     calls,
     memos: all,
+    unreadable,
     async search(start: string, end: string) {
       calls.push({ tool: 'search', args: [start, end] });
-      return all.filter((entry) => entry.createdAt.slice(0, 10) >= start && entry.createdAt.slice(0, 10) <= end)
+      const memos = all.filter((entry) => entry.createdAt.slice(0, 10) >= start && entry.createdAt.slice(0, 10) <= end)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, FLOMO_SEARCH_LIMIT)
         .map((entry) => entry.content.length > 20 ? { ...entry, content: entry.content.slice(0, 20), truncated: true } : entry);
+      return { memos, full: memos.length >= FLOMO_SEARCH_LIMIT };
     },
     async batchGet(ids: readonly string[]) {
       calls.push({ tool: 'batch', args: ids });
-      const memos = all.filter((entry) => ids.includes(entry.id));
-      return { memos, missing: ids.filter((id) => !memos.some((entry) => entry.id === id)) };
+      const memos = all.filter((entry) => ids.includes(entry.id) && !unreadable.has(entry.id));
+      return {
+        memos,
+        missing: ids.filter((id) => !memos.some((entry) => entry.id === id) && !unreadable.has(id)),
+        omitted: ids.filter((id) => unreadable.has(id))
+      };
     }
   };
 }
@@ -169,7 +177,9 @@ test('an edit in flomo replaces an untouched note and only marks an edited or pr
   assert.equal(vault.fields.get(pathB)?.tangrow_flomo_changed, '2026-12-10T09:00:00+08:00');
   assert.equal(vault.fields.get('00-Inbox/Capture c.md')?.tangrow_flomo_changed, '2026-12-10T09:00:00+08:00');
   const quiet = await runFlomoSync(flomo, vault, state, options());
-  assert.equal(quiet.updated + quiet.changed, 2, 'marked notes stay marked without rewriting');
+  // Already marked at this version: neither rewritten nor counted again.
+  assert.equal(quiet.updated + quiet.changed, 0);
+  assert.match(vault.files.get(pathB)!, /my own thought/);
   assert.match(vault.files.get('00-Inbox/Capture a.md')!, /edited a/);
 });
 
@@ -281,7 +291,7 @@ test('the client sends the bearer token, keeps the session and calls only read t
   });
   const client = new FlomoClient('tok', post, async () => {});
   await client.check();
-  assert.equal((await client.search('2026-06-29', '2026-06-29')).length, 1);
+  assert.equal((await client.search('2026-06-29', '2026-06-29')).memos.length, 1);
   const batch = await client.batchGet(['a', 'b', 'gone']);
   assert.deepEqual(batch.memos.map((entry) => entry.id).sort(), ['a', 'b']);
   assert.deepEqual(batch.missing, ['gone']);
@@ -349,7 +359,7 @@ test('a full check does not mark a memo deleted when flomo only left it out for 
   const vault = fakeVault();
   const state = emptyFlomoState();
   await runFlomoSync(flomo, vault, state, options());
-  const reader = { search: async () => [], batchGet: async () => ({ memos: [], missing: [], omitted: ['long'] }) };
+  const reader = { search: async () => ({ memos: [], full: false }), batchGet: async () => ({ memos: [], missing: [], omitted: ['long'] }) };
   const full = await runFlomoSync(reader, vault, state, options('full'));
   assert.equal(full.deleted, 0);
   assert.equal(vault.fields.get('00-Inbox/Capture long.md')?.tangrow_flomo_deleted, undefined);
@@ -444,4 +454,183 @@ test('a memo waiting on attachments keeps its retry when writing the note fails'
   const report = await runFlomoSync(flomo, vault, state, options());
   assert.equal(report.created, 1);
   assert.deepEqual(state.retry, {});
+});
+
+// ── Hardening ──
+
+test('a long new memo waits for its full text instead of being saved cut short', async () => {
+  const flomo = fakeFlomo([memo('long', '2026-12-09', { content: 'x'.repeat(60) })]);
+  flomo.unreadable.add('long');
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  const first = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(first.created, 0);
+  assert.equal(first.pending, 1);
+  flomo.unreadable.delete('long');
+  const second = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(second.created, 1);
+  assert.match(vault.files.get('00-Inbox/Capture long.md')!, /x{60}/);
+  assert.deepEqual(state.retry, {});
+});
+
+test('a long memo outside the look-back is still written, marked as cut short, once its attempts run out', async () => {
+  const flomo = fakeFlomo([memo('march', '2026-03-10', { content: 'x'.repeat(60) })]);
+  flomo.unreadable.add('march');
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  for (let run = 0; run < FLOMO_ATTACHMENT_ATTEMPTS; run++) await runFlomoSync(flomo, vault, state, options());
+  assert.match(vault.files.get('00-Inbox/Capture march.md')!, /> Truncated/);
+  assert.deepEqual(state.retry, {});
+  assert.deepEqual(state.retryDays, {});
+});
+
+test('an existing note never takes a body flomo could only return in part', async () => {
+  const entry = memo('n', '2026-12-09');
+  const flomo = fakeFlomo([entry]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  entry.content = 'y'.repeat(60);
+  entry.updatedAt = '2026-12-10T09:00:00+08:00';
+  flomo.unreadable.add('n');
+  for (let run = 0; run < FLOMO_ATTACHMENT_ATTEMPTS; run++) await runFlomoSync(flomo, vault, state, options());
+  assert.match(vault.files.get('00-Inbox/Capture n.md')!, /memo n #tag/);
+  assert.equal(vault.fields.get('00-Inbox/Capture n.md')?.tangrow_flomo_changed, '2026-12-10T09:00:00+08:00');
+  assert.deepEqual(state.retry, {});
+});
+
+test('a batch reply Tangrow cannot read never counts as a deletion', async () => {
+  const replies: unknown[] = [{}, { memos: [{ id: 'a', content: 'x' }] }];
+  const { post } = rpcHost((message) => {
+    if (message.method === 'initialize') return { protocolVersion: '2025-03-26' };
+    return { structuredContent: replies.shift() };
+  });
+  const client = new FlomoClient('tok', post, async () => {});
+  // No list at all: nothing is decided.
+  const empty = await client.batchGet(['a', 'b']);
+  assert.deepEqual(empty.missing, []);
+  assert.deepEqual(empty.omitted, ['a', 'b']);
+  // An unreadable row leaves only its own memo undecided; the rest of the reply still counts.
+  const partial = await client.batchGet(['a', 'b']);
+  assert.deepEqual(partial.missing, ['b']);
+  assert.deepEqual(partial.omitted, ['a']);
+});
+
+test('a whole search page counts as full even when some rows cannot be read', async () => {
+  const row = (n: number) => ({ id: `m${n}`, content: 'x', created_at: n === 0 ? 'soon' : '2026-06-29T00:00:00Z', updated_at: '2026-06-29T00:00:00Z' });
+  const { post } = rpcHost((message) => {
+    if (message.method === 'initialize') return { protocolVersion: '2025-03-26' };
+    return { structuredContent: { memos: Array.from({ length: FLOMO_SEARCH_LIMIT }, (_, n) => row(n)) } };
+  });
+  const page = await new FlomoClient('tok', post, async () => {}).search('2026-06-29', '2026-06-29');
+  assert.equal(page.memos.length, FLOMO_SEARCH_LIMIT - 1);
+  assert.equal(page.full, true);
+});
+
+test('a memo flomo fails to return by id holds up only itself, and waits out an outage', async () => {
+  const flomo = fakeFlomo([memo('s', '2026-12-09', { content: 'x'.repeat(60) }), memo('t', '2026-12-10')]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  const broken = { ...flomo, batchGet: async () => { throw new FlomoError('flomo could not read your memos. Try again later.', 'server'); } };
+  const first = await runFlomoSync(broken, vault, state, options());
+  assert.equal(first.created, 1);
+  assert.equal(first.pending, 1);
+  // An outage on flomo's side costs no attempt: the memo keeps waiting instead of being saved cut short.
+  for (let run = 1; run <= FLOMO_ATTACHMENT_ATTEMPTS; run++) await runFlomoSync(broken, vault, state, options());
+  assert.equal(vault.files.has('00-Inbox/Capture s.md'), false);
+  assert.equal(state.retry.s, 1);
+  const recovered = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(recovered.created, 1);
+  assert.match(vault.files.get('00-Inbox/Capture s.md')!, /x{60}/);
+  const denied = { ...flomo, batchGet: async () => { throw new FlomoError('flomo did not accept the token.', 'auth'); } };
+  flomo.memos.push(memo('u', '2026-12-11', { content: 'y'.repeat(60) }));
+  await assert.rejects(runFlomoSync(denied, vault, state, options()), (error: unknown) => error instanceof FlomoError && error.kind === 'auth');
+});
+
+test('a backfill that fails partway keeps the ranges it already wrote', async () => {
+  const all = Array.from({ length: 60 }, (_, n) => memo(`b${n}`, addDays('2026-03-01', n)));
+  const flomo = fakeFlomo(all);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  const failing = { ...flomo, search: async (start: string, end: string) => {
+    if (start >= '2026-04-01') throw new FlomoError('flomo is limiting requests. Tangrow will try again at the next sync.', 'rate');
+    return flomo.search(start, end);
+  } };
+  await assert.rejects(runFlomoSync(failing, vault, state, options()));
+  const written = vault.files.size;
+  assert.ok(written > 0);
+  assert.ok(state.cursor !== null);
+  const resumed = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(resumed.created, 60 - written);
+});
+
+test('a note moved during a sync holds up only itself', async () => {
+  const flomo = fakeFlomo([memo('a', '2026-12-08'), memo('b', '2026-12-09')]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  flomo.memos[0]!.content = 'a edited';
+  flomo.memos[0]!.updatedAt = '2026-12-10T09:00:00+08:00';
+  flomo.memos.push(memo('c', '2026-12-10'));
+  const read = vault.read;
+  vault.read = async (path) => { if (path.endsWith('Capture a.md')) throw new Error('This file or folder no longer exists.'); return read(path); };
+  const report = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(report.created, 1);
+  assert.equal(report.pending, 1);
+});
+
+test('a full check never judges a day whose page was full', async () => {
+  const crowded = Array.from({ length: FLOMO_SEARCH_LIMIT }, (_, n) => memo(`d${n}`, '2026-10-10'));
+  const flomo = fakeFlomo([memo('keep', '2026-10-09'), memo('late', '2026-10-10'), ...crowded]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  // The note of `late` exists, but the crowded day's page never lists it.
+  await runFlomoSync(fakeFlomo([memo('keep', '2026-10-09'), memo('late', '2026-10-10')]), vault, state, options());
+  flomo.memos.splice(1, 1);
+  const report = await runFlomoSync(flomo, vault, state, options('full'));
+  assert.equal(report.deleted, 0);
+  assert.deepEqual(report.overflowDays, ['2026-10-10']);
+});
+
+test('a retried memo older than the look-back is fetched from its own day, not by rescanning everything since', async () => {
+  const flomo = fakeFlomo([memo('march', '2026-03-10', { content: 'x'.repeat(60) }), memo('dec', '2026-12-10')]);
+  flomo.unreadable.add('march');
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  const before = flomo.calls.length;
+  await runFlomoSync(flomo, vault, state, options());
+  const searches = flomo.calls.slice(before).filter((call) => call.tool === 'search').map((call) => call.args as string[]);
+  assert.ok(searches.some(([start, end]) => start === '2026-03-10' && end === '2026-03-10'));
+  assert.ok(searches.every(([start, end]) => start! >= '2026-12-03' || (start === '2026-03-10' && end === '2026-03-10')));
+});
+
+test('a write stopped by ended access stops the pass instead of waiting as a retry', async () => {
+  const entry = memo('x', '2026-12-09');
+  const flomo = fakeFlomo([entry]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  entry.content = 'edited';
+  entry.updatedAt = '2026-12-10T09:00:00+08:00';
+  vault.rewrite = async () => { throw new Error('Activate Tangrow to use this feature.'); };
+  vault.fatal = () => true;
+  await assert.rejects(runFlomoSync(flomo, vault, state, options()), /Activate Tangrow/);
+  assert.deepEqual(state.retry, {});
+});
+
+test('memos synced under an earlier token are never judged deleted, but come back once the new token lists them', async () => {
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(fakeFlomo([memo('a1', '2026-10-01'), memo('a2', '2026-10-02')]), vault, state, options());
+  // What saving a different token does to the state.
+  Object.assign(state, { retired: { ...state.retired, ...state.synced }, synced: {}, cursor: null });
+  await runFlomoSync(fakeFlomo([memo('b1', '2026-10-03')]), vault, state, options());
+  const other = await runFlomoSync(fakeFlomo([memo('b1', '2026-10-03')]), vault, state, options('full'));
+  assert.equal(other.deleted, 0, 'another account never marks the old notes');
+  // The same account after all: a1 is listed again, so a2 missing from it is a real deletion.
+  const same = await runFlomoSync(fakeFlomo([memo('a1', '2026-10-01'), memo('b1', '2026-10-03')]), vault, state, options('full'));
+  assert.equal(state.retired.a1, undefined);
+  assert.equal(same.created, 0);
+  assert.equal(same.deleted, 0, 'a2 was never listed by this token, so it is not judged either');
 });

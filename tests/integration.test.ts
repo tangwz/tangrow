@@ -5767,7 +5767,7 @@ test('a flomo sync still running when the plugin unloads writes nothing more', a
   Object.assign(plugin, { alive: false });
   const memo = { id: 'late', url: null, content: 'late', truncated: false, createdAt: '2026-12-10T10:00:00+08:00', updatedAt: '2026-12-10T10:00:00+08:00', files: [] };
   await assert.rejects(host.create(memo, 'late'), /turned off while syncing from flomo/);
-  await assert.rejects(host.save({ cursor: null, synced: {}, retry: {}, last: null }), /turned off while syncing from flomo/);
+  await assert.rejects(host.save({ cursor: null, synced: {}, retired: {}, token: null, retry: {}, retryDays: {}, last: null }), /turned off while syncing from flomo/);
   assert.deepEqual(app.vault.createdPaths, []);
 });
 
@@ -5811,4 +5811,73 @@ test('a flomo token whose settings save fails is taken back out of secret storag
   assert.equal(plugin.settings.flomoStartDate, '');
   await plugin.setFlomoToken('flomo-test-token');
   assert.equal(plugin.hasFlomoToken(), true);
+});
+
+test('a flomo token is kept per vault, so another vault on the device never syncs with it', async () => {
+  const secrets = new Map<string, string>();
+  const storage = { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => { secrets.set(id, value); } };
+  const first = createPlugin();
+  Object.assign(first.app, { secretStorage: storage, appId: 'vault-one' });
+  await first.plugin.setFlomoToken('flomo-test-token');
+  const second = createPlugin();
+  Object.assign(second.app, { secretStorage: storage, appId: 'vault-two' });
+  assert.equal(second.plugin.hasFlomoToken(), false);
+  await second.plugin.setFlomoToken('');
+  assert.equal(first.plugin.hasFlomoToken(), true, 'removing in one vault leaves the other');
+});
+
+test('a different flomo token rescans from the start day and drops the old retries and result', async () => {
+  const { plugin } = createPlugin();
+  await plugin.setFlomoToken('flomo-test-token');
+  const internal = plugin as unknown as { flomo: import('../src/flomo').FlomoState };
+  internal.flomo = { ...internal.flomo, cursor: '2026-12-14', retry: { m1: 1 }, retryDays: { m1: '2026-12-01' } };
+  await plugin.setFlomoToken('flomo-test-token');
+  assert.equal(internal.flomo.cursor, '2026-12-14', 'the same token keeps the state');
+  await plugin.setFlomoToken('');
+  await plugin.setFlomoToken('flomo-test-token');
+  assert.equal(internal.flomo.cursor, '2026-12-14', 'nor does entering it again after removing it, as on another device');
+  internal.flomo = { ...internal.flomo, synced: { m2: '0'.repeat(32) } };
+  await plugin.setFlomoToken('another-test-token');
+  assert.equal(internal.flomo.cursor, null);
+  assert.deepEqual(internal.flomo.retry, {});
+  assert.deepEqual(internal.flomo.synced, {});
+  assert.equal(internal.flomo.retired.m2, '0'.repeat(32), 'memos of the old token are kept apart, not forgotten');
+  assert.equal((plugin.savedData as { flomo: { cursor: string | null } }).flomo.cursor, null);
+});
+
+test('a flomo sync waits for the note index and never shares another run\'s failure', async () => {
+  const { plugin } = createPlugin();
+  await plugin.setFlomoToken('flomo-test-token');
+  const sync = (plugin as unknown as { syncFlomo(mode: 'incremental', manual?: boolean): Promise<unknown> }).syncFlomo.bind(plugin);
+  Object.assign(plugin, { externalLinksReady: false });
+  await assert.rejects(sync('incremental'), /still indexing notes/);
+  assert.equal(await sync('incremental', false), null);
+  Object.assign(plugin, { externalLinksReady: true, flomoRun: Promise.reject(new Error('busy run failed')) });
+  (plugin as unknown as { flomoRun: Promise<unknown> }).flomoRun.catch(() => {});
+  assert.equal(await sync('incremental', false), null);
+});
+
+test('a flomo token can be removed while a sync runs, but not replaced', async () => {
+  const { plugin } = createPlugin();
+  await plugin.setFlomoToken('flomo-test-token');
+  Object.assign(plugin, { flomoRun: new Promise(() => {}) });
+  await assert.rejects(plugin.setFlomoToken('another-test-token'), /already running/);
+  await plugin.setFlomoToken('');
+  assert.equal(plugin.hasFlomoToken(), false);
+});
+
+test('a flomo token saved under the shared id moves to this vault, and a token another device switched to stops this one', async () => {
+  const { app, plugin } = createPlugin();
+  const secrets = new Map<string, string>([['tangrow-flomo-token', 'flomo-test-token']]);
+  Object.assign(app, { appId: 'vault-one', secretStorage: { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => { secrets.set(id, value); } } });
+  assert.equal(plugin.hasFlomoToken(), false, 'a vault that never set up flomo does not take it');
+  Object.assign(plugin, { settings: { ...plugin.settings, flomoStartDate: '2026-12-01' } });
+  assert.equal(plugin.hasFlomoToken(), true);
+  assert.equal(secrets.get('tangrow-flomo-token'), '');
+  const internal = plugin as unknown as { flomo: import('../src/flomo').FlomoState };
+  internal.flomo = { ...internal.flomo, token: 'ffffffff' };
+  Object.assign(plugin, { externalLinksReady: true });
+  const sync = (plugin as unknown as { syncFlomo(mode: 'incremental', manual?: boolean): Promise<unknown> }).syncFlomo.bind(plugin);
+  await assert.rejects(sync('incremental'), /another token/);
+  assert.equal(await sync('incremental', false), null);
 });

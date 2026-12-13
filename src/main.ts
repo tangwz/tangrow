@@ -1,6 +1,6 @@
 import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
 import { baseDefinitions, setupReadme, managedFileTranslations, matchingGeneratedVersion, upgradedBaseContent } from './bases';
-import { Platform, requestUrl } from 'obsidian';
+import { Platform, normalizePath, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
@@ -21,7 +21,7 @@ import { editTaskLine, type TaskEdit, type TaskEditResult, type TaskLineRef } fr
 import { buildTagTree, type TagNode } from './tag-index';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
 import { CapturePanel } from './capture-panel';
-import { FLOMO_AUTO_SYNC_MS, FLOMO_SECRET_ID, FlomoClient, addDays as addFlomoDays, emptyFlomoState, flomoFileExtension, flomoFileName, isFlomoDay, readFlomoState, runFlomoSync, splitFrontmatter, type FlomoFile, type FlomoMemo, type FlomoReport, type FlomoState, type FlomoSyncHost, type FlomoVaultNote, type HttpPost } from './flomo';
+import { FLOMO_AUTO_SYNC_MS, FLOMO_SECRET_ID, FlomoClient, flomoFingerprint, addDays as addFlomoDays, emptyFlomoState, flomoFileExtension, flomoFileName, isFlomoDay, readFlomoState, runFlomoSync, splitFrontmatter, type FlomoFile, type FlomoMemo, type FlomoReport, type FlomoState, type FlomoSyncHost, type FlomoVaultNote, type HttpPost } from './flomo';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
 import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, captureProjectNoteFolder, filedNoteNamesToAvoid, processCapturedNote } from './capture-processing';
@@ -458,6 +458,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerEvent(this.app.metadataCache.on('resolved', () => {
       this.knowledge.invalidate(); this.wiki.indexChanged(); this.reportSource.markLinksResolved(); refresh();
       this.externalLinksReady = true;
+      const flomo = this.flomoAfterIndex;
+      this.flomoAfterIndex = undefined;
+      flomo?.();
       this.scanExternalProposals();
     }));
     this.registerEvent(this.app.vault.on('modify', (file) => {
@@ -2808,9 +2811,32 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     });
   }
   // ── flomo sync (docs/FLOMO.md) ──
+  /**
+   * Secret storage can be shared by every vault on a device, so the flomo token is kept per vault: another vault
+   * never syncs with it, replaces it or removes it.
+   */
+  private flomoSecretId(): string {
+    const app = this.app as unknown as { appId?: unknown; vault: { getName?(): string; adapter?: { basePath?: unknown } } };
+    const base = app.vault.adapter?.basePath;
+    const vault = typeof app.appId === 'string' && app.appId ? app.appId : typeof base === 'string' && base ? base : app.vault.getName?.() ?? '';
+    return `${FLOMO_SECRET_ID}-${flomoFingerprint(vault)}`;
+  }
   private flomoToken(): string {
-    try { return this.secrets()?.getSecret(FLOMO_SECRET_ID)?.trim() || this.settings.flomoToken; }
-    catch { return this.settings.flomoToken; }
+    try {
+      const secrets = this.secrets();
+      const id = this.flomoSecretId();
+      const own = secrets?.getSecret(id)?.trim();
+      if (own) return own;
+      // A token saved under the shared id before tokens were kept per vault moves to the first vault that set up
+      // flomo and reads it; the shared id is cleared so no other vault picks it up.
+      const legacy = secrets && this.settings.flomoStartDate ? secrets.getSecret(FLOMO_SECRET_ID)?.trim() : '';
+      if (secrets && legacy) {
+        secrets.setSecret(id, legacy);
+        secrets.setSecret(FLOMO_SECRET_ID, '');
+        return legacy;
+      }
+      return this.settings.flomoToken;
+    } catch { return this.settings.flomoToken; }
   }
   hasFlomoToken(): boolean { return Boolean(this.flomoToken()); }
   /** Secret storage protects the token only when no plaintext fallback remains in data.json. */
@@ -2822,25 +2848,43 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     await this.exclusive(async () => {
       // Removing a credential is always allowed, also after the trial ends.
       if (token && !this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
-      const secrets = this.secrets();
-      const previousSecret = secrets ? secrets.getSecret(FLOMO_SECRET_ID) ?? '' : undefined;
-      if (secrets && token !== previousSecret) secrets.setSecret(FLOMO_SECRET_ID, token);
-      const previous = this.settings;
-      const next = { ...previous, flomoToken: secrets ? '' : token, flomoStartDate: previous.flomoStartDate || (token ? dayKey() : '') };
-      if (JSON.stringify(next) !== JSON.stringify(previous)) {
-        this.settings = next;
-        try { await this.persist(); }
-        catch (error) {
-          this.settings = previous;
-          // A failed save leaves the token as it was, so automatic syncs do not start with a token the user saw fail.
-          if (secrets && previousSecret !== undefined && previousSecret !== token && (secrets.getSecret(FLOMO_SECRET_ID) ?? '') === token) {
-            secrets.setSecret(FLOMO_SECRET_ID, previousSecret);
-          }
-          this.notifyAfterRollback();
-          throw error;
+      // Removing stays possible during a sync; the run in progress finishes with the token it started with.
+      if (token && this.flomoRun) throw new Error('A flomo sync is already running.');
+      const previousFlomo = this.flomo;
+      this.flomoSaving = true;
+      try {
+        const secrets = this.secrets();
+        const secretId = this.flomoSecretId();
+        const previousSecret = secrets ? secrets.getSecret(secretId) ?? '' : undefined;
+        if (secrets && token !== previousSecret) secrets.setSecret(secretId, token);
+        // The next sync scans from the start day again; retries and the last result belonged to the old token.
+        // Compared with the token the records were synced with, not with this device's secret: the same token
+        // entered again, or on another device, is not a switch. A different one may belong to another account.
+        const fingerprint = token ? flomoFingerprint(token) : null;
+        if (fingerprint && this.flomo.token !== fingerprint) {
+          // With no fingerprint yet, only state nothing was synced into is safe to adopt as this token's.
+          this.flomo = this.flomo.token === null && !Object.keys(this.flomo.synced).length
+            ? { ...this.flomo, token: fingerprint }
+            : { ...this.flomo, token: fingerprint, cursor: null, synced: {}, retired: { ...this.flomo.retired, ...this.flomo.synced }, retry: {}, retryDays: {}, last: null };
         }
-      }
-      this.notify();
+        const previous = this.settings;
+        const next = { ...previous, flomoToken: secrets ? '' : token, flomoStartDate: previous.flomoStartDate || (token ? dayKey() : '') };
+        if (JSON.stringify(next) !== JSON.stringify(previous) || this.flomo !== previousFlomo) {
+          this.settings = next;
+          try { await this.persist(); }
+          catch (error) {
+            this.settings = previous;
+            this.flomo = previousFlomo;
+            // A failed save leaves the token as it was, so automatic syncs do not start with a token the user saw fail.
+            if (secrets && previousSecret !== undefined && previousSecret !== token && (secrets.getSecret(secretId) ?? '') === token) {
+              secrets.setSecret(secretId, previousSecret);
+            }
+            this.notifyAfterRollback();
+            throw error;
+          }
+        }
+        this.notify();
+      } finally { this.flomoSaving = false; }
     });
   }
   async updateFlomoSettings(patch: { flomoStartDate?: string; flomoAutoSync?: boolean }): Promise<void> {
@@ -2859,14 +2903,20 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const rewind = cursor !== null && next.flomoStartDate !== '' && (previous.flomoStartDate === '' || next.flomoStartDate < previous.flomoStartDate);
       this.settings = next;
       if (rewind) this.flomo = { ...this.flomo, cursor: null };
+      this.flomoSaving = true;
       try { await this.persist(); }
       catch (error) { this.settings = previous; if (rewind) this.flomo = { ...this.flomo, cursor }; this.notifyAfterRollback(); throw error; }
+      finally { this.flomoSaving = false; }
       this.notify();
     });
   }
   /** The last finished sync, for the settings page. */
   flomoReport(): FlomoReport | null { return this.flomo.last; }
   flomoSyncing(): boolean { return this.flomoRun !== null; }
+  /** A flomo token or start day is being saved: no sync starts until it is written or rolled back. */
+  private flomoSaving = false;
+  /** The startup flomo sync, when it came due before the metadata cache was resolved. */
+  private flomoAfterIndex?: () => void;
   private readonly flomoPost: HttpPost = async (url, headers, body) => {
     this.flomoAlive();
     const response = await requestUrl({ url, method: 'POST', headers, body, throw: false });
@@ -2879,13 +2929,26 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   /** One sync pass; manual runs report problems, automatic ones only record them for the settings page. */
   async syncFlomo(mode: 'incremental' | 'full' = 'incremental', manual = true): Promise<FlomoReport | null> {
-    if (this.flomoRun) {
-      if (manual) new Notice(this.t('A flomo sync is already running.'));
-      return this.flomoRun;
+    if (this.flomoRun || this.flomoSaving) {
+      // The run in progress reports its own result, and its failure only to the caller that started it.
+      if (manual) new Notice(this.t(this.flomoRun ? 'A flomo sync is already running.' : 'flomo settings are being saved. Sync again in a moment.'));
+      return null;
     }
     const token = this.flomoToken();
     if (!token) {
       if (manual) throw new Error('Save a flomo token in Settings → Tangrow → flomo sync first.');
+      return null;
+    }
+    // Another device may have saved a different token: its records are not this token's to update or judge.
+    const fingerprint = flomoFingerprint(token);
+    if (this.flomo.token !== null && this.flomo.token !== fingerprint) {
+      if (manual) throw new Error('flomo is set up with another token in this vault. Save your token again here to sync with it.');
+      return null;
+    }
+    if (this.flomo.token === null) this.flomo = { ...this.flomo, token: fingerprint };
+    if (!this.flomoIndexReady()) {
+      // Synced memos are recognized by note properties, which are not all known before indexing finishes.
+      if (manual) throw new Error('Obsidian is still indexing notes. Sync from flomo again in a moment.');
       return null;
     }
     if (!this.access.canUse()) {
@@ -2911,7 +2974,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!report || !this.alive) return report;
       const written = report.created + report.updated;
       if (manual || written) new Notice(this.flomoSummary(report));
-      if (report.overflowDays.length) new Notice(this.t('Some days have more than 50 flomo memos, and only 50 were synced for each: {days}.', { days: report.overflowDays.join(', ') }), 10000);
+      // Overflow days are part of the summary, which the settings page also shows after automatic runs.
       return report;
     } finally {
       this.flomoRun = null;
@@ -2923,16 +2986,43 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (report.changed) parts.push(this.t('{count} edited in both places, marked only', { count: report.changed }));
     if (report.deleted) parts.push(this.t('{count} deleted in flomo, marked only', { count: report.deleted }));
     if (report.pending) parts.push(this.t('{count} waiting for the next sync', { count: report.pending }));
+    if (report.overflowDays.length) parts.push(this.t('Some days have more than 50 flomo memos, and only 50 were synced for each: {days}.', { days: report.overflowDays.join(', ') }));
     if (report.error) parts.push(this.error(new Error(report.error)));
     return parts.join(this.settings.language === 'zh-CN' ? '；' : '; ');
   }
+  /**
+   * Whether the metadata cache can be trusted to list every synced note. Its 'resolved' event may have fired before
+   * Tangrow loaded, so a minute after layout is ready counts as resolved too.
+   */
+  private flomoIndexReady(): boolean {
+    if (this.externalLinksReady) return true;
+    const cache = this.app.metadataCache as unknown as { resolved?: unknown; inProgressTaskCount?: unknown };
+    if (cache.resolved === true || cache.inProgressTaskCount === 0) return true;
+    // Neither is known on this version: only then does waiting long enough stand in for them.
+    const known = typeof cache.resolved === 'boolean' || typeof cache.inProgressTaskCount === 'number';
+    return !known && this.flomoLayoutAt !== undefined && Date.now() - this.flomoLayoutAt >= 60_000;
+  }
+  private flomoLayoutAt?: number;
   private scheduleFlomoSync(): void {
+    this.flomoLayoutAt = Date.now();
     const auto = (): void => {
       if (this.alive && this.settings.flomoAutoSync && this.hasFlomoToken() && this.access.canUse()) void this.syncFlomo('incremental', false);
     };
     this.registerInterval(window.setInterval(auto, FLOMO_AUTO_SYNC_MS));
-    // Startup is busy indexing; the first sync waits a little.
-    const timer = window.setTimeout(auto, 15_000);
+    // Startup is busy indexing; the first sync waits a little, or for the index if that takes longer.
+    const timer = window.setTimeout(() => {
+      if (this.flomoIndexReady()) { auto(); return; }
+      this.flomoAfterIndex = auto;
+      // No 'resolved' event may come if indexing finished before Tangrow loaded.
+      // A 'resolved' event may never come if indexing finished before Tangrow loaded: check again later.
+      const fallback = window.setTimeout(() => {
+        if (!this.flomoIndexReady()) return;
+        const run = this.flomoAfterIndex;
+        this.flomoAfterIndex = undefined;
+        run?.();
+      }, 46_000);
+      this.register(() => window.clearTimeout(fallback));
+    }, 15_000);
     this.register(() => window.clearTimeout(timer));
   }
   /** A sync still running when the plugin unloads stops at its next request or write. */
@@ -2989,6 +3079,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return true;
       }),
       mark: (path, fields) => live(() => this.app.fileManager.processFrontMatter(fileAt(path), (current: Record<string, unknown>) => { Object.assign(current, fields); })),
+      fatal: () => !this.alive || !this.access.canUse(),
       download: async (memo, file, index) => { this.flomoWritable(); return this.downloadFlomoFile(memo, file, index); },
       save: async (state) => {
         this.flomoAlive();
@@ -3012,7 +3103,19 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return this.exclusive(async () => {
       this.flomoWritable();
       const name = flomoFileName(memo, index, extension, file);
-      const path = await this.app.fileManager.getAvailablePathForAttachment(name, `${safeFolder(this.settings.inboxFolder)}/flomo.md`);
+      const inbox = safeFolder(this.settings.inboxFolder);
+      // The capture does not exist yet, so a folder relative to the current file ("./…") is resolved against the inbox.
+      const configured = (this.app.vault as unknown as { getConfig?(key: string): unknown }).getConfig?.('attachmentFolderPath');
+      const relative = (): string | null => {
+        if (typeof configured !== 'string' || (configured !== '.' && !configured.startsWith('./'))) return null;
+        const target = normalizePath([inbox, configured.slice(2)].filter(Boolean).join('/'));
+        if (target.split('/').includes('..')) return null;
+        const stem = name.slice(0, name.lastIndexOf('.'));
+        let candidate = `${target}/${name}`;
+        for (let n = 1; this.app.vault.getAbstractFileByPath(candidate); n++) candidate = `${target}/${stem} ${n}.${extension}`;
+        return candidate;
+      };
+      const path = relative() ?? await this.app.fileManager.getAvailablePathForAttachment(name, `${inbox}/flomo.md`);
       const folder = path.split('/').slice(0, -1).join('/');
       if (folder) await this.ensureFolder(folder);
       await this.app.vault.createBinary(path, response.arrayBuffer);

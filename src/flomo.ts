@@ -35,7 +35,15 @@ export interface FlomoMemo {
 }
 
 export interface HttpResponse { status: number; headers: Record<string, string>; text: string }
-export interface FlomoBatch { memos: FlomoMemo[]; missing: string[]; omitted?: string[] }
+export interface FlomoBatch {
+  memos: FlomoMemo[];
+  /** Not returned by a reply Tangrow could read: the memo is gone. */
+  missing: string[];
+  /** Left out for length, or in a reply Tangrow could not read: whether the memo exists is unknown. */
+  omitted?: string[];
+}
+/** One page of a day-range search; `full` counts every row flomo sent, readable or not. */
+export interface FlomoPage { memos: FlomoMemo[]; full: boolean }
 export type HttpPost = (url: string, headers: Record<string, string>, body: string) => Promise<HttpResponse>;
 
 /** Messages are English source strings, translated where they are shown. */
@@ -197,10 +205,14 @@ export class FlomoClient {
     return toolPayload(await this.rpc('tools/call', { name, arguments: args }));
   }
 
-  /** Memos created on the given days, inclusive. Day precision only: flomo ignores any time of day. */
-  async search(start: string, end: string): Promise<FlomoMemo[]> {
+  /**
+   * Memos created on the given days, inclusive. Day precision only: flomo ignores any time of day. A page is full by
+   * its rows, so one unreadable row never makes a crowded range look complete.
+   */
+  async search(start: string, end: string): Promise<FlomoPage> {
     const payload = await this.call('memo_search', { start_date: start, end_date: end, limit: FLOMO_SEARCH_LIMIT });
-    return memoList(payload).flatMap((memo) => readFlomoMemo(memo) ?? []);
+    const rows = memoList(payload);
+    return { memos: rows.flatMap((memo) => readFlomoMemo(memo) ?? []), full: rows.length >= FLOMO_SEARCH_LIMIT };
   }
 
   /**
@@ -210,9 +222,21 @@ export class FlomoClient {
   async batchGet(ids: readonly string[]): Promise<FlomoBatch> {
     const unique = [...new Set(ids)];
     const memos = new Map<string, FlomoMemo>();
+    const unreadable = new Set<string>();
     const fetch = async (chunk: string[]): Promise<string[]> => {
       const payload = await this.call('memo_batch_get', { ids: chunk });
-      for (const memo of memoList(payload).flatMap((value) => readFlomoMemo(value) ?? [])) if (chunk.includes(memo.id)) memos.set(memo.id, memo);
+      const rows = memoList(payload);
+      // Only a reply with a list of rows shows which memos are gone. A row Tangrow cannot read leaves its own memo
+      // undecided; one without even an id leaves every memo of the chunk undecided.
+      let readable = Object.entries(payload).some(([key, value]) => key !== 'omitted_ids' && Array.isArray(value));
+      for (const row of rows) {
+        const memo = readFlomoMemo(row);
+        if (memo) { if (chunk.includes(memo.id)) memos.set(memo.id, memo); continue; }
+        const id = row !== null && typeof row === 'object' ? (row as { id?: unknown }).id : undefined;
+        if (typeof id === 'string' && chunk.includes(id)) unreadable.add(id);
+        else readable = false;
+      }
+      if (!readable) for (const id of chunk) if (!memos.has(id)) unreadable.add(id);
       const omitted = Array.isArray(payload.omitted_ids) ? payload.omitted_ids.filter((id): id is string => typeof id === 'string') : [];
       return omitted.filter((id) => chunk.includes(id) && !memos.has(id));
     };
@@ -221,6 +245,7 @@ export class FlomoClient {
     // Ids left out because the batch hit its length cap are asked for one at a time, so they cannot crowd each other out.
     const omitted: string[] = [];
     for (const id of cut) omitted.push(...await fetch([id]));
+    for (const id of unreadable) if (!memos.has(id) && !omitted.includes(id)) omitted.push(id);
     return { memos: [...memos.values()], missing: unique.filter((id) => !memos.has(id) && !omitted.includes(id)), omitted };
   }
 }
@@ -248,17 +273,24 @@ export function flomoDayOf(time: string): string { return time.slice(0, 10); }
 export interface FlomoRange { start: string; end: string; memos: FlomoMemo[]; complete: boolean }
 
 /**
- * Every memo created between two days. A query that returns a full page is split in half until each part is
- * under the page size; a single day that still fills the page is returned as incomplete.
+ * Every memo created between two days, oldest range first. A query that returns a full page is split in half until
+ * each part is under the page size; a single day that still fills the page is returned as incomplete. `each` sees
+ * every range as soon as it is known, so a long scan can save its progress before it ends.
  */
-export async function collectRange(search: (start: string, end: string) => Promise<FlomoMemo[]>, start: string, end: string): Promise<FlomoRange[]> {
+export async function collectRange(
+  search: (start: string, end: string) => Promise<FlomoPage>, start: string, end: string,
+  each: (range: FlomoRange) => Promise<void> = async () => {}
+): Promise<FlomoRange[]> {
   if (start > end) return [];
-  const memos = await search(start, end);
-  if (memos.length < FLOMO_SEARCH_LIMIT) return [{ start, end, memos, complete: true }];
+  const { memos, full } = await search(start, end);
   const days = dayCount(start, end);
-  if (days <= 1) return [{ start, end, memos, complete: false }];
+  if (!full || days <= 1) {
+    const range = { start, end, memos, complete: !full };
+    await each(range);
+    return [range];
+  }
   const middle = addDays(start, Math.floor(days / 2) - 1);
-  return [...await collectRange(search, start, middle), ...await collectRange(search, addDays(middle, 1), end)];
+  return [...await collectRange(search, start, middle, each), ...await collectRange(search, addDays(middle, 1), end, each)];
 }
 
 // ── Note content ─────────────────────────────────────────────────────
@@ -344,12 +376,28 @@ export interface FlomoState {
   cursor: string | null;
   /** Digest of the note body last written, per memo id. A synced id without a note was removed by the user. */
   synced: Record<string, string>;
+  /**
+   * The same, for memos synced under an earlier token that may belong to another flomo account. Such a memo is never
+   * judged deleted; it moves back to `synced` once the current token lists it.
+   */
+  retired: Record<string, string>;
+  /** A short fingerprint of the token these records were synced with; data.json reaches every device, the token does not. */
+  token: string | null;
   /** Failed attempts per memo id still to be written. */
   retry: Record<string, number>;
+  /** Creation day of each memo waiting on a retry, so the next scan reaches it even outside the look-back. */
+  retryDays: Record<string, string>;
   last: FlomoReport | null;
 }
 
-export function emptyFlomoState(): FlomoState { return { cursor: null, synced: {}, retry: {}, last: null }; }
+export function emptyFlomoState(): FlomoState { return { cursor: null, synced: {}, retired: {}, token: null, retry: {}, retryDays: {}, last: null }; }
+
+/** An 8-digit FNV-1a fingerprint: enough to tell two tokens apart, too short to say anything about either. */
+export function flomoFingerprint(value: string): string {
+  let hash = 0x811c9dc5;
+  for (const char of value) hash = Math.imul(hash ^ char.codePointAt(0)!, 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, '0');
+}
 
 function count(value: unknown): number { return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0; }
 
@@ -361,8 +409,15 @@ export function readFlomoState(value: unknown): FlomoState {
   if (raw.synced && typeof raw.synced === 'object') {
     for (const [id, digest] of Object.entries(raw.synced)) if (ID.test(id) && typeof digest === 'string' && /^[\da-f]{32}$/.test(digest)) state.synced[id] = digest;
   }
+  if (typeof raw.token === 'string' && /^[\da-f]{8}$/.test(raw.token)) state.token = raw.token;
+  if (raw.retired && typeof raw.retired === 'object') {
+    for (const [id, digest] of Object.entries(raw.retired)) if (ID.test(id) && state.synced[id] === undefined && typeof digest === 'string' && /^[\da-f]{32}$/.test(digest)) state.retired[id] = digest;
+  }
   if (raw.retry && typeof raw.retry === 'object') {
     for (const [id, attempts] of Object.entries(raw.retry)) if (ID.test(id) && count(attempts) > 0) state.retry[id] = count(attempts);
+  }
+  if (raw.retryDays && typeof raw.retryDays === 'object') {
+    for (const [id, day] of Object.entries(raw.retryDays)) if (state.retry[id] !== undefined && isFlomoDay(day)) state.retryDays[id] = day;
   }
   const last = raw.last as Record<string, unknown> | null | undefined;
   if (last && typeof last === 'object' && typeof last.at === 'number' && (last.mode === 'incremental' || last.mode === 'full')) {
@@ -393,6 +448,11 @@ export interface FlomoSyncHost {
   rewrite(path: string, expected: string, next: string, updatedAt: string): Promise<boolean>;
   /** Sets `tangrow_` properties without touching the body. */
   mark(path: string, fields: Record<string, string>): Promise<void>;
+  /**
+   * Whether a write failure must stop the whole pass, such as access ending or the plugin unloading, rather than
+   * only hold up that one note.
+   */
+  fatal?(error: unknown): boolean;
   /** Saves one attachment into the vault and returns its vault path; reuses a file saved earlier. */
   download(memo: FlomoMemo, file: FlomoFile, index: number): Promise<string>;
   save(state: FlomoState): Promise<void>;
@@ -409,7 +469,7 @@ export interface FlomoSyncOptions {
 }
 
 interface Reader {
-  search(start: string, end: string): Promise<FlomoMemo[]>;
+  search(start: string, end: string): Promise<FlomoPage>;
   batchGet(ids: readonly string[]): Promise<FlomoBatch>;
 }
 
@@ -430,50 +490,85 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
   const index = host.notes();
   // A memo retried at the start can show up again in a range; one attempt per pass.
   const handled = new Set<string>();
+  // Retried memos flomo could not return by id; the range scan below reaches their creation day.
+  const undecided = new Set<string>();
+  const settle = (id: string): void => { delete state.retry[id]; delete state.retryDays[id]; };
+  const later = (memo: FlomoMemo): void => {
+    state.retry[memo.id] = (state.retry[memo.id] ?? 0) + 1;
+    state.retryDays[memo.id] = flomoDayOf(memo.createdAt);
+  };
 
-  const write = async (memo: FlomoMemo): Promise<void> => {
+  /**
+   * A fetch by id that flomo answers with a server or format error leaves those memos undecided instead of stopping
+   * every later sync; a rejected token or a rate limit still stops the pass.
+   */
+  const fetchOrDefer = async (ids: readonly string[]): Promise<FlomoBatch> => {
+    try { return await reader.batchGet(ids); }
+    catch (error) {
+      if (!(error instanceof FlomoError) || error.kind === 'auth' || error.kind === 'rate') throw error;
+      console.warn('flomo could not return some memos by id', error);
+      for (const id of ids) outage.add(id);
+      return { memos: [], missing: [], omitted: [...ids] };
+    }
+  };
+  // Memos flomo failed to return because of an error on its side: waiting for them costs no attempt.
+  const outage = new Set<string>();
+
+  /** A memo the user deleted from the vault, a current one, or one already marked at this version is left alone. */
+  const needsWriting = (memo: FlomoMemo): boolean => {
+    const note = index.get(memo.id)?.[0];
+    if (!note) return state.synced[memo.id] === undefined && state.retired[memo.id] === undefined;
+    return newer(memo.updatedAt, note.fields.tangrow_flomo_updated) && note.fields.tangrow_flomo_changed !== memo.updatedAt;
+  };
+
+  const markChanged = async (note: FlomoVaultNote, memo: FlomoMemo): Promise<void> => {
+    await host.mark(note.path, { tangrow_flomo_changed: memo.updatedAt });
+    note.fields = { ...note.fields, tangrow_flomo_changed: memo.updatedAt };
+    settle(memo.id);
+    report.changed++;
+  };
+
+  /** `incomplete`: flomo cut this memo short in a list and did not return its full text this time. */
+  const write = async (memo: FlomoMemo, incomplete: boolean): Promise<void> => {
     if (handled.has(memo.id)) return;
     handled.add(memo.id);
-    const notes = index.get(memo.id) ?? [];
-    const note = notes[0];
     // A memo that will not be written after all (its note was deleted, is current, or is only marked) stops retrying.
-    if (!note && state.synced[memo.id] !== undefined) { delete state.retry[memo.id]; return; }
-    if (note && !newer(memo.updatedAt, note.fields.tangrow_flomo_updated)) { delete state.retry[memo.id]; return; }
+    if (!needsWriting(memo)) { settle(memo.id); return; }
+    const note = index.get(memo.id)?.[0];
+    const lastTry = (state.retry[memo.id] ?? 0) + 1 >= FLOMO_ATTACHMENT_ATTEMPTS;
     let tail: string | null = null;
     if (note) {
       tail = splitFrontmatter(await host.read(note.path)).tail;
       // A body flomo could only return in part never replaces a complete note.
-      if (state.synced[memo.id] !== tailDigest(tail) || processed(note.fields) || memo.truncated) {
-        if (note.fields.tangrow_flomo_changed !== memo.updatedAt) await host.mark(note.path, { tangrow_flomo_changed: memo.updatedAt });
-        delete state.retry[memo.id];
-        report.changed++;
+      if (state.synced[memo.id] !== tailDigest(tail) || processed(note.fields) || (memo.truncated && (!incomplete || (lastTry && !outage.has(memo.id))))) {
+        await markChanged(note, memo);
         return;
       }
     }
+    // Writing a shortened body would keep it shortened, since later syncs see the memo as up to date.
+    if (incomplete && outage.has(memo.id)) {
+      state.retry[memo.id] = Math.max(state.retry[memo.id] ?? 0, 1);
+      state.retryDays[memo.id] = flomoDayOf(memo.createdAt);
+      return;
+    }
+    if (incomplete && !lastTry) { later(memo); return; }
     const attachments: string[] = [];
     let failed = false;
     for (const [position, file] of memo.files.entries()) {
       try { attachments.push(await host.download(memo, file, position + 1)); }
       catch (error) { console.warn('flomo attachment download failed', error); failed = true; }
     }
-    const attempts = (state.retry[memo.id] ?? 0) + 1;
-    if (failed && attempts < FLOMO_ATTACHMENT_ATTEMPTS) {
-      state.retry[memo.id] = attempts;
-      report.pending++;
-      return;
-    }
+    if (failed && !lastTry) { later(memo); return; }
     // The retry entry is cleared only once the note is written: a failed write leaves it for the next sync.
     const body = flomoNoteBody(memo, attachments, options.labels, failed);
     if (note && tail !== null) {
       const next = replaceTail(tail, body);
       if (!await host.rewrite(note.path, tail, next, memo.updatedAt)) {
         // Edited or processed while this sync was running: marked like any other edited note.
-        await host.mark(note.path, { tangrow_flomo_changed: memo.updatedAt });
-        delete state.retry[memo.id];
-        report.changed++;
+        await markChanged(note, memo);
         return;
       }
-      delete state.retry[memo.id];
+      settle(memo.id);
       note.fields = { ...note.fields, tangrow_flomo_updated: memo.updatedAt };
       delete note.fields.tangrow_flomo_changed;
       state.synced[memo.id] = tailDigest(next);
@@ -481,35 +576,46 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
     } else {
       // The baseline is what was written, not a later read that may already include someone's edit.
       const { path, tail: written } = await host.create(memo, body);
-      delete state.retry[memo.id];
+      settle(memo.id);
       index.set(memo.id, [{ path, fields: { tangrow_flomo_id: memo.id, tangrow_flomo_updated: memo.updatedAt } }]);
       state.synced[memo.id] = tailDigest(written);
       report.created++;
     }
   };
 
-  /** Only memos that will be written need their full text; search results cut long bodies short. */
-  const needsWriting = (memo: FlomoMemo): boolean => {
-    const note = index.get(memo.id)?.[0];
-    if (!note) return state.synced[memo.id] === undefined;
-    return newer(memo.updatedAt, note.fields.tangrow_flomo_updated);
-  };
-
   const writeAll = async (memos: readonly FlomoMemo[]): Promise<void> => {
-    const pending = memos.filter(needsWriting);
-    for (const memo of memos) if (!pending.includes(memo)) delete state.retry[memo.id];
+    // Listed by the current token: the memo belongs to this account after all.
+    for (const memo of memos) {
+      const digest = state.retired[memo.id];
+      if (digest !== undefined) { state.synced[memo.id] = digest; delete state.retired[memo.id]; }
+    }
+    for (const memo of memos) if (!handled.has(memo.id) && !needsWriting(memo)) settle(memo.id);
+    // Only memos that will be written need their full text; search results cut long bodies short.
+    const pending = memos.filter((memo) => !handled.has(memo.id) && needsWriting(memo));
     const short = pending.filter((memo) => memo.truncated).map((memo) => memo.id);
-    const full = new Map((short.length ? (await reader.batchGet(short)).memos : []).map((memo) => [memo.id, memo]));
+    const fetched = short.length ? await fetchOrDefer(short) : null;
+    const full = new Map((fetched?.memos ?? []).map((memo) => [memo.id, memo]));
     for (const memo of [...pending].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))) {
-      await write(full.get(memo.id) ?? memo);
+      // Listed but not returned by id (gone meanwhile, or omitted): waits like any memo without its full text.
+      const whole = full.get(memo.id);
+      try { await write(whole ?? memo, memo.truncated && !whole); }
+      catch (error) {
+        // A note moved or edited during the sync holds up only itself; a failure to create a note stops the pass.
+        if (!index.has(memo.id) || error instanceof FlomoError || host.fatal?.(error)) throw error;
+        console.warn('flomo sync left a note for later', error);
+        later(memo);
+        if (state.retry[memo.id]! >= FLOMO_ATTACHMENT_ATTEMPTS) settle(memo.id);
+      }
     }
   };
 
   try {
     const retry = Object.keys(state.retry);
     if (retry.length) {
-      const { memos, missing } = await reader.batchGet(retry);
-      for (const id of missing) delete state.retry[id];
+      const { memos, missing, omitted = [] } = await fetchOrDefer(retry);
+      for (const id of missing) settle(id);
+      // Written from the list when its day is scanned; the full text is asked for again there.
+      for (const id of omitted) undecided.add(id);
       await writeAll(memos);
       await host.save(state);
     }
@@ -521,23 +627,36 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
       const from = state.cursor === null ? begin : state.cursor < recent ? state.cursor : recent;
       if (from > begin) begin = from;
     }
-    const ranges = await collectRange((start, end) => reader.search(start, end), begin, options.endDate);
     const seen = new Set<string>();
-    for (const range of ranges) {
+    const search = (start: string, end: string) => reader.search(start, end);
+    // Retried memos flomo would not return by id are written from the list of their own day, outside the main scan.
+    const days = new Set([...undecided].flatMap((id) => { const day = state.retryDays[id]; return day && day >= options.startDate && day < begin ? [day] : []; }));
+    for (const day of [...days].sort()) {
+      await collectRange(search, day, day, async (range) => {
+        if (!range.complete) report.overflowDays.push(range.start);
+        await writeAll(range.memos);
+        await host.save(state);
+      });
+    }
+    // Each range is written and saved as soon as it is found, so a failed backfill resumes after it.
+    const ranges = await collectRange(search, begin, options.endDate, async (range) => {
       if (!range.complete) report.overflowDays.push(range.start);
       for (const memo of range.memos) seen.add(memo.id);
       await writeAll(range.memos);
       if (options.mode === 'incremental' && range.complete && (!state.cursor || range.end > state.cursor)) state.cursor = range.end;
       await host.save(state);
-    }
+    });
 
     if (options.mode === 'full') {
       // A note missing from a complete range may only have moved a day under a different time zone: ask by id.
-      const covered = (day: string) => ranges.some((range) => range.complete && day >= addDays(range.start, -1) && day <= addDays(range.end, 1));
+      // Days of a full page are never judged, even next to a complete range.
+      const overflow = (day: string) => ranges.some((range) => !range.complete && day >= range.start && day <= range.end);
+      const covered = (day: string) => !overflow(day) && ranges.some((range) => range.complete && day >= addDays(range.start, -1) && day <= addDays(range.end, 1));
       const candidates: FlomoVaultNote[] = [];
       for (const [id, notes] of index) {
         const note = notes[0]!;
-        if (seen.has(id) || validTime(note.fields.tangrow_flomo_deleted)) continue;
+        // Never a memo synced under an earlier token: it may belong to another account.
+        if (seen.has(id) || state.retired[id] !== undefined || validTime(note.fields.tangrow_flomo_deleted)) continue;
         const created = note.fields.created;
         if (typeof created === 'string' && isFlomoDay(created.slice(0, 10)) && covered(created.slice(0, 10))) candidates.push(note);
       }
@@ -553,11 +672,17 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
       }
       if (ranges.every((range) => range.complete)) state.cursor = options.endDate;
     }
+    // Neither fetched by id nor seen in a list: one more attempt, so nothing waits forever.
+    for (const id of undecided) {
+      if (handled.has(id) || outage.has(id) || state.retry[id] === undefined) continue;
+      if (++state.retry[id]! >= FLOMO_ATTACHMENT_ATTEMPTS) settle(id);
+    }
   } catch (error) {
     report.error = error instanceof Error ? error.message : String(error);
     report.pending = Object.keys(state.retry).length;
     state.last = report;
-    await host.save(state);
+    // The sync failure is what the user needs to see, even if recording it fails too.
+    try { await host.save(state); } catch (saveError) { console.warn('flomo sync state could not be saved', saveError); }
     throw error;
   }
   report.pending = Object.keys(state.retry).length;
