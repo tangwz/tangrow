@@ -61,6 +61,9 @@ interface TestPlugin extends MockPlugin {
   updateFolderSetting(key: FolderSettingKey, path: string): Promise<void>;
   setLanguage(language: Locale, options?: { localizeManagedFiles?: boolean }): Promise<void>;
   updateOrganizingPreferences(patch: { showComingSoon?: boolean; prepareDailyReview?: boolean }): Promise<void>;
+  setFlomoToken(value: string): Promise<void>;
+  hasFlomoToken(): boolean;
+  updateFlomoSettings(patch: { flomoStartDate?: string; flomoAutoSync?: boolean }): Promise<void>;
   loadScratch(): string;
   saveScratch(value: string): void;
   loadWritingDraft(): WritingDraft;
@@ -4615,7 +4618,7 @@ test('every registered command and editor menu item has a purchase-scope classif
       'quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'quick-capture', 'open-capture-window',
       'open-immersive-capture', 'open-assistant', 'open-report', 'pin-note', 'setup-bases', 'migrate-companion-folder',
       'open-daily-note', 'open-weekly-note', 'open-monthly-note', 'open-quarterly-note', 'open-yearly-note',
-      'engine-dev-echo', 'engine-wiki-compile'
+      'engine-dev-echo', 'engine-wiki-compile', 'flomo-sync'
     ];
     // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
     // Organizing commands are restricted too, and listed only while AI features are on.
@@ -5701,4 +5704,85 @@ test('an external capture interrupted after its receipt is recovered on restart 
     assert.equal(captureFiles(app).length, 1);
     restarted.onunload();
   });
+});
+
+test('a saved flomo token can always be removed, but a new one needs access', async () => {
+  const { plugin } = createPlugin();
+  await plugin.setFlomoToken('flomo-test-token');
+  assert.equal(plugin.hasFlomoToken(), true);
+  Object.assign(plugin.access, { canUse: () => false });
+  await assert.rejects(plugin.setFlomoToken('another-test-token'), /Activate Tangrow/);
+  await plugin.setFlomoToken('');
+  assert.equal(plugin.hasFlomoToken(), false);
+  assert.equal((plugin.savedData as { settings: Settings }).settings.flomoToken, '');
+});
+
+test('moving the flomo start day earlier rescans from it, and a failed save keeps the old cursor', async () => {
+  const { plugin } = createPlugin();
+  await plugin.setFlomoToken('flomo-test-token');
+  await plugin.updateFlomoSettings({ flomoStartDate: '2026-12-01' });
+  const internal = plugin as unknown as { flomo: { cursor: string | null } };
+  internal.flomo = { ...internal.flomo, cursor: '2026-12-14' };
+  await plugin.updateFlomoSettings({ flomoStartDate: '2026-12-05' });
+  assert.equal(internal.flomo.cursor, '2026-12-14', 'a later start day keeps the cursor');
+  plugin.saveFailures = 1;
+  await assert.rejects(plugin.updateFlomoSettings({ flomoStartDate: '2026-01-01' }), /Simulated settings write failure/);
+  assert.equal(internal.flomo.cursor, '2026-12-14');
+  assert.equal(plugin.settings.flomoStartDate, '2026-12-05');
+  await plugin.updateFlomoSettings({ flomoStartDate: '2026-01-01' });
+  assert.equal(internal.flomo.cursor, null);
+  assert.equal((plugin.savedData as { flomo: { cursor: string | null } }).flomo.cursor, null);
+});
+
+test('a flomo sync still running when the plugin unloads writes nothing more', async () => {
+  const { app, plugin } = createPlugin();
+  const host = (plugin as unknown as { flomoHost(): import('../src/flomo').FlomoSyncHost }).flomoHost();
+  // What onunload() does to a running sync: the instance is no longer alive.
+  Object.assign(plugin, { alive: false });
+  const memo = { id: 'late', url: null, content: 'late', truncated: false, createdAt: '2026-12-10T10:00:00+08:00', updatedAt: '2026-12-10T10:00:00+08:00', files: [] };
+  await assert.rejects(host.create(memo, 'late'), /turned off while syncing from flomo/);
+  await assert.rejects(host.save({ cursor: null, synced: {}, retry: {}, last: null }), /turned off while syncing from flomo/);
+  assert.deepEqual(app.vault.createdPaths, []);
+});
+
+test('the flomo start day cannot change while a sync runs, so its save cannot undo the rescan', async () => {
+  const { plugin } = createPlugin();
+  await plugin.setFlomoToken('flomo-test-token');
+  await plugin.updateFlomoSettings({ flomoStartDate: '2026-12-01' });
+  Object.assign(plugin, { flomoRun: new Promise(() => {}) });
+  await assert.rejects(plugin.updateFlomoSettings({ flomoStartDate: '2026-01-01' }), /Wait for the flomo sync to finish/);
+  assert.equal(plugin.settings.flomoStartDate, '2026-12-01');
+  await plugin.updateFlomoSettings({ flomoAutoSync: false });
+  assert.equal(plugin.settings.flomoAutoSync, false, 'other flomo settings still change');
+});
+
+test('a flomo capture reports exactly the text it wrote after the frontmatter', async () => {
+  const { app, plugin } = createPlugin();
+  const host = (plugin as unknown as { flomoHost(): import('../src/flomo').FlomoSyncHost }).flomoHost();
+  const memo = { id: 'm1', url: null, content: 'memo text', truncated: false, createdAt: '2026-12-10T10:00:00+08:00', updatedAt: '2026-12-10T10:00:00+08:00', files: [] };
+  const { path, tail } = await host.create(memo, 'memo text #tag');
+  const { splitFrontmatter } = await import('../src/flomo');
+  assert.equal(splitFrontmatter(await app.vault.read(app.vault.getAbstractFileByPath(path) as never)).tail, tail);
+});
+
+test('a flomo sync stops writing once access ends, even mid-run', async () => {
+  const { app, plugin } = createPlugin();
+  const host = (plugin as unknown as { flomoHost(): import('../src/flomo').FlomoSyncHost }).flomoHost();
+  Object.assign(plugin.access, { canUse: () => false });
+  const memo = { id: 'late', url: null, content: 'late', truncated: false, createdAt: '2026-12-10T10:00:00+08:00', updatedAt: '2026-12-10T10:00:00+08:00', files: [] };
+  await assert.rejects(host.create(memo, 'late'), /Activate Tangrow/);
+  await assert.rejects(host.download(memo, { type: 'image', url: 'https://static.flomoapp.com/x.jpg' }, 1), /Activate Tangrow/);
+  assert.deepEqual(app.vault.createdPaths, []);
+});
+
+test('a flomo token whose settings save fails is taken back out of secret storage', async () => {
+  const { app, plugin } = createPlugin();
+  const secrets = new Map<string, string>();
+  (app as unknown as { secretStorage: unknown }).secretStorage = { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => { secrets.set(id, value); } };
+  plugin.saveFailures = 1;
+  await assert.rejects(plugin.setFlomoToken('flomo-test-token'), /Simulated settings write failure/);
+  assert.equal(plugin.hasFlomoToken(), false);
+  assert.equal(plugin.settings.flomoStartDate, '');
+  await plugin.setFlomoToken('flomo-test-token');
+  assert.equal(plugin.hasFlomoToken(), true);
 });
