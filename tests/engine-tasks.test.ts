@@ -327,6 +327,28 @@ test('on a fresh vault without the task overview, filing a task creates the over
   assert.equal(files.files.has('10-Life/Tasks.md'), false);
 });
 
+test('a note filed into the folder of the missing task overview never takes its path', async () => {
+  const files = vault();
+  files.files.delete('10-Life/Tasks.md');
+  const second = '00-Inbox/Call back.md';
+  files.files.set(second, '---\ntangrow_kind: capture\ncreated: 2026-12-08\n---\nCall the vendor back.\n');
+  const items = [CAPTURE, second];
+  const overview = '30-Area/Health/Tasks.md';
+  const selection = await paraFileContext({ taskVersion: 1, items, destinations: DESTINATIONS, taskOverviewPath: overview },
+    { loader: new ContextLoader(files), index: index(files), exclusions: EXCLUSIONS, budget: BUDGET });
+  const task = createParaFileTask({ selection, items, destinations: DESTINATIONS, taskOverviewPath: overview, locale: 'en', now: NOW, id: nextId, exists: (path) => files.exists(path) });
+  const output = { items: [
+    item({ action: 'note', title: 'Tasks', body: 'Reference.', destination: '30-Area/Health' }),
+    item({ path: second, action: 'task', title: 'Call the vendor' })
+  ] };
+  const proposal = buildProposal(task as TaskSpec, output, selection.plan, files, { id: 'p', now: NOW });
+  assert.deepEqual(proposal.dropped, []);
+  const creations = proposal.changes.filter((change) => change.kind === 'create-note');
+  assert.deepEqual(creations.map((change) => [change.id, change.target]).sort(),
+    [['note-1', '30-Area/Health/Tasks (2).md'], ['task-overview', overview]]);
+  assert.equal(proposal.changes.find((change) => change.kind === 'add-task')?.dependsOn, 'task-overview');
+});
+
 test('an existing or excluded task overview is never created by filing', async () => {
   const files = vault();
   const { selection, task } = await para(files);

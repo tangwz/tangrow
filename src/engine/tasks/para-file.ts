@@ -189,6 +189,8 @@ export function createParaFileTask(options: ParaFileOptions): TaskSpec<ParaOutpu
       let index = 0;
       // A missing task overview (fresh vault) is created once, by the first task; every task then waits for it.
       const creatable = overviewCreatable(plan);
+      // The configured path belongs to the overview: a new note with the same name in that folder gets a numbered name.
+      if (creatable) taken.add(overview.toLowerCase());
       let overviewCreated = false;
       for (const { path, action, item } of decisions(output, plan)) {
         const n = ++index;
