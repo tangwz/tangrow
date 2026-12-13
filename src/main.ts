@@ -177,6 +177,14 @@ class PromptModal extends Modal {
 }
 
 function uid(): string { return crypto.randomUUID(); }
+/** Whether a frontmatter block marks a processed capture; a block that cannot be read counts as processed. */
+function processedOrUnreadable(head: string): boolean {
+  if (!head) return false;
+  try {
+    const fields: unknown = parseYaml(head.replace(/^---\r?\n/u, '').replace(/\r?\n?---(?:\r?\n)?$/u, ''));
+    return fields !== null && typeof fields === 'object' && captureIsProcessed(fields as Record<string, unknown>);
+  } catch { return true; }
+}
 function newNoteContent(title: string, body: string, fields: Record<string, unknown>): string {
   return `---\n${stringifyYaml(fields)}---\n\n# ${title}\n\n${body.trim()}\n`;
 }
@@ -2830,9 +2838,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const previous = this.settings;
       const next = { ...previous, flomoStartDate: patch.flomoStartDate ?? previous.flomoStartDate, flomoAutoSync: patch.flomoAutoSync ?? previous.flomoAutoSync };
       if (JSON.stringify(next) === JSON.stringify(previous)) return;
+      // An earlier start day brings in older memos: the next sync scans from it again instead of from the cursor.
+      const cursor = this.flomo.cursor;
+      const rewind = cursor !== null && next.flomoStartDate !== '' && (previous.flomoStartDate === '' || next.flomoStartDate < previous.flomoStartDate);
       this.settings = next;
+      if (rewind) this.flomo = { ...this.flomo, cursor: null };
       try { await this.persist(); }
-      catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
+      catch (error) { this.settings = previous; if (rewind) this.flomo = { ...this.flomo, cursor }; this.notifyAfterRollback(); throw error; }
       this.notify();
     });
   }
@@ -2840,6 +2852,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   flomoReport(): FlomoReport | null { return this.flomo.last; }
   flomoSyncing(): boolean { return this.flomoRun !== null; }
   private readonly flomoPost: HttpPost = async (url, headers, body) => {
+    this.flomoAlive();
     const response = await requestUrl({ url, method: 'POST', headers, body, throw: false });
     return { status: response.status, headers: response.headers ?? {}, text: response.text };
   };
@@ -2906,8 +2919,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const timer = window.setTimeout(auto, 15_000);
     this.register(() => window.clearTimeout(timer));
   }
+  /** A sync still running when the plugin unloads stops at its next request or write. */
+  private flomoAlive(): void {
+    if (!this.alive) throw new Error('Tangrow was turned off while syncing from flomo.');
+  }
   private flomoHost(): FlomoSyncHost {
     const vault = this.app.vault;
+    const live = <T>(write: () => Promise<T>): Promise<T> => this.exclusive(async () => { this.flomoAlive(); return write(); });
     const fileAt = (path: string): TFile => {
       const file = vault.getAbstractFileByPath(path);
       if (!(file instanceof TFile)) throw new Error('This file or folder no longer exists.');
@@ -2924,7 +2942,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return notes;
       },
       read: (path) => vault.read(fileAt(path)),
-      create: (memo, body) => this.exclusive(async () => {
+      create: (memo, body) => live(async () => {
         const time = dateTime(memo.createdAt);
         const title = this.t('Capture {date}', { date: time.format('YYYY-MM-DD HHmmss') });
         const file = await this.createUnique(this.settings.inboxFolder, title, body, {
@@ -2932,21 +2950,27 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         });
         return file.path;
       }),
-      rewrite: (path, expected, next, updatedAt) => this.exclusive(async () => {
+      rewrite: (path, expected, next, updatedAt) => live(async () => {
         const file = fileAt(path);
+        let written = false;
+        // Checked against the file as it is now: the user may have edited or processed it while flomo answered.
         await vault.process(file, (content) => {
           const parts = splitFrontmatter(content);
-          if (parts.tail !== expected) throw new Error('A note changed while syncing from flomo and was left as it is. Sync again.');
+          if (parts.tail !== expected || processedOrUnreadable(parts.head)) return content;
+          written = true;
           return parts.head + next;
         });
+        if (!written) return false;
         await this.app.fileManager.processFrontMatter(file, (fields: Record<string, unknown>) => {
           fields.tangrow_flomo_updated = updatedAt;
           delete fields.tangrow_flomo_changed;
         });
+        return true;
       }),
-      mark: (path, fields) => this.exclusive(() => this.app.fileManager.processFrontMatter(fileAt(path), (current: Record<string, unknown>) => { Object.assign(current, fields); })),
-      download: (memo, file, index) => this.downloadFlomoFile(memo, file, index),
+      mark: (path, fields) => live(() => this.app.fileManager.processFrontMatter(fileAt(path), (current: Record<string, unknown>) => { Object.assign(current, fields); })),
+      download: (memo, file, index) => { this.flomoAlive(); return this.downloadFlomoFile(memo, file, index); },
       save: async (state) => {
+        this.flomoAlive();
         this.flomo = state;
         await this.persist();
       }
@@ -2954,7 +2978,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   private async downloadFlomoFile(memo: FlomoMemo, file: FlomoFile, index: number): Promise<string> {
     const existing = (extension: string | null): TFile | null =>
-      extension ? this.app.metadataCache.getFirstLinkpathDest(flomoFileName(memo, index, extension), '') : null;
+      extension ? this.app.metadataCache.getFirstLinkpathDest(flomoFileName(memo, index, extension, file), '') : null;
     const known = existing(flomoFileExtension(file));
     if (known) return known.path;
     // Signed addresses expire soon, so the file is saved now; no token is sent with it.
@@ -2965,7 +2989,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const saved = existing(extension);
     if (saved) return saved.path;
     return this.exclusive(async () => {
-      const name = flomoFileName(memo, index, extension);
+      this.flomoAlive();
+      const name = flomoFileName(memo, index, extension, file);
       const path = await this.app.fileManager.getAvailablePathForAttachment(name, `${safeFolder(this.settings.inboxFolder)}/flomo.md`);
       const folder = path.split('/').slice(0, -1).join('/');
       if (folder) await this.ensureFolder(folder);

@@ -2657,3 +2657,20 @@ test('renewal recovery explains how to reactivate and keeps the existing lease c
     dispose();
   }
 });
+
+test('a saved flomo token can be removed from settings while Tangrow is not activated', async () => {
+  const { plugin, access, navigate, row, root, dispose } = fixture();
+  await plugin.setFlomoToken('flomo-test-token');
+  navigate(SECTIONS.flomo.name);
+  const removal = row('flomoTokenRemove');
+  assert.equal(removal.hidden, false);
+  access.change('expired');
+  const fieldset = root.querySelector('fieldset')!;
+  assert.ok(fieldset.disabled, 'the other flomo settings are locked');
+  assert.ok(!fieldset.descendants().includes(removal), 'removal sits outside the locked fields');
+  const button = removal.querySelector('button')!;
+  await button.onclick?.();
+  assert.equal(plugin.hasFlomoToken(), false);
+  assert.equal(row('flomoTokenRemove').hidden, true);
+  dispose();
+});

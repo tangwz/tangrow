@@ -35,6 +35,7 @@ export interface FlomoMemo {
 }
 
 export interface HttpResponse { status: number; headers: Record<string, string>; text: string }
+export interface FlomoBatch { memos: FlomoMemo[]; missing: string[]; omitted?: string[] }
 export type HttpPost = (url: string, headers: Record<string, string>, body: string) => Promise<HttpResponse>;
 
 /** Messages are English source strings, translated where they are shown. */
@@ -202,20 +203,25 @@ export class FlomoClient {
     return memoList(payload).flatMap((memo) => readFlomoMemo(memo) ?? []);
   }
 
-  /** Full memos by id; ids flomo no longer returns are listed as missing. */
-  async batchGet(ids: readonly string[]): Promise<{ memos: FlomoMemo[]; missing: string[] }> {
+  /**
+   * Full memos by id. Ids flomo no longer returns are `missing`; ids it left out only for length, even when asked
+   * for alone, are `omitted`: they exist, so they are never taken for deleted.
+   */
+  async batchGet(ids: readonly string[]): Promise<FlomoBatch> {
+    const unique = [...new Set(ids)];
     const memos = new Map<string, FlomoMemo>();
-    const queue = [...new Set(ids)];
-    const retried = new Set<string>();
-    while (queue.length) {
-      const chunk = queue.splice(0, FLOMO_BATCH_LIMIT);
+    const fetch = async (chunk: string[]): Promise<string[]> => {
       const payload = await this.call('memo_batch_get', { ids: chunk });
-      for (const memo of memoList(payload).flatMap((value) => readFlomoMemo(value) ?? [])) memos.set(memo.id, memo);
-      // Ids left out only because the batch hit its length cap are fetched again on their own, once.
+      for (const memo of memoList(payload).flatMap((value) => readFlomoMemo(value) ?? [])) if (chunk.includes(memo.id)) memos.set(memo.id, memo);
       const omitted = Array.isArray(payload.omitted_ids) ? payload.omitted_ids.filter((id): id is string => typeof id === 'string') : [];
-      for (const id of omitted) if (chunk.includes(id) && !memos.has(id) && !retried.has(id)) { retried.add(id); queue.push(id); }
-    }
-    return { memos: [...memos.values()], missing: [...new Set(ids)].filter((id) => !memos.has(id)) };
+      return omitted.filter((id) => chunk.includes(id) && !memos.has(id));
+    };
+    const cut: string[] = [];
+    for (let index = 0; index < unique.length; index += FLOMO_BATCH_LIMIT) cut.push(...await fetch(unique.slice(index, index + FLOMO_BATCH_LIMIT)));
+    // Ids left out because the batch hit its length cap are asked for one at a time, so they cannot crowd each other out.
+    const omitted: string[] = [];
+    for (const id of cut) omitted.push(...await fetch([id]));
+    return { memos: [...memos.values()], missing: unique.filter((id) => !memos.has(id) && !omitted.includes(id)), omitted };
   }
 }
 
@@ -273,9 +279,14 @@ export function flomoFileExtension(file: FlomoFile, contentType?: string): strin
   return contentType === undefined ? null : file.type === 'image' ? 'jpg' : 'bin';
 }
 
-/** The vault file name of one attachment; stable, so a later sync reuses the file instead of downloading again. */
-export function flomoFileName(memo: FlomoMemo, index: number, extension: string): string {
-  return `flomo-${memo.id}-${index}.${extension}`;
+/**
+ * The vault file name of one attachment. It carries a digest of the file's address without the signature, so a later
+ * sync reuses the same file, while an attachment that was replaced, removed or moved never takes another one's file.
+ */
+export function flomoFileName(memo: FlomoMemo, index: number, extension: string, file: FlomoFile): string {
+  const url = new URL(file.url);
+  const key = Array.from(hash(new TextEncoder().encode(`${url.host}${url.pathname}`)), (byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 8);
+  return `flomo-${memo.id}-${index}-${key}.${extension}`;
 }
 
 /** flomo Markdown with its highlight tag turned into Obsidian's; underline HTML renders as is. */
@@ -375,8 +386,11 @@ export interface FlomoSyncHost {
   read(path: string): Promise<string>;
   /** Writes a new capture for the memo and returns its path. */
   create(memo: FlomoMemo, body: string): Promise<string>;
-  /** Replaces everything after the frontmatter when it still equals `expected`, and records the memo's update time. */
-  rewrite(path: string, expected: string, next: string, updatedAt: string): Promise<void>;
+  /**
+   * Replaces everything after the frontmatter and records the memo's update time, checked at the moment of writing:
+   * returns false and writes nothing when the body no longer equals `expected` or the capture was processed meanwhile.
+   */
+  rewrite(path: string, expected: string, next: string, updatedAt: string): Promise<boolean>;
   /** Sets `tangrow_` properties without touching the body. */
   mark(path: string, fields: Record<string, string>): Promise<void>;
   /** Saves one attachment into the vault and returns its vault path; reuses a file saved earlier. */
@@ -396,7 +410,7 @@ export interface FlomoSyncOptions {
 
 interface Reader {
   search(start: string, end: string): Promise<FlomoMemo[]>;
-  batchGet(ids: readonly string[]): Promise<{ memos: FlomoMemo[]; missing: string[] }>;
+  batchGet(ids: readonly string[]): Promise<FlomoBatch>;
 }
 
 function newer(a: string, b: unknown): boolean {
@@ -450,7 +464,12 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
     const body = flomoNoteBody(memo, attachments, options.labels, failed);
     if (note && tail !== null) {
       const next = replaceTail(tail, body);
-      await host.rewrite(note.path, tail, next, memo.updatedAt);
+      if (!await host.rewrite(note.path, tail, next, memo.updatedAt)) {
+        // Edited or processed while this sync was running: marked like any other edited note.
+        await host.mark(note.path, { tangrow_flomo_changed: memo.updatedAt });
+        report.changed++;
+        return;
+      }
       note.fields = { ...note.fields, tangrow_flomo_updated: memo.updatedAt };
       delete note.fields.tangrow_flomo_changed;
       state.synced[memo.id] = tailDigest(next);

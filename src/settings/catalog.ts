@@ -83,6 +83,7 @@ export const ITEMS: readonly SettingItem[] = [
   { id: 'flomoStartDate', section: 'flomo', name: 'Sync memos created since', description: 'YYYY-MM-DD. Set to the day you saved the token; choose an earlier day to bring in older memos.' },
   { id: 'flomoAutoSync', section: 'flomo', name: 'Sync automatically', description: 'On startup and every 30 minutes, on devices where a token is saved. Save the token on one device only to avoid duplicate captures before your vault syncs.' },
   { id: 'flomoSync', section: 'flomo', name: 'Sync now', description: 'New memos become captures in your inbox. Edits from the past week update notes you have not changed or processed; other notes are only marked. Nothing is deleted.' },
+  { id: 'flomoTokenRemove', section: 'flomo', name: 'Remove flomo token', description: 'Deletes the token saved on this device. Available even when Tangrow is not activated. To revoke it everywhere, delete it in flomo too.' },
   { id: 'flomoFullCheck', section: 'flomo', name: 'Full check', description: 'Scans every memo since the start date: brings in anything missed, applies older edits, and marks notes whose memo was deleted in flomo. Files are never deleted.' },
   { id: 'laterTag', section: 'sidebar', name: 'Later tag', description: 'Tasks with this tag go to Later. Changing it does not rewrite existing tasks.' },
   { id: 'wideByDefault', section: 'sidebar', name: 'Widen notes by default', description: 'Apply the default width and clear per-note width overrides.' },

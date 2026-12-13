@@ -63,6 +63,7 @@ interface TestPlugin extends MockPlugin {
   updateOrganizingPreferences(patch: { showComingSoon?: boolean; prepareDailyReview?: boolean }): Promise<void>;
   setFlomoToken(value: string): Promise<void>;
   hasFlomoToken(): boolean;
+  updateFlomoSettings(patch: { flomoStartDate?: string; flomoAutoSync?: boolean }): Promise<void>;
   loadScratch(): string;
   saveScratch(value: string): void;
   loadWritingDraft(): WritingDraft;
@@ -5714,4 +5715,32 @@ test('a saved flomo token can always be removed, but a new one needs access', as
   await plugin.setFlomoToken('');
   assert.equal(plugin.hasFlomoToken(), false);
   assert.equal((plugin.savedData as { settings: Settings }).settings.flomoToken, '');
+});
+
+test('moving the flomo start day earlier rescans from it, and a failed save keeps the old cursor', async () => {
+  const { plugin } = createPlugin();
+  await plugin.setFlomoToken('flomo-test-token');
+  await plugin.updateFlomoSettings({ flomoStartDate: '2026-12-01' });
+  const internal = plugin as unknown as { flomo: { cursor: string | null } };
+  internal.flomo = { ...internal.flomo, cursor: '2026-12-14' };
+  await plugin.updateFlomoSettings({ flomoStartDate: '2026-12-05' });
+  assert.equal(internal.flomo.cursor, '2026-12-14', 'a later start day keeps the cursor');
+  plugin.saveFailures = 1;
+  await assert.rejects(plugin.updateFlomoSettings({ flomoStartDate: '2026-01-01' }), /Simulated settings write failure/);
+  assert.equal(internal.flomo.cursor, '2026-12-14');
+  assert.equal(plugin.settings.flomoStartDate, '2026-12-05');
+  await plugin.updateFlomoSettings({ flomoStartDate: '2026-01-01' });
+  assert.equal(internal.flomo.cursor, null);
+  assert.equal((plugin.savedData as { flomo: { cursor: string | null } }).flomo.cursor, null);
+});
+
+test('a flomo sync still running when the plugin unloads writes nothing more', async () => {
+  const { app, plugin } = createPlugin();
+  const host = (plugin as unknown as { flomoHost(): import('../src/flomo').FlomoSyncHost }).flomoHost();
+  // What onunload() does to a running sync: the instance is no longer alive.
+  Object.assign(plugin, { alive: false });
+  const memo = { id: 'late', url: null, content: 'late', truncated: false, createdAt: '2026-12-10T10:00:00+08:00', updatedAt: '2026-12-10T10:00:00+08:00', files: [] };
+  await assert.rejects(host.create(memo, 'late'), /turned off while syncing from flomo/);
+  await assert.rejects(host.save({ cursor: null, synced: {}, retry: {}, last: null }), /turned off while syncing from flomo/);
+  assert.deepEqual(app.vault.createdPaths, []);
 });

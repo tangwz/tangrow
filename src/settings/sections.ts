@@ -535,6 +535,21 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       const unavailable = () => !plugin.hasFlomoToken() || plugin.flomoSyncing();
       button(sync, 'Sync now', async () => { await plugin.syncFlomo('incremental'); }, unavailable);
       button(addRow('flomoFullCheck'), 'Run full check', async () => { await plugin.syncFlomo('full'); }, unavailable);
+      // Outside the activation lock: a saved credential can always be removed.
+      const removal = addRow('flomoTokenRemove', container);
+      const remove = removal.controlEl.createEl('button', { text: t('Remove token'), attr: { type: 'button' } });
+      const showRemoval = () => { removal.settingEl.hidden = !plugin.hasFlomoToken(); };
+      remove.onclick = async () => {
+        remove.disabled = true;
+        try {
+          await plugin.setFlomoToken('');
+          new Notice(t('flomo token removed.'));
+          refresh();
+        } catch (error) { presentError(error); }
+        finally { remove.disabled = false; showRemoval(); }
+      };
+      showRemoval();
+      syncs.push(showRemoval);
       break;
     }
     case 'reports': {

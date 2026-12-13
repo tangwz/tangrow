@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
   FLOMO_ATTACHMENT_ATTEMPTS, FLOMO_SEARCH_LIMIT, FlomoClient, FlomoError, addDays, collectRange, emptyFlomoState,
-  flomoMarkdown, flomoNoteBody, readFlomoMemo, readFlomoState, readRpcResponse, runFlomoSync, splitFrontmatter,
+  flomoFileName, flomoMarkdown, flomoNoteBody, readFlomoMemo, readFlomoState, readRpcResponse, runFlomoSync, splitFrontmatter,
   type FlomoMemo, type FlomoState, type FlomoSyncHost, type FlomoVaultNote, type HttpResponse
 } from '../src/flomo';
 
@@ -58,11 +58,12 @@ function fakeVault() {
     },
     async rewrite(path, expected, next, updatedAt) {
       const { head, tail } = splitFrontmatter(files.get(path)!);
-      assert.equal(tail, expected);
+      if (tail !== expected || typeof fields.get(path)?.tangrow_processed_at === 'string') return false;
       files.set(path, head + next);
       const entry: Record<string, unknown> = { ...fields.get(path)!, tangrow_flomo_updated: updatedAt };
       delete entry.tangrow_flomo_changed;
       fields.set(path, entry);
+      return true;
     },
     async mark(path, patch) { fields.set(path, { ...fields.get(path)!, ...patch }); },
     async download(entry, _file, index) {
@@ -324,4 +325,63 @@ test('a batch whose memos sit under another key is not read from its list of omi
   const batch = await new FlomoClient('tok', post, async () => {}).batchGet(['a', 'b']);
   assert.deepEqual(batch.memos.map((entry) => entry.id).sort(), ['a', 'b']);
   assert.deepEqual(batch.missing, []);
+});
+
+test('ids cut from a batch for length are fetched one at a time, and an id cut even alone is not taken for deleted', async () => {
+  const asked: string[][] = [];
+  const { post } = rpcHost((message) => {
+    if (message.method === 'initialize') return { protocolVersion: '2025-03-26' };
+    const ids = message.params?.arguments?.ids as string[];
+    asked.push(ids);
+    // Each long memo fills most of a response: only the first id of any batch fits, and 'huge' never fits.
+    const fits = ids[0] === 'huge' ? [] : [ids[0]!];
+    return { structuredContent: { memos: fits.map((id) => ({ id, content: 'x', created_at: '2026-06-29T00:00:00Z', updated_at: '2026-06-29T00:00:00Z' })), omitted_ids: ids.filter((id) => !fits.includes(id) && id !== 'gone') } };
+  });
+  const batch = await new FlomoClient('tok', post, async () => {}).batchGet(['a', 'b', 'c', 'd', 'huge', 'gone']);
+  assert.deepEqual(batch.memos.map((entry) => entry.id).sort(), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(batch.missing, ['gone']);
+  assert.deepEqual(batch.omitted, ['huge']);
+  assert.deepEqual(asked, [['a', 'b', 'c', 'd', 'huge', 'gone'], ['b'], ['c'], ['d'], ['huge']]);
+});
+
+test('a full check does not mark a memo deleted when flomo only left it out for length', async () => {
+  const flomo = fakeFlomo([memo('long', '2026-10-01')]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  const reader = { search: async () => [], batchGet: async () => ({ memos: [], missing: [], omitted: ['long'] }) };
+  const full = await runFlomoSync(reader, vault, state, options('full'));
+  assert.equal(full.deleted, 0);
+  assert.equal(vault.fields.get('00-Inbox/Capture long.md')?.tangrow_flomo_deleted, undefined);
+});
+
+test('attachment file names follow the file, not only its position, and ignore the signature', () => {
+  const entry = memo('m', '2026-12-10');
+  const a = flomoFileName(entry, 1, 'jpg', { type: 'image', url: 'https://static.flomoapp.com/file/A.jpg?sig=1' });
+  assert.equal(a, flomoFileName(entry, 1, 'jpg', { type: 'image', url: 'https://static.flomoapp.com/file/A.jpg?sig=2' }));
+  assert.notEqual(a, flomoFileName(entry, 1, 'jpg', { type: 'image', url: 'https://static.flomoapp.com/file/B.jpg?sig=1' }));
+  assert.match(a, /^flomo-m-1-[\da-f]{8}\.jpg$/);
+});
+
+test('a note processed while the sync was running is marked, not rewritten', async () => {
+  const a = memo('a', '2026-12-09');
+  const flomo = fakeFlomo([a]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  const path = '00-Inbox/Capture a.md';
+  a.content = 'edited a';
+  a.updatedAt = '2026-12-10T09:00:00+08:00';
+  // The note looked untouched when the sync read it; it is processed just before the write.
+  const read = vault.read.bind(vault);
+  vault.read = async (target) => {
+    const content = await read(target);
+    vault.fields.set(path, { ...vault.fields.get(path)!, tangrow_processed_at: '2026-12-10T10:00:00Z' });
+    return content;
+  };
+  const report = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(report.updated, 0);
+  assert.equal(report.changed, 1);
+  assert.doesNotMatch(vault.files.get(path)!, /edited a/);
+  assert.equal(vault.fields.get(path)?.tangrow_flomo_changed, '2026-12-10T09:00:00+08:00');
 });
