@@ -611,10 +611,15 @@ export class AiPanel {
         { level: 'text', icon: 'plus', cls: 'tangrow-ai-chip-suggestion', title: note.path });
     }
     this.ui.button(chips, 'Add source', () => this.openSourceMenu(), { level: 'text', icon: 'at-sign', cls: 'tangrow-ai-add-source' });
-    if (conversation.followUpWithoutPreview(this.host.aiConnectionLabel())) {
-      const tokens = conversation.sourceTokens + estimateTokens(conversation.history().map((entry) => `${entry.question}\n${entry.answer}`).join('\n'));
-      const list = conversation.sources.map((source) => source.focus !== undefined ? this.t('{name} selection', { name: source.name }) : this.t('{name} full text', { name: source.name })).join(this.t(', '));
-      scope.textContent = this.t('Will send: {list} · about {tokens}', { list, tokens: compactTokens(tokens) });
+    // Earlier questions and answers go out with every turn, also once the last source is removed: they can repeat
+    // note text, so the line says so even when no note is attached.
+    const history = conversation.history();
+    const withoutSources = !conversation.sources.length && history.length > 0;
+    if (withoutSources || conversation.followUpWithoutPreview(this.host.aiConnectionLabel())) {
+      const tokens = (withoutSources ? 0 : conversation.sourceTokens) + estimateTokens(history.map((entry) => `${entry.question}\n${entry.answer}`).join('\n'));
+      const parts = conversation.sources.map((source) => source.focus !== undefined ? this.t('{name} selection', { name: source.name }) : this.t('{name} full text', { name: source.name }));
+      if (history.length) parts.push(this.t('earlier turns'));
+      scope.textContent = this.t('Will send: {list} · about {tokens}', { list: parts.join(this.t(', ')), tokens: compactTokens(tokens) });
     }
   }
 

@@ -1353,7 +1353,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const line = content.slice(0, at.start).split('\n').length - 1;
     await this.openNote(path, line);
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (view?.file?.path === path && view.getMode() === 'source') {
+    if (view?.file?.path === path && view.getMode() === 'preview') {
+      // Reading view has no editor selection; the same match highlight Obsidian's search uses marks the quote there.
+      view.setEphemeralState({ match: { content, matches: [[at.start, at.end]] } });
+    } else if (view?.file?.path === path && view.getMode() === 'source') {
       const editor = view.editor;
       // Only if the editor holds the text the quote was found in; otherwise the offsets would point elsewhere.
       if (editor.getValue() === content) {

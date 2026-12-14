@@ -1995,7 +1995,7 @@ test('a conversation previews its sources once, re-reads them each turn, keeps o
     assert.equal(root.querySelectorAll('img').length, 0);
     await click(root, 'Evidence A · Random backoff');
     assert.ok(texts(root).includes('〔A〕 Random backoff › Result'));
-    assert.ok(texts(root).includes('Will send: Random backoff full text, Fixed interval full text · about ' + texts(root).find((text) => text.startsWith('Will send:'))!.split('about ')[1]));
+    assert.ok(texts(root).includes('Will send: Random backoff full text, Fixed interval full text, earlier turns · about ' + texts(root).find((text) => text.startsWith('Will send:'))!.split('about ')[1]));
 
     // Follow-up over the same sources: no preview, whole history sent, the edited note sent as it is now.
     (app.vault.getAbstractFileByPath(backoff.path) as MockFile).content += '\nUpdated line.\n';
@@ -2119,6 +2119,7 @@ test('a newly added excluded source can be removed, and earlier answers moving t
     assert.equal(sent.length, 1);
     await click(root, 'Remove Secret');
     await click(root, 'Remove Private plan');
+    assert.ok(texts(root).some((text) => /^Will send: earlier turns · about /u.test(text)), 'the history still goes out without any note');
     await plugin.updateAiSettings({ aiProviderModel: 'another-model' });
     input.value = 'Summarize what we said.';
     input.dispatchEvent(keyEvent('Enter'));
