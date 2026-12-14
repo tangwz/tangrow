@@ -42,7 +42,10 @@ export class SendPreviewModal extends Modal {
     contentEl.createEl('p', { text: t('Service: {service}', { service: this.service }) });
     contentEl.createEl('p', {
       cls: 'tangrow-muted',
-      text: t('About {tokens} input tokens of note data (limit {available}).', { tokens: preview.estimatedTokens, available: preview.available })
+      // A conversation has no budget of its own (docs/AI-WORKSPACE.md decision 5), so no limit is shown.
+      text: Number.isFinite(preview.available)
+        ? t('About {tokens} input tokens of note data (limit {available}).', { tokens: preview.estimatedTokens, available: preview.available })
+        : t('About {tokens} input tokens of note data.', { tokens: preview.estimatedTokens })
     });
 
     const section = (heading: string, rows: Array<{ text: string; note?: string; warn?: boolean; check?: { path: string; checked: boolean; required: boolean } }>): void => {
