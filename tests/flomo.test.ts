@@ -599,6 +599,71 @@ test('a note that cannot be written keeps waiting past the retry limit, also whe
   assert.equal(state.retry.old, undefined);
 });
 
+test('an update records its digest before the note is rewritten', async () => {
+  const entry = memo('u', '2026-12-09');
+  const flomo = fakeFlomo([entry]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  entry.content = 'edited in flomo';
+  entry.updatedAt = '2026-12-10T09:00:00+08:00';
+  const rewrite = vault.rewrite;
+  let digestAtRewrite: string | undefined;
+  vault.rewrite = async (...args) => { digestAtRewrite = vault.saved.at(-1)?.synced.u; return rewrite(...args); };
+  await runFlomoSync(flomo, vault, state, options());
+  assert.equal(digestAtRewrite, state.synced.u);
+});
+
+test('an update whose body arrived but whose properties did not is finished by the next sync, not marked changed', async () => {
+  const entry = memo('p', '2026-12-09');
+  const flomo = fakeFlomo([entry]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  entry.content = 'edited in flomo';
+  entry.updatedAt = '2026-12-10T09:00:00+08:00';
+  const rewrite = vault.rewrite;
+  // The body reaches the note, then the property write fails (Obsidian writes them separately).
+  vault.rewrite = async (path, _expected, next) => {
+    const { head } = splitFrontmatter(vault.files.get(path)!);
+    vault.files.set(path, head + next);
+    throw new Error('properties not written');
+  };
+  await runFlomoSync(flomo, vault, state, options());
+  vault.rewrite = rewrite;
+  const path = '00-Inbox/Capture p.md';
+  const finished = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(finished.updated, 1);
+  assert.equal(finished.changed, 0);
+  assert.equal(vault.fields.get(path)!.tangrow_flomo_updated, entry.updatedAt);
+  assert.equal(vault.fields.get(path)!.tangrow_flomo_changed, undefined);
+  // Later flomo edits keep arriving.
+  entry.content = 'edited again';
+  entry.updatedAt = '2026-12-11T09:00:00+08:00';
+  assert.equal((await runFlomoSync(flomo, vault, state, options())).updated, 1);
+  assert.match(vault.files.get(path)!, /edited again/u);
+});
+
+test('an update the note refused, or that failed before the body arrived, keeps the digest of the body last written', async () => {
+  const entry = memo('q', '2026-12-09');
+  const flomo = fakeFlomo([entry]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  const digest = state.synced.q;
+  entry.content = 'edited in flomo';
+  entry.updatedAt = '2026-12-10T09:00:00+08:00';
+  const rewrite = vault.rewrite;
+  vault.rewrite = async () => { throw new Error('This file or folder no longer exists.'); };
+  await runFlomoSync(flomo, vault, state, options());
+  assert.equal(state.synced.q, digest);
+  assert.equal(vault.saved.at(-1)!.synced.q, digest, 'the saved state is restored too');
+  vault.rewrite = async () => false;
+  await runFlomoSync(flomo, vault, state, options());
+  assert.equal(state.synced.q, digest);
+  vault.rewrite = rewrite;
+});
+
 test('a full check never judges a day whose page was full', async () => {
   const crowded = Array.from({ length: FLOMO_SEARCH_LIMIT }, (_, n) => memo(`d${n}`, '2026-10-10'));
   const flomo = fakeFlomo([memo('keep', '2026-10-09'), memo('late', '2026-10-10'), ...crowded]);
