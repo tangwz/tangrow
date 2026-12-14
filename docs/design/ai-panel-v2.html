@@ -95,6 +95,10 @@
   .msg.ai p { margin: 0 0 6px; }
   .tag { display: inline-block; font-size: 11px; line-height: 16px; padding: 0 5px; margin-right: 6px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted); vertical-align: 1px; }
   .tag.gap { color: var(--amber); border-color: currentColor; }
+  .switch { width: 30px; height: 18px; border-radius: 9px; background: var(--border); position: relative; flex: none; }
+  .switch i { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); transition: left .15s; }
+  .switch[aria-checked="true"] { background: var(--accent); }
+  .switch[aria-checked="true"] i { left: 14px; }
   .s-inference { color: var(--muted); }
   .ev { font-family: var(--mono); font-size: 11px; color: var(--accent); padding: 0 2px; border-radius: 3px; margin-left: 2px; }
   .ev:hover, .ev[aria-expanded="true"] { background: var(--accent-bg); }
@@ -238,21 +242,21 @@
   <h1>Tangrow AI 面板 v2</h1>
   <span class="ctl">主题 <span class="seg"><button data-theme-set="dark" aria-pressed="true">深色</button><button data-theme-set="light" aria-pressed="false">浅色</button></span></span>
   <span class="ctl">侧栏宽度 <span class="seg"><button data-width="360" aria-pressed="true">360px</button><button data-width="280" aria-pressed="false">280px</button></span></span>
-  <span class="ctl">自动整理 <span class="seg"><button data-backlog="0" aria-pressed="true">正常</button><button data-backlog="1" aria-pressed="false">积压</button></span></span>
+  <span class="ctl">自动起草 <span class="seg"><button data-backlog="0" aria-pressed="true">正常</button><button data-backlog="1" aria-pressed="false">积压</button></span></span>
   <p>静态原型，对应 <code>docs/AI-WORKSPACE.md</code>。颜色代替 Obsidian 的 CSS 变量，不调用模型，回答都是预设的。每个面板相互独立，都可以点：切换会话、展开依据、查看差异、带意见重新生成、发送新问题（约 2.5 秒后返回预设回答）。</p>
 </header>
 
 <main class="board" id="board">
   <figure><div class="pane" data-init='{"view":"chat","sid":"peak"}'></div>
-    <figcaption><b>对话</b>第 3.4、4.2、4.5 节。回答分「来自原文 / 推断 / 资料缺口」，点 <span class="mono">A</span> <span class="mono">B</span> 看依据；回答下发起的编入在会话里给出提案，可以带意见重新生成。</figcaption></figure>
+    <figcaption><b>对话</b>第 3.4、4.2、4.5 节。有依据的句子带依据标记，缺资料的地方单独标出，点 <span class="mono">A</span> <span class="mono">B</span> 看依据；回答下发起的编入在会话里给出提案，可以带意见重新生成。</figcaption></figure>
   <figure><div class="pane" data-init='{"view":"chat","sid":"peak","list":true}'></div>
-    <figcaption><b>会话列表</b>第 3.2 节。点标题展开。标题由首轮回答生成，按锚点、时间分组，与当前笔记相关的置顶；同名时补锚点或日期，不用编号。可以搜索。</figcaption></figure>
+    <figcaption><b>会话列表</b>第 3.2 节。点标题展开。标题由首轮回答生成，与当前笔记相关的排在最前，其余按时间分组；同名时补锚点或日期，不用编号。可以搜索。</figcaption></figure>
   <figure><div class="pane" data-init='{"view":"new","sid":null}'></div>
-    <figcaption><b>新对话</b>第 3.3、3.5、8.1 节。从 B 的选段发起：最多三个相关动作，下面是本地算出的回访，一键任务仍在。发一个问题试试：先显示临时标题，回答返回后换成建议标题。</figcaption></figure>
+    <figcaption><b>新对话</b>第 3.3、3.5 节。从 B 的选段发起：只有最多三个相关动作，全部整理任务在输入区的「/」里。发一个问题试试：先显示临时标题，回答返回后换成建议标题。</figcaption></figure>
   <figure><div class="pane" data-init='{"view":"auto","sid":"peak"}'></div>
-    <figcaption><b>自动整理</b>第 5 节。百科和卡片分别设置模式；把卡片切到「自动准备」会先要求授权。顶部切到「积压」看暂停状态。</figcaption></figure>
+    <figcaption><b>设置 · 自动起草</b>第 5 节。每类一个开关，默认关闭；打开卡片的开关会先要求授权。面板里不再有「自动」按钮。</figcaption></figure>
   <figure><div class="pane" data-init='{"view":"pending","sid":"peak"}'></div>
-    <figcaption><b>待确认</b>第 3.1、5.2 节。所有入口的提案在一处，按来源分组；对话里发起的提案可以回到原会话。</figcaption></figure>
+    <figcaption><b>确认界面</b>第 3.1、5.2 节。沿用现有的确认界面，M2 起按来源分组，自动起草的标「自动」。顶部切到「积压」看暂停提示。</figcaption></figure>
   <figure class="wide"><div class="pane" data-init='{"view":"chat","sid":"project","wide":true}'></div>
     <figcaption><b>在主区打开</b>第 3.1 节。宽度不小于 560px 时会话列表常驻左栏。示例会话含项目简报的只读结果和「来源已更新」提示。</figcaption></figure>
 </main>
@@ -352,7 +356,7 @@ function sessions() {
           { k: 'source', t: '卡在数据：随机退避那轮没有统计重试总量。', ev: ['B'] },
           { k: 'source', t: '项目笔记里写明要补测总量后再下结论。', ev: ['P'] }] }
       ] },
-    { id: 'math', title: '指数退避的数学直觉', anchor: null, time: '11-28', group: 'earlier', pinned: true, badges: [], scope: '仅对话', chips: [],
+    { id: 'math', title: '指数退避的数学直觉', anchor: null, time: '11-28', group: 'earlier', badges: [], scope: '仅对话', chips: [],
       turns: [{ role: 'user', text: '为什么指数退避能让冲突概率快速下降？' }, { role: 'ai', took: '5s', segs: [{ k: 'inference', t: '（仅对话，不读取笔记）每次失败后等待区间翻倍，参与者落在同一时隙的概率随区间增大而下降。' }] }] },
     { id: 'budget1', title: '重试预算怎么定', anchor: { type: 'capture', name: '速记 C' }, extra: 0, time: '12-08', group: 'earlier', badges: [], scope: '所选笔记', chips: [['C', '速记 · 重试预算', '全文']], tokens: '约 0.4k',
       turns: [{ role: 'user', text: '重试预算一般按什么定？' }, { role: 'ai', took: '6s', segs: [{ k: 'gap', t: '你的速记只提出要设预算，没有写怎么定。', ev: ['C'] }, { k: 'inference', t: '常见做法是按请求数的固定比例限制重试。' }] }] },
@@ -361,14 +365,7 @@ function sessions() {
   ];
 }
 
-const REVISIT = [
-  ['待处理速记 5', 'capture', '列出超过 7 天还没处理的速记，包括候选卡片全被拒绝的那些。'],
-  ['逾期任务 3', 'checks', '列出 3 条逾期任务，可直接完成或改日期；处理后计数随之减少。'],
-  ['没有下一步的项目 1', 'project', '列出进行中但没有未完成任务的项目；对它发起整理时，新建以项目为锚点的会话。'],
-  ['孤立卡片 4', 'card', '列出还没有观点连接的卡片，可以从这里运行「连接这张卡片」。'],
-  ['待重新编入的主题 2', 'wiki', '列出来源已改动的主题页，可以从这里重新编入。']
-];
-const GROUPS = [['related', '与当前笔记相关'], ['pinned', '置顶'], ['today', '今天'], ['week', '本周'], ['earlier', '更早']];
+const GROUPS = [['related', '与当前笔记相关'], ['today', '今天'], ['week', '本周'], ['earlier', '更早']];
 const BADGE = { new: '有新回答', gen: '生成中', pending: '待确认 1', updated: '来源已更新', temp: '临时' };
 const TASKS = [['整理收件箱', 'checks'], ['提炼卡片', 'card'], ['今日回顾', 'history'], ['连接这张卡片', 'card'], ['编译主题百科', 'wiki'], ['本周回顾', 'history'], ['本月回顾', 'history'], ['检查未完成任务', 'checks'], ['项目简报', 'project'], ['拆解项目', 'project']];
 const RELATED_NAME = '随机退避压测';
@@ -391,8 +388,8 @@ class Pane {
     this.menu = null;
     this.generating = null;
     this.toastText = '';
-    this.cardMode = '仅提醒';
-    this.wikiMode = '自动准备';
+    this.cardOn = false;
+    this.wikiOn = true;
     this.authPending = false;
     this.wikiPaused = false;
     this.flashTitle = false;
@@ -432,11 +429,9 @@ class Pane {
   header(narrow) {
     const s = this.session;
     const title = this.view === 'new' || !s ? '新对话' : this.displayTitle(s);
-    const paused = backlog || this.wikiPaused;
     return `<div class="ph">
       <button class="title${this.flashTitle ? ' flash' : ''}" data-act="list" aria-expanded="${this.list}" title="会话列表">${s && this.view !== 'new' && s.temp ? '<span class="badge temp">临时</span>' : ''}<span>${esc(title)}</span><span class="chev">${icon('chev')}</span></button>
       <button class="ibtn" data-act="new" title="新对话" aria-label="新对话">${icon('plus')}</button>
-      <button class="ibtn auto-btn" data-act="view" data-view="auto" aria-pressed="${this.view === 'auto'}" title="自动整理">${icon('auto')}<span>自动</span><span class="dot${paused ? ' paused' : ''}"></span></button>
       <button class="ibtn" data-act="view" data-view="pending" aria-pressed="${this.view === 'pending'}" title="待确认">${narrow ? '' : '待确认'}<span class="count">3</span></button>
       <button class="ibtn" data-act="more" aria-label="更多" title="更多">${icon('more')}</button>
     </div>`;
@@ -466,7 +461,7 @@ class Pane {
     const evidence = [...new Set(turn.segs.flatMap((seg) => seg.ev ?? []))];
     let html = `<div class="msg ai"><div class="who">AI<span class="mono">· ${esc(turn.took)}</span></div>`;
     turn.segs.forEach((seg, segIndex) => {
-      const tag = seg.k === 'inference' ? '<span class="tag">推断</span>' : seg.k === 'gap' ? '<span class="tag gap">资料缺口</span>' : '';
+      const tag = seg.k === 'gap' ? '<span class="tag gap">缺资料</span>' : '';
       const marks = (seg.ev ?? []).map((src) => `<button class="ev" data-act="ev" data-key="${key}:${segIndex}:${src}" aria-expanded="${this.open[`${key}:${segIndex}:${src}`] ? 'true' : 'false'}" aria-label="依据 ${src}：${esc(SOURCES[src].name)}">〔${src}〕</button>`).join('');
       html += `<p class="s s-${seg.k}">${tag}${esc(seg.t)}${marks}</p>`;
       for (const src of seg.ev ?? []) if (this.open[`${key}:${segIndex}:${src}`]) html += this.popHtml(src);
@@ -539,14 +534,13 @@ class Pane {
     }
     const busy = this.generating && (!s || this.generating !== s.id) ? this.sessions.find((x) => x.id === this.generating) : null;
     const wait = busy ? `<div class="wait">「${esc(busy.title)}」正在生成。<button class="link" data-act="goto" data-sid="${busy.id}">去看看</button><button class="link" data-act="stop" data-sid="${busy.id}">停止它</button></div>` : '';
-    const sendline = scope === '仅对话' ? '不读取笔记' : `将发送：${chips.map((c) => `${/^[A-D]$/u.test(c[0]) ? c[0] : c[1]} ${c[2]}`).join('、')} · ${s?.tokens ?? '约 1.2k'}`;
+    const sendline = !chips.length ? '没有来源，不读取笔记' : `将发送：${chips.map((c) => `${/^[A-D]$/u.test(c[0]) ? c[0] : c[1]} ${c[2]}`).join('、')} · ${s?.tokens ?? '约 1.2k'}`;
     return `<div class="composer">${hint}${wait}
       <div class="box">
         <div class="chips">${chips.map((c) => `<span class="chip"><b>${esc(c[1])}</b>${esc(c[2])}<button data-act="toast" data-msg="已移除来源（原型不改变内容）。" aria-label="移除 ${esc(c[1])}">${icon('x')}</button></span>`).join('')}
-          <button class="scope" data-act="scope" title="范围">${esc(scope)}${icon('chev')}</button>
           <button class="scope" data-act="toast" data-msg="输入 @ 或在这里选择笔记加入来源。">${icon('plus')}来源</button></div>
         <textarea rows="2" data-focus="composer" data-draft placeholder="${s ? '继续追问…' : '问这一段…'}  @ 加笔记，/ 选整理" aria-label="提问">${esc(draft)}</textarea>
-        <div class="row"><button class="ibtn" data-act="tasks">整理${icon('chev')}</button><span class="spacer"></span>
+        <div class="row"><button class="ibtn" data-act="tasks" title="全部整理任务" aria-label="全部整理任务"><span class="mono">/</span></button><span class="spacer"></span>
           <button class="ibtn" data-act="capture" title="先存为速记，再运行归位">${icon('capture')}记为速记</button>
           <button class="send" data-act="send" aria-label="发送" ${busy ? 'disabled' : ''}>${icon('up')}</button></div>
       </div>
@@ -561,16 +555,16 @@ class Pane {
     let html = `<div class="search">${icon('search')}<input data-focus="search" data-search value="${esc(this.query)}" placeholder="搜索标题、问题、来源笔记" aria-label="搜索会话"></div><div class="slist">`;
     let any = false;
     for (const [group, label] of GROUPS) {
-      const rows = this.sessions.filter((s) => (s.related ? 'related' : s.pinned ? 'pinned' : s.group) === group && match(s));
+      const rows = this.sessions.filter((s) => (s.related ? 'related' : s.group) === group && !s.temp && match(s));
       if (!rows.length) continue;
       any = true;
       html += `<div class="sgroup">${label}</div>`;
       for (const s of rows) {
         const kind = s.anchor?.type ?? 'chat';
         const sub = `${s.anchor ? `${s.anchor.name}${s.extra ? ` +${s.extra}` : ''}` : '仅对话'} · ${s.time}`;
-        const badges = [...(this.generating === s.id ? ['gen'] : []), ...s.badges];
+        const badges = [...(this.generating === s.id ? ['gen'] : []), ...s.badges.filter((b) => b === 'new')];
         html += `<button class="srow" data-act="pick" data-sid="${s.id}" aria-current="${this.view === 'chat' && this.sid === s.id}">${icon(kind)}<span class="t">${esc(this.displayTitle(s))}</span>
-          <span class="badges">${s.pinned ? `<span class="faint">${icon('pin')}</span>` : ''}${badges.map((b) => `<span class="badge ${b}">${BADGE[b]}</span>`).join('')}</span>
+          <span class="badges">${badges.map((b) => `<span class="badge ${b}">${BADGE[b]}</span>`).join('')}</span>
           <span class="sub">${esc(sub)}</span></button>`;
       }
     }
@@ -586,59 +580,42 @@ class Pane {
         <button class="sug" data-act="toast" data-msg="（原型）从选段起草候选卡片，结果出现在这个会话里。">${icon('card')}从这一段提炼卡片</button>
         <button class="sug" data-act="toast" data-msg="（原型）先预览发送范围，再归类、编写，提案出现在这个会话里。">${icon('wiki')}把这篇素材编入主题百科</button>
       </div>
-      <div class="grp">回访 · 本地计算，不调用模型</div>
-      <div class="tasks">${REVISIT.map(([name, ic, msg]) => `<button class="task" data-act="toast" data-msg="（原型）${msg}">${icon(ic)}${name}</button>`).join('')}</div>
-      <div class="grp">一键任务</div>
-      <div class="tasks">${TASKS.map(([name, ic]) => `<button class="task" data-act="toast" data-msg="（原型）运行「${name}」，进度和提案出现在当前会话。">${icon(ic)}${name}</button>`).join('')}</div>
+      <div class="note">全部整理任务在输入区的 <span class="mono">/</span> 里，输入 / 也能打开，可以按名字筛选。</div>
     </div>`;
   }
 
   autoHtml() {
-    const paused = backlog || this.wikiPaused;
-    const modes = (current, kind) => `<span class="modes">${['手动', '仅提醒', '自动准备'].map((m) => `<button data-act="mode" data-kind="${kind}" data-mode="${m}" aria-pressed="${current === m}">${m}</button>`).join('')}</span>`;
-    const wikiBody = this.wikiMode === '自动准备'
-      ? (paused
-        ? `<div class="warnline">已暂停：待确认 10 个，最早的已 3 天。先处理待确认，再继续。</div><div class="meta">队列 7 篇 · 今日 4/10 次</div><div class="btns"><button class="btn" data-act="view" data-view="pending">去处理待确认</button></div>`
-        : `<div class="meta">队列 3 篇 · 今日 4/10 次 · 待确认 1</div><div class="bar"><i style="width:40%"></i></div><div class="scope-line">最近：14:20 起草了《重试策略》的更新</div>
-           <div class="btns"><button class="btn" data-act="pauseWiki">暂停</button><button class="btn" data-act="toast" data-msg="队列：随机退避压测（已改动）、两篇新剪藏。">查看队列</button></div>`)
-      : this.wikiMode === '仅提醒'
-        ? `<div class="meta">3 篇素材待编入</div><div class="btns"><button class="btn" data-act="toast" data-msg="（原型）先预览发送范围，再开始编入。">开始</button></div>`
-        : '<div class="note">只在你点按钮、选命令或从回答发起时运行。</div>';
+    const sw = (on, kind) => `<button class="switch" role="switch" data-act="toggle" data-kind="${kind}" aria-checked="${on}" aria-label="自动起草"><i></i></button>`;
+    const off = '<div class="note">关闭：只在你点按钮、选命令或从回答发起时运行。今天页照常显示待处理的数量。</div>';
+    const wikiBody = this.wikiOn ? '<div class="meta">队列 3 篇 · 今日 4/10 次</div><div class="scope-line">范围：资源 / 读书材料；重试实验 → 《重试策略》</div>' : off;
     let cardBody;
     if (this.authPending) {
-      cardBody = `<div class="auth"><strong>开启卡片的自动准备</strong><dl>
-        <dt>读取</dt><dd>收件箱里的待处理速记（开启后新增或改动的）</dd>
+      cardBody = `<div class="auth"><strong>打开卡片的自动起草</strong><dl>
+        <dt>读取</dt><dd>收件箱里的待处理速记（打开后新增或改动的）</dd>
         <dt>可能附带</dt><dd>相似卡片的标题和摘要</dd>
         <dt>发送给</dt><dd>DeepSeek V4 · 思考 中</dd>
         <dt>触发</dt><dd>保存后 60 秒无编辑</dd>
         <dt>每日上限</dt><dd>与主题百科共用 10 次</dd></dl>
-        <div class="note">开启前积压的 12 条速记不会自动纳入。「信任的任务直接运行」不包含这项授权。</div>
+        <div class="note">打开前积压的 12 条速记不会自动纳入。「信任的任务直接运行」不包含这项授权。</div>
         <div class="btns"><button class="btn primary" data-act="authOk">先预览一批</button><button class="btn" data-act="authNo">取消</button></div></div>`;
-    } else if (this.cardMode === '自动准备') {
-      cardBody = '<div class="meta">队列 0 条 · 待确认 1</div><div class="scope-line">最近：从速记 C 起草了 1 张候选卡片</div>';
-    } else if (this.cardMode === '仅提醒') {
-      cardBody = '<div class="meta">2 条速记可以提炼</div><div class="btns"><button class="btn" data-act="toast" data-msg="（原型）先预览发送范围，再提炼。">开始</button></div>';
-    } else cardBody = '<div class="note">只在你点按钮、选命令或从回答发起时运行。</div>';
-    return `<div class="subhead"><strong>自动整理</strong><span class="spacer"></span><button class="ibtn" data-act="view" data-view="chat">${icon('x')}回到对话</button></div>
+    } else cardBody = this.cardOn ? '<div class="meta">队列 0 条 · 今日 4/10 次</div><div class="scope-line">范围：收件箱 · 待处理速记</div>' : off;
+    return `<div class="subhead"><strong>AI 设置 · 自动起草</strong><span class="spacer"></span><button class="ibtn" data-act="view" data-view="chat">${icon('x')}回到对话</button></div>
       <div class="feed">
-        <div class="card"><div class="head">${icon('wiki')}<strong>主题百科</strong><span class="spacer"></span></div>${modes(this.wikiMode, 'wiki')}
-          <div class="scope-line">范围：资源 / 读书材料；重试实验 → 《重试策略》</div>${wikiBody}</div>
-        <div class="card"><div class="head">${icon('card')}<strong>卡片</strong><span class="spacer"></span></div>${modes(this.authPending ? '自动准备' : this.cardMode, 'card')}
-          <div class="scope-line">范围：收件箱 · 待处理速记</div>${cardBody}</div>
-        <div class="card"><div class="head">${icon('checks')}<strong>本地体检</strong><span class="spacer"></span><button class="btn" data-act="toast" data-msg="断链 1 · 来源已改动未重新编入 1 · 孤立主题页 1。每条可以重新编入或打开。">查看</button></div>
-          <div class="meta">3 处需要处理 · 不调用模型</div></div>
-        <div class="note">开关、额度和队列只在本设备生效。建议只在一台设备上开启。</div>
+        <div class="card"><div class="head">${icon('wiki')}<strong>主题百科</strong><span class="spacer"></span>${sw(this.wikiOn, 'wiki')}</div>${wikiBody}</div>
+        <div class="card"><div class="head">${icon('card')}<strong>卡片</strong><span class="spacer"></span>${sw(this.cardOn || this.authPending, 'card')}</div>${cardBody}</div>
+        <div class="note">只在本设备生效，建议只在一台设备上打开。</div>
       </div>`;
   }
 
   pendingHtml() {
     const row = (title, sub, button, act) => `<div class="prow"><span class="t">${title}</span><span class="sub">${sub}</span>${button ? `<button class="btn" ${act}>${button}</button>` : ''}</div>`;
-    return `<div class="subhead"><strong>待确认 · 3</strong><span class="spacer"></span><button class="ibtn" data-act="view" data-view="chat">${icon('x')}回到对话</button></div>
+    return `<div class="subhead"><strong>确认界面 · 待确认 3</strong><span class="spacer"></span><button class="ibtn" data-act="view" data-view="chat">${icon('x')}回到对话</button></div>
       <div class="feed">
-        <div class="pgroup"><div class="grp">自动整理 · 主题百科</div>${row('《重试策略》的更新', '触发：随机退避压测已修改 · 修改 1 · 6 天后过期', '审阅', 'data-act="toast" data-msg="打开确认界面：触发原因、依据、目标和差异。"')}</div>
-        <div class="pgroup"><div class="grp">自动整理 · 卡片</div>${row('《降低重试峰值和限制重试总量需要不同手段》', '来自速记 C · 新建 1 · 连接 1（延伸 D）', '审阅', 'data-act="toast" data-msg="打开确认界面：可直接改标题和正文，速记的「标记已处理」默认不勾选。"')}</div>
+        ${backlog ? `<div class="banner warn">${icon('info')}<span>已暂停自动起草：待确认 10 个，最早的已 3 天。先处理待确认，再继续。</span></div>` : ''}
+        <div class="pgroup"><div class="grp">自动 · 主题百科</div>${row('《重试策略》的更新', '触发：随机退避压测已修改 · 修改 1 · 6 天后过期', '审阅', 'data-act="toast" data-msg="打开确认界面：触发原因、依据、目标和差异。"')}</div>
+        <div class="pgroup"><div class="grp">自动 · 卡片</div>${row('《降低重试峰值和限制重试总量需要不同手段》', '来自速记 C · 新建 1 · 连接 1（延伸 D）', '审阅', 'data-act="toast" data-msg="打开确认界面：可直接改标题和正文，速记的「标记已处理」默认不勾选。"')}</div>
         <div class="pgroup"><div class="grp">对话「两次压测的峰值差异」</div>${row('编入主题百科 · 《重试策略》', '修改 1 · 今天 14:35', '回到对话', 'data-act="goto" data-sid="peak"')}</div>
-        <div class="note">同一份提案在对话、这里和确认界面中状态一致。超过 7 天的提案需要重新生成。</div>
+        <div class="note">同一份提案在对话和这里状态一致。超过 7 天的提案需要重新生成。</div>
       </div>`;
   }
 
@@ -646,7 +623,7 @@ class Pane {
     if (!this.menu) return '';
     if (this.menu === 'more') {
       return `<div class="menu" style="top:38px;right:6px">
-        <button data-act="view" data-view="auto">${icon('auto')}自动整理</button>
+        <button data-act="view" data-view="auto">${icon('gear')}AI 设置 · 自动起草</button>
         <button data-act="toast" data-msg="打开运行记录。">${icon('history')}运行记录</button>
         <button data-act="toast" data-msg="在主区打开 AI 面板（见最下面的宽布局）。">${icon('layout')}在主区打开 AI 面板</button>
         <div class="sep"></div>
@@ -733,14 +710,13 @@ class Pane {
         if (s) s.scope = target.dataset.scope;
         this.toast(target.dataset.scope === '问百科' ? '问百科：在本地检索主题页，只发送命中页的托管区块。' : `范围改为「${target.dataset.scope}」。`); break;
       }
-      case 'mode': {
-        const { kind, mode } = target.dataset;
-        if (kind === 'wiki') { this.wikiMode = mode; this.wikiPaused = false; }
-        else if (mode === '自动准备' && this.cardMode !== '自动准备') this.authPending = true;
-        else { this.cardMode = mode; this.authPending = false; }
+      case 'toggle': {
+        if (target.dataset.kind === 'wiki') this.wikiOn = !this.wikiOn;
+        else if (this.cardOn) this.cardOn = false;
+        else this.authPending = !this.authPending;
         this.render(); break;
       }
-      case 'authOk': this.authPending = false; this.cardMode = '自动准备'; this.toast('（原型）先预览一批：显示将发送的速记，确认后才开启后续自动发送。'); break;
+      case 'authOk': this.authPending = false; this.cardOn = true; this.toast('（原型）先预览一批：显示将发送的速记，确认后才开启后续自动发送。'); break;
       case 'authNo': this.authPending = false; this.render(); break;
       case 'pauseWiki': this.wikiPaused = true; this.render(); break;
       case 'rename': {
@@ -804,7 +780,7 @@ class Pane {
       if (at < 0) return;
       s.turns.splice(at, 1, { role: 'ai', took: '3s', segs: [
         { k: 'source', t: '（原型回答）来自原文的段落带依据标记，可以点开核对。', ev: ['B'] },
-        { k: 'inference', t: '推断和资料缺口单独标出；越界的依据编号在显示前已被去掉。' }] });
+        { k: 'inference', t: '没有依据的推断不带标记；越界的依据编号在显示前已被去掉。' }] });
       this.generating = null;
       if (s.tempTitle) { s.title = text.replace(/[？?。.!！]+$/u, '').slice(0, 14); s.tempTitle = false; this.flashTitle = this.sid === s.id; }
       if (this.sid !== s.id || this.view !== 'chat') s.badges = [...new Set(['new', ...s.badges])];
