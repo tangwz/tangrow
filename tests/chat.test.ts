@@ -225,3 +225,22 @@ test('copied Markdown keeps evidence marks off code fences and table rows, and e
   assert.match(markdown, /“x \(https:\/\/example\.com\/p\.png\) next”/u);
   assert.doesNotMatch(markdown, /!\[/u);
 });
+
+test('a conversation follows moved notes in its sources, sent notes and evidence', () => {
+  const conversation = new Conversation();
+  conversation.addSource({ path: 'Notes/A.md', name: 'A' });
+  conversation.addSource({ path: 'Notes/Sub/B.md', name: 'B' });
+  const evidence = { source: 'S1', letter: 'A', path: 'Notes/A.md', title: 'A', quote: 'x', section: null };
+  conversation.turns.push({ id: 1, question: 'q', state: 'answered', started: 0, controller: new AbortController(),
+    sent: [{ letter: 'A', path: 'Notes/A.md', title: 'A', passage: false }, { letter: 'B', path: 'Notes/Sub/B.md', title: 'B', passage: false }],
+    answer: { title: null, blocks: [{ text: 't', evidence: [evidence] }], dropped: 0 } });
+  conversation.rename('Notes/A.md', 'Private/A2.md');
+  conversation.rename('Notes/Sub', 'Archive/Sub');
+  assert.deepEqual(conversation.sources.map((entry) => [entry.path, entry.name]), [['Private/A2.md', 'A2'], ['Archive/Sub/B.md', 'B']]);
+  assert.deepEqual(conversation.sentPaths(), ['Private/A2.md', 'Archive/Sub/B.md']);
+  assert.equal(conversation.turns[0]!.answer!.blocks[0]!.evidence[0]!.path, 'Private/A2.md');
+});
+
+test('copied Markdown turns reference-style images into links', () => {
+  assert.equal(inertMarkdown('See ![chart][r] and ![r].\n\n[r]: https://example.com/x.png'), 'See \\![chart][r] and \\![r].\n\n[r]: https://example.com/x.png');
+});

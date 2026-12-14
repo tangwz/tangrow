@@ -495,6 +495,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (this.widePages.delete(oldPath)) this.widePages.add(file.path);
       this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
       this.scanExternalProposals(file.path);
+      for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof TangrowSidebar) leaf.view.renamedNote(oldPath, file.path);
       refresh();
     }));
     this.registerMarkdownPostProcessor((element, context) => {

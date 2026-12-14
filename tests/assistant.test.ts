@@ -63,6 +63,7 @@ interface TestAiPanel {
   mount(container: Element): void;
   destroy(): void;
   refresh(): void;
+  renamed(oldPath: string, newPath: string): void;
 }
 interface Harness {
   TangrowPlugin: new (app: MockApp) => TestPlugin;
@@ -2180,4 +2181,40 @@ test('a conversation without notes is previewed before its history goes to anoth
   assert.equal(moved.state, 'cancelled');
   assert.deepEqual(previews, [[]], 'the history is disclosed before it reaches the new connection');
   assert.equal(calls, 2);
+});
+
+test('a sent note moved into an AI-excluded folder locks the conversation, even after its chip is removed', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  plugin.settings.aiExcludedFolders = ['Private'];
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const note = app.vault.seedFile('Notes/Plan.md', '# Plan\n\nLaunch on Friday.\n');
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', () => Promise.resolve({ send: true, omit: new Set<string>() }));
+  let calls = 0;
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => {
+    calls++;
+    return { json: { title: null, blocks: [{ text: 'Friday.', evidence: [] }] }, usage: { input: 1, output: 1 } };
+  } });
+  app.workspace.setActiveFile(note);
+  const { root, panel } = mountPanel(plugin);
+  try {
+    const input = root.querySelectorAll('textarea')[0]!;
+    await click(root, 'Add Plan');
+    input.value = 'When?';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls, 1);
+    await click(root, 'Remove Plan');
+    // The vault's rename event reaches the panel through the sidebar; here it is delivered directly.
+    await app.vault.rename(note, 'Private/Plan.md');
+    panel.renamed('Notes/Plan.md', 'Private/Plan.md');
+    app.vault.seedFile('Notes/Plan.md', '# Another plan\n');
+    input.value = 'And then?';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls, 1, 'nothing more is sent');
+    assert.ok(texts(root).includes('A source is now excluded from AI. Start a new conversation to keep asking.'));
+  } finally { panel.destroy(); }
 });

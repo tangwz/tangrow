@@ -138,6 +138,9 @@ export class TangrowSidebar extends ItemView {
   }
 
   /** Opens the AI panel with a new conversation about a note or passage; a locked sidebar only opens. */
+  /** A note or folder moved; the AI panel's conversation follows it. */
+  renamedNote(oldPath: string, newPath: string): void { this.aiPanel.renamed(oldPath, newPath); }
+
   askAi(source: import('./engine/chat').ChatSource): void {
     if (this.gate?.locked) return;
     this.aiPanel.startConversation([source]);

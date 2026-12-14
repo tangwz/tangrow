@@ -1169,7 +1169,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .tangrow-ai-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 1px 2px 1px 8px; border-radius: 999px; font-size: var(--font-ui-smaller); color: var(--text-normal); background: var(--background-modifier-hover); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tangrow-ai-chip .tangrow-ai-chip-remove { min-height: 20px; padding: 0 4px; }
-.tangrow-ai-chip .tangrow-ai-chip-remove > span { display: none; }
+.tangrow-ai-chip .tangrow-ai-chip-remove > span:not(.tangrow-icon) { display: none; }
 .tangrow-ai-menu { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; padding-bottom: 6px; border-bottom: 1px solid var(--background-modifier-border); }
 .tangrow-ai-menu[hidden] { display: none; }
 .tangrow-ai-menu .tangrow-ai-menu-item { justify-content: flex-start; min-height: 26px; padding: 3px 6px; font-size: var(--font-ui-smaller); text-align: start; white-space: normal; }

@@ -379,6 +379,8 @@ export function inertMarkdown(text: string): string {
     return line.split(/(`+[^`]*`+)/u).map((part, index) => index % 2 ? part : part
       .replace(/!\[([^\]]*)\]\(([^)]*)\)/gu, (_match, label: string, url: string) => `${label} (${url.trim()})`)
       .replace(/!\[\[/gu, '[[')
+      // Reference-style images (`![alt][ref]`, `![alt]`) keep their brackets but lose the `!`, so they render as links.
+      .replace(/!\[/gu, '\\![')
       .replace(/<(?=[A-Za-z/!?])/gu, '\\<')).join('');
   }).join('\n');
 }

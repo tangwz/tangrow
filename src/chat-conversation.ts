@@ -41,6 +41,21 @@ export class Conversation {
     this.sources = this.sources.filter((entry) => entry.path !== path);
   }
 
+  /**
+   * Follows a note or folder that moved, so sources, what earlier turns sent and their evidence keep naming the
+   * note itself: the exclusion check before each turn then sees where it lives now, and a different note that later
+   * takes the old path is not mistaken for it.
+   */
+  rename(oldPath: string, newPath: string): void {
+    const moved = (path: string): string => path === oldPath ? newPath : path.startsWith(`${oldPath}/`) ? `${newPath}${path.slice(oldPath.length)}` : path;
+    const name = (path: string): string => path.replace(/^.*\//u, '').replace(/\.md$/iu, '');
+    this.sources = this.sources.map((entry) => entry.path === oldPath ? { ...entry, path: newPath, name: name(newPath) } : { ...entry, path: moved(entry.path) });
+    for (const turn of this.turns) {
+      if (turn.sent) turn.sent = turn.sent.map((source) => ({ ...source, path: moved(source.path) }));
+      if (turn.answer) turn.answer = { ...turn.answer, blocks: turn.answer.blocks.map((block) => ({ ...block, evidence: block.evidence.map((entry) => ({ ...entry, path: moved(entry.path) })) })) };
+    }
+  }
+
   has(path: string): boolean { return this.sources.some((entry) => entry.path === path); }
 
   get scope(): string { return scopeKey(this.sources); }

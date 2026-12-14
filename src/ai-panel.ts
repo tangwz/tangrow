@@ -125,10 +125,13 @@ export class AiPanel {
   /** Re-renders the status bar, the feed and "More"; the composer keeps its text and focus. */
   refresh(): void {
     if (!this.root) return;
-    this.syncContext();
-    this.renderStatus();
-    this.renderFeed();
-    this.renderMore();
+    // Rebuilding empties the feed for a moment; a layout read then would clamp the sidebar's scroll to the top.
+    this.keepScroll(() => {
+      this.syncContext();
+      this.renderStatus();
+      this.renderFeed();
+      this.renderMore();
+    });
   }
 
   mount(container: HTMLElement): void {
@@ -183,7 +186,9 @@ export class AiPanel {
 
   // Feed ---------------------------------------------------------------------------------------------------------
 
-  private renderFeed(): void {
+  private renderFeed(): void { this.keepScroll(() => this.drawFeed()); }
+
+  private drawFeed(): void {
     const feed = this.feed;
     if (!feed) return;
     feed.empty();
@@ -633,6 +638,12 @@ export class AiPanel {
    * Starts a new conversation, optionally about the given notes or passages (from "Ask AI" in the editor). Earlier
    * turns stay in the feed above a divider but are not sent again.
    */
+  /** A note or folder moved: the conversation follows it (see `Conversation.rename`). */
+  renamed(oldPath: string, newPath: string): void {
+    this.conversation.rename(oldPath, newPath);
+    if (this.root) { this.renderFeed(); this.syncComposer(); }
+  }
+
   startConversation(sources: ChatSource[]): void {
     if (this.conversation.turns.length) this.entries.push({ kind: 'divider' });
     this.conversation = new Conversation();
@@ -943,11 +954,25 @@ export class AiPanel {
    * new answer would otherwise sit under the composer, out of sight.
    */
   private revealLatest(): void {
+    const scroller = this.scroller();
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }
+
+  /** The element that scrolls the panel (the sidebar's content), if any. */
+  private scroller(): HTMLElement | null {
     const view = this.root?.ownerDocument?.defaultView;
     for (let element = this.root?.parentElement ?? null; element && view; element = element.parentElement ?? null) {
       const overflow = view.getComputedStyle(element).overflowY;
-      if (overflow === 'auto' || overflow === 'scroll') { element.scrollTop = element.scrollHeight; return; }
+      if (overflow === 'auto' || overflow === 'scroll') return element;
     }
+    return null;
+  }
+
+  private keepScroll(render: () => void): void {
+    const scroller = this.scroller();
+    const top = scroller?.scrollTop;
+    render();
+    if (scroller && top !== undefined && scroller.scrollTop !== top) scroller.scrollTop = top;
   }
 
   private renderTurn(feed: HTMLElement, turn: ChatTurn): void {
