@@ -57,13 +57,13 @@ Run from the Tangrow repository root:
      (`tests/package.test.ts`, `tests/install.test.ts`, `tests/license-format.test.ts`,
      `tests/access.test.ts`).
    - For non-trivial release deltas, run `autoreview` (see
-     `.agents/skills/autoreview/SKILL.md`) on the release commit against the
-     previous release tag. Never use `--base origin/main` here: it equals the
-     release base, so the range would be empty.
+     `.agents/skills/autoreview/SKILL.md`) on the release commit. Set
+     `previous_release_tag` to the previous release tag. Using `origin/main`
+     would omit changes already on the release base.
      ```bash
-     git diff --stat <previous-release-tag> HEAD
-     python3 "$HOME/.agents/skills/autoreview/scripts/autoreview" \
-       --mode branch --base <previous-release-tag> \
+     git diff --stat "${previous_release_tag:?Set the previous release tag}" HEAD
+     "$HOME/.agents/skills/autoreview/scripts/autoreview" \
+       --mode branch --base "$previous_release_tag" \
        --max-priority P3 \
        --prompt-file .agents/skills/autoreview/review-checklist.md \
        --source-context docs/ACCESS-CONTRACT.md \
