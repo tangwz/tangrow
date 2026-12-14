@@ -31,7 +31,7 @@ import type { AgentId } from './engine/providers/agent-ids';
 import type { AgentHost, LocalAgentStatus } from './engine/providers/agents';
 import { createProvider, isAgentConfig, missingKeyMessage, type ConnectionConfig } from './engine/providers/factory';
 import { localAgentKit } from './engine/providers/local-agents';
-import { renderAgentSetup } from './settings/local-agents';
+import { renderLocalAgents } from './settings/local-agents';
 import { workBuddyRoute } from './settings/workbuddy';
 import { obsidianTransport } from './engine/providers/obsidian-transport';
 import { validateEndpoint } from './engine/providers/openai-compatible';
@@ -112,7 +112,7 @@ export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { stat
 declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 /** Checked here directly, not through build-flags, so release builds can drop the local agent module entirely. */
 const LOCAL_AGENT_KIT = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true
-  ? { ...localAgentKit, renderAgentSetup, workBuddyRoute } : null;
+  ? { ...localAgentKit, renderLocalAgents, workBuddyRoute } : null;
 if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
 
 const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = {
@@ -267,6 +267,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   agentHostFactory: () => AgentHost | null = () => this.agentKit?.host(this.agentShutdown.signal) ?? null;
   private agentHostCache: AgentHost | null | undefined;
   private readonly agentShutdown = new AbortController();
+  private readonly agentPresence = new Map<AgentId, boolean | undefined>();
   agentHost(): AgentHost | null {
     if (!this.localAgents) return null;
     if (this.agentHostCache === undefined) this.agentHostCache = this.agentHostFactory();
@@ -513,8 +514,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.refreshAgentContract();
       this.bindNoteImmersionAction();
       this.applyWidths();
-      if (!this.onboardingCompleted) this.openOnboarding(true);
-      else if (this.settings.autoOpen) void this.openSidebar().catch((error) => new Notice(this.error(error)));
+      if (!this.onboardingCompleted) {
+        this.discoverLocalAgents();
+        this.openOnboarding(true);
+      } else if (this.settings.autoOpen) void this.openSidebar().catch((error) => new Notice(this.error(error)));
       this.prepareTodaysReview();
       this.scheduleFlomoSync();
     });
@@ -3143,12 +3146,34 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const agent = this.aiAgent();
     return agent ? this.aiAgentModel(agent, tier) : this.aiProviderModel(this.settings.aiProvider, tier);
   }
+  /** Prime the picker once per session without launching a CLI or persisting machine-specific paths. */
+  discoverLocalAgents(): void {
+    const host = this.agentHost();
+    if (!host || this.agentShutdown.signal.aborted) return;
+    for (const id of this.localAgentIds) {
+      if (this.agentPresence.has(id)) continue;
+      this.agentPresence.set(id, undefined);
+      void host.locate(id).then((launch) => {
+        // A full settings check takes precedence over an earlier file lookup.
+        if (!this.agentShutdown.signal.aborted && this.agentPresence.get(id) === undefined) {
+          this.agentPresence.set(id, !!launch);
+        }
+      }).catch(() => undefined);
+    }
+  }
+  hasLocalAgent(id: AgentId): boolean {
+    return this.agentPresence.get(id) === true;
+  }
   /** A slow or unavailable CLI must not block any other connection in settings. */
   async detectAgent(id: AgentId, signal?: AbortSignal): Promise<LocalAgentStatus | undefined> {
     const host = this.agentHost();
     const kit = this.agentKit;
     if (!host || !kit || !this.localAgentIds.includes(id)) return;
-    return kit.detect(id, host, signal).catch(() => undefined);
+    const status = await kit.detect(id, host, signal).catch(() => undefined);
+    if (status && !signal?.aborted && !this.agentShutdown.signal.aborted) {
+      this.agentPresence.set(id, status.state !== 'missing');
+    }
+    return status;
   }
   /** "Service · strong model" of the current connection, or null when AI is off or not connected yet. */
   aiConnectionLabel(): string | null {

@@ -66,7 +66,7 @@ export const ITEMS: readonly SettingItem[] = [
   { id: 'taskOverviewPath', section: 'folders', name: 'Task overview note', description: 'Existing Tasks note path. Tangrow opens it without changing its queries.' },
   { id: 'focusMinutes', section: 'sidebar', name: 'Default focus duration', description: 'Minutes, from 1 to 240.' },
   { id: 'aiEnabled', section: 'ai', name: 'AI features', description: 'Quick add, captures and organizing share this connection. Tasks show a preview before sending unless trusted. Claudian connects separately.' },
-  { id: 'aiProvider', section: 'ai', name: 'Model service', description: 'Anthropic or a hosted OpenAI-compatible service. Each service keeps its own key and models.', group: AI_CONNECTION },
+  { id: 'aiProvider', section: 'ai', name: 'Model service', description: 'Choose an API service from Anthropic or an OpenAI-compatible host. Each service keeps its own key and models.', group: AI_CONNECTION },
   { id: 'aiCustomBaseUrl', section: 'ai', name: 'Address', description: 'Base URL of a hosted OpenAI-compatible service. It must use https://; models on this device or the local network are not supported.', group: AI_CONNECTION },
   { id: 'aiApiKey', section: 'ai', name: 'API key', description: 'Save, replace, or remove the key for the selected service. Each service keeps its own key.', group: AI_CONNECTION },
   { id: 'aiConnectionTest', section: 'ai', name: 'Test connection', description: 'Sends a short test message to each selected model. This may use your quota. No note content is sent.', group: AI_CONNECTION },

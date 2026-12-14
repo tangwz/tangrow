@@ -8,7 +8,7 @@ const GUIDE = 'https://www.workbuddy.cn/docs/cli/quickstart';
 const ROUTE_KEY = 'tangrow:workbuddy-route:v1';
 
 type SetupStatus = Extract<LocalAgentStatus, { state: 'missing' | 'installed' }>;
-export type AddButton = (row: Setting, label: string, save: () => Promise<void>) => void;
+export type AddButton = (row: Setting, label: string, save: () => Promise<void>) => HTMLButtonElement;
 
 /** Keep the choice local to this device and vault. An existing connection always starts on the desktop profile. */
 export function workBuddyRoute(app: App): WorkBuddyRoute {
@@ -73,7 +73,6 @@ export function renderWorkBuddySetup(
         refresh();
       });
     }
-    if (!canUseCli || status.unavailable) button(row, 'Check again', async () => refresh());
   }
 
   if (!installed) return t('Not detected');

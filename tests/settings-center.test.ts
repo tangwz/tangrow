@@ -92,9 +92,10 @@ class Element extends EventTarget {
   setAttribute(key: string, value: string): void { this.attributes[key] = value; }
   getAttribute(key: string): string | null { return this.attributes[key] ?? null; }
   removeAttribute(key: string): void { delete this.attributes[key]; }
-  insertBefore(child: Element, sibling: Element): void {
-    this.children = this.children.filter((element) => element !== child);
-    this.children.splice(this.children.indexOf(sibling), 0, child);
+  insertBefore(child: Element, sibling: Element | null): void {
+    child.remove();
+    child.parentElement = this;
+    this.children.splice(sibling ? this.children.indexOf(sibling) : this.children.length, 0, child);
   }
 
   descendants(): Element[] { return this.children.flatMap((child) => [child, ...child.descendants()]); }
@@ -103,6 +104,8 @@ class Element extends EventTarget {
     const id = /^\[data-setting-id="([^"]+)"\]$/.exec(selector)?.[1];
     return this.descendants().find((element) => {
       if (id) return element.dataset.settingId === id;
+      if (selector === 'select:enabled') return element.tagName === 'SELECT' && !element.disabled;
+      if (selector === '[aria-pressed="true"]') return element.getAttribute('aria-pressed') === 'true';
       if (selector.includes(':enabled')) return ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(element.tagName)
         && !element.disabled && !element.hidden;
       return element.tagName.toLowerCase() === selector;
@@ -190,7 +193,7 @@ const repository = fileURLToPath(new URL('../', import.meta.url));
 const bundle = await build({
   absWorkingDir: repository,
   stdin: {
-    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { renderAgentSetup } from './src/settings/local-agents'; export { workBuddyRoute } from './src/settings/workbuddy';",
+    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { renderLocalAgents } from './src/settings/local-agents'; export { workBuddyRoute } from './src/settings/workbuddy';",
     resolveDir: repository
   },
   bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22', external: ['obsidian']
@@ -202,13 +205,13 @@ new Function('module', 'exports', 'require', bundle.outputFiles[0]!.text)(
 );
 const harness = moduleObject.exports as {
   workBuddyRoute: typeof import('../src/settings/workbuddy').workBuddyRoute;
-  renderAgentSetup: typeof import('../src/settings/local-agents').renderAgentSetup;
+  renderLocalAgents: typeof import('../src/settings/local-agents').renderLocalAgents;
   TangrowPlugin: new (app: mock.MockApp) => TangrowPlugin & { saveFailures: number; saveCalls: number; savedData: unknown };
   TangrowSettings: new (host: TangrowPlugin) => PluginSettingTab & { display(): void; hide(): void };
   AccessGate: new (host: TangrowPlugin, root: Element, flush: () => void, restore: () => void) => { mount(): void; dispose(): void };
 };
 
-const localAgentKit = { ...providers, renderAgentSetup: harness.renderAgentSetup, workBuddyRoute: harness.workBuddyRoute };
+const localAgentKit = { ...providers, renderLocalAgents: harness.renderLocalAgents, workBuddyRoute: harness.workBuddyRoute };
 
 function settingsApp() {
   const app = mock.createMockApp();
@@ -1569,38 +1572,62 @@ test('compact AI connections retain service hints, searchable names and the test
     assert.ok(searchSettings(name, 'en').some((item) => item.id === id));
     assert.ok(row(id).descendants().some((el) => el.textContent === name && readerOnly(el)));
   }
-  const services = row('aiProvider').descendants().filter((el) => el.getAttribute('data-service'));
-  assert.deepEqual(services.map((el) => el.getAttribute('data-service')), PROVIDER_PRESET_IDS);
+  const select = row('aiProvider').querySelector('select')!;
+  assert.equal(select.getAttribute('aria-label'), 'API service');
+  assert.deepEqual(select.children.map((option) => option.value), PROVIDER_PRESET_IDS);
   for (const id of PROVIDER_PRESET_IDS) {
-    const choice = services.find((el) => el.getAttribute('data-service') === id)!;
-    const preset = PROVIDER_PRESETS[id];
-    assert.deepEqual(choice.children.filter((el) => !readerOnly(el)).map((el) => el.textContent), [preset.label]);
-    assert.ok(choice.children.some((el) => readerOnly(el) && el.textContent === preset.hint));
+    const option = select.children.find((el) => el.value === id)!;
+    assert.equal(option.textContent, PROVIDER_PRESETS[id].label);
+    assert.equal(option.getAttribute('aria-description'), PROVIDER_PRESETS[id].hint);
   }
   const testRow = row('aiConnectionTest');
   assert.equal(testRow.querySelector('button')!.textContent, 'Test connection');
   assert.ok(testRow.descendants().some((el) => !readerOnly(el) && el.textContent.includes('quota. No note content is sent.')));
-  await services.find((el) => el.getAttribute('data-service') === 'gemini')!.onclick?.();
+  select.value = 'gemini';
+  await select.onchange?.();
   const link = row('aiApiKey').querySelector('a')!;
   assert.equal(link.getAttribute('href'), PROVIDER_PRESETS.gemini.keyUrl);
   assert.ok(link.textContent.includes('Google AI Studio'));
   dispose();
 });
 
+test('searching for the API service focuses the selector and keyboard changes keep focus on the new choice', async () => {
+  const { plugin, root, row, byText, dispose } = fixture();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.detectAgent = detectFrom({ 'doubao-cli': { state: 'signed-out', version: '2.40.2', outdated: false } });
+  const search = root.descendants().find((el) => el.attributes.type === 'search')!;
+  search.value = plugin.t('API service');
+  await search.oninput?.();
+  byText('Model service').parentElement!.click();
+  const picker = () => row('aiProvider').querySelector('select')!;
+  const agent = () => row('aiProvider').descendants().find((el) => el.getAttribute('data-agent') === 'doubao-cli')!;
+  assert.equal(root.ownerDocument.activeElement, picker());
+  picker().value = 'deepseek';
+  await picker().onchange?.();
+  assert.equal(root.ownerDocument.activeElement, picker());
+  agent().focus();
+  await agent().onclick?.();
+  assert.equal(root.ownerDocument.activeElement, agent());
+  assert.equal(agent().getAttribute('aria-pressed'), 'true');
+  dispose();
+});
+
 test('choosing a model service redraws the address, model and key rows for that service', async () => {
   const { plugin, navigate, row, dispose } = fixture();
   navigate('AI');
-  const choice = (id: string) => row('aiProvider').descendants().find((element) => element.getAttribute('data-service') === id)!;
-  assert.equal(choice('anthropic').getAttribute('aria-pressed'), 'true');
+  const select = () => row('aiProvider').querySelector('select')!;
+  assert.equal(select().value, 'anthropic');
   assert.ok(!row('aiCustomBaseUrl').querySelector('input'));
-  await choice('deepseek').onclick?.();
+  select().value = 'deepseek';
+  await select().onchange?.();
   assert.equal(plugin.settings.aiProvider, 'deepseek');
   assert.equal(plugin.settings.aiModel, 'claude-opus-5-5');
-  assert.equal(choice('deepseek').getAttribute('aria-pressed'), 'true');
+  assert.equal(select().value, 'deepseek');
   assert.equal(row('aiModel').querySelector('select')!.value, 'deepseek-v4-pro');
   assert.equal(row('aiFastModels').querySelector('select')!.value, 'deepseek-flash');
   assert.ok(!row('aiCustomBaseUrl').querySelector('input'));
-  await choice('custom').onclick?.();
+  select().value = 'custom';
+  await select().onchange?.();
   assert.equal(plugin.settings.aiProvider, 'custom');
   assert.ok(row('aiCustomBaseUrl').querySelector('input'));
   assert.equal(row('aiModel').querySelector('select')!.value, '__custom__');
@@ -1610,6 +1637,109 @@ test('choosing a model service redraws the address, model and key rows for that 
 function detectFrom(statuses: Partial<Record<AgentId, LocalAgentStatus>>): TangrowPlugin['detectAgent'] {
   return async (id) => statuses[id];
 }
+
+test('first-use discovery only locates supported tools once and never overwrites a newer check', async () => {
+  const { plugin, dispose } = fixture();
+  const lookups: AgentId[] = [];
+  let resolveLate!: (value: { command: string }) => void;
+  const late = new Promise<{ command: string }>((resolve) => { resolveLate = resolve; });
+  let processes = 0;
+  plugin.agentHostFactory = () => ({
+    async locate(id) {
+      lookups.push(id);
+      if (id === 'workbuddy') return { command: '/test/workbuddy' };
+      if (id === 'doubao-cli' && lookups.filter((name) => name === id).length === 1) return late;
+      return null;
+    },
+    async workspace() { processes++; throw new Error('Unexpected workspace'); },
+    async run() { processes++; throw new Error('Unexpected process'); }
+  });
+  plugin.discoverLocalAgents();
+  assert.deepEqual(lookups, []);
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.discoverLocalAgents();
+  plugin.discoverLocalAgents();
+  await settleOnboardingWrites();
+  assert.deepEqual(lookups, plugin.localAgentIds);
+  assert.ok(plugin.hasLocalAgent('workbuddy'));
+  assert.deepEqual(await plugin.detectAgent('doubao-cli'), { state: 'missing' });
+  resolveLate({ command: '/test/removed' });
+  await settleOnboardingWrites();
+  assert.equal(plugin.hasLocalAgent('doubao-cli'), false);
+  assert.equal(processes, 0);
+  assert.equal(plugin.saveCalls, 0);
+  assert.equal(plugin.settings.aiConnection, 'api');
+  assert.equal(plugin.settings.aiEnabled, false);
+  dispose();
+});
+
+test('rechecking promotes installations in preset order and ignores stale results without replacing form inputs', async () => {
+  const { plugin, navigate, row, byText, dispose } = fixture();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  let finish!: (status: LocalAgentStatus) => void;
+  plugin.detectAgent = async (id) => id === 'codex' ? new Promise((resolve) => { finish = resolve; }) : { state: 'missing' };
+  navigate('AI');
+  const provider = row('aiProvider');
+  const cards = provider.descendants().find((el) => el.classes.has('tangrow-ai-services'))!;
+  const other = provider.querySelector('details')!;
+  const key = row('aiApiKey').querySelector('input')!;
+  key.value = 'unsaved';
+  await settleOnboardingWrites();
+  assert.equal(cards.hidden, true);
+  assert.equal(other.querySelector('summary')!.textContent, 'Checking local agents…');
+  const names = () => cards.children.map((el) => el.getAttribute('data-agent'));
+  let first!: (status: LocalAgentStatus) => void;
+  plugin.detectAgent = async (id) => {
+    if (id === 'claude-code') return new Promise((resolve) => { first = resolve; });
+    if (id === 'workbuddy') return { state: 'installed', source: 'desktop', outdated: false, version: '2.181.0' };
+    if (id === 'doubao-cli') return { state: 'outdated', version: '2.40.0' };
+    return { state: 'signed-out', version: '1.0.0', outdated: false };
+  };
+  await byText('Check again').onclick?.();
+  await settleOnboardingWrites();
+  assert.deepEqual(names(), ['codex', 'workbuddy', 'doubao-cli']);
+  first({ state: 'ready', method: '', version: '2.1.335', outdated: false });
+  finish({ state: 'missing' });
+  await settleOnboardingWrites();
+  assert.deepEqual(names(), plugin.localAgentIds);
+  assert.equal(other.hidden, true);
+  assert.equal(cards.children[1]?.children[1]?.dataset.state, 'signed-out');
+  plugin.detectAgent = async () => ({ state: 'missing' });
+  await byText('Check again').onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(cards.hidden, true);
+  assert.equal(other.hidden, false);
+  assert.equal(other.querySelector('div')!.children.length, 4);
+  assert.equal(row('aiApiKey').querySelector('input')?.value, 'unsaved');
+  assert.equal(plugin.settings.aiConnection, 'api');
+  assert.equal(plugin.saveCalls, 0);
+  dispose();
+});
+
+test('the API dropdown restores a failed selection and can return to the previous service from a local agent', async () => {
+  const { plugin, navigate, row, dispose } = fixture();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit, detectAgent: detectFrom({}) });
+  navigate('AI');
+  const select = () => row('aiProvider').querySelector('select')!;
+  const choose = async (id: string) => {
+    select().value = id;
+    await select().onchange?.();
+  };
+  plugin.saveFailures = 1;
+  await choose('deepseek');
+  assert.equal(plugin.settings.aiProvider, 'anthropic');
+  assert.equal(select().value, 'anthropic');
+  assert.equal(select().disabled, false);
+  await choose('deepseek');
+  await row('aiProvider').descendants().find((el) => el.getAttribute('data-agent') === 'codex')!.onclick?.();
+  assert.equal(plugin.settings.aiConnection, 'codex');
+  assert.equal(select().value, '');
+  await choose('deepseek');
+  assert.equal(select().value, 'deepseek');
+  assert.equal(plugin.settings.aiConnection, 'api');
+  assert.equal(plugin.settings.aiEnabled, false);
+  dispose();
+});
 
 test('local agents appear only where available, show their status, and hide the key row when chosen', async () => {
   const plain = fixture();
@@ -1628,6 +1758,12 @@ test('local agents appear only where available, show their status, and hide the 
   navigate('AI');
   const agent = (id: string) => row('aiProvider').descendants().find((element) => element.getAttribute('data-agent') === id)!;
   await new Promise((resolve) => setTimeout(resolve, 0));
+  const cards = row('aiProvider').descendants().find((el) => el.classes.has('tangrow-ai-services'))!;
+  const other = row('aiProvider').querySelector('details')!;
+  assert.equal(other.open, false);
+  assert.deepEqual(cards.children.map((el) => el.getAttribute('data-agent')), ['claude-code', 'workbuddy']);
+  assert.deepEqual(other.querySelector('div')!.children.map((el) => el.getAttribute('data-agent')), ['codex', 'doubao-cli']);
+  assert.equal(other.querySelector('summary')!.textContent, 'Other local agents (2)');
   assert.equal(agent('claude-code').children[1]!.textContent, 'Available · Claude subscription · v2.1.335');
   assert.equal(agent('codex').children[1]!.textContent, 'Not installed');
   assert.equal(agent('workbuddy').children[1]!.textContent, 'Desktop app detected');
@@ -1647,12 +1783,13 @@ test('local agents appear only where available, show their status, and hide the 
   assert.equal(row('aiApiKey').hidden, true);
   assert.equal(row('aiModel').querySelector('select')!.value, '');
   assert.equal(row('aiFastModels').querySelector('select')!.value, '');
-  const alternatives = row('aiProvider').querySelector('details')!;
-  assert.equal(alternatives.open, false);
+  const service = row('aiProvider').querySelector('select')!;
+  assert.equal(service.value, '');
+  assert.equal(service.children[0]!.disabled, true);
+  assert.deepEqual(service.children.slice(1).map((option) => option.value), PROVIDER_PRESET_IDS);
   plugin.detectAgent = detectFrom({ workbuddy: { state: 'missing' } });
-  alternatives.open = true;
-  const service = row('aiProvider').descendants().find((element) => element.getAttribute('data-service') === 'deepseek')!;
-  await service.onclick?.();
+  service.value = 'deepseek';
+  await service.onchange?.();
   assert.deepEqual([plugin.settings.aiConnection, plugin.settings.aiProvider], ['api', 'deepseek']);
   assert.equal(agent('workbuddy').children[1]!.textContent, 'Not detected');
   assert.equal(row('aiApiKey').hidden, false);
@@ -1885,12 +2022,19 @@ test('Doubao CLI stays selectable before installation and after removal without 
   assert.ok(service() === initial);
   assert.equal(initial.children[1]?.textContent, 'Not installed');
   assert.equal(initial.getAttribute('aria-pressed'), 'false');
+  const other = row('aiProvider').querySelector('details')!;
+  assert.equal(other.open, false);
+  assert.equal(other.querySelector('summary')!.textContent, 'No local agents detected · 4 options');
+  assert.ok(other.descendants().includes(initial));
+  assert.ok(row('aiProvider').descendants().find((el) => el.classes.has('tangrow-ai-services'))!.hidden);
+  other.open = true;
   assert.equal(initial.disabled, false);
   assert.equal(plugin.settings.aiConnection, 'api');
   await initial.onclick?.();
   await settleOnboardingWrites();
   assert.equal(plugin.settings.aiConnection, 'doubao-cli');
   assert.equal(service().getAttribute('aria-pressed'), 'true');
+  assert.ok(service().parentElement!.classes.has('tangrow-ai-services'));
   assert.equal(service().children[1]?.textContent, 'Not installed');
   assert.equal(row('aiApiKey').hidden, true);
   await assert.rejects(plugin.testAiConnection(), { code: 'agent-missing' });
