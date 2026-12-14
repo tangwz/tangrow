@@ -664,6 +664,39 @@ test('an update the note refused, or that failed before the body arrived, keeps 
   vault.rewrite = rewrite;
 });
 
+test('a failed save before the rewrite, or a note gone before it, keeps the digest of the body last written', async () => {
+  const entry = memo('v', '2026-12-09');
+  const flomo = fakeFlomo([entry]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  const digest = state.synced.v;
+  const path = '00-Inbox/Capture v.md';
+  entry.content = 'edited in flomo';
+  entry.updatedAt = '2026-12-10T09:00:00+08:00';
+  const save = vault.save;
+  let failSave = true;
+  vault.save = async (saved) => { if (failSave) { failSave = false; throw new Error('Simulated save failure'); } return save(saved); };
+  await runFlomoSync(flomo, vault, state, options());
+  assert.equal(state.synced.v, digest, 'the save failed before the note was touched');
+  vault.save = save;
+  // The note moved after it was read: the host throws before returning a promise, as Obsidian's lookup does.
+  const read = vault.read;
+  const rewrite = vault.rewrite;
+  let reads = 0;
+  vault.read = ((target: string) => { if (target === path && ++reads > 1) throw new Error('This file or folder no longer exists.'); return read(target); }) as typeof vault.read;
+  vault.rewrite = async () => { throw new Error('This file or folder no longer exists.'); };
+  await runFlomoSync(flomo, vault, state, options());
+  assert.equal(state.synced.v, digest, 'a synchronous failure of the recovery read still restores the digest');
+  assert.equal(vault.saved.at(-1)!.synced.v, digest);
+  vault.read = read;
+  vault.rewrite = rewrite;
+  const report = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(report.updated, 1);
+  assert.equal(report.changed, 0);
+  assert.match(vault.files.get(path)!, /edited in flomo/u);
+});
+
 test('a full check never judges a day whose page was full', async () => {
   const crowded = Array.from({ length: FLOMO_SEARCH_LIMIT }, (_, n) => memo(`d${n}`, '2026-10-10'));
   const flomo = fakeFlomo([memo('keep', '2026-10-09'), memo('late', '2026-10-10'), ...crowded]);

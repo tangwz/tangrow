@@ -568,12 +568,14 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
       const before = state.synced[memo.id];
       const restore = () => { if (before === undefined) delete state.synced[memo.id]; else state.synced[memo.id] = before; };
       state.synced[memo.id] = tailDigest(next);
-      await host.save(state);
       let written: boolean;
-      try { written = await host.rewrite(note.path, tail, next, memo.updatedAt); }
-      catch (error) {
-        // Unless the new body did reach the note, the note still holds the body last written.
-        const now = await host.read(note.path).then((text) => splitFrontmatter(text).tail, () => null);
+      try {
+        await host.save(state);
+        written = await host.rewrite(note.path, tail, next, memo.updatedAt);
+      } catch (error) {
+        // Unless the new body did reach the note, the note still holds the body last written. The read may throw
+        // before returning a promise (a note moved meanwhile), which counts as not reached.
+        const now = await (async () => splitFrontmatter(await host.read(note.path)).tail)().catch(() => null);
         if (now !== next) restore();
         throw error;
       }
