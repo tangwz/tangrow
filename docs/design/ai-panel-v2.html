@@ -248,7 +248,7 @@
   <figure><div class="pane" data-init='{"view":"chat","sid":"peak","list":true}'></div>
     <figcaption><b>会话列表</b>第 3.2 节。点标题展开。标题由首轮回答生成，按锚点、时间分组，与当前笔记相关的置顶；同名时补锚点或日期，不用编号。可以搜索。</figcaption></figure>
   <figure><div class="pane" data-init='{"view":"new","sid":null}'></div>
-    <figcaption><b>新对话</b>第 3.3、3.5 节。从 B 的选段发起：最多三个相关动作，一键任务仍在。发一个问题试试：先显示临时标题，回答返回后换成建议标题。</figcaption></figure>
+    <figcaption><b>新对话</b>第 3.3、3.5、8.1 节。从 B 的选段发起：最多三个相关动作，下面是本地算出的回访，一键任务仍在。发一个问题试试：先显示临时标题，回答返回后换成建议标题。</figcaption></figure>
   <figure><div class="pane" data-init='{"view":"auto","sid":"peak"}'></div>
     <figcaption><b>自动整理</b>第 5 节。百科和卡片分别设置模式；把卡片切到「自动准备」会先要求授权。顶部切到「积压」看暂停状态。</figcaption></figure>
   <figure><div class="pane" data-init='{"view":"pending","sid":"peak"}'></div>
@@ -361,6 +361,12 @@ function sessions() {
   ];
 }
 
+const REVISIT = [
+  ['逾期任务 3', 'checks', '列出 3 条逾期任务，可直接完成或改日期；处理后计数随之减少。'],
+  ['没有下一步的项目 1', 'project', '列出进行中但没有未完成任务的项目；对它发起整理时，新建以项目为锚点的会话。'],
+  ['孤立卡片 4', 'card', '列出还没有观点连接的卡片，可以从这里运行「连接这张卡片」。'],
+  ['待重新编入的主题 2', 'wiki', '列出来源已改动的主题页，可以从这里重新编入。']
+];
 const GROUPS = [['related', '与当前笔记相关'], ['pinned', '置顶'], ['today', '今天'], ['week', '本周'], ['earlier', '更早']];
 const BADGE = { new: '有新回答', gen: '生成中', pending: '待确认 1', updated: '来源已更新', temp: '临时' };
 const TASKS = [['整理收件箱', 'checks'], ['提炼卡片', 'card'], ['今日回顾', 'history'], ['连接这张卡片', 'card'], ['编译主题百科', 'wiki'], ['本周回顾', 'history'], ['本月回顾', 'history'], ['检查未完成任务', 'checks'], ['项目简报', 'project'], ['拆解项目', 'project']];
@@ -451,7 +457,7 @@ class Pane {
     if (turn.role === 'user') return `<div class="msg user"><div class="who">你</div><div class="q">${esc(turn.text)}</div></div>`;
     if (turn.role === 'gen') {
       return `<div class="run"><div class="step done"><span class="m">✓</span><span>读取 ${s.chips.length} 篇笔记 · ${esc(s.tokens ?? '约 0.2k')} tokens</span></div>
-        <div class="step active"><span class="m">●</span><span data-timer="${s.id}">生成中 · DeepSeek · 强档 · ${Math.round((Date.now() - turn.started) / 1000)}s</span><button class="stop" data-act="stop" data-sid="${s.id}">${icon('stop')}停止</button></div></div>`;
+        <div class="step active"><span class="m">●</span><span data-timer="${s.id}">生成中 · DeepSeek V4 · ${Math.round((Date.now() - turn.started) / 1000)}s</span><button class="stop" data-act="stop" data-sid="${s.id}">${icon('stop')}停止</button></div></div>`;
     }
     if (turn.role === 'stopped') return `<div class="run"><div class="step"><span class="m">✕</span><span>已停止。迟到的结果不会显示，服务商仍可能计费。</span></div></div>`;
     if (turn.role === 'run') return this.runHtml(s, turn, index);
@@ -544,7 +550,7 @@ class Pane {
           <button class="send" data-act="send" aria-label="发送" ${busy ? 'disabled' : ''}>${icon('up')}</button></div>
       </div>
       <div class="sendline">${esc(sendline)}</div>
-      <div class="conn"><button data-act="toast" data-msg="在 AI 设置中切换连接与档位。"><span class="dot"></span>DeepSeek · 强档</button><span class="usage">· 本月 41k</span></div>
+      <div class="conn"><button data-act="toast" data-msg="（原型）左侧选连接，右侧选模型，会话会记住所选。"><span class="dot"></span>DeepSeek V4 ▾</button><button data-act="toast" data-msg="（原型）按模型支持的档位选择思考程度，可恢复默认。">思考 中</button><span class="usage" title="约 18k / 128k">◔ 12%</span></div>
     </div>`;
   }
 
@@ -579,6 +585,8 @@ class Pane {
         <button class="sug" data-act="toast" data-msg="（原型）从选段起草候选卡片，结果出现在这个会话里。">${icon('card')}从这一段提炼卡片</button>
         <button class="sug" data-act="toast" data-msg="（原型）先预览发送范围，再归类、编写，提案出现在这个会话里。">${icon('wiki')}把这篇素材编入主题百科</button>
       </div>
+      <div class="grp">回访 · 本地计算，不调用模型</div>
+      <div class="tasks">${REVISIT.map(([name, ic, msg]) => `<button class="task" data-act="toast" data-msg="（原型）${msg}">${icon(ic)}${name}</button>`).join('')}</div>
       <div class="grp">一键任务</div>
       <div class="tasks">${TASKS.map(([name, ic]) => `<button class="task" data-act="toast" data-msg="（原型）运行「${name}」，进度和提案出现在当前会话。">${icon(ic)}${name}</button>`).join('')}</div>
     </div>`;
@@ -600,7 +608,7 @@ class Pane {
       cardBody = `<div class="auth"><strong>开启卡片的自动准备</strong><dl>
         <dt>读取</dt><dd>收件箱里的待处理速记（开启后新增或改动的）</dd>
         <dt>可能附带</dt><dd>相似卡片的标题和摘要</dd>
-        <dt>发送给</dt><dd>DeepSeek · 强档</dd>
+        <dt>发送给</dt><dd>DeepSeek V4 · 思考 中</dd>
         <dt>触发</dt><dd>保存后 60 秒无编辑</dd>
         <dt>每日上限</dt><dd>与主题百科共用 10 次</dd></dl>
         <div class="note">开启前积压的 12 条速记不会自动纳入。「信任的任务直接运行」不包含这项授权。</div>
@@ -787,7 +795,7 @@ class Pane {
     const tick = setInterval(() => {
       const el = this.el.querySelector(`[data-timer="${s.id}"]`);
       const gen = s.turns.find((t) => t.role === 'gen');
-      if (el && gen) el.textContent = `生成中 · DeepSeek · 强档 · ${Math.round((Date.now() - gen.started) / 1000)}s`;
+      if (el && gen) el.textContent = `生成中 · DeepSeek V4 · ${Math.round((Date.now() - gen.started) / 1000)}s`;
     }, 500);
     s.timer = setTimeout(() => {
       clearInterval(tick);
