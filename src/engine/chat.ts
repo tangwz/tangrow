@@ -164,6 +164,23 @@ export function locateQuote(text: string, quote: string): { start: number; end: 
   return { start: hay.index[at]!, end: hay.index[at + needle.length - 1]! + 1 };
 }
 
+/**
+ * Where a quote sits in a note, preferring an occurrence under `section` (the section the evidence was cited
+ * from) when the same words appear more than once; otherwise the first occurrence.
+ */
+export function locateQuoteIn(text: string, quote: string, section: string | null): { start: number; end: number } | null {
+  const needle = squeeze(quote).text;
+  if (!needle) return null;
+  const hay = squeeze(text);
+  let first: { start: number; end: number } | null = null;
+  for (let at = hay.text.indexOf(needle); at >= 0; at = hay.text.indexOf(needle, at + 1)) {
+    const range = { start: hay.index[at]!, end: hay.index[at + needle.length - 1]! + 1 };
+    if (section === null || headingAt(text, range.start) === section) return range;
+    first ??= range;
+  }
+  return first;
+}
+
 const ATX = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/u;
 
 /** The heading a position sits under: the nearest ATX heading line above it, outside code fences. */
@@ -350,6 +367,23 @@ export function evidenceLink(evidence: Pick<Evidence, 'path' | 'title' | 'sectio
 }
 
 /**
+ * Model text made inert for pasting into a note: images and embeds become plain text and HTML tags are escaped, so
+ * the pasted note fetches nothing and embeds nothing (the panel shows them as text too). Code is left as it is.
+ */
+export function inertMarkdown(text: string): string {
+  let fence: string | null = null;
+  return text.split('\n').map((line) => {
+    const marker = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (marker && (fence === null || marker[0] === fence[0])) { fence = fence === null ? marker : null; return line; }
+    if (fence !== null) return line;
+    return line.split(/(`+[^`]*`+)/u).map((part, index) => index % 2 ? part : part
+      .replace(/!\[([^\]]*)\]\(([^)]*)\)/gu, (_match, label: string, url: string) => `${label} (${url.trim()})`)
+      .replace(/!\[\[/gu, '[[')
+      .replace(/<(?=[A-Za-z/!?])/gu, '\\<')).join('');
+  }).join('\n');
+}
+
+/**
  * "Copy as Markdown": each block keeps its evidence letters, and an evidence list with a link to each note
  * (and its section) follows, so the copy leads back to the sources.
  */
@@ -359,7 +393,8 @@ export function answerMarkdown(answer: Pick<ValidatedAnswer, 'blocks'>, heading:
   const seen = new Set<string>();
   for (const block of answer.blocks) {
     const letters = [...new Set(block.evidence.map((entry) => entry.letter))];
-    parts.push(letters.length ? `${block.text} ${letters.map((letter) => `〔${letter}〕`).join('')}` : block.text);
+    const text = inertMarkdown(block.text);
+    parts.push(letters.length ? `${text} ${letters.map((letter) => `〔${letter}〕`).join('')}` : text);
     for (const entry of block.evidence) {
       const key = `${entry.letter}\u0000${entry.quote}`;
       if (seen.has(key)) continue;

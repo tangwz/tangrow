@@ -62,7 +62,7 @@ import { MAX_CREATED_PER_APPLY } from './engine/apply';
 import { confirmContext } from './engine/launch';
 import type { TaskSpec } from './engine/registry';
 import { ContextError, estimateTokens, exclusionReason, selectContext, type ContextPreview } from './engine/context';
-import { buildChatPrompt, chatContextRule, locateQuote, scopeKey, sentSources, validateChatAnswer, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
+import { buildChatPrompt, chatContextRule, locateQuoteIn, scopeKey, sentSources, validateChatAnswer, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
 import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
 import { SendPreviewModal, type PreviewAnswer } from './engine/send-preview';
 import { checkWikiFolder, WikiWorkbench } from './engine/wiki-workbench';
@@ -235,6 +235,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private alive = true;
   private dataLoaded = false;
   private onboardingCompleted = false;
+  /** A conversation turn is waiting for its reply; with organizing runs, at most one foreground request runs. */
+  private chatInFlight = false;
   private onboardingModal?: OnboardingModal;
   private commandsRegistered = false;
   private ribbon: HTMLElement | null = null;
@@ -1181,6 +1183,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const cancelled: OrganizeOutcome = { state: 'cancelled', proposalId: null };
     if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    if (this.chatInFlight) throw new Error('Another AI request is still running. Try again when it finishes.');
     if (taskId === 'wiki-compile') {
       // The Wiki runs its own batch (queue, topic confirmation, several requests); the panel follows its steps.
       const outcome = await this.wiki.run({ ...(options.signal ? { signal: options.signal } : {}), ...(options.onStep ? { onStep: options.onStep } : {}), openReview: false });
@@ -1300,11 +1303,20 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     if (!this.alive || !this.access.canUse() || request.signal.aborted) return { state: 'cancelled' };
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    // Exclusions may have changed while the preview was open; earlier answers must not carry an excluded note out.
+    const current = this.aiAllowed();
+    if (request.earlierPaths.some((path) => !current(path))) return { state: 'locked' };
+    // One foreground request at a time across every panel and the command palette (docs/AI-WORKSPACE.md 4.3).
+    if (this.chatInFlight || this.engine.generating) throw new Error('Another AI request is still running. Try again when it finishes.');
     const sent = selection ? sentSources(selection, request.sources, bodies) : [];
     const prompt = buildChatPrompt({ question: request.question, history: request.history, selection, firstTurn: request.firstTurn, locale: this.settings.language });
     request.onGenerating?.(service);
-    const json = await this.engine.chat(prompt, this.providerFactory(config), request.signal,
-      { provider: isAgentConfig(config) ? config.agent : config.preset, tier: 'strong' });
+    this.chatInFlight = true;
+    let json: unknown;
+    try {
+      json = await this.engine.chat(prompt, this.providerFactory(config), request.signal,
+        { provider: isAgentConfig(config) ? config.agent : config.preset, tier: 'strong' });
+    } finally { this.chatInFlight = false; }
     const answer = validateChatAnswer(json, sent, request.firstTurn);
     return {
       state: 'answered', answer, approval,
@@ -1324,7 +1336,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async revealChatQuote(path: string, quote: string, section: string | null): Promise<boolean> {
     const content = await this.engineHost.read(path);
     if (content === null) throw new Error('This note no longer exists.');
-    const at = locateQuote(content, quote);
+    const at = locateQuoteIn(content, quote, section);
     if (!at) {
       const anchor = section ? stripHeadingForLink(section) : '';
       await this.openNote(path, undefined, anchor ? `#${anchor}` : undefined);

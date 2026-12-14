@@ -25,6 +25,7 @@ interface TestPlugin extends MockPlugin {
   readonly engine: import('../src/engine/runtime').EngineRuntime;
   settings: Settings;
   providerFactory: (config: ProviderConfig) => Provider;
+  askChat(request: import('../src/engine/chat').ChatTurnRequest): Promise<import('../src/engine/chat').ChatTurnOutcome>;
   setAiKey(value: string, id?: ProviderPresetId): Promise<void>;
   hasAiKey(id?: ProviderPresetId): boolean;
   aiKeyProtected(id?: ProviderPresetId): boolean;
@@ -2124,4 +2125,26 @@ test('a newly added excluded source can be removed, and earlier answers moving t
     assert.match(sent[1]!, /It launches on Friday\./u);
     assert.doesNotMatch(sent[1]!, /Do not send/u);
   } finally { panel.destroy(); }
+});
+
+test('only one foreground AI request runs at a time across the panel and organizing', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const note = app.vault.seedFile('Notes/Idea.md', '# Idea\n\nA thought.\n');
+  const gate: { release?: () => void } = {};
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: (req) => new Promise((resolve) => {
+    gate.release = () => { req.onUsage?.({ input: 1, output: 1 }); resolve({ json: { title: null, blocks: [{ text: 'Done.', evidence: [] }] }, usage: { input: 1, output: 1 } }); };
+  }) });
+  const pending = plugin.askChat({ question: 'Hi', sources: [], history: [], firstTurn: true, approval: null, earlierPaths: [], signal: new AbortController().signal });
+  await flush();
+  assert.ok(gate.release, 'the first request is generating');
+  await assert.rejects(plugin.askChat({ question: 'Again', sources: [], history: [], firstTurn: false, approval: null, earlierPaths: [], signal: new AbortController().signal }),
+    /Another AI request is still running/u);
+  await assert.rejects(plugin.organize('distill', note.path), /Another AI request is still running/u);
+  gate.release!();
+  const outcome = await pending;
+  assert.equal(outcome.state, 'answered');
 });

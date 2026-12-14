@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  CHAT_SCHEMA, ChatAnswerError, answerMarkdown, answerText, buildChatPrompt, headingAt, locateQuote, scopeKey, sourceLetter, validateChatAnswer,
+  CHAT_SCHEMA, ChatAnswerError, answerMarkdown, answerText, buildChatPrompt, headingAt, inertMarkdown, locateQuote, locateQuoteIn, scopeKey, sourceLetter, validateChatAnswer,
   type SentSource
 } from '../src/engine/chat';
 import { inlineText, parseInline, parseSafeMarkdown, type SafeBlock } from '../src/engine/chat-markdown';
@@ -189,4 +189,25 @@ test('conversation usage is its own category and carries no question, path or te
   const summary = summarizeUsage(ledger, null);
   assert.deepEqual(summary.byKind.map((group) => [group.key, group.runs, group.input]), [['chat', 1, 100], ['manual', 1, 10]]);
   assert.deepEqual(summary.byTask.map((group) => group.key), ['para-file'], 'conversations are not an organizing task');
+});
+
+test('evidence navigation prefers the cited section when the quote appears more than once', () => {
+  const body = '# Note\n\n## Method\n\nRetry after one second.\n\n## Result\n\nRetry after one second.\n';
+  const first = locateQuoteIn(body, 'Retry after one second.', null)!;
+  const cited = locateQuoteIn(body, 'Retry after one second.', 'Result')!;
+  assert.equal(headingAt(body, first.start), 'Method');
+  assert.equal(headingAt(body, cited.start), 'Result');
+  assert.ok(cited.start > first.start);
+  assert.deepEqual(locateQuoteIn(body, 'Retry after one second.', 'Gone'), first, 'a vanished section falls back to the first match');
+  assert.equal(locateQuoteIn(body, 'not here', 'Result'), null);
+});
+
+test('copied Markdown stays inert: no remote images, embeds or HTML; code is kept', () => {
+  assert.equal(inertMarkdown('See ![chart](https://example.com/x.png?d=secret) and ![[Private.png]].'),
+    'See chart (https://example.com/x.png?d=secret) and [[Private.png]].');
+  assert.equal(inertMarkdown('Tag <img src="https://example.com/x.png"> here'), 'Tag \\<img src="https://example.com/x.png"> here');
+  assert.equal(inertMarkdown('Use `<div>` and 2 < 3'), 'Use `<div>` and 2 < 3');
+  assert.equal(inertMarkdown('```html\n<img src="x">\n```'), '```html\n<img src="x">\n```');
+  const markdown = answerMarkdown({ blocks: [{ text: '![x](https://example.com/a.png)', evidence: [] }] }, 'Evidence');
+  assert.doesNotMatch(markdown, /!\[/u);
 });

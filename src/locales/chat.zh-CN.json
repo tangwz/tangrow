@@ -29,5 +29,6 @@
   "Manual organizing": "手动整理",
   "Show in note": "打开原文",
   "Earlier answers in this conversation, which draw on": "本会话之前的回答，涉及这些笔记",
-  "A source is excluded from AI features. Remove it and ask again.": "有来源已被排除在 AI 功能之外，请移除后再问。"
+  "A source is excluded from AI features. Remove it and ask again.": "有来源已被排除在 AI 功能之外，请移除后再问。",
+  "Another AI request is still running. Try again when it finishes.": "另一个 AI 请求还在进行，等它结束后再试。"
 }

@@ -64,6 +64,8 @@ export class EngineRuntime {
   load(value: unknown): void { this.runs = readEngineRuns(value, this.deps.now()); }
   toJSON(): EngineRuns { return clone(pruneRuns(this.runs, this.deps.now())); }
 
+  /** True while a model request (an organizing run or a conversation turn) is waiting for its reply. */
+  get generating(): boolean { return this.running > 0; }
   /** True while a run, apply, undo or recovery is in progress. */
   get working(): boolean { return this.busy > 0 || this.running > 0; }
   /** Goes up with every change the runtime announces, so views can tell whether proposals or runs changed. */
