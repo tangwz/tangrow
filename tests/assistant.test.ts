@@ -2220,3 +2220,31 @@ test('a sent note moved into an AI-excluded folder locks the conversation, even 
     assert.ok(texts(root).includes('A source is now excluded from AI. Start a new conversation to keep asking.'));
   } finally { panel.destroy(); }
 });
+
+test('a conversation moving to the Doubao CLI is previewed first and its usage is recorded under that agent', async (t) => {
+  const { plugin } = await loaded();
+  plugin.settings.language = 'en';
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.agentHostFactory = () => null;
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  let previews = 0;
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', () => { previews++; return Promise.resolve({ send: true, omit: new Set<string>() }); });
+  const agents: string[] = [];
+  plugin.providerFactory = (config) => {
+    agents.push(String('agent' in config ? config.agent : config.preset));
+    return { id: 'openai-compatible', generate: async () => ({ json: { title: null, blocks: [{ text: 'Ok.', evidence: [] }] }, usage: { input: 3, output: 2 } }) };
+  };
+  const ask = (history: Array<{ question: string; answer: string }>, approval: import('../src/engine/chat').ChatApproval | null) =>
+    plugin.askChat({ question: 'Hi', sources: [], history, firstTurn: !history.length, approval, earlierPaths: [], signal: new AbortController().signal });
+  const first = await ask([], null);
+  assert.equal(first.state, 'answered');
+  await plugin.updateAiSettings({ aiConnection: 'doubao-cli' });
+  const second = await ask([{ question: 'Hi', answer: 'Ok.' }], first.state === 'answered' ? first.approval : null);
+  assert.equal(second.state, 'answered');
+  assert.equal(previews, 1, 'the history is previewed before it reaches the Doubao CLI');
+  assert.equal(agents.at(-1), 'doubao-cli');
+  await plugin.engine.whenIdle();
+  assert.equal(plugin.engine.usageSummary().byProvider.find((group) => group.key === 'doubao-cli')?.runs, 1);
+});
