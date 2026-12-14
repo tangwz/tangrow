@@ -144,5 +144,5 @@ export function renderChatTurn(feed: HTMLElement, turn: ChatTurn, deps: ChatView
     block.createEl('p', { cls: 'tangrow-muted tangrow-ai-note', text: t('{count} evidence entries were removed because they were not found in the sources sent.', { count: answer.dropped }) });
   }
   const actions = block.createDiv({ cls: 'tangrow-ai-proposal-actions' });
-  ui.button(actions, 'Copy as Markdown', () => deps.copy(answerMarkdown(answer, t('Evidence'))), { level: 'text', icon: 'copy' });
+  ui.button(actions, 'Copy as Markdown', () => deps.copy(answerMarkdown(answer, t('Evidence'), resolve)), { level: 'text', icon: 'copy' });
 }

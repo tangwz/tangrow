@@ -158,7 +158,8 @@ export class AiPanel {
     this.keys = [];
     this.stopTicker();
     this.active?.controller.abort();
-    this.asking?.controller.abort();
+    // The turn ends here, so a later remount shows it stopped rather than generating with a dead Stop button.
+    if (this.asking) this.stopTurn(this.asking);
     this.root?.remove();
     this.root = undefined;
   }

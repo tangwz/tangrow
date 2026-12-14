@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  CHAT_SCHEMA, ChatAnswerError, answerMarkdown, answerText, buildChatPrompt, headingAt, inertMarkdown, locateQuote, locateQuoteIn, passageRange, scopeKey, sourceLetter, validateChatAnswer,
+  CHAT_SCHEMA, ChatAnswerError, answerMarkdown, answerText, buildChatPrompt, headingAt, locateQuote, locateQuoteIn, passageRange, scopeKey, sourceLetter, validateChatAnswer,
   type SentSource
 } from '../src/engine/chat';
 import { inlineText, parseInline, parseSafeMarkdown, type SafeBlock } from '../src/engine/chat-markdown';
@@ -202,30 +202,6 @@ test('evidence navigation prefers the cited section when the quote appears more 
   assert.equal(locateQuoteIn(body, 'not here', 'Result'), null);
 });
 
-test('copied Markdown stays inert: no remote images, embeds or HTML; code is kept', () => {
-  assert.equal(inertMarkdown('See ![chart](https://example.com/x.png?d=secret) and ![[Private.png]].'),
-    'See chart (https://example.com/x.png?d=secret) and [[Private.png]].');
-  assert.equal(inertMarkdown('Tag <img src="https://example.com/x.png"> here'), 'Tag \\<img src="https://example.com/x.png"> here');
-  assert.equal(inertMarkdown('Use `<div>` and 2 < 3'), 'Use `<div>` and 2 < 3');
-  assert.equal(inertMarkdown('```html\n<img src="x">\n```'), '```html\n<img src="x">\n```');
-  const markdown = answerMarkdown({ blocks: [{ text: '![x](https://example.com/a.png)', evidence: [] }] }, 'Evidence');
-  assert.doesNotMatch(markdown, /!\[/u);
-});
-
-test('copied Markdown keeps evidence marks off code fences and table rows, and excerpts inert', () => {
-  const evidence = { source: 'S1', letter: 'A', path: 'Notes/A.md', title: 'A', quote: '![x](https://example.com/p.png)\nnext', section: null };
-  const markdown = answerMarkdown({ blocks: [
-    { text: '```js\nretry()\n```', evidence: [evidence] },
-    { text: '| a | b |\n| - | - |\n| 1 | 2 |', evidence: [evidence] },
-    { text: 'Plain.', evidence: [evidence] }
-  ] }, 'Evidence');
-  assert.match(markdown, /```\n\n〔A〕/u);
-  assert.match(markdown, /\| 1 \| 2 \|\n\n〔A〕/u);
-  assert.match(markdown, /Plain\. 〔A〕/u);
-  assert.match(markdown, /“x \(https:\/\/example\.com\/p\.png\) next”/u);
-  assert.doesNotMatch(markdown, /!\[/u);
-});
-
 test('a conversation follows moved notes in its sources, sent notes and evidence', () => {
   const conversation = new Conversation();
   conversation.addSource({ path: 'Notes/A.md', name: 'A' });
@@ -239,10 +215,6 @@ test('a conversation follows moved notes in its sources, sent notes and evidence
   assert.deepEqual(conversation.sources.map((entry) => [entry.path, entry.name]), [['Private/A2.md', 'A2'], ['Archive/Sub/B.md', 'B']]);
   assert.deepEqual(conversation.sentPaths(), ['Private/A2.md', 'Archive/Sub/B.md']);
   assert.equal(conversation.turns[0]!.answer!.blocks[0]!.evidence[0]!.path, 'Private/A2.md');
-});
-
-test('copied Markdown turns reference-style images into links', () => {
-  assert.equal(inertMarkdown('See ![chart][r] and ![r].\n\n[r]: https://example.com/x.png'), 'See \\![chart][r] and \\![r].\n\n[r]: https://example.com/x.png');
 });
 
 test('a reply that arrives after its notes moved follows the moves made while it was generating', () => {
@@ -265,35 +237,36 @@ test('a repeated passage is found under the heading it was selected in', () => {
   assert.equal(headingAt(body, passageRange(body, 'Retry once.')!.start), 'Method');
 });
 
-test('copy sanitizing follows CommonMark fence and code span rules', () => {
-  // A shorter run, or a run with text after it, does not close a fence; the line after the real close is sanitized.
-  assert.equal(inertMarkdown('````\n```\n``` x\n````\n![a](https://example.com/p.png)'), '````\n```\n``` x\n````\na (https://example.com/p.png)');
-  // A tilde run does not close a backtick fence.
-  assert.equal(inertMarkdown('```\n~~~\n```\n<img src=x>'), '```\n~~~\n```\n\\<img src=x>');
-  // A backtick info string with a backtick is not a fence.
-  assert.equal(inertMarkdown('``` a`b\n![x][r]'), '``` a`b\n\\![x][r]');
-  // Code spans need runs of equal length.
-  assert.equal(inertMarkdown('``a` ![x](u)'), '``a` x (u)');
-  assert.equal(inertMarkdown('`![x](u)` and ![y](v)'), '`![x](u)` and y (v)');
+test('copied Markdown is written from the parsed answer, so nothing in it can load or embed', () => {
+  const copy = (text: string): string => answerMarkdown({ blocks: [{ text, evidence: [] }] }, 'Evidence');
+  for (const text of [
+    'See ![chart](https://example.com/x.png?d=secret) and ![[Private.png]].',
+    'Tag <img src="https://example.com/x.png"> here',
+    'See ![chart][r] and ![r].\n\n[r]: https://example.com/x.png',
+    '````\n```\n``` x\n````\n![a](https://example.com/p.png)',
+    '\\`![x](https://example.com/p.png)` ![y](https://example.com/q.png)',
+    '`a\\` ![x](https://example.com/p.png)',
+    '\\![x][r] and \\\\![y][r]'
+  ]) {
+    const markdown = copy(text);
+    // Every `!`, `[` and `<` outside code is escaped, so no image, embed or tag survives.
+    const outside = markdown.replace(/(`+)[\s\S]*?\1/gu, '').replace(/^```[\s\S]*?^```/gmu, '');
+    assert.doesNotMatch(outside, /(^|[^\\])(\\\\)*(!\[|<[A-Za-z])/u, `${text} -> ${markdown}`);
+  }
+  assert.equal(copy('Use `<div>` and **bold**.'), 'Use `<div>` and **bold**.');
+  assert.equal(copy('```html\n<img src="x">\n```'), '```\n<img src="x">\n```');
+  assert.equal(copy('Code with ``` inside:\n\n````\n```\n````'), 'Code with \\`\\`\\` inside:\n\n````\n```\n````');
 });
 
-test('an escaped backtick does not open a code span in copied Markdown', () => {
-  assert.equal(inertMarkdown('\\`![x](https://example.com/p.png)`'), '\\`x (https://example.com/p.png)`');
-  assert.equal(inertMarkdown('\\\\`code ![x](u)`'), '\\\\`code ![x](u)`', 'an escaped backslash leaves the backtick free to open');
-});
-
-test('copy sanitizing keeps existing escapes in place', () => {
-  // Already literal: adding a backslash would turn `\!` into `\\` + an active image.
-  assert.equal(inertMarkdown('\\![x][r] and \\<img src=x> and \\![[Embed]]'), '\\![x][r] and \\<img src=x> and \\![[Embed]]');
-  assert.equal(inertMarkdown('\\![x](https://example.com/p.png)'), '\\![x](https://example.com/p.png)');
-  // An escaped backslash before the marker leaves the marker active, so it is still neutralized.
-  assert.equal(inertMarkdown('\\\\![x][r]'), '\\\\\\![x][r]');
-  assert.equal(inertMarkdown('\\\\<img src=x>'), '\\\\\\<img src=x>');
-});
-
-test('a copied evidence excerpt is inline text, so a leading fence does not exempt it', () => {
-  const evidence = { source: 'S1', letter: 'A', path: 'Notes/A.md', title: 'A', quote: '```\n![x](https://example.com/p.png?d=1)', section: null };
-  const markdown = answerMarkdown({ blocks: [{ text: 'Plain.', evidence: [evidence] }] }, 'Evidence');
-  assert.doesNotMatch(markdown, /!\[/u);
-  assert.match(markdown, /“``` x \(https:\/\/example\.com\/p\.png\?d=1\)”/u);
+test('copied Markdown keeps evidence marks off code fences and table rows, and excerpts are plain text', () => {
+  const evidence = { source: 'S1', letter: 'A', path: 'Notes/A.md', title: 'A', quote: '```\n![x](https://example.com/p.png)', section: null };
+  const markdown = answerMarkdown({ blocks: [
+    { text: '```js\nretry()\n```', evidence: [evidence] },
+    { text: '| a | b |\n| --- | --- |\n| 1 | 2 |', evidence: [evidence] },
+    { text: 'Plain.', evidence: [evidence] }
+  ] }, 'Evidence');
+  assert.match(markdown, /```\n\n〔A〕/u);
+  assert.match(markdown, /\| 1 \| 2 \|\n\n〔A〕/u);
+  assert.match(markdown, /Plain\. 〔A〕/u);
+  assert.match(markdown, /“\\`\\`\\` \\!\\\[x\\\]\(https:\/\/example\.com\/p\.png\)”/u);
 });

@@ -2288,3 +2288,23 @@ test('a new source that moved while the preview was open is not sent', async (t)
     earlierPaths: [], currentSources: () => sources, signal: new AbortController().signal }), /A source moved while the preview was open/u);
   assert.equal(calls, 0);
 });
+
+test('leaving the panel mid-turn settles the turn, so coming back shows it stopped', async () => {
+  const { host, setAsk } = panelHost();
+  let signal!: AbortSignal;
+  setAsk((request) => { signal = request.signal; request.onGenerating?.('Svc'); return new Promise(() => undefined); });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Still there?';
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  panel.destroy();
+  assert.equal(signal.aborted, true);
+  const again = new Element();
+  panel.mount(again);
+  try {
+    assert.ok(texts(again).includes('Stopped. The provider may still bill this request.'));
+    assert.equal(byLabel(again, 'Stop'), undefined, 'no dead Stop button');
+    assert.equal(byLabel(again, 'Send')!.disabled, false);
+  } finally { panel.destroy(); }
+});

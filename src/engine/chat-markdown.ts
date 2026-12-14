@@ -166,3 +166,52 @@ export function parseInline(text: string, resolve: SentLinkResolver): Inline[] {
 export function inlineText(inlines: readonly Inline[]): string {
   return inlines.map((node) => node.kind === 'strong' ? inlineText(node.children) : node.text).join('');
 }
+
+// ---------------------------------------------------------------------------
+// Copying: Markdown written from the parsed safe content (docs/AI-WORKSPACE.md 4.5)
+
+/**
+ * Characters escaped in copied text. Any ASCII punctuation can be backslash-escaped in CommonMark; these are the ones
+ * that could start an image, embed, link, HTML, code, emphasis, table cell, or one of Obsidian's own syntaxes
+ * (comments, math, highlights, block references, tags). The copy is made of text the panel showed, never of the
+ * model's raw Markdown, so nothing in it can load a remote resource.
+ */
+const ESCAPED = /[\\`*_[\]<>!|#~=$%^{}]/gu;
+
+function escapeText(text: string): string { return text.replace(ESCAPED, (char) => `\\${char}`); }
+
+function longestRun(text: string, char: string): number {
+  let longest = 0;
+  for (const match of text.matchAll(char === '`' ? /`+/gu : /~+/gu)) longest = Math.max(longest, match[0].length);
+  return longest;
+}
+
+/** Inline content as Markdown: text escaped, code in a span longer than any backtick run it holds. */
+export function inlineMarkdown(inlines: readonly Inline[]): string {
+  return inlines.map((node) => {
+    if (node.kind === 'text') return escapeText(node.text);
+    if (node.kind === 'strong') return `**${inlineMarkdown(node.children)}**`;
+    if (node.kind === 'code') {
+      const fence = '`'.repeat(longestRun(node.text, '`') + 1);
+      const pad = node.text.startsWith('`') || node.text.endsWith('`') ? ' ' : '';
+      return `${fence}${pad}${node.text}${pad}${fence}`;
+    }
+    const target = node.path.replace(/\.md$/iu, '');
+    const alias = node.text.replace(/[[\]|]/gu, ' ').replace(/\s+/gu, ' ').trim();
+    return `[[${target}${node.subpath ? `#${node.subpath.replace(/[[\]|#^]/gu, ' ').trim()}` : ''}${alias ? `|${alias}` : ''}]]`;
+  }).join('');
+}
+
+/** Safe blocks as Markdown. A code block's fence is longer than any backtick run inside, so it cannot end early. */
+export function blocksMarkdown(blocks: readonly SafeBlock[]): string {
+  return blocks.map((block) => {
+    if (block.kind === 'paragraph') return inlineMarkdown(block.inlines);
+    if (block.kind === 'list') return block.items.map((item, index) => `${block.ordered ? `${index + 1}.` : '-'} ${inlineMarkdown(item).replace(/\n/gu, ' ')}`).join('\n');
+    if (block.kind === 'code') {
+      const fence = '`'.repeat(Math.max(3, longestRun(block.text, '`') + 1));
+      return `${fence}\n${block.text}\n${fence}`;
+    }
+    const row = (cells: readonly Inline[][]): string => `| ${cells.map((cell) => inlineMarkdown(cell).replace(/\n/gu, ' ')).join(' | ')} |`;
+    return [row(block.header), `| ${block.header.map(() => '---').join(' | ')} |`, ...block.rows.map(row)].join('\n');
+  }).join('\n\n');
+}

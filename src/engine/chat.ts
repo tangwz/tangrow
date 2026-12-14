@@ -7,6 +7,7 @@
 // the answer schema, and checks every piece of evidence against the text that was actually sent this turn.
 
 import { renderContextData, type ContextRule, type ContextSelection, type LoadedNote } from './context';
+import { blocksMarkdown, inlineMarkdown, parseSafeMarkdown, type SentLinkResolver } from './chat-markdown';
 import type { EnginePrompt } from './registry';
 import type { EngineMessage, JsonSchema } from './providers/types';
 
@@ -375,74 +376,17 @@ export function evidenceLink(evidence: Pick<Evidence, 'path' | 'title' | 'sectio
 }
 
 /**
- * Model text made inert for pasting into a note: images and embeds become plain text and HTML tags are escaped, so
- * the pasted note fetches nothing and embeds nothing (the panel shows them as text too). Code is left as it is.
- */
-export function inertMarkdown(text: string): string {
-  // CommonMark fences: an opening run of 3+ backticks or tildes (backtick info strings hold no backtick); only a
-  // run of the same character, at least as long and followed by nothing but spaces, closes it. Anything not
-  // recognised as code is sanitized, so a mistake errs on the safe side.
-  let fence: { char: string; length: number } | null = null;
-  return text.split('\n').map((line) => {
-    if (fence) {
-      const close = / {0,3}(`+|~+)[ \t]*$/uy.exec(line)?.[1];
-      if (close && close[0] === fence.char && close.length >= fence.length) fence = null;
-      return line;
-    }
-    const open = / {0,3}(`{3,}|~{3,})(.*)$/uy.exec(line);
-    if (open && !(open[1]![0] === '`' && open[2]!.includes('`'))) { fence = { char: open[1]![0]!, length: open[1]!.length }; return line; }
-    return inertInline(line);
-  }).join('\n');
-}
-
-/** One line of inline Markdown made inert; only code spans are left as they are. */
-export function inertInline(line: string): string {
-  // Only markers that are not already escaped are changed: escaping an escaped one would cancel its escape.
-  return codeSpans(line).map(([code, part]) => code ? part : part
-      .replace(/!\[([^\]]*)\]\(([^)]*)\)/gu, (match, label: string, url: string, at: number, whole: string) => escaped(whole, at) ? match : `${label} (${url.trim()})`)
-      .replace(/!\[\[/gu, (match, at: number, whole: string) => escaped(whole, at) ? match : '[[')
-      // Reference-style images (`![alt][ref]`, `![alt]`) keep their brackets but lose the `!`, so they render as links.
-      .replace(/!\[/gu, (match, at: number, whole: string) => escaped(whole, at) ? match : '\\![')
-      .replace(/<(?=[A-Za-z/!?])/gu, (match, at: number, whole: string) => escaped(whole, at) ? match : '\\<')).join('');
-}
-
-/** The character at `at` follows an odd number of backslashes, so Markdown shows it literally. */
-function escaped(text: string, at: number): boolean {
-  let count = 0;
-  for (let index = at - 1; index >= 0 && text[index] === '\\'; index--) count++;
-  return count % 2 === 1;
-}
-
-/** Splits a line into code spans (a backtick run closed by a run of the same length) and the text around them. */
-function codeSpans(line: string): Array<[boolean, string]> {
-  const parts: Array<[boolean, string]> = [];
-  // A run after an odd number of backslashes starts with an escaped backtick, so it does not open a span; treating
-  // it as plain text keeps the line sanitized.
-  const runs = [...line.matchAll(/`+/gu)].filter((run) => (/\\*$/u.exec(line.slice(0, run.index))?.[0].length ?? 0) % 2 === 0);
-  let from = 0;
-  for (let i = 0; i < runs.length; i++) {
-    const open = runs[i]!;
-    const close = runs.slice(i + 1).find((run) => run[0].length === open[0].length);
-    if (!close) continue;
-    parts.push([false, line.slice(from, open.index)], [true, line.slice(open.index, close.index! + close[0].length)]);
-    from = close.index! + close[0].length;
-    i = runs.indexOf(close);
-  }
-  parts.push([false, line.slice(from)]);
-  return parts;
-}
-
-/**
  * "Copy as Markdown": each block keeps its evidence letters, and an evidence list with a link to each note
  * (and its section) follows, so the copy leads back to the sources.
  */
-export function answerMarkdown(answer: Pick<ValidatedAnswer, 'blocks'>, heading: string): string {
+export function answerMarkdown(answer: Pick<ValidatedAnswer, 'blocks'>, heading: string, resolve: SentLinkResolver = () => null): string {
   const parts: string[] = [];
   const listed: string[] = [];
   const seen = new Set<string>();
   for (const block of answer.blocks) {
     const letters = [...new Set(block.evidence.map((entry) => entry.letter))];
-    const text = inertMarkdown(block.text);
+    // Written from what the panel parsed and showed, not from the model's raw text (see `blocksMarkdown`).
+    const text = blocksMarkdown(parseSafeMarkdown(block.text, resolve));
     const marks = letters.map((letter) => `〔${letter}〕`).join('');
     // After a code fence or a table row the marks go on their own line, so they do not break that block.
     const own = /^\s*(?:`{3,}|~{3,}|\|)/u.test(text.split('\n').at(-1) ?? '');
@@ -452,7 +396,7 @@ export function answerMarkdown(answer: Pick<ValidatedAnswer, 'blocks'>, heading:
       if (seen.has(key)) continue;
       seen.add(key);
       // The excerpt is note text: kept inert and on one line, so it cannot embed anything or end the list.
-      listed.push(`- 〔${entry.letter}〕 ${evidenceLink(entry)}：“${inertInline(entry.quote.replace(/\s+/gu, ' ').trim())}”`);
+      listed.push(`- 〔${entry.letter}〕 ${evidenceLink(entry)}：“${inlineMarkdown([{ kind: 'text', text: entry.quote.replace(/\s+/gu, ' ').trim() }])}”`);
     }
   }
   if (listed.length) parts.push(`${heading}\n\n${listed.join('\n')}`);
