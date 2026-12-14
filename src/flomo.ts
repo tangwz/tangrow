@@ -563,15 +563,31 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
     const body = flomoNoteBody(memo, attachments, options.labels, failed);
     if (note && tail !== null) {
       const next = replaceTail(tail, body);
-      if (!await host.rewrite(note.path, tail, next, memo.updatedAt)) {
+      // Saved before writing: the body and the properties are two writes, and if only the body arrives, the next sync
+      // sees the body it expects and finishes the update instead of taking the note for one the user edited.
+      const before = state.synced[memo.id];
+      const restore = () => { if (before === undefined) delete state.synced[memo.id]; else state.synced[memo.id] = before; };
+      state.synced[memo.id] = tailDigest(next);
+      let written: boolean;
+      try {
+        await host.save(state);
+        written = await host.rewrite(note.path, tail, next, memo.updatedAt);
+      } catch (error) {
+        // Unless the new body did reach the note, the note still holds the body last written. The read may throw
+        // before returning a promise (a note moved meanwhile), which counts as not reached.
+        const now = await (async () => splitFrontmatter(await host.read(note.path)).tail)().catch(() => null);
+        if (now !== next) restore();
+        throw error;
+      }
+      if (!written) {
         // Edited or processed while this sync was running: marked like any other edited note.
+        restore();
         await markChanged(note, memo);
         return;
       }
       settle(memo.id);
       note.fields = { ...note.fields, tangrow_flomo_updated: memo.updatedAt };
       delete note.fields.tangrow_flomo_changed;
-      state.synced[memo.id] = tailDigest(next);
       report.updated++;
     } else {
       // The baseline is what was written, not a later read that may already include someone's edit.
