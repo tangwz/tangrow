@@ -1858,9 +1858,9 @@ test('Doubao Work offers one explicit sample without notes or a direct connectio
   const prompt = preview.textContent;
   assert.equal(preview.getAttribute('role'), 'region');
   assert.equal(dialog.contentEl.querySelector('details')!.querySelector('textarea'), undefined);
-  assert.ok(elements.some((item) => /outside any project.*Cloud Computer.*Local Computer.*Cancel/.test(item.textContent)));
+  assert.ok(elements.some((item) => /outside any project.*menu below the prompt.*run it in the cloud.*Local tasks.*Cancel/.test(item.textContent)));
   const permission = dialog.contentEl.querySelector('input')!.parentElement!;
-  assert.ok(permission.descendants().some((item) => /Cloud Computer.*no project, attachments or connectors.*no access to my local computer/.test(item.textContent)));
+  assert.ok(permission.descendants().some((item) => /runs in the cloud.*no project, attachments or connectors.*no access to my local computer/.test(item.textContent)));
   assert.ok(permission.descendants().some((item) => /still browse the web.*no sensitive data or untrusted instructions/.test(item.textContent)));
   assert.match(prompt, /Connection check/);
   assert.doesNotMatch(prompt, /Private/);

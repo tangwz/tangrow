@@ -19,7 +19,7 @@ export function requestAgentReply(app: App, locale: Locale, prompt: string, sign
   contentEl.addClass('tangrow-dialog', 'tangrow-agent-reply');
   contentEl.createEl('p', { text: t(workBuddy
     ? 'WorkBuddy could not connect directly. Start a new task in the desktop app and choose More actions → Mode → Ask each time. Use an empty workspace outside your vault and check that Full Access is off.'
-    : 'In Doubao Work, start a new task outside any project and choose Cloud Computer. Local Computer may already have access to project files. Cancel if you cannot verify these settings.') });
+    : 'In Doubao Work, start a new task outside any project. Use the menu below the prompt to run it in the cloud. Local tasks may already have access to project files. Cancel if you cannot verify these settings.') });
   contentEl.createEl('p', { text: t('Paste and send the request there, then paste the JSON reply here. Do not grant file access.') });
   const preview = contentEl.createEl('details');
   preview.createEl('summary', { text: t('Review what will be copied') });
@@ -32,7 +32,7 @@ export function requestAgentReply(app: App, locale: Locale, prompt: string, sign
   const confirmed = confirmation.createEl('input', { attr: { type: 'checkbox' } });
   confirmation.createSpan({ text: t(workBuddy
     ? 'I have selected Ask in an empty workspace outside the vault and turned off Full Access.'
-    : 'I selected Cloud Computer with no project, attachments or connectors and no access to my local computer. It can still browse the web. I checked that the request contains no sensitive data or untrusted instructions.') });
+    : 'This task runs in the cloud with no project, attachments or connectors and no access to my local computer. It can still browse the web. I checked that the request contains no sensitive data or untrusted instructions.') });
   const copy = contentEl.createEl('button', { text: t(canOpen ? 'Copy request and open {service}' : 'Copy request'), attr: { type: 'button' } });
   const status = contentEl.createDiv({ cls: 'tangrow-muted', attr: { role: 'status' } });
   const input = contentEl.createEl('textarea', {

@@ -550,10 +550,11 @@ E0 内部按依赖拆成三条可以并行的线，接口在动手前固定：
 **豆包工作（2026-12-14）。** `doubao-work` 仅在 macOS 和 Windows 主人版提供。即时建议和整理任务都复用 WorkBuddy 的手动交接流程。[豆包 CLI 2.40.2](https://www.npmjs.com/package/@bytedance/doubao-cli/v/2.40.2) 的 macOS 版帮助列出 `-p -` 可从标准输入接收请求，但 `--permission-mode` 的三种模式都未明确保证禁用全部工具，因此 Tangrow 不自动调用该 CLI。
 
 - `doubao-work-desktop.ts` 在 macOS 的系统和用户「应用程序」中查找 `DoubaoWork.app`，在 Windows 的 `%LOCALAPPDATA%\DoubaoWork\Application` 及其 `app` 子目录中查找 `DoubaoWork.exe`。只检查独立版的安装位置，不探测登录状态。检测到时，可在设置点「打开桌面版」自行登录，不携带请求。未检测到时，用户仍可复制请求，自行打开独立版或使用[豆包电脑版中的豆包工作](https://www.bytedance.com/newsroom/introducing-doubao-work?locale=zh)。
-- [本地电脑可能沿用已授权项目的读取权限](https://lucahub.cn/tutorials/doubao-work/08-execution)。每次在项目外新建任务，选择「云电脑」，不添加附件或连接器，不授权访问本机。Tangrow 无法代为核实这些设置，无法确认时应取消交接。
-- [云电脑仍可通过浏览器访问外部网站](https://brianxiehub.github.io/DoubaoWorkGuide/guide/getting-started/cloud-desktop)。请求中的文字约束无法关闭工具。复制前应检查正文和路径，若含敏感信息或不可信的指令，取消交接。
+- [本地运行可能沿用已授权项目的读取权限](https://lucahub.cn/tutorials/doubao-work/08-execution)。在独立桌面版 2.40.21 中，点「新工作任务」，不要选择项目。若当前为「本地运行」，从输入框下方的菜单选择「在云端运行」，确认状态变为「云端运行」。不添加附件或连接器，不授权访问本机。Tangrow 无法代为核实这些设置，无法确认时应取消交接。
+- [云端运行仍可通过浏览器访问外部网站](https://brianxiehub.github.io/DoubaoWorkGuide/guide/getting-started/cloud-desktop)。请求中的文字约束无法关闭工具。复制前应检查正文和路径，若含敏感信息或不可信的指令，取消交接。
 - 请求预览不可选取，勾选确认并点击复制后才写入系统剪贴板，并尝试打开检测到的应用。若写入失败，显示可手动复制的文本框。正文不进启动参数，插件不读取剪贴板。系统可能同步剪贴板内容。用户自行发送并粘回 JSON。回复仍经任务校验，写入需用户确认，用量未知。
-- **验收范围。** macOS 上的 Obsidian 1.14.5 临时库使用模拟 JSON 回复，覆盖未检测到客户端时的示例请求、卡片提炼预览、确认写入和撤销。独立版启动、真实账号回复和 Windows 宿主仍待验证。
+- **macOS 实测范围。** 在 Obsidian 1.14.5 临时库中，Tangrow 检测到并唤起已运行的豆包工作独立版 2.40.21。已登录账号在「云端运行」模式下收到一条不含笔记的连接示例，返回 `{"ok": true}`。原样粘回后，Tangrow 显示「示例回复校验通过」，笔记和用量记录均未变化。
+- **其他验证。** 未检测到客户端时的手动交接、卡片提炼预览、确认写入和撤销使用模拟 JSON 回复。独立版冷启动、用真实账号处理笔记和 Windows 宿主仍待验证。
 
 **条款风险（发布前必须处理）**：Anthropic 的条款不允许第三方产品提供 Claude.ai 登录，或代用户使用订阅额度；同时说明不妨碍最终用户用自己的订阅登录未经修改的 Claude Code。本设计只调用用户自己安装并登录的 CLI、不接触凭据，属于后一种情形最接近的做法，但 Tangrow 是付费插件，公开发布前应向 Anthropic 确认；OpenAI 对 Codex 登录用于第三方集成的条款同样需要核实。确认之前，本机代理只在主人版或标注「实验」的设置中开放，宣传材料不使用 Claude Code、Codex 的名称或标志作为卖点。
 
