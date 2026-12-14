@@ -11,6 +11,7 @@ import type { AgentId } from '../src/engine/providers/agent-ids';
 import type { LocalAgentStatus } from '../src/engine/providers/agents';
 import { createProvider } from '../src/engine/providers/factory';
 import type { HttpRequest, HttpResponse } from '../src/engine/providers/openai-compatible';
+import { PROVIDER_PRESET_IDS, PROVIDER_PRESETS } from '../src/engine/providers/presets';
 import type { UsageSummary, UsageTotals } from '../src/engine/usage';
 import { signLease, type Lease } from '../src/license/format';
 import type TangrowPlugin from '../src/main';
@@ -19,7 +20,7 @@ import { DEFAULT_SETTINGS } from '../src/types';
 import * as mock from './obsidian-mock';
 import vector from './fixtures/license-vectors.json';
 
-type ElementOptions = { text?: string; value?: string; type?: string; cls?: string; attr?: Record<string, string> };
+type ElementOptions = { text?: string; value?: string; type?: string; href?: string; cls?: string; attr?: Record<string, string> };
 type ElementDocument = EventTarget & {
   activeElement: Element | null;
   hasFocus(): boolean;
@@ -64,6 +65,7 @@ class Element extends EventTarget {
     element.ownerDocument = this.ownerDocument;
     element.attributes = { ...options.attr };
     if (options.type) element.attributes.type = options.type;
+    if (options.href) element.attributes.href = options.href;
     element.textContent = options.text ?? '';
     element.value = options.value ?? '';
     for (const name of options.cls?.split(' ') ?? []) element.classes.add(name);
@@ -1559,6 +1561,32 @@ test('the model selector preserves custom IDs and rolls back a failed preset sav
   dispose();
 });
 
+test('compact AI connections retain service hints, searchable names and the test warning', async () => {
+  const { navigate, row, dispose } = fixture();
+  navigate('AI');
+  const readerOnly = (el: Element) => el.classes.has('tangrow-settings-sr-only');
+  for (const [id, name] of [['aiProvider', 'Model service'], ['aiConnectionTest', 'Test connection']] as const) {
+    assert.ok(searchSettings(name, 'en').some((item) => item.id === id));
+    assert.ok(row(id).descendants().some((el) => el.textContent === name && readerOnly(el)));
+  }
+  const services = row('aiProvider').descendants().filter((el) => el.getAttribute('data-service'));
+  assert.deepEqual(services.map((el) => el.getAttribute('data-service')), PROVIDER_PRESET_IDS);
+  for (const id of PROVIDER_PRESET_IDS) {
+    const choice = services.find((el) => el.getAttribute('data-service') === id)!;
+    const preset = PROVIDER_PRESETS[id];
+    assert.deepEqual(choice.children.filter((el) => !readerOnly(el)).map((el) => el.textContent), [preset.label]);
+    assert.ok(choice.children.some((el) => readerOnly(el) && el.textContent === preset.hint));
+  }
+  const testRow = row('aiConnectionTest');
+  assert.equal(testRow.querySelector('button')!.textContent, 'Test connection');
+  assert.ok(testRow.descendants().some((el) => !readerOnly(el) && el.textContent.includes('quota. No note content is sent.')));
+  await services.find((el) => el.getAttribute('data-service') === 'gemini')!.onclick?.();
+  const link = row('aiApiKey').querySelector('a')!;
+  assert.equal(link.getAttribute('href'), PROVIDER_PRESETS.gemini.keyUrl);
+  assert.ok(link.textContent.includes('Google AI Studio'));
+  dispose();
+});
+
 test('choosing a model service redraws the address, model and key rows for that service', async () => {
   const { plugin, navigate, row, dispose } = fixture();
   navigate('AI');
@@ -1604,6 +1632,9 @@ test('local agents appear only where available, show their status, and hide the 
   assert.equal(agent('codex').children[1]!.textContent, 'Not installed');
   assert.equal(agent('workbuddy').children[1]!.textContent, 'Desktop app detected');
   assert.equal(agent('doubao-cli').children[1]!.textContent, 'Could not check');
+  for (const id of ['claude-code', 'codex', 'workbuddy', 'doubao-cli']) {
+    assert.ok(!agent(id).children[1]!.classes.has('tangrow-settings-sr-only'));
+  }
   assert.equal(row('aiApiKey').hidden, false);
   await agent('claude-code').onclick?.();
   assert.equal(plugin.settings.aiConnection, 'claude-code');

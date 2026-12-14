@@ -243,11 +243,9 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     sync();
   }
 
-  /**
-   * Connection picker: local agents first where available (desktop owner build), then API key services as a grid
-   * of buttons with a one-line hint each. Choosing one redraws the section, whose rows depend on the connection.
-   */
+  /** Local agents show live status. API services show names only until the user chooses one. */
   function provider(row: Setting): void {
+    row.nameEl.addClass('tangrow-settings-sr-only');
     const renderedAgent = plugin.aiAgent();
     const rendered = plugin.settings.aiProvider;
     const all: HTMLButtonElement[] = [];
@@ -298,7 +296,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       const preset = PROVIDER_PRESETS[id];
       const choice = grid.createEl('button', { cls: 'tangrow-ai-service', attr: { type: 'button', 'aria-pressed': String(!renderedAgent && id === rendered), 'data-service': id } });
       choice.createEl('strong', { text: t(preset.label) });
-      choice.createSpan({ text: t(preset.hint) });
+      choice.createSpan({ cls: 'tangrow-settings-sr-only', text: t(preset.hint) });
       choice.onclick = () => !plugin.aiAgent() && id === plugin.settings.aiProvider ? undefined
         : choose({ ...(plugin.localAgents ? { aiConnection: 'api' as const } : {}), aiProvider: id });
       all.push(choice);
@@ -344,10 +342,11 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       describe();
       new Notice(t(value.trim() ? 'API key saved.' : 'API key removed.'));
     });
-    const keyUrl = PROVIDER_PRESETS[service].keyUrl;
+    const { keyUrl, label } = PROVIDER_PRESETS[service];
     if (keyUrl) {
+      const source = service === 'gemini' ? 'Google AI Studio' : label;
       row.infoEl.createEl('a', {
-        cls: 'tangrow-ai-key-link', text: t('Get a key from {service} ↗', { service: t(PROVIDER_PRESETS[service].label) }),
+        cls: 'tangrow-ai-key-link', text: t('Get a key from {service} ↗', { service: t(source) }),
         href: keyUrl, attr: { target: '_blank', rel: 'noopener noreferrer' }
       });
     }
@@ -355,6 +354,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
 
   /** Send a fixed sample through the same provider that handles real tasks. */
   function connectionTest(row: Setting): void {
+    row.nameEl.addClass('tangrow-settings-sr-only');
     const status = row.infoEl.createDiv({ cls: 'tangrow-ai-test', attr: { role: 'status', 'aria-live': 'polite' } });
     let controller: AbortController | undefined;
     const run = row.controlEl.createEl('button', { text: t('Test connection'), attr: { type: 'button' } });
