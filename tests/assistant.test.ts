@@ -2076,3 +2076,52 @@ test('without access no new turn starts, while earlier answers stay readable and
   assert.ok(texts(root).includes('Activate Tangrow to use this feature.'));
   panel.destroy();
 });
+
+test('a newly added excluded source can be removed, and earlier answers moving to another connection are previewed first', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const note = app.vault.seedFile('Notes/Private plan.md', '# Private plan\n\nLaunch on Friday.\n');
+  const secret = app.vault.seedFile('Notes/Secret.md', '---\ntangrow_ai: false\n---\n# Secret\n\nDo not send.\n');
+  const previews: Array<{ notes: number; history: readonly string[] | undefined }> = [];
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', function (this: { preview: { notes: unknown[] }; history?: readonly string[] }) {
+    previews.push({ notes: this.preview.notes.length, history: this.history });
+    return Promise.resolve({ send: true, omit: new Set<string>() });
+  });
+  const sent: string[] = [];
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async (req) => {
+    sent.push(req.messages.map((message) => message.content).join('\n'));
+    return { json: { title: null, blocks: [{ text: 'It launches on Friday.', evidence: [] }] }, usage: { input: 1, output: 1 } };
+  } });
+  app.workspace.setActiveFile(note);
+  const { root, panel } = mountPanel(plugin);
+  try {
+    const input = root.querySelectorAll('textarea')[0]!;
+    await click(root, 'Add Private plan');
+    input.value = 'When is the launch?';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.deepEqual(previews, [{ notes: 1, history: undefined }]);
+    app.workspace.setActiveFile(secret);
+    panel.refresh();
+    await click(root, 'Add Secret');
+    input.value = 'And the secret?';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.ok(texts(root).includes('A source is excluded from AI features. Remove it and ask again.'));
+    assert.ok(!texts(root).includes('A source is now excluded from AI. Start a new conversation to keep asking.'), 'the conversation is not locked');
+    assert.equal(sent.length, 1);
+    await click(root, 'Remove Secret');
+    await click(root, 'Remove Private plan');
+    await plugin.updateAiSettings({ aiProviderModel: 'another-model' });
+    input.value = 'Summarize what we said.';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.deepEqual(previews.at(-1), { notes: 0, history: ['Private plan'] }, 'the new connection would receive answers drawn from the note');
+    assert.equal(sent.length, 2);
+    assert.match(sent[1]!, /It launches on Friday\./u);
+    assert.doesNotMatch(sent[1]!, /Do not send/u);
+  } finally { panel.destroy(); }
+});

@@ -21,7 +21,11 @@ export class SendPreviewModal extends Modal {
   private settle: (answer: PreviewAnswer) => void = () => undefined;
   private boxes: CheckBox[] = [];
 
-  constructor(app: App, private readonly preview: ContextPreview, private readonly service: string, private readonly language: Locale) {
+  /**
+   * `history` names the notes that earlier answers of a conversation drew on: those answers go out with the turn
+   * (docs/AI-WORKSPACE.md 4.1), so a new connection or scope discloses them too.
+   */
+  constructor(app: App, private readonly preview: ContextPreview, private readonly service: string, private readonly language: Locale, private readonly history?: readonly string[]) {
     super(app);
   }
 
@@ -73,6 +77,7 @@ export class SendPreviewModal extends Modal {
     if (preview.notes.some((note) => !note.required) || preview.omitted.length || quoted.length) {
       contentEl.createEl('p', { cls: 'tangrow-muted', text: t('Uncheck notes you do not want to send. The context is selected again without them.') });
     }
+    section(t('Earlier answers in this conversation, which draw on'), (this.history ?? []).map((title) => ({ text: title })));
     section(t('Notes sent'), preview.notes.map((note) => ({
       text: note.title,
       // Task-line notes send only some of their task lines (docs/AI-ENGINE.md 8.7–8.10), not a section.

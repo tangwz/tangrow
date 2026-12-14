@@ -61,10 +61,10 @@ import { ContextLoader, type ContextDeps, type ContextExclusions, type ContextSe
 import { MAX_CREATED_PER_APPLY } from './engine/apply';
 import { confirmContext } from './engine/launch';
 import type { TaskSpec } from './engine/registry';
-import { ContextError, exclusionReason, selectContext } from './engine/context';
+import { ContextError, estimateTokens, exclusionReason, selectContext, type ContextPreview } from './engine/context';
 import { buildChatPrompt, chatContextRule, locateQuote, scopeKey, sentSources, validateChatAnswer, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
 import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
-import { SendPreviewModal } from './engine/send-preview';
+import { SendPreviewModal, type PreviewAnswer } from './engine/send-preview';
 import { checkWikiFolder, WikiWorkbench } from './engine/wiki-workbench';
 import { QuickAddModal } from './quick-add';
 import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
@@ -1257,6 +1257,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const bodies = new Map<string, string>();
     let selection: ContextSelection | null = null;
     let approval = request.approval;
+    // Earlier answers may repeat note text, so they are disclosed whenever a preview shows, and moving them to
+    // another connection needs one even when no note is attached now.
+    const history = request.earlierPaths.length ? request.earlierPaths.map((path) => path.replace(/^.*\//u, '').replace(/\.md$/iu, '')) : undefined;
+    const ask = (preview: ContextPreview): Promise<PreviewAnswer> => new SendPreviewModal(this.app, preview, service, this.settings.language, history).ask();
     if (request.sources.length) {
       const rule = chatContextRule(request.sources, bodies);
       const select = (omit: ReadonlySet<string>): Promise<ContextSelection> => {
@@ -1271,12 +1275,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         const flagged = first.notes.filter((note) => note.suspicious).map((note) => note.path);
         const same = approval?.scope === scope && approval.connection === connection && flagged.every((path) => approval!.suspicious.includes(path));
         selection = same ? first : await confirmContext({
-          select, preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(),
+          select, preview: ask,
           trusted: false, previewed: false, markPreviewed: async () => undefined
         });
       } catch (error) {
         if (!(error instanceof ContextError)) throw error;
-        if (error.code === 'source-excluded') return { state: 'locked' };
+        // Only a note that already went out locks the conversation; one just added can simply be removed.
+        if (error.code === 'source-excluded') {
+          if (error.detail.path && request.earlierPaths.includes(error.detail.path)) return { state: 'locked' };
+          throw new Error('A source is excluded from AI features. Remove it and ask again.');
+        }
         if (error.code === 'source-missing') throw new Error('A source no longer exists. Remove it and ask again.');
         if (error.code === 'section-missing') throw new Error('The selected passage is no longer in this note. Remove it or add the whole note.');
         if (error.code === 'index-not-ready') throw new Error('The note index is still loading. Try again in a moment.');
@@ -1284,6 +1292,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
       if (!selection) return { state: 'cancelled' };
       approval = { scope, connection, service, suspicious: selection.notes.filter((note) => note.suspicious).map((note) => note.path) };
+    } else if (history && approval?.connection !== connection) {
+      const tokens = estimateTokens(request.history.map((entry) => `${entry.question}\n${entry.answer}`).join('\n'));
+      const answer = await ask({ notes: [], blocks: [], titleOnly: [], trimmed: [], missing: [], omitted: [], targets: [], estimatedTokens: tokens, available: Number.POSITIVE_INFINITY });
+      if (!answer.send) return { state: 'cancelled' };
+      approval = { scope: scopeKey([]), connection, service, suspicious: [] };
     }
     if (!this.alive || !this.access.canUse() || request.signal.aborted) return { state: 'cancelled' };
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
