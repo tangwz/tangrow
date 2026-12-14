@@ -281,3 +281,12 @@ test('an escaped backtick does not open a code span in copied Markdown', () => {
   assert.equal(inertMarkdown('\\`![x](https://example.com/p.png)`'), '\\`x (https://example.com/p.png)`');
   assert.equal(inertMarkdown('\\\\`code ![x](u)`'), '\\\\`code ![x](u)`', 'an escaped backslash leaves the backtick free to open');
 });
+
+test('copy sanitizing keeps existing escapes in place', () => {
+  // Already literal: adding a backslash would turn `\!` into `\\` + an active image.
+  assert.equal(inertMarkdown('\\![x][r] and \\<img src=x> and \\![[Embed]]'), '\\![x][r] and \\<img src=x> and \\![[Embed]]');
+  assert.equal(inertMarkdown('\\![x](https://example.com/p.png)'), '\\![x](https://example.com/p.png)');
+  // An escaped backslash before the marker leaves the marker active, so it is still neutralized.
+  assert.equal(inertMarkdown('\\\\![x][r]'), '\\\\\\![x][r]');
+  assert.equal(inertMarkdown('\\\\<img src=x>'), '\\\\\\<img src=x>');
+});

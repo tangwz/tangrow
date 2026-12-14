@@ -1309,6 +1309,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const current = this.aiAllowed();
     if ((request.currentEarlierPaths?.() ?? request.earlierPaths).some((path) => !current(path))) return { state: 'locked' };
     if (selection?.notes.some((note) => !current(note.path))) throw new Error('A source is excluded from AI features. Remove it and ask again.');
+    // A note read for this turn that moved while the preview was open may now be excluded, and another note may hold
+    // its old path; the turn is not sent, and the next one reads the sources where they are now.
+    const moved = (request.currentSources && scopeKey(request.currentSources()) !== scopeKey(request.sources))
+      || selection?.notes.some((note) => !(this.app.vault.getAbstractFileByPath(note.path) instanceof TFile));
+    if (moved) throw new Error('A source moved while the preview was open. Ask again.');
     // One foreground request at a time across every panel and the command palette (docs/AI-WORKSPACE.md 4.3).
     if (this.chatInFlight || this.engine.generating) throw new Error('Another AI request is still running. Try again when it finishes.');
     const sent = selection ? sentSources(selection, request.sources, bodies) : [];

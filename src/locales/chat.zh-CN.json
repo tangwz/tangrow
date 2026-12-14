@@ -31,5 +31,6 @@
   "Earlier answers in this conversation, which draw on": "本会话之前的回答，涉及这些笔记",
   "A source is excluded from AI features. Remove it and ask again.": "有来源已被排除在 AI 功能之外，请移除后再问。",
   "Another AI request is still running. Try again when it finishes.": "另一个 AI 请求还在进行，等它结束后再试。",
-  "Earlier questions and answers in this conversation are sent too.": "本会话之前的提问和回答也会一起发送。"
+  "Earlier questions and answers in this conversation are sent too.": "本会话之前的提问和回答也会一起发送。",
+  "A source moved while the preview was open. Ask again.": "预览期间有来源被移动了，请再问一次。"
 }

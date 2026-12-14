@@ -2266,3 +2266,25 @@ test('an earlier source moved into an excluded folder while the preview is open 
   assert.equal(outcome.state, 'locked');
   assert.equal(calls, 0);
 });
+
+test('a new source that moved while the preview was open is not sent', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  plugin.settings.aiExcludedFolders = ['Private'];
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const note = app.vault.seedFile('Notes/Plan.md', '# Plan\n\nLaunch on Friday.\n');
+  let sources = [{ path: 'Notes/Plan.md' }];
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', async () => {
+    await app.vault.rename(note, 'Private/Plan.md');
+    sources = [{ path: 'Private/Plan.md' }];
+    app.vault.seedFile('Notes/Plan.md', '# Another\n');
+    return { send: true, omit: new Set<string>() };
+  });
+  let calls = 0;
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => { calls++; return { json: { title: null, blocks: [{ text: 'Ok.', evidence: [] }] }, usage: { input: 1, output: 1 } }; } });
+  await assert.rejects(plugin.askChat({ question: 'When?', sources: [{ path: 'Notes/Plan.md', name: 'Plan' }], history: [], firstTurn: true, approval: null,
+    earlierPaths: [], currentSources: () => sources, signal: new AbortController().signal }), /A source moved while the preview was open/u);
+  assert.equal(calls, 0);
+});

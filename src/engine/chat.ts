@@ -79,6 +79,8 @@ export interface ChatTurnRequest {
   earlierPaths: readonly string[];
   /** The earlier sources where they are now; notes can move while the preview is open (checked again before sending). */
   currentEarlierPaths?: () => readonly string[];
+  /** The conversation's sources as they are now; a source that moved while the preview was open stops the send. */
+  currentSources?: () => ReadonlyArray<Pick<ChatSource, 'path' | 'focus'>>;
   signal: AbortSignal;
   /** The request is about to go out (after the preview, if one was shown). */
   onGenerating?(service: string): void;
@@ -389,13 +391,21 @@ export function inertMarkdown(text: string): string {
     }
     const open = / {0,3}(`{3,}|~{3,})(.*)$/uy.exec(line);
     if (open && !(open[1]![0] === '`' && open[2]!.includes('`'))) { fence = { char: open[1]![0]!, length: open[1]!.length }; return line; }
+    // Only markers that are not already escaped are changed: escaping an escaped one would cancel its escape.
     return codeSpans(line).map(([code, part]) => code ? part : part
-      .replace(/!\[([^\]]*)\]\(([^)]*)\)/gu, (_match, label: string, url: string) => `${label} (${url.trim()})`)
-      .replace(/!\[\[/gu, '[[')
+      .replace(/!\[([^\]]*)\]\(([^)]*)\)/gu, (match, label: string, url: string, at: number, whole: string) => escaped(whole, at) ? match : `${label} (${url.trim()})`)
+      .replace(/!\[\[/gu, (match, at: number, whole: string) => escaped(whole, at) ? match : '[[')
       // Reference-style images (`![alt][ref]`, `![alt]`) keep their brackets but lose the `!`, so they render as links.
-      .replace(/!\[/gu, '\\![')
-      .replace(/<(?=[A-Za-z/!?])/gu, '\\<')).join('');
+      .replace(/!\[/gu, (match, at: number, whole: string) => escaped(whole, at) ? match : '\\![')
+      .replace(/<(?=[A-Za-z/!?])/gu, (match, at: number, whole: string) => escaped(whole, at) ? match : '\\<')).join('');
   }).join('\n');
+}
+
+/** The character at `at` follows an odd number of backslashes, so Markdown shows it literally. */
+function escaped(text: string, at: number): boolean {
+  let count = 0;
+  for (let index = at - 1; index >= 0 && text[index] === '\\'; index--) count++;
+  return count % 2 === 1;
 }
 
 /** Splits a line into code spans (a backtick run closed by a run of the same length) and the text around them. */
