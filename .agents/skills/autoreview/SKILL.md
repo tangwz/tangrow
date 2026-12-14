@@ -10,13 +10,31 @@ Read the complete installed `~/.agents/skills/autoreview/SKILL.md` and the refer
 it requires before reviewing. If installed at another operator-selected location,
 use that installation. This repository entrypoint contains no review implementation.
 
-If the skill is missing, reuse or clone `https://github.com/openclaw/agent-skills`
-and run `python3 scripts/install-skills autoreview` from that checkout. On Windows,
-use `python`; `--mode copy` is available when symlinks are unavailable.
+Run the shared executable from the Tangrow repository root. Follow the repository
+checklist and `AGENTS.md` alongside the canonical skill.
 
-Run the shared `scripts/autoreview` helper with Python from the Tangrow repository
-root, preserving its working directory. Follow this repository's review checklist
-and `AGENTS.md` requirements in addition to the canonical skill.
+The examples use the default POSIX path. The upstream script needs Python 3.10+.
+Check `/usr/bin/env python3 --version` in the review shell. If macOS selects
+Python 3.9, put an installed compatible Python first on `PATH` for that command.
+On Windows use `python` with the canonical script or `scripts/autoreview.ps1`.
+
+## Missing or outdated installation
+
+Review commands never update the shared skill. If installation is authorized
+and the skill is missing, run `python3 scripts/install-skills autoreview` from
+the [shared checkout](https://github.com/openclaw/agent-skills#shared-autoreview).
+
+For configuration errors on workspace paths containing dots, check that the
+shared checkout includes [the upstream fix](https://github.com/openclaw/agent-skills/pull/429).
+Compare the installed helper's `--version` with `skills/autoreview/scripts/autoreview --version`
+in that checkout. Both print the SHA-256 of the executing script.
+
+Wait for active reviews to finish before an authorized update. **Symlinks**
+follow the updated checkout. **Copies** require a separate
+[replacement](https://github.com/openclaw/agent-skills/blob/main/docs/RELEASING.md#upgrade-and-rollback)
+at the original target. Back up local edits first. Preview with
+`python3 scripts/install-skills --mode copy --force --dry-run autoreview`,
+preserving any custom `--target`. Omitting `--dry-run` replaces the whole entry.
 
 ## Tangrow defaults
 
@@ -24,45 +42,47 @@ Always pass the repository checklist via `--prompt-file .agents/skills/autorevie
 Preserve any explicit user-selected `--engine`, `--model`, `--thinking`,
 `--codex-speed`, or `--max-priority`.
 
-Routine local development review (uncommitted changes, P0–P2):
+Use P0–P2 for routine uncommitted changes.
 
 ```bash
-python3 "$HOME/.agents/skills/autoreview/scripts/autoreview" \
+"$HOME/.agents/skills/autoreview/scripts/autoreview" \
   --mode local \
   --max-priority P2 \
   --prompt-file .agents/skills/autoreview/review-checklist.md
 ```
 
-Pre-PR / high-risk branch review (licensing, access gating, packaging, or
-persistence changes, P0–P3). For a release, use the previous release tag as
-`--base` instead, as `.agents/skills/tangrow-release/SKILL.md` describes; on a
-clean `main`, `--base origin/main` selects an empty range:
+Use P0–P3 for a branch touching licensing, access coordination, packaging,
+persistence or draft recovery. Add the relevant context files below.
+For a [release](../tangrow-release/SKILL.md), use the previous release tag as
+`--base` to avoid reviewing an empty range on `main`.
 
 ```bash
-python3 "$HOME/.agents/skills/autoreview/scripts/autoreview" \
+"$HOME/.agents/skills/autoreview/scripts/autoreview" \
   --mode branch --base origin/main \
   --max-priority P3 \
   --prompt-file .agents/skills/autoreview/review-checklist.md
 ```
 
-For an uncommitted PR candidate against the branch merge base:
+To include uncommitted changes in a high-risk PR review, pin the merge base.
 
 ```bash
 merge_base=$(git merge-base HEAD origin/main)
-python3 "$HOME/.agents/skills/autoreview/scripts/autoreview" \
+"$HOME/.agents/skills/autoreview/scripts/autoreview" \
   --mode local --base "$merge_base" \
   --max-priority P3 \
   --prompt-file .agents/skills/autoreview/review-checklist.md
 ```
 
-When Codex CLI is unavailable or explicitly overridden, pass `--engine claude`
-(or follow the canonical skill's fallback rules) and state why.
+If the default CLI is unavailable, follow the installed skill's engine selection
+rules before launch. Preserve the requested scope and priority. If no route is
+available, report that the review could not run. Never switch hosts to retry a
+failed review or bypass isolation.
 
 ## Supplying unchanged context
 
-Because the reviewer sandbox is intentionally empty, attach relevant frozen
-contracts with repeatable `--source-context <path>` in `branch` or `commit` mode
-when reviewing high-risk subsystems:
+The reviewer starts in an empty sandbox. Use `--dataset <path>` for unchanged
+files in local mode. In branch or commit mode, use repeatable
+`--source-context <path>` for the relevant frozen contracts.
 
 | Touched area | Recommended `--source-context` files |
 | --- | --- |
