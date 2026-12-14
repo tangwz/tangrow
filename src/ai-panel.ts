@@ -877,6 +877,7 @@ export class AiPanel {
     this.renderFeed();
     this.renderStatus();
     this.syncComposer();
+    this.revealLatest();
     try {
       const outcome = await this.host.askChat({
         question, sources: [...conversation.sources], history, firstTurn: !history.length,
@@ -886,7 +887,7 @@ export class AiPanel {
           turn.state = 'generating';
           turn.generating = Date.now();
           this.startTicker();
-          if (this.root) this.renderFeed();
+          if (this.root) { this.renderFeed(); this.revealLatest(); }
         }
       });
       // A stopped turn was settled by `stopTurn`; a reply that arrives later is dropped.
@@ -934,7 +935,19 @@ export class AiPanel {
       this.draft = turn.question;
       if (input) input.value = turn.question;
     }
-    if (this.root) { this.renderFeed(); this.renderStatus(); this.syncComposer(); }
+    if (this.root) { this.renderFeed(); this.renderStatus(); this.syncComposer(); this.revealLatest(); }
+  }
+
+  /**
+   * Brings the newest turn into view. The sidebar scrolls as a whole and the composer sticks to its bottom, so a
+   * new answer would otherwise sit under the composer, out of sight.
+   */
+  private revealLatest(): void {
+    const view = this.root?.ownerDocument?.defaultView;
+    for (let element = this.root?.parentElement ?? null; element && view; element = element.parentElement ?? null) {
+      const overflow = view.getComputedStyle(element).overflowY;
+      if (overflow === 'auto' || overflow === 'scroll') { element.scrollTop = element.scrollHeight; return; }
+    }
   }
 
   private renderTurn(feed: HTMLElement, turn: ChatTurn): void {

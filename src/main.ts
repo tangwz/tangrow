@@ -1260,9 +1260,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const bodies = new Map<string, string>();
     let selection: ContextSelection | null = null;
     let approval = request.approval;
-    // Earlier answers may repeat note text, so they are disclosed whenever a preview shows, and moving them to
-    // another connection needs one even when no note is attached now.
-    const history = request.earlierPaths.length ? request.earlierPaths.map((path) => path.replace(/^.*\//u, '').replace(/\.md$/iu, '')) : undefined;
+    // Earlier turns may hold private text or repeat note text, so they are disclosed whenever a preview shows, and
+    // moving them to another connection needs one even when no note is attached now.
+    const history = request.history.length ? request.earlierPaths.map((path) => path.replace(/^.*\//u, '').replace(/\.md$/iu, '')) : undefined;
     const ask = (preview: ContextPreview): Promise<PreviewAnswer> => new SendPreviewModal(this.app, preview, service, this.settings.language, history).ask();
     if (request.sources.length) {
       const rule = chatContextRule(request.sources, bodies);
@@ -1301,11 +1301,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!answer.send) return { state: 'cancelled' };
       approval = { scope: scopeKey([]), connection, service, suspicious: [] };
     }
+    // A plain question needs no preview, but its connection is remembered: the turn goes out again with follow-ups.
+    approval ??= { scope: scopeKey([]), connection, service, suspicious: [] };
     if (!this.alive || !this.access.canUse() || request.signal.aborted) return { state: 'cancelled' };
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
-    // Exclusions may have changed while the preview was open; earlier answers must not carry an excluded note out.
+    // Exclusions may have changed while the preview was open: neither earlier answers nor the notes read for this
+    // turn may carry an excluded note out.
     const current = this.aiAllowed();
     if (request.earlierPaths.some((path) => !current(path))) return { state: 'locked' };
+    if (selection?.notes.some((note) => !current(note.path))) throw new Error('A source is excluded from AI features. Remove it and ask again.');
     // One foreground request at a time across every panel and the command palette (docs/AI-WORKSPACE.md 4.3).
     if (this.chatInFlight || this.engine.generating) throw new Error('Another AI request is still running. Try again when it finishes.');
     const sent = selection ? sentSources(selection, request.sources, bodies) : [];

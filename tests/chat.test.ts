@@ -211,3 +211,17 @@ test('copied Markdown stays inert: no remote images, embeds or HTML; code is kep
   const markdown = answerMarkdown({ blocks: [{ text: '![x](https://example.com/a.png)', evidence: [] }] }, 'Evidence');
   assert.doesNotMatch(markdown, /!\[/u);
 });
+
+test('copied Markdown keeps evidence marks off code fences and table rows, and excerpts inert', () => {
+  const evidence = { source: 'S1', letter: 'A', path: 'Notes/A.md', title: 'A', quote: '![x](https://example.com/p.png)\nnext', section: null };
+  const markdown = answerMarkdown({ blocks: [
+    { text: '```js\nretry()\n```', evidence: [evidence] },
+    { text: '| a | b |\n| - | - |\n| 1 | 2 |', evidence: [evidence] },
+    { text: 'Plain.', evidence: [evidence] }
+  ] }, 'Evidence');
+  assert.match(markdown, /```\n\n〔A〕/u);
+  assert.match(markdown, /\| 1 \| 2 \|\n\n〔A〕/u);
+  assert.match(markdown, /Plain\. 〔A〕/u);
+  assert.match(markdown, /“x \(https:\/\/example\.com\/p\.png\) next”/u);
+  assert.doesNotMatch(markdown, /!\[/u);
+});

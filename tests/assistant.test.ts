@@ -2148,3 +2148,36 @@ test('only one foreground AI request runs at a time across the panel and organiz
   const outcome = await pending;
   assert.equal(outcome.state, 'answered');
 });
+
+test('a conversation without notes is previewed before its history goes to another connection', async (t) => {
+  const { plugin } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const previews: Array<readonly string[] | undefined> = [];
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', function (this: { history?: readonly string[] }) {
+    previews.push(this.history);
+    return Promise.resolve({ send: false, omit: new Set<string>() });
+  });
+  let calls = 0;
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => {
+    calls++;
+    return { json: { title: null, blocks: [{ text: 'Noted.', evidence: [] }] }, usage: { input: 1, output: 1 } };
+  } });
+  const ask = (question: string, history: Array<{ question: string; answer: string }>, approval: import('../src/engine/chat').ChatApproval | null) =>
+    plugin.askChat({ question, sources: [], history, firstTurn: !history.length, approval, earlierPaths: [], signal: new AbortController().signal });
+  const first = await ask('My salary is private.', [], null);
+  assert.equal(first.state, 'answered');
+  assert.deepEqual(previews, [], 'a plain question shows no preview');
+  const approval = first.state === 'answered' ? first.approval : null;
+  assert.ok(approval);
+  const same = await ask('And then?', [{ question: 'My salary is private.', answer: 'Noted.' }], approval);
+  assert.equal(same.state, 'answered');
+  assert.deepEqual(previews, [], 'the same connection needs no preview');
+  await plugin.updateAiSettings({ aiProviderModel: 'another-model' });
+  const moved = await ask('And then?', [{ question: 'My salary is private.', answer: 'Noted.' }], approval);
+  assert.equal(moved.state, 'cancelled');
+  assert.deepEqual(previews, [[]], 'the history is disclosed before it reaches the new connection');
+  assert.equal(calls, 2);
+});

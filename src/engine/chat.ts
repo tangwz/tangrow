@@ -394,12 +394,16 @@ export function answerMarkdown(answer: Pick<ValidatedAnswer, 'blocks'>, heading:
   for (const block of answer.blocks) {
     const letters = [...new Set(block.evidence.map((entry) => entry.letter))];
     const text = inertMarkdown(block.text);
-    parts.push(letters.length ? `${text} ${letters.map((letter) => `〔${letter}〕`).join('')}` : text);
+    const marks = letters.map((letter) => `〔${letter}〕`).join('');
+    // After a code fence or a table row the marks go on their own line, so they do not break that block.
+    const own = /^\s*(?:`{3,}|~{3,}|\|)/u.test(text.split('\n').at(-1) ?? '');
+    parts.push(letters.length ? `${text}${own ? '\n\n' : ' '}${marks}` : text);
     for (const entry of block.evidence) {
       const key = `${entry.letter}\u0000${entry.quote}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      listed.push(`- 〔${entry.letter}〕 ${evidenceLink(entry)}：“${entry.quote}”`);
+      // The excerpt is note text: kept inert and on one line, so it cannot embed anything or end the list.
+      listed.push(`- 〔${entry.letter}〕 ${evidenceLink(entry)}：“${inertMarkdown(entry.quote.replace(/\s+/gu, ' ').trim())}”`);
     }
   }
   if (listed.length) parts.push(`${heading}\n\n${listed.join('\n')}`);
