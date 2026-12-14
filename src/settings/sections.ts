@@ -184,6 +184,10 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
   /** One model tier of the selected service (docs/AI-ENGINE.md 16.3): presets, or a custom ID. */
   function model(row: Setting, tier: ModelTier): void {
     const preset = plugin.aiModelChoices();
+    if (!preset) {
+      row.controlEl.createSpan({ cls: 'tangrow-settings-status', text: t('Set in the desktop app') });
+      return;
+    }
     const recommended = tier === 'fast' ? preset.fastModel || preset.defaultModel : preset.defaultModel;
     // Model IDs never start with "_", so this value cannot collide with a model, including '' for a CLI default.
     const CUSTOM = '__custom__';
@@ -221,7 +225,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       saving = control.disabled = input.disabled = save.disabled = true;
       error.textContent = '';
       try {
-        if (plugin.aiModelChoices().id !== preset.id) return;
+        if (plugin.aiModelChoices()?.id !== preset.id) return;
         if (value.trim() !== current()) await plugin.updateAiSettings(tier === 'fast' ? { aiFastModel: value } : { aiProviderModel: value });
         sync();
       } catch (failure) {
@@ -270,7 +274,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       const statuses = new Map<AgentId, HTMLElement>();
       for (const id of plugin.localAgentIds) {
         const choice = agents.createEl('button', { cls: 'tangrow-ai-service', attr: { type: 'button', 'aria-pressed': String(id === renderedAgent), 'data-agent': id } });
-        choice.createEl('strong', { text: kit.presets[id].label });
+        choice.createEl('strong', { text: t(kit.presets[id].label) });
         statuses.set(id, choice.createSpan({ text: t('Checking…') }));
         choice.onclick = () => id === plugin.aiAgent() ? undefined : choose({ aiConnection: id });
         all.push(choice);
@@ -282,13 +286,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
         for (const [id, label] of statuses) {
           const status = found?.[id];
           if (!status) { label.textContent = t('Could not check'); continue; }
-          if (status.state === 'installed' || (id === 'workbuddy' && status.state === 'missing')) {
-            label.textContent = kit.renderWorkBuddySetup(plugin, status, renderedAgent === id ? row : null, button, refresh);
-          } else {
-            label.textContent = status.state === 'missing' ? t('Not installed')
-              : status.state === 'signed-out' ? t('Not signed in · run it in a terminal to sign in')
-              : [t('Available'), status.method ? t(kit.methods[status.method] ?? status.method) : '', status.outdated ? t('update recommended') : `v${status.version}`].filter(Boolean).join(' · ');
-          }
+          label.textContent = kit.renderAgentSetup(plugin, id, status, renderedAgent === id ? row : null, button, refresh);
           label.dataset.state = status.state;
         }
       }).catch(() => {
@@ -360,8 +358,12 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     }
   }
 
-  /** Sends the tiny connection check and shows the outcome as one status line. */
+  /** Manual connections can only check a pasted sample, not account access. */
   function connectionTest(row: Setting): void {
+    const manual = !plugin.aiModelChoices();
+    if (manual) {
+      row.setDesc(t('Copy a test request to the desktop app and paste its reply here to verify the format. It contains no notes and may use your quota.'));
+    }
     const status = row.infoEl.createDiv({ cls: 'tangrow-ai-test', attr: { role: 'status', 'aria-live': 'polite' } });
     let controller: AbortController | undefined;
     const run = row.controlEl.createEl('button', { text: t('Test connection'), attr: { type: 'button' } });
@@ -374,7 +376,8 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       try {
         const result = await plugin.testAiConnection(controller.signal);
         status.dataset.state = 'ok';
-        status.textContent = t('✓ Connected · {models} · {seconds}s', { models: result.models.map((model) => model || t('default model')).join(', '), seconds: (result.ms / 1000).toFixed(1) });
+        status.textContent = manual ? t('✓ Sample reply verified')
+          : t('✓ Connected · {models} · {seconds}s', { models: result.models.map((model) => model || t('default model')).join(', '), seconds: (result.ms / 1000).toFixed(1) });
       } catch (failure) {
         status.dataset.state = 'error';
         status.textContent = `✕ ${plugin.error(failure)}`;

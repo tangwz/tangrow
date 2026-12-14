@@ -1,7 +1,7 @@
 // Desktop host for local agents: Node's child_process, fs, os and path, loaded at run time so the bundle stays
 // usable on mobile, where `require` does not exist. Never touches the vault.
-import type { AgentId, WorkBuddyRoute } from './agent-ids';
-import { AGENT_PRESETS, type AgentHost, type AgentLaunch, type AgentRun, type AgentRunResult, type AgentWorkspace } from './agents';
+import { AGENT_PRESETS, type AgentHost, type AgentRun, type AgentRunResult, type AgentWorkspace } from './agents';
+import { findDoubaoWork } from './doubao-work-desktop';
 import { findWorkBuddy } from './workbuddy-desktop';
 
 interface NodeModules {
@@ -9,6 +9,7 @@ interface NodeModules {
   fs: typeof import('fs');
   os: typeof import('os');
   path: typeof import('path');
+  openPath(path: string): Promise<boolean>;
 }
 
 const OUTPUT_LIMIT = 10 * 1024 * 1024;
@@ -19,7 +20,11 @@ function nodeModules(): NodeModules | null {
   try {
     return {
       childProcess: load('child_process') as NodeModules['childProcess'], fs: load('fs') as NodeModules['fs'],
-      os: load('os') as NodeModules['os'], path: load('path') as NodeModules['path']
+      os: load('os') as NodeModules['os'], path: load('path') as NodeModules['path'],
+      async openPath(path) {
+        const { shell } = load('electron') as { shell: { openPath(path: string): Promise<string> } };
+        return await shell.openPath(path) === '';
+      }
     };
   } catch { return null; }
 }
@@ -50,11 +55,16 @@ export function nodeAgentHost(): AgentHost | null {
       return node.fs.statSync(file).isFile();
     } catch { return false; }
   };
+  const desktop = { platform: process.platform, home: node.os.homedir(), env: process.env, path: node.path, isFile };
   return {
-    async locate(agent: AgentId, route?: WorkBuddyRoute): Promise<AgentLaunch | null> {
+    doubaoWorkLauncher() {
+      const app = findDoubaoWork(desktop);
+      return app ? () => node.openPath(app) : undefined;
+    },
+    async locate(agent, route) {
       if (agent === 'workbuddy') {
         return findWorkBuddy({
-          platform: process.platform, home: node.os.homedir(), env: process.env, path: node.path, isFile,
+          ...desktop,
           list: (folder) => { try { return node.fs.readdirSync(folder); } catch { return []; } }
         }, folders(), route);
       }

@@ -161,8 +161,52 @@ test('WorkBuddy detection checks only the bundled version and never claims to kn
   assert.deepEqual(await detectAgent('workbuddy', host), { state: 'installed', source: 'desktop', version: '2.181.0', outdated: false });
   assert.deepEqual(runs.map((run) => [run.args, run.input]), [[['--version'], '']]);
   assert.deepEqual(await detectAgent('workbuddy', fakeHost([], null).host), { state: 'missing' });
-  assert.deepEqual(localAgentKit.ids(true), ['workbuddy']);
-  assert.deepEqual(localAgentKit.ids(false), ['claude-code', 'codex', 'workbuddy']);
+});
+
+test('desktop agents are listed only on supported platforms', () => {
+  assert.deepEqual(localAgentKit.ids({ isWin: true, isLinux: false }), ['workbuddy', 'doubao-work']);
+  assert.deepEqual(localAgentKit.ids({ isWin: false, isLinux: true }), ['claude-code', 'codex', 'workbuddy']);
+  assert.deepEqual(localAgentKit.ids({ isWin: false, isLinux: false }), ['claude-code', 'codex', 'workbuddy', 'doubao-work']);
+});
+
+test('Doubao Work hands off the schema and input without executing a CLI or assuming token usage', async () => {
+  const fixture = fakeHost([]);
+  const host = fixture.host;
+  host.locate = async () => assert.fail('No CLI lookup');
+  host.workspace = async () => assert.fail('No workspace');
+  assert.deepEqual(await detectAgent('doubao-work', host), { state: 'missing' });
+  const open = async () => assert.fail('Only the dialog can launch the app');
+  host.doubaoWorkLauncher = () => open;
+  assert.deepEqual(await detectAgent('doubao-work', host), { state: 'desktop', open });
+  const recorded: ProviderUsage[] = [];
+  const req = request({ messages: [{ role: 'user', content: '@notes.md' }], onUsage: (usage) => recorded.push(usage) });
+  const provider = localAgentKit.provider({ agent: 'doubao-work', model: '' }, host, async (prompt, signal, target) => {
+    assert.deepEqual(target, { agent: 'doubao-work', open });
+    assert.equal(signal, req.signal);
+    assert.ok(!prompt.includes('@'));
+    assert.deepEqual(JSON.parse(prompt.split('\n\n').at(-1)!), { instructions: req.system, input: '@notes.md', schema });
+    return workBuddyAnswer;
+  });
+  assert.equal(provider.id, 'doubao-work');
+  const result = await provider.generate(req);
+  assert.deepEqual(result.json, workBuddyAnswer);
+  assert.deepEqual(recorded, [{ input: 0, output: 0, inputReported: false, outputReported: false }]);
+  assert.deepEqual(result.usage, recorded[0]);
+  assert.deepEqual(fixture.runs, []);
+});
+
+test('Doubao Work permits manual launch, cancels without counting usage and requires an interactive caller', async () => {
+  const config = { agent: 'doubao-work', model: '' } as const;
+  const req = request({ onUsage: () => assert.fail('No usage on cancellation') });
+  await rejectsWith(localAgentKit.provider(config, null).generate(req), 'agent-missing');
+  const provider = localAgentKit.provider(config, null, async (_prompt, _signal, target) => {
+    assert.equal(target.agent, 'doubao-work');
+    assert.equal(target.open, undefined);
+    return null;
+  });
+  await rejectsWith(provider.generate(req), 'aborted');
+  const cancelled = localAgentKit.provider(config, null, async () => assert.fail('No dialog on abort'));
+  await rejectsWith(cancelled.generate({ ...req, signal: AbortSignal.abort() }), 'aborted');
 });
 
 const codeBuddyVersion = { code: 0, stdout: '2.191.0\n', stderr: '' };

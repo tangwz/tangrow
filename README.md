@@ -67,7 +67,7 @@ iOS / iPadOS 快捷指令：第一步「要求输入」（或从共享表单接�
 
 ### AI 工作流与即时建议
 
-内置的即时建议和整理任务共用「设置 → AI → 连接」。桌面主人版可以在这里选择 WorkBuddy。通过 Claudian 发起的工作流使用 Claudian 自己的连接。
+内置的即时建议和整理任务共用「设置 → AI → 连接」。桌面主人版可以在这里选择 WorkBuddy，macOS 和 Windows 上还可选择豆包工作。通过 Claudian 发起的工作流使用 Claudian 自己的连接。
 
 **笔记库工作流（需要 Claudian）。** 多步的工作交给社区插件 [Claudian](https://github.com/YishenTu/claudian) 的代理执行，Tangrow 只负责入口和本库的约定。Tangrow 为六个工作流准备了说明；其中五个已由整理引擎的一键任务取代（AI 面板里的「整理收件箱」「本周回顾」「检查未完成任务」「项目简报」「拆解项目」），侧栏只为「关联笔记」保留 Claudian 按钮，六个工作流都仍可通过「安装技能」导出：
 
@@ -108,7 +108,7 @@ Anthropic：也可填写支持结构化输出（JSON Schema）的自定义 Claud
 
 OpenAI 兼容服务：请求经 Obsidian 的 `requestUrl` 发出（不流式）。结构化输出优先用 `json_schema`；服务商不支持时自动改用 JSON 模式（`json_object`），并在提示中附上期望的结构。DeepSeek、Kimi、智谱 GLM 的文档只写了 JSON 模式，所以直接用 JSON 模式。点击「停止」只会丢弃结果，请求本身仍会完成，可能仍产生费用。返回重定向时 Tangrow 报错，不会把请求转发到另一个地址。
 
-点击「AI 分拣」或「AI 建议」时，Tangrow 将正在整理的内容和项目笔记路径列表发给当前连接。内容过长会提示缩小范围。内置整理任务按发送预览列出的范围提供笔记和路径。开启「信任的任务直接运行」后，已预览的任务可能跳过预览。密钥方式直接请求所选服务商，使用 Anthropic 时还会按模型 ID 查询能力。桌面主人版选择 WorkBuddy 后，直连请求由所选 CLI 发出，手动交接由你在桌面应用里发送。测试和生成都可能消耗额度。只有通过 Claudian 启动的工作流才由它发送请求。
+点击「AI 分拣」或「AI 建议」时，Tangrow 会将正在整理的内容和项目笔记路径列表放入请求。内容过长会提示缩小范围。内置整理任务按发送预览列出的范围提供笔记和路径。开启「信任的任务直接运行」后，已预览的任务可能跳过预览。密钥方式直接请求所选服务商，使用 Anthropic 时还会按模型 ID 查询能力。桌面主人版的 WorkBuddy 直连请求由所选 CLI 发出。使用豆包工作或 WorkBuddy 手动交接时，每次都由你确认复制并在桌面应用里发送，系统可能同步剪贴板。测试和生成都可能消耗额度。只有通过 Claudian 启动的工作流才由它发送请求。
 
 官方安装包会在激活、续期和解除本机绑定时联系 Tangrow 授权服务，不发送笔记内容，见「[授权联网与隐私](#授权联网与隐私)」。
 
@@ -306,6 +306,12 @@ npm run package
 
 - 若「测试连接」提示未登录，已登录桌面版的用户可直接开启「AI 功能」并发起任务。出现「在 WorkBuddy 中继续」后先核对内容。Tangrow 不会自动切换账号重发。
 - 每次在 WorkBuddy 新建任务，选择「更多操作 → 模式 → [仅问答（Ask）](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Task-Bar)」。使用笔记库外的空工作空间，确认[允许完全访问](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Permission-Modes)已关闭。在 Tangrow 勾选确认，再点「复制请求并打开 WorkBuddy」。粘贴并发送请求，把 JSON 回复粘回 Tangrow，点「使用回复」。Tangrow 仍会校验结果，由你确认是否保存。
+
+**桌面主人版使用豆包工作（macOS、Windows）。** 在「Tangrow 设置 → AI → 连接」选择「豆包工作」。登录和模型选择都在[豆包工作电脑版](https://www.doubao.com/work)完成，无需在 Tangrow 填写 API 密钥。只支持手动交接。「测试连接」提供不含笔记的示例请求，校验你粘回的回复格式，不检查登录状态。
+
+1. 检测到独立应用后，可点「打开桌面版」登录。开启「AI 功能」，发起即时建议或整理任务。「在豆包工作中继续」窗口会显示待复制的请求。每次都在豆包工作中创建不属于任何项目的新任务，选择「云电脑」，不添加附件或连接器，不授权访问本机。无法确认时请取消。
+2. 「云电脑」仍可联网。回到 Tangrow 展开「查看将复制的内容」，如果请求包含敏感信息或不可信的指令，请取消。检查后勾选确认，点「复制请求并打开豆包工作」，在桌面应用里粘贴并发送。若只显示「复制请求」，可自行打开应用，也可使用[豆包电脑版里的工作任务](https://www.bytedance.com/newsroom/introducing-doubao-work?locale=zh)。独立桌面版安装位置发生变化后可在设置中点「重新检测」。
+3. 把完整的 JSON 回复粘回 Tangrow，点「使用回复」。Tangrow 校验结果，涉及写入的改动仍由你确认。
 
 兼容范围与数据边界见[整理引擎设计第 16.2 节](docs/AI-ENGINE.md#162-两种连接方式)。
 

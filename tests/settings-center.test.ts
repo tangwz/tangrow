@@ -186,7 +186,7 @@ const repository = fileURLToPath(new URL('../', import.meta.url));
 const bundle = await build({
   absWorkingDir: repository,
   stdin: {
-    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { requestAgentReply } from './src/engine/agent-reply'; export { renderWorkBuddySetup, workBuddyRoute } from './src/settings/workbuddy';",
+    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { requestAgentReply } from './src/engine/agent-reply'; export { renderAgentSetup } from './src/settings/local-agents'; export { workBuddyRoute } from './src/settings/workbuddy';",
     resolveDir: repository
   },
   bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22', external: ['obsidian']
@@ -198,14 +198,14 @@ new Function('module', 'exports', 'require', bundle.outputFiles[0]!.text)(
 );
 const harness = moduleObject.exports as {
   workBuddyRoute: typeof import('../src/settings/workbuddy').workBuddyRoute;
-  renderWorkBuddySetup: typeof import('../src/settings/workbuddy').renderWorkBuddySetup;
+  renderAgentSetup: typeof import('../src/settings/local-agents').renderAgentSetup;
   requestAgentReply: typeof import('../src/engine/agent-reply').requestAgentReply;
   TangrowPlugin: new (app: mock.MockApp) => TangrowPlugin & { saveFailures: number; saveCalls: number; savedData: unknown };
   TangrowSettings: new (host: TangrowPlugin) => PluginSettingTab & { display(): void; hide(): void };
   AccessGate: new (host: TangrowPlugin, root: Element, flush: () => void, restore: () => void) => { mount(): void; dispose(): void };
 };
 
-const localAgentKit = { ...providers, renderWorkBuddySetup: harness.renderWorkBuddySetup, workBuddyRoute: harness.workBuddyRoute };
+const localAgentKit = { ...providers, renderAgentSetup: harness.renderAgentSetup, workBuddyRoute: harness.workBuddyRoute };
 
 function settingsApp() {
   const app = mock.createMockApp();
@@ -1759,7 +1759,10 @@ test('WorkBuddy detection is independent of other agents and the default connect
       return { code: 0, stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, structured_output: { ok: true } }), stderr: '' };
     }
   });
-  assert.deepEqual(await plugin.detectAgents(), { codex: { state: 'missing' }, workbuddy: { state: 'installed', source: 'desktop', version: '2.181.0', outdated: false } });
+  assert.deepEqual(await plugin.detectAgents(), {
+    codex: { state: 'missing' }, workbuddy: { state: 'installed', source: 'desktop', version: '2.181.0', outdated: false },
+    'doubao-work': { state: 'missing' }
+  });
   navigate('AI');
   const choice = row('aiProvider').descendants().find((element) => element.getAttribute('data-agent') === 'workbuddy')!;
   await choice.onclick?.();
@@ -1770,6 +1773,203 @@ test('WorkBuddy detection is independent of other agents and the default connect
   assert.deepEqual(prompts.map((prompt) => JSON.parse(prompt)), [{ input: 'Connection check.' }]);
   assert.equal(plugin.settings.aiEnabled, false);
   assert.ok(row('aiConnectionTest').descendants().some((element) => element.textContent.includes('Connected · default model')));
+  dispose();
+});
+
+function configureDoubaoWork(plugin: TangrowPlugin, open?: () => Promise<boolean>): void {
+  Object.assign(plugin, { localAgents: true, agentKit: { ...localAgentKit, requestAgentReply: harness.requestAgentReply } });
+  plugin.agentHostFactory = () => ({
+    doubaoWorkLauncher: () => open,
+    locate: async () => null,
+    workspace: async () => assert.fail('No CLI workspace expected'),
+    run: async () => assert.fail('No CLI process expected')
+  });
+}
+
+async function pasteDoubaoReply(text: string): Promise<void> {
+  const elements = Modal.current!.contentEl.descendants();
+  const reply = elements.find((item) => item.getAttribute('aria-label') === 'Doubao Work reply')!;
+  reply.value = text;
+  await reply.oninput?.();
+  await elements.find((item) => item.textContent === 'Use reply')!.onclick?.();
+}
+
+async function confirmDesktopPermissions(): Promise<void> {
+  const checkbox = Modal.current!.contentEl.querySelector('input')!;
+  checkbox.checked = true;
+  await checkbox.onchange?.();
+}
+
+test('Doubao Work rechecks the standalone app without installing, signing in or changing the WorkBuddy route', async () => {
+  const { plugin, navigate, row, dispose } = fixture();
+  configureDoubaoWork(plugin);
+  plugin.app.saveLocalStorage('tangrow:workbuddy-route:v1', 'cli');
+  navigate('AI');
+  const service = () => row('aiProvider').descendants().find((item) => item.getAttribute('data-agent') === 'doubao-work')!;
+  await service().onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(service().children[1]?.textContent, 'Not detected');
+  const provider = row('aiProvider');
+  assert.ok(provider.descendants().some((item) => item.textContent.includes('Work mode in Doubao')));
+  assert.equal(provider.querySelector('a')?.getAttribute('rel'), 'noopener noreferrer');
+  assert.ok(!provider.descendants().some((item) => /codebuddy|install command|automatic replies/iu.test(item.textContent)));
+  const launches: unknown[][] = [];
+  plugin.agentHost()!.doubaoWorkLauncher = () => async (...args) => { launches.push(args); return true; };
+  await provider.descendants().find((item) => item.textContent === 'Check again')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(service().children[1]?.textContent, 'Desktop app detected');
+  assert.equal(row('aiProvider').querySelector('a'), undefined);
+  assert.deepEqual(launches, []);
+  await row('aiProvider').descendants().find((item) => item.textContent === 'Open desktop app')!.onclick?.();
+  assert.deepEqual(launches, [[]]);
+  assert.equal(plugin.settings.aiConnection, 'doubao-work');
+  assert.equal(plugin.settings.aiEnabled, false);
+  assert.equal(harness.workBuddyRoute(plugin.app), 'cli');
+  assert.equal(Modal.current, null);
+  dispose();
+});
+
+test('Doubao Work offers one explicit sample without notes or a direct connection claim', async () => {
+  const { app, plugin, navigate, row, byText, dispose } = fixture();
+  app.vault.seedFile('Private.md', 'Private content');
+  const actions: string[] = [];
+  configureDoubaoWork(plugin, async () => { actions.push('open'); return true; });
+  navigate('AI');
+  const choice = () => row('aiProvider').descendants().find((item) => item.getAttribute('data-agent') === 'doubao-work')!;
+  await choice().onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(choice().children[1]!.textContent, 'Desktop app detected');
+  assert.equal(plugin.settings.aiConnection, 'doubao-work');
+  assert.equal(plugin.settings.aiEnabled, false);
+  assert.equal(row('aiApiKey').hidden, true);
+  for (const id of ['aiFastModels', 'aiModel']) {
+    assert.equal(row(id).querySelector('select'), undefined);
+    assert.ok(row(id).descendants().some((item) => item.textContent === 'Set in the desktop app'));
+  }
+  await assert.rejects(plugin.updateAiSettings({ aiFastModel: 'unused' }), /desktop app/);
+  const testButton = row('aiConnectionTest').querySelector('button')!;
+  assert.equal(testButton.textContent, 'Test connection');
+  const check = testButton.onclick?.();
+  const dialog = Modal.current!;
+  assert.equal(dialog.title, 'Continue in Doubao Work');
+  const elements = dialog.contentEl.descendants();
+  assert.ok(!elements.some((item) => item.textContent.includes('WorkBuddy')));
+  const preview = elements.find((item) => item.getAttribute('aria-label') === 'Request for Doubao Work')!;
+  const prompt = preview.textContent;
+  assert.equal(preview.getAttribute('role'), 'region');
+  assert.equal(dialog.contentEl.querySelector('details')!.querySelector('textarea'), undefined);
+  assert.ok(elements.some((item) => /outside any project.*Cloud Computer.*Local Computer.*Cancel/.test(item.textContent)));
+  const permission = dialog.contentEl.querySelector('input')!.parentElement!;
+  assert.ok(permission.descendants().some((item) => /Cloud Computer.*no project, attachments or connectors.*no access to my local computer/.test(item.textContent)));
+  assert.ok(permission.descendants().some((item) => /still browse the web.*no sensitive data or untrusted instructions/.test(item.textContent)));
+  assert.match(prompt, /Connection check/);
+  assert.doesNotMatch(prompt, /Private/);
+  dialog.contentEl.ownerDocument.defaultView = {
+    navigator: { clipboard: { writeText: async (text) => { actions.push(text); } } }
+  };
+  assert.deepEqual(actions, []);
+  const copy = elements.find((item) => item.textContent === 'Copy request and open Doubao Work')!;
+  assert.equal(copy.disabled, true);
+  await copy.onclick?.();
+  assert.deepEqual(actions, []);
+  await confirmDesktopPermissions();
+  await copy.onclick?.();
+  assert.deepEqual(actions, [prompt, 'open']);
+  await pasteDoubaoReply('{"ok":true}');
+  await check;
+  byText('✓ Sample reply verified');
+  assert.equal(plugin.settings.aiEnabled, false);
+  assert.equal(plugin.engine.usageSummary().total.runs, 0);
+  for (const invalidReply of ['{"ok":false}', '{"ok":true,"other":1}']) {
+    const invalid = testButton.onclick?.();
+    assert.equal(Modal.current!.contentEl.querySelector('button')!.disabled, true);
+    await pasteDoubaoReply(invalidReply);
+    await invalid;
+    byText('✕ The reply did not match the sample request.');
+  }
+  dispose();
+});
+
+test('an undetected Doubao Work app still accepts a corrected capture reply without opening another app', async () => {
+  const { plugin, dispose } = fixture();
+  configureDoubaoWork(plugin);
+  await plugin.updateAiSettings({ aiConnection: 'doubao-work', aiEnabled: true });
+  assert.equal(plugin.aiConnectionLabel(), 'Doubao Work · Copy and paste');
+  const suggestion = plugin.suggestCapture('Record an idea');
+  const dialog = Modal.current!;
+  const items = dialog.contentEl.descendants();
+  const copied: string[] = [];
+  dialog.contentEl.ownerDocument.defaultView = {
+    navigator: { clipboard: { writeText: async (text) => { copied.push(text); } } },
+    open: (url) => { copied.push(url); }
+  };
+  await confirmDesktopPermissions();
+  await items.find((item) => item.textContent === 'Copy request')!.onclick?.();
+  assert.equal(copied.length, 1);
+  assert.match(copied[0]!, /Record an idea/);
+  assert.ok(items.some((item) => item.textContent === 'Copied. Open Doubao Work manually.'));
+  await pasteDoubaoReply('[]');
+  assert.equal(Modal.current, dialog);
+  assert.ok(items.some((item) => item.textContent === 'Paste the complete JSON object from Doubao Work.'));
+  await pasteDoubaoReply('{"kind":"note","title":"An idea","due":null,"project":null,"reason":"A topic"}');
+  assert.equal((await suggestion).title, 'An idea');
+  assert.equal(Modal.current, null);
+  dispose();
+});
+
+test('Doubao Work launch failure leaves the request available and cancellation prevents a late launch', async () => {
+  const { plugin, dispose } = fixture();
+  let opens = 0;
+  configureDoubaoWork(plugin, async () => { opens++; return false; });
+  await plugin.updateAiSettings({ aiConnection: 'doubao-work', aiEnabled: true });
+  const controller = new AbortController();
+  const stopped = assert.rejects(plugin.suggestCapture('An idea', controller.signal), { code: 'aborted' });
+  const dialog = Modal.current!;
+  const copy = dialog.contentEl.querySelector('button')!;
+  const view = dialog.contentEl.ownerDocument;
+  view.defaultView = { navigator: { clipboard: { writeText: async () => undefined } } };
+  await confirmDesktopPermissions();
+  await copy.onclick?.();
+  assert.ok(dialog.contentEl.descendants().some((item) => item.textContent === 'Copied. Open Doubao Work manually.'));
+  assert.equal(copy.disabled, false);
+  assert.equal(opens, 1);
+  let complete!: () => void;
+  view.defaultView.navigator!.clipboard!.writeText = () => new Promise<void>((resolve) => { complete = resolve; });
+  const pending = copy.onclick?.();
+  controller.abort();
+  complete();
+  await pending;
+  await stopped;
+  assert.equal(opens, 1);
+  assert.equal(Modal.current, null);
+  dispose();
+});
+
+test('Doubao Work keeps the previewed connection and returns a proposal without writing the source or a card', async () => {
+  const { app, plugin, dispose } = fixture();
+  configureDoubaoWork(plugin);
+  await plugin.updateAiSettings({ aiConnection: 'doubao-work', aiEnabled: true });
+  const original = app.vault.seedFile('Ideas.md', 'Short feedback loops save time.');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === 'Ideas' ? original : null;
+  const run = plugin.organize('distill-cards', original.path);
+  await settleOnboardingWrites();
+  const preview = Modal.current!.contentEl.descendants();
+  assert.ok(preview.some((el) => el.textContent.includes('Doubao Work · Copy and paste')));
+  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  preview.find((el) => el.textContent === 'Send')!.click();
+  await settleOnboardingWrites();
+  assert.equal(Modal.current!.title, 'Continue in Doubao Work');
+  const request = Modal.current!.contentEl.querySelector('details')!.querySelector('div')!;
+  assert.match(request.textContent, /Short feedback loops/);
+  await pasteDoubaoReply(JSON.stringify({ cards: [{
+    title: 'Feedback saves time', body: 'Short loops save time.', reason: 'Direct observation',
+    confidence: 'high', connections: [], duplicateOf: ''
+  }] }));
+  assert.equal((await run).state, 'proposal');
+  assert.equal(plugin.engine.pendingCount(), 1);
+  assert.deepEqual(plugin.engine.usageSummary().byProvider.map(({ key, unknownRuns }) => [key, unknownRuns]), [['doubao-work', 1]]);
+  assert.deepEqual(app.vault.createdPaths, []);
+  assert.equal(original.content, 'Short feedback loops save time.');
   dispose();
 });
 
@@ -1864,7 +2064,7 @@ test('a failed direct connection test does not open the WorkBuddy reply dialog o
 test('manual WorkBuddy copying has a selectable fallback and abort prevents a late app launch', async () => {
   const { plugin, dispose } = fixture();
   const controller = new AbortController();
-  const pending = harness.requestAgentReply(plugin.app, 'en', 'Test prompt', [controller.signal]);
+  const pending = harness.requestAgentReply(plugin.app, 'en', 'Test prompt', [controller.signal], { agent: 'workbuddy' });
   const dialog = Modal.current!;
   const copy = dialog.contentEl.querySelector('button')!;
   const details = dialog.contentEl.querySelector('details')!;
@@ -1899,7 +2099,7 @@ test('manual WorkBuddy copying has a selectable fallback and abort prevents a la
   assert.equal(opened, false);
   assert.equal(await pending, null);
   assert.equal(Modal.current, null);
-  assert.equal(await harness.requestAgentReply(plugin.app, 'en', 'Test prompt', [controller.signal]), null);
+  assert.equal(await harness.requestAgentReply(plugin.app, 'en', 'Test prompt', [controller.signal], { agent: 'workbuddy' }), null);
   assert.equal(Modal.current, null);
   dispose();
 });
