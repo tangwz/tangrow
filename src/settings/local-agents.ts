@@ -17,27 +17,26 @@ export function renderAgentSetup(
   if (status.state === 'installed' || (id === 'workbuddy' && status.state === 'missing')) {
     return renderWorkBuddySetup(plugin, status, row, button, refresh);
   }
-  if (status.state === 'desktop') {
+  if (id === 'doubao-cli') {
     if (row) {
-      button(row, 'Open desktop app', async () => {
-        if (await status.open().catch(() => false)) return;
-        refresh();
-        throw new Error('Could not open the desktop app. Open it manually.');
-      });
-    }
-    return t('Desktop app detected');
-  }
-  if (status.state === 'missing' && id === 'doubao-work') {
-    if (row) {
-      row.setDesc(t('The standalone app was not detected. You can still copy requests, open Doubao Work yourself and paste the JSON reply here. You can also use Work mode in Doubao for desktop.'));
-      row.infoEl.createEl('a', {
-        cls: 'tangrow-ai-key-link', text: t('Desktop app website ↗'), href: 'https://www.doubao.com/work',
-        attr: { target: '_blank', rel: 'noopener noreferrer' }
-      });
+      if (status.state === 'missing') {
+        row.setDesc(t('The selected Doubao CLI is unavailable. Check the installation or choose another service in AI settings.'));
+      } else if (status.state === 'outdated') {
+        row.setDesc(t('Update the official Doubao CLI to version 2.40.2 or later, then check again.'));
+      } else if (status.state === 'unavailable') {
+        row.setDesc(t('Could not check the Doubao CLI sign-in. Run doubao auth status in a terminal, then check again.'));
+      } else if (status.state === 'signed-out') {
+        row.setDesc(t('Sign in with doubao login in a terminal, then test the connection again.'));
+      } else {
+        row.setDesc(t('Doubao CLI returns results here automatically. Tangrow cannot enforce an output token limit. Doubao may retain task history.'));
+      }
       button(row, 'Check again', async () => refresh());
     }
-    return t('Not detected');
+    if (status.state === 'signed-out') return t('Not signed in');
+    if (status.state === 'missing') return t('CLI not detected');
   }
+  if (status.state === 'unavailable') return t('Could not check');
+  if (status.state === 'outdated') return t('Update required');
   if (status.state === 'missing') return t('Not installed');
   if (status.state === 'signed-out') return t('Not signed in · run it in a terminal to sign in');
   const method = status.method ? t(SIGN_IN_METHODS[status.method] ?? status.method) : '';

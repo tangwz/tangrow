@@ -26,7 +26,7 @@ function guidance(plugin: TangrowPlugin, status: SetupStatus, route: WorkBuddyRo
     if (status.unavailable === 'cli') {
       return t('Using the desktop app. For automatic replies, check that codebuddy {version} or later can start, then check again.', { version: WORKBUDDY_CLI_MIN_VERSION });
     }
-    return t('Sign in to WorkBuddy (China edition). If direct access fails, you can copy a request to the desktop app and paste the reply here. For automatic replies, install the CLI with {command}.', { command: INSTALL });
+    return t('Sign in to WorkBuddy (China edition) and test the connection. If its built-in CLI cannot sign in, set up the standalone CLI with {command}.', { command: INSTALL });
   }
   if (status.outdated) return t('Update codebuddy to version {version} or later using the installation guide. Then check again.', { version: WORKBUDDY_CLI_MIN_VERSION });
   if (status.unavailable === 'desktop' && route === 'desktop') {

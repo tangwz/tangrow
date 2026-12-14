@@ -164,49 +164,8 @@ test('WorkBuddy detection checks only the bundled version and never claims to kn
 });
 
 test('desktop agents are listed only on supported platforms', () => {
-  assert.deepEqual(localAgentKit.ids({ isWin: true, isLinux: false }), ['workbuddy', 'doubao-work']);
-  assert.deepEqual(localAgentKit.ids({ isWin: false, isLinux: true }), ['claude-code', 'codex', 'workbuddy']);
-  assert.deepEqual(localAgentKit.ids({ isWin: false, isLinux: false }), ['claude-code', 'codex', 'workbuddy', 'doubao-work']);
-});
-
-test('Doubao Work hands off the schema and input without executing a CLI or assuming token usage', async () => {
-  const fixture = fakeHost([]);
-  const host = fixture.host;
-  host.locate = async () => assert.fail('No CLI lookup');
-  host.workspace = async () => assert.fail('No workspace');
-  assert.deepEqual(await detectAgent('doubao-work', host), { state: 'missing' });
-  const open = async () => assert.fail('Only the dialog can launch the app');
-  host.doubaoWorkLauncher = () => open;
-  assert.deepEqual(await detectAgent('doubao-work', host), { state: 'desktop', open });
-  const recorded: ProviderUsage[] = [];
-  const req = request({ messages: [{ role: 'user', content: '@notes.md' }], onUsage: (usage) => recorded.push(usage) });
-  const provider = localAgentKit.provider({ agent: 'doubao-work', model: '' }, host, async (prompt, signal, target) => {
-    assert.deepEqual(target, { agent: 'doubao-work', open });
-    assert.equal(signal, req.signal);
-    assert.ok(!prompt.includes('@'));
-    assert.deepEqual(JSON.parse(prompt.split('\n\n').at(-1)!), { instructions: req.system, input: '@notes.md', schema });
-    return workBuddyAnswer;
-  });
-  assert.equal(provider.id, 'doubao-work');
-  const result = await provider.generate(req);
-  assert.deepEqual(result.json, workBuddyAnswer);
-  assert.deepEqual(recorded, [{ input: 0, output: 0, inputReported: false, outputReported: false }]);
-  assert.deepEqual(result.usage, recorded[0]);
-  assert.deepEqual(fixture.runs, []);
-});
-
-test('Doubao Work permits manual launch, cancels without counting usage and requires an interactive caller', async () => {
-  const config = { agent: 'doubao-work', model: '' } as const;
-  const req = request({ onUsage: () => assert.fail('No usage on cancellation') });
-  await rejectsWith(localAgentKit.provider(config, null).generate(req), 'agent-missing');
-  const provider = localAgentKit.provider(config, null, async (_prompt, _signal, target) => {
-    assert.equal(target.agent, 'doubao-work');
-    assert.equal(target.open, undefined);
-    return null;
-  });
-  await rejectsWith(provider.generate(req), 'aborted');
-  const cancelled = localAgentKit.provider(config, null, async () => assert.fail('No dialog on abort'));
-  await rejectsWith(cancelled.generate({ ...req, signal: AbortSignal.abort() }), 'aborted');
+  assert.deepEqual(localAgentKit.ids(true), ['workbuddy', 'doubao-cli']);
+  assert.deepEqual(localAgentKit.ids(false), ['claude-code', 'codex', 'workbuddy', 'doubao-cli']);
 });
 
 const codeBuddyVersion = { code: 0, stdout: '2.191.0\n', stderr: '' };
@@ -289,7 +248,7 @@ test('WorkBuddy uses one provider ID and the explicitly enabled standalone CLI w
   assert.equal(fixture.disposed(), 1);
 });
 
-test('WorkBuddy gives localized CLI errors and never offers desktop handoff without the app', async () => {
+test('WorkBuddy gives localized CLI errors without repeating a request', async () => {
   const failures: [AgentRunResult, ProviderErrorCode][] = [
     [{ code: 0, stdout: '', stderr: 'Authentication required. Use /login' }, 'auth'],
     [workBuddyReply({ type: 'result', is_error: true, errors_info: [{ status: 401 }] }), 'auth'],
@@ -300,7 +259,7 @@ test('WorkBuddy gives localized CLI errors and never offers desktop handoff with
   ];
   for (const [reply, code] of failures) {
     const fixture = standaloneHost([codeBuddyVersion, reply]);
-    const provider = localAgentKit.provider({ agent: 'workbuddy', workBuddyRoute: 'cli', model: '' }, fixture.host, async () => assert.fail('No desktop fallback'));
+    const provider = localAgentKit.provider({ agent: 'workbuddy', workBuddyRoute: 'cli', model: '' }, fixture.host);
     await assert.rejects(provider.generate(request()), (error: ProviderError) => {
       assert.equal(error.code, code);
       assert.ok(localAgentKit.translations[error.message], error.message);
@@ -312,19 +271,17 @@ test('WorkBuddy gives localized CLI errors and never offers desktop handoff with
   }
 });
 
-test('when both installations are present, only an unstarted sign-in failure can offer manual handoff', async () => {
+test('a failed CLI sign-in never switches to an installed desktop account', async () => {
   const auth = { code: 0, stderr: 'Authentication required.', stdout: '' };
   const config = { agent: 'workbuddy', workBuddyRoute: 'cli', model: '' } as const;
   const fixture = standaloneHost([codeBuddyVersion, auth], 'both');
-  let offered = 0;
-  const provider = localAgentKit.provider(config, fixture.host, async () => { offered++; return workBuddyAnswer; });
-  assert.deepEqual((await provider.generate(request())).json, workBuddyAnswer);
-  assert.equal(offered, 1);
+  const provider = localAgentKit.provider(config, fixture.host);
+  await rejectsWith(provider.generate(request()), 'auth', false);
   assert.deepEqual(fixture.runs.map((run) => run.command), ['/usr/local/bin/codebuddy', '/usr/local/bin/codebuddy']);
   const partial = workBuddyReply({ type: 'message', role: 'assistant' }, { type: 'result', is_error: true, result: 'Authentication required.' });
   for (const failure of [partial, { ...auth, stderr: 'Quota reached. Sign in to upgrade.' }, { ...auth, timedOut: true }]) {
     const failed = standaloneHost([codeBuddyVersion, failure], 'both');
-    const agent = localAgentKit.provider(config, failed.host, async () => assert.fail('No repeat or handoff'));
+    const agent = localAgentKit.provider(config, failed.host);
     await assert.rejects(agent.generate(request()), ProviderError);
     assert.equal(failed.runs.length, 2);
   }
@@ -409,28 +366,6 @@ test('WorkBuddy rejects incomplete, unstructured, duplicate and unexpected tool 
   }
 });
 
-test('WorkBuddy can continue an unstarted request in the desktop app without reading credentials or guessing token usage', async () => {
-  const unsigned = { code: 0, stderr: 'Authentication required. Please use /login. Do not copy this diagnostic.', stdout: '' };
-  const fixture = fakeHost([workBuddyVersion, unsigned]);
-  const recorded: ProviderUsage[] = [];
-  const text = 'Call Ana @example.txt';
-  const req = request({ messages: [{ role: 'user', content: text }], onUsage: (usage) => recorded.push(usage) });
-  const provider = localAgentKit.provider({ agent: 'workbuddy', model: '' }, fixture.host, async (prompt, signal) => {
-    assert.equal(fixture.disposed(), 1);
-    assert.equal(signal, req.signal);
-    assert.ok(!prompt.includes('@') && !prompt.includes('diagnostic'));
-    assert.deepEqual(JSON.parse(prompt.split('\n\n').at(-1)!), { instructions: req.system, input: text, schema });
-    return workBuddyAnswer;
-  });
-  const result = await provider.generate(req);
-  assert.deepEqual(result.json, workBuddyAnswer);
-  assert.deepEqual(recorded, [{ input: 0, output: 0, inputReported: false, outputReported: false }]);
-  assert.equal(fixture.runs.length, 2);
-  const cancelled = new WorkBuddyProvider({ host: fakeHost([workBuddyVersion, unsigned]).host, model: '' }, async () => null);
-  await rejectsWith(cancelled.generate(req), 'aborted');
-  assert.equal(recorded.length, 1);
-});
-
 const workBuddyAuthError = { type: 'result', is_error: true, result: 'Authentication required' };
 
 test('WorkBuddy recognizes an explicit sign-in failure without model output, including echoed input', async () => {
@@ -447,8 +382,8 @@ test('WorkBuddy recognizes an explicit sign-in failure without model output, inc
     workBuddyReply({ ...error, errors_info: [{ details: 'Authentication required' }] })
   ]) {
     const { host } = fakeHost([workBuddyVersion, reply]);
-    const provider = new WorkBuddyProvider({ host, model: '' }, async () => workBuddyAnswer);
-    assert.deepEqual((await provider.generate(request())).json, workBuddyAnswer);
+    const provider = new WorkBuddyProvider({ host, model: '' });
+    await rejectsWith(provider.generate(request()), 'auth', false);
   }
 });
 
@@ -462,7 +397,7 @@ test('failed WorkBuddy transcripts with a denied or unexpected tool are never re
     { ...workBuddyReply(tool), code: 1, stderr: 'HTTP 401' }
   ]) {
     const { host, runs } = standaloneHost([codeBuddyVersion, response], 'both');
-    const provider = new WorkBuddyProvider({ host, model: '', route: 'cli' }, async () => assert.fail('No handoff'));
+    const provider = new WorkBuddyProvider({ host, model: '', route: 'cli' });
     await rejectsWith(provider.generate(request()), 'invalid-output', false);
     assert.equal(runs.length, 2);
   }
@@ -482,7 +417,7 @@ test('WorkBuddy never treats permission errors as an invitation to sign in or re
     workBuddyReply({ ...error, errors_info: [{ category: 'permission' }] })
   ]) {
     const { host } = standaloneHost([codeBuddyVersion, response], 'both');
-    const provider = new WorkBuddyProvider({ host, model: '', route: 'cli' }, async () => assert.fail('No handoff'));
+    const provider = new WorkBuddyProvider({ host, model: '', route: 'cli' });
     await assert.rejects(provider.generate(request()), (failure: ProviderError) => {
       assert.equal(failure.code, 'auth');
       assert.equal(failure.retryable, false);
@@ -514,7 +449,7 @@ test('WorkBuddy never offers to resend after a model response, quota failure, ti
   ] as const;
   for (const [reply, code] of fixtures) {
     const { host } = fakeHost([workBuddyVersion, reply]);
-    const provider = new WorkBuddyProvider({ host, model: '' }, async () => assert.fail('No handoff expected'));
+    const provider = new WorkBuddyProvider({ host, model: '' });
     const generating = provider.generate(request());
     await rejectsWith(generating, code);
     if (code === 'auth') await assert.rejects(generating, (error: ProviderError) => {

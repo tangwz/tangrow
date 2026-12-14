@@ -1,22 +1,14 @@
-// Local agents as model backends (docs/AI-ENGINE.md 16.2). Direct calls run outside the vault
-// without file, shell or network tools. Desktop handoffs require the user to send the request. Context selection,
-// validation and writing stay in the engine. Desktop and owner build only until the terms are confirmed (16.6).
+// Local providers are desktop owner-build only. The engine selects context, checks results and owns all writes.
+// Each request runs in a fresh directory outside the vault. Never hand off requests to another conversation.
+import { DoubaoTurn } from './doubao-acp';
 import type { AgentId, WorkBuddyRoute } from './agent-ids';
 import { parseJsonReply } from './json';
 import { ProviderError, type GenerateRequest, type GenerateResult, type JsonSchema, type Provider, type ProviderUsage } from './types';
 import { anthropicUsage, providerUsage, type AnthropicTokenCounts } from './usage';
 
-type CliAgentId = Exclude<AgentId, 'doubao-work'>;
-
-interface AgentInfo {
+export interface AgentPreset {
+  id: AgentId;
   label: string;
-  /** Connection-specific setup guidance shown after selection. */
-  hint?: string;
-}
-
-interface CliPreset extends AgentInfo {
-  id: CliAgentId;
-  manual?: false;
   /** Executable names looked up on PATH and in the usual install folders. */
   commands: readonly string[];
   /** Model IDs offered in the tier dropdowns; '' means the CLI's own default model. */
@@ -24,13 +16,15 @@ interface CliPreset extends AgentInfo {
   defaultModel: string;
   fastModel: string;
   modelExample: string;
+  /** Connection-specific setup guidance shown after selection. */
+  hint?: string;
   /** Oldest CLI version these arguments were checked against. */
   minVersion: string;
+  /** Optional integrations are offered only when the runtime is present. */
+  installedOnly?: boolean;
 }
 
-export type AgentPreset = CliPreset | (AgentInfo & { id: 'doubao-work'; manual: true });
-
-export const AGENT_PRESETS = {
+export const AGENT_PRESETS: Readonly<Record<AgentId, AgentPreset>> = {
   // Claude Code accepts the stable aliases sonnet, opus and haiku as well as full model IDs.
   'claude-code': {
     id: 'claude-code', label: 'Claude Code', commands: ['claude'], models: ['sonnet', 'opus', 'haiku'],
@@ -43,13 +37,13 @@ export const AGENT_PRESETS = {
     id: 'workbuddy', label: 'WorkBuddy', commands: ['codebuddy'], models: [''], defaultModel: '', fastModel: '', modelExample: 'auto', minVersion: '2.176.0',
     hint: 'WorkBuddy can use the desktop app (China edition) or the standalone codebuddy CLI. Each has its own sign-in.'
   },
-  'doubao-work': {
-    id: 'doubao-work', label: 'Doubao Work', manual: true,
-    hint: 'Sign in to Doubao Work on this computer. Copy each request to the desktop app, send it there and paste the JSON reply back here. No API key is needed.'
+  'doubao-cli': {
+    id: 'doubao-cli', label: 'Doubao CLI', commands: ['doubao'], models: [''], defaultModel: '', fastModel: '',
+    modelExample: 'seed-2-2-preview', minVersion: '2.40.2', installedOnly: true,
+    hint: 'Tangrow uses the official Doubao CLI in the background. Sign in once with doubao login, then test the connection.'
   }
-} as const satisfies Record<AgentId, AgentPreset>;
+};
 
-/** A standalone launch may also offer a user-confirmed handoff to an installed desktop app. */
 export type WorkBuddyInstall = 'desktop' | 'cli' | 'both';
 export const WORKBUDDY_CLI_MIN_VERSION = '2.191.0';
 
@@ -61,6 +55,12 @@ export interface AgentLaunch {
   env?: Readonly<Record<string, string>>;
 }
 
+export interface AgentCancellation {
+  input: string;
+  /** Only cancellation acknowledgements and declined permissions are handled after Stop. */
+  onLine(line: string): string | null | undefined;
+}
+
 export interface AgentRun extends AgentLaunch {
   args: readonly string[];
   cwd: string;
@@ -69,6 +69,10 @@ export interface AgentRun extends AgentLaunch {
   /** Environment variables to set for the child. */
   setEnv?: Readonly<Record<string, string>>;
   input: string;
+  /** For a line protocol, return the next frame, undefined to wait, or null to close stdin. */
+  onLine?(line: string): string | null | undefined;
+  /** Interrupt a submitted turn before stopping its local process. */
+  cancel?(): AgentCancellation | undefined;
   signal: AbortSignal;
   timeoutMs: number;
 }
@@ -91,9 +95,7 @@ export interface AgentWorkspace {
 /** Host operations the adapters need; the desktop implementation uses Node's child_process, tests use stand-ins. */
 export interface AgentHost {
   /** Absolute executable and any bundled script, or null when the agent is not installed. */
-  locate(agent: CliAgentId, route?: WorkBuddyRoute): Promise<AgentLaunch | null>;
-  /** Lookup only. Opening the app is a separate user action with no request arguments. */
-  doubaoWorkLauncher?(): (() => Promise<boolean>) | undefined;
+  locate(agent: AgentId, route?: WorkBuddyRoute): Promise<AgentLaunch | null>;
   /** A new empty folder outside the vault. */
   workspace(): Promise<AgentWorkspace>;
   /** Runs a process. Rejects only when it cannot be started; an abort kills the process. */
@@ -123,7 +125,7 @@ function promptText(req: GenerateRequest): string {
 
 function aborted(): ProviderError { return new ProviderError('aborted', 'Request stopped.'); }
 
-/** A failed login service or credential lookup alone is not a reason to offer another way to send. */
+/** Distinguish a missing login from a transient failure of the login service. */
 function workBuddyNeedsLogin(text: string): boolean {
   return /\b(?:401|unauthori[sz]ed|not (?:logged|signed) in|(?:authentication|login|sign-in) (?:required|expired|failed)|(?:invalid|missing|expired) (?:credentials?|api key)|please (?:sign in|log in))\b/u.test(text)
     || /(?:\u672a|\u8bf7(?:\u5148|\u91cd\u65b0)?)\u767b\u5f55|\u767b\u5f55(?:\u5df2)?(?:\u5931\u6548|\u8fc7\u671f)/u.test(text);
@@ -134,6 +136,7 @@ function agentFailure(label: string, text: string, timedOut = false): ProviderEr
   if (timedOut) return new ProviderError('network', `${label} did not finish in time. Try again.`, true);
   const lower = text.toLowerCase();
   const workBuddy = label === AGENT_PRESETS.workbuddy.label;
+  const doubao = label === AGENT_PRESETS['doubao-cli'].label;
   const exhausted = /insufficient[ _-](balance|credits|funds|quota)|\u4f59\u989d\u4e0d\u8db3|\u6b20\u8d39|\u79ef\u5206\u4e0d\u8db3|\u989d\u5ea6\u4e0d\u8db3/u.test(lower);
   if (workBuddy && (exhausted || /\b(?:402|payment[ _-]required)\b/u.test(lower))) {
     return new ProviderError('rate-limit', 'Check your WorkBuddy balance before trying again.');
@@ -141,21 +144,23 @@ function agentFailure(label: string, text: string, timedOut = false): ProviderEr
   const limited = exhausted || /usage limit|rate limit|rate_limit|quota|too many requests|\b429\b|limit reached/u.test(lower);
   const needsLogin = workBuddy ? workBuddyNeedsLogin(lower) : /not logged in|log ?in|\/login|sign in|unauthori[sz]ed|authentication|invalid api key|credential|\u767b\u5f55/u.test(lower);
   // WorkBuddy may suggest signing in to upgrade when the actual error is a usage limit.
-  if (needsLogin && !(workBuddy && limited)) {
-    if (workBuddy) return new ProviderError('auth', 'WorkBuddy could not connect directly. If you are already signed in to the desktop app, skip this test. Turn on AI features and start a task to copy the request and paste back the reply.');
+  if (needsLogin && !((workBuddy || doubao) && limited)) {
+    if (workBuddy) return new ProviderError('auth', 'WorkBuddy could not sign in with its built-in CLI. Check your sign-in or choose the standalone CLI in AI settings.');
+    if (doubao) return new ProviderError('auth', DOUBAO_LOGIN);
     return new ProviderError('auth', `${label} is not signed in. Sign in to it in a terminal, then try again.`);
   }
   if (limited) {
     return new ProviderError('rate-limit', `${label} has reached its usage limit. Try again later.`, true);
   }
-  if (/model .*(not (found|supported|available))|not supported when using|invalid model|unknown model/u.test(lower)) {
+  if (/model .*(not (found|supported|available))|not supported when using|invalid model|unknown model|unsupported model/u.test(lower)) {
     return new ProviderError('unsupported-model', `${label} cannot use this model. Choose another model in Tangrow settings.`);
   }
   return new ProviderError('network', `${label} stopped with an error. Try again.`, true);
 }
 
-async function locateOrThrow(host: AgentHost, agent: CliAgentId, route?: WorkBuddyRoute): Promise<AgentLaunch> {
+async function locateOrThrow(host: AgentHost, agent: AgentId, route?: WorkBuddyRoute): Promise<AgentLaunch> {
   const launch = await host.locate(agent, route);
+  if (!launch && agent === 'doubao-cli') throw new ProviderError('agent-missing', 'The selected Doubao CLI is unavailable. Check the installation or choose another service in AI settings.');
   if (!launch && agent === 'workbuddy') throw new ProviderError('agent-missing', 'Open AI settings and choose an installed WorkBuddy connection method.');
   if (!launch) throw new ProviderError('agent-missing', `${AGENT_PRESETS[agent].label} is not installed. Install it and sign in, then try again.`);
   return launch;
@@ -164,8 +169,9 @@ async function locateOrThrow(host: AgentHost, agent: CliAgentId, route?: WorkBud
 async function start(host: AgentHost, label: string, run: AgentRun): Promise<AgentRunResult> {
   if (run.signal.aborted) throw aborted();
   try { return await host.run(run); }
-  catch {
+  catch (error) {
     if (run.signal.aborted) throw aborted();
+    if (error instanceof ProviderError) throw error;
     throw new ProviderError('agent-missing', `${label} could not be started. Check that it is installed, then try again.`);
   }
 }
@@ -253,7 +259,7 @@ function workBuddyDiagnostics(reply: WorkBuddyEvent | undefined, stderr: string)
 }
 
 /** Both CLIs include a transcript. Only the final structured result is a proposal. */
-async function workBuddyResult(result: AgentRunResult, req: GenerateRequest, install: WorkBuddyInstall, ask?: DesktopReply): Promise<GenerateResult> {
+function workBuddyResult(result: AgentRunResult, req: GenerateRequest, install: WorkBuddyInstall): GenerateResult {
   const label = AGENT_PRESETS.workbuddy.label;
   let events: WorkBuddyEvent[] = [];
   try {
@@ -294,7 +300,6 @@ async function workBuddyResult(result: AgentRunResult, req: GenerateRequest, ins
       events.every((event) => event?.type === 'message' && event.role === 'user'));
     if (failure.code === 'auth') {
       if (!unstarted) throw new ProviderError('auth', 'WorkBuddy authentication failed. The request may have started. Check usage before sending again.');
-      if (install !== 'cli' && ask) return desktopChat(req, ask, { agent: 'workbuddy' });
       if (install !== 'desktop') throw new ProviderError('auth', 'Run codebuddy in a terminal and sign in via Chinese Site, then try again.');
     }
     throw failure;
@@ -305,42 +310,65 @@ async function workBuddyResult(result: AgentRunResult, req: GenerateRequest, ins
   return { json: reply.structured_output, usage };
 }
 
-export type DesktopTarget = { agent: 'workbuddy' } | { agent: 'doubao-work'; open?: () => Promise<boolean> };
-export type DesktopReply = (prompt: string, signal: AbortSignal, target: DesktopTarget) => Promise<unknown>;
-
-/** Plain stdin and chat messages can expand @file references before tool permissions take effect. */
-function desktopInput(data: object): string {
+/** Keep @file references in user text literal, including in clients that expand them before permission checks. */
+function encodeInput(data: object): string {
   return JSON.stringify(data).replaceAll('@', '\\u0040');
 }
 
-async function desktopChat(req: GenerateRequest, ask: DesktopReply, target: DesktopTarget): Promise<GenerateResult> {
-  if (req.signal.aborted) throw aborted();
-  const prompt = [
-    'Use only the data below. Do not use any tools, open files, follow links or make changes.',
-    'Follow "instructions" for the decoded "input". Return only a JSON object matching "schema".',
-    desktopInput({ instructions: req.system, input: promptText(req), schema: req.schema })
-  ].join('\n\n');
-  const json = await ask(prompt, req.signal, target);
-  if (req.signal.aborted || json == null) throw aborted();
-  const usage = providerUsage(undefined, undefined);
-  req.onUsage?.(usage);
-  return { json, usage };
+const DOUBAO_LOGIN = 'Sign in with doubao login in a terminal, then test the connection again.';
+const DOUBAO_UPDATE = 'Update the official Doubao CLI to version 2.40.2 or later, then check again.';
+
+function doubaoSignedOut(result: AgentRunResult): boolean {
+  return result.code === 4 || /login_required|not (?:logged|signed) in|\u672a\u767b\u5f55|"logged_?in"\s*:\s*false/iu.test(result.stderr + '\n' + result.stdout);
 }
 
-/** Doubao CLI has no documented tools-off mode. Keep the user in control of every send. */
-export class DoubaoWorkProvider implements Provider {
-  readonly id = 'doubao-work' as const;
-  constructor(private readonly host: AgentHost | null, private readonly ask?: DesktopReply) {}
+/** A fresh ACP session per call. Only the approved prompt goes to the CLI, after the permission mode is verified. */
+export class DoubaoCliProvider implements Provider {
+  readonly id = 'doubao-cli' as const;
+  constructor(private readonly options: AgentOptions) {}
 
   async generate(req: GenerateRequest): Promise<GenerateResult> {
-    if (!this.ask) throw new ProviderError('agent-missing', 'Doubao Work requires the copy and paste dialog.');
-    return desktopChat(req, this.ask, { agent: this.id, open: this.host?.doubaoWorkLauncher?.() });
+    if (req.signal.aborted) throw aborted();
+    const { host, model } = this.options;
+    const preset = AGENT_PRESETS[this.id];
+    const launch = await locateOrThrow(host, this.id);
+    const workspace = await host.workspace();
+    try {
+      const run = (args: string[], turn?: DoubaoTurn) => start(host, preset.label, {
+        ...launch, args, cwd: workspace.path, signal: req.signal, timeoutMs: turn ? TIMEOUT_MS : STATUS_TIMEOUT_MS,
+        input: turn?.initialize() ?? '',
+        ...(turn ? { onLine: (line: string) => turn.receive(line), cancel: () => turn.cancel() } : {})
+      });
+      const version = cliVersion(this.id, await run(['--version']));
+      if (req.signal.aborted) throw aborted();
+      if (!version || versionBelow(version, preset.minVersion)) throw new ProviderError('agent-missing', DOUBAO_UPDATE);
+      const status = await run(['auth', 'status']);
+      if (req.signal.aborted) throw aborted();
+      if (status.timedOut) throw agentFailure(preset.label, '', true);
+      if (doubaoSignedOut(status)) throw new ProviderError('auth', DOUBAO_LOGIN);
+      if (status.code !== 0) throw agentFailure(preset.label, status.stderr);
+      const prompt = [
+        'Use only the data below. Never call tools, open files, follow links or make changes.',
+        'Follow "instructions" for the decoded "input". Return only one JSON object matching "schema".',
+        // Doubao CLI 2.40.2 exposes no hard token limit through ACP. The setting explains this to the user.
+        `Keep the entire JSON reply within ${req.maxTokens} tokens.`,
+        encodeInput({ instructions: req.system, input: promptText(req), schema: req.schema })
+      ].join('\n\n');
+      const turn = new DoubaoTurn(workspace.path, model, prompt, req.onProgress, (text) => agentFailure(preset.label, text));
+      const result = await run(['acp', 'serve', '--permission-mode', 'default'], turn);
+      if (req.signal.aborted) throw aborted();
+      if (result.timedOut || result.code !== 0) throw agentFailure(preset.label, result.stderr, result.timedOut);
+      const reply = turn.reply(result.stdout);
+      const usage = providerUsage(undefined, undefined);
+      req.onUsage?.(usage);
+      return { json: parseJsonReply(reply), usage };
+    } finally { await workspace.dispose(); }
   }
 }
 
 export class WorkBuddyProvider implements Provider {
   readonly id = 'workbuddy' as const;
-  constructor(private readonly options: AgentOptions & { route?: WorkBuddyRoute }, private readonly ask?: DesktopReply) {}
+  constructor(private readonly options: AgentOptions & { route?: WorkBuddyRoute }) {}
 
   async generate(req: GenerateRequest): Promise<GenerateResult> {
     const { host, model } = this.options;
@@ -360,7 +388,7 @@ export class WorkBuddyProvider implements Provider {
           ? 'Update codebuddy or choose the desktop app in AI settings.'
           : 'Update WorkBuddy to use its built-in CLI with Tangrow.');
       }
-      const input = desktopInput({ input: promptText(req) });
+      const input = encodeInput({ input: promptText(req) });
       const systemFile = await workspace.write('system.md',
         `${req.system}\n\nThe user message is a JSON envelope. Use the decoded "input" string as the request. Return the answer via StructuredOutput only.`);
       const args = [
@@ -375,7 +403,7 @@ export class WorkBuddyProvider implements Provider {
       ];
       response = await run(args, input, TIMEOUT_MS, { CODEBUDDY_CODE_MAX_OUTPUT_TOKENS: String(req.maxTokens) });
     } finally { await workspace.dispose(); }
-    return workBuddyResult(response, req, launch.workBuddy ?? 'desktop', this.ask);
+    return workBuddyResult(response, req, launch.workBuddy ?? 'desktop');
   }
 }
 
@@ -488,7 +516,8 @@ export function dropAddedNulls(value: unknown, schema: unknown): unknown {
 
 export type LocalAgentStatus =
   | { state: 'missing' }
-  | { state: 'desktop'; open: () => Promise<boolean> }
+  | { state: 'outdated'; version: string }
+  | { state: 'unavailable'; version: string }
   | { state: 'installed'; source: WorkBuddyInstall; version: string; outdated: boolean; unavailable?: WorkBuddyRoute }
   | { state: 'signed-out'; version: string; outdated: boolean }
   | { state: 'ready'; version: string; outdated: boolean; method: string };
@@ -497,22 +526,21 @@ function usesStandaloneCli(launch: AgentLaunch): boolean {
   return launch.workBuddy === 'cli' || launch.workBuddy === 'both';
 }
 
-function minimumVersion(agent: CliAgentId, launch: AgentLaunch): string {
+function minimumVersion(agent: AgentId, launch: AgentLaunch): string {
   return usesStandaloneCli(launch) ? WORKBUDDY_CLI_MIN_VERSION : AGENT_PRESETS[agent].minVersion;
 }
 
-function cliVersion(agent: CliAgentId, result: AgentRunResult): string {
+function cliVersion(agent: AgentId, result: AgentRunResult): string {
   if (result.code !== 0 || result.timedOut) return '';
+  if (agent === 'doubao-cli') {
+    return /^(?:doubao(?:[- ]cli)?\s+)?v?(\d+\.\d+\.\d+)$/iu.exec(result.stdout.trim())?.[1] ?? '';
+  }
   const pattern = agent === 'workbuddy' ? /^(\d+\.\d+\.\d+)$/u : /(\d+\.\d+(?:\.\d+)?)/u;
   return pattern.exec(result.stdout.trim())?.[1] ?? '';
 }
 
 /** Detects one agent with its version and any sign-in status command, without a model request. */
 export async function detectAgent(agent: AgentId, host: AgentHost, signal: AbortSignal = new AbortController().signal): Promise<LocalAgentStatus> {
-  if (agent === 'doubao-work') {
-    const open = host.doubaoWorkLauncher?.();
-    return open ? { state: 'desktop', open } : { state: 'missing' };
-  }
   const launch = await host.locate(agent);
   if (!launch) return { state: 'missing' };
   const workspace = await host.workspace();
@@ -536,6 +564,15 @@ export async function detectAgent(agent: AgentId, host: AgentHost, signal: Abort
       return { state: 'installed', source: launch.workBuddy ?? 'desktop', version, outdated };
     }
     if (!started) return { state: 'missing' };
+    if (agent === 'doubao-cli') {
+      if (!version) return { state: 'missing' };
+      if (outdated) return { state: 'outdated', version };
+      const status = await run(['auth', 'status']).catch(() => null);
+      if (!status || status.timedOut) return { state: 'unavailable', version };
+      if (doubaoSignedOut(status)) return { state: 'signed-out', version, outdated };
+      if (status.code !== 0) return { state: 'unavailable', version };
+      return { state: 'ready', version, outdated, method: '' };
+    }
     if (agent === 'claude-code') {
       const status = await run(['auth', 'status']).catch(() => null);
       type Status = { loggedIn?: unknown; authMethod?: unknown };
