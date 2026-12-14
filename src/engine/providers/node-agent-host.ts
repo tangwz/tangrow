@@ -162,7 +162,8 @@ export function nodeAgentHost(shutdown?: AbortSignal): AgentHost | null {
         child.stdout?.setEncoding('utf8');
         child.stderr?.setEncoding('utf8');
         child.stdout?.on('data', (chunk: string) => {
-          if (settled || (closing && !cancellation)) return;
+          // One-shot CLIs may flush usage on SIGTERM. Only interactive protocols stop exchanging normal frames.
+          if (settled || (run.onLine && closing && !cancellation)) return;
           size += chunk.length;
           if (size > OUTPUT_LIMIT) {
             failure ??= new ProviderError('invalid-output', 'The assistant returned too much data. Try a smaller request.');

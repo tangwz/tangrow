@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { watch } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { ClaudeCodeProvider, CodexProvider, WorkBuddyProvider, detectAgent, dropAddedNulls, strictSchema, versionBelow, type AgentHost, type AgentRun, type AgentRunResult } from '../src/engine/providers/agents';
@@ -589,6 +590,36 @@ test('the factory needs a local agent provider and the kit builds the right adap
   assert.equal(createProvider({ agent: 'claude-code', model: 'haiku' }, { transport, agentProvider: (config) => localAgentKit.provider(config, host) }).id, 'claude-code');
   assert.equal(localAgentKit.provider({ agent: 'codex', model: '' }, host).id, 'codex');
   assert.equal(localAgentKit.translations['Local agents'], '本机代理');
+});
+
+test('stopping a one-shot CLI still records usage printed by its SIGTERM handler', { skip: process.platform === 'win32', timeout: 10_000 }, async (t) => {
+  const globals = globalThis as { require?: unknown };
+  const previous = globals.require;
+  globals.require = createRequire(import.meta.url);
+  t.after(() => { globals.require = previous; });
+  const host = nodeAgentHost();
+  assert.ok(host);
+  const controller = new AbortController();
+  const recorded: ProviderUsage[] = [];
+  const script = `
+    process.on('SIGTERM', () => {
+      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 12, output_tokens: 3 } }));
+      clearTimeout(timer);
+    });
+    const timer = setTimeout(() => {}, 5000);
+    require('node:fs').writeFileSync('ready', '');
+  `;
+  const run = host.run;
+  host.locate = async () => ({ command: process.execPath });
+  host.run = async (call) => {
+    // Stop only after the child has registered its signal handler.
+    const ready = watch(call.cwd, (_, file) => { if (file === 'ready') controller.abort(); });
+    try { return await run({ ...call, args: ['-e', script], timeoutMs: 6000 }); }
+    finally { ready.close(); }
+  };
+  const provider = new CodexProvider({ host, model: '' });
+  await rejectsWith(provider.generate(request({ signal: controller.signal, onUsage: (usage) => recorded.push(usage) })), 'aborted');
+  assert.deepEqual(recorded, [{ input: 12, output: 3 }]);
 });
 
 test('the desktop host runs real processes with stdin, removed variables, abort and timeout', async (t) => {
