@@ -501,7 +501,7 @@ E0 内部按依赖拆成三条可以并行的线，接口在动手前固定：
 
 | 连接方式 | 包含 | 计费 | 平台 | 用户要做的 |
 | --- | --- | --- | --- | --- |
-| **本机代理** | Claude Code、Codex、WorkBuddy、豆包 CLI | 用户自己的订阅或对应工具配置的账户 | 仅桌面主人版。Windows 支持 WorkBuddy 和豆包 CLI | 自行安装并登录，选中后点「测试连接」。只有检测到豆包 CLI 时才显示该选项 |
+| **本机代理** | Claude Code、Codex、WorkBuddy、豆包 CLI | 用户自己的订阅或对应工具配置的账户 | 仅桌面主人版。Windows 支持 WorkBuddy 和豆包 CLI | 可先选中，自行安装并登录后点「测试连接」 |
 | **API 密钥（BYOK）** | Anthropic、OpenAI、Gemini、DeepSeek、通义千问、Kimi、智谱 GLM、硅基流动、自定义（第 10 节） | 服务商按用量收费 | 桌面端和移动端 | 选服务商，粘贴密钥，点「测试连接」 |
 
 本机代理调用的仍是在线模型，不违背第 10 节「AI 功能不接本机或局域网里的模型」的决定。移动端没有本机代理：设置了 API 密钥时移动端自动改用它，否则移动端的 AI 入口显示「在桌面端可用」。
@@ -547,7 +547,7 @@ E0 内部按依赖拆成三条可以并行的线，接口在动手前固定：
 
 **豆包 CLI（2026-12-14）。** 连接标识为 `doubao-cli`，仅桌面主人版提供。依赖用户已安装的[官方命令行工具](https://www.npmjs.com/package/@bytedance/doubao-cli/v/2.40.2)，不通过桌面应用传递请求。
 
-- **检测。** `doubao-cli.ts` 优先查找官方 npm 包的原生程序。macOS 的基础目录为用户的 `Library/Application Support`，Linux 为 `XDG_DATA_HOME` 或 `~/.local/share`，Windows 为 `LOCALAPPDATA`。在其下的 `doubao_cli/app/current` 查找 `doubao` 或 `doubao.exe`，再查 PATH 和常用目录中的绝对路径。不启动 shell 或 Windows 命令脚本。只用 `--version` 和 `auth status` 判断版本和登录状态。插件不代为安装、更新或登录。已选的 CLI 消失时保留该选择并报错。
+- **检测。** `doubao-cli.ts` 优先查找官方 npm 包的原生程序。macOS 的基础目录为用户的 `Library/Application Support`，Linux 为 `XDG_DATA_HOME` 或 `~/.local/share`，Windows 为 `LOCALAPPDATA`。在其下的 `doubao_cli/app/current` 查找 `doubao` 或 `doubao.exe`，再查 PATH 和常用目录中的绝对路径。不启动 shell 或 Windows 命令脚本。只用 `--version` 和 `auth status` 判断版本和登录状态。插件不代为安装、更新或登录。卸载后保留原选择，发起任务时提示检查安装。
 - **调用。** 适配器要求 2.40.2 或更高版本。每次请求使用独立临时目录，后台启动 `doubao acp serve --permission-mode default`，经标准输入输出进行 [ACP v1 通信](https://agentclientprotocol.com/protocol/v1/initialization)。握手时提供插件名称和版本。只新建会话，不加载历史。先核对实际权限模式和 CLI 返回的授权配置。若指定模型 ID，还需核对 `session/set_config_option` 返回的模型。通过后才把指令、正文和结果格式放入一个文本消息，转义 `@`，防止展开文件引用。正文不会进入剪贴板、命令行或启动链接。
 - **权限边界。** 不向 CLI 提供文件、终端能力或 MCP 服务。工具事件、授权请求、未知模式和不匹配的会话均中止本次调用。ACP 客户端能拒绝请求和丢弃结果，无法保证原生程序及服务端没有自行执行操作。工作目录隔离也不能替代操作系统沙箱。用户需核对发送范围，CLI 及其在线服务可能保留任务记录。
 - **回复。** 只拼接当前轮的回复文本，忽略计划进度和用户输入回显，收到 `end_turn` 后解析 JSON。即时建议和整理任务沿用各自的业务校验，整理结果由用户确认后再写入。CLI 2.40.2 的 ACP 接口未提供输出 Token 上限。适配器将 `maxTokens` 作为提示中的长度要求，设置页说明实际用量由服务方控制。未上报的 Token 和费用记为未知。
@@ -560,7 +560,7 @@ E0 内部按依赖拆成三条可以并行的线，接口在动手前固定：
 
 设置的 AI 分区和 AI 面板的首次打开状态共用一个「连接 AI」卡片，替代现在的服务商 / 地址 / 模型 / 密钥四行：
 
-1. **自动检测。** 打开设置时并行检查当前平台支持的本机代理，不请求模型。Claude Code 和 Codex 可报告登录方式。WorkBuddy 需点「测试连接」确认账户和模型可用。豆包 CLI 只在检测到命令时可选，登录后可点「重新检测」。选择连接不会打开 AI 总开关。
+1. **自动检测。** 打开设置时并行检查当前平台支持的本机代理，不请求模型。Claude Code 和 Codex 可报告登录方式。WorkBuddy 需点「测试连接」确认账户和模型可用。豆包 CLI 缺少本机命令时仍可选中，状态显示「未安装」。安装并登录后可点「重新检测」。选择连接不会打开 AI 总开关。
 2. **API 密钥。** 服务商以网格列出（名称 + 一行说明，例如「DeepSeek · 国内可用」），选中后只出现一个密钥输入框和「获取密钥」链接；地址只在「自定义」时出现。
 3. **测试连接。** 直连用最小的结构化请求验证账户、模型和结构化输出，结果用一行状态显示，如 `✓ 已连接 · deepseek-v4-pro · 0.8s`。每个不同模型只发送一条不含笔记的固定请求。
 4. **模型分两档。** 直连可分别选择「快速」和「强」两档模型（第 10 节），每档可选推荐值或填写自定义模型 ID。豆包 CLI 默认使用账号的当前模型，可通过 `doubao model list` 查看模型 ID。

@@ -40,7 +40,7 @@
   "The selected Doubao CLI is unavailable. Check the installation or choose another service in AI settings.": "未检测到已选的豆包 CLI。请检查本机安装，或在 AI 设置中选择其他服务。",
   "Could not check the selected CLI. Reopen AI settings to try again.": "无法检测已选的 CLI，请重新打开 AI 设置后重试。",
   "Could not check the Doubao CLI sign-in. Run doubao auth status in a terminal, then check again.": "无法确认豆包 CLI 的登录状态。请在终端运行 doubao auth status 检查，再重新检测。",
-  "CLI not detected": "未检测到 CLI",
+  "Doubao CLI is not installed. After installing it, sign in with doubao login and check again.": "豆包 CLI 未安装。安装后在终端运行 doubao login 登录，再点「重新检测」。",
   "Not signed in": "未登录",
   "Update required": "需要升级",
   "Doubao CLI returned an incomplete or unexpected response. Try again.": "豆包 CLI 返回的内容不完整或格式不符，请重试。",

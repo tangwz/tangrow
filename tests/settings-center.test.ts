@@ -1603,6 +1603,7 @@ test('local agents appear only where available, show their status, and hide the 
   assert.equal(agent('claude-code').children[1]!.textContent, 'Available · Claude subscription · v2.1.335');
   assert.equal(agent('codex').children[1]!.textContent, 'Not installed');
   assert.equal(agent('workbuddy').children[1]!.textContent, 'Desktop app detected');
+  assert.equal(agent('doubao-cli').children[1]!.textContent, 'Could not check');
   assert.equal(row('aiApiKey').hidden, false);
   await agent('claude-code').onclick?.();
   assert.equal(plugin.settings.aiConnection, 'claude-code');
@@ -1817,7 +1818,7 @@ function configureDoubaoCli(plugin: TangrowPlugin) {
   return state;
 }
 
-test('Doubao CLI appears as soon as detected, even if another check is still waiting', async () => {
+test('Doubao CLI updates its status even if another check is still waiting', async () => {
   const { plugin, navigate, row, dispose } = fixture();
   const state = configureDoubaoCli(plugin);
   const detect = plugin.detectAgent.bind(plugin);
@@ -1835,42 +1836,53 @@ test('Doubao CLI appears as soon as detected, even if another check is still wai
   assert.equal(cancelled, true);
 });
 
-test('only an installed Doubao CLI appears in AI settings, with no automatic account or service changes', async () => {
-  const { plugin, navigate, row, byText, dispose } = fixture();
+test('Doubao CLI stays selectable before installation and after removal without switching services', async () => {
+  const { plugin, navigate, row, dispose } = fixture();
   const state = configureDoubaoCli(plugin);
   state.installed = false;
   plugin.app.saveLocalStorage('tangrow:workbuddy-route:v1', 'cli');
   navigate('AI');
-  const service = () => row('aiProvider').descendants().find((item) => item.getAttribute('data-agent') === 'doubao-cli');
-  assert.equal(service(), undefined);
+  const service = () => {
+    const choices = row('aiProvider').descendants().filter((item) => item.getAttribute('data-agent') === 'doubao-cli');
+    assert.equal(choices.length, 1);
+    return choices[0]!;
+  };
+  const initial = service();
+  assert.equal(initial.children[0]?.textContent, 'Doubao CLI');
+  assert.equal(initial.children[1]?.textContent, 'Checking…');
   await settleOnboardingWrites();
-  assert.equal(service(), undefined);
+  assert.ok(service() === initial);
+  assert.equal(initial.children[1]?.textContent, 'Not installed');
+  assert.equal(initial.getAttribute('aria-pressed'), 'false');
+  assert.equal(initial.disabled, false);
   assert.equal(plugin.settings.aiConnection, 'api');
-  state.installed = true;
-  state.signedIn = false;
-  byText('Back to settings').click();
-  navigate('AI');
+  await initial.onclick?.();
   await settleOnboardingWrites();
-  assert.equal(service()!.children[0]?.textContent, 'Doubao CLI');
-  assert.equal(service()!.children[1]?.textContent, 'Not signed in');
-  await service()!.onclick?.();
-  await settleOnboardingWrites();
+  assert.equal(plugin.settings.aiConnection, 'doubao-cli');
+  assert.equal(service().getAttribute('aria-pressed'), 'true');
+  assert.equal(service().children[1]?.textContent, 'Not installed');
   assert.equal(row('aiApiKey').hidden, true);
-  assert.ok(row('aiProvider').descendants().some((el) => el.textContent.includes('doubao login')));
-  await assert.rejects(plugin.testAiConnection(), { code: 'auth' });
+  await assert.rejects(plugin.testAiConnection(), { code: 'agent-missing' });
   const recheck = async () => {
     await row('aiProvider').descendants().find((item) => item.textContent === 'Check again')!.onclick?.();
     await settleOnboardingWrites();
   };
+  state.installed = true;
+  state.signedIn = false;
+  await recheck();
+  assert.equal(service().children[1]?.textContent, 'Not signed in');
+  assert.ok(row('aiProvider').descendants().some((el) => el.textContent.includes('doubao login')));
+  await assert.rejects(plugin.testAiConnection(), { code: 'auth' });
   state.signedIn = true;
   await recheck();
-  assert.match(service()!.children[1]!.textContent, /Available.*2\.40\.2/u);
+  assert.match(service().children[1]!.textContent, /Available.*2\.40\.2/u);
   assert.ok(row('aiProvider').descendants().some((el) => el.textContent.includes('cannot enforce an output token limit')));
   state.installed = false;
   await recheck();
-  assert.equal(service(), undefined);
+  assert.equal(service().children[1]?.textContent, 'Not installed');
+  assert.equal(service().getAttribute('aria-pressed'), 'true');
   assert.equal(plugin.settings.aiConnection, 'doubao-cli');
-  assert.ok(row('aiProvider').descendants().some((el) => el.textContent.includes('selected Doubao CLI is unavailable')));
+  assert.ok(row('aiProvider').descendants().some((el) => el.textContent.includes('Doubao CLI is not installed')));
   await assert.rejects(plugin.testAiConnection(), { code: 'agent-missing' });
   assert.deepEqual(state.prompts, []);
   assert.equal(plugin.settings.aiEnabled, false);

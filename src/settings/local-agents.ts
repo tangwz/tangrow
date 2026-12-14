@@ -20,7 +20,7 @@ export function renderAgentSetup(
   if (id === 'doubao-cli') {
     if (row) {
       if (status.state === 'missing') {
-        row.setDesc(t('The selected Doubao CLI is unavailable. Check the installation or choose another service in AI settings.'));
+        row.setDesc(t('Doubao CLI is not installed. After installing it, sign in with doubao login and check again.'));
       } else if (status.state === 'outdated') {
         row.setDesc(t('Update the official Doubao CLI to version 2.40.2 or later, then check again.'));
       } else if (status.state === 'unavailable') {
@@ -33,7 +33,6 @@ export function renderAgentSetup(
       button(row, 'Check again', async () => refresh());
     }
     if (status.state === 'signed-out') return t('Not signed in');
-    if (status.state === 'missing') return t('CLI not detected');
   }
   if (status.state === 'unavailable') return t('Could not check');
   if (status.state === 'outdated') return t('Update required');
