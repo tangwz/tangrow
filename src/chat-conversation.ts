@@ -19,6 +19,17 @@ export interface ChatTurn {
   controller: AbortController;
 }
 
+function movePath(path: string, oldPath: string, newPath: string): string {
+  return path === oldPath ? newPath : path.startsWith(`${oldPath}/`) ? `${newPath}${path.slice(oldPath.length)}` : path;
+}
+
+function followMoves(turn: ChatTurn, moves: ReadonlyArray<readonly [string, string]>): void {
+  if (!moves.length) return;
+  const moved = (path: string): string => moves.reduce((current, [from, to]) => movePath(current, from, to), path);
+  if (turn.sent) turn.sent = turn.sent.map((source) => ({ ...source, path: moved(source.path) }));
+  if (turn.answer) turn.answer = { ...turn.answer, blocks: turn.answer.blocks.map((block) => ({ ...block, evidence: block.evidence.map((entry) => ({ ...entry, path: moved(entry.path) })) })) };
+}
+
 export class Conversation {
   sources: ChatSource[] = [];
   readonly turns: ChatTurn[] = [];
@@ -47,14 +58,22 @@ export class Conversation {
    * takes the old path is not mistaken for it.
    */
   rename(oldPath: string, newPath: string): void {
-    const moved = (path: string): string => path === oldPath ? newPath : path.startsWith(`${oldPath}/`) ? `${newPath}${path.slice(oldPath.length)}` : path;
+    this.moves.push([oldPath, newPath]);
     const name = (path: string): string => path.replace(/^.*\//u, '').replace(/\.md$/iu, '');
+    const moved = (path: string): string => movePath(path, oldPath, newPath);
     this.sources = this.sources.map((entry) => entry.path === oldPath ? { ...entry, path: newPath, name: name(newPath) } : { ...entry, path: moved(entry.path) });
-    for (const turn of this.turns) {
-      if (turn.sent) turn.sent = turn.sent.map((source) => ({ ...source, path: moved(source.path) }));
-      if (turn.answer) turn.answer = { ...turn.answer, blocks: turn.answer.blocks.map((block) => ({ ...block, evidence: block.evidence.map((entry) => ({ ...entry, path: moved(entry.path) })) })) };
-    }
+    for (const turn of this.turns) followMoves(turn, [[oldPath, newPath]]);
   }
+
+  /** Every move so far, in order; a turn that was generating while notes moved catches up with `catchUp`. */
+  private readonly moves: Array<[string, string]> = [];
+  get moveCount(): number { return this.moves.length; }
+
+  /**
+   * Applies the moves made since `since` to a turn whose reply arrived after them: its request named the notes by
+   * their old paths, so what it sent and its evidence are moved like the rest of the conversation.
+   */
+  catchUp(turn: ChatTurn, since: number): void { followMoves(turn, this.moves.slice(since)); }
 
   has(path: string): boolean { return this.sources.some((entry) => entry.path === path); }
 

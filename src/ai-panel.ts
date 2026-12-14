@@ -876,6 +876,7 @@ export class AiPanel {
     if (conversation.locked) { composer.error.textContent = this.t('A source is now excluded from AI. Start a new conversation to keep asking.'); return; }
     const turn: ChatTurn = { id: this.nextId++, question, state: 'preparing', started: Date.now(), controller: new AbortController() };
     const history = conversation.history();
+    const moves = conversation.moveCount;
     conversation.turns.push(turn);
     this.entries.push({ kind: 'turn', turn });
     this.asking = turn;
@@ -913,6 +914,8 @@ export class AiPanel {
         turn.state = 'answered';
         turn.answer = outcome.answer;
         turn.sent = outcome.sent;
+        // Notes moved while the reply was generating are followed, as for earlier turns.
+        conversation.catchUp(turn, moves);
         conversation.approval = outcome.approval;
         conversation.sourceTokens = outcome.sourceTokens;
         if (outcome.answer.title && conversation.title === null) conversation.title = outcome.answer.title;

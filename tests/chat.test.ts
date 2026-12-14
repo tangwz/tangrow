@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  CHAT_SCHEMA, ChatAnswerError, answerMarkdown, answerText, buildChatPrompt, headingAt, inertMarkdown, locateQuote, locateQuoteIn, scopeKey, sourceLetter, validateChatAnswer,
+  CHAT_SCHEMA, ChatAnswerError, answerMarkdown, answerText, buildChatPrompt, headingAt, inertMarkdown, locateQuote, locateQuoteIn, passageRange, scopeKey, sourceLetter, validateChatAnswer,
   type SentSource
 } from '../src/engine/chat';
 import { inlineText, parseInline, parseSafeMarkdown, type SafeBlock } from '../src/engine/chat-markdown';
@@ -243,4 +243,36 @@ test('a conversation follows moved notes in its sources, sent notes and evidence
 
 test('copied Markdown turns reference-style images into links', () => {
   assert.equal(inertMarkdown('See ![chart][r] and ![r].\n\n[r]: https://example.com/x.png'), 'See \\![chart][r] and \\![r].\n\n[r]: https://example.com/x.png');
+});
+
+test('a reply that arrives after its notes moved follows the moves made while it was generating', () => {
+  const conversation = new Conversation();
+  const before = conversation.moveCount;
+  conversation.rename('Notes/Plan.md', 'Private/Plan.md');
+  const turn = { id: 1, question: 'q', state: 'answered' as const, started: 0, controller: new AbortController(),
+    sent: [{ letter: 'A', path: 'Notes/Plan.md', title: 'Plan', passage: false }],
+    answer: { title: null, blocks: [{ text: 't', evidence: [{ source: 'S1', letter: 'A', path: 'Notes/Plan.md', title: 'Plan', quote: 'x', section: null }] }], dropped: 0 } };
+  conversation.turns.push(turn);
+  conversation.catchUp(turn, before);
+  assert.deepEqual(conversation.sentPaths(), ['Private/Plan.md']);
+  assert.equal(turn.answer.blocks[0]!.evidence[0]!.path, 'Private/Plan.md');
+});
+
+test('a repeated passage is found under the heading it was selected in', () => {
+  const body = '# N\n\n## Method\n\nRetry once.\n\n## Result\n\nRetry once.\n';
+  const range = passageRange(body, 'Retry once.', 'Result')!;
+  assert.equal(headingAt(body, range.start), 'Result');
+  assert.equal(headingAt(body, passageRange(body, 'Retry once.')!.start), 'Method');
+});
+
+test('copy sanitizing follows CommonMark fence and code span rules', () => {
+  // A shorter run, or a run with text after it, does not close a fence; the line after the real close is sanitized.
+  assert.equal(inertMarkdown('````\n```\n``` x\n````\n![a](https://example.com/p.png)'), '````\n```\n``` x\n````\na (https://example.com/p.png)');
+  // A tilde run does not close a backtick fence.
+  assert.equal(inertMarkdown('```\n~~~\n```\n<img src=x>'), '```\n~~~\n```\n\\<img src=x>');
+  // A backtick info string with a backtick is not a fence.
+  assert.equal(inertMarkdown('``` a`b\n![x][r]'), '``` a`b\n\\![x][r]');
+  // Code spans need runs of equal length.
+  assert.equal(inertMarkdown('``a` ![x](u)'), '``a` x (u)');
+  assert.equal(inertMarkdown('`![x](u)` and ![y](v)'), '`![x](u)` and y (v)');
 });

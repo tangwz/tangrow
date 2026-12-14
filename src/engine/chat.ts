@@ -199,9 +199,12 @@ export function headingAt(body: string, offset: number): string | null {
   return heading;
 }
 
-/** Where a sent passage starts in the note body (whitespace-insensitive), or null when it is no longer there. */
-export function passageRange(body: string, passage: string): { start: number; end: number } | null {
-  return locateQuote(body, passage);
+/**
+ * Where a sent passage sits in the note body (whitespace-insensitive), or null when it is no longer there. When the
+ * same words appear more than once, the occurrence under the heading the selection was made in wins.
+ */
+export function passageRange(body: string, passage: string, section: string | null = null): { start: number; end: number } | null {
+  return locateQuoteIn(body, passage, section);
 }
 
 // ---------------------------------------------------------------------------
@@ -220,11 +223,12 @@ export function chatContextRule(sources: readonly ChatSource[], bodies: Map<stri
       // A whole note is sent as its trimmed body, which is all that is needed to place a quote in it.
       if (source.focus === undefined) return { path: source.path, role, priority: 100 - index, send: 'full', required: true };
       const focus = source.focus;
+      const section = source.section ?? null;
       return {
         path: source.path, role, priority: 100 - index, send: 'section', required: true,
         extractSection: (note: LoadedNote) => {
           bodies.set(note.path, note.body);
-          const range = passageRange(note.body, focus);
+          const range = passageRange(note.body, focus, section);
           return range ? note.body.slice(range.start, range.end) : null;
         }
       };
@@ -309,7 +313,7 @@ function sectionOf(source: SentSource, at: { start: number }): string | null {
     const lead = source.body.length - source.body.trimStart().length;
     return headingAt(source.body, lead + at.start);
   }
-  const passage = locateQuote(source.body, source.text);
+  const passage = passageRange(source.body, source.text, source.section ?? null);
   if (!passage) return source.section ?? null;
   return headingAt(source.body, passage.start + at.start) ?? source.section ?? null;
 }
@@ -371,18 +375,42 @@ export function evidenceLink(evidence: Pick<Evidence, 'path' | 'title' | 'sectio
  * the pasted note fetches nothing and embeds nothing (the panel shows them as text too). Code is left as it is.
  */
 export function inertMarkdown(text: string): string {
-  let fence: string | null = null;
+  // CommonMark fences: an opening run of 3+ backticks or tildes (backtick info strings hold no backtick); only a
+  // run of the same character, at least as long and followed by nothing but spaces, closes it. Anything not
+  // recognised as code is sanitized, so a mistake errs on the safe side.
+  let fence: { char: string; length: number } | null = null;
   return text.split('\n').map((line) => {
-    const marker = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1];
-    if (marker && (fence === null || marker[0] === fence[0])) { fence = fence === null ? marker : null; return line; }
-    if (fence !== null) return line;
-    return line.split(/(`+[^`]*`+)/u).map((part, index) => index % 2 ? part : part
+    if (fence) {
+      const close = / {0,3}(`+|~+)[ \t]*$/uy.exec(line)?.[1];
+      if (close && close[0] === fence.char && close.length >= fence.length) fence = null;
+      return line;
+    }
+    const open = / {0,3}(`{3,}|~{3,})(.*)$/uy.exec(line);
+    if (open && !(open[1]![0] === '`' && open[2]!.includes('`'))) { fence = { char: open[1]![0]!, length: open[1]!.length }; return line; }
+    return codeSpans(line).map(([code, part]) => code ? part : part
       .replace(/!\[([^\]]*)\]\(([^)]*)\)/gu, (_match, label: string, url: string) => `${label} (${url.trim()})`)
       .replace(/!\[\[/gu, '[[')
       // Reference-style images (`![alt][ref]`, `![alt]`) keep their brackets but lose the `!`, so they render as links.
       .replace(/!\[/gu, '\\![')
       .replace(/<(?=[A-Za-z/!?])/gu, '\\<')).join('');
   }).join('\n');
+}
+
+/** Splits a line into code spans (a backtick run closed by a run of the same length) and the text around them. */
+function codeSpans(line: string): Array<[boolean, string]> {
+  const parts: Array<[boolean, string]> = [];
+  const runs = [...line.matchAll(/`+/gu)];
+  let from = 0;
+  for (let i = 0; i < runs.length; i++) {
+    const open = runs[i]!;
+    const close = runs.slice(i + 1).find((run) => run[0].length === open[0].length);
+    if (!close) continue;
+    parts.push([false, line.slice(from, open.index)], [true, line.slice(open.index, close.index! + close[0].length)]);
+    from = close.index! + close[0].length;
+    i = runs.indexOf(close);
+  }
+  parts.push([false, line.slice(from)]);
+  return parts;
 }
 
 /**
