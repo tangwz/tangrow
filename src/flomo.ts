@@ -383,6 +383,11 @@ export interface FlomoState {
   retired: Record<string, string>;
   /** A short fingerprint of the token these records were synced with; data.json reaches every device, the token does not. */
   token: string | null;
+  /**
+   * Digest of the body a note held before an update that is saved in `synced` but may not have reached the note yet
+   * (Obsidian closed in between). A note still holding that body was written by Tangrow, not edited by the user.
+   */
+  previous: Record<string, string>;
   /** Failed attempts per memo id still to be written. */
   retry: Record<string, number>;
   /** Creation day of each memo waiting on a retry, so the next scan reaches it even outside the look-back. */
@@ -390,7 +395,7 @@ export interface FlomoState {
   last: FlomoReport | null;
 }
 
-export function emptyFlomoState(): FlomoState { return { cursor: null, synced: {}, retired: {}, token: null, retry: {}, retryDays: {}, last: null }; }
+export function emptyFlomoState(): FlomoState { return { cursor: null, synced: {}, retired: {}, token: null, previous: {}, retry: {}, retryDays: {}, last: null }; }
 
 /** An 8-digit FNV-1a fingerprint: enough to tell two tokens apart, too short to say anything about either. */
 export function flomoFingerprint(value: string): string {
@@ -412,6 +417,9 @@ export function readFlomoState(value: unknown): FlomoState {
   if (typeof raw.token === 'string' && /^[\da-f]{8}$/.test(raw.token)) state.token = raw.token;
   if (raw.retired && typeof raw.retired === 'object') {
     for (const [id, digest] of Object.entries(raw.retired)) if (ID.test(id) && state.synced[id] === undefined && typeof digest === 'string' && /^[\da-f]{32}$/.test(digest)) state.retired[id] = digest;
+  }
+  if (raw.previous && typeof raw.previous === 'object') {
+    for (const [id, digest] of Object.entries(raw.previous)) if (ID.test(id) && typeof digest === 'string' && /^[\da-f]{32}$/.test(digest)) state.previous[id] = digest;
   }
   if (raw.retry && typeof raw.retry === 'object') {
     for (const [id, attempts] of Object.entries(raw.retry)) if (ID.test(id) && count(attempts) > 0) state.retry[id] = count(attempts);
@@ -524,6 +532,7 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
   const markChanged = async (note: FlomoVaultNote, memo: FlomoMemo): Promise<void> => {
     await host.mark(note.path, { tangrow_flomo_changed: memo.updatedAt });
     note.fields = { ...note.fields, tangrow_flomo_changed: memo.updatedAt };
+    delete state.previous[memo.id];
     settle(memo.id);
     report.changed++;
   };
@@ -539,8 +548,11 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
     let tail: string | null = null;
     if (note) {
       tail = splitFrontmatter(await host.read(note.path)).tail;
+      // Unedited: the body last written, or the one before an update Obsidian closed before writing.
+      const digest = tailDigest(tail);
+      const unedited = state.synced[memo.id] === digest || state.previous[memo.id] === digest;
       // A body flomo could only return in part never replaces a complete note.
-      if (state.synced[memo.id] !== tailDigest(tail) || processed(note.fields) || (memo.truncated && (!incomplete || (lastTry && !outage.has(memo.id))))) {
+      if (!unedited || processed(note.fields) || (memo.truncated && (!incomplete || (lastTry && !outage.has(memo.id))))) {
         await markChanged(note, memo);
         return;
       }
@@ -565,9 +577,12 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
       const next = replaceTail(tail, body);
       // Saved before writing: the body and the properties are two writes, and if only the body arrives, the next sync
       // sees the body it expects and finishes the update instead of taking the note for one the user edited.
-      const before = state.synced[memo.id];
-      const restore = () => { if (before === undefined) delete state.synced[memo.id]; else state.synced[memo.id] = before; };
+      // The note holds the body read above, so that is the digest to fall back to; it is also kept as `previous` in
+      // case Obsidian closes after the save below but before the note is written.
+      const before = tailDigest(tail);
+      const restore = () => { state.synced[memo.id] = before; delete state.previous[memo.id]; };
       state.synced[memo.id] = tailDigest(next);
+      state.previous[memo.id] = before;
       let written: boolean;
       try {
         await host.save(state);
@@ -586,6 +601,7 @@ export async function runFlomoSync(reader: Reader, host: FlomoSyncHost, state: F
         return;
       }
       settle(memo.id);
+      delete state.previous[memo.id];
       note.fields = { ...note.fields, tangrow_flomo_updated: memo.updatedAt };
       delete note.fields.tangrow_flomo_changed;
       report.updated++;

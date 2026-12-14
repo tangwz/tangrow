@@ -5767,7 +5767,7 @@ test('a flomo sync still running when the plugin unloads writes nothing more', a
   Object.assign(plugin, { alive: false });
   const memo = { id: 'late', url: null, content: 'late', truncated: false, createdAt: '2026-12-10T10:00:00+08:00', updatedAt: '2026-12-10T10:00:00+08:00', files: [] };
   await assert.rejects(host.create(memo, 'late'), /turned off while syncing from flomo/);
-  await assert.rejects(host.save({ cursor: null, synced: {}, retired: {}, token: null, retry: {}, retryDays: {}, last: null }), /turned off while syncing from flomo/);
+  await assert.rejects(host.save({ cursor: null, synced: {}, retired: {}, token: null, previous: {}, retry: {}, retryDays: {}, last: null }), /turned off while syncing from flomo/);
   assert.deepEqual(app.vault.createdPaths, []);
 });
 
