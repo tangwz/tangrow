@@ -276,3 +276,8 @@ test('copy sanitizing follows CommonMark fence and code span rules', () => {
   assert.equal(inertMarkdown('``a` ![x](u)'), '``a` x (u)');
   assert.equal(inertMarkdown('`![x](u)` and ![y](v)'), '`![x](u)` and y (v)');
 });
+
+test('an escaped backtick does not open a code span in copied Markdown', () => {
+  assert.equal(inertMarkdown('\\`![x](https://example.com/p.png)`'), '\\`x (https://example.com/p.png)`');
+  assert.equal(inertMarkdown('\\\\`code ![x](u)`'), '\\\\`code ![x](u)`', 'an escaped backslash leaves the backtick free to open');
+});

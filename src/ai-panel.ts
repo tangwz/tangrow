@@ -893,7 +893,7 @@ export class AiPanel {
     try {
       const outcome = await this.host.askChat({
         question, sources: [...conversation.sources], history, firstTurn: !history.length,
-        approval: conversation.approval, earlierPaths: conversation.sentPaths(), signal: turn.controller.signal,
+        approval: conversation.approval, earlierPaths: conversation.sentPaths(), currentEarlierPaths: () => conversation.sentPaths(), signal: turn.controller.signal,
         onGenerating: () => {
           if (turn.controller.signal.aborted) return;
           turn.state = 'generating';

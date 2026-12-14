@@ -2248,3 +2248,21 @@ test('a conversation moving to the Doubao CLI is previewed first and its usage i
   await plugin.engine.whenIdle();
   assert.equal(plugin.engine.usageSummary().byProvider.find((group) => group.key === 'doubao-cli')?.runs, 1);
 });
+
+test('an earlier source moved into an excluded folder while the preview is open stops the send', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  plugin.settings.aiExcludedFolders = ['Private'];
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  app.vault.seedFile('Notes/Other.md', '# Other\n\nText.\n');
+  let current = ['Notes/Plan.md'];
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', () => { current = ['Private/Plan.md']; return Promise.resolve({ send: true, omit: new Set<string>() }); });
+  let calls = 0;
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => { calls++; return { json: { title: null, blocks: [{ text: 'Ok.', evidence: [] }] }, usage: { input: 1, output: 1 } }; } });
+  const outcome = await plugin.askChat({ question: 'More?', sources: [{ path: 'Notes/Other.md', name: 'Other' }], history: [{ question: 'q', answer: 'a' }], firstTurn: false,
+    approval: null, earlierPaths: ['Notes/Plan.md'], currentEarlierPaths: () => current, signal: new AbortController().signal });
+  assert.equal(outcome.state, 'locked');
+  assert.equal(calls, 0);
+});

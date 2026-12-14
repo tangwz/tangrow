@@ -77,6 +77,8 @@ export interface ChatTurnRequest {
   approval: ChatApproval | null;
   /** Notes sent in earlier turns; if one is now excluded, the conversation cannot continue. */
   earlierPaths: readonly string[];
+  /** The earlier sources where they are now; notes can move while the preview is open (checked again before sending). */
+  currentEarlierPaths?: () => readonly string[];
   signal: AbortSignal;
   /** The request is about to go out (after the preview, if one was shown). */
   onGenerating?(service: string): void;
@@ -399,7 +401,9 @@ export function inertMarkdown(text: string): string {
 /** Splits a line into code spans (a backtick run closed by a run of the same length) and the text around them. */
 function codeSpans(line: string): Array<[boolean, string]> {
   const parts: Array<[boolean, string]> = [];
-  const runs = [...line.matchAll(/`+/gu)];
+  // A run after an odd number of backslashes starts with an escaped backtick, so it does not open a span; treating
+  // it as plain text keeps the line sanitized.
+  const runs = [...line.matchAll(/`+/gu)].filter((run) => (/\\*$/u.exec(line.slice(0, run.index))?.[0].length ?? 0) % 2 === 0);
   let from = 0;
   for (let i = 0; i < runs.length; i++) {
     const open = runs[i]!;
