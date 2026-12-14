@@ -697,6 +697,50 @@ test('a failed save before the rewrite, or a note gone before it, keeps the dige
   assert.match(vault.files.get(path)!, /edited in flomo/u);
 });
 
+test('an update Obsidian closed after saving the new digest but before writing the note is finished by the next sync', async () => {
+  const entry = memo('k', '2026-12-09');
+  const flomo = fakeFlomo([entry]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  const path = '00-Inbox/Capture k.md';
+  const original = vault.files.get(path)!;
+  entry.content = 'edited in flomo';
+  entry.updatedAt = '2026-12-10T09:00:00+08:00';
+  // Obsidian quits right after the state is saved: the note is never written and nothing in memory survives.
+  let saved: FlomoState | undefined;
+  const rewrite = vault.rewrite;
+  vault.rewrite = async () => { saved = structuredClone(vault.saved.at(-1)); throw new Error('Obsidian quit'); };
+  await runFlomoSync(flomo, vault, state, options());
+  assert.equal(vault.files.get(path), original, 'the note was not written');
+  assert.ok(saved && saved.previous.k !== undefined && saved.synced.k !== saved.previous.k);
+  vault.rewrite = rewrite;
+  const restarted = readFlomoState(JSON.parse(JSON.stringify(saved)));
+  const report = await runFlomoSync(flomo, vault, restarted, options());
+  assert.equal(report.updated, 1);
+  assert.equal(report.changed, 0);
+  assert.match(vault.files.get(path)!, /edited in flomo/u);
+  assert.equal(vault.fields.get(path)!.tangrow_flomo_changed, undefined);
+  assert.deepEqual(restarted.previous, {}, 'nothing is left in flight');
+});
+
+test('a note the user edited is still marked changed, and its in-flight digest is dropped', async () => {
+  const entry = memo('e', '2026-12-09');
+  const flomo = fakeFlomo([entry]);
+  const vault = fakeVault();
+  const state = emptyFlomoState();
+  await runFlomoSync(flomo, vault, state, options());
+  const path = '00-Inbox/Capture e.md';
+  state.previous.e = '0'.repeat(32);
+  vault.files.set(path, `${vault.files.get(path)!}\nmy own line`);
+  entry.content = 'edited in flomo';
+  entry.updatedAt = '2026-12-10T09:00:00+08:00';
+  const report = await runFlomoSync(flomo, vault, state, options());
+  assert.equal(report.changed, 1);
+  assert.doesNotMatch(vault.files.get(path)!, /edited in flomo/u);
+  assert.equal(state.previous.e, undefined);
+});
+
 test('a full check never judges a day whose page was full', async () => {
   const crowded = Array.from({ length: FLOMO_SEARCH_LIMIT }, (_, n) => memo(`d${n}`, '2026-10-10'));
   const flomo = fakeFlomo([memo('keep', '2026-10-09'), memo('late', '2026-10-10'), ...crowded]);
