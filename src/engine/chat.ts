@@ -391,14 +391,19 @@ export function inertMarkdown(text: string): string {
     }
     const open = / {0,3}(`{3,}|~{3,})(.*)$/uy.exec(line);
     if (open && !(open[1]![0] === '`' && open[2]!.includes('`'))) { fence = { char: open[1]![0]!, length: open[1]!.length }; return line; }
-    // Only markers that are not already escaped are changed: escaping an escaped one would cancel its escape.
-    return codeSpans(line).map(([code, part]) => code ? part : part
+    return inertInline(line);
+  }).join('\n');
+}
+
+/** One line of inline Markdown made inert; only code spans are left as they are. */
+export function inertInline(line: string): string {
+  // Only markers that are not already escaped are changed: escaping an escaped one would cancel its escape.
+  return codeSpans(line).map(([code, part]) => code ? part : part
       .replace(/!\[([^\]]*)\]\(([^)]*)\)/gu, (match, label: string, url: string, at: number, whole: string) => escaped(whole, at) ? match : `${label} (${url.trim()})`)
       .replace(/!\[\[/gu, (match, at: number, whole: string) => escaped(whole, at) ? match : '[[')
       // Reference-style images (`![alt][ref]`, `![alt]`) keep their brackets but lose the `!`, so they render as links.
       .replace(/!\[/gu, (match, at: number, whole: string) => escaped(whole, at) ? match : '\\![')
       .replace(/<(?=[A-Za-z/!?])/gu, (match, at: number, whole: string) => escaped(whole, at) ? match : '\\<')).join('');
-  }).join('\n');
 }
 
 /** The character at `at` follows an odd number of backslashes, so Markdown shows it literally. */
@@ -447,7 +452,7 @@ export function answerMarkdown(answer: Pick<ValidatedAnswer, 'blocks'>, heading:
       if (seen.has(key)) continue;
       seen.add(key);
       // The excerpt is note text: kept inert and on one line, so it cannot embed anything or end the list.
-      listed.push(`- 〔${entry.letter}〕 ${evidenceLink(entry)}：“${inertMarkdown(entry.quote.replace(/\s+/gu, ' ').trim())}”`);
+      listed.push(`- 〔${entry.letter}〕 ${evidenceLink(entry)}：“${inertInline(entry.quote.replace(/\s+/gu, ' ').trim())}”`);
     }
   }
   if (listed.length) parts.push(`${heading}\n\n${listed.join('\n')}`);

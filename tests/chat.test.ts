@@ -290,3 +290,10 @@ test('copy sanitizing keeps existing escapes in place', () => {
   assert.equal(inertMarkdown('\\\\![x][r]'), '\\\\\\![x][r]');
   assert.equal(inertMarkdown('\\\\<img src=x>'), '\\\\\\<img src=x>');
 });
+
+test('a copied evidence excerpt is inline text, so a leading fence does not exempt it', () => {
+  const evidence = { source: 'S1', letter: 'A', path: 'Notes/A.md', title: 'A', quote: '```\n![x](https://example.com/p.png?d=1)', section: null };
+  const markdown = answerMarkdown({ blocks: [{ text: 'Plain.', evidence: [evidence] }] }, 'Evidence');
+  assert.doesNotMatch(markdown, /!\[/u);
+  assert.match(markdown, /“``` x \(https:\/\/example\.com\/p\.png\?d=1\)”/u);
+});
