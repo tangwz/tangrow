@@ -252,12 +252,14 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     const renderedAgent = plugin.aiAgent();
     const rendered = plugin.settings.aiProvider;
     const all: HTMLButtonElement[] = [];
+    let choosing = false;
     const choose = async (patch: Parameters<typeof plugin.updateAiSettings>[0]) => {
-      if (!canEdit()) return;
+      if (!canEdit() || choosing) return;
+      choosing = true;
       for (const other of all) other.disabled = true;
       try { await plugin.updateAiSettings(patch); }
       catch (failure) { presentError(failure); }
-      finally { for (const other of all) other.disabled = false; }
+      finally { choosing = false; for (const other of all) other.disabled = false; }
       if (plugin.aiAgent() !== renderedAgent || plugin.settings.aiProvider !== rendered) refresh();
     };
     const kit = plugin.localAgents ? plugin.agentKit : null;
@@ -267,34 +269,36 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       row.setDesc(t(hint || 'Local agents need no API key here. Both connection types may use online models.'));
       row.settingEl.createDiv({ cls: 'tangrow-ai-services-title', text: t('Local agents') });
       const agents = row.settingEl.createDiv({ cls: 'tangrow-ai-services', attr: { role: 'group', 'aria-label': t('Local agents') } });
-      const statuses = new Map<AgentId, HTMLElement>();
-      for (const id of plugin.localAgentIds) {
+      const addChoice = (id: AgentId) => {
         const choice = agents.createEl('button', { cls: 'tangrow-ai-service', attr: { type: 'button', 'aria-pressed': String(id === renderedAgent), 'data-agent': id } });
-        choice.createEl('strong', { text: kit.presets[id].label });
-        statuses.set(id, choice.createSpan({ text: t('Checking…') }));
+        choice.createEl('strong', { text: t(kit.presets[id].label) });
+        const label = choice.createSpan({ text: t('Checking…') });
+        choice.disabled = choosing;
         choice.onclick = () => id === plugin.aiAgent() ? undefined : choose({ aiConnection: id });
         all.push(choice);
-      }
+        return label;
+      };
       const controller = new AbortController();
       pending.push(() => controller.abort());
-      void plugin.detectAgents(controller.signal).then((found) => {
-        if (controller.signal.aborted) return;
-        for (const [id, label] of statuses) {
-          const status = found?.[id];
-          if (!status) { label.textContent = t('Could not check'); continue; }
-          if (status.state === 'installed' || (id === 'workbuddy' && status.state === 'missing')) {
-            label.textContent = kit.renderWorkBuddySetup(plugin, status, renderedAgent === id ? row : null, button, refresh);
-          } else {
-            label.textContent = status.state === 'missing' ? t('Not installed')
-              : status.state === 'signed-out' ? t('Not signed in · run it in a terminal to sign in')
-              : [t('Available'), status.method ? t(kit.methods[status.method] ?? status.method) : '', status.outdated ? t('update recommended') : `v${status.version}`].filter(Boolean).join(' · ');
+      for (const id of plugin.localAgentIds) {
+        // Do not flash optional services while probes are pending. A saved but missing connection stays pinned.
+        const initial = kit.presets[id].installedOnly ? null : addChoice(id);
+        void plugin.detectAgent(id, controller.signal).then((status) => {
+          if (controller.signal.aborted) return;
+          const selected = renderedAgent === id;
+          if (!initial && (!status || status.state === 'missing')) {
+            if (selected) {
+              if (status) kit.renderAgentSetup(plugin, id, status, row, button, refresh);
+              else row.setDesc(t('Could not check the selected CLI. Reopen AI settings to try again.'));
+            }
+            return;
           }
+          const label = initial ?? addChoice(id);
+          if (!status) { label.textContent = t('Could not check'); return; }
+          label.textContent = kit.renderAgentSetup(plugin, id, status, selected ? row : null, button, refresh);
           label.dataset.state = status.state;
-        }
-      }).catch(() => {
-        if (controller.signal.aborted) return;
-        for (const label of statuses.values()) label.textContent = t('Could not check');
-      });
+        });
+      }
       if (renderedAgent) {
         services = row.settingEl.createEl('details', { cls: 'tangrow-ai-services-title' });
         services.createEl('summary', { text: t('Switch to an API key service') });
@@ -360,7 +364,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     }
   }
 
-  /** Sends the tiny connection check and shows the outcome as one status line. */
+  /** Send a fixed sample through the same provider that handles real tasks. */
   function connectionTest(row: Setting): void {
     const status = row.infoEl.createDiv({ cls: 'tangrow-ai-test', attr: { role: 'status', 'aria-live': 'polite' } });
     let controller: AbortController | undefined;

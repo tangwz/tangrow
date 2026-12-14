@@ -31,8 +31,8 @@ import type { AgentId } from './engine/providers/agent-ids';
 import type { AgentHost, LocalAgentStatus } from './engine/providers/agents';
 import { createProvider, isAgentConfig, missingKeyMessage, type ConnectionConfig } from './engine/providers/factory';
 import { localAgentKit } from './engine/providers/local-agents';
-import { requestAgentReply } from './engine/agent-reply';
-import { renderWorkBuddySetup, workBuddyRoute } from './settings/workbuddy';
+import { renderAgentSetup } from './settings/local-agents';
+import { workBuddyRoute } from './settings/workbuddy';
 import { obsidianTransport } from './engine/providers/obsidian-transport';
 import { validateEndpoint } from './engine/providers/openai-compatible';
 import { isProviderPresetId, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ModelTier, type ProviderPresetId } from './engine/providers/presets';
@@ -113,7 +113,7 @@ export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { stat
 declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 /** Checked here directly, not through build-flags, so release builds can drop the local agent module entirely. */
 const LOCAL_AGENT_KIT = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true
-  ? { ...localAgentKit, requestAgentReply, renderWorkBuddySetup, workBuddyRoute } : null;
+  ? { ...localAgentKit, renderAgentSetup, workBuddyRoute } : null;
 if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
 
 const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = {
@@ -261,13 +261,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private noteImmersion?: NoteImmersion;
   private noteImmersionAction?: HTMLElement;
   private noteImmersionActionView?: MarkdownView;
-  /** Local agent CLIs: desktop owner build only until their terms are confirmed (docs/AI-ENGINE.md 16.6). */
+  /** Local agents: desktop owner build only until their terms are confirmed (docs/AI-ENGINE.md 16.6). */
   agentKit = LOCAL_AGENT_KIT;
   localAgents = LOCAL_AGENT_KIT !== null && Platform.isDesktopApp;
   get localAgentIds(): readonly AgentId[] {
     return this.localAgents && this.agentKit ? this.agentKit.ids(Platform.isWin) : [];
   }
-  agentHostFactory: () => AgentHost | null = () => this.agentKit?.host() ?? null;
+  agentHostFactory: () => AgentHost | null = () => this.agentKit?.host(this.agentShutdown.signal) ?? null;
   private agentHostCache: AgentHost | null | undefined;
   private readonly agentShutdown = new AbortController();
   agentHost(): AgentHost | null {
@@ -276,14 +276,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return this.agentHostCache;
   }
   /** Shared by instant suggestions, organizing tasks and the connection check. Replaceable for tests. */
-  providerFactory: (config: ConnectionConfig, purpose?: 'test') => Provider = (config, purpose) => createProvider(config, {
+  providerFactory: (config: ConnectionConfig) => Provider = (config) => createProvider(config, {
     transport: obsidianTransport,
-    agentProvider: (agent) => {
+    agentProvider: (connection) => {
       const host = this.agentHost();
-      if (!host || !this.agentKit) throw new Error('Local agents are only available in the desktop app.');
-      const ask = purpose !== 'test' && this.agentKit.requestAgentReply;
-      return this.agentKit.provider(agent, host, ask ? (prompt, signal) =>
-        ask(this.app, this.settings.language, prompt, [signal, this.agentShutdown.signal]) : undefined);
+      if (!host || !this.agentKit || !this.aiAgent(connection.agent)) throw new Error('Local agents are only available in the desktop app.');
+      return this.agentKit.provider(connection, host);
     }
   });
   /** Organizing engine host over the vault and open editors; also answers validation lookups. */
@@ -3290,14 +3288,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   aiAgent(connection = this.settings.aiConnection): AgentId | null {
     return connection !== 'api' && this.localAgentIds.includes(connection) ? connection : null;
   }
-  /** Model of a local agent for one tier; '' means the CLI's own default model. */
+  /** Model of a local agent for one tier; '' leaves the choice to the app. */
   aiAgentModel(agent: AgentId, tier: ModelTier = 'strong'): string {
     const preset = this.agentKit!.presets[agent];
     const saved = this.settings.aiAgentModels[agent]?.[tier];
     if (saved !== undefined) return saved;
     return tier === 'fast' ? preset.fastModel : preset.defaultModel;
   }
-  /** Model choices of the current connection, for the tier dropdowns. */
+  /** The model list belongs to the active connection, for both tiers. */
   aiModelChoices(): { id: string; models: readonly string[]; defaultModel: string; fastModel: string; modelExample: string } {
     const agent = this.aiAgent();
     return agent ? this.agentKit!.presets[agent] : PROVIDER_PRESETS[this.settings.aiProvider];
@@ -3307,17 +3305,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const agent = this.aiAgent();
     return agent ? this.aiAgentModel(agent, tier) : this.aiProviderModel(this.settings.aiProvider, tier);
   }
-  /** Check each supported CLI independently. No model request is made. */
-  async detectAgents(signal?: AbortSignal): Promise<Partial<Record<AgentId, LocalAgentStatus>> | null> {
+  /** A slow or unavailable CLI must not block any other connection in settings. */
+  async detectAgent(id: AgentId, signal?: AbortSignal): Promise<LocalAgentStatus | undefined> {
     const host = this.agentHost();
     const kit = this.agentKit;
-    if (!host || !kit) return null;
-    const statuses: Partial<Record<AgentId, LocalAgentStatus>> = {};
-    await Promise.all(this.localAgentIds.map(async (id) => {
-      try { statuses[id] = await kit.detect(id, host, signal); }
-      catch { /* A failed check leaves this agent's status unknown. */ }
-    }));
-    return statuses;
+    if (!host || !kit || !this.localAgentIds.includes(id)) return;
+    return kit.detect(id, host, signal).catch(() => undefined);
   }
   /** "Service · strong model" of the current connection, or null when AI is off or not connected yet. */
   aiConnectionLabel(): string | null {
@@ -3327,8 +3320,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   /** "Service · model" for the send preview. */
   private serviceLabel(config: ConnectionConfig): string {
     if (!isAgentConfig(config)) return `${this.t(PROVIDER_PRESETS[config.preset].label)} · ${config.model}`;
-    const label = this.agentKit?.presets[config.agent].label ?? config.agent;
-    return `${label}${config.workBuddyRoute === 'cli' ? ' CLI' : ''} · ${config.model || this.t('default model')}`;
+    const preset = this.agentKit?.presets[config.agent];
+    const detail = config.model || this.t('default model');
+    const label = this.t(preset?.label ?? config.agent);
+    return `${label}${config.workBuddyRoute === 'cli' ? ' CLI' : ''} · ${detail}`;
   }
   /**
    * The model ID used with a service for one tier (docs/AI-ENGINE.md 16.3). The strong tier is the original model
@@ -3462,14 +3457,17 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     for (const tier of ['fast', 'strong'] as const) {
       const config = this.aiProviderConfig(tier, 'low');
       if (models.includes(config.model)) continue;
-      const result = await this.providerFactory(config, 'test').generate({
+      const result = await this.providerFactory(config).generate({
         system: 'You check that a connection works. Reply with the JSON object {"ok": true} and nothing else.',
         messages: [{ role: 'user', content: 'Connection check.' }],
         schema: { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } },
         maxTokens: 1024,
         signal: signal ?? new AbortController().signal
       });
-      if ((result.json as { ok?: unknown } | null)?.ok !== true) throw new Error('The model answered, but not in the expected format. Choose another model.');
+      const sample = result.json as { ok?: unknown } | null;
+      if (sample?.ok !== true || Object.keys(sample).length !== 1) {
+        throw new Error('The model answered, but not in the expected format. Choose another model.');
+      }
       models.push(config.model);
     }
     return { models, ms: Date.now() - started };

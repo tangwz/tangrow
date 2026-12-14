@@ -1005,11 +1005,13 @@ test('local agents stay off outside the desktop owner build, and a saved agent f
   const { plugin } = await loaded();
   assert.equal(plugin.localAgents, false);
   await assert.rejects(plugin.updateAiSettings({ aiConnection: 'claude-code' }), /not available/);
-  await assert.rejects(plugin.updateAiSettings({ aiConnection: 'workbuddy' }), /not available/);
   // data.json written by an owner build keeps its choice, but this build ignores it.
-  plugin.settings = readSettings({ ...plugin.settings, aiConnection: 'workbuddy' });
-  assert.equal(plugin.settings.aiConnection, 'workbuddy');
-  assert.equal(plugin.aiAgent(), null);
+  for (const aiConnection of ['workbuddy', 'doubao-cli'] as const) {
+    await assert.rejects(plugin.updateAiSettings({ aiConnection }), /not available/);
+    plugin.settings = readSettings({ ...plugin.settings, aiConnection });
+    assert.equal(plugin.settings.aiConnection, aiConnection);
+    assert.equal(plugin.aiAgent(), null);
+  }
   await plugin.setAiKey('test-key-123');
   await plugin.updateAiSettings({ aiEnabled: true });
   const services: unknown[] = [];

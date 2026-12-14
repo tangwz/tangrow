@@ -75,7 +75,7 @@ export function renderAiUsage(container: HTMLElement, plugin: TangrowPlugin, add
       let label = row.key;
       if (group === 'byProvider') {
         if (isProviderPresetId(row.key)) label = t(PROVIDER_PRESETS[row.key].label);
-        else if (isAgentId(row.key)) label = plugin.agentKit?.presets[row.key].label ?? row.key;
+        else if (isAgentId(row.key)) label = t(plugin.agentKit?.presets[row.key].label ?? row.key);
         else label = t(row.key === 'openai-compatible' ? 'OpenAI-compatible service' : 'Unknown provider');
       } else if (group === 'byKind') {
         label = t(KIND_LABELS[row.key] ?? 'Unknown task');
