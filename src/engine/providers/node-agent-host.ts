@@ -1,7 +1,8 @@
 // Desktop host for local agents: Node's child_process, fs, os and path, loaded at run time so the bundle stays
 // usable on mobile, where `require` does not exist. Never touches the vault.
-import type { AgentId, WorkBuddyRoute } from './agent-ids';
-import { AGENT_PRESETS, type AgentHost, type AgentLaunch, type AgentRun, type AgentRunResult, type AgentWorkspace } from './agents';
+import { AGENT_PRESETS, type AgentCancellation, type AgentHost, type AgentRun, type AgentRunResult, type AgentWorkspace } from './agents';
+import { findDoubaoCli } from './doubao-cli';
+import { ProviderError } from './types';
 import { findWorkBuddy } from './workbuddy-desktop';
 
 interface NodeModules {
@@ -12,6 +13,8 @@ interface NodeModules {
 }
 
 const OUTPUT_LIMIT = 10 * 1024 * 1024;
+const CANCEL_GRACE_MS = 1500;
+const STOP_GRACE_MS = 2000;
 
 function nodeModules(): NodeModules | null {
   const load = (globalThis as { require?: (id: string) => unknown }).require;
@@ -40,7 +43,7 @@ function searchFolders(node: NodeModules): string[] {
 }
 
 /** Returns the desktop host, or null on mobile or wherever Node is unavailable. */
-export function nodeAgentHost(): AgentHost | null {
+export function nodeAgentHost(shutdown?: AbortSignal): AgentHost | null {
   const node = nodeModules();
   if (!node) return null;
   const folders = () => searchFolders(node);
@@ -50,11 +53,13 @@ export function nodeAgentHost(): AgentHost | null {
       return node.fs.statSync(file).isFile();
     } catch { return false; }
   };
+  const desktop = { platform: process.platform, home: node.os.homedir(), env: process.env, path: node.path, isFile };
   return {
-    async locate(agent: AgentId, route?: WorkBuddyRoute): Promise<AgentLaunch | null> {
+    async locate(agent, route) {
+      if (agent === 'doubao-cli') return findDoubaoCli(desktop, folders());
       if (agent === 'workbuddy') {
         return findWorkBuddy({
-          platform: process.platform, home: node.os.homedir(), env: process.env, path: node.path, isFile,
+          ...desktop,
           list: (folder) => { try { return node.fs.readdirSync(folder); } catch { return []; } }
         }, folders(), route);
       }
@@ -83,37 +88,120 @@ export function nodeAgentHost(): AgentHost | null {
     },
     run(run: AgentRun): Promise<AgentRunResult> {
       return new Promise((resolve, reject) => {
+        const stopped = () => run.signal.aborted || shutdown?.aborted;
+        const aborted = () => new ProviderError('aborted', 'Request stopped.');
+        if (stopped()) { reject(aborted()); return; }
         const env: NodeJS.ProcessEnv = run.env ? { ...run.env } : { ...process.env, PATH: [node.path.dirname(run.command), ...folders()].join(node.path.delimiter) };
         for (const name of run.unsetEnv ?? []) delete env[name];
         Object.assign(env, run.setEnv);
         let child: ReturnType<typeof node.childProcess.spawn>;
         const args = run.script ? [run.script, ...run.args] : [...run.args];
-        try { child = node.childProcess.spawn(run.command, args, { cwd: run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }); }
+        // Give the ACP launcher and its helpers their own process group. Never signal Obsidian's group.
+        const ownGroup = !!run.onLine && process.platform !== 'win32';
+        try { child = node.childProcess.spawn(run.command, args, { cwd: run.cwd, env, stdio: 'pipe', windowsHide: true, detached: ownGroup }); }
         catch (error) { reject(error); return; }
         let stdout = '';
         let stderr = '';
         let timedOut = false;
         let settled = false;
-        const kill = () => { if (child.exitCode === null) child.kill(); };
+        let failure: unknown;
+        let closing = false;
+        let cancellation: AgentCancellation | undefined;
+        let terminate: ReturnType<typeof setTimeout> | undefined;
+        let forceStop: ReturnType<typeof setTimeout> | undefined;
+        const signal = (name: 'SIGTERM' | 'SIGKILL') => {
+          if (ownGroup && child.pid && child.pid > 1) {
+            try { process.kill(-child.pid, name); return; } catch { /* The group may have exited. */ }
+          }
+          if (child.exitCode === null && child.signalCode === null) child.kill(name);
+        };
+        const kill = () => {
+          if (closing || settled) return;
+          closing = true;
+          // A disconnected CLI may leave an online task running. Give it a bounded chance to cancel first.
+          cancellation = child.stdin?.writable ? run.cancel?.() : undefined;
+          if (cancellation) {
+            child.stdin?.write(cancellation.input);
+            terminate = setTimeout(() => {
+              cancellation = undefined;
+              child.stdin?.destroy();
+              signal('SIGTERM');
+            }, CANCEL_GRACE_MS);
+          } else {
+            child.stdin?.destroy();
+            signal('SIGTERM');
+          }
+          forceStop = setTimeout(() => {
+            signal('SIGKILL');
+            // A helper can inherit the pipes and outlive the launcher, delaying Node's close event indefinitely.
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            complete(child.exitCode);
+          }, STOP_GRACE_MS);
+        };
         const timer = setTimeout(() => { timedOut = true; kill(); }, run.timeoutMs);
         const onAbort = () => kill();
         run.signal.addEventListener('abort', onAbort, { once: true });
+        shutdown?.addEventListener('abort', onAbort, { once: true });
         const finish = (callback: () => void) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          clearTimeout(terminate);
+          clearTimeout(forceStop);
           run.signal.removeEventListener('abort', onAbort);
+          shutdown?.removeEventListener('abort', onAbort);
           callback();
         };
+        const complete = (code: number | null) => finish(() => {
+          if (shutdown?.aborted) { reject(aborted()); return; }
+          if (failure) { reject(failure); return; }
+          resolve({ code, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
+        });
+        let size = 0;
         child.stdout?.setEncoding('utf8');
         child.stderr?.setEncoding('utf8');
-        child.stdout?.on('data', (chunk: string) => { if (stdout.length < OUTPUT_LIMIT) stdout += chunk; else kill(); });
+        child.stdout?.on('data', (chunk: string) => {
+          // One-shot CLIs may flush usage on SIGTERM. Only interactive protocols stop exchanging normal frames.
+          if (settled || (run.onLine && closing && !cancellation)) return;
+          size += chunk.length;
+          if (size > OUTPUT_LIMIT) {
+            failure ??= new ProviderError('invalid-output', 'The assistant returned too much data. Try a smaller request.');
+            kill();
+            return;
+          }
+          stdout += chunk;
+          if (!run.onLine) return;
+          try {
+            // ACP frames can span reads. Keep stdin open only while this turn needs more exchanges.
+            let end: number;
+            while ((end = stdout.indexOf('\n')) >= 0) {
+              const line = stdout.slice(0, end).trim();
+              stdout = stdout.slice(end + 1);
+              if (!line) continue;
+              if (stopped()) kill();
+              const pending = cancellation;
+              if (closing && !pending) return;
+              const next = pending ? pending.onLine(line) : run.onLine(line);
+              // A progress callback can abort during onLine. Do not write any new prompt after that point.
+              if (closing && !pending) continue;
+              if (next === null) {
+                cancellation = undefined;
+                child.stdin?.end();
+              } else if (next !== undefined) child.stdin?.write(next);
+            }
+          } catch (error) {
+            failure ??= error;
+            kill();
+          }
+        });
         child.stderr?.on('data', (chunk: string) => { if (stderr.length < OUTPUT_LIMIT) stderr += chunk; });
         child.on('error', (error) => finish(() => reject(error)));
-        child.on('close', (code) => finish(() => resolve({ code, stdout, stderr, ...(timedOut ? { timedOut } : {}) })));
+        child.on('close', complete);
         child.stdin?.on('error', () => undefined);
-        child.stdin?.end(run.input);
-        if (run.signal.aborted) kill();
+        if (stopped()) kill();
+        else if (run.onLine) child.stdin?.write(run.input);
+        else child.stdin?.end(run.input);
       });
     }
   };

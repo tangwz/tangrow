@@ -1,12 +1,8 @@
 import type { WorkBuddyRoute } from './agent-ids';
 import type { AgentLaunch } from './agents';
+import { cliEnvironment, type CliDesktop } from './cli-environment';
 
-interface Desktop {
-  platform: NodeJS.Platform;
-  home: string;
-  env: NodeJS.ProcessEnv;
-  path: typeof import('path');
-  isFile(file: string, executable?: boolean): boolean;
+interface Desktop extends CliDesktop {
   list(folder: string): string[];
 }
 
@@ -38,20 +34,11 @@ function* installations({ platform, home, env, path, list }: Desktop): Generator
   }
 }
 
-/** Keep the normal user home, but never inherit credentials, custom endpoints, plugins or Node overrides. */
-function cliEnvironment({ home, env }: Desktop): Record<string, string> {
-  const result: Record<string, string> = {
-    HOME: home, CODEBUDDY_DISABLE_AUTO_MEMORY: '1', CODEBUDDY_DISABLE_PARENT_MEMORY: '1', CODEBUDDY_DISABLE_SYSTEM_REMINDER_MD: '1',
+function workBuddyEnvironment(desktop: Desktop): Record<string, string> {
+  return {
+    ...cliEnvironment(desktop), CODEBUDDY_DISABLE_AUTO_MEMORY: '1', CODEBUDDY_DISABLE_PARENT_MEMORY: '1', CODEBUDDY_DISABLE_SYSTEM_REMINDER_MD: '1',
     CBC_ENABLE_FUNCTION_HOOKS: '0', CODEBUDDY_DISABLE_FILE_LOGS: '1', CODEBUDDY_DISABLE_TRACE_COLLECTOR: '1', DISABLE_TELEMETRY: '1'
   };
-  for (const name of [
-    'PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'TMP', 'TEMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'SystemRoot', 'USER', 'USERNAME',
-    'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy'
-  ]) {
-    const value = env[name];
-    if (value) result[name] = value;
-  }
-  return result;
 }
 
 /** The standalone CLI uses its own default profile. Never point it at WorkBuddy's desktop profile. */
@@ -59,7 +46,7 @@ function findCodeBuddy(desktop: Desktop, folders: readonly string[]): AgentLaunc
   const { platform, path, isFile } = desktop;
   const dirs = folders.filter((folder) => path.isAbsolute(folder));
   // npm launchers on macOS and Linux need node on PATH even when Obsidian was opened from the Dock.
-  const env = { ...cliEnvironment(desktop), PATH: dirs.join(path.delimiter), CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' };
+  const env = { ...workBuddyEnvironment(desktop), PATH: dirs.join(path.delimiter), CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' };
   const windows = platform === 'win32';
   for (const dir of dirs) {
     const command = path.join(dir, windows ? 'codebuddy.exe' : 'codebuddy');
@@ -85,7 +72,7 @@ function findDesktop(desktop: Desktop): AgentLaunch | null {
     if (!isFile(script) || !isFile(product) || !isFile(path.join(cli, 'dist', 'codebuddy-lite-wb.mjs'))) continue;
     const profile = path.join(home, '.workbuddy');
     const env = {
-      ...cliEnvironment(desktop), ELECTRON_RUN_AS_NODE: '1', CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1',
+      ...workBuddyEnvironment(desktop), ELECTRON_RUN_AS_NODE: '1', CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1',
       CODEBUDDY_CONFIG_DIR: profile, WORKBUDDY_CONFIG_DIR: profile, ACC_PRODUCT_CONFIG_PATH: product
     };
     return { command, script, env };

@@ -7,6 +7,8 @@ import test, { type TestContext } from 'node:test';
 import { build } from 'esbuild';
 import { Access, type AccessResult, type AccessState } from '../src/access';
 import type { StoredRecoveryDraft } from '../src/draft-submissions';
+import type { AgentId } from '../src/engine/providers/agent-ids';
+import type { LocalAgentStatus } from '../src/engine/providers/agents';
 import { createProvider } from '../src/engine/providers/factory';
 import type { HttpRequest, HttpResponse } from '../src/engine/providers/openai-compatible';
 import type { UsageSummary, UsageTotals } from '../src/engine/usage';
@@ -186,7 +188,7 @@ const repository = fileURLToPath(new URL('../', import.meta.url));
 const bundle = await build({
   absWorkingDir: repository,
   stdin: {
-    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { requestAgentReply } from './src/engine/agent-reply'; export { renderWorkBuddySetup, workBuddyRoute } from './src/settings/workbuddy';",
+    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { renderAgentSetup } from './src/settings/local-agents'; export { workBuddyRoute } from './src/settings/workbuddy';",
     resolveDir: repository
   },
   bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22', external: ['obsidian']
@@ -198,14 +200,13 @@ new Function('module', 'exports', 'require', bundle.outputFiles[0]!.text)(
 );
 const harness = moduleObject.exports as {
   workBuddyRoute: typeof import('../src/settings/workbuddy').workBuddyRoute;
-  renderWorkBuddySetup: typeof import('../src/settings/workbuddy').renderWorkBuddySetup;
-  requestAgentReply: typeof import('../src/engine/agent-reply').requestAgentReply;
+  renderAgentSetup: typeof import('../src/settings/local-agents').renderAgentSetup;
   TangrowPlugin: new (app: mock.MockApp) => TangrowPlugin & { saveFailures: number; saveCalls: number; savedData: unknown };
   TangrowSettings: new (host: TangrowPlugin) => PluginSettingTab & { display(): void; hide(): void };
   AccessGate: new (host: TangrowPlugin, root: Element, flush: () => void, restore: () => void) => { mount(): void; dispose(): void };
 };
 
-const localAgentKit = { ...providers, renderWorkBuddySetup: harness.renderWorkBuddySetup, workBuddyRoute: harness.workBuddyRoute };
+const localAgentKit = { ...providers, renderAgentSetup: harness.renderAgentSetup, workBuddyRoute: harness.workBuddyRoute };
 
 function settingsApp() {
   const app = mock.createMockApp();
@@ -1578,6 +1579,10 @@ test('choosing a model service redraws the address, model and key rows for that 
   dispose();
 });
 
+function detectFrom(statuses: Partial<Record<AgentId, LocalAgentStatus>>): TangrowPlugin['detectAgent'] {
+  return async (id) => statuses[id];
+}
+
 test('local agents appear only where available, show their status, and hide the key row when chosen', async () => {
   const plain = fixture();
   plain.navigate('AI');
@@ -1587,7 +1592,7 @@ test('local agents appear only where available, show their status, and hide the 
   Object.assign(plugin, {
     localAgents: true,
     agentKit: localAgentKit,
-    detectAgents: async () => ({
+    detectAgent: detectFrom({
       'claude-code': { state: 'ready', version: '2.1.335', outdated: false, method: 'claude.ai' },
       codex: { state: 'missing' }, workbuddy: { state: 'installed', source: 'desktop', version: '2.181.0', outdated: false }
     })
@@ -1612,7 +1617,7 @@ test('local agents appear only where available, show their status, and hide the 
   assert.equal(row('aiFastModels').querySelector('select')!.value, '');
   const alternatives = row('aiProvider').querySelector('details')!;
   assert.equal(alternatives.open, false);
-  plugin.detectAgents = async () => ({ workbuddy: { state: 'missing' } });
+  plugin.detectAgent = detectFrom({ workbuddy: { state: 'missing' } });
   alternatives.open = true;
   const service = row('aiProvider').descendants().find((element) => element.getAttribute('data-service') === 'deepseek')!;
   await service.onclick?.();
@@ -1630,7 +1635,7 @@ test('a single WorkBuddy choice guides setup and copies commands only on request
     root.ownerDocument.defaultView = { navigator: { clipboard: { async writeText(text) { copied.push(text); } } } };
     Object.assign(plugin, {
       localAgents: true, agentKit: localAgentKit,
-      detectAgents: async () => ({
+      detectAgent: detectFrom({
         workbuddy: state === 'missing' ? { state } : {
           state: 'installed', source: state === 'outdated' ? 'cli' : state, version: state === 'outdated' ? '2.190.0' : '2.191.0', outdated: state === 'outdated'
         }
@@ -1663,7 +1668,7 @@ test('a single WorkBuddy choice guides setup and copies commands only on request
       assert.deepEqual(copied, [install ? 'npm install -g @tencent-ai/codebuddy-code' : 'codebuddy']);
     }
     if (install || state === 'outdated') {
-      plugin.detectAgents = async () => ({ workbuddy: { state: 'installed', source: 'cli', version: '2.191.0', outdated: false } });
+      plugin.detectAgent = detectFrom({ workbuddy: { state: 'installed', source: 'cli', version: '2.191.0', outdated: false } });
       await provider.descendants().find((el) => el.textContent === 'Check again')!.onclick?.();
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(agent().children[1]?.textContent, 'CLI detected · v2.191.0');
@@ -1688,7 +1693,7 @@ test('a broken desktop runtime leaves the CLI available only by explicit choice'
   const { plugin, navigate, row, dispose } = fixture();
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
   await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
-  plugin.detectAgents = async () => ({
+  plugin.detectAgent = detectFrom({
     workbuddy: { state: 'installed', source: 'cli', unavailable: 'desktop', version: '2.191.0', outdated: false }
   });
   navigate('AI');
@@ -1710,7 +1715,7 @@ test('a broken desktop runtime leaves the CLI available only by explicit choice'
 test('WorkBuddy tests the CLI once and reports login without a handoff when the app is absent', async () => {
   const { plugin, navigate, byText, dispose } = fixture();
   const prompts: string[] = [];
-  Object.assign(plugin, { localAgents: true, agentKit: { ...localAgentKit, requestAgentReply: () => assert.fail('No desktop fallback') } });
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
   plugin.agentHostFactory = () => ({
     async locate(agent, route) {
       if (agent !== 'workbuddy') return null;
@@ -1759,7 +1764,10 @@ test('WorkBuddy detection is independent of other agents and the default connect
       return { code: 0, stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, structured_output: { ok: true } }), stderr: '' };
     }
   });
-  assert.deepEqual(await plugin.detectAgents(), { codex: { state: 'missing' }, workbuddy: { state: 'installed', source: 'desktop', version: '2.181.0', outdated: false } });
+  assert.equal(await plugin.detectAgent('claude-code'), undefined);
+  assert.deepEqual(await plugin.detectAgent('codex'), { state: 'missing' });
+  assert.deepEqual(await plugin.detectAgent('workbuddy'), { state: 'installed', source: 'desktop', version: '2.181.0', outdated: false });
+  assert.deepEqual(await plugin.detectAgent('doubao-cli'), { state: 'missing' });
   navigate('AI');
   const choice = row('aiProvider').descendants().find((element) => element.getAttribute('data-agent') === 'workbuddy')!;
   await choice.onclick?.();
@@ -1773,8 +1781,171 @@ test('WorkBuddy detection is independent of other agents and the default connect
   dispose();
 });
 
+function configureDoubaoCli(plugin: TangrowPlugin) {
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  const state = { installed: true, signedIn: true, prompts: [] as string[], models: [] as string[], reply: {} as object };
+  plugin.agentHostFactory = () => ({
+    locate: async (id) => id === 'doubao-cli' && state.installed ? { command: '/test/doubao' } : null,
+    workspace: async () => ({ path: '/tmp/test', write: async () => assert.fail('No prompt files'), dispose: async () => undefined }),
+    async run({ args, input, onLine }) {
+      const ok = { code: 0, stdout: '', stderr: '' };
+      if (args[0] === '--version') return { ...ok, stdout: '2.40.2' };
+      if (args[0] === 'auth') return state.signedIn ? ok : { code: 4, stdout: '', stderr: 'login_required' };
+      assert.equal(args[0], 'acp');
+      assert.ok(onLine);
+      let frame = JSON.parse(input);
+      const respond = (result: object) => {
+        const next = onLine(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }));
+        return next && JSON.parse(next);
+      };
+      frame = respond({ protocolVersion: 1 });
+      const policy = { id: '_permissions', currentValue: 'ask_always' };
+      frame = respond({ sessionId: 'test', modes: { currentModeId: 'default' }, configOptions: [policy] });
+      if (frame.method === 'session/set_config_option') {
+        const model = frame.params.value;
+        state.models.push(model);
+        frame = respond({ configOptions: [policy, { id: 'model', currentValue: model }] });
+      }
+      assert.equal(frame.method, 'session/prompt');
+      state.prompts.push(frame.params.prompt[0].text);
+      const update = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(state.reply) } };
+      onLine(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'test', update } }));
+      assert.equal(respond({ stopReason: 'end_turn' }), null);
+      return ok;
+    }
+  });
+  return state;
+}
+
+test('Doubao CLI appears as soon as detected, even if another check is still waiting', async () => {
+  const { plugin, navigate, row, dispose } = fixture();
+  const state = configureDoubaoCli(plugin);
+  const detect = plugin.detectAgent.bind(plugin);
+  let cancelled = false;
+  plugin.detectAgent = (id, signal) => id !== 'workbuddy' ? detect(id, signal) : new Promise((resolve) => {
+    signal?.addEventListener('abort', () => { cancelled = true; resolve(undefined); }, { once: true });
+  });
+  navigate('AI');
+  await settleOnboardingWrites();
+  const card = (id: AgentId) => row('aiProvider').descendants().find((el) => el.getAttribute('data-agent') === id);
+  assert.equal(card('workbuddy')?.children[1]?.textContent, 'Checking…');
+  assert.match(card('doubao-cli')!.children[1]!.textContent, /Available.*2\.40\.2/u);
+  assert.deepEqual(state.prompts, []);
+  dispose();
+  assert.equal(cancelled, true);
+});
+
+test('only an installed Doubao CLI appears in AI settings, with no automatic account or service changes', async () => {
+  const { plugin, navigate, row, byText, dispose } = fixture();
+  const state = configureDoubaoCli(plugin);
+  state.installed = false;
+  plugin.app.saveLocalStorage('tangrow:workbuddy-route:v1', 'cli');
+  navigate('AI');
+  const service = () => row('aiProvider').descendants().find((item) => item.getAttribute('data-agent') === 'doubao-cli');
+  assert.equal(service(), undefined);
+  await settleOnboardingWrites();
+  assert.equal(service(), undefined);
+  assert.equal(plugin.settings.aiConnection, 'api');
+  state.installed = true;
+  state.signedIn = false;
+  byText('Back to settings').click();
+  navigate('AI');
+  await settleOnboardingWrites();
+  assert.equal(service()!.children[0]?.textContent, 'Doubao CLI');
+  assert.equal(service()!.children[1]?.textContent, 'Not signed in');
+  await service()!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(row('aiApiKey').hidden, true);
+  assert.ok(row('aiProvider').descendants().some((el) => el.textContent.includes('doubao login')));
+  await assert.rejects(plugin.testAiConnection(), { code: 'auth' });
+  const recheck = async () => {
+    await row('aiProvider').descendants().find((item) => item.textContent === 'Check again')!.onclick?.();
+    await settleOnboardingWrites();
+  };
+  state.signedIn = true;
+  await recheck();
+  assert.match(service()!.children[1]!.textContent, /Available.*2\.40\.2/u);
+  assert.ok(row('aiProvider').descendants().some((el) => el.textContent.includes('cannot enforce an output token limit')));
+  state.installed = false;
+  await recheck();
+  assert.equal(service(), undefined);
+  assert.equal(plugin.settings.aiConnection, 'doubao-cli');
+  assert.ok(row('aiProvider').descendants().some((el) => el.textContent.includes('selected Doubao CLI is unavailable')));
+  await assert.rejects(plugin.testAiConnection(), { code: 'agent-missing' });
+  assert.deepEqual(state.prompts, []);
+  assert.equal(plugin.settings.aiEnabled, false);
+  assert.equal(Modal.current, null);
+  assert.equal(harness.workBuddyRoute(plugin.app), 'cli');
+  dispose();
+});
+
+test('Doubao CLI tests only the fixed sample and uses configured models for each tier', async () => {
+  const { plugin, app, navigate, row, dispose } = fixture();
+  const state = configureDoubaoCli(plugin);
+  app.vault.seedFile('Private.md', 'A private thought');
+  await plugin.updateAiSettings({ aiConnection: 'doubao-cli' });
+  state.reply = { ok: true };
+  navigate('AI');
+  await row('aiConnectionTest').querySelector('button')!.onclick?.();
+  assert.ok(row('aiConnectionTest').descendants().some((item) => item.textContent.includes('Connected')));
+  assert.equal(state.prompts.length, 1);
+  assert.match(state.prompts[0]!, /Connection check\./);
+  assert.match(state.prompts[0]!, /within 1024 tokens/u);
+  assert.doesNotMatch(state.prompts[0]!, /Private|private thought/);
+  assert.equal(plugin.settings.aiEnabled, false);
+  assert.equal(plugin.engine.usageSummary().total.runs, 0);
+  await plugin.updateAiSettings({ aiFastModel: 'quick', aiProviderModel: 'large' });
+  assert.deepEqual((await plugin.testAiConnection()).models, ['quick', 'large']);
+  assert.deepEqual(state.models, ['quick', 'large']);
+  state.reply = { ok: true, other: 1 };
+  await assert.rejects(plugin.testAiConnection(), /expected format/);
+  assert.equal(Modal.current, null);
+  dispose();
+});
+
+test('Doubao CLI returns suggestions in place and does not send excluded notes', async () => {
+  const { plugin, dispose } = fixture();
+  const state = configureDoubaoCli(plugin);
+  await plugin.updateAiSettings({ aiConnection: 'doubao-cli', aiEnabled: true });
+  state.reply = { kind: 'note', title: 'An idea', due: null, project: null, reason: 'A topic' };
+  await assert.rejects(plugin.suggestCapture('---\ntangrow_ai: false\n---\nPrivate', undefined, 'Private.md'), /excluded/);
+  assert.equal(state.prompts.length, 0);
+  assert.equal((await plugin.suggestCapture('Record an idea')).title, 'An idea');
+  assert.equal(state.prompts.length, 1);
+  assert.match(state.prompts[0]!, /Record an idea/);
+  assert.equal(Modal.current, null);
+  dispose();
+});
+
+test('Doubao CLI keeps the previewed connection and returns a proposal without writing the source or a card', async () => {
+  const { app, plugin, dispose } = fixture();
+  const state = configureDoubaoCli(plugin);
+  await plugin.updateAiSettings({ aiConnection: 'doubao-cli', aiEnabled: true });
+  const original = app.vault.seedFile('Ideas.md', 'Short feedback loops save time.');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === 'Ideas' ? original : null;
+  const run = plugin.organize('distill-cards', original.path);
+  await settleOnboardingWrites();
+  const preview = Modal.current!.contentEl.descendants();
+  assert.ok(preview.some((el) => el.textContent.includes('Doubao CLI · default model')));
+  assert.deepEqual(state.prompts, []);
+  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  state.reply = { cards: [{
+    title: 'Feedback saves time', body: 'Short loops save time.', reason: 'Direct observation',
+    confidence: 'high', connections: [], duplicateOf: ''
+  }] };
+  preview.find((el) => el.textContent === 'Send')!.click();
+  assert.equal((await run).state, 'proposal');
+  assert.equal(state.prompts.length, 1);
+  assert.match(state.prompts[0]!, /Short feedback loops/);
+  assert.equal(plugin.engine.pendingCount(), 1);
+  assert.deepEqual(plugin.engine.usageSummary().byProvider.map(({ key, unknownRuns }) => [key, unknownRuns]), [['doubao-cli', 1]]);
+  assert.deepEqual(app.vault.createdPaths, []);
+  assert.equal(original.content, 'Short feedback loops save time.');
+  dispose();
+});
+
 async function configureUnsignedWorkBuddy(plugin: TangrowPlugin): Promise<void> {
-  Object.assign(plugin, { localAgents: true, agentKit: { ...localAgentKit, requestAgentReply: harness.requestAgentReply } });
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
   plugin.agentHostFactory = () => ({
     locate: async () => ({ command: '/test/agent' }),
     workspace: async () => ({ path: '/tmp/test', write: async (name) => name, dispose: async () => undefined }),
@@ -1784,123 +1955,19 @@ async function configureUnsignedWorkBuddy(plugin: TangrowPlugin): Promise<void> 
   await plugin.updateAiSettings({ aiConnection: 'workbuddy', aiEnabled: true });
 }
 
-test('WorkBuddy opens without AbortSignal.any and closes on plugin unload', async (context) => {
-  mockOnboardingWindow(context);
-  context.mock.method(AbortSignal, 'any', () => { throw new TypeError('AbortSignal.any is unavailable'); });
-  const plugin = new harness.TangrowPlugin(settingsApp());
-  await configureUnsignedWorkBuddy(plugin);
-  const stopped = assert.rejects(plugin.suggestCapture('An idea'), { code: 'aborted' });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(Modal.current);
-  const late = assert.rejects(plugin.suggestCapture('Another idea'), { code: 'aborted' });
-  plugin.onunload();
-  await Promise.all([stopped, late]);
-  assert.equal(Modal.current, null);
-});
-
-test('a failed direct connection test does not open the WorkBuddy reply dialog or change the selected service', async () => {
+test('failed WorkBuddy tasks and tests report the sign-in error in place and keep the selected account', async () => {
   const { plugin, dispose } = fixture();
   await configureUnsignedWorkBuddy(plugin);
-  await assert.rejects(plugin.testAiConnection(), (error: Error) => {
-    assert.match(error.message, /could not connect directly.*already signed in.*start a task/i);
-    assert.doesNotMatch(error.message, /\/login|sign in and retry/i);
-    assert.ok(localAgentKit.translations[error.message]);
-    return true;
-  });
-  assert.equal(plugin.aiAgent(), 'workbuddy');
-  assert.equal(Modal.current, null);
-  const suggestion = plugin.suggestCapture('An idea');
-  await new Promise((resolve) => setImmediate(resolve));
-  const dialog = Modal.current as Modal | null;
-  assert.equal(dialog?.title, 'Continue in WorkBuddy');
-  const elements = dialog!.contentEl.descendants();
-  assert.ok(elements.some((item) => /More actions → Mode → Ask.*empty workspace.*Full Access is off/.test(item.textContent)));
-  const copy = elements.find((item) => item.textContent === 'Copy request and open WorkBuddy')!;
-  const reply = elements.find((item) => item.getAttribute('aria-label') === 'WorkBuddy reply')!;
-  const use = elements.find((item) => item.textContent === 'Use reply')!;
-  const copied: string[] = [];
-  const opened: string[] = [];
-  dialog!.contentEl.ownerDocument.defaultView = {
-    navigator: { clipboard: { writeText: async (text) => { copied.push(text); } } },
-    open: (url) => { opened.push(url); }
-  };
-  assert.equal(use.disabled, true);
-  assert.equal(copy.disabled, true);
-  await copy.onclick?.();
-  assert.equal(copied.length, 0);
-  const confirm = dialog!.contentEl.querySelector('input')!;
-  const preview = elements.find((item) => item.getAttribute('aria-label') === 'Request for WorkBuddy')!;
-  assert.equal(preview.getAttribute('role'), 'region');
-  assert.equal(preview.getAttribute('tabindex'), '0');
-  assert.ok(preview.textContent.includes('An idea'));
-  assert.equal(dialog!.contentEl.querySelector('details')!.querySelector('textarea'), undefined);
-  for (const type of ['selectstart', 'copy', 'cut', 'dragstart']) {
-    assert.equal(preview.dispatchEvent(new Event(type, { cancelable: true })), false);
+  for (const action of [() => plugin.testAiConnection(), () => plugin.suggestCapture('An idea')]) {
+    await assert.rejects(action(), (error: Error) => {
+      assert.match(error.message, /built-in CLI.*standalone CLI/);
+      assert.doesNotMatch(error.message, /paste|copy|start a task|\/login/iu);
+      assert.ok(localAgentKit.translations[error.message]);
+      return true;
+    });
+    assert.equal(plugin.aiAgent(), 'workbuddy');
+    assert.equal(Modal.current, null);
   }
-  confirm.checked = true;
-  await confirm.onchange?.();
-  assert.equal(copy.disabled, false);
-  await copy.onclick?.();
-  assert.equal(dialog!.contentEl.querySelector('details')!.querySelector('textarea'), undefined);
-  confirm.checked = false;
-  await confirm.onchange?.();
-  assert.equal(copy.disabled, true);
-  assert.equal(copied.length, 1);
-  assert.ok(copied[0]?.includes('An idea'));
-  assert.deepEqual(opened, ['workbuddy://']);
-  reply.value = 'malformed';
-  await reply.oninput?.();
-  await use.onclick?.();
-  assert.equal(Modal.current, dialog);
-  assert.equal(reply.getAttribute('aria-invalid'), 'true');
-  reply.value = '{"kind":"note","title":"My idea","due":null,"project":null,"reason":"A topic"}';
-  await reply.oninput?.();
-  await use.onclick?.();
-  assert.equal((await suggestion).title, 'My idea');
-  assert.equal(Modal.current, null);
-  dispose();
-});
-
-test('manual WorkBuddy copying has a selectable fallback and abort prevents a late app launch', async () => {
-  const { plugin, dispose } = fixture();
-  const controller = new AbortController();
-  const pending = harness.requestAgentReply(plugin.app, 'en', 'Test prompt', [controller.signal]);
-  const dialog = Modal.current!;
-  const copy = dialog.contentEl.querySelector('button')!;
-  const details = dialog.contentEl.querySelector('details')!;
-  const preview = details.querySelector('div')!;
-  assert.equal(preview.textContent, 'Test prompt');
-  assert.equal(details.querySelector('textarea'), undefined);
-  const confirm = dialog.contentEl.querySelector('input')!;
-  confirm.checked = true;
-  await confirm.onchange?.();
-  await copy.onclick?.();
-  assert.equal(details.open, true);
-  assert.equal(preview.hidden, true);
-  const request = details.querySelector('textarea')!;
-  assert.equal(request.value, 'Test prompt');
-  assert.equal(request.selectionEnd, request.value.length);
-  confirm.checked = false;
-  await confirm.onchange?.();
-  assert.equal(details.querySelector('textarea'), undefined);
-  assert.equal(preview.hidden, false);
-  confirm.checked = true;
-  await confirm.onchange?.();
-  let complete!: () => void;
-  let opened = false;
-  dialog.contentEl.ownerDocument.defaultView = {
-    navigator: { clipboard: { writeText: () => new Promise<void>((resolve) => { complete = resolve; }) } },
-    open: () => { opened = true; }
-  };
-  const copying = copy.onclick?.();
-  controller.abort();
-  complete();
-  await copying;
-  assert.equal(opened, false);
-  assert.equal(await pending, null);
-  assert.equal(Modal.current, null);
-  assert.equal(await harness.requestAgentReply(plugin.app, 'en', 'Test prompt', [controller.signal]), null);
-  assert.equal(Modal.current, null);
   dispose();
 });
 
