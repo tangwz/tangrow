@@ -1374,8 +1374,11 @@ export class AiPanel {
       const held = this.heldBy.get(session.id);
       if (held !== undefined) {
         this.heldBy.delete(session.id);
-        if (!this.drafts.get(session.id)) this.drafts.set(session.id, held);
-        if (this.sessionId === session.id && !current.value) current.value = held;
+        // Text typed meanwhile stays; the question set aside comes back before it.
+        const typed = this.drafts.get(session.id) ?? '';
+        const merged = typed.trim() ? `${held}\n${typed}` : held;
+        this.drafts.set(session.id, merged);
+        if (this.sessionId === session.id) current.value = merged;
       }
     } catch (error) {
       composer.error.textContent = describeError(this.host.settings.language, error);

@@ -3432,3 +3432,26 @@ test('leaving a no-text task for a new question keeps the question that was set 
   assert.equal(input.value, 'First question\nAnother question');
   panel.destroy();
 });
+
+test('a question set aside comes back before text typed while a capture was saved', async () => {
+  const { host } = panelHost({ note: null, tasks: ['para-file', 'task-review'] });
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = () => new Promise<string>((resolve) => { finish = resolve; });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Set aside';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  input.value = 'Typed meanwhile';
+  input.dispatchEvent(new Event('input'));
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.equal(input.value, 'Set aside\nTyped meanwhile');
+  panel.destroy();
+});
