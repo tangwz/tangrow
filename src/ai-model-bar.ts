@@ -51,6 +51,20 @@ export class ModelBar {
     return this.deps.host.resolveChatChoice(this.deps.session().choice(), this.deps.sessions.lastChoice);
   }
 
+  /**
+   * Why nothing can be sent with the model shown, or null: the conversation's own model is no longer set up, or the
+   * default connection a new conversation would use needs attention. The user picks the replacement.
+   */
+  blocked(): string | null {
+    const choice = this.choice();
+    if (!choice) return null;
+    const saved = this.deps.session().choice();
+    if (saved && !sameChoice(saved, choice)) return this.t('The model of this conversation is no longer set up. Choose a model to continue.');
+    const connection = this.deps.host.chatConnections().find((entry) => entry.id === choice.connection);
+    const state = connection ? connection.state ?? 'ready' : 'unknown';
+    return state === 'ready' ? null : this.t('{connection} needs attention: {state}. Choose another model, or fix it in AI settings.', { connection: connection?.label ?? choice.connection, state: this.t(CONNECTION_STATE_LABELS[state]) });
+  }
+
   private limits(choice: ModelChoice | null): ModelLimits {
     return choice ? this.deps.host.chatModelLimits(choice.connection, choice.model) : {};
   }
@@ -106,10 +120,11 @@ export class ModelBar {
     const limits = this.limits(choice);
     // The conversation's own model is no longer set up: it is named, marked, and nothing is sent until one is picked.
     const saved = this.deps.session().choice();
-    const missing = saved && !sameChoice(saved, choice) ? saved : null;
+    const blocked = this.blocked();
+    const missing = blocked ? (saved && !sameChoice(saved, choice) ? saved : choice) : null;
     const model = this.deps.ui.userButton(bar, (missing ?? choice).model || this.t('default model'), () => this.toggle('model'), {
       level: 'text', icon: missing ? 'alert-triangle' : connection?.agent ? 'terminal' : 'cloud', cls: 'tangrow-ai-model-button',
-      title: missing ? this.t('The model of this conversation is no longer set up. Choose a model to continue.') : host.chatServiceLabel(choice) ?? ''
+      title: blocked ?? host.chatServiceLabel(choice) ?? ''
     });
     if (missing) model.setAttribute('data-state', 'missing');
     model.setAttribute('data-focus', 'model');

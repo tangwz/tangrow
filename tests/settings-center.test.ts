@@ -1659,10 +1659,12 @@ test('the connection list shows saved services and found tools in four states, a
   navigate('AI');
   await settleOnboardingWrites();
   const list = connections(root);
-  // No default yet: the tools found are offered, each one click away.
-  assert.ok(list.find('Choose a default connection to start using AI. Found on this device:'));
+  // No default yet: each tool ready to use carries "Use" in its own row; the list is not shown twice.
+  assert.ok(list.find('Choose a default connection to start using AI: use a tool found on this device, or'));
   const use = root.descendants().filter((el) => el.getAttribute('data-focus')?.startsWith('use:')).map((el) => el.getAttribute('data-focus'));
   assert.deepEqual(use, ['use:claude-code', 'use:workbuddy'], 'tools ready to use');
+  assert.ok(list.rowOf('claude-code')!.descendants().some((el) => el.getAttribute('data-focus') === 'use:claude-code'), '"Use" sits in the row');
+  assert.equal(root.descendants().filter((el) => el.getAttribute('data-id') === 'claude-code').length, 1, 'each connection appears once');
   // Doubao needs sign-in: it can be opened for its step before anything is set as default.
   assert.deepEqual(list.ids(), ['claude-code', 'workbuddy', 'doubao-cli', 'deepseek']);
   // A ready tool can be set up and tested with AI still off.
@@ -1688,6 +1690,10 @@ test('the connection list shows saved services and found tools in four states, a
   // The model picker reads the same list.
   assert.deepEqual(plugin.chatConnections().map((entry) => [entry.id, entry.state, entry.isDefault]),
     [['claude-code', 'ready', false], ['workbuddy', 'ready', false], ['doubao-cli', 'sign-in', true], ['deepseek', 'ready', false]]);
+  // A new conversation keeps the default that needs sign-in (the picker marks it) instead of moving to another
+  // service, such as the paid API, unasked; the send path resolves a missing choice the same way.
+  assert.equal(plugin.resolveChatChoice(null, null)?.connection, 'doubao-cli');
+  assert.equal(plugin.chatServiceLabel(null), plugin.chatServiceLabel(plugin.resolveChatChoice(null, null)));
   dispose();
 });
 

@@ -1088,7 +1088,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 /* Composer toolbar (docs/AI-WORKSPACE.md 4.6): model ▾ · thinking · context ring, then Send. The model name gives way first. */
 .tangrow-ai-model-bar { display: flex; flex: 1 1 auto; align-items: center; gap: 2px; min-width: 0; margin-inline-end: auto; overflow: hidden; }
 .tangrow-ai-model-bar .tangrow-button { flex: 0 0 auto; min-height: 24px; padding: 2px 4px; gap: 4px; font-size: var(--font-ui-smaller); color: var(--text-muted); white-space: nowrap; }
-.tangrow-ai-model-bar .tangrow-ai-model-button { flex: 0 1 auto; min-width: 0; justify-content: flex-start; }
+.tangrow-ai-model-bar .tangrow-ai-model-button { flex: 0 1 auto; min-width: 4.5em; justify-content: flex-start; }
 .tangrow-ai-model-bar .tangrow-ai-model-button > span:not(.tangrow-icon):not(.tangrow-ai-model-caret) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tangrow-ai-model-bar .tangrow-icon svg { width: 12px; height: 12px; }
 .tangrow-ai-model-caret { flex: 0 0 auto; color: var(--text-faint); }
@@ -1219,10 +1219,10 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-composer-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 .tangrow-ai-composer-error:empty { display: none; }
 .tangrow-ai-composer-error { min-width: 0; font-size: var(--font-ui-smaller); color: var(--text-error); overflow-wrap: anywhere; }
-.tangrow-ai-composer .tangrow-ai-send { min-height: 28px; padding: 4px 10px; }
+.tangrow-ai-composer .tangrow-ai-send { flex: 0 0 auto; min-height: 28px; padding: 4px 10px; white-space: nowrap; }
 .tangrow-ai-more-details > summary { cursor: pointer; font-size: var(--font-ui-smaller); color: var(--text-muted); }
-@container (max-width: 260px) {
-  /* Narrow sidebars: Send keeps only its icon so the model, thinking level and ring stay on one line. */
+@container (max-width: 320px) {
+  /* Narrow sidebars (about 280px): Send keeps only its icon so the model, thinking level and ring stay on one line. */
   .tangrow-ai-composer .tangrow-ai-send > span:not(.tangrow-icon) { display: none; }
   .tangrow-ai-picker { grid-template-columns: minmax(0, 1fr); }
   .tangrow-ai-picker-connections { flex-direction: row; flex-wrap: wrap; padding: 0 0 4px; border-inline-end: 0; border-bottom: 1px solid var(--background-modifier-border); }
@@ -1504,10 +1504,18 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-settings .tangrow-ai-conn-hint { flex: 1 1 8rem; min-inline-size: 0; color: var(--text-faint); font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
 .tangrow-settings .tangrow-ai-conn-option .tangrow-ai-key-link { margin-block-start: 0; font-size: var(--font-ui-smaller); }
 .tangrow-settings .tangrow-ai-conn-sheet > button.tangrow-ai-conn-link { align-self: flex-start; margin: var(--size-4-1) var(--size-4-3); }
-.tangrow-settings .tangrow-ai-conn-use { margin-inline-start: auto; color: var(--text-accent); font-size: var(--font-ui-smaller); }
-.tangrow-settings .tangrow-ai-conn-empty { display: flex; flex-direction: column; gap: var(--size-4-1); font-size: var(--font-ui-small); }
-.tangrow-settings .tangrow-ai-conn-empty > button.tangrow-ai-conn-option { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); }
-.tangrow-settings .tangrow-ai-conn-foot { color: var(--text-faint); font-size: var(--font-ui-smaller); }
+.tangrow-settings .tangrow-ai-conn { display: flex; flex-wrap: wrap; align-items: center; }
+.tangrow-settings .tangrow-ai-conn > button.tangrow-ai-conn-head { flex: 1 1 0; }
+.tangrow-settings .tangrow-ai-conn > .tangrow-ai-conn-detail { flex: 1 1 100%; }
+.tangrow-settings button.tangrow-ai-conn-use {
+  flex: 0 0 auto;
+  block-size: auto;
+  margin-inline-end: var(--size-4-2);
+  padding: var(--size-2-1) var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+}
+.tangrow-settings .tangrow-ai-conn-empty { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.3em; font-size: var(--font-ui-small); color: var(--text-muted); }
+.tangrow-settings .tangrow-ai-conn-foot { margin-block-end: var(--size-4-4); color: var(--text-faint); font-size: var(--font-ui-smaller); }
 .tangrow-settings .tangrow-ai-key-link {
   display: inline-block;
   margin-block-start: var(--size-2-2);

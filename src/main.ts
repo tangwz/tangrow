@@ -3529,7 +3529,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   /**
    * The model a conversation uses: its own choice while that connection is still set up, else the last choice made
-   * in any conversation, else the strong model of the connection chosen in AI settings. Null: nothing is set up.
+   * in any conversation, else the strong model of the default connection, even while that one needs attention (it
+   * is not swapped for another service the user did not choose). Only with no default at all is the first ready
+   * connection offered. Null: nothing is set up.
    */
   resolveChatChoice(saved: ModelChoice | null, last: ModelChoice | null): ModelChoice | null {
     const connections = this.chatConnections();
@@ -3537,8 +3539,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       && connections.some((connection) => connection.id === choice.connection && (connection.state ?? 'ready') === 'ready' && (connection.agent || choice.model !== ''));
     if (usable(saved)) return saved;
     if (usable(last)) return last;
-    const fallback = this.defaultChoice();
-    if (usable(fallback)) return fallback;
+    if (this.defaultConnection() && connections.length) return this.defaultChoice();
     const first = connections.find((connection) => (connection.state ?? 'ready') === 'ready' && (connection.agent || connection.models.length));
     return first ? { connection: first.id, model: first.models[0] ?? '', effort: null } : null;
   }
@@ -3576,9 +3577,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       : { connection: this.settings.aiProvider, model: this.aiProviderModel(this.settings.aiProvider, 'strong'), effort: null };
   }
   private chatConfig(choice: ModelChoice | null): { config: ConnectionConfig; limits: ModelLimits } {
-    // Without a conversation's own choice the default connection is used as set, like organizing; a tool not
-    // checked yet is not replaced by another one.
-    const resolved = choice ?? (this.defaultConnection() ? this.defaultChoice() : this.resolveChatChoice(null, null));
+    // Without a conversation's own choice the same rule as the picker applies: the default connection as set.
+    const resolved = choice ?? this.resolveChatChoice(null, null);
     if (!resolved) {
       this.aiProviderConfig('strong');
       throw new Error('Choose a model in Tangrow settings first.');

@@ -14,7 +14,6 @@ import { matchesSearch, noteName as sessionNoteName, orderSessions, type ChatSes
 import { renderChatTurn, turnElapsed } from './ai-chat-view';
 import { estimateTokens } from './engine/context';
 import { ModelBar } from './ai-model-bar';
-import { sameChoice } from './engine/providers/models';
 import { CHAT_TOO_LONG, type ChatSource, type Evidence } from './engine/chat';
 
 type TaskId = OrganizeTaskId;
@@ -1214,7 +1213,8 @@ export class AiPanel {
     // own model is no longer set up never moves to another one unasked: the user picks the replacement.
     const choice = this.modelBar?.choice();
     const saved = session.choice();
-    if (saved && choice && !sameChoice(choice, saved)) { composer.error.textContent = this.t('The model of this conversation is no longer set up. Choose a model to continue.'); return; }
+    const blocked = this.modelBar?.blocked();
+    if (blocked) { composer.error.textContent = blocked; return; }
     if (choice && !saved) Object.assign(session, { connection: choice.connection, model: choice.model, effort: choice.effort });
     this.history.push(question);
     const submitted = composer.input.value;

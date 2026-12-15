@@ -2867,3 +2867,30 @@ test('the picker lists the same connections as AI settings; one that cannot be u
     assert.deepEqual(calls.filter((call) => call[0] === 'action'), [['action', 'settings'], ['action', 'settings']]);
   } finally { panel.destroy(); }
 });
+
+test('a new conversation whose default connection needs attention names it and sends nothing until a model is chosen', async () => {
+  // The default (the mock resolves a new conversation to DeepSeek) needs sign-in; Kimi is ready but was not chosen.
+  const connections = [
+    { id: 'deepseek', label: 'DeepSeek', agent: false, state: 'sign-in' as const, isDefault: true, models: ['deepseek-v4-pro'] },
+    { id: 'kimi', label: 'Kimi', agent: false, models: ['kimi-k3.1-pro'] }
+  ];
+  const { host, calls } = panelHost({ connections });
+  const { root, panel } = mountPanel(host);
+  try {
+    const button = byLabel(root, 'deepseek-v4-pro');
+    assert.ok(button, 'the default connection is shown, not swapped for Kimi');
+    assert.equal(button.getAttribute('data-state'), 'missing');
+    const input = root.querySelectorAll('textarea')[0]!;
+    input.value = 'Hi';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 0, 'nothing is sent');
+    assert.ok(texts(root).includes('DeepSeek needs attention: Needs sign-in. Choose another model, or fix it in AI settings.'));
+    await click(root, 'deepseek-v4-pro');
+    await click(root, 'Kimi');
+    await click(root, 'kimi-k3.1-pro');
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 1, 'a picked model sends');
+  } finally { panel.destroy(); }
+});

@@ -98,5 +98,6 @@
   "The model of this conversation is no longer set up. Choose a model to continue.": "此会话的模型已不可用，请选择一个模型后继续。",
   "Manage connections…": "管理连接…",
   "Only this conversation": "仅对此会话生效",
-  "{state}: open AI settings": "{state}：打开 AI 设置"
+  "{state}: open AI settings": "{state}：打开 AI 设置",
+  "{connection} needs attention: {state}. Choose another model, or fix it in AI settings.": "{connection}：{state}。请选择其他模型，或到 AI 设置里处理。"
 }
