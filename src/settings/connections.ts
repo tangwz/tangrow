@@ -63,7 +63,9 @@ export interface ConnectionsContext {
 const AGENT_GUIDES: Readonly<Partial<Record<AgentId, string>>> = {
   'claude-code': 'https://code.claude.com/docs/en/setup',
   codex: 'https://github.com/openai/codex',
-  workbuddy: 'https://www.workbuddy.cn/docs/cli/quickstart'
+  workbuddy: 'https://www.workbuddy.cn/docs/cli/quickstart',
+  // The official npm package named in docs/AI-ENGINE.md (Doubao CLI).
+  'doubao-cli': 'https://www.npmjs.com/package/@bytedance/doubao-cli'
 };
 
 export function renderConnections(container: HTMLElement, context: ConnectionsContext): void {

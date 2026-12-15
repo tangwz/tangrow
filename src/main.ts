@@ -3744,9 +3744,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async testAiConnection(signal?: AbortSignal, connection?: AgentId | ProviderPresetId): Promise<{ models: string[]; ms: number }> {
     const started = Date.now();
     const models: string[] = [];
-    // A custom service set up only for conversations (one model) is tested with the model it has.
+    // A custom service set up only for conversations (one model) is tested with the model it has. As the default it
+    // also organizes, which needs both models, so a missing one fails the test instead of being skipped.
     const service = connection ?? (this.aiAgent() ? null : this.settings.aiProvider);
-    const tiers = (['fast', 'strong'] as const).filter((tier) => service !== 'custom' || !!this.aiProviderModel('custom', tier));
+    const organizes = service === 'custom' && this.defaultConnection() === 'custom';
+    const tiers = (['fast', 'strong'] as const).filter((tier) => service !== 'custom' || organizes || !!this.aiProviderModel('custom', tier));
     for (const tier of tiers.length ? tiers : (['strong'] as const)) {
       const config = this.aiProviderConfig(tier, 'low', connection);
       if (models.includes(config.model)) continue;

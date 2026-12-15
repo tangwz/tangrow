@@ -1681,9 +1681,12 @@ test('the connection list shows saved services and found tools in four states, a
   await list.inRow('doubao-cli', 'Set as default')?.onclick?.();
   await settleOnboardingWrites();
   assert.equal(plugin.settings.aiConnection, 'api', 'a tool that needs sign-in is not made the default');
+  const aiToggle = () => root.descendants().find((el) => el.tagName === 'INPUT' && el.getAttribute('type') === 'checkbox' && el.getAttribute('aria-label') === 'AI features')!;
+  assert.equal(aiToggle().checked, false);
   await root.descendants().find((el) => el.getAttribute('data-focus') === 'use:workbuddy')!.onclick?.();
   await settleOnboardingWrites();
   assert.equal(plugin.settings.aiConnection, 'workbuddy');
+  assert.equal(aiToggle().checked, true, 'the AI features switch shows that "Use" turned AI on');
   await plugin.setDefaultConnection('doubao-cli');
   assert.equal(plugin.settings.aiEnabled, true);
   assert.deepEqual(list.ids(), ['claude-code', 'workbuddy', 'doubao-cli', 'deepseek'], 'Codex is not installed, so it is only in "Add connection"');
@@ -1796,7 +1799,8 @@ test('Add connection lists the tools not found with install guides, and checking
   await list.find('Add an API service')!.onclick?.();
   const sheet = () => root.descendants().find((el) => el.classes.has('tangrow-ai-conn-sheet'))!;
   const guides = sheet().descendants().filter((el) => el.tagName === 'A').map((el) => el.getAttribute('href'));
-  assert.deepEqual(guides, ['https://code.claude.com/docs/en/setup', 'https://github.com/openai/codex', 'https://www.workbuddy.cn/docs/cli/quickstart']);
+  assert.deepEqual(guides, ['https://code.claude.com/docs/en/setup', 'https://github.com/openai/codex', 'https://www.workbuddy.cn/docs/cli/quickstart', 'https://www.npmjs.com/package/@bytedance/doubao-cli'],
+    'every tool not found has a way to install it, Doubao CLI included');
   assert.equal(sheet().descendants().filter((el) => el.textContent === 'Not found').length, 4);
   statuses = { ...statuses, codex: { state: 'signed-out', version: '0.177.1', outdated: false } };
   await sheet().descendants().find((el) => el.textContent === 'Check local tools again')!.onclick?.();
@@ -1915,6 +1919,8 @@ test('saving the address of a custom service keeps a key typed but not saved, an
   const before = { ...plugin.settings };
   Object.assign(plugin.settings, { aiProvider: 'custom', aiConnection: 'api', aiEnabled: true });
   assert.deepEqual(plugin.resolveChatChoice(null, null), { connection: 'custom', model: 'my-fast', effort: null });
+  // As the default it also organizes, so its test does not pass without the strong model.
+  await assert.rejects(plugin.testAiConnection(undefined, 'custom'), /Choose a model/u);
   Object.assign(plugin.settings, { aiProvider: before.aiProvider, aiConnection: before.aiConnection, aiEnabled: before.aiEnabled });
   await plugin.setConnectionModel('custom', 'strong', 'my-model');
   await settleOnboardingWrites();
