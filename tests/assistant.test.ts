@@ -2817,6 +2817,7 @@ test('a conversation whose own model is no longer set up is not moved to another
     const button = byLabel(root, 'kimi-k3.1-pro');
     assert.ok(button, 'the toolbar names the conversation\'s own model');
     assert.equal(button.getAttribute('data-state'), 'missing');
+    assert.ok(!root.querySelectorAll('button').some((el) => el.getAttribute('data-focus') === 'effort'), 'no thinking level to change for a model that is gone');
     const input = root.querySelectorAll('textarea')[0]!;
     input.value = 'Hi';
     input.dispatchEvent(keyEvent('Enter'));

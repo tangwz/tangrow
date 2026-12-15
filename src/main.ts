@@ -29,7 +29,7 @@ import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data
 import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, captureProjectNoteFolder, filedNoteNamesToAvoid, processCapturedNote } from './capture-processing';
 import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestionValue, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
 import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type ClaudianAPI, type WorkflowId, type WorkflowRun } from './claudian';
-import { agentModelLimits, isAgentId, type AgentId } from './engine/providers/agent-ids';
+import { agentModelLimits, isAgentId, type AgentId, type WorkBuddyRoute } from './engine/providers/agent-ids';
 import { chatOutputTokens, effortToSend, inputLimit, type ModelChoice, type ModelLimits } from './engine/providers/models';
 import type { AgentHost, LocalAgentStatus } from './engine/providers/agents';
 import { createProvider, isAgentConfig, missingKeyMessage, type ConnectionConfig } from './engine/providers/factory';
@@ -3437,8 +3437,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       case 'outdated': return 'update';
       case 'unavailable': case 'signed-out': return 'sign-in';
       case 'installed': return status.outdated ? 'update' : 'ready';
-      case 'ready': return status.outdated ? 'update' : 'ready';
+      // Works now; the update it recommends is shown in its details.
+      case 'ready': return 'ready';
     }
+  }
+  /**
+   * The WorkBuddy installation to run: the one installed (or the one that works) when only one does, otherwise the
+   * run mode chosen in AI settings, which is offered only when both are installed.
+   */
+  workBuddyRoute(): WorkBuddyRoute {
+    const status = this.agentStatuses.get('workbuddy');
+    if (status?.state === 'installed' && status.source !== 'both') return status.source;
+    return this.agentKit!.workBuddyRoute(this.app);
   }
   /** The default connection (organizing, instant suggestions, filing); null until one is set up. */
   defaultConnection(): string | null {
@@ -3570,7 +3580,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const effort = effortToSend(limits, resolved.effort);
     if (isAgentId(connection)) {
       if (!this.agentKit || !this.localAgentIds.includes(connection)) throw new Error('This connection is not available here. Choose another model.');
-      const base: ConnectionConfig = connection === 'workbuddy' ? { agent: connection, model, workBuddyRoute: this.agentKit.workBuddyRoute(this.app) } : { agent: connection, model };
+      const base: ConnectionConfig = connection === 'workbuddy' ? { agent: connection, model, workBuddyRoute: this.workBuddyRoute() } : { agent: connection, model };
       return { config: { ...base, ...(effort ? { effort } : {}) }, limits };
     }
     if (!isProviderPresetId(connection)) throw new Error('This connection is not available here. Choose another model.');
@@ -3700,7 +3710,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (agent) {
       const model = this.aiAgentModel(agent, tier);
       // Pin the sign-in before preview, even if the settings change while the user is reviewing a request.
-      return agent === 'workbuddy' ? { agent, model, workBuddyRoute: this.agentKit!.workBuddyRoute(this.app) } : { agent, model };
+      return agent === 'workbuddy' ? { agent, model, workBuddyRoute: this.workBuddyRoute() } : { agent, model };
     }
     const preset = connection !== undefined && !isAgentId(connection) ? connection : this.settings.aiProvider;
     const baseUrl = this.aiProviderBaseUrl(preset);

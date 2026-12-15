@@ -1641,7 +1641,8 @@ test('the connection list shows saved services and found tools in four states, a
   Object.assign(plugin, {
     localAgents: true, agentKit: localAgentKit,
     detectAgent: detectFrom({
-      'claude-code': { state: 'ready', version: '2.1.335', outdated: false, method: 'claude.ai' },
+      // A tool that works but recommends an update stays usable.
+      'claude-code': { state: 'ready', version: '2.1.335', outdated: true, method: 'claude.ai' },
       codex: { state: 'missing' }, workbuddy: { state: 'installed', source: 'desktop', version: '5.13.1', outdated: false },
       'doubao-cli': { state: 'signed-out', version: '2.40.2', outdated: false }
     })
@@ -1767,7 +1768,7 @@ test('Add connection lists the tools not found with install guides, and checking
 });
 
 test('a local tool shows only the step to take, with its command to copy; WorkBuddy shows its run mode only when both are installed', async () => {
-  for (const source of ['desktop', 'both'] as const) {
+  for (const source of ['desktop', 'cli', 'both'] as const) {
     const { plugin, root, navigate, dispose } = fixture();
     const copied: string[] = [];
     const view = root.ownerDocument.defaultView;
@@ -1800,6 +1801,8 @@ test('a local tool shows only the step to take, with its command to copy; WorkBu
     assert.equal(workbuddy.descendants().some((el) => el.classes.has('tangrow-ai-conn-callout')), false, 'nothing to do');
     const mode = workbuddy.descendants().find((el) => el.getAttribute('aria-label') === 'Run mode');
     assert.equal(!!mode, source === 'both');
+    // With one installation that one runs, whatever was chosen before.
+    assert.equal(plugin.workBuddyRoute(), source === 'cli' ? 'cli' : 'desktop');
     if (mode) {
       await mode.descendants().find((el) => el.textContent === 'Standalone CLI')!.onclick?.();
       assert.equal(harness.workBuddyRoute(plugin.app), 'cli');
@@ -1873,6 +1876,36 @@ test('Doubao CLI tests only the fixed sample from its row and uses its own model
   assert.equal(list.isDefault('doubao-cli'), true);
   assert.equal(state.prompts.length, 4);
   assert.equal(Modal.current, null);
+  dispose();
+});
+
+test('a running connection test survives redraws of the list and is not started twice', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  let finish!: () => void;
+  let runs = 0;
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => {
+    runs++;
+    await new Promise<void>((resolve) => { finish = resolve; });
+    return { json: { ok: true }, usage: { input: 1, output: 1 } };
+  } });
+  await plugin.setAiKey('sk-deepseek', 'deepseek');
+  navigate('AI');
+  const list = connections(root);
+  await list.expand('deepseek');
+  void list.inRow('deepseek', 'Test connection')!.onclick?.();
+  await settleOnboardingWrites();
+  await list.expand('deepseek');
+  await list.expand('deepseek');
+  assert.equal(list.inRow('deepseek', 'Test connection')!.disabled, true);
+  assert.ok(list.find('Testing…'));
+  await list.inRow('deepseek', 'Test connection')!.onclick?.();
+  assert.equal(runs, 1);
+  finish();
+  await settleOnboardingWrites();
+  finish();
+  await settleOnboardingWrites();
+  assert.ok(list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));
+  assert.equal(list.inRow('deepseek', 'Test connection')!.disabled, false);
   dispose();
 });
 

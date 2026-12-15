@@ -17,7 +17,7 @@ function step(plugin: TangrowPlugin, id: AgentId, status: LocalAgentStatus | und
   const name = t(plugin.agentKit!.presets[id].label);
   if (id === 'workbuddy' && status && (status.state === 'installed' || status.state === 'missing')) {
     if ((entry.state ?? 'ready') === 'ready') return null;
-    return { text: workBuddyGuidance(plugin, status, plugin.agentKit!.workBuddyRoute(plugin.app)), command: status.state === 'installed' && status.source !== 'desktop' ? WORKBUDDY_COMMANDS.signIn : WORKBUDDY_COMMANDS.install };
+    return { text: workBuddyGuidance(plugin, status, plugin.workBuddyRoute()), command: status.state === 'installed' && status.source !== 'desktop' ? WORKBUDDY_COMMANDS.signIn : WORKBUDDY_COMMANDS.install };
   }
   if (!status) return entry.state === 'unknown' ? { text: t('{name} is not found on this device. Install it, then check again.', { name }) } : null;
   if (id === 'doubao-cli') {

@@ -116,7 +116,9 @@ export class ModelBar {
     model.setAttribute('aria-haspopup', 'true');
     model.setAttribute('aria-expanded', String(this.open === 'model'));
     model.createSpan({ cls: 'tangrow-ai-model-caret', text: '▾', attr: { 'aria-hidden': 'true' } });
-    const levels = effortChoices(limits);
+    // The thinking level belongs to the model shown; while the conversation's own model is missing there is none to
+    // adjust, and changing it would save the substitute as this conversation's model.
+    const levels = missing ? [] : effortChoices(limits);
     if (!levels.length && this.open === 'effort') this.open = null;
     if (levels.length) {
       const current = choice.effort ?? limits.defaultEffort ?? null;

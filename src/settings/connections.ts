@@ -79,8 +79,10 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   let dirty = false;
   let controller: AbortController | null = null;
   let checking = 0;
-  /** Test results stay visible across redraws until the connection changes. */
+  /** Test results stay visible across redraws until the connection changes; a running test is kept per connection. */
   const results = new Map<string, { state: string; text: string }>();
+  const tests = new Map<string, AbortController>();
+  context.pending.push(() => { for (const test of tests.values()) test.abort(); });
 
   const presentError = (error: unknown) => new Notice(plugin.error(error));
   const button = (parent: HTMLElement, label: string, run: () => Promise<void>, cls = ''): HTMLButtonElement => {
@@ -167,20 +169,24 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const result = row.createSpan({ cls: 'tangrow-ai-test', attr: { role: 'status', 'aria-live': 'polite' } });
     const last = results.get(id);
     if (last) { result.dataset.state = last.state; result.textContent = last.text; }
-    const show = (state: string, text: string) => { results.set(id, { state, text }); result.dataset.state = state; result.textContent = text; };
-    let test: AbortController | null = null;
     const run = button(row, 'Test connection', async () => {
-      test = new AbortController();
-      show('running', t('Testing…'));
+      if (tests.has(id)) return;
+      const test = new AbortController();
+      tests.set(id, test);
+      results.set(id, { state: 'running', text: t('Testing…') });
+      draw();
       try {
         const outcome = await plugin.testAiConnection(test.signal, id);
-        show('ok', t('✓ Connected · {models} · {seconds}s', { models: outcome.models.map((model) => model || t('default model')).join(', '), seconds: (outcome.ms / 1000).toFixed(1) }));
-      } catch (failure) { show('error', `✕ ${plugin.error(failure)}`); }
-      finally { test = null; }
+        results.set(id, { state: 'ok', text: t('✓ Connected · {models} · {seconds}s', { models: outcome.models.map((model) => model || t('default model')).join(', '), seconds: (outcome.ms / 1000).toFixed(1) }) });
+      } catch (failure) {
+        if (test.signal.aborted) return;
+        results.set(id, { state: 'error', text: `✕ ${plugin.error(failure)}` });
+      } finally { tests.delete(id); }
+      // The row may have been drawn again meanwhile; the result goes to the row shown now.
+      refresh(true);
     });
     row.insertBefore(run, result);
-    run.disabled = (entry.state ?? 'ready') !== 'ready';
-    context.pending.push(() => test?.abort());
+    run.disabled = (entry.state ?? 'ready') !== 'ready' || tests.has(id);
     row.createSpan({ cls: 'tangrow-ai-conn-spacer' });
     if (!entry.isDefault) {
       const make = button(row, 'Set as default', async () => {
@@ -365,7 +371,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   function signature(): string {
     return JSON.stringify([plugin.connectionList(), plugin.settings.aiCustomBaseUrl, plugin.settings.aiModelWindows, plugin.settings.aiEnabled,
       plugin.agentKit ? plugin.localAgentIds.map((id) => plugin.agentDetails(id) ?? null) : null,
-      plugin.agentKit && plugin.localAgentIds.includes('workbuddy') ? plugin.agentKit.workBuddyRoute(plugin.app) : null]);
+      plugin.agentKit && plugin.localAgentIds.includes('workbuddy') ? plugin.workBuddyRoute() : null]);
   }
 
   function draw(): void {
