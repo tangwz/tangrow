@@ -110,6 +110,22 @@ test('cancelling or closing the send preview never sends', async () => {
   assert.deepEqual(await dismissed, { send: false });
 });
 
+test('stopping the run closes an open send preview without sending', async () => {
+  const controller = new AbortController();
+  const stopped = new SendPreviewModal({} as never, PREVIEW, 'Kimi', 'en').ask(controller.signal);
+  const modal = lastModal();
+  assert.equal(modal.isOpen, true);
+  controller.abort();
+  assert.deepEqual(await stopped, { send: false });
+  assert.equal(modal.isOpen, false, 'the stopped run leaves no dialog behind');
+
+  const already = new AbortController();
+  already.abort();
+  const before = lastModal();
+  assert.deepEqual(await new SendPreviewModal({} as never, PREVIEW, 'Kimi', 'en').ask(already.signal), { send: false });
+  assert.equal(lastModal(), before, 'a run stopped before its preview opens shows none');
+});
+
 test('Wiki previews distinguish titles and link-only paths from write targets', async () => {
   const answer = new SendPreviewModal({} as never, {
     ...PREVIEW,

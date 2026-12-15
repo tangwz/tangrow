@@ -1261,7 +1261,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     try {
       selection = await confirmContext({
         select: (omit) => run.select({ loader: new ContextLoader(this.engineHost), index: this.knowledge.ready(), exclusions: this.engineExclusions(), omit }),
-        preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(),
+        preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(options.signal),
         trusted: this.settings.engineTrustedRuns,
         previewed: this.settings.enginePreviewedTasks.includes(taskId),
         markPreviewed: () => this.markTaskPreviewed(taskId)

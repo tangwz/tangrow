@@ -1120,11 +1120,17 @@ export class AiPanel {
   startConversation(sources: ChatSource[]): void {
     const previous = this.session;
     const carried = this.blank(previous) ? this.draft : '';
+    // A question set aside for a no-text task moves along with the draft that holds the command.
+    const held = this.blank(previous) ? this.heldBy.get(previous.id) : undefined;
     const session = this.sessions.create(sources);
     this.mine.add(session.id);
     if (carried) {
       this.drafts.set(session.id, carried);
       this.drafts.delete(previous.id);
+    }
+    if (held !== undefined) {
+      this.heldBy.set(session.id, held);
+      this.heldBy.delete(previous.id);
     }
     this.openSession(session);
     this.composer?.input.focus();
