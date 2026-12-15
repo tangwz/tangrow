@@ -2789,3 +2789,36 @@ test('a conversation turn goes to its own model with its level and the model\'s 
   await plugin.setModelWindow('anthropic', 'claude-test', null);
   assert.deepEqual(plugin.settings.aiModelWindows, {});
 });
+
+test('a conversation whose own model is no longer set up is not moved to another one unasked', async () => {
+  const connections = [
+    { id: 'deepseek', label: 'DeepSeek', agent: false, models: ['deepseek-v4-pro', 'deepseek-flash'] },
+    { id: 'kimi', label: 'Kimi', agent: false, models: ['kimi-k3.1-pro'] }
+  ];
+  const { host, calls } = panelHost({ connections });
+  const { root, panel } = mountPanel(host);
+  try {
+    await click(root, 'deepseek-v4-pro');
+    await click(root, 'Kimi');
+    await click(root, 'kimi-k3.1-pro');
+    // Its key is removed in AI settings.
+    connections.pop();
+    panel.refresh();
+    const button = byLabel(root, 'kimi-k3.1-pro');
+    assert.ok(button, 'the toolbar names the conversation\'s own model');
+    assert.equal(button.getAttribute('data-state'), 'missing');
+    const input = root.querySelectorAll('textarea')[0]!;
+    input.value = 'Hi';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 0, 'nothing is sent to a substitute');
+    assert.equal(input.value, 'Hi');
+    assert.ok(texts(root).includes('The model of this conversation is no longer set up. Choose a model to continue.'));
+    await click(root, 'kimi-k3.1-pro');
+    await click(root, 'DeepSeek');
+    await click(root, 'deepseek-flash');
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 1, 'a picked model sends');
+  } finally { panel.destroy(); }
+});

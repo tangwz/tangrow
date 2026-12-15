@@ -95,5 +95,6 @@
   "Context {percent}%: {detail}": "上下文 {percent}%：{detail}",
   "Near the limit. Consider a new conversation or removing a source.": "接近上限，建议另开会话或移除来源。",
   "This turn is longer than the model's context window. Remove a source or start a new conversation.": "本轮内容超过模型的上下文窗口。请移除来源或另开会话。",
-  "This connection is not available here. Choose another model.": "此连接在这里不可用，请换一个模型。"
+  "This connection is not available here. Choose another model.": "此连接在这里不可用，请换一个模型。",
+  "The model of this conversation is no longer set up. Choose a model to continue.": "此会话的模型已不可用，请选择一个模型后继续。"
 }

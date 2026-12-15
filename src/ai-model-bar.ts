@@ -4,7 +4,7 @@
 
 import type { ChatSession, ChatSessions } from './chat-sessions';
 import { estimateChatTurn, scopeKey } from './engine/chat';
-import { contextUsage, effortChoices, type ContextUsage, type EffortLevel, type ModelChoice, type ModelLimits } from './engine/providers/models';
+import { contextUsage, effortChoices, sameChoice, type ContextUsage, type EffortLevel, type ModelChoice, type ModelLimits } from './engine/providers/models';
 import type { SidebarHost } from './types';
 import type { SidebarUI } from './ui';
 
@@ -38,6 +38,8 @@ export class ModelBar {
   /** The sources' estimate for the sources and notes it was read for; recomputed when they change. */
   private sources: { key: string; tokens: number | null; pending: boolean } | null = null;
   private disposed = false;
+  /** The control to focus after the next drawing (a popover opened or closed); else the focused one keeps focus. */
+  private focusNext: string | null = null;
 
   constructor(private readonly deps: ModelBarDeps, private readonly bar: HTMLElement, private readonly popover: HTMLElement, private readonly hint: HTMLElement) {}
 
@@ -55,6 +57,7 @@ export class ModelBar {
   /** Closes an open popover; false when none was open (Escape then does what it did before). */
   close(): boolean {
     if (!this.open) return false;
+    this.focusNext = this.open;
     this.open = null;
     this.render();
     return true;
@@ -64,6 +67,25 @@ export class ModelBar {
 
   /** Draws the toolbar, the open popover and the context hint for the open conversation. */
   render(): void {
+    // Drawing replaces every control: the focused one (or the one asked for) is focused again afterwards, so the
+    // keyboard keeps its place, e.g. arrow keys go on moving the thinking slider.
+    const want = this.focusNext ?? this.focusedKey();
+    this.focusNext = null;
+    this.draw();
+    if (want) this.focus(want);
+  }
+
+  private focusedKey(): string | null {
+    const active = this.bar.ownerDocument?.activeElement;
+    return active && (this.bar.contains(active) || this.popover.contains(active)) ? active.getAttribute('data-focus') : null;
+  }
+
+  private focus(key: string): void {
+    const all = [...Array.from(this.bar.querySelectorAll<HTMLElement>('[data-focus]')), ...Array.from(this.popover.querySelectorAll<HTMLElement>('[data-focus]'))];
+    (all.find((element) => element.getAttribute('data-focus') === key) ?? all.find((element) => element.getAttribute('data-focus')?.startsWith(`${key}:`)))?.focus();
+  }
+
+  private draw(): void {
     const { bar, popover } = this;
     bar.empty();
     popover.empty();
@@ -81,9 +103,15 @@ export class ModelBar {
     }
     const connection = host.chatConnections().find((entry) => entry.id === choice.connection);
     const limits = this.limits(choice);
-    const model = this.deps.ui.userButton(bar, choice.model || this.t('default model'), () => this.toggle('model'), {
-      level: 'text', icon: connection?.agent ? 'terminal' : 'cloud', cls: 'tangrow-ai-model-button', title: host.chatServiceLabel(choice) ?? ''
+    // The conversation's own model is no longer set up: it is named, marked, and nothing is sent until one is picked.
+    const saved = this.deps.session().choice();
+    const missing = saved && !sameChoice(saved, choice) ? saved : null;
+    const model = this.deps.ui.userButton(bar, (missing ?? choice).model || this.t('default model'), () => this.toggle('model'), {
+      level: 'text', icon: missing ? 'alert-triangle' : connection?.agent ? 'terminal' : 'cloud', cls: 'tangrow-ai-model-button',
+      title: missing ? this.t('The model of this conversation is no longer set up. Choose a model to continue.') : host.chatServiceLabel(choice) ?? ''
     });
+    if (missing) model.setAttribute('data-state', 'missing');
+    model.setAttribute('data-focus', 'model');
     model.setAttribute('aria-haspopup', 'true');
     model.setAttribute('aria-expanded', String(this.open === 'model'));
     model.createSpan({ cls: 'tangrow-ai-model-caret', text: '▾', attr: { 'aria-hidden': 'true' } });
@@ -94,6 +122,7 @@ export class ModelBar {
       const label = this.t('Thinking {level}', { level: current ? this.t(EFFORT_LABELS[current]) : this.t('default') });
       const effort = this.deps.ui.userButton(bar, label, () => this.toggle('effort'), { level: 'text', cls: 'tangrow-ai-effort-button', title: this.t('Thinking level') });
       effort.setAttribute('aria-haspopup', 'true');
+      effort.setAttribute('data-focus', 'effort');
       effort.setAttribute('aria-expanded', String(this.open === 'effort'));
     }
     const usage = bar.createSpan({ cls: 'tangrow-ai-context', attr: { role: 'img' } });
@@ -105,6 +134,8 @@ export class ModelBar {
 
   private toggle(which: 'model' | 'effort'): void {
     this.open = this.open === which ? null : which;
+    // Opening moves into the popover (the current model, or the slider); closing returns to the button.
+    this.focusNext = this.open === 'model' ? 'pick:current' : this.open === 'effort' ? 'slider' : which;
     this.browsing = null;
     this.render();
   }
@@ -117,8 +148,9 @@ export class ModelBar {
     const box = this.popover.createDiv({ cls: 'tangrow-ai-picker', attr: { role: 'group', 'aria-label': this.t('Choose a model') } });
     const left = box.createDiv({ cls: 'tangrow-ai-picker-connections', attr: { role: 'listbox', 'aria-label': this.t('Connections') } });
     for (const entry of connections) {
-      const button = this.deps.ui.userButton(left, entry.label, () => { this.browsing = entry.id; this.render(); },
+      const button = this.deps.ui.userButton(left, entry.label, () => { this.browsing = entry.id; this.focusNext = `connection:${entry.id}`; this.render(); },
         { level: 'text', icon: entry.agent ? 'terminal' : 'cloud', cls: 'tangrow-ai-picker-item' });
+      button.setAttribute('data-focus', `connection:${entry.id}`);
       button.setAttribute('role', 'option');
       button.setAttribute('aria-selected', String(entry.id === browsing?.id));
     }
@@ -127,6 +159,7 @@ export class ModelBar {
       const current = browsing!.id === choice.connection && model === choice.model;
       const button = this.deps.ui.userButton(right, model || this.t('default model'), () => this.pick(browsing!.id, model),
         { level: 'text', icon: current ? 'check' : 'dot', cls: 'tangrow-ai-picker-item' });
+      button.setAttribute('data-focus', current ? 'pick:current' : `pick:${model}`);
       button.setAttribute('role', 'option');
       button.setAttribute('aria-selected', String(current));
     }
@@ -139,6 +172,7 @@ export class ModelBar {
     const levels = effortChoices(this.deps.host.chatModelLimits(connection, model));
     const effort = previous?.effort && levels.includes(previous.effort) ? previous.effort : null;
     this.open = null;
+    this.focusNext = 'model';
     this.deps.sessions.choose(this.deps.session(), { connection, model, effort });
     this.deps.changed();
   }
@@ -152,6 +186,7 @@ export class ModelBar {
     const slider = row.createEl('input', { type: 'range', attr: { min: '0', max: String(levels.length - 1), step: '1', 'aria-label': this.t('Thinking level') } });
     const index = current ? levels.indexOf(current) : -1;
     slider.value = String(index >= 0 ? index : Math.floor((levels.length - 1) / 2));
+    slider.setAttribute('data-focus', 'slider');
     const name = row.createSpan({ cls: 'tangrow-ai-effort-name', text: current ? this.t(EFFORT_LABELS[current]) : this.t('default') });
     slider.setAttribute('aria-valuetext', name.textContent ?? '');
     slider.addEventListener('input', () => {
@@ -164,7 +199,8 @@ export class ModelBar {
     });
     const scale = box.createDiv({ cls: 'tangrow-ai-effort-scale', attr: { 'aria-hidden': 'true' } });
     for (const level of levels) scale.createSpan({ text: this.t(EFFORT_LABELS[level]) });
-    const reset = this.deps.ui.button(box, 'Restore default', () => this.deps.sessions.choose(this.deps.session(), { ...choice, effort: null }), { level: 'text', cls: 'tangrow-ai-effort-reset' });
+    const reset = this.deps.ui.button(box, 'Restore default', () => { this.focusNext = 'slider'; this.deps.sessions.choose(this.deps.session(), { ...choice, effort: null }); }, { level: 'text', cls: 'tangrow-ai-effort-reset' });
+    reset.setAttribute('data-focus', 'reset');
     reset.disabled = choice.effort === null;
   }
 

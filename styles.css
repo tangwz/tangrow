@@ -1093,6 +1093,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-model-bar .tangrow-icon svg { width: 12px; height: 12px; }
 .tangrow-ai-model-caret { flex: 0 0 auto; color: var(--text-faint); }
 .tangrow-ai-model-bar .tangrow-ai-model-button[data-state="off"] { color: var(--text-accent); }
+.tangrow-ai-model-bar .tangrow-ai-model-button[data-state="missing"] { color: var(--text-warning); }
 .tangrow-ai-effort-button::before, .tangrow-ai-context::before { content: "·"; margin-inline-end: 2px; color: var(--text-faint); }
 .tangrow-ai-context { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; padding: 0 2px; font-size: var(--font-ui-smaller); color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tangrow-ai-context svg { flex: 0 0 auto; }

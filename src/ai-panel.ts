@@ -1209,9 +1209,12 @@ export class AiPanel {
     try { usage = await this.modelBar?.check(); } finally { this.sending = false; }
     if (usage?.level === 'over') { composer.error.textContent = this.t(CHAT_TOO_LONG); return; }
     if (this.sessions.inFlight || this.session !== session || composer.input.value.trim() !== question) return;
-    // The model shown is the one used, and the conversation keeps it (docs/AI-WORKSPACE.md 4.6).
+    // The model shown is the one used, and the conversation keeps it (docs/AI-WORKSPACE.md 4.6). A conversation whose
+    // own model is no longer set up never moves to another one unasked: the user picks the replacement.
     const choice = this.modelBar?.choice();
-    if (choice && !sameChoice(choice, session.choice())) Object.assign(session, { connection: choice.connection, model: choice.model, effort: choice.effort });
+    const saved = session.choice();
+    if (saved && choice && !sameChoice(choice, saved)) { composer.error.textContent = this.t('The model of this conversation is no longer set up. Choose a model to continue.'); return; }
+    if (choice && !saved) Object.assign(session, { connection: choice.connection, model: choice.model, effort: choice.effort });
     this.history.push(question);
     const submitted = composer.input.value;
     if (this.draft === submitted) this.draft = '';
