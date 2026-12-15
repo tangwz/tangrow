@@ -108,7 +108,7 @@ export class Conversation {
     return [...new Set([
       ...this.sources.map((source) => source.path),
       ...this.turns.flatMap((turn) => (turn.sent ?? []).map((source) => source.path)),
-      ...this.runs.flatMap((run) => run.path !== null ? [run.path] : [])
+      ...this.runs.flatMap((run) => [...(run.path !== null ? [run.path] : []), ...(run.sent ?? [])])
     ])];
   }
 

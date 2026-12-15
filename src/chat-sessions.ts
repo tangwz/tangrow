@@ -545,7 +545,13 @@ export class ChatSessions {
         run.state = 'proposal';
         run.proposalId = outcome.proposalId;
         const read = this.deps.runResult?.(outcome.proposalId);
-        if (read) { run.result = read.result; run.sent = read.sent; }
+        if (read) {
+          run.result = read.result;
+          run.sent = read.sent;
+          // The result is history from now on and may draw on notes this conversation never previewed for its own
+          // connection: the next turn shows the send preview again (docs/AI-WORKSPACE.md 4.4).
+          session.approval = null;
+        }
         this.syncRun(run);
       } else run.state = outcome.state === 'proposal' ? 'empty' : outcome.state;
       if (spec.followUpOf && spec.path && run.state !== 'cancelled') await this.deps.takeFollowUp?.(spec.followUpOf, spec.path)?.catch(() => null);

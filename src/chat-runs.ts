@@ -141,7 +141,9 @@ export function nextOutcome(previous: RunOutcome | undefined, view: RunRecordVie
   }
   const dismissed = view.open ? false
     : previous ? previous.dismissed || (previous.open && !added) : !sets.length;
-  return { open: view.open, expired: view.open && view.expired, dismissed, sets };
+  // A proposal that expired and was then cleaned out of the records stays expired, not dismissed.
+  const expired = view.open ? view.expired : !!previous?.expired && !added;
+  return { open: view.open, expired, dismissed: dismissed && !expired, sets };
 }
 
 export function sameOutcome(a: RunOutcome | undefined, b: RunOutcome): boolean {

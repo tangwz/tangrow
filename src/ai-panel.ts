@@ -743,9 +743,8 @@ export class AiPanel {
    * Runs a task as a block of the open conversation (docs/AI-WORKSPACE.md 3.6). An empty conversation is named
    * "Task · object" and anchored on the object; sorting the whole inbox names how many items it covers.
    */
-  private async start(task: string, target: RunTarget, extra: { capture?: string; followUpOf?: string } = {}): Promise<void> {
+  private async start(task: string, target: RunTarget, extra: { capture?: string; followUpOf?: string } = {}, session: ChatSession = this.session): Promise<void> {
     if (this.busy()) return;
-    const session = this.session;
     const label = this.runLabel(task, target);
     const spec: RunSpec = {
       task, path: target.path, name: target.name, title: target.name ? `${label} · ${target.name}` : label, anchor: target.anchor ?? null,
@@ -1307,6 +1306,8 @@ export class AiPanel {
     let target = state.target;
     let capture: string | undefined;
     const submitted = composer.input.value;
+    // The run joins the conversation it was typed in, even if another one is opened while the capture is saved.
+    const session = this.session;
     this.sending = true;
     this.syncComposer();
     try {
@@ -1317,9 +1318,9 @@ export class AiPanel {
       this.history.push(raw);
       // Typing that continued while the capture was saved is not part of it, so it stays in the composer. The panel
       // may have been remounted meanwhile, so the kept draft and the current field are both checked.
-      if (this.draft === submitted) this.draft = '';
+      if (this.drafts.get(session.id) === submitted) this.drafts.delete(session.id);
       const current = this.composer?.input ?? composer.input;
-      if (current.value === submitted) current.value = '';
+      if (this.sessionId === session.id && current.value === submitted) current.value = '';
       this.picked = null;
       this.dismissed = null;
     } catch (error) {
@@ -1329,7 +1330,7 @@ export class AiPanel {
       this.sending = false;
       this.syncComposer();
     }
-    await this.start(task, target, capture && task !== 'daily-review' ? { capture } : {});
+    await this.start(task, target, capture && task !== 'daily-review' ? { capture } : {}, session);
   }
 
   // Conversation (docs/AI-WORKSPACE.md 4) -----------------------------------------------------------------------

@@ -3087,3 +3087,27 @@ test('organizing from outside the panel opens the review and starts no conversat
   assert.equal(plugin.engine.pendingCount(), 1, 'the proposal counts as waiting for confirmation');
   assert.equal(plugin.chatSessions.list().length, 0, 'no conversation is created');
 });
+
+test('a /file run stays in the conversation it was typed in, and a run result needs a new send preview', async () => {
+  const { host } = panelHost();
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = () => new Promise<string>((resolve) => { finish = resolve; });
+  const { root, panel } = mountPanel(host);
+  await ask(root, 'First question');
+  const [origin] = host.chatSessions.list();
+  assert.ok(origin);
+  origin.approval = { scope: origin.scope, connection: 'c', service: 'Svc', suspicious: [] };
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await click(root, 'New conversation');
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.equal(origin.runs.length, 1, 'the run joined the conversation it was typed in');
+  assert.equal(host.chatSessions.list().filter((session) => session.runs.length).length, 1);
+  assert.equal(origin.approval, null, 'the result is history now, so the next turn is previewed again');
+  assert.ok(origin.involves('00-Inbox/Idea.md'), 'notes the run sent are found with the conversation');
+  panel.destroy();
+});

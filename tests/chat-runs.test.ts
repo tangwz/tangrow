@@ -68,3 +68,10 @@ test('a run result becomes an earlier turn, so a follow-up question sees it', ()
   assert.ok(history.answer.includes('add-task · P.md · Plant (Garden.)'));
   assert.equal(runHistory(run({ state: 'stopped' }), labels), null);
 });
+
+test('a proposal that expired and was then cleaned out of the records stays expired', () => {
+  const expired = nextOutcome(undefined, { open: true, expired: true, sets: [] });
+  const pruned = nextOutcome(expired, { open: false, expired: false, sets: [] });
+  assert.equal(pruned.expired, true);
+  assert.equal(pruned.dismissed, false);
+});
