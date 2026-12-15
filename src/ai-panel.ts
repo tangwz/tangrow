@@ -1153,8 +1153,8 @@ export class AiPanel {
     if (command) {
       // Every organizing task, filtered by command or task name in either language (docs/AI-WORKSPACE.md 3.3).
       this.menu = { kind: 'command', items: filterCommands(command[1]!, this.host.organizeTasks()), index: 0 };
-    } else if (mention && state?.kind === 'command') {
-      // After a `/task`, @ picks what it works on.
+    } else if (mention && state?.kind === 'command' && /^\/\S+\s+@[^\s@]*$/u.test(before)) {
+      // Right after a `/task`, @ picks what it works on; an @ later in the task's text is just text.
       const kind = commandAction(state.command.task)?.target;
       const items = kind && kind !== 'none' ? this.targetCandidates(kind, mention[2]!, 8) : [];
       this.menu = items.length ? { kind: 'target', items, index: 0, start: before.length - mention[2]!.length - 1 } : null;

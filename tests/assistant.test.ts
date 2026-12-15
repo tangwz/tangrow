@@ -3373,3 +3373,20 @@ test('removing the default project from /brief with a member note open leaves th
   assert.ok(!byLabel(root, 'Remove Garden'), 'the project does not come straight back');
   panel.destroy();
 });
+
+test('an @ inside the text of a /task is kept as text; right after the command it picks the object', async () => {
+  const { host, calls } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Ask @Ret';
+  input.dispatchEvent(new Event('input'));
+  assert.ok(!root.byClass('tangrow-ai-menu').some((menu) => !menu.hidden && menu.children.length), 'no picker for an @ in the text');
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'capture'), ['capture', 'Ask @Ret']);
+  input.value = '/distill @Ret';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.ok(byLabel(root, 'Remove Retry'), 'right after the command, @ picks the object');
+  panel.destroy();
+});
