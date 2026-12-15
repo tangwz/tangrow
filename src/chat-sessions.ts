@@ -557,7 +557,8 @@ export class ChatSessions {
         }
         this.syncRun(run);
       } else run.state = outcome.state === 'proposal' ? 'empty' : outcome.state;
-      if (spec.followUpOf && spec.path && run.state !== 'cancelled') await this.deps.takeFollowUp?.(spec.followUpOf, spec.path)?.catch(() => null);
+      // Only a run that finished uses up the suggestion; a stopped or cancelled one leaves it to try again.
+      if (spec.followUpOf && spec.path && (run.state === 'proposal' || run.state === 'empty')) await this.deps.takeFollowUp?.(spec.followUpOf, spec.path)?.catch(() => null);
     } catch (error) {
       run.ended = this.now();
       run.state = run.controller.signal.aborted ? 'stopped' : 'error';

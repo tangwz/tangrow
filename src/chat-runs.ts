@@ -28,6 +28,8 @@ export interface RunResult {
   changes: RunChangeLine[];
   /** A read-only result (docs/AI-ENGINE.md 8.6). */
   report?: RunReport;
+  /** Suggested next steps (a task on a note, and why), kept after the proposal leaves the records. */
+  followUps?: Array<{ task: string; path: string; reason?: string }>;
 }
 
 /** One change set applied from the proposal, as the run records last showed it. */
@@ -114,7 +116,8 @@ export function runResult(stored: StoredProposal): RunResult {
       const detail = changeDetail(change);
       return { id: change.id, kind: change.kind, target: change.target, ...(detail ? { detail } : {}), ...(change.reason ? { reason: change.reason } : {}) };
     }),
-    ...(stored.report ? { report: structuredClone(stored.report) } : {})
+    ...(stored.report ? { report: structuredClone(stored.report) } : {}),
+    ...(stored.followUps?.length ? { followUps: stored.followUps.map((next) => ({ task: next.task, path: next.path, ...(next.reason ? { reason: next.reason } : {}) })) } : {})
   };
 }
 
@@ -178,6 +181,9 @@ export function runHistory(run: ChatRun, labels: RunTextLabels): { question: str
   for (const change of result.changes) {
     lines.push(`- ${labels.change(change.kind)} · ${change.target}${change.detail ? ` · ${change.detail}` : ''}${change.reason ? ` (${change.reason})` : ''}`);
   }
+  for (const next of result.followUps ?? []) {
+    lines.push(`- ${labels.t('Next: {task} · {name}', { task: labels.task(next.task), name: next.path })}${next.reason ? ` (${next.reason})` : ''}`);
+  }
   const outcome = run.outcome;
   if (outcome && !result.report) {
     const done = outcome.sets.filter((set) => !set.undone).reduce((sum, set) => sum + set.done, 0);
@@ -211,7 +217,15 @@ function readResult(value: unknown): RunResult | null {
   }
   const report = value.report === undefined ? undefined : readRunReport(value.report);
   if (report === null) return null;
-  return { created: value.created, modified: value.modified, changes, ...(report ? { report } : {}) };
+  const followUps: NonNullable<RunResult['followUps']> = [];
+  if (value.followUps !== undefined) {
+    if (!Array.isArray(value.followUps)) return null;
+    for (const next of value.followUps) {
+      if (!isRecord(next) || !isString(next.task) || !isString(next.path) || !optional(next.reason, isString)) return null;
+      followUps.push({ task: next.task, path: next.path, ...(isString(next.reason) ? { reason: next.reason } : {}) });
+    }
+  }
+  return { created: value.created, modified: value.modified, changes, ...(report ? { report } : {}), ...(followUps.length ? { followUps } : {}) };
 }
 
 function readOutcome(value: unknown): RunOutcome | null {

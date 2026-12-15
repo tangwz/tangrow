@@ -572,7 +572,7 @@ export class AiPanel {
     if (run.passage && !run.focus?.focus) return;
     const actions = block.createDiv({ cls: 'tangrow-ai-proposal-actions' });
     this.ui.button(actions, 'Retry', () => {
-      void this.start(run.task, { path: run.path, name: run.name, ...(run.focus ? { focus: run.focus } : {}) }, { ...(run.capture ? { capture: run.capture } : {}) });
+      void this.start(run.task, { path: run.path, name: run.name, ...(run.focus ? { focus: run.focus } : {}) }, { ...(run.capture ? { capture: run.capture } : {}), ...(run.followUpOf ? { followUpOf: run.followUpOf } : {}) });
     }, { level: 'text', icon: 'rotate-ccw', disabled: this.busy() || !this.host.aiReady() });
   }
 

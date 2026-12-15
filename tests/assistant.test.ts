@@ -3195,3 +3195,21 @@ test('a task object picked with @ stays with its conversation\'s draft', async (
   assert.ok(byLabel(root, 'Remove Retry'), 'coming back, the picked note is still the object');
   panel.destroy();
 });
+
+test('stopping a suggested next step leaves the suggestion, and only a finished run uses it up', async () => {
+  const { host, setOrganize } = panelHost();
+  const taken: string[] = [];
+  host.engine.takeFollowUp = async (id: string) => { taken.push(id); return null; };
+  setOrganize((_task, _path, options) => new Promise((resolve) => {
+    options.signal?.addEventListener('abort', () => resolve({ state: 'cancelled', proposalId: null }));
+  }));
+  const session = host.chatSessions.create();
+  const pending = host.chatSessions.runTask(session, { task: 'distill-cards', path: '00-Inbox/Idea.md', name: 'Idea', title: 'Distill', followUpOf: 'p0' });
+  await flush();
+  host.chatSessions.stopRun(host.chatSessions.busy!.run!);
+  assert.equal((await pending)?.state, 'stopped');
+  assert.deepEqual(taken, [], 'the suggestion is still there to try again');
+  setOrganize(async () => ({ state: 'empty', proposalId: null }));
+  await host.chatSessions.runTask(session, { task: 'distill-cards', path: '00-Inbox/Idea.md', name: 'Idea', title: 'Distill', followUpOf: 'p0' });
+  assert.deepEqual(taken, ['p0']);
+});

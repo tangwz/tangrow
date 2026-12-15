@@ -94,3 +94,11 @@ test('a saved result follows renamed notes, so its links open them where they ar
   assert.deepEqual(result.report!.sections[0]!.items[0]!.notes, ['Life/Tasks.md']);
   assert.deepEqual(session.runs[0]!.sent, ['Life/Tasks.md']);
 });
+
+test('suggested next steps stay with the result and are part of what a follow-up question sees', () => {
+  const labels = { task: (task: string) => task, change: (kind: string) => kind, section: (id: string) => id, t };
+  const result = { created: 0, modified: 0, changes: [], followUps: [{ task: 'distill-cards', path: '00-Inbox/Idea.md', reason: 'It holds two ideas.' }] };
+  const stored = storedRun(run({ result } as Partial<ChatRun>));
+  assert.deepEqual(readStoredRun(JSON.parse(JSON.stringify(stored)))?.result?.followUps, result.followUps);
+  assert.ok(runHistory(run({ result } as Partial<ChatRun>), labels)!.answer.includes('Next: distill-cards · 00-Inbox/Idea.md (It holds two ideas.)'));
+});
