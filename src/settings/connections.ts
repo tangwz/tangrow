@@ -123,23 +123,31 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       }
       select.createEl('option', { text: t('Custom…'), attr: { value: CUSTOM } });
       const custom = line.createDiv({ cls: 'tangrow-settings-model-custom' });
-      const input = custom.createEl('input', { type: 'text', attr: { 'aria-label': t('Custom model ID') } });
+      const draft = `model:${id}:${tier}`;
+      const input = custom.createEl('input', { type: 'text', attr: { 'aria-label': t('Custom model ID'), 'data-focus': draft } });
       if (preset.modelExample) input.placeholder = preset.modelExample;
+      keepDraft(input, draft);
       const current = plugin.connectionModel(id, tier);
-      select.value = preset.models.includes(current) ? current : CUSTOM;
+      // A custom ID being typed (or "Custom…" just chosen) outlives a redraw until it is saved or a listed model is picked.
+      const typed = drafts.get(draft);
+      select.value = typed !== undefined || !preset.models.includes(current) ? CUSTOM : current;
       custom.hidden = select.value !== CUSTOM;
-      if (!custom.hidden) input.value = current;
+      if (!custom.hidden) input.value = typed ?? current;
       const save = async (value: string) => {
         if (!context.canEdit()) return;
         select.disabled = input.disabled = true;
-        try { if (value.trim() !== plugin.connectionModel(id, tier)) { await plugin.setConnectionModel(id, tier, value); forget(id); refresh(true); } }
+        try {
+          if (value.trim() !== plugin.connectionModel(id, tier)) { await plugin.setConnectionModel(id, tier, value); forget(id); }
+          drafts.delete(draft);
+          refresh(true);
+        }
         catch (error) { presentError(error); }
         finally { select.disabled = input.disabled = false; }
       };
       select.onchange = async () => {
         custom.hidden = select.value !== CUSTOM;
         if (custom.hidden) await save(select.value);
-        else input.focus();
+        else { drafts.set(draft, input.value); input.focus(); }
       };
       button(custom, 'Save model', () => save(input.value));
     }

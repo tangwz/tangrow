@@ -1712,10 +1712,16 @@ test('an expanded API service saves its key, edits both organizing models, tests
   await selects[1]!.onchange?.();
   const custom = list.rowOf('gemini')!.descendants().filter((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === 'Custom model ID')[1]!;
   custom.value = 'gemini-next';
+  custom.dispatchEvent(new Event('input'));
   custom.focus();
   (plugin as unknown as { notify(): void }).notify();
   assert.equal(custom.value, 'gemini-next');
-  await custom.parentElement!.descendants().find((el) => el.textContent === 'Save model')!.onclick?.();
+  // A redraw for something else (another connection opened) keeps it too.
+  root.ownerDocument.activeElement = null;
+  await list.find('Add connection')!.parentElement!.onclick?.();
+  await root.descendants().find((el) => el.getAttribute('data-focus') === 'sheet-close')!.onclick?.();
+  assert.equal(list.rowOf('gemini')!.descendants().find((el) => el.getAttribute('data-focus') === 'model:gemini:strong')!.value, 'gemini-next');
+  await list.rowOf('gemini')!.descendants().find((el) => el.getAttribute('data-focus') === 'model:gemini:strong')!.parentElement!.descendants().find((el) => el.textContent === 'Save model')!.onclick?.();
   assert.equal(plugin.connectionModel('gemini', 'strong'), 'gemini-next');
   assert.equal(plugin.settings.aiProvider, 'anthropic', 'models of another connection change without switching the default');
   root.ownerDocument.activeElement = null;
