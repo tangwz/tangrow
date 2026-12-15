@@ -1200,7 +1200,8 @@ export class AiPanel {
       const rest = input.value.replace(/^\/\S*\s*/u, '');
       // A task that takes no text sets the typed text aside instead of refusing to run with it.
       const hold = !TEXT_TASKS.has(entry.task) && rest.trim() ? rest : null;
-      if (hold !== null) this.heldBy.set(this.session.id, hold); else this.heldBy.delete(this.session.id);
+      // Text set aside earlier stays set aside when the user switches to another task.
+      if (hold !== null) this.heldBy.set(this.session.id, hold);
       input.value = `/${this.commandName(entry)} ${hold === null ? rest : ''}`;
       this.draft = input.value;
       this.picked = null;

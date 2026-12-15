@@ -3351,6 +3351,11 @@ test('choosing a task that takes no text sets the typed question aside and gives
   input.dispatchEvent(keyEvent('ArrowDown'));
   input.dispatchEvent(keyEvent('Enter'));
   assert.equal(input.value, '/tasks ', 'the question is not made the task\'s text');
+  // Switching to another task keeps the question set aside.
+  await click(root, 'Open the task menu');
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/tasks ');
   input.dispatchEvent(keyEvent('Enter'));
   await flush(); await flush();
   assert.deepEqual(calls.find((call) => call[0] === 'organize'), ['organize', 'task-review', null]);
