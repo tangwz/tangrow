@@ -110,10 +110,16 @@ export class AiPanel {
   /** Evidence lists the user opened, per conversation, so they stay open when the feed is drawn again. */
   private readonly openEvidence = new Map<string, Set<string>>();
   private readonly turnElapsed = new Map<number, HTMLElement>();
-  /** The object picked for a `/` task (with @ or the picker); otherwise the task uses what is open. */
-  private picked: { task: string; target: RunTarget } | null = null;
-  /** A default object the user removed from a `/` task: the inbox is sorted instead, or another one is picked. */
-  private dismissed: { task: string; path: string | null } | null = null;
+  /**
+   * Per conversation, kept with its draft: the object picked for a `/` task (with @ or the picker), and a default
+   * object the user removed from one (the inbox is sorted instead, or another one is picked).
+   */
+  private readonly pickedBy = new Map<string, { task: string; target: RunTarget }>();
+  private readonly dismissedBy = new Map<string, { task: string; path: string | null }>();
+  private get picked(): { task: string; target: RunTarget } | null { return this.pickedBy.get(this.session.id) ?? null; }
+  private set picked(value: { task: string; target: RunTarget } | null) { if (value) this.pickedBy.set(this.session.id, value); else this.pickedBy.delete(this.session.id); }
+  private get dismissed(): { task: string; path: string | null } | null { return this.dismissedBy.get(this.session.id) ?? null; }
+  private set dismissed(value: { task: string; path: string | null } | null) { if (value) this.dismissedBy.set(this.session.id, value); else this.dismissedBy.delete(this.session.id); }
   /** Composer text before the "/" button opened the menu, put back if it is closed without a choice. */
   private slashFrom: string | null = null;
   /** The run whose proposal has the focus, where the DOM cannot tell (⌘↵ applies only there). */
@@ -284,6 +290,8 @@ export class AiPanel {
     catch (error) { new Notice(describeError(this.host.settings.language, error)); return; }
     this.drafts.delete(session.id);
     this.openEvidence.delete(session.id);
+    this.pickedBy.delete(session.id);
+    this.dismissedBy.delete(session.id);
     new Notice(this.t('Conversation deleted.'));
   }
 
@@ -381,8 +389,6 @@ export class AiPanel {
       if (this.root) this.sessions.view(this, session);
     }
     if (this.composer) this.composer.input.value = this.draft;
-    this.picked = null;
-    this.dismissed = null;
     this.slashFrom = null;
     this.menu = null;
     this.renderMenu();
@@ -455,7 +461,7 @@ export class AiPanel {
       const removed = this.sessions.list().map((session) => session.id);
       await this.sessions.clear();
       // Conversations not yet stored stay, with their unsent text.
-      for (const id of removed) { this.drafts.delete(id); this.openEvidence.delete(id); }
+      for (const id of removed) { this.drafts.delete(id); this.openEvidence.delete(id); this.pickedBy.delete(id); this.dismissedBy.delete(id); }
       new Notice(this.t('All conversations deleted.'));
     }, { level: 'primary', icon: 'trash', cls: 'mod-warning' });
     this.ui.button(actions, 'Cancel', () => { this.confirmingClear = false; this.renderFeed(); }, { level: 'text' });
@@ -1295,7 +1301,8 @@ export class AiPanel {
     if (!raw) return;
     const state = raw.startsWith('/') ? this.commandState() : null;
     if (!state) {
-      if (/^\/\s*$/u.test(raw)) { composer.error.textContent = this.t('Unknown command. Type / to see the tasks.'); return; }
+      // Text that starts with / is a command being written, never a question, so it cannot go out unpreviewed.
+      if (raw.startsWith('/')) { composer.error.textContent = this.t('Unknown command. Type / to see the tasks.'); return; }
       await this.ask(raw);
       return;
     }
@@ -1326,8 +1333,8 @@ export class AiPanel {
       if (this.drafts.get(session.id) === submitted) this.drafts.delete(session.id);
       const current = this.composer?.input ?? composer.input;
       if (this.sessionId === session.id && current.value === submitted) current.value = '';
-      this.picked = null;
-      this.dismissed = null;
+      this.pickedBy.delete(session.id);
+      this.dismissedBy.delete(session.id);
     } catch (error) {
       composer.error.textContent = describeError(this.host.settings.language, error);
       return;

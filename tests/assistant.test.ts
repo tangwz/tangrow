@@ -3144,3 +3144,49 @@ test('each window applies the items checked in it, and a note moved during a run
   const run = await pending;
   assert.deepEqual(run?.sent, ['Private/Idea.md'], 'the exclusion check sees where the note is now');
 });
+
+test('text that starts with / never goes out as a question, and a deleted conversation is not brought back by its run', async () => {
+  const { host, calls } = panelHost();
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = (text: string) => { calls.push(['capture', text]); return new Promise<string>((resolve) => { finish = resolve; }); };
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  for (const text of ['/ Buy seeds', '/ file Buy seeds']) {
+    input.value = text;
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush();
+  }
+  assert.ok(!calls.some((call) => call[0] === 'ask'), 'nothing is asked');
+  assert.ok(texts(root).includes('Unknown command. Type / to see the tasks.'));
+  await ask(root, 'Keep me');
+  const [session] = host.chatSessions.list();
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await host.chatSessions.remove(session!);
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.ok(!calls.some((call) => call[0] === 'organize'), 'the run does not start');
+  assert.equal(host.chatSessions.get(session!.id), undefined, 'the deleted conversation stays deleted');
+  panel.destroy();
+});
+
+test('a task object picked with @ stays with its conversation\'s draft', async () => {
+  const { host } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  await ask(root, 'First');
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/distill @Ret';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  assert.ok(byLabel(root, 'Remove Retry'), texts(root).join(' | '));
+  await click(root, 'New conversation');
+  assert.ok(!byLabel(root, 'Remove Retry'), 'the new conversation has no object picked');
+  titleButton(root).dispatchEvent(new Event('click'));
+  sessionRows(root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent === 'Seeds')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.ok(byLabel(root, 'Remove Retry'), 'coming back, the picked note is still the object');
+  panel.destroy();
+});

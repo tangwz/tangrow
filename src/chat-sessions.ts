@@ -497,7 +497,8 @@ export class ChatSessions {
    */
   async runTask(session: ChatSession, spec: RunSpec, settled?: (run: ChatRun) => void): Promise<ChatRun | null> {
     const organize = this.deps.organize;
-    if (this.busy || this.disposed || !organize) return null;
+    // A conversation deleted meanwhile (while its capture was saved, say) does not come back.
+    if (this.busy || this.disposed || !organize || this.sessions.get(session.id) !== session) return null;
     const now = this.now();
     const run: ChatRun = {
       id: (session.runs.at(-1)?.id ?? 0) + 1, task: spec.task, path: spec.path, name: spec.name, state: 'context', started: now, controller: new AbortController(),
