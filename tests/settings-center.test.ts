@@ -1798,15 +1798,19 @@ test('a local tool shows only the step to take, with its command to copy; WorkBu
     assert.equal(doubao.querySelector('details')!.open, false);
     await list.expand('workbuddy');
     const workbuddy = list.rowOf('workbuddy')!;
-    assert.equal(workbuddy.descendants().some((el) => el.classes.has('tangrow-ai-conn-callout')), false, 'nothing to do');
+    assert.equal(workbuddy.descendants().some((el) => el.classes.has('tangrow-ai-conn-callout')), source === 'cli', 'only the missing desktop app needs a step');
     const mode = workbuddy.descendants().find((el) => el.getAttribute('aria-label') === 'Run mode');
-    assert.equal(!!mode, source === 'both');
-    // With one installation that one runs, whatever was chosen before.
-    assert.equal(plugin.workBuddyRoute(), source === 'cli' ? 'cli' : 'desktop');
+    // The switch shows when both are installed, or when the chosen one (the desktop app) is not there.
+    assert.equal(!!mode, source !== 'desktop');
+    assert.equal(list.state('workbuddy'), source === 'cli' ? 'Not found' : 'Available');
+    assert.equal(plugin.workBuddyRoute(), 'desktop', 'a check never moves WorkBuddy to the other sign-in');
     if (mode) {
       await mode.descendants().find((el) => el.textContent === 'Standalone CLI')!.onclick?.();
       assert.equal(harness.workBuddyRoute(plugin.app), 'cli');
-      assert.equal(connections(root).rowOf('workbuddy')!.descendants().find((el) => el.textContent === 'Standalone CLI')!.getAttribute('aria-pressed'), 'true');
+      // With both installed the switch stays; with only the CLI it goes once the CLI is chosen.
+      const shown = connections(root).rowOf('workbuddy')!.descendants().find((el) => el.textContent === 'Standalone CLI');
+      assert.equal(shown?.getAttribute('aria-pressed') ?? null, source === 'both' ? 'true' : null);
+      assert.equal(connections(root).state('workbuddy'), 'Available');
     }
     root.ownerDocument.defaultView = view;
     dispose();
@@ -1827,10 +1831,12 @@ test('a broken WorkBuddy desktop app keeps the chosen run mode until the user sw
   await settleOnboardingWrites();
   assert.equal(plugin.workBuddyRoute(), 'desktop', 'the CLI signs in separately, so it is not used unasked');
   const list = connections(root);
+  assert.equal(list.state('workbuddy'), 'Needs update', 'the chosen desktop app does not work');
   await list.expand('workbuddy');
   const mode = list.rowOf('workbuddy')!.descendants().find((el) => el.getAttribute('aria-label') === 'Run mode')!;
   await mode.descendants().find((el) => el.textContent === 'Standalone CLI')!.onclick?.();
   assert.equal(plugin.workBuddyRoute(), 'cli');
+  assert.equal(list.state('workbuddy'), 'Available');
   dispose();
 });
 

@@ -3436,20 +3436,24 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       case 'missing': return 'unknown';
       case 'outdated': return 'update';
       case 'unavailable': case 'signed-out': return 'sign-in';
-      case 'installed': return status.outdated ? 'update' : 'ready';
+      case 'installed': return status.outdated ? 'update' : id === 'workbuddy' ? this.workBuddyRouteProblem() ?? 'ready' : 'ready';
       // Works now; the update it recommends is shown in its details.
       case 'ready': return 'ready';
     }
   }
   /**
-   * The WorkBuddy installation to run: the only one installed, otherwise the run mode chosen in AI settings. When
-   * both are installed and the chosen one does not work, the choice is kept: the other one signs in separately, so
-   * it is used only after the user switches to it.
+   * The WorkBuddy installation to run: always the run mode chosen in AI settings. The desktop app and the standalone
+   * CLI sign in separately, so a check never moves requests to the other one; the connection shows that the chosen
+   * one needs attention and settings offer the switch.
    */
-  workBuddyRoute(): WorkBuddyRoute {
+  workBuddyRoute(): WorkBuddyRoute { return this.agentKit!.workBuddyRoute(this.app); }
+  /** Whether the chosen WorkBuddy installation is missing ('unknown') or present but not working ('update'). */
+  workBuddyRouteProblem(): 'unknown' | 'update' | null {
     const status = this.agentStatuses.get('workbuddy');
-    if (status?.state === 'installed' && status.source !== 'both' && !status.unavailable) return status.source;
-    return this.agentKit!.workBuddyRoute(this.app);
+    if (status?.state !== 'installed') return null;
+    const route = this.workBuddyRoute();
+    if (status.unavailable === route) return 'update';
+    return status.source !== 'both' && status.source !== route ? 'unknown' : null;
   }
   /** The default connection (organizing, instant suggestions, filing); null until one is set up. */
   defaultConnection(): string | null {
