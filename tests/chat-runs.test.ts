@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { filterCommands, findCommand, suggestCommand, suggestedActions } from '../src/ai-commands';
 import { nextOutcome, readStoredRun, runHistory, storedRun, type ChatRun } from '../src/chat-runs';
+import { ChatSession } from '../src/chat-sessions';
 import { translate } from '../src/i18n';
 
 const ALL = new Set(['para-file', 'distill-cards', 'daily-review', 'connect-card', 'wiki-compile', 'weekly-review', 'monthly-review', 'task-review', 'project-brief', 'project-plan']);
@@ -74,4 +75,22 @@ test('a proposal that expired and was then cleaned out of the records stays expi
   const pruned = nextOutcome(expired, { open: false, expired: false, sets: [] });
   assert.equal(pruned.expired, true);
   assert.equal(pruned.dismissed, false);
+});
+
+test('a proposal kept open only for follow-ups is not called dismissed when the last one is taken', () => {
+  const applied = nextOutcome(undefined, { open: true, expired: false, pending: false, sets: [{ id: 'cs1', done: 2, paused: 0, undone: false, skipped: 0 }] });
+  const closed = nextOutcome(applied, { open: false, expired: false, sets: [{ id: 'cs1', done: 2, paused: 0, undone: false, skipped: 0 }] });
+  assert.equal(closed.dismissed, false);
+  const waiting = nextOutcome(undefined, { open: true, expired: false, pending: true, sets: [] });
+  assert.equal(nextOutcome(waiting, { open: false, expired: false, sets: [] }).dismissed, true);
+});
+
+test('a saved result follows renamed notes, so its links open them where they are', () => {
+  const session = new ChatSession('s', 1);
+  session.runs.push(run({ path: null, sent: ['Tasks.md'], result: { created: 0, modified: 1, changes: [{ id: 'c', kind: 'add-task', target: 'Tasks.md' }], report: { sections: [{ id: 'today', items: [{ text: 'Renew', notes: ['Tasks.md'] }] }] } } } as Partial<ChatRun>));
+  session.rename('Tasks.md', 'Life/Tasks.md');
+  const result = session.runs[0]!.result!;
+  assert.equal(result.changes[0]!.target, 'Life/Tasks.md');
+  assert.deepEqual(result.report!.sections[0]!.items[0]!.notes, ['Life/Tasks.md']);
+  assert.deepEqual(session.runs[0]!.sent, ['Life/Tasks.md']);
 });

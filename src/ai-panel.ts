@@ -1000,6 +1000,9 @@ export class AiPanel {
 
   private pickTarget(task: string, kind: 'inbox' | 'note' | 'card' | 'project', picked: { path: string; name: string }): void {
     this.picked = { task, target: { path: picked.path, name: picked.name, anchor: { path: picked.path, kind: kind === 'card' ? 'card' : 'note' } } };
+    // The task is chosen once its object is: Enter now runs it instead of choosing the command again.
+    this.menu = null;
+    this.renderMenu();
     if (this.composer) this.composer.error.textContent = '';
     this.syncComposer();
     this.composer?.input.focus();

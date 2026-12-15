@@ -274,7 +274,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!this.dataLoaded) return null;
       const stored = this.engine.proposal(id);
       const sets = this.engine.changeSets().filter((entry) => entry.proposalId === id).reverse().map(changeSetSummary);
-      return { open: !!stored && proposalOpen(stored), expired: !!stored && this.engine.expired(stored), sets };
+      return { open: !!stored && proposalOpen(stored), expired: !!stored && this.engine.expired(stored), pending: !!stored?.proposal.changes.length, sets };
     },
     takeFollowUp: (id, path) => this.engine.takeFollowUp(id, path),
     runLabels: {

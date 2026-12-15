@@ -47,6 +47,8 @@ export interface RunOutcome {
   expired: boolean;
   /** The proposal left the run records without (more) changes being applied: dismissed here or elsewhere. */
   dismissed: boolean;
+  /** Changes were still waiting to be applied when the records last showed the proposal open. */
+  pending?: boolean;
   sets: RunChangeSet[];
 }
 
@@ -90,6 +92,8 @@ export type StoredRun = Omit<ChatRun, 'focus' | 'controller'>;
 export interface RunRecordView {
   open: boolean;
   expired: boolean;
+  /** The proposal still has changes to apply (it may stay open for follow-ups alone). */
+  pending?: boolean;
   sets: RunChangeSet[];
 }
 
@@ -139,10 +143,10 @@ export function nextOutcome(previous: RunOutcome | undefined, view: RunRecordVie
     else { sets.push({ ...set }); added = true; }
   }
   const dismissed = view.open ? false
-    : previous ? previous.dismissed || (previous.open && !added) : !sets.length;
+    : previous ? previous.dismissed || (previous.open && previous.pending !== false && !added) : !sets.length;
   // A proposal that expired and was then cleaned out of the records stays expired, not dismissed.
   const expired = view.open ? view.expired : !!previous?.expired && !added;
-  return { open: view.open, expired, dismissed: dismissed && !expired, sets };
+  return { open: view.open, expired, dismissed: dismissed && !expired, ...(view.open && view.pending !== undefined ? { pending: view.pending } : {}), sets };
 }
 
 export function sameOutcome(a: RunOutcome | undefined, b: RunOutcome): boolean {
@@ -217,7 +221,8 @@ function readOutcome(value: unknown): RunOutcome | null {
     if (!isRecord(set) || !isString(set.id) || !isCount(set.done) || !isCount(set.paused) || typeof set.undone !== 'boolean' || !isCount(set.skipped)) return null;
     sets.push({ id: set.id, done: set.done, paused: set.paused, undone: set.undone, skipped: set.skipped });
   }
-  return { open: value.open, expired: value.expired, dismissed: value.dismissed, sets };
+  if (value.pending !== undefined && typeof value.pending !== 'boolean') return null;
+  return { open: value.open, expired: value.expired, dismissed: value.dismissed, ...(typeof value.pending === 'boolean' ? { pending: value.pending } : {}), sets };
 }
 
 /**

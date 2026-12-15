@@ -1250,7 +1250,7 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
     },
     runRecord: (id) => {
       const proposal = host.engine.proposal(id);
-      return { open: !!proposal, expired: false, sets: (host.engine.changeSets() as unknown as import('../src/engine/runs').StoredChangeSet[]).filter((entry) => entry.proposalId === id).reverse().map(changeSetSummary) };
+      return { open: !!proposal, expired: false, pending: !!proposal?.proposal.changes.length, sets: (host.engine.changeSets() as unknown as import('../src/engine/runs').StoredChangeSet[]).filter((entry) => entry.proposalId === id).reverse().map(changeSetSummary) };
     },
     takeFollowUp: (id, path) => host.engine.takeFollowUp(id, path),
     runLabels: { task: (task) => task, change: (kind) => kind, section: (id) => id, t: (source, values) => translate('en', source, values) },
@@ -1762,6 +1762,11 @@ test('the live card connection button previews and reviews a proposal for the op
     input.dispatchEvent(new Event('input'));
     assert.ok(texts(root).includes('Pick a card'), 'without a card open, /connect asks for one in place');
     assert.ok(byLabel(root, 'Operation identity in retries'), 'cards are offered to pick');
+    assert.ok(root.byClass('tangrow-ai-menu').some((menu) => !menu.hidden && menu.children.length), 'the command menu is open while the card is picked');
+    await click(root, 'Operation identity in retries');
+    assert.ok(byLabel(root, 'Remove Operation identity in retries'), 'the picked card is the object');
+    assert.ok(!root.byClass('tangrow-ai-menu').some((menu) => !menu.hidden && menu.children.length), 'picking the object closes the command menu, so Enter runs the task');
+    await click(root, 'Remove Operation identity in retries');
     input.value = '';
     input.dispatchEvent(new Event('input'));
     app.workspace.setActiveFile(card);

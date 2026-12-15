@@ -70,6 +70,11 @@ export class Conversation {
       if (run.path !== null) run.path = moved(run.path);
       if (run.capture !== undefined) run.capture = moved(run.capture);
       if (run.sent) run.sent = run.sent.map(moved);
+      // The saved result opens and links its notes where they are now.
+      if (run.result) {
+        for (const change of run.result.changes) change.target = moved(change.target);
+        for (const section of run.result.report?.sections ?? []) for (const item of section.items) item.notes = item.notes.map(moved);
+      }
     }
   }
 
