@@ -404,10 +404,28 @@ test('a long selected passage is stored as its start and end only, found again i
   await again.manager.ask(restored, 'Again');
   assert.equal(again.asked[0]!.sources[0]!.focus, passage, 'the same passage is sent, not the whole note');
 
-  // The passage changed while Obsidian was closed: nothing is sent.
-  const changed = sessions({ store: () => memory, contents: { [B.path]: note.replace('中间部分', '改过的部分') } });
+  // The passage changed while Obsidian was closed, even keeping its ends and length: nothing is sent.
+  const changed = sessions({ store: () => memory, contents: { [B.path]: note.replace('中间部分', '改过部分') } });
   await changed.manager.load();
   const turn = await changed.manager.ask(changed.manager.get(session.id)!, 'Once more');
   assert.equal(turn?.state, 'error');
   assert.equal(changed.asked.length, 0);
+});
+
+test('clearing waits for saved conversations still loading, so none come back', async () => {
+  const memory = memoryChatStore();
+  const first = sessions({ store: () => memory });
+  await first.manager.ask(first.manager.create(), 'Old one');
+  await first.manager.flush();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const slow: ChatStore = { ...memory, load: async () => { await gate; return memory.load(); } };
+  const { manager } = sessions({ store: () => slow });
+  void manager.load();
+  await manager.ask(manager.create(), 'New one');
+  const cleared = manager.clear();
+  release();
+  await cleared;
+  assert.equal(manager.list().length, 0);
+  assert.equal(memory.records.size, 0);
 });

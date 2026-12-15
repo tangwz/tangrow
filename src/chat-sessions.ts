@@ -3,6 +3,7 @@
 // vault, so a conversation shows the same turns wherever it is open and only one place can send at a time.
 // Obsidian-free: the plugin passes in the model call, exclusions and the store.
 
+import { hash } from 'fast-sha256';
 import { Conversation, movePath, type ChatTurn } from './chat-conversation';
 import { CHAT_RECORD_VERSION, type ChatAnchor, type ChatRecord, type ChatStore, type StoredTurn } from './chat-store';
 import { headingAt, MAX_QUOTE_CHARS, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
@@ -70,19 +71,25 @@ export function matchesSearch(session: ChatSession, query: string): boolean {
 /** Characters kept from each end of a long passage; a passage up to MAX_QUOTE_CHARS is kept whole. */
 export const PASSAGE_EXCERPT_CHARS = 40;
 
+function digest(text: string): string {
+  return Array.from(hash(new TextEncoder().encode(text)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 /** A source as stored: a long passage keeps only its start, end and length, never the selected text in full. */
 export function storedSource(source: ChatSource): ChatSource {
   const chars = source.focus === undefined ? [] : Array.from(source.focus);
   if (source.focus === undefined || chars.length <= MAX_QUOTE_CHARS) return source;
   const { focus, ...rest } = source;
-  return { ...rest, excerpt: { head: chars.slice(0, PASSAGE_EXCERPT_CHARS).join(''), tail: chars.slice(-PASSAGE_EXCERPT_CHARS).join(''), length: focus.length } };
+  return { ...rest, excerpt: { head: chars.slice(0, PASSAGE_EXCERPT_CHARS).join(''), tail: chars.slice(-PASSAGE_EXCERPT_CHARS).join(''), length: focus.length, digest: digest(focus) } };
 }
 
 /** The passage a stored excerpt stands for, as it is in the note now; null when it changed or is gone. */
 export function resolveExcerpt(content: string, excerpt: NonNullable<ChatSource['excerpt']>, section: string | undefined): string | null {
   const matches: number[] = [];
   for (let at = content.indexOf(excerpt.head); at >= 0; at = content.indexOf(excerpt.head, at + 1)) {
-    if (content.slice(at, at + excerpt.length).endsWith(excerpt.tail)) matches.push(at);
+    // Only the very same text counts: a digest of the whole selection, not just its ends, has to match.
+    const candidate = content.slice(at, at + excerpt.length);
+    if (candidate.endsWith(excerpt.tail) && digest(candidate) === excerpt.digest) matches.push(at);
   }
   const start = matches.find((at) => section !== undefined && headingAt(content, at) === section) ?? matches[0];
   return start === undefined ? null : content.slice(start, start + excerpt.length);
@@ -420,6 +427,8 @@ export class ChatSessions {
 
   /** Deletes every conversation of this vault on this device; on a storage failure they all come back, as above. */
   async clear(): Promise<void> {
+    // Saved conversations still loading would otherwise come back after the store is cleared.
+    await this.load();
     if (this.inFlight) this.stop(this.inFlight.turn);
     const removed = [...this.sessions.values()].filter((session) => session.stored);
     for (const session of removed) this.sessions.delete(session.id);

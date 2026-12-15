@@ -23,7 +23,7 @@ export interface ChatSource {
    * A long passage of a conversation read back from storage, which keeps only its start and end: its text is found
    * again in the note before the next turn and never sent until then (docs/AI-WORKSPACE.md 4.4).
    */
-  excerpt?: { head: string; tail: string; length: number };
+  excerpt?: { head: string; tail: string; length: number; digest: string };
 }
 
 /** A source as sent in one turn: its id in the prompt (S1, S2…), the letter shown to the user, and what was sent. */
