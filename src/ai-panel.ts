@@ -388,7 +388,7 @@ export class AiPanel {
     if (previous !== session) {
       // Leaving with the task menu open and no task chosen: the conversation keeps the text it had before "/".
       const before = this.slashFrom;
-      if (previous && before !== null && (this.drafts.get(previous.id) ?? '').replace(/^\/ ?/u, '') === before) {
+      if (previous && before !== null && (this.drafts.get(previous.id) ?? '').replace(/^\/\S* ?/u, '') === before) {
         if (before) this.drafts.set(previous.id, before); else this.drafts.delete(previous.id);
       }
       this.sessionId = session.id;
@@ -1237,7 +1237,8 @@ export class AiPanel {
   private closeMenu(): void {
     const input = this.composer?.input;
     // The "/" button put the menu over the text typed before; closing it without a choice gives that text back.
-    if (input && this.slashFrom !== null && /^\/ ?/u.test(input.value) && input.value.replace(/^\/ ?/u, '') === this.slashFrom) {
+    // A name typed to filter the menu counts as part of the overlay too.
+    if (input && this.slashFrom !== null && input.value.startsWith('/') && input.value.replace(/^\/\S* ?/u, '') === this.slashFrom) {
       input.value = this.slashFrom;
       this.draft = input.value;
       this.syncComposer();

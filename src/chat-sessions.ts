@@ -551,6 +551,8 @@ export class ChatSessions {
           run.result = read.result;
           // The records name the notes as they were sent; any moved since (into an excluded folder, say) follow.
           run.sent = session.movedSince(read.sent, moves);
+          for (const change of read.result.changes) change.target = session.movedSince([change.target], moves)[0]!;
+          for (const section of read.result.report?.sections ?? []) for (const item of section.items) item.notes = session.movedSince(item.notes, moves);
           // The result is history from now on and may draw on notes this conversation never previewed for its own
           // connection: the next turn shows the send preview again (docs/AI-WORKSPACE.md 4.4).
           session.approval = null;

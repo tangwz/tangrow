@@ -3161,6 +3161,7 @@ test('each window applies the items checked in it, and a note moved during a run
   finish();
   const run = await pending;
   assert.deepEqual(run?.sent, ['Private/Idea.md'], 'the exclusion check sees where the note is now');
+  assert.ok(run?.result?.changes.some((change) => change.target === 'Private/Idea.md'), 'the result links to where the note is now');
 });
 
 test('text that starts with / never goes out as a question, and a deleted conversation is not brought back by its run', async () => {
@@ -3388,5 +3389,20 @@ test('an @ inside the text of a /task is kept as text; right after the command i
   input.dispatchEvent(new Event('input'));
   input.dispatchEvent(keyEvent('Enter'));
   assert.ok(byLabel(root, 'Remove Retry'), 'right after the command, @ picks the object');
+  panel.destroy();
+});
+
+test('closing the task menu after typing a filter gives the question back', async () => {
+  const { host, calls } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Should I renew?';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.value = '/fi Should I renew?';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Escape'));
+  assert.equal(input.value, 'Should I renew?');
+  assert.ok(!calls.some((call) => call[0] === 'capture'));
   panel.destroy();
 });
