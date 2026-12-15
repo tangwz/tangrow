@@ -25,7 +25,7 @@ export interface ProviderPreset {
   modelExample: string;
   /** Recommended model for the fast tier (docs/AI-ENGINE.md 16.3); empty when the strong model is used for both. */
   fastModel: string;
-  /** One short English line under the service name in the connection picker; translated at render time. */
+  /** Screen reader context for the service name, translated at render time. */
   hint: string;
   /** Official page where the user creates an API key, as linked from the service's own docs (checked 2026-12-09). */
   keyUrl: string;

@@ -134,7 +134,7 @@
   "The service refused this account. Check your balance and API key.": "服务商拒绝了该账号，请检查余额和 API 密钥。",
   "The model or address was not found. Check the model name and address in Tangrow settings.": "找不到该模型或地址，请在 Tangrow 设置中检查模型名称和地址。",
   "Could not reach the model service. Check the address and your connection, then try again.": "无法连接模型服务，请检查地址和网络后重试。",
-  "Off by default. Quick add, capture processing and organizing tasks use your selected connection. Organizing tasks show what they send unless you trust the task. Claudian workflows use a separate connection.": "默认关闭。快速新建、速记处理和整理任务使用所选连接。除非你已信任该整理任务，否则发送前会展示内容。Claudian 工作流使用独立的连接。",
+  "Quick add, captures and organizing share this connection. Tasks show a preview before sending unless trusted. Claudian connects separately.": "快速新建、速记和整理共用此连接。未信任的整理任务发送前会预览。Claudian 单独连接。",
   "The model answered, but not in the expected format. Choose another model.": "模型有回应，但格式不符合要求，请换一个模型。",
   "Local agents are not available in this version.": "这个版本不支持本机代理。",
   "AI features are off": "AI 功能已关闭",
