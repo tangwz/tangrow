@@ -268,8 +268,11 @@ export interface SidebarHost {
   readonly chatSessions: import('./chat-sessions').ChatSessions;
   /** One conversation turn in the AI panel: sources, preview when needed, the model, and the checked answer. */
   askChat(request: import('./engine/chat').ChatTurnRequest): Promise<import('./engine/chat').ChatTurnOutcome>;
-  /** Connections and models a conversation can use (docs/AI-WORKSPACE.md 4.6). */
-  chatConnections(): Array<{ id: string; label: string; agent: boolean; models: string[] }>;
+  /**
+   * The connection list of AI settings (docs/AI-WORKSPACE.md 4.7) with each connection's models, for the model
+   * picker; empty while AI features are off. Only connections in the "ready" state can be chosen.
+   */
+  chatConnections(): ConnectionEntry[];
   chatModelLimits(connection: string, model: string): import('./engine/providers/models').ModelLimits;
   resolveChatChoice(saved: import('./engine/providers/models').ModelChoice | null, last: import('./engine/providers/models').ModelChoice | null): import('./engine/providers/models').ModelChoice | null;
   chatServiceLabel(choice: import('./engine/providers/models').ModelChoice | null): string | null;
@@ -329,4 +332,23 @@ export interface SidebarHost {
   subscribeComposer(listener: () => void): () => void;
   loadScratch(): string;
   saveScratch(value: string): void;
+}
+
+/**
+ * One connection of AI settings (docs/AI-WORKSPACE.md 4.7): an API service with a saved key, a local tool that is
+ * installed, or the default connection. Four states only: ready (可用), sign-in (需要登录), update (需要更新) and
+ * unknown (未检测).
+ */
+export type ConnectionState = 'ready' | 'sign-in' | 'update' | 'unknown';
+export interface ConnectionEntry {
+  /** A service preset ID or a local agent ID. */
+  id: string;
+  label: string;
+  agent: boolean;
+  /** Absent means ready (test stand-ins). */
+  state?: ConnectionState;
+  /** Instant suggestions, filing and organizing use it. */
+  isDefault?: boolean;
+  /** Preset models and the models chosen for organizing; '' lets a local tool choose. */
+  models: string[];
 }

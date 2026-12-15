@@ -1142,7 +1142,7 @@ function keyEvent(key: string, extra: Record<string, unknown> = {}): Event {
 }
 function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean; tasks?: string[]; project?: { path: string; name: string };
   store?: import('../src/chat-store').ChatStore; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; contents?: Record<string, string>;
-  connections?: Array<{ id: string; label: string; agent: boolean; models: string[] }>; limits?: Record<string, ModelLimits>; sourceTokens?: number } = {}) {
+  connections?: Array<{ id: string; label: string; agent: boolean; models: string[]; state?: 'ready' | 'sign-in' | 'update' | 'unknown'; isDefault?: boolean }>; limits?: Record<string, ModelLimits>; sourceTokens?: number } = {}) {
   const capture = { path: '00-Inbox/Idea.md', name: 'Idea', created: 2, processed: false };
   const older = { path: '00-Inbox/Old.md', name: 'Old', created: 1, processed: false };
   const changes = [
@@ -2701,10 +2701,10 @@ test('the thinking level shows the model\'s default, follows the slider, carries
     // Claude Code with the Sonnet alias also has max: the level carries over.
     await click(root, 'deepseek-v4-pro');
     await click(root, 'Claude Code');
-    await click(root, 'sonnet');
+    await click(root, 'deepseek-v4-pro');
     assert.ok(texts(root).includes('Thinking Max'));
     // Codex documents no level Tangrow can pass: no control, and nothing is sent.
-    await click(root, 'sonnet');
+    await click(root, 'deepseek-v4-pro');
     await click(root, 'Codex');
     await click(root, 'default model');
     assert.ok(!texts(root).some((text) => text.startsWith('Thinking ')));
@@ -2830,5 +2830,28 @@ test('a conversation whose own model is no longer set up is not moved to another
     input.dispatchEvent(keyEvent('Enter'));
     await flush(); await flush();
     assert.equal(calls.filter((call) => call[0] === 'ask').length, 1, 'a picked model sends');
+  } finally { panel.destroy(); }
+});
+
+test('the picker lists the same connections as AI settings; one that cannot be used is greyed and opens settings', async () => {
+  const { host, calls } = panelHost({ connections: [
+    { id: 'claude-code', label: 'Claude Code', agent: true, models: ['sonnet'], state: 'ready', isDefault: true },
+    { id: 'doubao-cli', label: 'Doubao CLI', agent: true, models: [''], state: 'sign-in' },
+    { id: 'deepseek', label: 'DeepSeek', agent: false, models: ['deepseek-v4-pro'], state: 'ready' }
+  ] });
+  const { root, panel } = mountPanel(host);
+  try {
+    await click(root, 'deepseek-v4-pro');
+    const items = root.querySelectorAll('button').filter((el) => el.getAttribute('role') === 'option' && el.getAttribute('data-focus')?.startsWith('connection:'));
+    assert.deepEqual(items.map((el) => el.getAttribute('aria-label')), ['Claude Code', 'Doubao CLI · Needs sign-in', 'DeepSeek']);
+    assert.deepEqual(items.map((el) => el.getAttribute('aria-disabled')), [null, 'true', null]);
+    const dots = items.map((el) => el.querySelectorAll('span').find((span) => span.className.includes('tangrow-ai-conn-state'))?.getAttribute('data-state'));
+    assert.deepEqual(dots, ['ready', 'sign-in', 'ready']);
+    await click(root, 'Doubao CLI · Needs sign-in');
+    assert.deepEqual(calls.filter((call) => call[0] === 'action'), [['action', 'settings']]);
+    await click(root, 'deepseek-v4-pro');
+    assert.ok(texts(root).includes('Only this conversation'));
+    await click(root, 'Manage connections…');
+    assert.deepEqual(calls.filter((call) => call[0] === 'action'), [['action', 'settings'], ['action', 'settings']]);
   } finally { panel.destroy(); }
 });

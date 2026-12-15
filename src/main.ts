@@ -34,7 +34,7 @@ import { chatOutputTokens, effortToSend, inputLimit, type ModelChoice, type Mode
 import type { AgentHost, LocalAgentStatus } from './engine/providers/agents';
 import { createProvider, isAgentConfig, missingKeyMessage, type ConnectionConfig } from './engine/providers/factory';
 import { localAgentKit } from './engine/providers/local-agents';
-import { renderLocalAgents } from './settings/local-agents';
+import { renderAgentDetail } from './settings/local-agents';
 import { workBuddyRoute } from './settings/workbuddy';
 import { obsidianTransport } from './engine/providers/obsidian-transport';
 import { validateEndpoint } from './engine/providers/openai-compatible';
@@ -97,7 +97,7 @@ import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from '
 import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, ReportResource, ReportSnapshot, ReportStatusChange } from './report-contract';
 import { addTranslations, translate, describeError, type TranslationValues } from './i18n';
 import { DEFAULT_WIKI_SUBFOLDER } from './wiki-path';
-import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
+import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type ConnectionEntry, type ConnectionState, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
 export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string } | { step: 'waiting' };
@@ -116,7 +116,7 @@ export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { stat
 declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 /** Checked here directly, not through build-flags, so release builds can drop the local agent module entirely. */
 const LOCAL_AGENT_KIT = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true
-  ? { ...localAgentKit, renderLocalAgents, workBuddyRoute } : null;
+  ? { ...localAgentKit, renderAgentDetail, workBuddyRoute } : null;
 if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
 
 const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = {
@@ -3417,24 +3417,90 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const status = await kit.detect(id, host, signal).catch(() => undefined);
     if (status && !signal?.aborted && !this.agentShutdown.signal.aborted) {
       this.agentPresence.set(id, status.state !== 'missing');
+      this.agentStatuses.set(id, status);
+      this.notify();
     }
     return status;
   }
+  /** The last full check of each local tool in this session; the connection list reads its state from it. */
+  private readonly agentStatuses = new Map<AgentId, LocalAgentStatus>();
+  agentDetails(id: AgentId): LocalAgentStatus | undefined { return this.agentStatuses.get(id); }
   /**
-   * Connections a conversation can use (docs/AI-WORKSPACE.md 4.6): services with a saved key (and, for the custom
-   * service, an address), then this build's local agents. Each lists its preset models and the models typed in AI
-   * settings for it.
+   * A tool's state in the four words of the connection list (docs/AI-WORKSPACE.md 4.7). Without a full check (the AI
+   * panel only looks the program up, never starts it) an installed tool counts as ready.
    */
-  chatConnections(): Array<{ id: string; label: string; agent: boolean; models: string[] }> {
-    if (!this.settings.aiEnabled) return [];
+  agentState(id: AgentId): ConnectionState {
+    const status = this.agentStatuses.get(id);
+    if (!status) return this.hasLocalAgent(id) ? 'ready' : 'unknown';
+    switch (status.state) {
+      case 'missing': return 'unknown';
+      case 'outdated': return 'update';
+      case 'unavailable': case 'signed-out': return 'sign-in';
+      case 'installed': return status.outdated ? 'update' : 'ready';
+      case 'ready': return status.outdated ? 'update' : 'ready';
+    }
+  }
+  /** The default connection (organizing, instant suggestions, filing); null until one is set up. */
+  defaultConnection(): string | null {
+    const agent = this.aiAgent();
+    if (agent) return agent;
+    return this.hasAiKey(this.settings.aiProvider) ? this.settings.aiProvider : null;
+  }
+  /**
+   * The connection list of AI settings and the model picker (docs/AI-WORKSPACE.md 4.7): installed local tools and
+   * API services with a saved key, plus the default connection even when its tool is gone. Each lists its preset
+   * models and the models chosen for organizing.
+   */
+  connectionList(): ConnectionEntry[] {
     const unique = (models: readonly string[]): string[] => [...new Set(models)];
-    const services = PROVIDER_PRESET_IDS.filter((id) => this.aiKey(id) && (id !== 'custom' || this.aiProviderBaseUrl(id)))
-      .map((id) => ({ id: id as string, label: this.t(PROVIDER_PRESETS[id].label), agent: false,
-        models: unique([...PROVIDER_PRESETS[id].models, this.aiProviderModel(id, 'strong'), this.aiProviderModel(id, 'fast')].filter(Boolean)) }))
-      .filter((service) => service.models.length);
-    const agents = this.agentKit ? this.localAgentIds.map((id) => ({ id: id as string, label: this.t(this.agentKit!.presets[id].label), agent: true,
-      models: unique([...this.agentKit!.presets[id].models, this.aiAgentModel(id, 'strong'), this.aiAgentModel(id, 'fast')]) })) : [];
-    return [...services, ...agents];
+    const current = this.defaultConnection();
+    const agents = this.agentKit ? this.localAgentIds
+      .filter((id) => id === current || this.hasLocalAgent(id) || (this.agentStatuses.get(id)?.state ?? 'missing') !== 'missing')
+      .map((id): ConnectionEntry => ({ id, label: this.t(this.agentKit!.presets[id].label), agent: true, state: this.agentState(id), isDefault: id === current,
+        models: unique([...this.agentKit!.presets[id].models, this.aiAgentModel(id, 'strong'), this.aiAgentModel(id, 'fast')]) })) : [];
+    const services = PROVIDER_PRESET_IDS.filter((id) => this.hasAiKey(id))
+      .map((id): ConnectionEntry => ({ id, label: this.t(PROVIDER_PRESETS[id].label), agent: false,
+        state: id !== 'custom' || this.aiProviderBaseUrl(id) ? 'ready' : 'unknown', isDefault: id === current,
+        models: unique([...PROVIDER_PRESETS[id].models, this.aiProviderModel(id, 'strong'), this.aiProviderModel(id, 'fast')].filter(Boolean)) }));
+    return [...agents, ...services];
+  }
+  /** The model a connection uses for organizing in one tier. */
+  connectionModel(id: AgentId | ProviderPresetId, tier: ModelTier): string {
+    return isAgentId(id) ? this.aiAgentModel(id, tier) : this.aiProviderModel(id, tier);
+  }
+  /** Sets the organizing model of one tier for any connection, not only the default one. */
+  async setConnectionModel(id: AgentId | ProviderPresetId, tier: ModelTier, value: string): Promise<void> {
+    await this.exclusive(async () => {
+      const previous = this.settings;
+      const model = value.trim();
+      const next = { ...previous, aiProviderModels: { ...previous.aiProviderModels }, aiFastModels: { ...previous.aiFastModels }, aiAgentModels: { ...previous.aiAgentModels } };
+      if (isAgentId(id)) {
+        if (model && readProviderModel(model) !== model) throw new Error('Enter a model ID without spaces, such as qwen3:8b.');
+        next.aiAgentModels[id] = { ...next.aiAgentModels[id], [tier]: model };
+      } else if (id === 'anthropic') {
+        if (readAiModel(model) !== model) throw new Error('Use a model name such as claude-opus-5-5.');
+        if (tier === 'strong') next.aiModel = model; else next.aiFastModels.anthropic = model;
+      } else {
+        if (readProviderModel(model) !== model) throw new Error('Enter a model ID without spaces, such as qwen3:8b.');
+        if (tier === 'strong') next.aiProviderModels[id] = model; else next.aiFastModels[id] = model;
+      }
+      if (JSON.stringify(next) === JSON.stringify(previous)) return;
+      this.settings = next;
+      try { await this.persist(); }
+      catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
+      this.notify();
+    });
+  }
+  /** Makes a connection the default for organizing; conversations keep their own models. */
+  async setDefaultConnection(id: AgentId | ProviderPresetId): Promise<void> {
+    if (isAgentId(id)) await this.updateAiSettings({ aiConnection: id });
+    else await this.updateAiSettings({ ...(this.agentKit ? { aiConnection: 'api' as const } : {}), aiProvider: id });
+  }
+  /**
+   * The connection list for the model picker (docs/AI-WORKSPACE.md 4.6, 4.7); empty while AI features are off.
+   */
+  chatConnections(): ConnectionEntry[] {
+    return this.settings.aiEnabled ? this.connectionList() : [];
   }
   /** Window, maximum output and thinking levels of a model: the documented ones, or the window typed in settings. */
   chatModelLimits(connection: string, model: string): ModelLimits {
@@ -3450,14 +3516,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   resolveChatChoice(saved: ModelChoice | null, last: ModelChoice | null): ModelChoice | null {
     const connections = this.chatConnections();
     const usable = (choice: ModelChoice | null): choice is ModelChoice => !!choice
-      && connections.some((connection) => connection.id === choice.connection && (connection.agent || choice.model !== ''));
+      && connections.some((connection) => connection.id === choice.connection && (connection.state ?? 'ready') === 'ready' && (connection.agent || choice.model !== ''));
     if (usable(saved)) return saved;
     if (usable(last)) return last;
-    const agent = this.aiAgent();
-    const fallback: ModelChoice = agent ? { connection: agent, model: this.aiAgentModel(agent, 'strong'), effort: null }
-      : { connection: this.settings.aiProvider, model: this.aiProviderModel(this.settings.aiProvider, 'strong'), effort: null };
+    const fallback = this.defaultChoice();
     if (usable(fallback)) return fallback;
-    const first = connections[0];
+    const first = connections.find((connection) => (connection.state ?? 'ready') === 'ready' && (connection.agent || connection.models.length));
     return first ? { connection: first.id, model: first.models[0] ?? '', effort: null } : null;
   }
   /** "Service · model" of a conversation's model, as the send preview names it; null when it cannot be used. */
@@ -3487,8 +3551,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * The connection, model and limits a conversation turn uses. The thinking level goes out only if the model
    * accepts it; the reply may use the model's whole maximum output (docs/AI-WORKSPACE.md 4.6).
    */
+  /** The default connection with its strong model, as organizing uses it. */
+  private defaultChoice(): ModelChoice {
+    const agent = this.aiAgent();
+    return agent ? { connection: agent, model: this.aiAgentModel(agent, 'strong'), effort: null }
+      : { connection: this.settings.aiProvider, model: this.aiProviderModel(this.settings.aiProvider, 'strong'), effort: null };
+  }
   private chatConfig(choice: ModelChoice | null): { config: ConnectionConfig; limits: ModelLimits } {
-    const resolved = choice ?? this.resolveChatChoice(null, null);
+    // Without a conversation's own choice the default connection is used as set, like organizing; a tool not
+    // checked yet is not replaced by another one.
+    const resolved = choice ?? (this.defaultConnection() ? this.defaultChoice() : this.resolveChatChoice(null, null));
     if (!resolved) {
       this.aiProviderConfig('strong');
       throw new Error('Choose a model in Tangrow settings first.');
@@ -3622,14 +3694,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.settings.aiEnabled) return false;
     try { this.aiProviderConfig(); return true; } catch { return false; }
   }
-  private aiProviderConfig(tier: ModelTier = 'strong', effort?: 'low' | 'medium'): ConnectionConfig {
-    const agent = this.aiAgent();
+  private aiProviderConfig(tier: ModelTier = 'strong', effort?: 'low' | 'medium', connection?: AgentId | ProviderPresetId): ConnectionConfig {
+    const agent = connection === undefined ? this.aiAgent() : isAgentId(connection) ? this.aiAgent(connection) : null;
+    if (connection !== undefined && isAgentId(connection) && !agent) throw new Error('This connection is not available here. Choose another model.');
     if (agent) {
       const model = this.aiAgentModel(agent, tier);
       // Pin the sign-in before preview, even if the settings change while the user is reviewing a request.
       return agent === 'workbuddy' ? { agent, model, workBuddyRoute: this.agentKit!.workBuddyRoute(this.app) } : { agent, model };
     }
-    const preset = this.settings.aiProvider;
+    const preset = connection !== undefined && !isAgentId(connection) ? connection : this.settings.aiProvider;
     const baseUrl = this.aiProviderBaseUrl(preset);
     const model = this.aiProviderModel(preset, tier);
     if (preset === 'custom' && !baseUrl) throw new Error('Enter the address of the model service in Tangrow settings first.');
@@ -3643,11 +3716,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * 16.3), so a wrong key, model or address shows up in settings rather than on the first real run. No note content
    * is sent. Works while AI features are off, because the user asked for this one request.
    */
-  async testAiConnection(signal?: AbortSignal): Promise<{ models: string[]; ms: number }> {
+  async testAiConnection(signal?: AbortSignal, connection?: AgentId | ProviderPresetId): Promise<{ models: string[]; ms: number }> {
     const started = Date.now();
     const models: string[] = [];
     for (const tier of ['fast', 'strong'] as const) {
-      const config = this.aiProviderConfig(tier, 'low');
+      const config = this.aiProviderConfig(tier, 'low', connection);
       if (models.includes(config.model)) continue;
       const result = await this.providerFactory(config).generate({
         system: 'You check that a connection works. Reply with the JSON object {"ok": true} and nothing else.',

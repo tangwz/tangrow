@@ -94,5 +94,19 @@
   "Codex stopped with an error. Try again.": "Codex 出错停止，请重试。",
   "Codex answered without the expected structured result. Update it, or choose another model.": "Codex 的回复缺少要求的结构化结果。请升级它，或换一个模型。",
   "Local agents are only available in the desktop app.": "本机代理只能在桌面端使用。",
-  "Codex tried to use a tool, so its answer was discarded. Try again.": "Codex 试图使用工具，已丢弃它的回答，请重试。"
+  "Codex tried to use a tool, so its answer was discarded. Try again.": "Codex 试图使用工具，已丢弃它的回答，请重试。",
+  "About this tool": "说明",
+  "CLI {version}": "CLI {version}",
+  "Could not check {name}. Run it once in a terminal, then check again.": "无法检测 {name}。请先在终端运行一次，再重新检测。",
+  "Desktop app": "桌面版",
+  "Desktop app and CLI {version}": "桌面版和 CLI {version}",
+  "Run mode": "运行方式",
+  "Runs in the background with your own sign-in; no API key is needed here. It may use online models, and tests and tasks may use its quota.": "在后台用你自己的登录运行，这里不需要 API 密钥。它可能使用在线模型，测试和任务会消耗它的额度。",
+  "Sign in: run {command} in a terminal, then check again.": "需要登录：在终端运行 {command}，再重新检测。",
+  "Standalone CLI": "独立 CLI",
+  "The standalone CLI signs in separately: run codebuddy in a terminal and choose “Log in via Chinese Site”.": "独立 CLI 需要单独登录：在终端运行 codebuddy，选择「Log in via Chinese Site」。",
+  "Update {name} to version {version} or later, then check again.": "请将 {name} 更新到 {version} 或更高版本，再重新检测。",
+  "Uses the signed-in WorkBuddy desktop app.": "使用已登录的 WorkBuddy 桌面版。",
+  "Version {version}": "版本 {version}",
+  "{name} is not found on this device. Install it, then check again.": "本机未检测到 {name}。安装后再重新检测。"
 }

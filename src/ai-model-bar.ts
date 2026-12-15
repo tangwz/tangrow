@@ -5,6 +5,7 @@
 import type { ChatSession, ChatSessions } from './chat-sessions';
 import { estimateChatTurn, scopeKey } from './engine/chat';
 import { contextUsage, effortChoices, sameChoice, type ContextUsage, type EffortLevel, type ModelChoice, type ModelLimits } from './engine/providers/models';
+import { CONNECTION_STATE_LABELS, connectionLabel } from './settings/connections';
 import type { SidebarHost } from './types';
 import type { SidebarUI } from './ui';
 
@@ -144,15 +145,27 @@ export class ModelBar {
   private renderModels(choice: ModelChoice): void {
     const host = this.deps.host;
     const connections = host.chatConnections();
-    const browsing = connections.find((entry) => entry.id === (this.browsing ?? choice.connection)) ?? connections[0];
+    const browsing = connections.find((entry) => entry.id === (this.browsing ?? choice.connection)) ?? connections.find((entry) => (entry.state ?? 'ready') === 'ready');
     const box = this.popover.createDiv({ cls: 'tangrow-ai-picker', attr: { role: 'group', 'aria-label': this.t('Choose a model') } });
     const left = box.createDiv({ cls: 'tangrow-ai-picker-connections', attr: { role: 'listbox', 'aria-label': this.t('Connections') } });
+    // The connection list of AI settings, with the same names and state dots (docs/AI-WORKSPACE.md 4.7). One that
+    // cannot be used now is greyed and opens AI settings, where its step is shown.
     for (const entry of connections) {
-      const button = this.deps.ui.userButton(left, entry.label, () => { this.browsing = entry.id; this.focusNext = `connection:${entry.id}`; this.render(); },
-        { level: 'text', icon: entry.agent ? 'terminal' : 'cloud', cls: 'tangrow-ai-picker-item' });
-      button.setAttribute('data-focus', `connection:${entry.id}`);
-      button.setAttribute('role', 'option');
+      const ready = (entry.state ?? 'ready') === 'ready';
+      const state = this.t(CONNECTION_STATE_LABELS[entry.state ?? 'ready']);
+      const button = left.createEl('button', { cls: 'tangrow-button tangrow-ai-picker-item', attr: { type: 'button', role: 'option', 'aria-label': ready ? entry.label : `${entry.label} · ${state}`, 'data-focus': `connection:${entry.id}` } });
+      connectionLabel(button, entry, (source) => this.t(source));
       button.setAttribute('aria-selected', String(entry.id === browsing?.id));
+      if (!ready) {
+        button.setAttribute('aria-disabled', 'true');
+        button.setAttribute('title', this.t('{state}: open AI settings', { state }));
+      }
+      button.addEventListener('click', () => {
+        if (!ready) { this.close(); this.deps.host.action('settings'); return; }
+        this.browsing = entry.id;
+        this.focusNext = `connection:${entry.id}`;
+        this.render();
+      });
     }
     const right = box.createDiv({ cls: 'tangrow-ai-picker-models', attr: { role: 'listbox', 'aria-label': this.t('Models') } });
     for (const model of browsing?.models ?? []) {
@@ -163,7 +176,9 @@ export class ModelBar {
       button.setAttribute('role', 'option');
       button.setAttribute('aria-selected', String(current));
     }
-    this.deps.ui.button(box, 'More models in AI settings', () => { this.open = null; this.deps.host.action('settings'); }, { level: 'text', icon: 'settings', cls: 'tangrow-ai-picker-settings' });
+    const bottom = box.createDiv({ cls: 'tangrow-ai-picker-bottom' });
+    bottom.createSpan({ cls: 'tangrow-ai-picker-scope', text: this.t('Only this conversation') });
+    this.deps.ui.button(bottom, 'Manage connections…', () => { this.close(); this.deps.host.action('settings'); }, { level: 'text', cls: 'tangrow-ai-picker-settings' });
   }
 
   /** Another model: the level carries over when the new model has it; otherwise its default applies. */

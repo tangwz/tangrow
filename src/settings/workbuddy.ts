@@ -1,21 +1,22 @@
-import { Notice, type App, type Setting } from 'obsidian';
+import type { App } from 'obsidian';
 import type { WorkBuddyRoute } from '../engine/providers/agent-ids';
 import { WORKBUDDY_CLI_MIN_VERSION, type LocalAgentStatus } from '../engine/providers/agents';
 import type TangrowPlugin from '../main';
+import type { ConnectionParts } from './connections';
 
 const INSTALL = 'npm install -g @tencent-ai/codebuddy-code';
-const GUIDE = 'https://www.workbuddy.cn/docs/cli/quickstart';
 const ROUTE_KEY = 'tangrow:workbuddy-route:v1';
 
 type SetupStatus = Extract<LocalAgentStatus, { state: 'missing' | 'installed' }>;
-export type AddButton = (row: Setting, label: string, save: () => Promise<void>) => HTMLButtonElement;
+export const WORKBUDDY_COMMANDS = { install: INSTALL, signIn: 'codebuddy' } as const;
 
 /** Keep the choice local to this device and vault. An existing connection always starts on the desktop profile. */
 export function workBuddyRoute(app: App): WorkBuddyRoute {
   return app.loadLocalStorage(ROUTE_KEY) === 'cli' ? 'cli' : 'desktop';
 }
 
-function guidance(plugin: TangrowPlugin, status: SetupStatus, route: WorkBuddyRoute): string {
+/** The step a WorkBuddy installation needs, in one sentence. */
+export function workBuddyGuidance(plugin: TangrowPlugin, status: SetupStatus, route: WorkBuddyRoute): string {
   const t = plugin.t.bind(plugin);
   if (status.state === 'missing') {
     return t('Run {command} in a terminal, then run codebuddy and sign in via Chinese Site. You can also install WorkBuddy (China edition).', { command: INSTALL });
@@ -40,44 +41,20 @@ function guidance(plugin: TangrowPlugin, status: SetupStatus, route: WorkBuddyRo
     : 'Run codebuddy in a terminal, choose “Log in via Chinese Site” and enable the CLI here. It uses its own sign-in.');
 }
 
-/** Render one WorkBuddy card. Detection alone cannot change the account that will receive a request. */
-export function renderWorkBuddySetup(
-  plugin: TangrowPlugin, status: SetupStatus, row: Setting | null, button: AddButton, refresh: () => void
-): string {
+/** Desktop app or standalone CLI, shown only when both are installed (docs/AI-WORKSPACE.md 4.7). Kept per device. */
+export function renderWorkBuddyMode(plugin: TangrowPlugin, parent: HTMLElement, parts: ConnectionParts): void {
   const t = plugin.t.bind(plugin);
-  const installed = status.state === 'installed';
-  const cli = installed && status.source !== 'desktop';
-  const desktop = installed && status.source !== 'cli' && !status.outdated;
-  const canUseCli = cli && !status.outdated;
-  if (row) {
-    const route = workBuddyRoute(plugin.app);
-    row.setDesc(guidance(plugin, status, route));
-    row.infoEl.createEl('a', {
-      cls: 'tangrow-ai-key-link', text: t('Installation and sign-in guide ↗'), href: GUIDE,
-      attr: { target: '_blank', rel: 'noopener noreferrer' }
-    });
-    if (!cli || canUseCli) {
-      button(row, cli ? 'Copy sign-in command' : 'Copy install command', async () => {
-        try {
-          const clipboard = row.settingEl.ownerDocument.defaultView?.navigator.clipboard;
-          if (!clipboard) throw new Error();
-          await clipboard.writeText(cli ? 'codebuddy' : INSTALL);
-          new Notice(t('Command copied. Run it in a terminal outside your vault.'));
-        } catch { new Notice(t('Copy the command from the setup instructions.')); }
-      });
-    }
-    if (route === 'cli' || canUseCli) {
-      const fallback = desktop ? 'Use desktop app' : 'Stop using the CLI';
-      button(row, route === 'desktop' ? 'Use CLI for automatic replies' : fallback, async () => {
-        plugin.app.saveLocalStorage(ROUTE_KEY, route === 'desktop' ? 'cli' : 'desktop');
-        refresh();
-      });
-    }
+  const route = workBuddyRoute(plugin.app);
+  const group = parent.createDiv({ cls: 'tangrow-ai-conn-segment', attr: { role: 'group', 'aria-label': t('Run mode') } });
+  for (const [value, label] of [['desktop', 'Desktop app'], ['cli', 'Standalone CLI']] as const) {
+    const option = group.createEl('button', { text: t(label), attr: { type: 'button', 'aria-pressed': String(route === value), 'data-focus': `route:${value}` } });
+    option.onclick = () => {
+      if (!parts.canEdit() || route === value) return;
+      plugin.app.saveLocalStorage(ROUTE_KEY, value);
+      // The route lives outside settings, so the list is told to draw again.
+      parts.changed();
+    };
   }
-
-  if (!installed) return t('Not detected');
-  if (!cli) return t(status.outdated ? 'Update the desktop app' : 'Desktop app detected');
-  if (status.outdated) return t('Update the CLI');
-  if (status.unavailable === 'desktop') return t('CLI v{version} · Update desktop app', { version: status.version });
-  return t(desktop ? 'CLI v{version} + desktop' : 'CLI detected · v{version}', { version: status.version });
+  parent.createDiv({ cls: 'tangrow-ai-conn-sub', text: t(route === 'desktop' ? 'Uses the signed-in WorkBuddy desktop app.'
+    : 'The standalone CLI signs in separately: run codebuddy in a terminal and choose “Log in via Chinese Site”.') });
 }
