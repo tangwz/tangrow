@@ -4,6 +4,84 @@ import type { SidebarUI } from './ui';
 type Field = HTMLTextAreaElement | HTMLInputElement;
 const CARET_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
 
+/** Measure in a hidden copy because a textarea has no text node for a DOM Range. Include the suffix for wrapping. */
+function measureCaret(field: Field, style: CSSStyleDeclaration): DOMRect {
+  const doc = field.ownerDocument;
+  const mirror = doc.createElement('div');
+  mirror.className = 'tangrow-tag-caret-mirror';
+  mirror.setAttribute('aria-hidden', 'true');
+  mirror.style.width = `${field.clientWidth}px`;
+  for (const key of ['padding', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing',
+    'wordSpacing', 'tabSize', 'textIndent', 'textAlign', 'direction', 'whiteSpace', 'wordBreak', 'overflowWrap'] as const) {
+    mirror.style[key] = style[key];
+  }
+  const text = mirror.appendChild(doc.createTextNode(field.value));
+  const range = doc.createRange();
+  range.setStart(text, field.selectionStart ?? field.value.length);
+  range.collapse(true);
+  // Fixed at the viewport origin, so these are unscrolled coordinates inside the textarea's padding box.
+  doc.body.appendChild(mirror);
+  try { return range.getBoundingClientRect(); }
+  finally { mirror.remove(); }
+}
+
+function trackCaret(field: Field, list: HTMLElement) {
+  const win = field.ownerDocument.defaultView;
+  const parent = field.parentElement;
+  if (!win || !parent) return;
+  const pane = field.closest<HTMLElement>('.tangrow-sidebar, .tangrow-capture-window, .modal-content');
+  let caret: DOMRect;
+  const place = () => {
+    if (!caret?.height || !list.isConnected) return;
+    const x = field.clientLeft + caret.left - field.scrollLeft;
+    const y = field.clientTop + caret.top - field.scrollTop;
+    const screenY = field.getBoundingClientRect().top + y;
+    const viewport = pane?.getBoundingClientRect();
+    const start = Math.max(0, viewport?.top ?? 0);
+    const end = Math.min(win.innerHeight, viewport?.bottom ?? win.innerHeight);
+    // Input can precede the textarea's automatic scroll. Keep tracking until the caret comes into view.
+    list.hidden = y + caret.height <= field.clientTop || y >= field.clientTop + field.clientHeight ||
+      screenY + caret.height <= start || screenY >= end;
+    field.setAttribute('aria-expanded', String(!list.hidden));
+    if (list.hidden) return;
+
+    const gap = 4;
+    const above = screenY - start - gap;
+    const below = end - screenY - caret.height - gap;
+    list.style.maxHeight = '';
+    const flip = list.offsetHeight > below && above > below;
+    const available = Math.max(0, flip ? above : below);
+    if (list.offsetHeight > available) list.style.maxHeight = `${available}px`;
+    const left = Math.max(0, Math.min(field.offsetLeft + x, parent.clientWidth - list.offsetWidth));
+    const top = field.offsetTop + y + (flip ? -gap - list.offsetHeight : caret.height + gap);
+    list.style.left = `${left}px`;
+    list.style.top = `${top}px`;
+    const option = list.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (option && option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
+    else if (option && option.offsetTop + option.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight;
+    }
+  };
+  const measure = () => {
+    if (!list.isConnected || !field.clientWidth) return;
+    caret = measureCaret(field, win.getComputedStyle(field));
+    place();
+  };
+  const observer = new win.ResizeObserver(measure);
+  observer.observe(field);
+  if (pane) observer.observe(pane);
+  field.addEventListener('scroll', place);
+  pane?.addEventListener('scroll', place);
+  return {
+    measure,
+    dispose() {
+      observer.disconnect();
+      field.removeEventListener('scroll', place);
+      pane?.removeEventListener('scroll', place);
+    }
+  };
+}
+
 /**
  * Nested tag completion for a text field. While an input method is composing, the list neither opens nor
  * refreshes, and the keys that confirm a composition are left to the input method.
@@ -11,6 +89,7 @@ const CARET_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 
 export class TagSuggest {
   private readonly id = `tangrow-tag-suggest-${crypto.randomUUID()}`;
   private list?: HTMLElement;
+  private anchor?: ReturnType<typeof trackCaret>;
   private items: TagNode[] = [];
   private active = 0;
   private composing = false;
@@ -38,7 +117,7 @@ export class TagSuggest {
     on('compositionend', () => {
       this.composing = false;
       // Hosts that write the confirmed text after compositionend send an ordinary input event, which updates again.
-      queueMicrotask(() => this.update());
+      queueMicrotask(() => { if (this.cleanups.length) this.update(); });
     });
     on('input', (event) => { if (!this.picking && !this.composing && !(event as InputEvent).isComposing) this.update(); });
     on('click', () => this.update());
@@ -56,10 +135,11 @@ export class TagSuggest {
     for (const cleanup of this.cleanups.splice(0)) cleanup();
   }
 
-  get open(): boolean { return Boolean(this.list); }
+  get open(): boolean { return Boolean(this.list && !this.list.hidden); }
 
   private keydown(event: KeyboardEvent): void {
     if (!this.list || this.composing || event.isComposing || event.keyCode === 229) return;
+    if (this.list.hidden) { this.hide(); return; }
     // Mod+Enter and other shortcuts belong to the field's owner.
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -112,6 +192,7 @@ export class TagSuggest {
       const parent = this.field.parentElement;
       if (!parent) return;
       this.list = parent.createDiv({ cls: 'tangrow-tag-suggest', attr: { id: this.id, role: 'listbox', 'aria-label': this.ui.t('Tag suggestions') } });
+      if (this.mode === 'inline') this.anchor = trackCaret(this.field, this.list);
       this.field.setAttribute('aria-controls', this.id);
       this.field.setAttribute('aria-expanded', 'true');
     }
@@ -126,6 +207,7 @@ export class TagSuggest {
     if (continuing || this.items.length === 0) this.list.createDiv({ cls: 'tangrow-tag-suggest-hint', text: this.ui.t('Keep typing to add a new level…') });
     if (this.items[this.active]) this.field.setAttribute('aria-activedescendant', `${this.id}-${this.active}`);
     else this.field.removeAttribute('aria-activedescendant');
+    this.anchor?.measure();
   }
 
   private pick(node: TagNode): void {
@@ -151,6 +233,8 @@ export class TagSuggest {
   }
 
   hide(): void {
+    this.anchor?.dispose();
+    this.anchor = undefined;
     this.list?.remove();
     this.list = undefined;
     this.range = null;
