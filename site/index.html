@@ -51,7 +51,7 @@
     <ul class="facts"><li>先试 24 小时</li><li>一次买断</li><li>3 台设备</li><li>Obsidian 1.10+</li><li>笔记留在本机</li><li>GPL-3.0 开源</li><li><a href="https://github.com/tangwz/tangrow/releases">v0.4.0 更新日志</a></li></ul>
     <div class="cta-row">
       <a class="btn primary" href="#install"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10"/></svg>下载 <small>免费试用 24 小时</small></a>
-      <a class="btn" href="#pricing">买断 <small data-price>价格待定</small></a>
+      <a class="btn" href="#pricing">买断 <small><span data-early hidden>早鸟 </span><s data-list-price hidden></s> <span data-price>价格待定</span></small></a>
     </div>
 
     <div class="stage">
@@ -365,8 +365,8 @@
     </div>
     <div class="price-wrap">
       <div class="price-main">
-        <div class="plan"><span>tangrow-local-lifetime</span></div>
-        <div class="price"><b data-price>待定</b><span>一次付清</span></div>
+        <div class="plan"><span>tangrow-local-lifetime</span><span class="chip seed" data-early hidden>早鸟价</span></div>
+        <div class="price"><b data-price>待定</b><s data-list-price hidden></s><span>一次付清</span></div>
         <ul class="checks"><li>以后的大版本也能用</li><li>一个兑换码，3 台设备同时用</li><li>同一台设备上的多个笔记库只算一台</li><li>联网激活后离线可用，30 天内联网续期一次</li><li class="x">AI 即时建议用你自己的 Anthropic API 密钥，API 费用另算</li></ul>
         <div class="cta-row" style="justify-content:flex-start;margin-top:0">
           <a class="btn moss commerce-link" data-link="xiaohongshu" aria-disabled="true">小红书店铺购买</a>

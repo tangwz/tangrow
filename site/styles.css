@@ -1230,3 +1230,7 @@ footer {
 .checks li { display: block; position: relative; padding-left: 30px; }
 .checks li::before { position: absolute; left: 0; top: 1px; }
 .checks.dark li::before { top: 2px; }
+
+/* ---------- Early-bird price ---------- */
+.price s { color: var(--ink-3); font: 500 24px/1 var(--serif); text-decoration-thickness: 1.5px; }
+.btn small s { opacity: .8; }

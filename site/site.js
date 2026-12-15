@@ -2,10 +2,21 @@ import { siteConfig } from "./config.js";
 
 function applyCommerceConfig() {
   const price = siteConfig.price.trim();
-  if (price) {
+  const earlyBirdPrice = (siteConfig.earlyBirdPrice ?? "").trim();
+  // An early-bird price only makes sense next to the regular price it discounts.
+  const earlyBird = Boolean(price && earlyBirdPrice);
+  const shownPrice = earlyBird ? earlyBirdPrice : price;
+  if (shownPrice) {
     for (const label of document.querySelectorAll("[data-price]")) {
-      label.textContent = price;
+      label.textContent = shownPrice;
     }
+  }
+  for (const listPrice of document.querySelectorAll("[data-list-price]")) {
+    listPrice.textContent = earlyBird ? price : "";
+    listPrice.hidden = !earlyBird;
+  }
+  for (const label of document.querySelectorAll("[data-early]")) {
+    label.hidden = !earlyBird;
   }
 
   const availableLinks = new Set();
