@@ -429,3 +429,13 @@ test('clearing waits for saved conversations still loading, so none come back', 
   assert.equal(manager.list().length, 0);
   assert.equal(memory.records.size, 0);
 });
+
+test('a request that was sent is saved as generating, so a crash reopens it as stopped', async () => {
+  const memory = memoryChatStore();
+  const { manager } = sessions({ store: () => memory, ask: () => new Promise(() => {}) });
+  void manager.ask(manager.create([B]), 'Still answering');
+  await manager.flush();
+  const [record] = [...memory.records.values()];
+  assert.equal(record?.turns[0]?.state, 'generating');
+  assert.equal(readChatRecord(JSON.parse(JSON.stringify(record)))?.turns[0]?.state, 'stopped');
+});

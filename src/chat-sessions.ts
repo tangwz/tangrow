@@ -343,6 +343,8 @@ export class ChatSessions {
           if (turn.controller.signal.aborted) return;
           turn.state = 'generating';
           turn.generating = this.now();
+          // Once the request is out, a crash must reopen as stopped, not as never sent.
+          this.save(session);
           this.notify();
         }
       });
