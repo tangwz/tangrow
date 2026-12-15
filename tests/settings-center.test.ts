@@ -1897,6 +1897,10 @@ test('saving the address of a custom service keeps a key typed but not saved, an
   await settleOnboardingWrites();
   assert.equal(plugin.connectionList().find((entry) => entry.id === 'custom')?.state, 'ready');
   assert.equal(list.inRow('custom', 'Set as default')!.disabled, true);
+  const sent: string[] = [];
+  plugin.providerFactory = (config) => ({ id: 'openai-compatible', generate: async () => { sent.push('model' in config ? config.model : ''); return { json: { ok: true }, usage: { input: 1, output: 1 } }; } });
+  assert.deepEqual((await plugin.testAiConnection(undefined, 'custom')).models, ['my-fast'], 'only the model it has is tested');
+  assert.deepEqual(sent, ['my-fast']);
   await plugin.setConnectionModel('custom', 'strong', 'my-model');
   await settleOnboardingWrites();
   assert.equal(list.inRow('custom', 'Set as default')!.disabled, false);

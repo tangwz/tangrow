@@ -3737,7 +3737,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async testAiConnection(signal?: AbortSignal, connection?: AgentId | ProviderPresetId): Promise<{ models: string[]; ms: number }> {
     const started = Date.now();
     const models: string[] = [];
-    for (const tier of ['fast', 'strong'] as const) {
+    // A custom service set up only for conversations (one model) is tested with the model it has.
+    const service = connection ?? (this.aiAgent() ? null : this.settings.aiProvider);
+    const tiers = (['fast', 'strong'] as const).filter((tier) => service !== 'custom' || !!this.aiProviderModel('custom', tier));
+    for (const tier of tiers.length ? tiers : (['strong'] as const)) {
       const config = this.aiProviderConfig(tier, 'low', connection);
       if (models.includes(config.model)) continue;
       const result = await this.providerFactory(config).generate({
