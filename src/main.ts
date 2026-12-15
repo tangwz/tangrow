@@ -42,7 +42,7 @@ import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecr
 import type { Provider } from './engine/providers/types';
 import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
 import { EngineRuntime } from './engine/runtime';
-import { proposalOpen, type EngineRuns } from './engine/runs';
+import { PROPOSAL_TTL_MS, proposalOpen, type EngineRuns } from './engine/runs';
 import { CHANGE_KIND_LABELS, ENGINE_REVIEW_VIEW_TYPE, TASK_LABELS, TangrowEngineReview } from './engine/review-view';
 import { REPORT_SECTION_LABELS } from './engine/run-report';
 import { changeSetSummary, runResult } from './chat-runs';
@@ -274,7 +274,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!this.dataLoaded) return null;
       const stored = this.engine.proposal(id);
       const sets = this.engine.changeSets().filter((entry) => entry.proposalId === id).reverse().map(changeSetSummary);
-      return { open: !!stored && proposalOpen(stored), expired: !!stored && this.engine.expired(stored), pending: !!stored?.proposal.changes.length, sets };
+      const created = stored ? Date.parse(stored.proposal.createdAt) : Number.NaN;
+      return {
+        open: !!stored && proposalOpen(stored), expired: !!stored && this.engine.expired(stored), pending: !!stored?.proposal.changes.length,
+        ...(Number.isFinite(created) ? { expiresAt: created + PROPOSAL_TTL_MS } : {}), sets
+      };
     },
     takeFollowUp: (id, path) => this.engine.takeFollowUp(id, path),
     runLabels: {

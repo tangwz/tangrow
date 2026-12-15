@@ -609,6 +609,12 @@ export class AiPanel {
       // What was proposed stays readable after it was applied, dismissed or expired.
       this.renderProposed(box, result);
     } else if (!stored && !result && !outcome?.sets.length) this.ui.paragraph(box, 'This proposal was handled elsewhere.');
+    // Suggested next steps the records no longer hold stay readable; only live ones can still be run.
+    if (!stored?.followUps?.length) {
+      for (const followUp of result?.followUps ?? []) {
+        this.ui.paragraph(box, this.t('Next: {task} · {name}', { task: this.t(TASK_LABELS[followUp.task] ?? followUp.task), name: noteName(followUp.path) }), 'tangrow-muted tangrow-ai-note');
+      }
+    }
     if (stored?.followUps?.length) {
       const follow = box.createDiv({ cls: 'tangrow-ai-followups' });
       for (const followUp of stored.followUps) {

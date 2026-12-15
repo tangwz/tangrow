@@ -3304,3 +3304,27 @@ test('a redraw gives proposal focus back only in the panel that had it', async (
   assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']]);
   one.panel.destroy(); two.panel.destroy();
 });
+
+test('a suggested next step stays readable after its proposal leaves the records', async () => {
+  const { host, setOrganize } = panelHost({ note: null });
+  let stored: Record<string, unknown> | undefined = {
+    proposal: { id: 'f1', taskId: 'para-file', changes: [], createdAt: '2026-12-10T00:00:00Z' }, sources: [{ path: '00-Inbox/Idea.md' }], usage: null,
+    followUps: [{ task: 'distill-cards', path: '00-Inbox/Idea.md', reason: 'Two ideas.' }]
+  };
+  Object.assign(host.engine, { proposal: (id: string) => stored && (stored.proposal as { id: string }).id === id ? stored : undefined });
+  setOrganize(async () => ({ state: 'proposal', proposalId: 'f1' }));
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Escape'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  assert.ok(byLabel(root, 'Next: Distill cards · Idea'), 'a live suggestion can be run');
+  stored = undefined;
+  host.chatSessions.syncRuns();
+  panel.refresh();
+  assert.ok(!byLabel(root, 'Next: Distill cards · Idea'));
+  assert.ok(texts(root).includes('Next: Distill cards · Idea'), 'the saved suggestion stays readable');
+  panel.destroy();
+});

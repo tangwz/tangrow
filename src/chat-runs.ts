@@ -51,6 +51,8 @@ export interface RunOutcome {
   dismissed: boolean;
   /** Changes were still waiting to be applied when the records last showed the proposal open. */
   pending?: boolean;
+  /** When the proposal expires (ms), so one cleaned out of the records later reads as expired, not dismissed. */
+  expiresAt?: number;
   sets: RunChangeSet[];
 }
 
@@ -96,6 +98,7 @@ export interface RunRecordView {
   expired: boolean;
   /** The proposal still has changes to apply (it may stay open for follow-ups alone). */
   pending?: boolean;
+  expiresAt?: number;
   sets: RunChangeSet[];
 }
 
@@ -137,7 +140,7 @@ export function changeSetSummary(entry: StoredChangeSet): RunChangeSet {
  * The proposal's fate from the run records now, merged with what was known before: change sets pruned from the
  * records stay as last seen. A proposal that left the records while no new change set appeared was dismissed.
  */
-export function nextOutcome(previous: RunOutcome | undefined, view: RunRecordView): RunOutcome {
+export function nextOutcome(previous: RunOutcome | undefined, view: RunRecordView, now = Number.NEGATIVE_INFINITY): RunOutcome {
   const sets = (previous?.sets ?? []).map((set) => ({ ...set }));
   let added = false;
   for (const set of view.sets) {
@@ -148,8 +151,14 @@ export function nextOutcome(previous: RunOutcome | undefined, view: RunRecordVie
   const dismissed = view.open ? false
     : previous ? previous.dismissed || (previous.open && previous.pending !== false && !added) : !sets.length;
   // A proposal that expired and was then cleaned out of the records stays expired, not dismissed.
-  const expired = view.open ? view.expired : !!previous?.expired && !added;
-  return { open: view.open, expired, dismissed: dismissed && !expired, ...(view.open && view.pending !== undefined ? { pending: view.pending } : {}), sets };
+  // A proposal that expired and was then cleaned out of the records (maybe while Obsidian was closed) stays
+  // expired, not dismissed.
+  const lapsed = !!previous?.open && previous.expiresAt !== undefined && now >= previous.expiresAt;
+  const expired = view.open ? view.expired : (!!previous?.expired || lapsed) && !added;
+  return {
+    open: view.open, expired, dismissed: dismissed && !expired,
+    ...(view.open && view.pending !== undefined ? { pending: view.pending } : {}), ...(view.open && view.expiresAt !== undefined ? { expiresAt: view.expiresAt } : {}), sets
+  };
 }
 
 export function sameOutcome(a: RunOutcome | undefined, b: RunOutcome): boolean {
@@ -238,7 +247,11 @@ function readOutcome(value: unknown): RunOutcome | null {
     sets.push({ id: set.id, done: set.done, paused: set.paused, undone: set.undone, skipped: set.skipped });
   }
   if (value.pending !== undefined && typeof value.pending !== 'boolean') return null;
-  return { open: value.open, expired: value.expired, dismissed: value.dismissed, ...(typeof value.pending === 'boolean' ? { pending: value.pending } : {}), sets };
+  if (value.expiresAt !== undefined && !isCount(value.expiresAt)) return null;
+  return {
+    open: value.open, expired: value.expired, dismissed: value.dismissed, ...(typeof value.pending === 'boolean' ? { pending: value.pending } : {}),
+    ...(isCount(value.expiresAt) ? { expiresAt: value.expiresAt } : {}), sets
+  };
 }
 
 /**

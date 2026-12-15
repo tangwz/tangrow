@@ -102,3 +102,14 @@ test('suggested next steps stay with the result and are part of what a follow-up
   assert.deepEqual(readStoredRun(JSON.parse(JSON.stringify(stored)))?.result?.followUps, result.followUps);
   assert.ok(runHistory(run({ result } as Partial<ChatRun>), labels)!.answer.includes('Next: distill-cards · 00-Inbox/Idea.md (It holds two ideas.)'));
 });
+
+test('a proposal left waiting and cleaned out after its expiry, while Obsidian was closed, reads as expired', () => {
+  const waiting = nextOutcome(undefined, { open: true, expired: false, pending: true, expiresAt: 1_000, sets: [] });
+  const stored = JSON.parse(JSON.stringify(storedRun(run({ outcome: waiting } as Partial<ChatRun>))));
+  const restored = readStoredRun(stored)!.outcome!;
+  assert.equal(restored.expiresAt, 1_000);
+  const later = nextOutcome(restored, { open: false, expired: false, sets: [] }, 2_000);
+  assert.equal(later.expired, true);
+  assert.equal(later.dismissed, false);
+  assert.equal(nextOutcome(restored, { open: false, expired: false, sets: [] }, 500).dismissed, true, 'gone before its expiry: dismissed');
+});

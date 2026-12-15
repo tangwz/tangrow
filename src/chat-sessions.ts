@@ -584,7 +584,7 @@ export class ChatSessions {
     if (!run.proposalId || run.state !== 'proposal') return false;
     const view = this.deps.runRecord?.(run.proposalId);
     if (!view) return false;
-    const next = nextOutcome(run.outcome, view);
+    const next = nextOutcome(run.outcome, view, this.now());
     if (sameOutcome(run.outcome, next)) return false;
     run.outcome = next;
     return true;
