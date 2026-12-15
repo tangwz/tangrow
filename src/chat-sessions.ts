@@ -177,7 +177,6 @@ export class ChatSessions {
       if (!store) { this.fail(kind); return withoutStore; }
       try {
         await work(store);
-        if (kind === 'save' && this.problem === 'save') { this.problem = null; this.notify(); }
         return true;
       } catch (error) {
         console.error('Tangrow could not use conversation storage', error);
@@ -195,13 +194,21 @@ export class ChatSessions {
     this.notify();
   }
 
+  /** Conversations whose latest change could not be written; the notice stays until each is saved or deleted. */
+  private readonly unsaved = new Set<string>();
+
+  private saved(id: string, ok: boolean): void {
+    if (ok) this.unsaved.delete(id); else this.unsaved.add(id);
+    if (!this.unsaved.size && this.problem === 'save') { this.problem = null; this.notify(); }
+  }
+
   private save(session: ChatSession): void {
     if (!session.stored) return;
     void this.enqueue(async (store) => {
       // Saved as it is when the write runs; a conversation deleted meanwhile stays deleted.
       if (this.sessions.get(session.id) !== session) return;
       await store.put(toRecord(session));
-    });
+    }).then((ok) => this.saved(session.id, ok));
   }
 
   /** Writes back every stored conversation; after the database was deleted while Obsidian ran. */
@@ -365,7 +372,7 @@ export class ChatSessions {
     if (this.inFlight?.session === session) this.stop(this.inFlight.turn);
     this.sessions.delete(session.id);
     this.notify();
-    if (!session.stored || await this.enqueue((store) => store.delete(session.id), 'save', true)) return;
+    if (!session.stored || await this.enqueue((store) => store.delete(session.id), 'save', true)) { this.saved(session.id, true); return; }
     if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
     this.notify();
     throw new Error('The conversation could not be deleted on this device. Try again.');
@@ -377,7 +384,7 @@ export class ChatSessions {
     const removed = [...this.sessions.values()].filter((session) => session.stored);
     for (const session of removed) this.sessions.delete(session.id);
     this.notify();
-    if (await this.enqueue((store) => store.clear(), 'save', true)) return;
+    if (await this.enqueue((store) => store.clear(), 'save', true)) { for (const session of removed) this.saved(session.id, true); return; }
     for (const session of removed) if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
     this.notify();
     throw new Error('The conversations could not be deleted on this device. Try again.');

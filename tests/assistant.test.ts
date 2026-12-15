@@ -2406,16 +2406,16 @@ test('switching conversations does not stop a generating answer; it comes back m
     assert.ok(texts(root).includes('“A slow question” is generating. Wait for it or stop it.'));
     assert.equal(root.querySelectorAll('textarea')[0]!.value, 'Another question', 'the question waits in the composer');
     titleButton(root).dispatchEvent(new Event('click'));
-    assert.deepEqual(sessionRows(root).map((row) => row.byClass('tangrow-ai-session-mark')[0]?.textContent), ['Generating']);
+    assert.deepEqual(sessionRows(root).filter((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent !== 'New conversation').map((row) => row.byClass('tangrow-ai-session-mark')[0]?.textContent), ['Generating']);
     release(answer('Done at last.', 'Retry question'));
     await flush();
-    assert.deepEqual(sessionRows(root).map((row) => row.byClass('tangrow-ai-session-mark')[0]?.textContent), ['New answer']);
+    assert.deepEqual(sessionRows(root).filter((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent !== 'New conversation').map((row) => row.byClass('tangrow-ai-session-mark')[0]?.textContent), ['New answer']);
     assert.ok(!texts(root).includes('Done at last.'), 'not shown in the conversation that is open');
-    sessionRows(root)[0]!.dispatchEvent(new Event('click'));
+    sessionRows(root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent !== 'New conversation')!.dispatchEvent(new Event('click'));
     await flush();
     assert.ok(texts(root).includes('Done at last.'));
     titleButton(root).dispatchEvent(new Event('click'));
-    assert.deepEqual(sessionRows(root).map((row) => row.byClass('tangrow-ai-session-mark')[0]?.textContent), [undefined], 'seen');
+    assert.deepEqual(sessionRows(root).filter((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent !== 'New conversation').map((row) => row.byClass('tangrow-ai-session-mark')[0]?.textContent), [undefined], 'seen');
     // Stopping it from another conversation.
     titleButton(root).dispatchEvent(new Event('click'));
     await ask(root, 'Follow-up');
@@ -2573,4 +2573,36 @@ test('a follow-up typed before ＋ waits in its conversation; saved answers stay
     await flush();
     assert.ok(texts(root).includes('PARA filing  @Idea'));
   } finally { panel.destroy(); }
+});
+
+test('an unsent question in a new conversation stays reachable; one deleted in another window leaves no stale text here', async () => {
+  const { host } = panelHost();
+  const one = mountPanel(host);
+  const two = mountPanel(host);
+  try {
+    await ask(one.root, 'Saved one');
+    await click(one.root, 'New conversation');
+    const input = one.root.querySelectorAll('textarea')[0]!;
+    input.value = 'Not sent yet';
+    input.dispatchEvent(new Event('input'));
+    titleButton(one.root).dispatchEvent(new Event('click'));
+    assert.deepEqual(rowTitles(one.root), ['New conversation', 'Seeds']);
+    sessionRows(one.root)[1]!.dispatchEvent(new Event('click'));
+    await flush();
+    titleButton(one.root).dispatchEvent(new Event('click'));
+    sessionRows(one.root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent === 'New conversation')!.dispatchEvent(new Event('click'));
+    await flush();
+    assert.equal(input.value, 'Not sent yet');
+    // Back in the saved one, with a draft; the other window deletes it.
+    titleButton(one.root).dispatchEvent(new Event('click'));
+    sessionRows(one.root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent === 'Seeds')!.dispatchEvent(new Event('click'));
+    await flush();
+    input.value = 'Follow-up for Seeds';
+    input.dispatchEvent(new Event('input'));
+    await click(two.root, 'Continue · Seeds');
+    await click(two.root, 'More actions');
+    harness.Menu.last!.items.find((item) => item.title === 'Delete this conversation')!.click!();
+    await flush(); await flush();
+    assert.equal(input.value, '', 'the deleted conversation\'s text does not carry into its replacement');
+  } finally { one.panel.destroy(); two.panel.destroy(); }
 });

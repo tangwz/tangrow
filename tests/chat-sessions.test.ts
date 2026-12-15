@@ -355,3 +355,29 @@ test('a deletion that storage refuses is not reported done: the conversation com
   await bare.manager.remove(only);
   assert.equal(bare.manager.get(only.id), undefined);
 });
+
+test('the save notice stays until the conversation that failed is saved, not when another write succeeds', async () => {
+  const memory = memoryChatStore();
+  const failing = new Set<string>();
+  const store: ChatStore = { ...memory, put: async (record) => { if (failing.has(record.id)) throw new Error('quota'); await memory.put(record); } };
+  const { manager } = sessions({ store: () => store });
+  const original = console.error;
+  console.error = () => undefined;
+  try {
+    await manager.load();
+    const big = manager.create();
+    const small = manager.create();
+    failing.add(big.id);
+    await manager.ask(big, 'Large');
+    await manager.ask(small, 'Small');
+    await manager.flush();
+    assert.equal(manager.problem, 'save', 'another conversation saving does not clear it');
+    manager.rename(small, 'Still small');
+    await manager.flush();
+    assert.equal(manager.problem, 'save');
+    failing.clear();
+    manager.rename(big, 'Saved now');
+    await manager.flush();
+    assert.equal(manager.problem, null);
+  } finally { console.error = original; }
+});

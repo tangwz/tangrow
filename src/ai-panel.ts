@@ -115,6 +115,8 @@ export class AiPanel {
   private composer?: { input: HTMLTextAreaElement; chips: HTMLElement; menu: HTMLElement; send: HTMLButtonElement; error: HTMLElement; scope: HTMLElement; notes: HTMLElement; busy: HTMLElement; connection: HTMLElement };
   /** Unsent composer text per conversation, kept when the panel is unmounted or another conversation is opened. */
   private readonly drafts = new Map<string, string>();
+  /** Conversations this panel started; until stored, the list shows those with unsent text, sources or runs. */
+  private readonly mine = new Set<string>();
   private more?: HTMLElement;
   private sending = false;
   private readonly runs: PanelRun[] = [];
@@ -151,7 +153,10 @@ export class AiPanel {
     if (current) return current;
     const created = this.sessions.create();
     this.sessionId = created.id;
+    this.mine.add(created.id);
     if (this.root) this.sessions.view(this, created);
+    // The open one was deleted (maybe in another window): its unsent text must not go to the new one.
+    if (this.composer) this.composer.input.value = '';
     return created;
   }
 
@@ -336,8 +341,9 @@ export class AiPanel {
       list.heading.createSpan({ text: this.t('Conversations about {name}', { name: sessionNoteName(narrowed) }) });
       this.ui.button(list.heading, 'Show all', () => { this.list.note = null; this.renderSessionRows(); }, { level: 'text' });
     }
-    // Conversations with only task runs (no question yet) are not stored, but stay reachable here while the runs last.
-    const taskOnly = [...new Set(this.runs.map((run) => run.session))].map((id) => this.sessions.get(id)).filter((session): session is ChatSession => !!session && !session.stored);
+    // Conversations with only task runs, sources or unsent text (no question yet) are not stored, but stay reachable here while the runs last.
+    const taskOnly = [...this.mine].map((id) => this.sessions.get(id))
+      .filter((session): session is ChatSession => !!session && !session.stored && (!this.blank(session) || !!this.drafts.get(session.id)?.trim()));
     const stored = [...this.sessions.list(), ...taskOnly].filter((session) => !narrowed || session.involves(narrowed));
     const shown = orderSessions(stored, note).filter((session) => matchesSearch(session, this.list.query));
     if (!shown.length) {
@@ -378,7 +384,7 @@ export class AiPanel {
     this.confirmingClear = false;
     if (previous !== session) {
       this.sessionId = session.id;
-      if (previous && !this.runs.some((run) => run.session === previous.id)) this.sessions.discard(previous);
+      if (previous && this.blank(previous) && !this.drafts.get(previous.id)?.trim()) this.sessions.discard(previous);
       // Before the panel is mounted ("Ask AI" opens the panel after this), it shows nothing yet.
       if (this.root) this.sessions.view(this, session);
     }
@@ -942,6 +948,7 @@ export class AiPanel {
     const previous = this.session;
     const carried = this.blank(previous) ? this.draft : '';
     const session = this.sessions.create(sources);
+    this.mine.add(session.id);
     if (carried) {
       this.drafts.set(session.id, carried);
       this.drafts.delete(previous.id);
