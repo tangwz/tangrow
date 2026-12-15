@@ -122,3 +122,10 @@ test('the status a follow-up question sees names a partial undo and does not cal
   const followUpsOnly = runHistory(run({ result, outcome: { open: true, expired: false, dismissed: false, pending: false, sets: [{ id: 'cs1', done: 1, paused: 0, undone: false, skipped: 0 }] } } as Partial<ChatRun>), labels)!;
   assert.ok(!followUpsOnly.answer.includes('Waiting for confirmation'), followUpsOnly.answer);
 });
+
+test('paused writes are part of the status a follow-up question sees', () => {
+  const labels = { task: (task: string) => task, change: (kind: string) => kind, section: (id: string) => id, t };
+  const result = { created: 1, modified: 0, changes: [{ id: 'c', kind: 'create-note', target: 'N.md' }] };
+  const history = runHistory(run({ result, outcome: { open: false, expired: false, dismissed: false, sets: [{ id: 'cs1', done: 0, paused: 1, undone: false, skipped: 0 }] } } as Partial<ChatRun>), labels)!;
+  assert.ok(history.answer.includes('Applied 0 · 1 paused'), history.answer);
+});

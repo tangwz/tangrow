@@ -3416,3 +3416,19 @@ test('closing the task menu after typing a filter gives the question back', asyn
   assert.ok(!calls.some((call) => call[0] === 'capture'));
   panel.destroy();
 });
+
+test('leaving a no-text task for a new question keeps the question that was set aside', async () => {
+  const { host } = panelHost({ note: null, tasks: ['para-file', 'task-review'] });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'First question';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/tasks ');
+  input.value = 'Another question';
+  input.dispatchEvent(new Event('input'));
+  assert.equal(input.value, 'First question\nAnother question');
+  panel.destroy();
+});

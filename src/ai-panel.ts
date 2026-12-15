@@ -846,7 +846,7 @@ export class AiPanel {
       const held = this.heldBy.get(this.session.id);
       if (held !== undefined && !input.value.startsWith('/')) {
         this.heldBy.delete(this.session.id);
-        if (!input.value.trim()) input.value = held;
+        input.value = input.value.trim() ? `${held}\n${input.value}` : held;
       }
       const command = input.value.startsWith('/') || this.draft.startsWith('/');
       this.draft = input.value;
