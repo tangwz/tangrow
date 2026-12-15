@@ -13,7 +13,9 @@ import { readSettings } from '../src/model';
 import { translate } from '../src/i18n';
 import { appendTaskLine, completeTaskLine, taskLine } from '../src/task-tools';
 import type { ProviderConfig } from '../src/engine/providers/factory';
-import type { ProviderPresetId } from '../src/engine/providers/presets';
+import { PROVIDER_PRESETS, type ProviderPresetId } from '../src/engine/providers/presets';
+import { agentModelLimits, isAgentId } from '../src/engine/providers/agent-ids';
+import type { ModelChoice, ModelLimits } from '../src/engine/providers/models';
 import type { Provider } from '../src/engine/providers/types';
 import type { PreviewAnswer, SendPreviewModal } from '../src/engine/send-preview';
 import type { ChatTurnOutcome, ChatTurnRequest } from '../src/engine/chat';
@@ -27,6 +29,7 @@ interface TestPlugin extends MockPlugin {
   readonly engine: import('../src/engine/runtime').EngineRuntime;
   settings: Settings;
   providerFactory: (config: ProviderConfig) => Provider;
+  setModelWindow(connection: string, model: string, tokens: number | null): Promise<void>;
   askChat(request: import('../src/engine/chat').ChatTurnRequest): Promise<import('../src/engine/chat').ChatTurnOutcome>;
   setAiKey(value: string, id?: ProviderPresetId): Promise<void>;
   hasAiKey(id?: ProviderPresetId): boolean;
@@ -98,6 +101,7 @@ class Element extends EventTarget {
   }
   createDiv(options = {}): Element { return this.createEl('div', options); }
   createSpan(options = {}): Element { return this.createEl('span', options); }
+  createSvg(tag: string, options = {}): Element { return this.createEl(tag, options); }
   addClass(): void {}
   empty(): void { this.children = []; }
   remove(): void { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((child) => child !== this); }
@@ -1137,7 +1141,8 @@ function keyEvent(key: string, extra: Record<string, unknown> = {}): Event {
   return Object.assign(new Event('keydown', { cancelable: true }), { key, isComposing: false, keyCode: 0, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...extra });
 }
 function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean; tasks?: string[]; project?: { path: string; name: string };
-  store?: import('../src/chat-store').ChatStore; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; contents?: Record<string, string> } = {}) {
+  store?: import('../src/chat-store').ChatStore; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; contents?: Record<string, string>;
+  connections?: Array<{ id: string; label: string; agent: boolean; models: string[] }>; limits?: Record<string, ModelLimits>; sourceTokens?: number } = {}) {
   const capture = { path: '00-Inbox/Idea.md', name: 'Idea', created: 2, processed: false };
   const older = { path: '00-Inbox/Old.md', name: 'Old', created: 1, processed: false };
   const changes = [
@@ -1158,6 +1163,10 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
     return { state: 'answered', answer: { title: 'Seeds', blocks: [{ text: 'An answer.', evidence: [] }], dropped: 0 }, sent: [], approval: null, sourceTokens: 0 };
   };
   let chatSessions!: ChatSessions;
+  const connections = options.connections ?? [
+    { id: 'deepseek', label: 'DeepSeek', agent: false, models: ['deepseek-v4-pro', 'deepseek-flash'] },
+    { id: 'claude-code', label: 'Claude Code', agent: true, models: ['sonnet', 'opus'] }
+  ];
   const host = {
     get chatSessions(): ChatSessions { return chatSessions; },
     app: {},
@@ -1174,7 +1183,15 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
     noteFocus: () => options.note === undefined ? { path: '00-Inbox/Idea.md', name: 'Idea', kind: 'capture' }
       : options.note && options.project ? { ...options.note, project: options.project } : options.note,
     aiReady: () => options.ready ?? true,
-    aiConnectionLabel: () => (options.ready ?? true) ? 'DeepSeek · deepseek-v4-pro' : null,
+    chatConnections: () => (options.ready ?? true) ? connections : [],
+    chatModelLimits: (connection: string, model: string) => options.limits?.[`${connection} ${model}`] ?? (isAgentId(connection) ? agentModelLimits(connection, model, PROVIDER_PRESETS.anthropic.limits) : undefined) ?? (PROVIDER_PRESETS as Record<string, { limits: Record<string, ModelLimits> } | undefined>)[connection]?.limits[model] ?? {},
+    resolveChatChoice: (saved: ModelChoice | null, last: ModelChoice | null) => {
+      if (!(options.ready ?? true)) return null;
+      const usable = (choice: ModelChoice | null) => !!choice && connections.some((entry) => entry.id === choice.connection);
+      return usable(saved) ? saved : usable(last) ? last : { connection: 'deepseek', model: 'deepseek-v4-pro', effort: null };
+    },
+    chatServiceLabel: (choice: ModelChoice | null) => choice ? `${connections.find((entry) => entry.id === choice.connection)?.label ?? choice.connection} · ${choice.model}` : null,
+    chatSourceTokens: async (sources: readonly unknown[]) => sources.length ? options.sourceTokens ?? 1000 : 0,
     snapshot: () => ({ active: { path: capture.path, name: capture.name }, captures: [capture, older] }),
     organize: (task: string, path: string, opts: { signal?: AbortSignal; onStep?: (step: unknown) => void; focus?: string; section?: string }) => {
       calls.push(['organize', task, path]);
@@ -1268,14 +1285,17 @@ test('the AI panel asks to connect first and keeps the composer off until then',
   byLabel(root, 'Open AI settings')!.dispatchEvent(new Event('click'));
   await flush();
   assert.deepEqual(calls.at(-1), ['action', 'settings']);
-  assert.ok(texts(root).includes('Not connected'));
+  assert.ok(texts(root).includes('Set up a model'), 'without a usable model the toolbar offers to set one up');
+  byLabel(root, 'Set up a model')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(calls.at(-1), ['action', 'settings']);
   panel.destroy();
 });
 
 test('a suggested run shows its steps and the proposal inline, applies the checked items and can be undone', async () => {
   const { host, calls } = panelHost();
   const { root, panel } = mountPanel(host);
-  assert.ok(texts(root).some((text) => text.startsWith('DeepSeek · deepseek-v4-pro')));
+  assert.ok(texts(root).includes('deepseek-v4-pro'), 'the toolbar names the model');
   byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
   await flush();
   assert.deepEqual(calls[0], ['organize', 'para-file', '00-Inbox/Idea.md']);
@@ -2133,7 +2153,9 @@ test('a newly added excluded source can be removed, and earlier answers moving t
     await click(root, 'Remove Secret');
     await click(root, 'Remove Private plan');
     assert.ok(texts(root).some((text) => /^Will send: earlier turns · about /u.test(text)), 'the history still goes out without any note');
-    await plugin.updateAiSettings({ aiProviderModel: 'another-model' });
+    // Another model for this conversation, picked in the toolbar: AI settings no longer decide it.
+    await click(root, 'claude-opus-5-5');
+    await click(root, 'claude-sonnet-5-5');
     input.value = 'Summarize what we said.';
     input.dispatchEvent(keyEvent('Enter'));
     await flush(); await flush();
@@ -2635,4 +2657,135 @@ test('an answer arriving mid-rename keeps the title being typed; clearing keeps 
     assert.equal(input.value, 'Keep this');
     assert.equal(host.chatSessions.list().length, 0);
   } finally { panel.destroy(); }
+});
+
+test('the thinking level shows the model\'s default, follows the slider, carries over to a model that has it and is sent', async () => {
+  const { host, setAsk } = panelHost({ connections: [
+    { id: 'deepseek', label: 'DeepSeek', agent: false, models: ['deepseek-v4-pro'] },
+    { id: 'claude-code', label: 'Claude Code', agent: true, models: ['sonnet'] },
+    { id: 'codex', label: 'Codex', agent: true, models: [''] }
+  ] });
+  const choices: Array<ModelChoice | null | undefined> = [];
+  setAsk(async (request) => {
+    choices.push(request.choice);
+    return { state: 'answered', answer: { title: null, blocks: [{ text: 'Ok.', evidence: [] }], dropped: 0 }, sent: [], approval: null, sourceTokens: 0 };
+  });
+  const { root, panel } = mountPanel(host);
+  try {
+    assert.ok(texts(root).includes('Thinking High'), 'DeepSeek V4 thinks at high unless told otherwise');
+    await click(root, 'Thinking High');
+    const slider = root.querySelectorAll('input').find((element) => element.getAttribute('aria-label') === 'Thinking level')!;
+    assert.equal(slider.getAttribute('max'), '2', 'low, high and max');
+    assert.equal(slider.value, '1');
+    assert.equal(byLabel(root, 'Restore default')!.disabled, true);
+    slider.value = '2';
+    slider.dispatchEvent(new Event('change'));
+    await flush();
+    assert.ok(texts(root).includes('Thinking Max'));
+    assert.equal(byLabel(root, 'Restore default')!.disabled, false);
+    const input = root.querySelectorAll('textarea')[0]!;
+    input.value = 'Hi';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.deepEqual(choices.at(-1), { connection: 'deepseek', model: 'deepseek-v4-pro', effort: 'max' });
+    // Claude Code with the Sonnet alias also has max: the level carries over.
+    await click(root, 'deepseek-v4-pro');
+    await click(root, 'Claude Code');
+    await click(root, 'sonnet');
+    assert.ok(texts(root).includes('Thinking Max'));
+    // Codex documents no level Tangrow can pass: no control, and nothing is sent.
+    await click(root, 'sonnet');
+    await click(root, 'Codex');
+    await click(root, 'default model');
+    assert.ok(!texts(root).some((text) => text.startsWith('Thinking ')));
+    input.value = 'Again';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.deepEqual(choices.at(-1), { connection: 'codex', model: '', effort: null });
+    assert.deepEqual(host.chatSessions.lastChoice, { connection: 'codex', model: '', effort: null }, 'a new conversation starts with it');
+  } finally { panel.destroy(); }
+});
+
+test('the context ring shows the share of the window, warns above 80% and refuses a turn over it, keeping the question', async () => {
+  const limits = { 'deepseek deepseek-v4-pro': { context: 10_000 } };
+  const ring = (root: Element) => root.byClass('tangrow-ai-context')[0];
+  const hint = (root: Element) => root.byClass('tangrow-ai-context-hint')[0]?.textContent ?? '';
+  {
+    const { host } = panelHost({ limits, sourceTokens: 1_000 });
+    const { root, panel } = mountPanel(host);
+    try {
+      await click(root, 'Add Idea');
+      await flush();
+      assert.equal(ring(root)!.getAttribute('data-level'), 'ok');
+      assert.match(ring(root)!.getAttribute('title') ?? '', /^About 1\.\dk \/ 10k$/u);
+      assert.equal(hint(root), '');
+    } finally { panel.destroy(); }
+  }
+  {
+    const { host } = panelHost({ limits, sourceTokens: 8_500 });
+    const { root, panel } = mountPanel(host);
+    try {
+      await click(root, 'Add Idea');
+      await flush();
+      assert.equal(ring(root)!.getAttribute('data-level'), 'warn');
+      assert.equal(hint(root), 'Near the limit. Consider a new conversation or removing a source.');
+    } finally { panel.destroy(); }
+  }
+  {
+    const { host, calls } = panelHost({ limits, sourceTokens: 12_000 });
+    const { root, panel } = mountPanel(host);
+    try {
+      await click(root, 'Add Idea');
+      await flush();
+      assert.equal(ring(root)!.getAttribute('data-level'), 'over');
+      const input = root.querySelectorAll('textarea')[0]!;
+      input.value = 'Summarize all of it.';
+      input.dispatchEvent(keyEvent('Enter'));
+      await flush(); await flush();
+      assert.equal(calls.filter((call) => call[0] === 'ask').length, 0, 'nothing is sent');
+      assert.equal(input.value, 'Summarize all of it.');
+      assert.equal(root.byClass('tangrow-ai-composer-error')[0]!.textContent, 'This turn is longer than the model\'s context window. Remove a source or start a new conversation.');
+    } finally { panel.destroy(); }
+  }
+  {
+    // A model without a known window: the estimate alone, no share.
+    const { host } = panelHost({ connections: [{ id: 'custom', label: 'Custom', agent: false, models: ['my-model'] }] });
+    host.resolveChatChoice = () => ({ connection: 'custom', model: 'my-model', effort: null });
+    const { root, panel } = mountPanel(host);
+    try {
+      assert.match(ring(root)!.textContent, /^≈\d/u);
+      assert.equal(ring(root)!.getAttribute('data-level'), 'ok');
+    } finally { panel.destroy(); }
+  }
+});
+
+test('a conversation turn goes to its own model with its level and the model\'s maximum output, and is refused over the window', async (t) => {
+  const { plugin } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const configs: unknown[] = [];
+  const budgets: number[] = [];
+  plugin.providerFactory = (config) => {
+    configs.push(config);
+    return { id: 'anthropic', generate: async (req) => { budgets.push(req.maxTokens); return { json: { title: null, blocks: [{ text: 'Ok.', evidence: [] }] }, usage: { input: 1, output: 1 } }; } };
+  };
+  const ask = (question: string, choice: ModelChoice) =>
+    plugin.askChat({ question, sources: [], history: [], firstTurn: true, approval: null, earlierPaths: [], choice, signal: new AbortController().signal });
+  assert.equal((await ask('Hi', { connection: 'anthropic', model: 'claude-opus-5-5', effort: 'xhigh' })).state, 'answered');
+  assert.deepEqual((configs[0] as { model: string; chat: unknown }).chat, { effort: 'xhigh', maxOutput: 128_000 });
+  assert.equal((configs[0] as { model: string }).model, 'claude-opus-5-5');
+  assert.ok(budgets[0]! > 120_000 && budgets[0]! <= 128_000, 'the reply may use the model\'s maximum output');
+  // A model ID without documented limits: the engine default output and no level; a window typed in settings applies.
+  await plugin.setModelWindow('anthropic', 'claude-test', 2_000);
+  assert.equal((await ask('Hi', { connection: 'anthropic', model: 'claude-test', effort: 'max' })).state, 'answered');
+  assert.deepEqual((configs[1] as { chat: unknown }).chat, { effort: null });
+  assert.equal(budgets[1], 8000);
+  await assert.rejects(ask('word '.repeat(10_000), { connection: 'anthropic', model: 'claude-test', effort: null }),
+    /longer than the model's context window/u);
+  assert.equal(budgets.length, 2, 'nothing is sent over the window');
+  await assert.rejects(plugin.setModelWindow('anthropic', 'claude-test', 12), /whole number of tokens/u);
+  await plugin.setModelWindow('anthropic', 'claude-test', null);
+  assert.deepEqual(plugin.settings.aiModelWindows, {});
 });

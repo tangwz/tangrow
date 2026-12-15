@@ -13,7 +13,9 @@ import type { ChatTurn } from './chat-conversation';
 import { matchesSearch, noteName as sessionNoteName, orderSessions, type ChatSession } from './chat-sessions';
 import { renderChatTurn, turnElapsed } from './ai-chat-view';
 import { estimateTokens } from './engine/context';
-import type { ChatSource, Evidence } from './engine/chat';
+import { ModelBar } from './ai-model-bar';
+import { sameChoice } from './engine/providers/models';
+import { CHAT_TOO_LONG, type ChatSource, type Evidence } from './engine/chat';
 
 type TaskId = OrganizeTaskId;
 
@@ -112,7 +114,9 @@ export class AiPanel {
   private sessionList?: { box: HTMLElement; rows: HTMLElement; search: HTMLInputElement; heading: HTMLElement };
   private tasks?: HTMLElement;
   private feed?: HTMLElement;
-  private composer?: { input: HTMLTextAreaElement; chips: HTMLElement; menu: HTMLElement; send: HTMLButtonElement; error: HTMLElement; scope: HTMLElement; notes: HTMLElement; busy: HTMLElement; connection: HTMLElement };
+  private composer?: { input: HTMLTextAreaElement; chips: HTMLElement; menu: HTMLElement; send: HTMLButtonElement; error: HTMLElement; scope: HTMLElement; notes: HTMLElement; busy: HTMLElement };
+  /** Model, thinking level and context use under the input (docs/AI-WORKSPACE.md 4.6). */
+  private modelBar?: ModelBar;
   /** Unsent composer text per conversation, kept when the panel is unmounted or another conversation is opened. */
   private readonly drafts = new Map<string, string>();
   /** Conversations this panel started; until stored, the list shows those with unsent text, sources or runs. */
@@ -176,6 +180,8 @@ export class AiPanel {
       this.renderSessionRows();
       this.renderFeed();
       this.renderMore();
+      this.modelBar?.render();
+      this.modelBar?.refreshSources();
     });
     this.syncTicker();
   }
@@ -214,6 +220,8 @@ export class AiPanel {
     this.active?.controller.abort();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    this.modelBar?.dispose();
+    this.modelBar = undefined;
     if (this.root) this.sessions.view(this, null);
     this.renaming = false;
     this.renameInput = undefined;
@@ -820,18 +828,27 @@ export class AiPanel {
       cls: 'tangrow-ai-input',
       attr: { rows: '2', 'aria-label': this.t('Message to AI'), placeholder: this.t('Ask anything · / tasks · @ add notes') }
     });
+    const popover = box.createDiv({ cls: 'tangrow-ai-model-popover' });
+    popover.hidden = true;
+    // Model ▾ · Thinking · ◔ 12% | Send (docs/AI-WORKSPACE.md 3.1).
     const footer = box.createDiv({ cls: 'tangrow-ai-composer-footer' });
-    // The connection stays visible until the model picker takes its place (M1 step 3).
-    const connection = footer.createDiv({ cls: 'tangrow-ai-connection-slot' });
-    const error = footer.createSpan({ cls: 'tangrow-ai-composer-error', attr: { role: 'status' } });
+    const toolbar = footer.createDiv({ cls: 'tangrow-ai-model-bar' });
     const send = this.ui.button(footer, 'Send', () => this.submit(), { level: 'primary', icon: 'arrow-up', cls: 'tangrow-ai-send' });
-    this.composer = { input, chips, menu, send, error, scope, notes, busy, connection };
+    const hint = box.createDiv({ cls: 'tangrow-ai-context-hint', attr: { role: 'status' } });
+    const error = box.createDiv({ cls: 'tangrow-ai-composer-error', attr: { role: 'status' } });
+    this.composer = { input, chips, menu, send, error, scope, notes, busy };
+    this.modelBar?.dispose();
+    this.modelBar = new ModelBar({
+      host: this.host, ui: this.ui, sessions: this.sessions, session: () => this.session,
+      question: () => (input.value.startsWith('/') ? '' : input.value), changed: () => this.syncComposer()
+    }, toolbar, popover, hint);
     input.value = this.draft;
     input.addEventListener('input', () => {
       const command = input.value.startsWith('/') !== this.draft.startsWith('/');
       this.draft = input.value;
       error.textContent = '';
       this.updateMenu();
+      this.modelBar?.render();
       // The chips follow the mode: a task's capture for `/`, conversation sources otherwise.
       if (command) this.syncComposer();
     });
@@ -847,7 +864,7 @@ export class AiPanel {
     composer.send.disabled = !ready || this.busy();
     composer.chips.empty();
     composer.scope.empty();
-    this.renderConnection(composer.connection);
+    this.modelBar?.render();
     this.renderBusy(composer.busy);
     this.renderNoteSessions(composer.notes);
     // A `/task` works on its capture; everything else is a question about the conversation's sources.
@@ -892,21 +909,12 @@ export class AiPanel {
     // note text, so the line says so even when no note is attached.
     const history = conversation.history();
     const withoutSources = !conversation.sources.length && history.length > 0;
-    if (withoutSources || conversation.followUpWithoutPreview(this.host.aiConnectionLabel())) {
+    if (withoutSources || conversation.followUpWithoutPreview(this.host.chatServiceLabel(this.modelBar?.choice() ?? null))) {
       const tokens = (withoutSources ? 0 : conversation.sourceTokens) + estimateTokens(history.map((entry) => `${entry.question}\n${entry.answer}`).join('\n'));
       const parts = conversation.sources.map((source) => source.focus !== undefined || source.excerpt ? this.t('{name} selection', { name: source.name }) : this.t('{name} full text', { name: source.name }));
       if (history.length) parts.push(this.t('earlier turns'));
       scope.textContent = this.t('Will send: {list} · about {tokens}', { list: parts.join(this.t(', ')), tokens: compactTokens(tokens) });
     }
-  }
-
-  /** The connection, as the status bar showed it; opens AI settings. */
-  private renderConnection(slot: HTMLElement): void {
-    slot.empty();
-    const connection = this.host.aiConnectionLabel();
-    const label = connection ?? this.t(this.host.settings.aiEnabled ? 'Not connected' : 'AI features are off');
-    const service = this.ui.userButton(slot, label, () => this.host.action('settings'), { level: 'text', cls: 'tangrow-ai-connection-button', icon: 'circle', title: 'Change the connection in AI settings' });
-    service.setAttribute('data-state', connection ? 'ready' : 'off');
   }
 
   /** Another conversation is generating: only one request runs at a time, so the user can wait or stop it. */
@@ -1099,6 +1107,7 @@ export class AiPanel {
   /** Esc stops the run; ⌘K and ⌘↵ arrive through the view's scope (see mount). */
   private onPanelKey(event: KeyboardEvent): void {
     if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape' && this.modelBar?.close()) { event.preventDefault(); return; }
     if (event.key === 'Escape' && this.active) { event.preventDefault(); this.active.controller.abort(); }
     else if (event.key === 'Escape' && this.list.open) { event.preventDefault(); this.toggleList(false); }
     else if (event.key === 'Escape' && this.sessions.inFlight?.session.id === this.sessionId) { event.preventDefault(); this.sessions.stop(this.sessions.inFlight.turn); }
@@ -1193,7 +1202,16 @@ export class AiPanel {
     if (!this.host.access.canUse()) { composer.error.textContent = this.t('Activate Tangrow to use this feature.'); return; }
     const session = this.session;
     if (this.sessions.locked(session)) { composer.error.textContent = this.t('A source is now excluded from AI. Start a new conversation to keep asking.'); return; }
-    if (this.sessions.inFlight) return;
+    if (this.sessions.inFlight || this.sending) return;
+    // Over the model's window nothing is sent and the question stays in the composer (docs/AI-WORKSPACE.md 4.6).
+    this.sending = true;
+    let usage;
+    try { usage = await this.modelBar?.check(); } finally { this.sending = false; }
+    if (usage?.level === 'over') { composer.error.textContent = this.t(CHAT_TOO_LONG); return; }
+    if (this.sessions.inFlight || this.session !== session || composer.input.value.trim() !== question) return;
+    // The model shown is the one used, and the conversation keeps it (docs/AI-WORKSPACE.md 4.6).
+    const choice = this.modelBar?.choice();
+    if (choice && !sameChoice(choice, session.choice())) Object.assign(session, { connection: choice.connection, model: choice.model, effort: choice.effort });
     this.history.push(question);
     const submitted = composer.input.value;
     if (this.draft === submitted) this.draft = '';

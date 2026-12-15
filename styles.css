@@ -1085,12 +1085,41 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-busy { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
 .tangrow-ai-busy .tangrow-button { min-height: 22px; padding: 0 4px; font-size: inherit; }
 .tangrow-ai-note-sessions .tangrow-ai-note-sessions-button { min-height: 22px; padding: 1px 4px; font-size: var(--font-ui-smaller); color: var(--text-accent); max-width: 100%; }
-.tangrow-ai-connection-slot { flex: 0 1 auto; min-width: 0; margin-inline-end: auto; }
-.tangrow-ai-connection-slot .tangrow-ai-connection-button { max-width: 100%; min-height: 24px; padding: 2px 4px; gap: 4px; justify-content: flex-start; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); color: var(--text-muted); }
-.tangrow-ai-connection-slot .tangrow-ai-connection-button > span:not(.tangrow-icon) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tangrow-ai-connection-button .tangrow-icon svg { width: 8px; height: 8px; fill: currentColor; }
-.tangrow-ai-connection-button[data-state="ready"] .tangrow-icon { color: var(--color-green); }
-.tangrow-ai-connection-button[data-state="off"] .tangrow-icon { color: var(--text-faint); }
+/* Composer toolbar (docs/AI-WORKSPACE.md 4.6): model ▾ · thinking · context ring, then Send. The model name gives way first. */
+.tangrow-ai-model-bar { display: flex; flex: 1 1 auto; align-items: center; gap: 2px; min-width: 0; margin-inline-end: auto; overflow: hidden; }
+.tangrow-ai-model-bar .tangrow-button { flex: 0 0 auto; min-height: 24px; padding: 2px 4px; gap: 4px; font-size: var(--font-ui-smaller); color: var(--text-muted); white-space: nowrap; }
+.tangrow-ai-model-bar .tangrow-ai-model-button { flex: 0 1 auto; min-width: 0; justify-content: flex-start; }
+.tangrow-ai-model-bar .tangrow-ai-model-button > span:not(.tangrow-icon):not(.tangrow-ai-model-caret) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tangrow-ai-model-bar .tangrow-icon svg { width: 12px; height: 12px; }
+.tangrow-ai-model-caret { flex: 0 0 auto; color: var(--text-faint); }
+.tangrow-ai-model-bar .tangrow-ai-model-button[data-state="off"] { color: var(--text-accent); }
+.tangrow-ai-effort-button::before, .tangrow-ai-context::before { content: "·"; margin-inline-end: 2px; color: var(--text-faint); }
+.tangrow-ai-context { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; padding: 0 2px; font-size: var(--font-ui-smaller); color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tangrow-ai-context svg { flex: 0 0 auto; }
+.tangrow-ai-context-track { stroke: var(--background-modifier-border); }
+.tangrow-ai-context-fill { stroke: var(--text-muted); }
+.tangrow-ai-context[data-level="warn"] { color: var(--color-orange); }
+.tangrow-ai-context[data-level="warn"] .tangrow-ai-context-fill { stroke: var(--color-orange); }
+.tangrow-ai-context[data-level="over"] { color: var(--text-error); }
+.tangrow-ai-context[data-level="over"] .tangrow-ai-context-fill { stroke: var(--text-error); }
+.tangrow-ai-context-hint:empty { display: none; }
+.tangrow-ai-context-hint { font-size: var(--font-ui-smaller); color: var(--color-orange); overflow-wrap: anywhere; }
+.tangrow-ai-model-popover[hidden] { display: none; }
+.tangrow-ai-model-popover { padding: 6px 0; border-top: 1px solid var(--background-modifier-border); border-bottom: 1px solid var(--background-modifier-border); }
+.tangrow-ai-picker { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 4px 6px; max-height: 240px; }
+.tangrow-ai-picker-connections, .tangrow-ai-picker-models { display: flex; flex-direction: column; gap: 1px; min-width: 0; max-height: 220px; overflow-y: auto; }
+.tangrow-ai-picker-connections { padding-inline-end: 6px; border-inline-end: 1px solid var(--background-modifier-border); }
+.tangrow-ai-picker .tangrow-ai-picker-item { justify-content: flex-start; min-height: 24px; padding: 2px 6px; gap: 4px; font-size: var(--font-ui-smaller); text-align: start; color: var(--text-muted); }
+.tangrow-ai-picker .tangrow-ai-picker-item > span:not(.tangrow-icon) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tangrow-ai-picker .tangrow-ai-picker-item .tangrow-icon svg { width: 12px; height: 12px; }
+.tangrow-ai-picker .tangrow-ai-picker-item[aria-selected="true"] { background: var(--background-modifier-hover); color: var(--text-normal); }
+.tangrow-ai-picker .tangrow-ai-picker-settings { grid-column: 1 / -1; justify-content: flex-start; min-height: 22px; padding: 1px 6px; font-size: var(--font-ui-smaller); color: var(--text-faint); }
+.tangrow-ai-effort { display: flex; flex-direction: column; gap: 4px; }
+.tangrow-ai-effort-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tangrow-ai-effort-row input[type="range"] { flex: 1 1 auto; min-width: 0; }
+.tangrow-ai-effort-name { flex: 0 0 auto; min-width: 4em; font-size: var(--font-ui-smaller); color: var(--text-normal); text-align: end; }
+.tangrow-ai-effort-scale { display: flex; justify-content: space-between; gap: 4px; font-size: var(--font-smallest); color: var(--text-faint); }
+.tangrow-ai-effort .tangrow-ai-effort-reset { align-self: flex-start; min-height: 22px; padding: 1px 4px; font-size: var(--font-ui-smaller); }
 .tangrow-ai-tasks { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .tangrow-ai-tasks-title { color: var(--text-muted); font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); }
 .tangrow-ai-task-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(112px, 100%), 1fr)); gap: 6px; }
@@ -1183,13 +1212,14 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-menu .tangrow-ai-menu-item[aria-selected="true"] { background: var(--background-modifier-hover); color: var(--text-normal); }
 .tangrow-ai-composer-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 .tangrow-ai-composer-error:empty { display: none; }
-.tangrow-ai-composer-error { flex: 1 1 auto; min-width: 0; font-size: var(--font-ui-smaller); color: var(--text-error); overflow-wrap: anywhere; }
+.tangrow-ai-composer-error { min-width: 0; font-size: var(--font-ui-smaller); color: var(--text-error); overflow-wrap: anywhere; }
 .tangrow-ai-composer .tangrow-ai-send { min-height: 28px; padding: 4px 10px; }
 .tangrow-ai-more-details > summary { cursor: pointer; font-size: var(--font-ui-smaller); color: var(--text-muted); }
 @container (max-width: 260px) {
-  /* Narrow sidebars: the title keeps the room; the connection shows only its dot and stays named for screen readers. */
-  .tangrow-ai-connection-slot .tangrow-ai-connection-button > span:not(.tangrow-icon) { display: none; }
+  /* Narrow sidebars: Send keeps only its icon so the model, thinking level and ring stay on one line. */
   .tangrow-ai-composer .tangrow-ai-send > span:not(.tangrow-icon) { display: none; }
+  .tangrow-ai-picker { grid-template-columns: minmax(0, 1fr); }
+  .tangrow-ai-picker-connections { flex-direction: row; flex-wrap: wrap; padding: 0 0 4px; border-inline-end: 0; border-bottom: 1px solid var(--background-modifier-border); }
 }
 .tangrow-ai-guide { margin-top: 22px; padding-top: 4px; border-top: 1px solid var(--tangrow-line); }
 .tangrow-ai-guide > .tangrow-section-title { margin-top: 16px; }
@@ -2134,3 +2164,7 @@ button.tangrow-tag-tree-label {
   cursor: not-allowed;
 }
 .tangrow-wiki-assignments { overflow-wrap: anywhere; }
+.tangrow-settings-model-windows { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.tangrow-settings-model-window { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tangrow-settings-model-window-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.tangrow-settings-model-window input[type="number"] { width: 9em; }

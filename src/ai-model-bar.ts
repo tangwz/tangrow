@@ -1,0 +1,249 @@
+// The composer's bottom row in the AI panel (docs/AI-WORKSPACE.md 3.1, 4.6): the conversation's model, its thinking
+// level and how much of the model's context window this turn would fill, in the manner of Claudian's toolbar.
+// Picking a model or level is saved with the conversation; new conversations start with the last choice.
+
+import type { ChatSession, ChatSessions } from './chat-sessions';
+import { estimateChatTurn, scopeKey } from './engine/chat';
+import { contextUsage, effortChoices, type ContextUsage, type EffortLevel, type ModelChoice, type ModelLimits } from './engine/providers/models';
+import type { SidebarHost } from './types';
+import type { SidebarUI } from './ui';
+
+/** Names of the thinking levels, translated at render time. */
+export const EFFORT_LABELS: Readonly<Record<EffortLevel, string>> = {
+  none: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max'
+};
+
+/** 18000 → "18k", 1048576 → "1M", 950 → "950". */
+export function shortTokens(value: number): string {
+  if (value >= 1_000_000) return `${Number((value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1))}M`;
+  if (value >= 1000) return `${Number((value / 1000).toFixed(value >= 10_000 ? 0 : 1))}k`;
+  return String(Math.round(value));
+}
+
+export interface ModelBarDeps {
+  host: SidebarHost;
+  ui: SidebarUI;
+  sessions: ChatSessions;
+  session(): ChatSession;
+  /** The text in the composer, counted as this turn's question. */
+  question(): string;
+  /** The bar changed something the rest of the composer shows (the "Will send" line). */
+  changed(): void;
+}
+
+export class ModelBar {
+  /** Which popover is open under the toolbar, and the connection whose models the model picker lists. */
+  private open: 'model' | 'effort' | null = null;
+  private browsing: string | null = null;
+  /** The sources' estimate for the sources and notes it was read for; recomputed when they change. */
+  private sources: { key: string; tokens: number | null; pending: boolean } | null = null;
+  private disposed = false;
+
+  constructor(private readonly deps: ModelBarDeps, private readonly bar: HTMLElement, private readonly popover: HTMLElement, private readonly hint: HTMLElement) {}
+
+  private t(source: string, values?: Record<string, string | number>): string { return this.deps.ui.t(source, values); }
+
+  /** The model the open conversation uses now (its own, else the last choice, else AI settings). */
+  choice(): ModelChoice | null {
+    return this.deps.host.resolveChatChoice(this.deps.session().choice(), this.deps.sessions.lastChoice);
+  }
+
+  private limits(choice: ModelChoice | null): ModelLimits {
+    return choice ? this.deps.host.chatModelLimits(choice.connection, choice.model) : {};
+  }
+
+  /** Closes an open popover; false when none was open (Escape then does what it did before). */
+  close(): boolean {
+    if (!this.open) return false;
+    this.open = null;
+    this.render();
+    return true;
+  }
+
+  dispose(): void { this.disposed = true; }
+
+  /** Draws the toolbar, the open popover and the context hint for the open conversation. */
+  render(): void {
+    const { bar, popover } = this;
+    bar.empty();
+    popover.empty();
+    const host = this.deps.host;
+    const choice = this.choice();
+    if (!choice) {
+      // Nothing is set up (or AI is off): one way out, to AI settings.
+      this.open = null;
+      const label = this.t(host.settings.aiEnabled ? 'Set up a model' : 'AI features are off');
+      const button = this.deps.ui.userButton(bar, label, () => host.action('settings'), { level: 'text', icon: 'settings', cls: 'tangrow-ai-model-button' });
+      button.setAttribute('data-state', 'off');
+      popover.hidden = true;
+      this.renderUsage(null);
+      return;
+    }
+    const connection = host.chatConnections().find((entry) => entry.id === choice.connection);
+    const limits = this.limits(choice);
+    const model = this.deps.ui.userButton(bar, choice.model || this.t('default model'), () => this.toggle('model'), {
+      level: 'text', icon: connection?.agent ? 'terminal' : 'cloud', cls: 'tangrow-ai-model-button', title: host.chatServiceLabel(choice) ?? ''
+    });
+    model.setAttribute('aria-haspopup', 'true');
+    model.setAttribute('aria-expanded', String(this.open === 'model'));
+    model.createSpan({ cls: 'tangrow-ai-model-caret', text: '▾', attr: { 'aria-hidden': 'true' } });
+    const levels = effortChoices(limits);
+    if (!levels.length && this.open === 'effort') this.open = null;
+    if (levels.length) {
+      const current = choice.effort ?? limits.defaultEffort ?? null;
+      const label = this.t('Thinking {level}', { level: current ? this.t(EFFORT_LABELS[current]) : this.t('default') });
+      const effort = this.deps.ui.userButton(bar, label, () => this.toggle('effort'), { level: 'text', cls: 'tangrow-ai-effort-button', title: this.t('Thinking level') });
+      effort.setAttribute('aria-haspopup', 'true');
+      effort.setAttribute('aria-expanded', String(this.open === 'effort'));
+    }
+    const usage = bar.createSpan({ cls: 'tangrow-ai-context', attr: { role: 'img' } });
+    popover.hidden = this.open === null;
+    if (this.open === 'model') this.renderModels(choice);
+    else if (this.open === 'effort') this.renderEffort(choice, limits);
+    this.renderUsage(usage, choice);
+  }
+
+  private toggle(which: 'model' | 'effort'): void {
+    this.open = this.open === which ? null : which;
+    this.browsing = null;
+    this.render();
+  }
+
+  /** Connections on the left, the highlighted connection's models on the right; the current one is checked. */
+  private renderModels(choice: ModelChoice): void {
+    const host = this.deps.host;
+    const connections = host.chatConnections();
+    const browsing = connections.find((entry) => entry.id === (this.browsing ?? choice.connection)) ?? connections[0];
+    const box = this.popover.createDiv({ cls: 'tangrow-ai-picker', attr: { role: 'group', 'aria-label': this.t('Choose a model') } });
+    const left = box.createDiv({ cls: 'tangrow-ai-picker-connections', attr: { role: 'listbox', 'aria-label': this.t('Connections') } });
+    for (const entry of connections) {
+      const button = this.deps.ui.userButton(left, entry.label, () => { this.browsing = entry.id; this.render(); },
+        { level: 'text', icon: entry.agent ? 'terminal' : 'cloud', cls: 'tangrow-ai-picker-item' });
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(entry.id === browsing?.id));
+    }
+    const right = box.createDiv({ cls: 'tangrow-ai-picker-models', attr: { role: 'listbox', 'aria-label': this.t('Models') } });
+    for (const model of browsing?.models ?? []) {
+      const current = browsing!.id === choice.connection && model === choice.model;
+      const button = this.deps.ui.userButton(right, model || this.t('default model'), () => this.pick(browsing!.id, model),
+        { level: 'text', icon: current ? 'check' : 'dot', cls: 'tangrow-ai-picker-item' });
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(current));
+    }
+    this.deps.ui.button(box, 'More models in AI settings', () => { this.open = null; this.deps.host.action('settings'); }, { level: 'text', icon: 'settings', cls: 'tangrow-ai-picker-settings' });
+  }
+
+  /** Another model: the level carries over when the new model has it; otherwise its default applies. */
+  private pick(connection: string, model: string): void {
+    const previous = this.choice();
+    const levels = effortChoices(this.deps.host.chatModelLimits(connection, model));
+    const effort = previous?.effort && levels.includes(previous.effort) ? previous.effort : null;
+    this.open = null;
+    this.deps.sessions.choose(this.deps.session(), { connection, model, effort });
+    this.deps.changed();
+  }
+
+  /** A slider over the model's levels, the current level's name, and "Restore default". */
+  private renderEffort(choice: ModelChoice, limits: ModelLimits): void {
+    const levels = effortChoices(limits);
+    const current = choice.effort ?? limits.defaultEffort ?? null;
+    const box = this.popover.createDiv({ cls: 'tangrow-ai-effort' });
+    const row = box.createDiv({ cls: 'tangrow-ai-effort-row' });
+    const slider = row.createEl('input', { type: 'range', attr: { min: '0', max: String(levels.length - 1), step: '1', 'aria-label': this.t('Thinking level') } });
+    const index = current ? levels.indexOf(current) : -1;
+    slider.value = String(index >= 0 ? index : Math.floor((levels.length - 1) / 2));
+    const name = row.createSpan({ cls: 'tangrow-ai-effort-name', text: current ? this.t(EFFORT_LABELS[current]) : this.t('default') });
+    slider.setAttribute('aria-valuetext', name.textContent ?? '');
+    slider.addEventListener('input', () => {
+      const level = levels[Number(slider.value)];
+      if (level) { name.textContent = this.t(EFFORT_LABELS[level]); slider.setAttribute('aria-valuetext', name.textContent); }
+    });
+    slider.addEventListener('change', () => {
+      const level = levels[Number(slider.value)];
+      if (level) this.deps.sessions.choose(this.deps.session(), { ...choice, effort: level });
+    });
+    const scale = box.createDiv({ cls: 'tangrow-ai-effort-scale', attr: { 'aria-hidden': 'true' } });
+    for (const level of levels) scale.createSpan({ text: this.t(EFFORT_LABELS[level]) });
+    const reset = this.deps.ui.button(box, 'Restore default', () => this.deps.sessions.choose(this.deps.session(), { ...choice, effort: null }), { level: 'text', cls: 'tangrow-ai-effort-reset' });
+    reset.disabled = choice.effort === null;
+  }
+
+  /**
+   * This turn's estimate against the model's window: what the send preview would count for the sources, plus the
+   * system prompt, history and the question. Synchronous from the last reading of the sources.
+   */
+  usage(choice: ModelChoice | null = this.choice()): ContextUsage | null {
+    const session = this.deps.session();
+    const sourceTokens = this.sourceTokens(session);
+    if (sourceTokens === null) return null;
+    const tokens = estimateChatTurn({ question: this.deps.question(), history: session.history(), firstTurn: !session.history().length, locale: this.deps.host.settings.language, sourceTokens });
+    return contextUsage(tokens, this.limits(choice));
+  }
+
+  /** The same estimate after reading the sources now, for the check before sending. */
+  async check(): Promise<ContextUsage | null> {
+    const session = this.deps.session();
+    const tokens = await this.deps.host.chatSourceTokens(session.sources);
+    this.sources = { key: this.sourceKey(session), tokens, pending: false };
+    return this.usage();
+  }
+
+  private sourceKey(session: ChatSession): string { return `${session.id}\n${scopeKey(session.sources)}`; }
+
+  /**
+   * Tokens of the conversation's sources from the last reading; null before the first reading of these sources
+   * (drawn again once it arrives) or when they cannot be read. A reading starts when the sources change.
+   */
+  private sourceTokens(session: ChatSession): number | null {
+    if (!session.sources.length) return 0;
+    const key = this.sourceKey(session);
+    if (this.sources?.key !== key) this.read(session, key);
+    return this.sources?.key === key ? this.sources.tokens : null;
+  }
+
+  private read(session: ChatSession, key: string): void {
+    this.sources = { key, tokens: this.sources?.key === key ? this.sources.tokens : null, pending: true };
+    void this.deps.host.chatSourceTokens(session.sources).then((tokens) => {
+      if (this.disposed || this.sources?.key !== key) return;
+      const changed = this.sources.tokens !== tokens;
+      this.sources = { key, tokens, pending: false };
+      if (changed) this.render();
+    });
+  }
+
+  /** Notes may have changed: the sources are read again (the plugin caches by note version), the old figure stays meanwhile. */
+  refreshSources(): void {
+    const session = this.deps.session();
+    if (!session.sources.length || this.sources?.pending) return;
+    this.read(session, this.sourceKey(session));
+  }
+
+  /** The ring and its share, or the bare estimate when the window is unknown; the hint above 80% or over the limit. */
+  private renderUsage(slot: HTMLElement | null, choice: ModelChoice | null = null): void {
+    this.hint.textContent = '';
+    const usage = slot ? this.usage(choice) : null;
+    if (!slot) return;
+    if (!usage) { slot.remove(); return; }
+    slot.setAttribute('data-level', usage.level);
+    if (usage.limit === null) {
+      slot.textContent = this.t('≈{tokens}', { tokens: shortTokens(usage.tokens) });
+      slot.setAttribute('aria-label', this.t('About {tokens} tokens; the context window of this model is unknown', { tokens: shortTokens(usage.tokens) }));
+      slot.setAttribute('title', slot.getAttribute('aria-label') ?? '');
+      return;
+    }
+    const percent = Math.round((usage.ratio ?? 0) * 100);
+    const svg = slot.createSvg('svg', { attr: { viewBox: '0 0 16 16', width: '14', height: '14', 'aria-hidden': 'true' } });
+    svg.createSvg('circle', { cls: 'tangrow-ai-context-track', attr: { cx: '8', cy: '8', r: '6', fill: 'none', 'stroke-width': '2.5' } });
+    const circumference = 2 * Math.PI * 6;
+    svg.createSvg('circle', {
+      cls: 'tangrow-ai-context-fill',
+      attr: { cx: '8', cy: '8', r: '6', fill: 'none', 'stroke-width': '2.5', transform: 'rotate(-90 8 8)', 'stroke-dasharray': `${(Math.min(1, usage.ratio ?? 0) * circumference).toFixed(2)} ${circumference.toFixed(2)}` }
+    });
+    slot.createSpan({ text: `${percent}%` });
+    const detail = this.t('About {used} / {limit}', { used: shortTokens(usage.tokens), limit: shortTokens(usage.limit) });
+    slot.setAttribute('aria-label', this.t('Context {percent}%: {detail}', { percent, detail }));
+    slot.setAttribute('title', detail);
+    if (usage.level === 'warn') this.hint.textContent = (this.t('Near the limit. Consider a new conversation or removing a source.'));
+    else if (usage.level === 'over') this.hint.textContent = (this.t('This turn is longer than the model\'s context window. Remove a source or start a new conversation.'));
+  }
+}

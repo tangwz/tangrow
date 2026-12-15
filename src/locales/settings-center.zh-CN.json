@@ -184,5 +184,13 @@
   "Available in mainland China": "国内可用",
   "Alibaba Cloud Model Studio": "阿里云百炼",
   "Hosted open models": "托管的开源模型",
-  "Any hosted OpenAI-compatible address": "任意在线的 OpenAI 兼容地址"
+  "Any hosted OpenAI-compatible address": "任意在线的 OpenAI 兼容地址",
+  "Context window": "上下文窗口",
+  "For models without published limits, in tokens. With it, the AI panel shows how much of the window a turn fills; leave it empty to see only the estimate.": "用于没有公开上限的模型，单位是 token。填写后，AI 面板会显示每轮占上下文窗口的比例；留空则只显示估算的 token 数。",
+  "Context window of {model}": "{model} 的上下文窗口",
+  "Unknown": "未知",
+  "Save": "保存",
+  "Context window saved.": "已保存上下文窗口。",
+  "Context window removed.": "已移除上下文窗口。",
+  "Enter the context window as a whole number of tokens, such as 128000.": "请用整数填写上下文窗口的 token 数，例如 128000。"
 }

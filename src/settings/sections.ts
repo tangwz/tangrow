@@ -245,6 +245,53 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
   }
 
   /**
+   * Context windows for the connection's models that have no documented limits (docs/AI-WORKSPACE.md 4.6): with one,
+   * the AI panel shows how much of it a turn fills; without, only the token estimate. Hidden when every model of the
+   * connection is documented.
+   */
+  function modelWindows(row: Setting): void {
+    const list = row.controlEl.createDiv({ cls: 'tangrow-settings-model-windows' });
+    const error = row.infoEl.createDiv({ cls: 'tangrow-settings-error', attr: { role: 'status' } });
+    let shown = '';
+    let inputs: HTMLInputElement[] = [];
+    const draw = () => {
+      const connection = plugin.aiAgent() ?? plugin.settings.aiProvider;
+      const documented = (model: string) => !plugin.aiAgent() && !!PROVIDER_PRESETS[plugin.settings.aiProvider].limits[model]?.context;
+      const models = [...new Set([plugin.aiTierModel('strong'), plugin.aiTierModel('fast')])].filter((model) => !documented(model));
+      const key = JSON.stringify([connection, models, models.map((model) => plugin.settings.aiModelWindows[`${connection} ${model}`] ?? null)]);
+      // A window being typed is kept; the row follows the saved values otherwise.
+      if (key === shown || inputs.some((input) => input.ownerDocument.activeElement === input)) return;
+      shown = key;
+      list.empty();
+      inputs = [];
+      row.settingEl.hidden = !models.length;
+      for (const model of models) {
+        const line = list.createDiv({ cls: 'tangrow-settings-model-window' });
+        line.createSpan({ cls: 'tangrow-settings-model-window-name', text: model || t('default model') });
+        const input = line.createEl('input', { type: 'number', attr: { min: '1000', step: '1000', inputmode: 'numeric', 'aria-label': t('Context window of {model}', { model: model || t('default model') }) } });
+        input.placeholder = t('Unknown');
+        inputs.push(input);
+        const saved = plugin.settings.aiModelWindows[`${connection} ${model}`];
+        if (saved) input.value = String(saved);
+        const save = line.createEl('button', { text: t('Save'), attr: { type: 'button' } });
+        save.onclick = async () => {
+          if (!canEdit()) return;
+          error.textContent = '';
+          save.disabled = true;
+          try {
+            const value = input.value.trim();
+            await plugin.setModelWindow(connection, model, value ? Number(value) : null);
+            new Notice(t(value ? 'Context window saved.' : 'Context window removed.'));
+          } catch (failure) { error.textContent = plugin.error(failure); }
+          finally { save.disabled = false; }
+        };
+      }
+    };
+    syncs.push(draw);
+    draw();
+  }
+
+  /**
    * Connection picker: local agents first where available (desktop owner build), then API key services as a grid
    * of buttons with a one-line hint each. Choosing one redraws the section, whose rows depend on the connection.
    */
@@ -462,6 +509,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       models.createEl('h3', { text: t('Models') });
       model(addRow('aiFastModels', models), 'fast');
       model(addRow('aiModel', models), 'strong');
+      modelWindows(addRow('aiModelWindows', models));
       const scope = fields.createDiv();
       scope.createEl('h3', { text: t('Privacy and scope') });
       const excluded = addRow('aiExcludedFolders', scope);

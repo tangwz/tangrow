@@ -137,6 +137,7 @@ export function readSettings(value: unknown): Settings {
       if (strong) result.aiFastModels[id] = strong;
     }
   }
+  result.aiModelWindows = readModelWindows(raw.aiModelWindows);
   if (isAgentId(raw.aiConnection)) result.aiConnection = raw.aiConnection;
   result.aiAgentModels = {};
   for (const id of AGENT_IDS) {
@@ -185,4 +186,19 @@ export function readSession(value: unknown): FocusSession | null {
   const session = value as FocusSession;
   if (typeof session.id !== 'string' || !/^[a-z0-9-]{1,80}$/i.test(session.id) || !Number.isFinite(session.startedAt) || !Number.isFinite(session.durationMs) || session.durationMs < 60000 || session.durationMs > 14400000 || !Number.isFinite(session.remainingMs) || session.remainingMs < 0 || session.remainingMs > session.durationMs || (session.endsAt !== null && !Number.isFinite(session.endsAt)) || (session.filePath !== null && typeof session.filePath !== 'string')) return null;
   return { id: session.id, startedAt: session.startedAt, durationMs: session.durationMs, remainingMs: session.remainingMs, endsAt: session.endsAt, filePath: session.filePath };
+}
+
+/** Smallest and largest context window accepted for a model the user describes (docs/AI-WORKSPACE.md 4.6). */
+export const MODEL_WINDOW_RANGE = { min: 1_000, max: 100_000_000 } as const;
+
+/** `<connection> <model>` keys with whole token counts in range; anything else is dropped. At most 100 entries. */
+export function readModelWindows(value: unknown): Record<string, number> {
+  const result: Record<string, number> = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
+  for (const [key, tokens] of Object.entries(value as Record<string, unknown>).slice(0, 100)) {
+    const valid = /^[a-z][a-z0-9-]{0,40} [^\s]{0,128}$/u.test(key) && Number.isInteger(tokens)
+      && (tokens as number) >= MODEL_WINDOW_RANGE.min && (tokens as number) <= MODEL_WINDOW_RANGE.max;
+    if (valid) result[key] = tokens as number;
+  }
+  return result;
 }
