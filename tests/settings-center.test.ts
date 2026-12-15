@@ -1887,6 +1887,34 @@ test('saving the address of a custom service keeps a key typed but not saved, an
   dispose();
 });
 
+test('a WorkBuddy run mode whose installation is gone can always be changed back, and its step says only that', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.detectAgent = async (id) => {
+    const status: LocalAgentStatus = id === 'workbuddy' ? { state: 'installed', source: 'desktop', version: '5.13.1', outdated: false } : { state: 'missing' };
+    (plugin as unknown as { agentStatuses: Map<AgentId, LocalAgentStatus> }).agentStatuses.set(id, status);
+    (plugin as unknown as { notify(): void }).notify();
+    return status;
+  };
+  plugin.app.saveLocalStorage('tangrow:workbuddy-route:v1', 'cli');
+  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  navigate('AI');
+  await settleOnboardingWrites();
+  const list = connections(root);
+  assert.equal(list.state('workbuddy'), 'Not found');
+  await list.expand('workbuddy');
+  const row = () => list.rowOf('workbuddy')!;
+  const step = row().descendants().find((el) => el.classes.has('tangrow-ai-conn-callout'))!;
+  assert.ok(step.descendants().some((el) => el.textContent.startsWith('The standalone CLI is not installed. Change the run mode to the desktop app')));
+  for (const el of root.descendants()) assert.doesNotMatch(el.textContent, /automatic repl|enable the CLI/iu);
+  const mode = row().descendants().find((el) => el.getAttribute('aria-label') === 'Run mode')!;
+  await mode.descendants().find((el) => el.textContent === 'Desktop app')!.onclick?.();
+  assert.equal(plugin.workBuddyRoute(), 'desktop');
+  assert.equal(list.state('workbuddy'), 'Available');
+  assert.equal(row().descendants().some((el) => el.classes.has('tangrow-ai-conn-callout')), false);
+  dispose();
+});
+
 test('a broken WorkBuddy desktop app keeps the chosen run mode until the user switches to the CLI', async () => {
   const { plugin, root, navigate, dispose } = fixture();
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });

@@ -589,7 +589,7 @@ test('the factory needs a local agent provider and the kit builds the right adap
   const host = fakeHost([]).host;
   assert.equal(createProvider({ agent: 'claude-code', model: 'haiku' }, { transport, agentProvider: (config) => localAgentKit.provider(config, host) }).id, 'claude-code');
   assert.equal(localAgentKit.provider({ agent: 'codex', model: '' }, host).id, 'codex');
-  assert.equal(localAgentKit.translations['Local agents'], '本机代理');
+  assert.equal(localAgentKit.translations['Run mode'], '运行方式');
 });
 
 test('stopping a one-shot CLI still records usage printed by its SIGTERM handler', { skip: process.platform === 'win32', timeout: 10_000 }, async (t) => {
