@@ -407,7 +407,9 @@ export class AiPanel {
   /** Redraws the feed; a proposal that had the focus gets it back, so ⌘↵ still applies it. */
   private renderFeed(): void {
     const doc = this.root?.ownerDocument;
-    const active = doc?.activeElement as HTMLElement | null | undefined;
+    // Only focus inside this panel's feed comes back: another panel showing the same conversation keeps its own.
+    const focused = doc?.activeElement as HTMLElement | null | undefined;
+    const active = focused && this.feed?.contains?.(focused) ? focused : null;
     const review = active?.closest?.('[data-review]')?.getAttribute('data-review') ?? null;
     const change = active?.getAttribute?.('data-change') ?? null;
     this.keepScroll(() => this.drawFeed());
@@ -1273,7 +1275,8 @@ export class AiPanel {
     const doc = this.root?.ownerDocument;
     if (doc && 'activeElement' in doc) {
       const active = doc.activeElement as HTMLElement | null;
-      return active?.closest?.('[data-review]')?.getAttribute('data-review') ?? null;
+      if (!active || !this.root?.contains?.(active)) return null;
+      return active.closest?.('[data-review]')?.getAttribute('data-review') ?? null;
     }
     return this.reviewFocus;
   }

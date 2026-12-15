@@ -113,9 +113,21 @@ class Element extends EventTarget {
   removeAttribute(key: string): void { this.attributes.delete(key); }
   hidden = false;
   checked = false;
-  focus(): void {}
+  /** Set on a panel root by a test that tracks focus; descendants find it through their parents. */
+  document?: { activeElement: Element | null };
+  get ownerDocument(): { activeElement: Element | null } | undefined { return this.document ?? this.parentElement?.ownerDocument; }
+  focus(): void { const doc = this.ownerDocument; if (doc) doc.activeElement = this; }
+  contains(other: Element): boolean { for (let node: Element | undefined = other; node; node = node.parentElement) if (node === this) return true; return false; }
+  /** Only `[attribute]` selectors. */
+  closest(selector: string): Element | null {
+    const attribute = /^\[([\w-]+)\]$/u.exec(selector)?.[1];
+    for (let node: Element | undefined = this; node; node = node.parentElement) if (attribute && node.attributes.has(attribute)) return node;
+    return null;
+  }
   querySelectorAll(tag: string): Element[] {
-    return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]);
+    const attribute = /^\[([\w-]+)\]$/u.exec(tag)?.[1];
+    const matches = (child: Element) => attribute ? child.attributes.has(attribute) : child.tag === tag;
+    return this.children.flatMap((child) => [...(matches(child) ? [child] : []), ...child.querySelectorAll(tag)]);
   }
   /** Descendants with this exact class name, in document order. */
   byClass(cls: string): Element[] {
@@ -3262,4 +3274,33 @@ test('a capture saved while another window took the request says where it is ins
   assert.ok(!calls.some((call) => call[0] === 'organize'));
   assert.ok(texts(root).includes('The capture is saved, but another request is running. When it finishes, pick it with @ and run the task again.'));
   panel.destroy();
+});
+
+test('a redraw gives proposal focus back only in the panel that had it', async () => {
+  const { host, calls } = panelHost();
+  const doc = { activeElement: null as Element | null };
+  const one = mountPanel(host);
+  one.root.document = doc;
+  await click(one.root, 'File this capture · Idea');
+  await flush();
+  const two = mountPanel(host);
+  two.root.document = doc;
+  titleButton(two.root).dispatchEvent(new Event('click'));
+  sessionRows(two.root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent === 'PARA filing · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  // The user is reviewing in the second panel and checks the other change there.
+  const box = two.root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Mark processed · Idea')!;
+  box.focus();
+  box.checked = true;
+  box.dispatchEvent(new Event('change'));
+  assert.ok(two.root.contains(doc.activeElement!), 'the redraw kept focus in the second panel');
+  one.panel.refresh();
+  assert.ok(two.root.contains(doc.activeElement!), 'the first panel does not take the focus');
+  one.view.scope?.handleEvent(keyEvent('Enter', { metaKey: true }) as KeyboardEvent);
+  await flush();
+  assert.ok(!calls.some((call) => call[0] === 'apply'), 'the first panel applies nothing: its review is not focused');
+  two.view.scope?.handleEvent(keyEvent('Enter', { metaKey: true }) as KeyboardEvent);
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']]);
+  one.panel.destroy(); two.panel.destroy();
 });
