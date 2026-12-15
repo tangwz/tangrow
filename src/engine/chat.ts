@@ -92,7 +92,7 @@ export type ChatTurnOutcome =
   | { state: 'cancelled' }
   /** A source is excluded from AI now; nothing was sent. */
   | { state: 'locked' }
-  | { state: 'answered'; answer: ValidatedAnswer; sent: SentSummary[]; approval: ChatApproval | null; sourceTokens: number };
+  | { state: 'answered'; answer: ValidatedAnswer; sent: SentSummary[]; approval: ChatApproval | null; sourceTokens: number; usage?: { input: number; output: number } };
 
 export const MAX_QUOTE_CHARS = 80;
 export const MAX_TITLE_CHARS = 20;

@@ -3076,7 +3076,7 @@ test('task tooltip keeps the raw text separate from the accessible row name', ()
     ['Mark done in the note', tasks[0]?.text, 'Mark done in the note', tasks[1]?.text]);
 });
 
-test('clearing local usage refreshes the mounted AI sidebar and keeps the composer', async (t) => {
+test('clearing local usage refreshes the mounted AI sidebar and keeps the composer (usage itself is in AI settings)', async (t) => {
   const logError = t.mock.method(console, 'error', () => undefined);
   await withWindow(async () => {
     const { plugin } = createPlugin();
@@ -3095,10 +3095,9 @@ test('clearing local usage refreshes the mounted AI sidebar and keeps the compos
       const composer = root.querySelector('textarea');
       assert.ok(composer);
       composer.value = 'Unsent draft';
-      const usage = () => root.all().find((element) => element.classes.includes('tangrow-ai-usage'))?.textContent;
-      assert.equal(usage(), 'This month · 11 tokens');
+      // The panel no longer shows monthly usage (docs/AI-WORKSPACE.md 3.1); refreshing it keeps the draft.
+      assert.equal(root.all().some((element) => element.classes.includes('tangrow-ai-usage')), false);
       await plugin.engine.clearUsage();
-      assert.equal(usage(), 'This month · No runs');
       assert.equal(root.querySelector('textarea'), composer);
       assert.equal(composer.value, 'Unsent draft');
       assert.equal(logError.mock.callCount(), 0);

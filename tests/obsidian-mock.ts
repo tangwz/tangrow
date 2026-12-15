@@ -362,6 +362,9 @@ export class Notice {
 }
 export class Modal {}
 export class Menu {
+  /** The menu opened last, so tests can pick its items. */
+  static last: Menu | undefined;
+  constructor() { Menu.last = this; }
   items: Array<{ title: string; click?: () => void }> = [];
   addItem(build: (item: { setTitle(title: string): unknown; setIcon(icon: string): unknown; onClick(click: () => void): unknown }) => void): this {
     const entry: { title: string; click?: () => void } = { title: '' };

@@ -259,6 +259,8 @@ export interface SidebarHost {
   captureText(text: string): Promise<string>;
   /** "Service · model" of the current connection, or null when AI is off or not connected. */
   aiConnectionLabel(): string | null;
+  /** Conversations of the AI panel, shared by every window (docs/AI-WORKSPACE.md 3.2, 4.4). */
+  readonly chatSessions: import('./chat-sessions').ChatSessions;
   /** One conversation turn in the AI panel: sources, preview when needed, the model, and the checked answer. */
   askChat(request: import('./engine/chat').ChatTurnRequest): Promise<import('./engine/chat').ChatTurnOutcome>;
   /** Resolves a `[[link]]` in an answer from the note it was sent with. */

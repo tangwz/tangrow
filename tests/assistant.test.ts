@@ -18,6 +18,8 @@ import type { Provider } from '../src/engine/providers/types';
 import type { PreviewAnswer, SendPreviewModal } from '../src/engine/send-preview';
 import type { ChatTurnOutcome, ChatTurnRequest } from '../src/engine/chat';
 import type { Settings, Snapshot, WritingDraft } from '../src/types';
+import { ChatSessions } from '../src/chat-sessions';
+import { memoryChatStore } from '../src/chat-store';
 import type { FileView as MockFileView, MockApp, Plugin as MockPlugin, TFile as MockFile, createMockApp as MockAppFactory } from './obsidian-mock';
 
 interface TestPlugin extends MockPlugin {
@@ -58,12 +60,13 @@ interface TestPlugin extends MockPlugin {
   exportAgentContract(): Promise<string>;
   updateFolderSetting(key: import('../src/folders').FolderSettingKey, path: string): Promise<void>;
   organize(task: string, path: string | null, options?: object): Promise<{ state: string; proposalId: string | null }>;
+  readonly chatSessions: ChatSessions;
 }
 interface TestAiPanel {
   mount(container: Element): void;
   destroy(): void;
   refresh(): void;
-  renamed(oldPath: string, newPath: string): void;
+  startConversation(sources: Array<{ path: string; name: string; focus?: string }>): void;
 }
 interface Harness {
   TangrowPlugin: new (app: MockApp) => TestPlugin;
@@ -72,6 +75,7 @@ interface Harness {
   SendPreviewModal: typeof SendPreviewModal;
   createMockApp: typeof MockAppFactory;
   notices: string[];
+  Menu: { last: { items: Array<{ title: string; click?: () => void }> } | undefined };
 }
 
 class Element extends EventTarget {
@@ -1132,7 +1136,8 @@ function texts(root: Element): string[] { return [root.textContent, ...root.chil
 function keyEvent(key: string, extra: Record<string, unknown> = {}): Event {
   return Object.assign(new Event('keydown', { cancelable: true }), { key, isComposing: false, keyCode: 0, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...extra });
 }
-function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean; tasks?: string[]; project?: { path: string; name: string } } = {}) {
+function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean; tasks?: string[]; project?: { path: string; name: string };
+  store?: import('../src/chat-store').ChatStore; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string> } = {}) {
   const capture = { path: '00-Inbox/Idea.md', name: 'Idea', created: 2, processed: false };
   const older = { path: '00-Inbox/Old.md', name: 'Old', created: 1, processed: false };
   const changes = [
@@ -1152,7 +1157,9 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
     request.onGenerating?.('DeepSeek · deepseek-v4-pro');
     return { state: 'answered', answer: { title: 'Seeds', blocks: [{ text: 'An answer.', evidence: [] }], dropped: 0 }, sent: [], approval: null, sourceTokens: 0 };
   };
+  let chatSessions!: ChatSessions;
   const host = {
+    get chatSessions(): ChatSessions { return chatSessions; },
     app: {},
     access: { canUse: () => options.access ?? true },
     askChat: (request: ChatTurnRequest) => {
@@ -1193,6 +1200,13 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
       takeFollowUp: async () => null
     }
   };
+  chatSessions = new ChatSessions({
+    store: () => options.store ?? memoryChatStore(), askChat: (request) => host.askChat(request), allowed: () => (path) => !(options.excluded ?? new Set<string>()).has(path),
+    exists: (path) => !(options.missing ?? new Set<string>()).has(path), kind: (path) => options.kinds?.[path] ?? '',
+    t: (source, values) => translate('en', source, values), describeError: (error) => error instanceof Error ? error.message : String(error),
+    // Distinct times, so the newest conversation is always known.
+    now: (() => { let clock = Date.now(); return () => ++clock; })()
+  });
   return { host, calls, setAsk: (impl: typeof askImpl) => { askImpl = impl; }, setOrganize: (impl: typeof organizeImpl) => { organizeImpl = impl; }, setUndoSkipped: (ids: string[]) => { undoSkipped = ids; } };
 }
 function mountPanel(host: unknown): { root: Element; panel: TestAiPanel; view: { scope?: { handleEvent(event: KeyboardEvent): boolean } } } {
@@ -1262,7 +1276,6 @@ test('a suggested run shows its steps and the proposal inline, applies the check
   const { host, calls } = panelHost();
   const { root, panel } = mountPanel(host);
   assert.ok(texts(root).some((text) => text.startsWith('DeepSeek · deepseek-v4-pro')));
-  assert.ok(texts(root).includes('This month · 1.5k tokens'));
   byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
   await flush();
   assert.deepEqual(calls[0], ['organize', 'para-file', '00-Inbox/Idea.md']);
@@ -1271,7 +1284,7 @@ test('a suggested run shows its steps and the proposal inline, applies the check
   assert.ok(shown.includes('Read 3 notes · about 3.1k tokens'));
   assert.ok(shown.some((text) => /^Done · \d+s$/u.test(text)), shown.join(' | '));
   assert.ok(shown.includes('Create 0 · modify 2'));
-  const boxes = root.querySelectorAll('input');
+  const boxes = root.querySelectorAll('input').filter((box) => box.getAttribute('aria-label') !== 'Search conversations');
   assert.deepEqual(boxes.map((box) => [box.getAttribute('aria-label'), box.checked]), [['Add task · Garden', true], ['Mark processed · Idea', false]]);
   // Every control has an accessible name.
   assert.equal(root.querySelectorAll('button').some((button) => button.getAttribute('aria-label') === null && !button.attributes.has('type')), false);
@@ -2212,7 +2225,7 @@ test('a sent note moved into an AI-excluded folder locks the conversation, even 
     await click(root, 'Remove Plan');
     // The vault's rename event reaches the panel through the sidebar; here it is delivered directly.
     await app.vault.rename(note, 'Private/Plan.md');
-    panel.renamed('Notes/Plan.md', 'Private/Plan.md');
+    plugin.chatSessions.renamed('Notes/Plan.md', 'Private/Plan.md');
     app.vault.seedFile('Notes/Plan.md', '# Another plan\n');
     input.value = 'And then?';
     input.dispatchEvent(keyEvent('Enter'));
@@ -2290,7 +2303,7 @@ test('a new source that moved while the preview was open is not sent', async (t)
   assert.equal(calls, 0);
 });
 
-test('leaving the panel mid-turn settles the turn, so coming back shows it stopped', async () => {
+test('leaving the panel mid-turn keeps the turn generating, so coming back shows it with a working Stop', async () => {
   const { host, setAsk } = panelHost();
   let signal!: AbortSignal;
   setAsk((request) => { signal = request.signal; request.onGenerating?.('Svc'); return new Promise(() => undefined); });
@@ -2300,12 +2313,228 @@ test('leaving the panel mid-turn settles the turn, so coming back shows it stopp
   input.dispatchEvent(keyEvent('Enter'));
   await flush();
   panel.destroy();
-  assert.equal(signal.aborted, true);
+  assert.equal(signal.aborted, false, 'the turn belongs to the conversation, not to the mounted panel');
   const again = new Element();
   panel.mount(again);
   try {
+    assert.ok(texts(again).some((text) => /^Generating · \d+s$/u.test(text)));
+    await click(again, 'Stop');
+    assert.equal(signal.aborted, true);
     assert.ok(texts(again).includes('Stopped. The provider may still bill this request.'));
-    assert.equal(byLabel(again, 'Stop'), undefined, 'no dead Stop button');
     assert.equal(byLabel(again, 'Send')!.disabled, false);
   } finally { panel.destroy(); }
+});
+
+// Conversations (docs/AI-WORKSPACE.md 3.1, 3.2, 4.4) ---------------------------------------------------------------
+
+function answer(text: string, title: string | null, sent: string[] = []): ChatTurnOutcome {
+  return { state: 'answered', answer: { title, blocks: [{ text, evidence: [] }], dropped: 0 }, sent: sent.map((path, index) => ({ letter: String.fromCharCode(65 + index), path, title: path.replace(/^.*\//u, '').replace(/\.md$/u, ''), passage: false })), approval: null, sourceTokens: 0 };
+}
+async function ask(root: Element, question: string): Promise<void> {
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = question;
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+}
+const sessionRows = (root: Element) => root.byClass('tangrow-ai-session');
+const rowTitles = (root: Element) => sessionRows(root).map((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent);
+const titleButton = (root: Element) => root.querySelectorAll('button').find((button) => button.className.includes('tangrow-ai-title'))!;
+
+test('conversations are told apart by title, anchor and time: the open note\'s first, searchable, renamable, never numbered', async () => {
+  const B = { path: 'Notes/Random backoff.md', name: 'Random backoff' };
+  const { host, calls, setAsk } = panelHost({ note: { ...B, kind: '' } });
+  const titles: Record<string, string> = { 'Peaks?': 'Two peaks compared', 'Idempotent?': 'Idempotency', 'Load?': 'Retry load', 'Backoff?': 'Backoff and peaks' };
+  setAsk(async (request) => { request.onGenerating?.('Svc'); return answer(`About ${request.question}`, request.firstTurn ? titles[request.question] ?? null : 'Ignored', request.sources.map((source) => source.path)); });
+  const { root, panel } = mountPanel(host);
+  try {
+    panel.startConversation([B]);
+    await ask(root, 'Peaks?');
+    assert.equal(titleButton(root).byClass('tangrow-ai-title-text')[0]!.textContent, 'Two peaks compared', 'the first answer\'s title');
+    await click(root, 'New conversation');
+    await ask(root, 'Idempotent?');
+    panel.startConversation([{ path: 'Cards/Retry load.md', name: 'Retry load' }]);
+    await ask(root, 'Load?');
+    assert.ok(texts(root).includes('This note has 1 conversation'), 'the open note is involved in another conversation');
+    panel.startConversation([B]);
+    await ask(root, 'Backoff?');
+    await click(root, 'New conversation');
+    assert.ok(texts(root).includes('This note has 2 conversations'));
+    await click(root, 'This note has 2 conversations');
+    assert.deepEqual(rowTitles(root), ['Backoff and peaks', 'Two peaks compared'], 'narrowed to the note');
+    assert.ok(texts(root).includes('Conversations about Random backoff'));
+    await click(root, 'Show all');
+    assert.deepEqual(rowTitles(root), ['Backoff and peaks', 'Two peaks compared', 'Retry load', 'Idempotency'], 'the open note\'s first, then the newest');
+    assert.ok(rowTitles(root).every((title) => !/^\d|#\d/u.test(title)), 'no numbers');
+    const metas = sessionRows(root).map((row) => row.byClass('tangrow-ai-session-anchor')[0]!.textContent);
+    assert.deepEqual(metas, ['Random backoff', 'Random backoff', 'Retry load', 'No notes']);
+    const search = root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Search conversations')!;
+    search.value = 'peaks';
+    search.dispatchEvent(new Event('input'));
+    assert.deepEqual(rowTitles(root), ['Backoff and peaks', 'Two peaks compared']);
+    search.value = 'idempotent';
+    search.dispatchEvent(new Event('input'));
+    assert.deepEqual(rowTitles(root), ['Idempotency'], 'questions are searched too');
+    sessionRows(root)[0]!.dispatchEvent(new Event('click'));
+    await flush();
+    assert.ok(texts(root).includes('About Idempotent?'));
+    assert.equal(root.byClass('tangrow-ai-sessions')[0]!.hidden, true, 'the list closes');
+    // Rename on the title, then a follow-up: the title stays the user's.
+    await click(root, 'Rename conversation');
+    const rename = root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Conversation title')!;
+    assert.equal(rename.value, 'Idempotency');
+    rename.value = 'My own title';
+    rename.dispatchEvent(keyEvent('Enter'));
+    await ask(root, 'More?');
+    assert.equal(titleButton(root).byClass('tangrow-ai-title-text')[0]!.textContent, 'My own title');
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 5);
+  } finally { panel.destroy(); }
+});
+
+test('switching conversations does not stop a generating answer; it comes back marked, and only one request runs', async () => {
+  const { host, calls, setAsk } = panelHost();
+  let release!: (outcome: ChatTurnOutcome) => void;
+  setAsk((request) => { request.onGenerating?.('Svc'); return new Promise((resolve) => { release = resolve; }); });
+  const { root, panel } = mountPanel(host);
+  try {
+    await ask(root, 'A slow question about retries');
+    await click(root, 'New conversation');
+    assert.ok(!texts(root).includes('A slow question about retries'), 'the new conversation is empty');
+    assert.ok(texts(root).includes('“A slow question” is generating'), texts(root).join(' | '));
+    await ask(root, 'Another question');
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 1, 'nothing else is sent meanwhile');
+    assert.ok(texts(root).includes('“A slow question” is generating. Wait for it or stop it.'));
+    assert.equal(root.querySelectorAll('textarea')[0]!.value, 'Another question', 'the question waits in the composer');
+    titleButton(root).dispatchEvent(new Event('click'));
+    assert.deepEqual(sessionRows(root).map((row) => row.byClass('tangrow-ai-session-mark')[0]?.textContent), ['Generating']);
+    release(answer('Done at last.', 'Retry question'));
+    await flush();
+    assert.deepEqual(sessionRows(root).map((row) => row.byClass('tangrow-ai-session-mark')[0]?.textContent), ['New answer']);
+    assert.ok(!texts(root).includes('Done at last.'), 'not shown in the conversation that is open');
+    sessionRows(root)[0]!.dispatchEvent(new Event('click'));
+    await flush();
+    assert.ok(texts(root).includes('Done at last.'));
+    titleButton(root).dispatchEvent(new Event('click'));
+    assert.deepEqual(sessionRows(root).map((row) => row.byClass('tangrow-ai-session-mark')[0]?.textContent), [undefined], 'seen');
+    // Stopping it from another conversation.
+    titleButton(root).dispatchEvent(new Event('click'));
+    await ask(root, 'Follow-up');
+    await click(root, 'New conversation');
+    await click(root, 'Stop it');
+    assert.ok(!texts(root).some((text) => text.endsWith('is generating')));
+    assert.equal(byLabel(root, 'Send')!.disabled, false);
+  } finally { panel.destroy(); }
+});
+
+test('two windows share the conversations but not what is open or typed; one conversation sends from one place', async () => {
+  const { host, calls, setAsk } = panelHost();
+  let release!: (outcome: ChatTurnOutcome) => void;
+  setAsk((request) => { request.onGenerating?.('Svc'); return new Promise((resolve) => { release = resolve; }); });
+  const one = mountPanel(host);
+  const two = mountPanel(host);
+  try {
+    const draft = two.root.querySelectorAll('textarea')[0]!;
+    draft.value = 'Typed in the second window';
+    draft.dispatchEvent(new Event('input'));
+    await ask(one.root, 'Asked in the first window');
+    assert.ok(texts(one.root).includes('Asked in the first window'));
+    assert.ok(!texts(two.root).includes('Asked in the first window'), 'the other window keeps its own conversation open');
+    assert.equal(draft.value, 'Typed in the second window');
+    assert.equal(byLabel(two.root, 'Send')!.disabled, true, 'one foreground request for the vault');
+    // The second window opens the same conversation: it sees the turn generating and cannot send a second one.
+    await click(two.root, 'Open it');
+    assert.ok(texts(two.root).some((text) => /^Generating · \d+s$/u.test(text)));
+    await ask(two.root, 'Twice?');
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 1);
+    release(answer('Shared answer.', 'Shared'));
+    await flush();
+    assert.ok(texts(one.root).includes('Shared answer.') && texts(two.root).includes('Shared answer.'));
+    assert.equal(two.root.querySelectorAll('textarea')[0]!.value, 'Twice?', 'its own unsent text stays');
+  } finally { one.panel.destroy(); two.panel.destroy(); }
+});
+
+test('⋯ deletes this conversation or, after asking again, all of them; a restart reopens one to continue', async () => {
+  const store = memoryChatStore();
+  const { host, setAsk } = panelHost({ store });
+  setAsk(async (request) => { request.onGenerating?.('Svc'); return answer(`Answer to ${request.question}`, `Title ${request.question}`); });
+  const { root, panel } = mountPanel(host);
+  try {
+    await host.chatSessions.load();
+    await ask(root, 'First');
+    await host.chatSessions.flush();
+    assert.equal(store.records.size, 1);
+    await click(root, 'More actions');
+    assert.deepEqual(harness.Menu.last!.items.map((item) => item.title), ['Run records', 'Delete this conversation', 'Clear all conversations']);
+    harness.Menu.last!.items[1]!.click!();
+    await flush(); await host.chatSessions.flush();
+    assert.equal(store.records.size, 0);
+    assert.ok(!texts(root).includes('Answer to First'), 'a new empty conversation opens');
+    await ask(root, 'Second');
+    await click(root, 'New conversation');
+    await ask(root, 'Third');
+    await click(root, 'More actions');
+    harness.Menu.last!.items.find((item) => item.title === 'Clear all conversations')!.click!();
+    await flush();
+    assert.equal(store.records.size, 2, 'nothing goes before the second confirmation');
+    assert.ok(texts(root).includes('Delete all 2 conversations on this device? This cannot be undone. Notes, proposals and change records are not affected.'));
+    await click(root, 'Cancel');
+    await click(root, 'More actions');
+    harness.Menu.last!.items.find((item) => item.title === 'Clear all conversations')!.click!();
+    await flush();
+    await click(root, 'Delete all');
+    await host.chatSessions.flush();
+    assert.equal(store.records.size, 0);
+    await ask(root, 'Kept across a restart');
+    await host.chatSessions.flush();
+  } finally { panel.destroy(); }
+  host.chatSessions.dispose();
+
+  // Obsidian restarts: a new plugin instance reads the same store.
+  const restarted = panelHost({ store });
+  const requests: ChatTurnRequest[] = [];
+  restarted.setAsk(async (request) => { requests.push(request); return answer('Continued.', null); });
+  await restarted.host.chatSessions.load();
+  const again = mountPanel(restarted.host);
+  try {
+    await click(again.root, 'Continue · Title Kept across a restart');
+    assert.ok(texts(again.root).includes('Answer to Kept across a restart'));
+    await ask(again.root, 'And now?');
+    assert.deepEqual(requests[0]!.history, [{ question: 'Kept across a restart', answer: 'Answer to Kept across a restart' }]);
+    assert.ok(texts(again.root).includes('Continued.'));
+  } finally { again.panel.destroy(); }
+});
+
+test('after a restart a conversation whose sent note is now excluded stays read-only; storage trouble shows a notice', async () => {
+  const store = memoryChatStore();
+  const first = panelHost({ store, note: { path: 'Notes/Plan.md', name: 'Plan', kind: '' } });
+  first.setAsk(async () => answer('Friday.', 'Launch day', ['Notes/Plan.md']));
+  const mounted = mountPanel(first.host);
+  await click(mounted.root, 'Add Plan');
+  await ask(mounted.root, 'When?');
+  await first.host.chatSessions.flush();
+  mounted.panel.destroy();
+
+  const later = panelHost({ store, excluded: new Set(['Notes/Plan.md']), note: null });
+  await later.host.chatSessions.load();
+  const { root, panel } = mountPanel(later.host);
+  try {
+    await click(root, 'Continue · Launch day');
+    assert.ok(texts(root).includes('Friday.'), 'history stays readable');
+    assert.ok(texts(root).includes('A source is now excluded from AI. Start a new conversation to keep asking.'));
+    await ask(root, 'And then?');
+    assert.equal(later.calls.filter((call) => call[0] === 'ask').length, 0, 'nothing is sent');
+  } finally { panel.destroy(); }
+
+  const broken: import('../src/chat-store').ChatStore = { ...memoryChatStore(), load: async () => { throw new Error('VersionError'); } };
+  const failing = panelHost({ store: broken });
+  const error = console.error;
+  console.error = () => undefined;
+  try {
+    await failing.host.chatSessions.load();
+    const view = mountPanel(failing.host);
+    assert.ok(texts(view.root).includes('Saved conversations could not be read on this device. New conversations may not be kept after Obsidian closes.'));
+    await ask(view.root, 'Still answers?');
+    assert.ok(texts(view.root).includes('An answer.'));
+    view.panel.destroy();
+  } finally { console.error = error; }
 });

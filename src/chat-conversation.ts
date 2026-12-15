@@ -1,5 +1,5 @@
-// State of one conversation in the AI panel (docs/AI-WORKSPACE.md 4.1), kept apart from rendering so that later
-// steps can store, list and search conversations without touching the view. Obsidian-free.
+// State of one conversation in the AI panel (docs/AI-WORKSPACE.md 4.1), kept apart from rendering. Titles, anchors,
+// storage and the list are in chat-sessions.ts. Obsidian-free.
 
 import { answerText, scopeKey, type ChatApproval, type ChatHistoryEntry, type ChatSource, type SentSummary, type ValidatedAnswer } from './engine/chat';
 
@@ -16,10 +16,12 @@ export interface ChatTurn {
   answer?: ValidatedAnswer;
   sent?: SentSummary[];
   error?: string;
+  /** Tokens the provider reported for this turn's request. */
+  usage?: { input: number; output: number };
   controller: AbortController;
 }
 
-function movePath(path: string, oldPath: string, newPath: string): string {
+export function movePath(path: string, oldPath: string, newPath: string): string {
   return path === oldPath ? newPath : path.startsWith(`${oldPath}/`) ? `${newPath}${path.slice(oldPath.length)}` : path;
 }
 
@@ -34,10 +36,6 @@ export class Conversation {
   sources: ChatSource[] = [];
   readonly turns: ChatTurn[] = [];
   approval: ChatApproval | null = null;
-  /** Suggested by the first answer; shown by the conversation list in a later step. */
-  title: string | null = null;
-  /** A source sent earlier is now excluded from AI: no further turns (docs/AI-WORKSPACE.md 4.4). */
-  locked = false;
   /** Estimated tokens of the sources in the last answered turn, for the "Will send" line. */
   sourceTokens = 0;
 
@@ -82,6 +80,11 @@ export class Conversation {
   /** Answered turns as question and answer text, oldest first: all of it is sent (decision 5). */
   history(): ChatHistoryEntry[] {
     return this.turns.flatMap((turn) => turn.state === 'answered' && turn.answer ? [{ question: turn.question, answer: answerText(turn.answer) }] : []);
+  }
+
+  /** Every note the conversation involves: its sources and the notes earlier turns sent. */
+  involvedPaths(): string[] {
+    return [...new Set([...this.sources.map((source) => source.path), ...this.turns.flatMap((turn) => (turn.sent ?? []).map((source) => source.path))])];
   }
 
   /** Notes whose text went out in any answered turn; their exclusion later locks the conversation. */

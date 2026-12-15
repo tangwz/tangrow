@@ -1,0 +1,329 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { IDBFactory } from 'fake-indexeddb';
+import { ChatSessions, matchesSearch, orderSessions, provisionalTitle, toRecord, type ChatSessionsDeps } from '../src/chat-sessions';
+import { chatDatabaseName, indexedDbChatStore, memoryChatStore, readChatRecord, type ChatStore } from '../src/chat-store';
+import type { ChatTurnOutcome, ChatTurnRequest } from '../src/engine/chat';
+import { translate } from '../src/i18n';
+
+type Answer = (request: ChatTurnRequest) => Promise<ChatTurnOutcome>;
+
+function answered(text: string, title: string | null = null, sent: Array<{ path: string; title: string }> = []): ChatTurnOutcome {
+  return {
+    state: 'answered', answer: { title, blocks: [{ text, evidence: sent.map((source, index) => ({ source: `S${index + 1}`, letter: 'A', path: source.path, title: source.title, quote: text.slice(0, 10), section: null })) }], dropped: 0 },
+    sent: sent.map((source, index) => ({ letter: String.fromCharCode(65 + index), path: source.path, title: source.title, passage: false })),
+    approval: null, sourceTokens: 10, usage: { input: 40, output: 8 }
+  };
+}
+
+function sessions(options: { store?: () => ChatStore | null; ask?: Answer; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; now?: () => number } = {}) {
+  const asked: ChatTurnRequest[] = [];
+  let clock = 1_000;
+  const deps: ChatSessionsDeps = {
+    store: options.store ?? (() => memoryChatStore()),
+    askChat: (request) => { asked.push(request); request.onGenerating?.('Svc'); return (options.ask ?? (async () => answered('An answer.', 'Suggested title')))(request); },
+    allowed: () => (path) => !(options.excluded ?? new Set()).has(path),
+    exists: (path) => !(options.missing ?? new Set()).has(path),
+    kind: (path) => options.kinds?.[path] ?? '',
+    t: (source, values) => translate('en', source, values),
+    describeError: (error) => error instanceof Error ? error.message : String(error),
+    now: options.now ?? (() => (clock += 1_000)),
+    id: (() => { let next = 0; return () => `s${++next}`; })()
+  };
+  return { manager: new ChatSessions(deps), asked };
+}
+
+const B = { path: 'Notes/随机退避压测.md', name: '随机退避压测' };
+const A = { path: 'Notes/固定间隔压测.md', name: '固定间隔压测' };
+
+test('conversations are stored in IndexedDB per vault and read back after a restart, with no note text', async () => {
+  const factory = new IDBFactory();
+  const store = () => indexedDbChatStore(factory, 'vault-1');
+  const first = sessions({ store, ask: async () => answered('峰值从两个降为一个。', '两次压测的峰值差异', [{ path: B.path, title: B.name }]) });
+  await first.manager.load();
+  const session = first.manager.create([{ ...B, focus: '加入随机延迟后峰值降低' }]);
+  session.addSource(A);
+  await first.manager.ask(session, '两次实验有什么差别？');
+  await first.manager.flush();
+  first.manager.dispose();
+
+  const other = sessions({ store: () => indexedDbChatStore(factory, 'vault-2') });
+  await other.manager.load();
+  assert.equal(other.manager.list().length, 0, 'another vault sees none of them');
+
+  const again = sessions({ store });
+  await again.manager.load();
+  const [restored] = again.manager.list();
+  assert.ok(restored);
+  assert.equal(restored.title, '两次压测的峰值差异');
+  assert.deepEqual(restored.anchor, { path: B.path, kind: 'selection' });
+  assert.deepEqual(restored.sources.map((source) => source.path), [B.path, A.path]);
+  assert.equal(restored.turns[0]!.answer!.blocks[0]!.text, '峰值从两个降为一个。');
+  assert.deepEqual(restored.turns[0]!.usage, { input: 40, output: 8 });
+  assert.deepEqual([restored.model, restored.effort], [null, null], 'room for the model picker of step 3');
+  // Continuing after the restart sends the earlier turn as history.
+  await again.manager.ask(restored, '能说明重试次数也少了吗？');
+  assert.deepEqual(again.asked[0]!.history, [{ question: '两次实验有什么差别？', answer: '峰值从两个降为一个。' }]);
+  assert.equal(again.asked[0]!.firstTurn, false);
+  again.manager.dispose();
+});
+
+test('a turn saved while generating reads back as stopped; one still in the preview as cancelled', () => {
+  const base = { v: 1, id: 'x', title: 't', titleEdited: false, anchor: null, created: 1, updated: 2, unread: false, sources: [], approval: null, sourceTokens: 0, model: null, effort: null };
+  const record = readChatRecord({ ...base, turns: [
+    { id: 1, question: 'q1', state: 'generating', started: 5, generating: 6 },
+    { id: 2, question: 'q2', state: 'preparing', started: 7 }
+  ] });
+  assert.deepEqual(record?.turns.map((turn) => [turn.state, turn.ended]), [['stopped', 6], ['cancelled', 7]]);
+  assert.equal(readChatRecord({ ...base, v: 2, turns: [] }), null, 'a record of another version is not read');
+  assert.equal(readChatRecord({ ...base, turns: [{ id: 1, question: 5 }] }), null, 'a damaged record is not read');
+});
+
+test('a database this version cannot open, or one with damaged records, leaves the panel usable with a notice', async () => {
+  const factory = new IDBFactory();
+  // A newer Tangrow upgraded the database: this version cannot open it.
+  await new Promise<void>((resolve) => {
+    const open = factory.open(chatDatabaseName('vault'), 2);
+    open.onupgradeneeded = () => open.result.createObjectStore('sessions', { keyPath: 'id' });
+    open.onsuccess = () => { open.result.close(); resolve(); };
+  });
+  const newer = sessions({ store: () => indexedDbChatStore(factory, 'vault') });
+  const errors: unknown[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args); };
+  try {
+    await newer.manager.load();
+    assert.equal(newer.manager.problem, 'load');
+    const session = newer.manager.create();
+    const turn = await newer.manager.ask(session, 'Still works?');
+    assert.equal(turn?.state, 'answered', 'conversations go on in memory');
+    await newer.manager.flush();
+    assert.equal(newer.manager.problem, 'load', 'the notice stays: saved conversations were not read');
+  } finally { console.error = original; }
+  assert.ok(errors.length);
+
+  // No IndexedDB at all.
+  const missing = sessions({ store: () => null });
+  await missing.manager.load();
+  assert.equal(missing.manager.problem, 'load');
+
+  // Damaged records are skipped and left in place; the readable ones load.
+  const memory = memoryChatStore();
+  const good = sessions({ store: () => memory });
+  await good.manager.load();
+  await good.manager.ask(good.manager.create(), 'Kept');
+  await good.manager.flush();
+  memory.records.set('bad', { id: 'bad', v: 1 } as never);
+  const store: ChatStore = { ...memory, load: async () => { const { records } = await memory.load(); return { records: records.filter((record) => readChatRecord(record)), skipped: 1 }; } };
+  const warn = console.warn;
+  console.warn = () => undefined;
+  try {
+    const reread = sessions({ store: () => store });
+    await reread.manager.load();
+    assert.deepEqual(reread.manager.list().map((session) => session.title), ['Suggested title']);
+    assert.equal(reread.manager.problem, null);
+  } finally { console.warn = warn; }
+});
+
+test('a failed write shows a notice that clears once a later write succeeds; a deleted database is written back', async () => {
+  const memory = memoryChatStore();
+  let failing = true;
+  const flaky: ChatStore = { ...memory, put: async (record) => { if (failing) throw new Error('disk full'); await memory.put(record); } };
+  const { manager } = sessions({ store: () => flaky });
+  const original = console.error;
+  console.error = () => undefined;
+  try {
+    await manager.load();
+    const session = manager.create();
+    await manager.ask(session, 'First');
+    await manager.flush();
+    assert.equal(manager.problem, 'save');
+    failing = false;
+    manager.rename(session, 'Renamed');
+    await manager.flush();
+    assert.equal(manager.problem, null);
+    assert.equal(memory.records.get(session.id)?.title, 'Renamed');
+  } finally { console.error = original; }
+
+  const factory = new IDBFactory();
+  let recreated = 0;
+  const live = sessions({ store: () => indexedDbChatStore(factory, 'vault', { onRecreated: () => { recreated++; live.manager.restore(); } }) });
+  await live.manager.load();
+  await live.manager.ask(live.manager.create(), 'Before');
+  await live.manager.ask(live.manager.create(), 'Other');
+  await live.manager.flush();
+  await new Promise<void>((resolve, reject) => {
+    const remove = factory.deleteDatabase(chatDatabaseName('vault'));
+    remove.onsuccess = () => resolve();
+    remove.onerror = () => reject(remove.error);
+  });
+  live.manager.rename(live.manager.list()[0]!, 'After');
+  await live.manager.flush();
+  await live.manager.flush();
+  assert.equal(recreated, 1);
+  const check = sessions({ store: () => indexedDbChatStore(factory, 'vault') });
+  await check.manager.load();
+  assert.equal(check.manager.list().length, 2, 'every open conversation was written back');
+});
+
+test('titles: provisional "anchor · first 16 characters", replaced by the first answer, never after the user renames', async () => {
+  assert.equal(provisionalTitle('随机退避压测', '两次实验有什么差别？请从峰值和重试次数两方面说明'), '随机退避压测 · 两次实验有什么差别？请从峰值和重');
+  assert.equal(provisionalTitle(null, '  What   is idempotency?  '), 'What is idempote');
+  let reply: ChatTurnOutcome | Promise<never> = answered('x', '两次压测的峰值差异');
+  let release!: () => void;
+  const { manager } = sessions({ ask: async () => { await new Promise<void>((resolve) => { release = resolve; }); return reply as ChatTurnOutcome; } });
+  const session = manager.create([B]);
+  const pending = manager.ask(session, '两次实验有什么差别？请从峰值和重试次数两方面说明');
+  assert.equal(session.title, '随机退避压测 · 两次实验有什么差别？请从峰值和重', 'shown at once, before the answer');
+  release();
+  await pending;
+  assert.equal(session.title, '两次压测的峰值差异');
+  manager.rename(session, '  我的   标题 ');
+  assert.equal(session.title, '我的 标题');
+  manager.rename(session, '   ');
+  assert.equal(session.title, '我的 标题', 'a blank title is ignored');
+  // A later first-turn title (after a failed first turn, say) never overrides the user's.
+  const renamed = manager.create();
+  manager.rename(renamed, 'Mine');
+  reply = answered('y', 'Model title');
+  const next = manager.ask(renamed, 'Q');
+  release();
+  await next;
+  assert.equal(renamed.title, 'Mine');
+});
+
+test('the list puts conversations about the open note first, then the newest; search covers titles, questions and note names', async () => {
+  let reply = answered('a');
+  const { manager } = sessions({ ask: async () => reply });
+  const one = manager.create([B]);
+  await manager.ask(one, '峰值为什么降了');
+  const none = manager.create();
+  await manager.ask(none, 'What is idempotency?');
+  const two = manager.create([B]);
+  reply = answered('b', null, [{ path: A.path, title: A.name }]);
+  two.addSource(A);
+  await manager.ask(two, '再问一次');
+  reply = answered('c');
+  const card = manager.create([{ path: 'Cards/重试会放大下游负载.md', name: '重试会放大下游负载' }]);
+  await manager.ask(card, 'Newest');
+  const order = (current: string | null) => orderSessions(manager.list(), current).map((session) => session.id);
+  assert.deepEqual(order(null), [card.id, two.id, none.id, one.id]);
+  assert.deepEqual(order(B.path), [two.id, one.id, card.id, none.id]);
+  assert.deepEqual(order(A.path), [two.id, card.id, none.id, one.id], 'a note sent in a turn counts as a source');
+  const found = (query: string) => manager.list().filter((session) => matchesSearch(session, query)).map((session) => session.id).sort();
+  assert.deepEqual(found('峰值'), [one.id].sort());
+  assert.deepEqual(found('IDEMPOTENCY'), [none.id]);
+  assert.deepEqual(found('固定间隔'), [two.id], 'note names, also of notes sent in a turn');
+  assert.deepEqual(found('随机退避 再问'), [two.id], 'every word must match');
+  assert.deepEqual(found('下游负载'), [card.id], 'the anchor\'s name');
+  assert.equal(found('').length, 4);
+  assert.equal(two.otherNotes().length, 1, 'shown as "随机退避压测 +1"');
+});
+
+test('anchors: the note, passage, topic page or card it started from; they follow renames and report deletion', async () => {
+  const { manager } = sessions({ kinds: { 'Wiki/重试策略.md': 'wiki', 'Cards/D.md': 'card' }, missing: new Set(['Gone.md']) });
+  assert.equal(manager.create([{ ...B, focus: 'x' }]).anchor?.kind, 'selection');
+  assert.equal(manager.create([{ path: 'Wiki/重试策略.md', name: '重试策略' }]).anchor?.kind, 'topic');
+  assert.equal(manager.create([{ path: 'Cards/D.md', name: 'D' }]).anchor?.kind, 'card');
+  assert.equal(manager.create().anchor, null);
+  // Without a source at the start, the first source at the first question becomes the anchor.
+  const later = manager.create();
+  later.addSource(A);
+  await manager.ask(later, 'Q');
+  assert.deepEqual(later.anchor, { path: A.path, kind: 'note' });
+  const plain = manager.create();
+  await manager.ask(plain, 'No notes');
+  assert.equal(plain.anchor, null);
+  manager.renamed('Notes', 'Archive/Notes');
+  assert.equal(later.anchor?.path, 'Archive/Notes/固定间隔压测.md');
+  assert.equal(later.sources[0]!.path, 'Archive/Notes/固定间隔压测.md');
+  const gone = manager.create([{ path: 'Gone.md', name: 'Gone' }]);
+  assert.equal(manager.anchorMissing(gone), true);
+  assert.equal(manager.anchorMissing(later), false);
+});
+
+test('an excluded source still locks the conversation after a restart, judged from the note as it is now', async () => {
+  const memory = memoryChatStore();
+  const first = sessions({ store: () => memory, ask: async () => answered('x', null, [{ path: B.path, title: B.name }]) });
+  await first.manager.load();
+  const session = first.manager.create([B]);
+  await first.manager.ask(session, 'Q');
+  await first.manager.flush();
+  assert.equal(first.manager.locked(session), false);
+  assert.equal('locked' in (memory.records.get(session.id) ?? {}), false, 'no lock flag is stored');
+  // Obsidian closed; meanwhile the note gained `tangrow_ai: false`.
+  const excluded = new Set([B.path]);
+  const again = sessions({ store: () => memory, excluded });
+  await again.manager.load();
+  const restored = again.manager.get(session.id)!;
+  assert.equal(again.manager.locked(restored), true);
+  // Removing the chip does not unlock it: the note went out in an earlier turn.
+  restored.removeSource(B.path);
+  assert.equal(again.manager.locked(restored), true);
+  excluded.clear();
+  assert.equal(again.manager.locked(restored), false, 'allowed again, the conversation may go on');
+});
+
+test('deleting a conversation leaves no trace of it in IndexedDB; clearing removes all of this vault\'s', async () => {
+  const factory = new IDBFactory();
+  const { manager } = sessions({ store: () => indexedDbChatStore(factory, 'vault'), ask: async (request) => request.question === 'Keep me' ? answered('Fine') : answered('秘密的回答', null, [{ path: B.path, title: B.name }]) });
+  await manager.load();
+  const doomed = manager.create([B]);
+  await manager.ask(doomed, '这个问题必须删干净');
+  const kept = manager.create();
+  await manager.ask(kept, 'Keep me');
+  await manager.flush();
+  await manager.remove(doomed);
+  const dump = async (name: string): Promise<string> => new Promise((resolve) => {
+    const open = factory.open(name);
+    open.onsuccess = () => {
+      const db = open.result;
+      const all = db.transaction('sessions', 'readonly').objectStore('sessions').getAll();
+      all.onsuccess = () => { db.close(); resolve(JSON.stringify(all.result)); };
+    };
+  });
+  const after = await dump(chatDatabaseName('vault'));
+  assert.doesNotMatch(after, /必须删干净|秘密的回答|随机退避/u);
+  assert.match(after, /Keep me/u);
+  assert.equal(manager.get(doomed.id), undefined);
+  await manager.clear();
+  assert.equal(await dump(chatDatabaseName('vault')), '[]');
+  assert.equal(manager.list().length, 0);
+});
+
+test('a generating conversation keeps going while another is open, marks a new answer, and only one request runs', async () => {
+  let release!: () => void;
+  const { manager, asked } = sessions({ ask: async () => { await new Promise<void>((resolve) => { release = resolve; }); return answered('Late answer'); } });
+  const panel = {};
+  const first = manager.create();
+  manager.view(panel, first);
+  const pending = manager.ask(first, 'Slow one');
+  assert.equal(manager.inFlight?.session, first);
+  const second = manager.create();
+  manager.view(panel, second);
+  assert.equal(await manager.ask(second, 'Blocked'), null, 'one foreground request at a time');
+  assert.equal(asked.length, 1);
+  release();
+  await pending;
+  assert.equal(first.unread, true, 'answered while not shown');
+  assert.equal(first.turns[0]!.state, 'answered');
+  manager.view(panel, first);
+  assert.equal(first.unread, false);
+  // Deleting a conversation mid-turn stops the turn; the late reply never brings it back.
+  const third = manager.create();
+  const doomed = manager.ask(third, 'Delete me');
+  await manager.remove(third);
+  release();
+  await doomed;
+  assert.equal(manager.get(third.id), undefined);
+  assert.equal(manager.inFlight, null);
+});
+
+test('a stored record carries no abort controller and round-trips', () => {
+  const { manager } = sessions();
+  const session = manager.create([B]);
+  session.turns.push({ id: 1, question: 'q', state: 'answered', started: 1, ended: 2, controller: new AbortController() });
+  const record = toRecord(session);
+  assert.equal('controller' in record.turns[0]!, false);
+  assert.ok(readChatRecord(record));
+});
