@@ -1707,6 +1707,18 @@ test('an expanded API service saves its key, edits both organizing models, tests
   assert.equal(list.rowOf('gemini')!.children[0]!.getAttribute('aria-expanded'), 'true', 'it stays open to choose models');
   const selects = list.rowOf('gemini')!.descendants().filter((el) => el.tagName === 'SELECT');
   assert.deepEqual(selects.map((el) => el.getAttribute('aria-label')), ['Fast model for Google Gemini', 'Strong model for Google Gemini']);
+  // A failed save shows the saved model again.
+  plugin.saveFailures = 1;
+  selects[0]!.value = '__custom__';
+  await selects[0]!.onchange?.();
+  const fastCustom = list.rowOf('gemini')!.descendants().find((el) => el.getAttribute('data-focus') === 'model:gemini:fast')!;
+  fastCustom.value = 'gemini-fail';
+  fastCustom.dispatchEvent(new Event('input'));
+  await fastCustom.parentElement!.descendants().find((el) => el.textContent === 'Save model')!.onclick?.();
+  assert.equal(plugin.connectionModel('gemini', 'fast'), 'gemini-3.8-flash');
+  assert.deepEqual([selects[0]!.value, fastCustom.value], ['__custom__', 'gemini-fail'], 'the typed ID stays for a retry');
+  selects[0]!.value = 'gemini-3.8-flash';
+  await selects[0]!.onchange?.();
   // A custom ID being typed survives an unrelated refresh.
   selects[1]!.value = '__custom__';
   await selects[1]!.onchange?.();
@@ -1984,6 +1996,11 @@ test('a running connection test survives redraws of the list and is not started 
   assert.equal(list.inRow('deepseek', 'Test connection')!.disabled, false);
   // Neither has another model.
   const fast = list.rowOf('deepseek')!.descendants().find((el) => el.tagName === 'SELECT')!;
+  plugin.saveFailures = 1;
+  fast.value = 'deepseek-v4-pro';
+  await fast.onchange?.();
+  assert.equal(fast.value, 'deepseek-flash', 'a failed save shows the saved model again');
+  assert.ok(list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')), 'nothing changed, so the result stays');
   fast.value = 'deepseek-v4-pro';
   await fast.onchange?.();
   assert.ok(!list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));

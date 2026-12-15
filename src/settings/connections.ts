@@ -140,8 +140,14 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
           if (value.trim() !== plugin.connectionModel(id, tier)) { await plugin.setConnectionModel(id, tier, value); forget(id); }
           drafts.delete(draft);
           refresh(true);
+        } catch (error) {
+          presentError(error);
+          // The setting was rolled back: show it again (a custom ID being typed stays for a retry).
+          const saved = plugin.connectionModel(id, tier);
+          select.value = drafts.has(draft) || !preset.models.includes(saved) ? CUSTOM : saved;
+          custom.hidden = select.value !== CUSTOM;
+          if (!custom.hidden && !drafts.has(draft)) input.value = saved;
         }
-        catch (error) { presentError(error); }
         finally { select.disabled = input.disabled = false; }
       };
       select.onchange = async () => {
