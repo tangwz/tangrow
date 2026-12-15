@@ -621,9 +621,10 @@ export class TangrowSidebar extends ItemView {
             let signature = '';
             this.refreshSection = (snapshot) => {
               // Proposals edited, applied or dismissed elsewhere, and captures that arrive or are filed, change the panel too;
-              // so do the connections of the model picker (a tool found or checked, a default or model changed in settings).
+              // so do the connections of the model picker (a tool found or checked, a default or model changed in settings)
+              // and the context windows typed there, which the ring reads.
               const captures = snapshot.captures.filter((capture) => !capture.processed && !capture.processing).map((capture) => capture.path);
-              const connections = this.host.chatConnections().map((entry) => [entry.id, entry.state ?? 'ready', !!entry.isDefault, entry.models]);
+              const connections = [this.host.chatConnections().map((entry) => [entry.id, entry.state ?? 'ready', !!entry.isDefault, entry.models]), this.host.settings.aiModelWindows];
               const next = JSON.stringify([snapshot.active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentBusy(), this.host.agentRun(),
                 this.host.engine.revision, this.host.engine.pendingCount(), captures, this.host.engine.usage(), connections]);
               if (signature && next !== signature) this.preserveFocus(() => this.aiPanel.refresh());
