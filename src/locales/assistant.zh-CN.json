@@ -195,5 +195,6 @@
   "More · Claudian": "更多 · Claudian",
   "Pick a task above, or write a thought below and AI saves it as a capture and suggests where it belongs. Type / for tasks and @ to pick a capture.": "点上方的任务，或在下面写下一个想法，AI 会把它存为速记并建议放到哪里。输入 / 选择任务，输入 @ 选择速记。",
   "{count} captures wait to be sorted": "{count} 条速记待整理",
-  "Multi-step jobs that Claudian's agent carries out with this vault's folders and properties. Organizing tasks that cover a workflow replace it; they are in the / menu.": "由 Claudian 的代理按本库的文件夹和属性完成的多步任务。已有整理任务覆盖的工作流不再列出，这些任务在 / 菜单里。"
+  "Multi-step jobs that Claudian's agent carries out with this vault's folders and properties. Organizing tasks that cover a workflow replace it; they are in the / menu.": "由 Claudian 的代理按本库的文件夹和属性完成的多步任务。已有整理任务覆盖的工作流不再列出，这些任务在 / 菜单里。",
+  "Proposed changes (items may have been edited before they were applied):": "建议的改动（应用前可能改过其中的条目）："
 }

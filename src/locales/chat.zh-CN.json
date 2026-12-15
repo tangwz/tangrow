@@ -128,5 +128,6 @@
   "Ask about this capture": "问这条速记",
   "Ask about this card": "问这张卡片",
   "Dismissed": "已拒绝",
-  "Waiting for confirmation": "待确认"
+  "Waiting for confirmation": "待确认",
+  "The capture is saved, but another request is running. When it finishes, pick it with @ and run the task again.": "速记已保存，但另一个请求正在运行。等它结束后，用 @ 选中这条速记再运行一次。"
 }

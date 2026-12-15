@@ -178,6 +178,8 @@ export function runHistory(run: ChatRun, labels: RunTextLabels): { question: str
       for (const item of section.items) lines.push(`- ${item.text}${item.reason ? ` (${item.reason})` : ''}`);
     }
   }
+  // The lines are what the model proposed; an item may have been edited in the review before it was applied.
+  if (result.changes.length) lines.push(labels.t('Proposed changes (items may have been edited before they were applied):'));
   for (const change of result.changes) {
     lines.push(`- ${labels.change(change.kind)} · ${change.target}${change.detail ? ` · ${change.detail}` : ''}${change.reason ? ` (${change.reason})` : ''}`);
   }

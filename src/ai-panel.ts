@@ -1351,6 +1351,8 @@ export class AiPanel {
       this.sending = false;
       this.syncComposer();
     }
+    // Another window may have started a request while the capture was saved: say where the capture is.
+    if (capture && this.sessions.busy) { composer.error.textContent = this.t('The capture is saved, but another request is running. When it finishes, pick it with @ and run the task again.'); return; }
     await this.start(task, target, capture && task !== 'daily-review' ? { capture } : {}, session);
   }
 

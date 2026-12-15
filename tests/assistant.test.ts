@@ -3231,3 +3231,35 @@ test('leaving a conversation with the task menu open keeps its text as it was be
   assert.equal(root.querySelectorAll('textarea')[0]!.value, 'What next');
   panel.destroy();
 });
+
+test('sorting the inbox counts the items actually sent, plain notes included and left-out ones not', async (t) => {
+  const { plugin, app, reply } = await organizingPlugin(t, ['00-Inbox/Skip.md']);
+  const inbox = plugin.settings.inboxFolder;
+  for (const name of ['Keep', 'Skip']) seed(app, `${inbox}/${name}.md`, `---\ntangrow_kind: capture\n---\n${name}.\n`);
+  seed(app, `${inbox}/Plain.md`, '# Plain\n\nA plain note.\n');
+  reply({ items: [] });
+  const counts: number[] = [];
+  await plugin.organize('para-file', null, { onStep: (step: { step: string; items?: number }) => { if (step.step === 'context' && step.items !== undefined) counts.push(step.items); } }).catch(() => undefined);
+  assert.equal(inbox, '00-Inbox');
+  assert.deepEqual(counts, [2], 'the kept capture and the plain note; the one left out in the preview is not counted');
+});
+
+test('a capture saved while another window took the request says where it is instead of dropping the run', async () => {
+  const { host, calls, setAsk } = panelHost();
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = () => new Promise<string>((resolve) => { finish = resolve; });
+  setAsk(() => new Promise(() => undefined));
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  void host.chatSessions.ask(host.chatSessions.create(), 'From another window');
+  await flush();
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.ok(!calls.some((call) => call[0] === 'organize'));
+  assert.ok(texts(root).includes('The capture is saved, but another request is running. When it finishes, pick it with @ and run the task again.'));
+  panel.destroy();
+});

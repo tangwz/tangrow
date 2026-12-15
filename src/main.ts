@@ -138,8 +138,8 @@ interface PreparedRun {
   select(deps: Omit<ContextDeps, 'budget'>): Promise<ContextSelection>;
   task(common: { selection: ContextSelection; locale: Locale; now: string; id(): string; exists(path: string): boolean }): TaskSpec;
   todayJournal?: string;
-  /** How many items the run covers (the inbox notes being sorted), for "Sort the inbox · 12 items". */
-  items?: number;
+  /** The inbox notes the run would sort; those still in the confirmed selection name it "Sort the inbox · 12 items". */
+  items?: readonly string[];
 }
 
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
@@ -1284,7 +1284,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
     // The preview may have stayed open while AI features were turned off; exclusions are rechecked by the last select.
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
-    options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens, ...(run.items !== undefined ? { items: run.items } : {}) });
+    options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens, ...(run.items !== undefined ? { items: selection.notes.filter((note) => run.items!.includes(note.path)).length } : {}) });
     const task = run.task({ selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (file: string) => this.engineHost.exists(file) });
     options.onStep?.({ step: 'generating', service });
     const stored = await this.engine.run({
@@ -1548,7 +1548,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const { projectFolder, areaFolder } = this.settings;
     const avoidNames = (folder: string) => filedNoteNamesToAvoid({ projectFolder, areaFolder }, folder);
     return {
-      items: items.length,
+      items: [...items],
       select: (deps) => paraFileContext({ taskVersion: PARA_FILE_VERSION, items, plainNotes, destinations, taskOverviewPath }, { ...deps, budget: PARA_FILE_BUDGET }),
       task: (common) => createParaFileTask({ ...common, items, destinations, taskOverviewPath, avoidNames }) as TaskSpec
     };
