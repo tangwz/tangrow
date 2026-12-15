@@ -113,3 +113,12 @@ test('a proposal left waiting and cleaned out after its expiry, while Obsidian w
   assert.equal(later.dismissed, false);
   assert.equal(nextOutcome(restored, { open: false, expired: false, sets: [] }, 500).dismissed, true, 'gone before its expiry: dismissed');
 });
+
+test('the status a follow-up question sees names a partial undo and does not call a fully applied proposal waiting', () => {
+  const labels = { task: (task: string) => task, change: (kind: string) => kind, section: (id: string) => id, t };
+  const result = { created: 0, modified: 1, changes: [{ id: 'c', kind: 'add-task', target: 'P.md' }] };
+  const undone = runHistory(run({ result, outcome: { open: false, expired: false, dismissed: false, sets: [{ id: 'cs1', done: 1, paused: 0, undone: true, skipped: 1 }] } } as Partial<ChatRun>), labels)!;
+  assert.ok(undone.answer.includes('Undone, except 1 edited after writing (left as they are).'), undone.answer);
+  const followUpsOnly = runHistory(run({ result, outcome: { open: true, expired: false, dismissed: false, pending: false, sets: [{ id: 'cs1', done: 1, paused: 0, undone: false, skipped: 0 }] } } as Partial<ChatRun>), labels)!;
+  assert.ok(!followUpsOnly.answer.includes('Waiting for confirmation'), followUpsOnly.answer);
+});

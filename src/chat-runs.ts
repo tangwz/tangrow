@@ -199,10 +199,11 @@ export function runHistory(run: ChatRun, labels: RunTextLabels): { question: str
   if (outcome && !result.report) {
     const done = outcome.sets.filter((set) => !set.undone).reduce((sum, set) => sum + set.done, 0);
     const undone = outcome.sets.filter((set) => set.undone).length;
+    const skipped = outcome.sets.filter((set) => set.undone).reduce((sum, set) => sum + set.skipped, 0);
     const status = [
       ...(done ? [labels.t('Applied {done}', { done, paused: 0 })] : []),
-      ...(undone ? [labels.t('Undone')] : []),
-      ...(outcome.dismissed ? [labels.t('Dismissed')] : outcome.expired ? [labels.t('Expired')] : outcome.open ? [labels.t('Waiting for confirmation')] : [])
+      ...(undone ? [skipped ? labels.t('Undone, except {count} edited after writing (left as they are).', { count: skipped }) : labels.t('Undone')] : []),
+      ...(outcome.dismissed ? [labels.t('Dismissed')] : outcome.expired ? [labels.t('Expired')] : outcome.open && outcome.pending !== false ? [labels.t('Waiting for confirmation')] : [])
     ];
     if (status.length) lines.push(`${labels.t('Status')}: ${status.join(' · ')}`);
   }

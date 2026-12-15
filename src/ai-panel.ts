@@ -934,7 +934,8 @@ export class AiPanel {
     const note = this.openNote();
     if (!note || note.path === skip) return null;
     if (action.target === 'card') return note.kind === 'card' ? { path: note.path, name: note.name, anchor: { path: note.path, kind: 'card' } } : null;
-    if (action.target === 'project') return note.project ? { path: note.path, name: note.project.name, anchor: { path: note.project.path, kind: 'note' } } : null;
+    // The project's own note, so a retry runs on the same project even if this note moves to another one.
+    if (action.target === 'project') return note.project ? { path: note.project.path, name: note.project.name, anchor: { path: note.project.path, kind: 'note' } } : null;
     if (note.focus) {
       return { path: note.path, name: this.t('{name} · selection', { name: note.name }), focus: { focus: note.focus, ...(note.section ? { section: note.section } : {}) }, anchor: { path: note.path, kind: 'selection' } };
     }

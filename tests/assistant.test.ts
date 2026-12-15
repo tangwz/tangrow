@@ -3328,3 +3328,14 @@ test('a suggested next step stays readable after its proposal leaves the records
   assert.ok(texts(root).includes('Next: Distill cards · Idea'), 'the saved suggestion stays readable');
   panel.destroy();
 });
+
+test('a project task from a member note runs on the project note, so a retry stays on that project', async () => {
+  const { host, calls } = panelHost({ note: { path: 'Notes/Member.md', name: 'Member', kind: '' }, project: { path: '10-Projects/Garden.md', name: 'Garden' }, tasks: ['distill-cards', 'project-brief'] });
+  const { root, panel } = mountPanel(host);
+  const button = root.querySelectorAll('button').find((entry) => entry.getAttribute('aria-label')?.endsWith('· Garden'));
+  assert.ok(button, texts(root).join(' | '));
+  button.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'organize'), ['organize', 'project-brief', '10-Projects/Garden.md']);
+  panel.destroy();
+});
