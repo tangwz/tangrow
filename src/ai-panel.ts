@@ -127,6 +127,7 @@ export class AiPanel {
   /** The conversation list under the title: open, its search text, and the note it is narrowed to. */
   private list: { open: boolean; query: string; note: string | null } = { open: false, query: '', note: null };
   private renaming = false;
+  private renameInput?: HTMLInputElement;
   private confirmingClear = false;
   private unsubscribe?: () => void;
   /** Evidence lists the user opened, per conversation, so they stay open when the feed is drawn again. */
@@ -215,6 +216,7 @@ export class AiPanel {
     this.unsubscribe = undefined;
     if (this.root) this.sessions.view(this, null);
     this.renaming = false;
+    this.renameInput = undefined;
     this.confirmingClear = false;
     this.root?.remove();
     this.root = undefined;
@@ -232,6 +234,8 @@ export class AiPanel {
   private renderTop(): void {
     const bar = this.top;
     if (!bar) return;
+    // An answer arriving while the title is being edited must not reset what the user is typing.
+    if (this.renaming && this.renameInput) return;
     bar.empty();
     const session = this.session;
     if (this.renaming) this.renderRename(bar, session);
@@ -257,11 +261,13 @@ export class AiPanel {
   private renderRename(bar: HTMLElement, session: ChatSession): void {
     const input = bar.createEl('input', { cls: 'tangrow-ai-title-input', attr: { type: 'text', 'aria-label': this.t('Conversation title'), maxlength: '80' } });
     input.value = session.title ?? '';
+    this.renameInput = input;
     let done = false;
     const finish = (save: boolean): void => {
       if (done) return;
       done = true;
       this.renaming = false;
+      this.renameInput = undefined;
       if (save) this.sessions.rename(session, input.value);
       this.renderTop();
       this.renderSessionRows();
@@ -446,9 +452,10 @@ export class AiPanel {
     const actions = box.createDiv({ cls: 'tangrow-ai-proposal-actions' });
     this.ui.button(actions, 'Delete all', async () => {
       this.confirmingClear = false;
+      const removed = this.sessions.list().map((session) => session.id);
       await this.sessions.clear();
-      this.drafts.clear();
-      this.openEvidence.clear();
+      // Conversations not yet stored stay, with their unsent text.
+      for (const id of removed) { this.drafts.delete(id); this.openEvidence.delete(id); }
       new Notice(this.t('All conversations deleted.'));
     }, { level: 'primary', icon: 'trash', cls: 'mod-warning' });
     this.ui.button(actions, 'Cancel', () => { this.confirmingClear = false; this.renderFeed(); }, { level: 'text' });
@@ -867,8 +874,9 @@ export class AiPanel {
       return;
     }
     for (const source of conversation.sources) {
-      const label = source.focus !== undefined ? this.t('{name} · selection', { name: source.name }) : source.name;
-      const chip = chips.createSpan({ cls: 'tangrow-ai-chip', text: label, attr: { title: source.focus ?? source.path } });
+      const passage = source.focus !== undefined || !!source.excerpt;
+      const label = passage ? this.t('{name} · selection', { name: source.name }) : source.name;
+      const chip = chips.createSpan({ cls: 'tangrow-ai-chip', text: label, attr: { title: source.focus ?? (source.excerpt ? `${source.excerpt.head}…${source.excerpt.tail}` : source.path) } });
       this.ui.button(chip, 'Remove', () => { conversation.removeSource(source.path); this.sessions.changed(conversation); }, { level: 'text', icon: 'x', cls: 'tangrow-ai-chip-remove' })
         .setAttribute('aria-label', this.t('Remove {name}', { name: label }));
     }
@@ -886,7 +894,7 @@ export class AiPanel {
     const withoutSources = !conversation.sources.length && history.length > 0;
     if (withoutSources || conversation.followUpWithoutPreview(this.host.aiConnectionLabel())) {
       const tokens = (withoutSources ? 0 : conversation.sourceTokens) + estimateTokens(history.map((entry) => `${entry.question}\n${entry.answer}`).join('\n'));
-      const parts = conversation.sources.map((source) => source.focus !== undefined ? this.t('{name} selection', { name: source.name }) : this.t('{name} full text', { name: source.name }));
+      const parts = conversation.sources.map((source) => source.focus !== undefined || source.excerpt ? this.t('{name} selection', { name: source.name }) : this.t('{name} full text', { name: source.name }));
       if (history.length) parts.push(this.t('earlier turns'));
       scope.textContent = this.t('Will send: {list} · about {tokens}', { list: parts.join(this.t(', ')), tokens: compactTokens(tokens) });
     }

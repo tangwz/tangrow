@@ -249,6 +249,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       return factory ? indexedDbChatStore(factory, this.vaultFingerprint(), { onRecreated: () => this.chatSessions.restore() }) : null;
     },
     askChat: (request) => this.askChat(request),
+    read: (path) => this.engineHost.read(path),
     allowed: () => this.aiAllowed(),
     exists: (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile,
     kind: (path) => {

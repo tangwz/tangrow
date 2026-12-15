@@ -1137,7 +1137,7 @@ function keyEvent(key: string, extra: Record<string, unknown> = {}): Event {
   return Object.assign(new Event('keydown', { cancelable: true }), { key, isComposing: false, keyCode: 0, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...extra });
 }
 function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean; tasks?: string[]; project?: { path: string; name: string };
-  store?: import('../src/chat-store').ChatStore; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string> } = {}) {
+  store?: import('../src/chat-store').ChatStore; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; contents?: Record<string, string> } = {}) {
   const capture = { path: '00-Inbox/Idea.md', name: 'Idea', created: 2, processed: false };
   const older = { path: '00-Inbox/Old.md', name: 'Old', created: 1, processed: false };
   const changes = [
@@ -1201,7 +1201,7 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
     }
   };
   chatSessions = new ChatSessions({
-    store: () => options.store ?? memoryChatStore(), askChat: (request) => host.askChat(request), allowed: () => (path) => !(options.excluded ?? new Set<string>()).has(path),
+    store: () => options.store ?? memoryChatStore(), askChat: (request) => host.askChat(request), read: async (path) => options.contents?.[path] ?? null, allowed: () => (path) => !(options.excluded ?? new Set<string>()).has(path),
     exists: (path) => !(options.missing ?? new Set<string>()).has(path), kind: (path) => options.kinds?.[path] ?? '',
     t: (source, values) => translate('en', source, values), describeError: (error) => error instanceof Error ? error.message : String(error),
     // Distinct times, so the newest conversation is always known.
@@ -2605,4 +2605,34 @@ test('an unsent question in a new conversation stays reachable; one deleted in a
     await flush(); await flush();
     assert.equal(input.value, '', 'the deleted conversation\'s text does not carry into its replacement');
   } finally { one.panel.destroy(); two.panel.destroy(); }
+});
+
+test('an answer arriving mid-rename keeps the title being typed; clearing keeps unsent text of new conversations', async () => {
+  const { host, setAsk } = panelHost();
+  let release!: (outcome: ChatTurnOutcome) => void;
+  setAsk((request) => { request.onGenerating?.('Svc'); return new Promise((resolve) => { release = resolve; }); });
+  const { root, panel } = mountPanel(host);
+  try {
+    await ask(root, 'Slow first question');
+    await click(root, 'Rename conversation');
+    const rename = root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Conversation title')!;
+    rename.value = 'Half-typed tit';
+    release(answer('Here.', 'Model title'));
+    await flush();
+    assert.equal(root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Conversation title'), rename, 'the same field stays');
+    assert.equal(rename.value, 'Half-typed tit');
+    rename.value = 'Half-typed title';
+    rename.dispatchEvent(keyEvent('Enter'));
+    assert.equal(titleButton(root).byClass('tangrow-ai-title-text')[0]!.textContent, 'Half-typed title');
+    await click(root, 'New conversation');
+    const input = root.querySelectorAll('textarea')[0]!;
+    input.value = 'Keep this';
+    input.dispatchEvent(new Event('input'));
+    await click(root, 'More actions');
+    harness.Menu.last!.items.find((item) => item.title === 'Clear all conversations')!.click!();
+    await flush();
+    await click(root, 'Delete all');
+    assert.equal(input.value, 'Keep this');
+    assert.equal(host.chatSessions.list().length, 0);
+  } finally { panel.destroy(); }
 });

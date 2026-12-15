@@ -16,11 +16,12 @@ function answered(text: string, title: string | null = null, sent: Array<{ path:
   };
 }
 
-function sessions(options: { store?: () => ChatStore | null; ask?: Answer; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; now?: () => number } = {}) {
+function sessions(options: { store?: () => ChatStore | null; ask?: Answer; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; now?: () => number; contents?: Record<string, string> } = {}) {
   const asked: ChatTurnRequest[] = [];
   let clock = 1_000;
   const deps: ChatSessionsDeps = {
     store: options.store ?? (() => memoryChatStore()),
+    read: async (path) => options.contents?.[path] ?? null,
     askChat: (request) => { asked.push(request); request.onGenerating?.('Svc'); return (options.ask ?? (async () => answered('An answer.', 'Suggested title')))(request); },
     allowed: () => (path) => !(options.excluded ?? new Set()).has(path),
     exists: (path) => !(options.missing ?? new Set()).has(path),
@@ -380,4 +381,33 @@ test('the save notice stays until the conversation that failed is saved, not whe
     await manager.flush();
     assert.equal(manager.problem, null);
   } finally { console.error = original; }
+});
+
+test('a long selected passage is stored as its start and end only, found again in the note before the next turn', async () => {
+  const passage = `${'第一段讲固定间隔的结果。'.repeat(6)}中间部分不会被保存。${'最后一段讲随机退避的结果。'.repeat(6)}`;
+  const note = `# 随机退避压测\n\n## 结果\n\n${passage}\n`;
+  const memory = memoryChatStore();
+  const first = sessions({ store: () => memory });
+  await first.manager.load();
+  const session = first.manager.create([{ ...B, focus: passage, section: '结果' }]);
+  await first.manager.ask(session, 'Q');
+  await first.manager.flush();
+  const stored = JSON.stringify(memory.records.get(session.id));
+  assert.doesNotMatch(stored, /中间部分不会被保存/u, 'the full selection is not stored');
+  assert.equal(first.manager.get(session.id)!.sources[0]!.focus, passage, 'the open conversation keeps it in memory');
+
+  const contents: Record<string, string> = { [B.path]: note };
+  const again = sessions({ store: () => memory, contents });
+  await again.manager.load();
+  const restored = again.manager.get(session.id)!;
+  assert.equal(restored.sources[0]!.focus, undefined);
+  await again.manager.ask(restored, 'Again');
+  assert.equal(again.asked[0]!.sources[0]!.focus, passage, 'the same passage is sent, not the whole note');
+
+  // The passage changed while Obsidian was closed: nothing is sent.
+  const changed = sessions({ store: () => memory, contents: { [B.path]: note.replace('中间部分', '改过的部分') } });
+  await changed.manager.load();
+  const turn = await changed.manager.ask(changed.manager.get(session.id)!, 'Once more');
+  assert.equal(turn?.state, 'error');
+  assert.equal(changed.asked.length, 0);
 });

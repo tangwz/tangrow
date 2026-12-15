@@ -69,7 +69,8 @@ const isTime = (value: unknown): value is number => typeof value === 'number' &&
 const optional = <T>(value: unknown, check: (value: unknown) => value is T): boolean => value === undefined || check(value);
 
 function isSource(value: unknown): value is ChatSource {
-  return isRecord(value) && isString(value.path) && isString(value.name) && optional(value.focus, isString) && optional(value.section, isString);
+  return isRecord(value) && isString(value.path) && isString(value.name) && optional(value.focus, isString) && optional(value.section, isString)
+    && (value.excerpt === undefined || (isRecord(value.excerpt) && isString(value.excerpt.head) && isString(value.excerpt.tail) && isTime(value.excerpt.length)));
 }
 function isSent(value: unknown): value is SentSummary {
   return isRecord(value) && isString(value.letter) && isString(value.path) && isString(value.title) && typeof value.passage === 'boolean';

@@ -5,7 +5,7 @@
 
 import { Conversation, movePath, type ChatTurn } from './chat-conversation';
 import { CHAT_RECORD_VERSION, type ChatAnchor, type ChatRecord, type ChatStore, type StoredTurn } from './chat-store';
-import type { ChatSource, ChatTurnOutcome, ChatTurnRequest } from './engine/chat';
+import { headingAt, MAX_QUOTE_CHARS, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
 
 /** Characters of the first question in a provisional title (docs/AI-WORKSPACE.md 3.2 item 1). */
 export const PROVISIONAL_QUESTION_CHARS = 16;
@@ -67,6 +67,27 @@ export function matchesSearch(session: ChatSession, query: string): boolean {
   return words.every((word) => text.includes(word));
 }
 
+/** Characters kept from each end of a long passage; a passage up to MAX_QUOTE_CHARS is kept whole. */
+export const PASSAGE_EXCERPT_CHARS = 40;
+
+/** A source as stored: a long passage keeps only its start, end and length, never the selected text in full. */
+export function storedSource(source: ChatSource): ChatSource {
+  const chars = source.focus === undefined ? [] : Array.from(source.focus);
+  if (source.focus === undefined || chars.length <= MAX_QUOTE_CHARS) return source;
+  const { focus, ...rest } = source;
+  return { ...rest, excerpt: { head: chars.slice(0, PASSAGE_EXCERPT_CHARS).join(''), tail: chars.slice(-PASSAGE_EXCERPT_CHARS).join(''), length: focus.length } };
+}
+
+/** The passage a stored excerpt stands for, as it is in the note now; null when it changed or is gone. */
+export function resolveExcerpt(content: string, excerpt: NonNullable<ChatSource['excerpt']>, section: string | undefined): string | null {
+  const matches: number[] = [];
+  for (let at = content.indexOf(excerpt.head); at >= 0; at = content.indexOf(excerpt.head, at + 1)) {
+    if (content.slice(at, at + excerpt.length).endsWith(excerpt.tail)) matches.push(at);
+  }
+  const start = matches.find((at) => section !== undefined && headingAt(content, at) === section) ?? matches[0];
+  return start === undefined ? null : content.slice(start, start + excerpt.length);
+}
+
 export function toRecord(session: ChatSession): ChatRecord {
   const turns = session.turns.map((turn): StoredTurn => {
     const stored = {
@@ -83,7 +104,7 @@ export function toRecord(session: ChatSession): ChatRecord {
   });
   return JSON.parse(JSON.stringify({
     v: CHAT_RECORD_VERSION, id: session.id, title: session.title, titleEdited: session.titleEdited, anchor: session.anchor,
-    created: session.created, updated: session.updated, unread: session.unread, sources: session.sources, approval: session.approval,
+    created: session.created, updated: session.updated, unread: session.unread, sources: session.sources.map(storedSource), approval: session.approval,
     sourceTokens: session.sourceTokens, model: session.model, effort: session.effort, turns
   })) as ChatRecord;
 }
@@ -102,6 +123,8 @@ export interface ChatSessionsDeps {
   /** Opens the store; null or an error leaves conversations in memory only, with a notice in the panel. */
   store(): ChatStore | null;
   askChat(request: ChatTurnRequest): Promise<ChatTurnOutcome>;
+  /** A note's current text, to find a stored passage again; null when the note is gone. */
+  read(path: string): Promise<string | null>;
   /** The current exclusion rule: false for notes AI may not read (`tangrow_ai: false`, excluded folders). */
   allowed(): (path: string) => boolean;
   /** Whether a note exists now, for "the original note was deleted". */
@@ -301,6 +324,10 @@ export class ChatSessions {
     this.save(session);
     this.notify();
     try {
+      if (session.sources.some((source) => source.excerpt && source.focus === undefined)) {
+        await this.resolvePassages(session);
+        if (turn.controller.signal.aborted) return turn;
+      }
       const outcome = await this.deps.askChat({
         question, sources: [...session.sources], history, firstTurn: !history.length,
         approval: session.approval, earlierPaths: session.sentPaths(), currentEarlierPaths: () => session.sentPaths(), currentSources: () => session.sources,
@@ -339,6 +366,19 @@ export class ChatSessions {
       if (this.inFlight?.turn === turn) this.settle(session, turn);
     }
     return turn;
+  }
+
+  /** Finds stored passages in their notes again; a passage that changed stops the turn instead of the whole note going. */
+  private async resolvePassages(session: ChatSession): Promise<void> {
+    for (const source of [...session.sources]) {
+      if (!source.excerpt || source.focus !== undefined) continue;
+      const content = await this.deps.read(source.path);
+      const focus = content === null ? null : resolveExcerpt(content, source.excerpt, source.section);
+      if (focus === null) throw new Error('The selected passage is no longer in this note. Remove it or add the whole note.');
+      const { excerpt: _excerpt, ...rest } = source;
+      const index = session.sources.findIndex((entry) => entry.path === source.path);
+      if (index >= 0 && session.sources[index]?.excerpt) session.sources[index] = { ...rest, focus };
+    }
   }
 
   /** Stops the foreground turn at once: a late reply is dropped, its usage is still recorded by the engine. */
