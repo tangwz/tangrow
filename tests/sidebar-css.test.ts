@@ -22,4 +22,8 @@ test('the AI top bar gives the title the room and keeps every icon in a narrow s
   // Icon-only buttons in a narrow sidebar hide their label, never their icon (also a span).
   assert.doesNotMatch(narrow, /> span\s*\{\s*display:\s*none/u);
   assert.doesNotMatch(styles, /\.tangrow-ai-status|\.tangrow-ai-usage/u, 'the status bar is gone');
+  // A long conversation scrolls under the top bar; its title, ＋ and ⋯ stay in reach.
+  const top = styles.match(/\.tangrow-ai-top\s*\{([^}]+)\}/u)?.[1] ?? '';
+  assert.match(top, /position:\s*sticky/u);
+  assert.match(top, /background:\s*var\(--background-secondary\)/u);
 });
