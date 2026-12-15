@@ -3308,10 +3308,10 @@ test('a redraw gives proposal focus back only in the panel that had it', async (
   assert.ok(two.root.contains(doc.activeElement!), 'the redraw kept focus in the second panel');
   one.panel.refresh();
   assert.ok(two.root.contains(doc.activeElement!), 'the first panel does not take the focus');
-  one.view.scope?.handleEvent(keyEvent('Enter', { metaKey: true }) as KeyboardEvent);
+  one.view.scope?.handleEvent(keyEvent('Enter', process.platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }) as KeyboardEvent);
   await flush();
   assert.ok(!calls.some((call) => call[0] === 'apply'), 'the first panel applies nothing: its review is not focused');
-  two.view.scope?.handleEvent(keyEvent('Enter', { metaKey: true }) as KeyboardEvent);
+  two.view.scope?.handleEvent(keyEvent('Enter', process.platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }) as KeyboardEvent);
   await flush();
   assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']]);
   one.panel.destroy(); two.panel.destroy();
