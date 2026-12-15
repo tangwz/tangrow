@@ -82,6 +82,9 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   /** Test results stay visible across redraws until the connection changes; a running test is kept per connection. */
   const results = new Map<string, { state: string; text: string }>();
   const tests = new Map<string, AbortController>();
+  /** Text typed but not saved yet (an address, a key), kept when the list is drawn again; dropped with the section. */
+  const drafts = new Map<string, string>();
+  const keepDraft = (input: HTMLInputElement, key: string) => input.addEventListener('input', () => drafts.set(key, input.value));
   /** A change to what a test checked (key, address, models, run mode) drops its result and any test still running. */
   const forget = (id: string) => { results.delete(id); tests.get(id)?.abort(); tests.delete(id); };
   context.pending.push(() => { for (const test of tests.values()) test.abort(); });
@@ -129,7 +132,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       const save = async (value: string) => {
         if (!context.canEdit()) return;
         select.disabled = input.disabled = true;
-        try { if (value.trim() !== plugin.connectionModel(id, tier)) { await plugin.setConnectionModel(id, tier, value); forget(id); } }
+        try { if (value.trim() !== plugin.connectionModel(id, tier)) { await plugin.setConnectionModel(id, tier, value); forget(id); refresh(true); } }
         catch (error) { presentError(error); }
         finally { select.disabled = input.disabled = false; }
       };
@@ -254,10 +257,12 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const preset = PROVIDER_PRESETS[id];
     if (id === 'custom') {
       const control = field(parent, 'Address');
-      const input = control.createEl('input', { type: 'text', value: plugin.settings.aiCustomBaseUrl, attr: { 'aria-label': t('Address'), autocomplete: 'off' } });
+      const input = control.createEl('input', { type: 'text', value: drafts.get('address') ?? plugin.settings.aiCustomBaseUrl, attr: { 'aria-label': t('Address'), autocomplete: 'off', 'data-focus': 'address' } });
+      keepDraft(input, 'address');
       input.placeholder = 'https://example.com/v1';
       button(control, 'Save address', async () => {
         await plugin.updateAiSettings({ aiCustomBaseUrl: input.value });
+        drafts.delete('address');
         forget('custom');
         draw();
         new Notice(t('Address saved.'));
@@ -265,7 +270,8 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       control.createDiv({ cls: 'tangrow-ai-conn-sub', text: t('Base URL of a hosted OpenAI-compatible service. It must use https://; models on this device or the local network are not supported.') });
     }
     const control = field(parent, 'API key');
-    const input = control.createEl('input', { type: 'password', attr: { 'aria-label': t('API key for {service}', { service: t(preset.label) }), autocomplete: 'off', 'data-focus': `key:${id}` } });
+    const input = control.createEl('input', { type: 'password', value: drafts.get(`key:${id}`) ?? '', attr: { 'aria-label': t('API key for {service}', { service: t(preset.label) }), autocomplete: 'off', 'data-focus': `key:${id}` } });
+    keepDraft(input, `key:${id}`);
     const saved = plugin.hasAiKey(id);
     input.placeholder = saved ? t('Saved · enter a new key to replace it') : id === 'anthropic' ? 'sk-ant-...' : 'sk-...';
     button(control, 'Save', async () => {
@@ -274,6 +280,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       await plugin.setAiKey(value, id);
       forget(id);
       input.value = '';
+      drafts.delete(`key:${id}`);
       if (adding === id) adding = null;
       focusNext = `head:${id}`;
       draw();
@@ -375,7 +382,8 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   }
 
   function signature(): string {
-    return JSON.stringify([plugin.connectionList(), plugin.settings.aiCustomBaseUrl, plugin.settings.aiModelWindows, plugin.settings.aiEnabled,
+    const tierModels = plugin.connectionList().map((entry) => [entry.id, plugin.connectionModel(entry.id as ConnectionId, 'fast'), plugin.connectionModel(entry.id as ConnectionId, 'strong')]);
+    return JSON.stringify([plugin.connectionList(), tierModels, plugin.settings.aiCustomBaseUrl, plugin.settings.aiModelWindows, plugin.settings.aiEnabled,
       plugin.agentKit ? plugin.localAgentIds.map((id) => plugin.agentDetails(id) ?? null) : null,
       plugin.agentKit && plugin.localAgentIds.includes('workbuddy') ? plugin.workBuddyRoute() : null]);
   }

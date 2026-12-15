@@ -1838,6 +1838,28 @@ test('before any default, a WorkBuddy with only the CLI installed can be opened 
   dispose();
 });
 
+test('saving the address of a custom service keeps a key typed but not saved, and the other way round', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  navigate('AI');
+  const list = connections(root);
+  await list.find('Add an API service')!.onclick?.();
+  await root.descendants().find((el) => el.getAttribute('data-focus') === 'add:custom')!.onclick?.();
+  const field = (focus: string) => list.rowOf('custom')!.descendants().find((el) => el.getAttribute('data-focus') === focus)!;
+  const type = (focus: string, value: string) => { const input = field(focus); input.value = value; input.dispatchEvent(new Event('input')); };
+  type('key:custom', 'sk-custom');
+  type('address', 'https://models.example.com/v1');
+  await list.inRow('custom', 'Save address')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(plugin.settings.aiCustomBaseUrl, 'https://models.example.com/v1');
+  assert.equal(field('key:custom').value, 'sk-custom');
+  type('address', 'https://other.example.com/v1');
+  await list.inRow('custom', 'Save')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(plugin.hasAiKey('custom'), true);
+  assert.equal(field('address').value, 'https://other.example.com/v1');
+  dispose();
+});
+
 test('a broken WorkBuddy desktop app keeps the chosen run mode until the user switches to the CLI', async () => {
   const { plugin, root, navigate, dispose } = fixture();
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
@@ -1954,6 +1976,15 @@ test('a running connection test survives redraws of the list and is not started 
   await settleOnboardingWrites();
   assert.ok(list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));
   assert.equal(list.inRow('deepseek', 'Test connection')!.disabled, false);
+  // Neither has another model.
+  const fast = list.rowOf('deepseek')!.descendants().find((el) => el.tagName === 'SELECT')!;
+  fast.value = 'deepseek-v4-pro';
+  await fast.onchange?.();
+  assert.ok(!list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));
+  void list.inRow('deepseek', 'Test connection')!.onclick?.();
+  await settleOnboardingWrites();
+  finish(); await settleOnboardingWrites(); finish(); await settleOnboardingWrites();
+  assert.ok(list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));
   // A new key has not been tested: the earlier result goes.
   const key = list.rowOf('deepseek')!.descendants().find((el) => el.getAttribute('data-focus') === 'key:deepseek')!;
   key.value = 'sk-other';
