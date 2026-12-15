@@ -83,6 +83,12 @@ export class Conversation {
    */
   catchUp(turn: ChatTurn, since: number): void { followMoves(turn, this.moves.slice(since)); }
 
+  /** Paths as they are after the moves made since `since`. */
+  movedSince(paths: readonly string[], since: number): string[] {
+    const moves = this.moves.slice(since);
+    return paths.map((path) => moves.reduce((current, [from, to]) => movePath(current, from, to), path));
+  }
+
   has(path: string): boolean { return this.sources.some((entry) => entry.path === path); }
 
   get scope(): string { return scopeKey(this.sources); }

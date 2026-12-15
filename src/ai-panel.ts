@@ -93,6 +93,8 @@ export class AiPanel {
   private modelBar?: ModelBar;
   /** Unsent composer text per conversation, kept when the panel is unmounted or another conversation is opened. */
   private readonly drafts = new Map<string, string>();
+  /** Items checked in each proposal block, per panel: another window showing the same block keeps its own. */
+  private readonly selections = new Map<string, Set<string>>();
   /** Conversations this panel started; until stored, the list shows those with unsent text, sources or runs. */
   private readonly mine = new Set<string>();
   private more?: HTMLElement;
@@ -542,7 +544,7 @@ export class AiPanel {
     const took = run.ended !== undefined && (run.generating !== undefined || run.spent !== undefined) ? ` · ${seconds(generationTime(run, run.ended))}` : '';
     if (run.state === 'cancelled' || run.state === 'stopped' || run.state === 'error') {
       if (run.state === 'cancelled') line('✕', this.t('Cancelled. Nothing was sent.'), 'muted');
-      else if (run.state === 'stopped') line('✕', this.t('Stopped. Nothing was written.'), 'muted');
+      else if (run.state === 'stopped') line('✕', this.t(run.capture ? 'Stopped. The capture is saved; Retry files it.' : 'Stopped. Nothing was written.'), 'muted');
       else line('✕', run.error ?? this.t('Tangrow could not complete this action.'), 'error');
       this.renderRetry(block, run);
       return;
@@ -673,8 +675,9 @@ export class AiPanel {
     area.addEventListener('focusin', () => { this.reviewFocus = key; });
     const items = reviewItems({ proposal: stored.proposal, sources: stored.sources, ...(stored.todayJournal ? { todayJournal: stored.todayJournal } : {}), ...(stored.hints ? { hints: stored.hints } : {}) });
     const present = new Set(items.map((item) => item.change.id));
-    run.selected = run.selected ? new Set([...run.selected].filter((id) => present.has(id))) : initialSelection(items);
-    const selected = run.selected;
+    const kept = this.selections.get(key);
+    const selected = kept ? new Set([...kept].filter((id) => present.has(id))) : initialSelection(items);
+    this.selections.set(key, selected);
     const scale = selectionScale(stored.proposal.changes, new Set(present));
     area.createDiv({ cls: 'tangrow-ai-scale', text: this.t('Create {created} · modify {modified}', { created: scale.created, modified: scale.modified }) });
     const list = area.createDiv({ cls: 'tangrow-ai-changes' });
@@ -685,7 +688,7 @@ export class AiPanel {
         list.createDiv({ cls: 'tangrow-ai-group', text: this.t('Needs your call') });
       }
       this.renderChange(list, item, selected.has(item.change.id), (on) => {
-        run.selected = toggleSelection(items, run.selected ?? selected, item.change.id, on);
+        this.selections.set(key, toggleSelection(items, this.selections.get(key) ?? selected, item.change.id, on));
         this.renderFeed();
       });
     }
@@ -722,10 +725,12 @@ export class AiPanel {
 
   private async apply(run: ChatRun): Promise<void> {
     const id = run.proposalId;
-    if (!id || !run.selected?.size) return;
+    const key = this.runKey(run);
+    const selected = this.selections.get(key);
+    if (!id || !selected?.size) return;
     try {
-      await this.host.engine.apply(id, run.selected);
-      run.selected = undefined;
+      await this.host.engine.apply(id, selected);
+      this.selections.delete(key);
     } catch (error) { new Notice(describeError(this.host.settings.language, error)); }
     this.sessions.syncRuns();
     this.renderFeed();
@@ -1265,7 +1270,7 @@ export class AiPanel {
   private applyFocused(): boolean {
     const key = this.focusedReview();
     const run = key ? this.session.runs.find((entry) => this.runKey(entry) === key) : undefined;
-    if (!run?.proposalId || !run.selected?.size) return false;
+    if (!run?.proposalId || !this.selections.get(key!)?.size) return false;
     const engine = this.host.engine;
     const stored = engine.proposal(run.proposalId);
     if (!stored || !stored.proposal.changes.length || engine.expired(stored)) return false;

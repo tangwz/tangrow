@@ -163,6 +163,7 @@
   "Review in full": "展开审阅",
   "See paused items": "查看暂停的项",
   "Stopped. Nothing was written.": "已停止，没有写入任何内容。",
+  "Stopped. The capture is saved; Retry files it.": "已停止。速记已保存，点「重试」继续归位。",
   "Suggest where a capture belongs": "建议速记该放在哪里",
   "Suggestions": "建议",
   "This proposal was handled elsewhere.": "这个提案已在别处处理。",

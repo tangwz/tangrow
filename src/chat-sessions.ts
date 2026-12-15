@@ -515,6 +515,7 @@ export class ChatSessions {
     this.running = { session, run };
     this.save(session);
     this.notify();
+    const moves = session.moveCount;
     try {
       const outcome = await organize(spec.task, spec.path, {
         ...spec.focus,
@@ -547,7 +548,8 @@ export class ChatSessions {
         const read = this.deps.runResult?.(outcome.proposalId);
         if (read) {
           run.result = read.result;
-          run.sent = read.sent;
+          // The records name the notes as they were sent; any moved since (into an excluded folder, say) follow.
+          run.sent = session.movedSince(read.sent, moves);
           // The result is history from now on and may draw on notes this conversation never previewed for its own
           // connection: the next turn shows the send preview again (docs/AI-WORKSPACE.md 4.4).
           session.approval = null;

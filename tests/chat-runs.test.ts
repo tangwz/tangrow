@@ -50,9 +50,9 @@ function run(extra: Partial<ChatRun> = {}): ChatRun {
 }
 
 test('a stored run keeps no live state, and one cut off mid-request comes back stopped or cancelled', () => {
-  const live = run({ state: 'generating', generating: 20, focus: { focus: 'secret passage' }, selected: new Set(['x']), controller: new AbortController() } as Partial<ChatRun>);
+  const live = run({ state: 'generating', generating: 20, focus: { focus: 'secret passage' }, controller: new AbortController() } as Partial<ChatRun>);
   const stored = storedRun(live);
-  assert.ok(!('focus' in stored) && !('selected' in stored) && !('controller' in stored));
+  assert.ok(!('focus' in stored) && !('controller' in stored));
   assert.ok(!JSON.stringify(stored).includes('secret passage'), 'a passage is not stored');
   assert.equal(readStoredRun(JSON.parse(JSON.stringify(stored)))?.state, 'stopped');
   assert.equal(readStoredRun({ ...storedRun(run({ state: 'context' })) })?.state, 'cancelled');

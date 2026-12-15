@@ -3036,7 +3036,7 @@ test('/file text saves one capture; after a stop the capture stays and Retry fil
   await flush(); await flush();
   await click(root, 'Stop');
   await flush(); await flush();
-  assert.ok(texts(root).includes('Stopped. Nothing was written.'));
+  assert.ok(texts(root).includes('Stopped. The capture is saved; Retry files it.'));
   setOrganize(async () => ({ state: 'empty', proposalId: null }));
   await click(root, 'Retry');
   await flush(); await flush();
@@ -3110,4 +3110,37 @@ test('a /file run stays in the conversation it was typed in, and a run result ne
   assert.equal(origin.approval, null, 'the result is history now, so the next turn is previewed again');
   assert.ok(origin.involves('00-Inbox/Idea.md'), 'notes the run sent are found with the conversation');
   panel.destroy();
+});
+
+test('each window applies the items checked in it, and a note moved during a run is tracked where it went', async () => {
+  const { host, calls, setOrganize } = panelHost();
+  const one = mountPanel(host);
+  await click(one.root, 'File this capture · Idea');
+  await flush();
+  const two = mountPanel(host);
+  // The second window opens the same conversation; checking an item there leaves the first window's choice alone.
+  titleButton(two.root).dispatchEvent(new Event('click'));
+  sessionRows(two.root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent === 'PARA filing · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  const box = two.root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Mark processed · Idea')!;
+  box.checked = true;
+  box.dispatchEvent(new Event('change'));
+  await click(one.root, 'Apply checked');
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['task']]);
+  one.panel.destroy(); two.panel.destroy();
+
+  let finish!: () => void;
+  // The proposal p1 is still in the records with its source, the capture, as it was when sent.
+  setOrganize((_task, _path, options) => new Promise((resolve) => {
+    options.onStep?.({ step: 'generating', service: 'Svc' });
+    finish = () => resolve({ state: 'proposal', proposalId: 'p1' });
+  }));
+  const session = host.chatSessions.create();
+  const pending = host.chatSessions.runTask(session, { task: 'para-file', path: null, name: 'Inbox', title: 'Sort' });
+  await flush();
+  host.chatSessions.renamed('00-Inbox/Idea.md', 'Private/Idea.md');
+  finish();
+  const run = await pending;
+  assert.deepEqual(run?.sent, ['Private/Idea.md'], 'the exclusion check sees where the note is now');
 });

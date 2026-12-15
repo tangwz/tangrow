@@ -79,13 +79,12 @@ export interface ChatRun {
   sent?: string[];
   result?: RunResult;
   outcome?: RunOutcome;
-  /** Not stored: the selected passage it works on, and the items checked in the block. */
+  /** Not stored: the selected passage it works on. */
   focus?: { focus?: string; section?: string };
-  selected?: Set<string>;
   controller: AbortController;
 }
 
-export type StoredRun = Omit<ChatRun, 'focus' | 'selected' | 'controller'>;
+export type StoredRun = Omit<ChatRun, 'focus' | 'controller'>;
 
 /** What the run records say about one proposal now. */
 export interface RunRecordView {
@@ -246,6 +245,6 @@ export function readStoredRun(value: unknown): StoredRun | null {
 
 /** A run as stored: no passage text, no selection, no controller. */
 export function storedRun(run: ChatRun): StoredRun {
-  const { focus: _focus, selected: _selected, controller: _controller, ...rest } = run;
+  const { focus: _focus, controller: _controller, ...rest } = run;
   return JSON.parse(JSON.stringify(rest)) as StoredRun;
 }
