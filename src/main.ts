@@ -3399,9 +3399,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (this.agentPresence.has(id)) continue;
       this.agentPresence.set(id, undefined);
       void host.locate(id).then((launch) => {
-        // A full settings check takes precedence over an earlier file lookup.
+        // A full settings check takes precedence over an earlier file lookup. The picker and the toolbar read the
+        // result, so they are redrawn (a tool found now is no longer shown as needing attention).
         if (!this.agentShutdown.signal.aborted && this.agentPresence.get(id) === undefined) {
           this.agentPresence.set(id, !!launch);
+          this.notify();
         }
       }).catch(() => undefined);
     }

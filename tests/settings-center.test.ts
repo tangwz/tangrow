@@ -1566,11 +1566,15 @@ test('first-use discovery only locates supported tools once and never overwrites
   plugin.discoverLocalAgents();
   assert.deepEqual(lookups, []);
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  let redraws = 0;
+  const stop = plugin.subscribe(() => { redraws++; });
   plugin.discoverLocalAgents();
   plugin.discoverLocalAgents();
   await settleOnboardingWrites();
   assert.deepEqual(lookups, plugin.localAgentIds);
   assert.ok(plugin.hasLocalAgent('workbuddy'));
+  assert.ok(redraws > 0, 'the picker and toolbar are redrawn once a tool is found');
+  stop();
   assert.deepEqual(await plugin.detectAgent('doubao-cli'), { state: 'missing' });
   resolveLate({ command: '/test/removed' });
   await settleOnboardingWrites();
