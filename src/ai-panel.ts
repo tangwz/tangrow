@@ -281,10 +281,12 @@ export class AiPanel {
     menu.showAtMouseEvent(event);
   }
 
+  /** Says it is deleted only once the record is gone from this device; otherwise it stays, to try again. */
   private async deleteSession(session: ChatSession): Promise<void> {
+    try { await this.sessions.remove(session); }
+    catch (error) { new Notice(describeError(this.host.settings.language, error)); return; }
     this.drafts.delete(session.id);
     this.openEvidence.delete(session.id);
-    await this.sessions.remove(session);
     new Notice(this.t('Conversation deleted.'));
   }
 
@@ -334,7 +336,9 @@ export class AiPanel {
       list.heading.createSpan({ text: this.t('Conversations about {name}', { name: sessionNoteName(narrowed) }) });
       this.ui.button(list.heading, 'Show all', () => { this.list.note = null; this.renderSessionRows(); }, { level: 'text' });
     }
-    const stored = this.sessions.list().filter((session) => !narrowed || session.involves(narrowed));
+    // Conversations with only task runs (no question yet) are not stored, but stay reachable here while the runs last.
+    const taskOnly = [...new Set(this.runs.map((run) => run.session))].map((id) => this.sessions.get(id)).filter((session): session is ChatSession => !!session && !session.stored);
+    const stored = [...this.sessions.list(), ...taskOnly].filter((session) => !narrowed || session.involves(narrowed));
     const shown = orderSessions(stored, note).filter((session) => matchesSearch(session, this.list.query));
     if (!shown.length) {
       list.rows.createDiv({ cls: 'tangrow-muted tangrow-ai-sessions-empty', text: this.t(stored.length ? 'No conversations match.' : 'No conversations yet.') });
@@ -374,7 +378,7 @@ export class AiPanel {
     this.confirmingClear = false;
     if (previous !== session) {
       this.sessionId = session.id;
-      if (previous) this.sessions.discard(previous);
+      if (previous && !this.runs.some((run) => run.session === previous.id)) this.sessions.discard(previous);
       // Before the panel is mounted ("Ask AI" opens the panel after this), it shows nothing yet.
       if (this.root) this.sessions.view(this, session);
     }
@@ -399,9 +403,10 @@ export class AiPanel {
     this.renderTasks();
     this.renderStorageProblem(feed);
     if (this.confirmingClear) this.renderClearConfirmation(feed);
-    if (!this.host.aiReady()) { this.renderConnect(feed); return; }
     const entries = this.entries();
-    if (!entries.length) { this.renderSuggestions(feed); return; }
+    // Earlier answers stay readable and copyable without a connection.
+    if (!this.host.aiReady()) this.renderConnect(feed);
+    else if (!entries.length) { this.renderSuggestions(feed); return; }
     for (const entry of entries) {
       if (entry.kind === 'run') this.renderRun(feed, entry.run);
       else this.renderTurn(feed, entry.turn);
@@ -435,9 +440,9 @@ export class AiPanel {
     const actions = box.createDiv({ cls: 'tangrow-ai-proposal-actions' });
     this.ui.button(actions, 'Delete all', async () => {
       this.confirmingClear = false;
+      await this.sessions.clear();
       this.drafts.clear();
       this.openEvidence.clear();
-      await this.sessions.clear();
       new Notice(this.t('All conversations deleted.'));
     }, { level: 'primary', icon: 'trash', cls: 'mod-warning' });
     this.ui.button(actions, 'Cancel', () => { this.confirmingClear = false; this.renderFeed(); }, { level: 'text' });
@@ -724,7 +729,11 @@ export class AiPanel {
 
   private async start(task: TaskId, path: string | null, name: string, followUpOf?: string, focus?: OrganizeFocus): Promise<void> {
     if (this.busy()) return;
-    const run: PanelRun = { id: this.nextId++, task, path, name, state: 'context', started: Date.now(), controller: new AbortController(), session: this.session.id, ...(followUpOf ? { followUpOf } : {}), ...(focus ? { focus } : {}) };
+    const session = this.session;
+    const run: PanelRun = { id: this.nextId++, task, path, name, state: 'context', started: Date.now(), controller: new AbortController(), session: session.id, ...(followUpOf ? { followUpOf } : {}), ...(focus ? { focus } : {}) };
+    // A conversation that starts with a task is named after it, "Task · object" (docs/AI-WORKSPACE.md 3.6).
+    if (!session.turns.length && session.title === null) session.title = name ? `${this.t(TASK_LABELS[task] ?? task)} · ${name}` : this.t(TASK_LABELS[task] ?? task);
+    this.sessions.touch(session);
     this.runs.push(run);
     this.active = run;
     this.renderFeed();
@@ -933,8 +942,10 @@ export class AiPanel {
     const previous = this.session;
     const carried = this.blank(previous) ? this.draft : '';
     const session = this.sessions.create(sources);
-    if (carried) this.drafts.set(session.id, carried);
-    this.drafts.delete(previous.id);
+    if (carried) {
+      this.drafts.set(session.id, carried);
+      this.drafts.delete(previous.id);
+    }
     this.openSession(session);
     this.composer?.input.focus();
   }

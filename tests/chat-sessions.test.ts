@@ -327,3 +327,31 @@ test('a stored record carries no abort controller and round-trips', () => {
   assert.equal('controller' in record.turns[0]!, false);
   assert.ok(readChatRecord(record));
 });
+
+test('a deletion that storage refuses is not reported done: the conversation comes back to be deleted again', async () => {
+  const memory = memoryChatStore();
+  let refuse = true;
+  const store: ChatStore = { ...memory, delete: async (id) => { if (refuse) throw new Error('locked'); await memory.delete(id); }, clear: async () => { if (refuse) throw new Error('locked'); await memory.clear(); } };
+  const { manager } = sessions({ store: () => store });
+  const original = console.error;
+  console.error = () => undefined;
+  try {
+    await manager.load();
+    const session = manager.create();
+    await manager.ask(session, 'Private question');
+    await assert.rejects(manager.remove(session), /could not be deleted/u);
+    assert.equal(manager.get(session.id), session);
+    assert.ok(memory.records.has(session.id));
+    await assert.rejects(manager.clear(), /could not be deleted/u);
+    assert.equal(manager.list().length, 1);
+    refuse = false;
+    await manager.remove(session);
+    assert.equal(memory.records.size, 0);
+  } finally { console.error = original; }
+  // Without any store, conversations only lived in memory: deleting them is done.
+  const bare = sessions({ store: () => null });
+  const only = bare.manager.create();
+  await bare.manager.ask(only, 'Q');
+  await bare.manager.remove(only);
+  assert.equal(bare.manager.get(only.id), undefined);
+});

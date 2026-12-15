@@ -69,5 +69,7 @@
   "Open it": "打开它",
   "Stop it": "停止它",
   "This note has 1 conversation": "这篇笔记有 1 个对话",
-  "This note has {count} conversations": "这篇笔记有 {count} 个对话"
+  "This note has {count} conversations": "这篇笔记有 {count} 个对话",
+  "The conversation could not be deleted on this device. Try again.": "无法在本设备上删除这个对话，请重试。",
+  "The conversations could not be deleted on this device. Try again.": "无法在本设备上删除这些对话，请重试。"
 }

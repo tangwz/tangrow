@@ -169,20 +169,23 @@ export class ChatSessions {
   }
 
   /** Store work in order, so a late save never brings back a deleted conversation. Failures become a notice. */
-  private enqueue(work: (store: ChatStore) => Promise<void>, kind: 'load' | 'save' = 'save'): Promise<void> {
-    if (this.disposed) return this.queue;
+  /** Resolves true once the work is done, false if storage failed (or is missing: `ok` says what then counts as done). */
+  private enqueue(work: (store: ChatStore) => Promise<void>, kind: 'load' | 'save' = 'save', withoutStore = false): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
     const next = this.queue.then(async () => {
       const store = this.openStore();
-      if (!store) { this.fail(kind); return; }
+      if (!store) { this.fail(kind); return withoutStore; }
       try {
         await work(store);
         if (kind === 'save' && this.problem === 'save') { this.problem = null; this.notify(); }
+        return true;
       } catch (error) {
         console.error('Tangrow could not use conversation storage', error);
         this.fail(kind);
+        return false;
       }
     });
-    this.queue = next;
+    this.queue = next.then(() => undefined);
     return next;
   }
 
@@ -229,7 +232,7 @@ export class ChatSessions {
     }
   }
 
-  /** Forgets an empty conversation a panel moved away from; a stored one stays. */
+  /** Forgets an empty conversation a panel moved away from; a stored one stays (the panel keeps task-only ones). */
   discard(session: ChatSession): void {
     if (!session.stored && !session.turns.length) this.sessions.delete(session.id);
   }
@@ -254,6 +257,9 @@ export class ChatSessions {
     this.save(session);
     this.notify();
   }
+
+  /** Activity now in a conversation (a task run started in it). */
+  touch(session: ChatSession): void { session.updated = this.now(); }
 
   /** The user's title; from now on Tangrow leaves it alone. A blank title is ignored. */
   rename(session: ChatSession, title: string): void {
@@ -351,19 +357,30 @@ export class ChatSessions {
   }
 
   /** Deletes a conversation: its record leaves the store. Notes, proposals, change sets and receipts are untouched. */
+  /**
+   * Throws when the record could not be removed: the conversation comes back to the list so deleting can be tried
+   * again, instead of seeming gone and reappearing after a restart. Without any store it only lived in memory.
+   */
   async remove(session: ChatSession): Promise<void> {
     if (this.inFlight?.session === session) this.stop(this.inFlight.turn);
     this.sessions.delete(session.id);
     this.notify();
-    if (session.stored) await this.enqueue((store) => store.delete(session.id));
+    if (!session.stored || await this.enqueue((store) => store.delete(session.id), 'save', true)) return;
+    if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
+    this.notify();
+    throw new Error('The conversation could not be deleted on this device. Try again.');
   }
 
-  /** Deletes every conversation of this vault on this device. */
+  /** Deletes every conversation of this vault on this device; on a storage failure they all come back, as above. */
   async clear(): Promise<void> {
     if (this.inFlight) this.stop(this.inFlight.turn);
-    for (const [id, session] of this.sessions) if (session.stored) this.sessions.delete(id);
+    const removed = [...this.sessions.values()].filter((session) => session.stored);
+    for (const session of removed) this.sessions.delete(session.id);
     this.notify();
-    await this.enqueue((store) => store.clear());
+    if (await this.enqueue((store) => store.clear(), 'save', true)) return;
+    for (const session of removed) if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
+    this.notify();
+    throw new Error('The conversations could not be deleted on this device. Try again.');
   }
 
   /** A note or folder moved: anchors, sources, sent notes and evidence follow it. */

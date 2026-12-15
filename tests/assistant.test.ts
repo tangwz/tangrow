@@ -2538,3 +2538,39 @@ test('after a restart a conversation whose sent note is now excluded stays read-
     view.panel.destroy();
   } finally { console.error = error; }
 });
+
+test('a follow-up typed before ＋ waits in its conversation; saved answers stay readable without AI; task-only conversations stay listed', async () => {
+  let ready = true;
+  const { host } = panelHost();
+  Object.assign(host, { aiReady: () => ready });
+  const { root, panel } = mountPanel(host);
+  try {
+    await ask(root, 'First question');
+    const input = root.querySelectorAll('textarea')[0]!;
+    input.value = 'Half a follow-up';
+    input.dispatchEvent(new Event('input'));
+    await click(root, 'New conversation');
+    assert.equal(input.value, '');
+    titleButton(root).dispatchEvent(new Event('click'));
+    sessionRows(root)[0]!.dispatchEvent(new Event('click'));
+    await flush();
+    assert.equal(input.value, 'Half a follow-up');
+    ready = false;
+    panel.refresh();
+    assert.ok(texts(root).includes('Connect AI'));
+    assert.ok(texts(root).includes('An answer.'), 'history is still shown');
+    ready = true;
+    // A task run in a new conversation: after ＋ it can still be found in the list.
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    await click(root, 'New conversation');
+    byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+    await flush(); await flush();
+    await click(root, 'New conversation');
+    titleButton(root).dispatchEvent(new Event('click'));
+    assert.deepEqual(rowTitles(root), ['PARA filing · Idea', 'Seeds']);
+    sessionRows(root)[0]!.dispatchEvent(new Event('click'));
+    await flush();
+    assert.ok(texts(root).includes('PARA filing  @Idea'));
+  } finally { panel.destroy(); }
+});
