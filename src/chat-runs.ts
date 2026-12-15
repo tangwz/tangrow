@@ -1,0 +1,249 @@
+// Organizing runs inside a conversation (docs/AI-WORKSPACE.md 3.6): a run started from the AI panel is a block of
+// the conversation it was started in, saved with it. The block keeps the proposal ID and what it takes to show the
+// result again (counts, one line per change, a read-only result), never the text of the notes that were sent. The
+// proposal's fate (applied, dismissed, undone, expired) is read from the engine's run records whenever they change,
+// and the last known fate is kept so the block still reads right once the records are pruned. Obsidian-free.
+
+import { readRunReport, type RunReport } from './engine/run-report';
+import { reviewItems, selectionScale } from './engine/review-model';
+import type { StoredChangeSet, StoredProposal } from './engine/runs';
+import type { Change } from './engine/types';
+
+/** A run block's own progress; what became of its proposal afterwards is `RunOutcome`. */
+export type ChatRunState = 'context' | 'generating' | 'waiting' | 'proposal' | 'empty' | 'cancelled' | 'stopped' | 'error';
+
+/** One change of a proposal as the block shows it: its kind, its target and, for a task or property, what it writes. */
+export interface RunChangeLine {
+  id: string;
+  kind: Change['kind'];
+  target: string;
+  detail?: string;
+  reason?: string;
+}
+
+/** What the block shows of a run's result, kept after the proposal itself is gone. */
+export interface RunResult {
+  created: number;
+  modified: number;
+  changes: RunChangeLine[];
+  /** A read-only result (docs/AI-ENGINE.md 8.6). */
+  report?: RunReport;
+}
+
+/** One change set applied from the proposal, as the run records last showed it. */
+export interface RunChangeSet {
+  id: string;
+  done: number;
+  paused: number;
+  undone: boolean;
+  /** Items undo left alone because they were edited after writing. */
+  skipped: number;
+}
+
+/** What became of the proposal, per the run records (docs/AI-WORKSPACE.md 3.6). */
+export interface RunOutcome {
+  /** The proposal still has changes, follow-ups or a result in the run records. */
+  open: boolean;
+  expired: boolean;
+  /** The proposal left the run records without (more) changes being applied: dismissed here or elsewhere. */
+  dismissed: boolean;
+  sets: RunChangeSet[];
+}
+
+export interface ChatRun {
+  id: number;
+  task: string;
+  /** The note, capture or project note it works on; null for the inbox, a period or the Wiki queue. */
+  path: string | null;
+  /** The object as shown: "Idea", "Book · selection", "Inbox". */
+  name: string;
+  state: ChatRunState;
+  started: number;
+  /** Start of the current request; unset while a dialog waits for the user. */
+  generating?: number;
+  /** Generation time of earlier requests in this run (the Wiki batch makes several). */
+  spent?: number;
+  ended?: number;
+  notes?: number;
+  tokens?: number;
+  service?: string;
+  proposalId?: string;
+  error?: string;
+  /** The capture `/file text` saved before the run; a retry works on it again instead of saving another. */
+  capture?: string;
+  /** Started from another run's suggested next step. */
+  followUpOf?: string;
+  /** It worked on a selected passage; the passage itself is not stored, so after a restart it cannot be retried. */
+  passage?: true;
+  /** Paths of the notes the run sent, so a later question that repeats its result is locked once one is excluded. */
+  sent?: string[];
+  result?: RunResult;
+  outcome?: RunOutcome;
+  /** Not stored: the selected passage it works on, and the items checked in the block. */
+  focus?: { focus?: string; section?: string };
+  selected?: Set<string>;
+  controller: AbortController;
+}
+
+export type StoredRun = Omit<ChatRun, 'focus' | 'selected' | 'controller'>;
+
+/** What the run records say about one proposal now. */
+export interface RunRecordView {
+  open: boolean;
+  expired: boolean;
+  sets: RunChangeSet[];
+}
+
+/** One line for a change: the task text or the property it sets, so two changes to one note can be told apart. */
+export function changeDetail(change: Change): string {
+  if (change.kind === 'add-task') return change.text;
+  if (change.kind === 'set-property') return `${change.key}: ${Array.isArray(change.value) ? change.value.join(', ') : typeof change.value === 'object' && change.value !== null ? JSON.stringify(change.value) : String(change.value)}`;
+  return '';
+}
+
+/** The result as the block keeps it: counts and one line per change, or the read-only result. No note bodies. */
+export function runResult(stored: StoredProposal): RunResult {
+  const items = reviewItems({ proposal: stored.proposal, sources: stored.sources });
+  const scale = selectionScale(stored.proposal.changes, new Set(items.map((item) => item.change.id)));
+  return {
+    created: scale.created, modified: scale.modified,
+    changes: items.map(({ change }) => {
+      const detail = changeDetail(change);
+      return { id: change.id, kind: change.kind, target: change.target, ...(detail ? { detail } : {}), ...(change.reason ? { reason: change.reason } : {}) };
+    }),
+    ...(stored.report ? { report: structuredClone(stored.report) } : {})
+  };
+}
+
+/** A change set as the block shows it: items written, paused, and whether it was undone (and what undo left). */
+export function changeSetSummary(entry: StoredChangeSet): RunChangeSet {
+  const items = Object.values(entry.record.items);
+  return {
+    id: entry.record.id,
+    done: items.filter((item) => item.status === 'done').length,
+    paused: items.filter((item) => item.status === 'paused').length,
+    undone: entry.record.state === 'undone',
+    skipped: items.filter((item) => item.undo === 'skipped').length
+  };
+}
+
+/**
+ * The proposal's fate from the run records now, merged with what was known before: change sets pruned from the
+ * records stay as last seen. A proposal that left the records while no new change set appeared was dismissed.
+ */
+export function nextOutcome(previous: RunOutcome | undefined, view: RunRecordView): RunOutcome {
+  const sets = (previous?.sets ?? []).map((set) => ({ ...set }));
+  let added = false;
+  for (const set of view.sets) {
+    const index = sets.findIndex((entry) => entry.id === set.id);
+    if (index >= 0) sets[index] = { ...set };
+    else { sets.push({ ...set }); added = true; }
+  }
+  const dismissed = view.open ? false
+    : previous ? previous.dismissed || (previous.open && !added) : !sets.length;
+  return { open: view.open, expired: view.open && view.expired, dismissed, sets };
+}
+
+export function sameOutcome(a: RunOutcome | undefined, b: RunOutcome): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b);
+}
+
+export interface RunTextLabels {
+  task(task: string): string;
+  change(kind: string): string;
+  section(id: string): string;
+  t(source: string, values?: Record<string, string | number>): string;
+}
+
+/**
+ * The run as an earlier turn of the conversation, so a question about its result can be asked (docs/AI-WORKSPACE.md
+ * 3.6): the task and its object as the question, the result and what became of it as the answer. Only results that
+ * the model produced are repeated; note bodies are not.
+ */
+export function runHistory(run: ChatRun, labels: RunTextLabels): { question: string; answer: string } | null {
+  const result = run.result;
+  if (run.state !== 'proposal' || !result) return null;
+  const lines: string[] = [];
+  if (result.report) {
+    for (const section of result.report.sections) {
+      lines.push(`${labels.section(section.id)}:`);
+      for (const item of section.items) lines.push(`- ${item.text}${item.reason ? ` (${item.reason})` : ''}`);
+    }
+  }
+  for (const change of result.changes) {
+    lines.push(`- ${labels.change(change.kind)} · ${change.target}${change.detail ? ` · ${change.detail}` : ''}${change.reason ? ` (${change.reason})` : ''}`);
+  }
+  const outcome = run.outcome;
+  if (outcome && !result.report) {
+    const done = outcome.sets.filter((set) => !set.undone).reduce((sum, set) => sum + set.done, 0);
+    const undone = outcome.sets.filter((set) => set.undone).length;
+    const status = [
+      ...(done ? [labels.t('Applied {done}', { done, paused: 0 })] : []),
+      ...(undone ? [labels.t('Undone')] : []),
+      ...(outcome.dismissed ? [labels.t('Dismissed')] : outcome.expired ? [labels.t('Expired')] : outcome.open ? [labels.t('Waiting for confirmation')] : [])
+    ];
+    if (status.length) lines.push(`${labels.t('Status')}: ${status.join(' · ')}`);
+  }
+  return { question: `/${labels.task(run.task)} · ${run.name}`, answer: lines.join('\n') };
+}
+
+// Reading stored runs -------------------------------------------------------------------------------------------
+
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const isString = (value: unknown): value is string => typeof value === 'string';
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const optional = (value: unknown, check: (value: unknown) => boolean): boolean => value === undefined || check(value);
+const RUN_STATES = new Set<string>(['context', 'generating', 'waiting', 'proposal', 'empty', 'cancelled', 'stopped', 'error']);
+const CHANGE_KINDS = new Set<string>(['create-note', 'append-section', 'add-connection', 'add-task', 'update-managed-block', 'set-property', 'mark-processed']);
+
+function readResult(value: unknown): RunResult | null {
+  if (!isRecord(value) || !isCount(value.created) || !isCount(value.modified) || !Array.isArray(value.changes)) return null;
+  const changes: RunChangeLine[] = [];
+  for (const entry of value.changes) {
+    if (!isRecord(entry) || !isString(entry.id) || !isString(entry.kind) || !CHANGE_KINDS.has(entry.kind) || !isString(entry.target)
+      || !optional(entry.detail, isString) || !optional(entry.reason, isString)) return null;
+    changes.push(entry as unknown as RunChangeLine);
+  }
+  const report = value.report === undefined ? undefined : readRunReport(value.report);
+  if (report === null) return null;
+  return { created: value.created, modified: value.modified, changes, ...(report ? { report } : {}) };
+}
+
+function readOutcome(value: unknown): RunOutcome | null {
+  if (!isRecord(value) || typeof value.open !== 'boolean' || typeof value.expired !== 'boolean' || typeof value.dismissed !== 'boolean' || !Array.isArray(value.sets)) return null;
+  const sets: RunChangeSet[] = [];
+  for (const set of value.sets) {
+    if (!isRecord(set) || !isString(set.id) || !isCount(set.done) || !isCount(set.paused) || typeof set.undone !== 'boolean' || !isCount(set.skipped)) return null;
+    sets.push({ id: set.id, done: set.done, paused: set.paused, undone: set.undone, skipped: set.skipped });
+  }
+  return { open: value.open, expired: value.expired, dismissed: value.dismissed, sets };
+}
+
+/**
+ * A stored run as this version reads it, or null when it is not one. A run still going when Obsidian closed reads
+ * back as stopped, or as cancelled if its request had not gone out.
+ */
+export function readStoredRun(value: unknown): StoredRun | null {
+  if (!isRecord(value) || !Number.isInteger(value.id) || !isString(value.task) || !(value.path === null || isString(value.path)) || !isString(value.name)) return null;
+  if (!isString(value.state) || !RUN_STATES.has(value.state) || !isCount(value.started)) return null;
+  for (const key of ['generating', 'spent', 'ended', 'notes', 'tokens'] as const) if (!optional(value[key], isCount)) return null;
+  for (const key of ['service', 'proposalId', 'error', 'capture', 'followUpOf'] as const) if (!optional(value[key], isString)) return null;
+  if (!optional(value.sent, (sent) => Array.isArray(sent) && sent.every(isString)) || !optional(value.passage, (passage) => passage === true)) return null;
+  const result = value.result === undefined ? undefined : readResult(value.result);
+  const outcome = value.outcome === undefined ? undefined : readOutcome(value.outcome);
+  if (result === null || outcome === null) return null;
+  const run = { ...(value as unknown as StoredRun) };
+  delete run.result;
+  delete run.outcome;
+  if (run.state === 'context' || run.state === 'generating' || run.state === 'waiting') {
+    run.state = run.generating === undefined && run.spent === undefined ? 'cancelled' : 'stopped';
+    run.ended ??= run.generating ?? run.started;
+  }
+  return { ...run, ...(result ? { result } : {}), ...(outcome ? { outcome } : {}) };
+}
+
+/** A run as stored: no passage text, no selection, no controller. */
+export function storedRun(run: ChatRun): StoredRun {
+  const { focus: _focus, selected: _selected, controller: _controller, ...rest } = run;
+  return JSON.parse(JSON.stringify(rest)) as StoredRun;
+}

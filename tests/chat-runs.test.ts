@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { filterCommands, findCommand, suggestCommand, suggestedActions } from '../src/ai-commands';
+import { nextOutcome, readStoredRun, runHistory, storedRun, type ChatRun } from '../src/chat-runs';
+import { translate } from '../src/i18n';
+
+const ALL = new Set(['para-file', 'distill-cards', 'daily-review', 'connect-card', 'wiki-compile', 'weekly-review', 'monthly-review', 'task-review', 'project-brief', 'project-plan']);
+const t = (source: string, values?: Record<string, string | number>) => translate('en', source, values);
+
+test('the command menu filters by English or Chinese names and corrects a misspelling', () => {
+  assert.deepEqual(filterCommands('', ALL).length, 10);
+  assert.equal(filterCommands('dis', ALL)[0]!.task, 'distill-cards');
+  assert.equal(filterCommands('归', ALL)[0]!.task, 'para-file');
+  assert.equal(findCommand('归位', ALL)?.task, 'para-file');
+  assert.equal(findCommand('file', new Set(['daily-review'])), undefined, 'a task that cannot run here is not offered');
+  assert.equal(suggestCommand('distil', ALL)?.task, 'distill-cards');
+  assert.equal(suggestCommand('zzz', ALL), undefined);
+});
+
+test('suggested actions fit the open object and are never more than three', () => {
+  const kinds = (focus: Parameters<typeof suggestedActions>[0], recent = true) => suggestedActions(focus, { runnable: ALL, recent }).map((action) => action.kind === 'task' ? action.task : action.kind);
+  assert.deepEqual(kinds(null), ['continue', 'para-file', 'daily-review']);
+  assert.deepEqual(kinds(null, false), ['para-file', 'daily-review']);
+  assert.deepEqual(kinds({ kind: '', focus: 'some text' }), ['ask', 'distill-cards']);
+  assert.deepEqual(kinds({ kind: 'wiki' }), ['ask', 'wiki-compile']);
+  assert.deepEqual(kinds({ kind: 'capture' }), ['distill-cards', 'para-file', 'ask']);
+  assert.deepEqual(kinds({ kind: 'card' }), ['connect-card', 'ask']);
+  assert.deepEqual(kinds({ kind: '', project: { path: 'p.md', name: 'p' } }), ['ask', 'distill-cards', 'project-brief']);
+  for (const focus of [null, { kind: '' }]) assert.ok(kinds(focus).length <= 3);
+});
+
+test('a run outcome follows the run records: applied sets stay, a proposal that leaves without a change set was dismissed', () => {
+  const open = nextOutcome(undefined, { open: true, expired: false, sets: [] });
+  assert.deepEqual(open, { open: true, expired: false, dismissed: false, sets: [] });
+  const partly = nextOutcome(open, { open: true, expired: false, sets: [{ id: 'cs1', done: 1, paused: 0, undone: false, skipped: 0 }] });
+  assert.equal(partly.sets.length, 1);
+  const applied = nextOutcome(partly, { open: false, expired: false, sets: [{ id: 'cs1', done: 1, paused: 0, undone: false, skipped: 0 }, { id: 'cs2', done: 1, paused: 0, undone: false, skipped: 0 }] });
+  assert.equal(applied.dismissed, false, 'the last items were applied, not dismissed');
+  const pruned = nextOutcome(applied, { open: false, expired: false, sets: [] });
+  assert.deepEqual(pruned.sets.map((set) => set.id), ['cs1', 'cs2'], 'sets pruned from the records stay as they were last seen');
+  const undone = nextOutcome(pruned, { open: false, expired: false, sets: [{ id: 'cs2', done: 1, paused: 0, undone: true, skipped: 0 }] });
+  assert.equal(undone.sets.find((set) => set.id === 'cs2')!.undone, true);
+  const dismissed = nextOutcome(partly, { open: false, expired: false, sets: [{ id: 'cs1', done: 1, paused: 0, undone: false, skipped: 0 }] });
+  assert.equal(dismissed.dismissed, true);
+  assert.equal(nextOutcome(undefined, { open: false, expired: false, sets: [] }).dismissed, true);
+});
+
+function run(extra: Partial<ChatRun> = {}): ChatRun {
+  return { id: 1, task: 'para-file', path: '00-Inbox/Idea.md', name: 'Idea', state: 'proposal', started: 10, ...extra } as ChatRun;
+}
+
+test('a stored run keeps no live state, and one cut off mid-request comes back stopped or cancelled', () => {
+  const live = run({ state: 'generating', generating: 20, focus: { focus: 'secret passage' }, selected: new Set(['x']), controller: new AbortController() } as Partial<ChatRun>);
+  const stored = storedRun(live);
+  assert.ok(!('focus' in stored) && !('selected' in stored) && !('controller' in stored));
+  assert.ok(!JSON.stringify(stored).includes('secret passage'), 'a passage is not stored');
+  assert.equal(readStoredRun(JSON.parse(JSON.stringify(stored)))?.state, 'stopped');
+  assert.equal(readStoredRun({ ...storedRun(run({ state: 'context' })) })?.state, 'cancelled');
+  assert.equal(readStoredRun({ ...storedRun(run()), state: 'bogus' }), null);
+  assert.equal(readStoredRun({ ...storedRun(run()), sent: [1] }), null);
+});
+
+test('a run result becomes an earlier turn, so a follow-up question sees it', () => {
+  const labels = { task: (task: string) => task === 'para-file' ? 'PARA filing' : task, change: (kind: string) => kind, section: (id: string) => id, t };
+  const history = runHistory(run({ result: { created: 0, modified: 1, changes: [{ id: 'c', kind: 'add-task', target: 'P.md', detail: 'Plant', reason: 'Garden.' }] } } as Partial<ChatRun>), labels);
+  assert.ok(history);
+  assert.ok(history.question.includes('PARA filing'));
+  assert.ok(history.answer.includes('add-task · P.md · Plant (Garden.)'));
+  assert.equal(runHistory(run({ state: 'stopped' }), labels), null);
+});
