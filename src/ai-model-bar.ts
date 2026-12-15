@@ -6,7 +6,7 @@ import type { ChatSession, ChatSessions } from './chat-sessions';
 import { estimateChatTurn, scopeKey } from './engine/chat';
 import { contextUsage, effortChoices, sameChoice, type ContextUsage, type EffortLevel, type ModelChoice, type ModelLimits } from './engine/providers/models';
 import { CONNECTION_STATE_LABELS, connectionLabel } from './settings/connections';
-import type { SidebarHost } from './types';
+import type { ConnectionEntry, SidebarHost } from './types';
 import type { SidebarUI } from './ui';
 
 /** Names of the thinking levels, translated at render time. */
@@ -147,7 +147,9 @@ export class ModelBar {
   private renderModels(choice: ModelChoice): void {
     const host = this.deps.host;
     const connections = host.chatConnections();
-    const browsing = connections.find((entry) => entry.id === (this.browsing ?? choice.connection)) ?? connections.find((entry) => (entry.state ?? 'ready') === 'ready');
+    // Only a connection that can be used shows models to pick; one that became unavailable falls back to a ready one.
+    const usable = (entry: ConnectionEntry) => (entry.state ?? 'ready') === 'ready';
+    const browsing = connections.find((entry) => usable(entry) && entry.id === (this.browsing ?? choice.connection)) ?? connections.find(usable);
     const box = this.popover.createDiv({ cls: 'tangrow-ai-picker', attr: { role: 'group', 'aria-label': this.t('Choose a model') } });
     const left = box.createDiv({ cls: 'tangrow-ai-picker-connections', attr: { role: 'listbox', 'aria-label': this.t('Connections') } });
     // The connection list of AI settings, with the same names and state dots (docs/AI-WORKSPACE.md 4.7). One that

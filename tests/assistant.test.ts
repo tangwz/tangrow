@@ -2835,11 +2835,12 @@ test('a conversation whose own model is no longer set up is not moved to another
 });
 
 test('the picker lists the same connections as AI settings; one that cannot be used is greyed and opens settings', async () => {
-  const { host, calls } = panelHost({ connections: [
+  const connections: Array<{ id: string; label: string; agent: boolean; models: string[]; state: 'ready' | 'sign-in'; isDefault?: boolean }> = [
     { id: 'claude-code', label: 'Claude Code', agent: true, models: ['sonnet'], state: 'ready', isDefault: true },
     { id: 'doubao-cli', label: 'Doubao CLI', agent: true, models: [''], state: 'sign-in' },
     { id: 'deepseek', label: 'DeepSeek', agent: false, models: ['deepseek-v4-pro'], state: 'ready' }
-  ] });
+  ];
+  const { host, calls } = panelHost({ connections });
   const { root, panel } = mountPanel(host);
   try {
     await click(root, 'deepseek-v4-pro');
@@ -2850,6 +2851,16 @@ test('the picker lists the same connections as AI settings; one that cannot be u
     assert.deepEqual(dots, ['ready', 'sign-in', 'ready']);
     await click(root, 'Doubao CLI · Needs sign-in');
     assert.deepEqual(calls.filter((call) => call[0] === 'action'), [['action', 'settings']]);
+    // A connection browsed in the picker that becomes unavailable no longer offers its models.
+    await click(root, 'deepseek-v4-pro');
+    await click(root, 'Claude Code');
+    assert.ok(byLabel(root, 'sonnet'));
+    connections[0]!.state = 'sign-in';
+    panel.refresh();
+    assert.equal(byLabel(root, 'sonnet'), undefined);
+    assert.ok(byLabel(root, 'deepseek-v4-pro'));
+    connections[0]!.state = 'ready';
+    await click(root, 'deepseek-v4-pro');
     await click(root, 'deepseek-v4-pro');
     assert.ok(texts(root).includes('Only this conversation'));
     await click(root, 'Manage connections…');
