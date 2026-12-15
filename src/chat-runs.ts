@@ -19,6 +19,8 @@ export interface RunChangeLine {
   target: string;
   detail?: string;
   reason?: string;
+  /** Edited in the review before it was applied: the line shows the edited target and text. */
+  edited?: true;
 }
 
 /** What the block shows of a run's result, kept after the proposal itself is gone. */
@@ -40,6 +42,10 @@ export interface RunChangeSet {
   undone: boolean;
   /** Items undo left alone because they were edited after writing. */
   skipped: number;
+  /** Those items, as "kind · note" lines, so they can be handled by hand. */
+  skippedItems?: Array<{ kind: Change['kind']; target: string }>;
+  /** Notes the set wrote, for "Open result". */
+  targets?: string[];
 }
 
 /** What became of the proposal, per the run records (docs/AI-WORKSPACE.md 3.6). */
@@ -81,6 +87,12 @@ export interface ChatRun {
   followUpOf?: string;
   /** It worked on a selected passage; the passage itself is not stored, so after a restart it cannot be retried. */
   passage?: true;
+  /** Started from this turn's answer (docs/AI-WORKSPACE.md 4.5); the answer went along as a hint only. */
+  fromTurn?: number;
+  /** The Wiki materials chosen from the answer's evidence: the run's whole scope, apart from the queue. */
+  scope?: string[];
+  /** Evidence notes that were not material, and why. */
+  excluded?: Array<{ path: string; reason: string }>;
   /** Paths of the notes the run sent, so a later question that repeats its result is locked once one is excluded. */
   sent?: string[];
   result?: RunResult;
@@ -100,6 +112,8 @@ export interface RunRecordView {
   pending?: boolean;
   expiresAt?: number;
   sets: RunChangeSet[];
+  /** Changes edited in the review while the proposal was open, as they read now. */
+  edited?: RunChangeLine[];
 }
 
 /** One line for a change: the task text or the property it sets, so two changes to one note can be told apart. */
@@ -126,14 +140,54 @@ export function runResult(stored: StoredProposal): RunResult {
 
 /** A change set as the block shows it: items written, paused, and whether it was undone (and what undo left). */
 export function changeSetSummary(entry: StoredChangeSet): RunChangeSet {
-  const items = Object.values(entry.record.items);
+  const items = Object.entries(entry.record.items);
+  const changes = new Map(entry.record.changes.map((change) => [change.id, change]));
+  const skipped = items.filter(([, item]) => item.undo === 'skipped').flatMap(([id]) => {
+    const change = changes.get(id);
+    return change ? [{ kind: change.kind, target: change.target }] : [];
+  });
+  const targets = [...new Set(items.filter(([, item]) => item.status === 'done').flatMap(([id]) => changes.get(id)?.target ?? []))];
   return {
     id: entry.record.id,
-    done: items.filter((item) => item.status === 'done').length,
-    paused: items.filter((item) => item.status === 'paused').length,
+    done: items.filter(([, item]) => item.status === 'done').length,
+    paused: items.filter(([, item]) => item.status === 'paused').length,
     undone: entry.record.state === 'undone',
-    skipped: items.filter((item) => item.undo === 'skipped').length
+    skipped: items.filter(([, item]) => item.undo === 'skipped').length,
+    ...(skipped.length ? { skippedItems: skipped } : {}), ...(targets.length ? { targets } : {})
   };
+}
+
+/** The lines of the changes the user edited in the review: in the open proposal, and in change sets made from it. */
+export function editedLines(stored: StoredProposal | undefined, sets: readonly StoredChangeSet[]): RunChangeLine[] {
+  const line = (change: Change): RunChangeLine => {
+    const detail = changeDetail(change);
+    return { id: change.id, kind: change.kind, target: change.target, ...(detail ? { detail } : {}), edited: true };
+  };
+  const lines = new Map<string, RunChangeLine>();
+  for (const entry of sets) for (const id of entry.edited ?? []) {
+    const change = entry.record.changes.find((item) => item.id === id);
+    if (change) lines.set(id, line(change));
+  }
+  for (const id of stored?.edited ?? []) {
+    const change = stored?.proposal.changes.find((item) => item.id === id);
+    if (change) lines.set(id, line(change));
+  }
+  return [...lines.values()];
+}
+
+/** The block's lines with the review's edits taken in; null when nothing changed. */
+export function withEdits(result: RunResult, edited: readonly RunChangeLine[] | undefined): RunResult | null {
+  if (!edited?.length) return null;
+  let changed = false;
+  const changes = result.changes.map((line) => {
+    const edit = edited.find((entry) => entry.id === line.id);
+    if (!edit) return line;
+    const next: RunChangeLine = { ...line, target: edit.target, edited: true };
+    if (edit.detail) next.detail = edit.detail; else delete next.detail;
+    if (JSON.stringify(next) !== JSON.stringify(line)) changed = true;
+    return next;
+  });
+  return changed ? { ...result, changes } : null;
 }
 
 /**
@@ -187,10 +241,10 @@ export function runHistory(run: ChatRun, labels: RunTextLabels): { question: str
       for (const item of section.items) lines.push(`- ${item.text}${item.reason ? ` (${item.reason})` : ''}`);
     }
   }
-  // The lines are what the model proposed; an item may have been edited in the review before it was applied.
-  if (result.changes.length) lines.push(labels.t('Proposed changes (items may have been edited before they were applied):'));
+  // Items the user edited in the review are marked, and read as edited (docs/AI-WORKSPACE.md 4.5).
+  if (result.changes.length) lines.push(labels.t('Proposed changes:'));
   for (const change of result.changes) {
-    lines.push(`- ${labels.change(change.kind)} · ${change.target}${change.detail ? ` · ${change.detail}` : ''}${change.reason ? ` (${change.reason})` : ''}`);
+    lines.push(`- ${labels.change(change.kind)} · ${change.target}${change.detail ? ` · ${change.detail}` : ''}${change.edited ? ` [${labels.t('edited by the user')}]` : ''}${change.reason ? ` (${change.reason})` : ''}`);
   }
   for (const next of result.followUps ?? []) {
     lines.push(`- ${labels.t('Next: {task} · {name}', { task: labels.task(next.task), name: next.path })}${next.reason ? ` (${next.reason})` : ''}`);
@@ -225,7 +279,7 @@ function readResult(value: unknown): RunResult | null {
   const changes: RunChangeLine[] = [];
   for (const entry of value.changes) {
     if (!isRecord(entry) || !isString(entry.id) || !isString(entry.kind) || !CHANGE_KINDS.has(entry.kind) || !isString(entry.target)
-      || !optional(entry.detail, isString) || !optional(entry.reason, isString)) return null;
+      || !optional(entry.detail, isString) || !optional(entry.reason, isString) || !optional(entry.edited, (edited) => edited === true)) return null;
     changes.push(entry as unknown as RunChangeLine);
   }
   const report = value.report === undefined ? undefined : readRunReport(value.report);
@@ -246,7 +300,11 @@ function readOutcome(value: unknown): RunOutcome | null {
   const sets: RunChangeSet[] = [];
   for (const set of value.sets) {
     if (!isRecord(set) || !isString(set.id) || !isCount(set.done) || !isCount(set.paused) || typeof set.undone !== 'boolean' || !isCount(set.skipped)) return null;
-    sets.push({ id: set.id, done: set.done, paused: set.paused, undone: set.undone, skipped: set.skipped });
+    const skippedItems = Array.isArray(set.skippedItems) ? set.skippedItems.filter((item): item is { kind: Change['kind']; target: string } =>
+      isRecord(item) && isString(item.kind) && CHANGE_KINDS.has(item.kind) && isString(item.target)) : [];
+    const targets = Array.isArray(set.targets) ? set.targets.filter(isString) : [];
+    sets.push({ id: set.id, done: set.done, paused: set.paused, undone: set.undone, skipped: set.skipped,
+      ...(skippedItems.length ? { skippedItems } : {}), ...(targets.length ? { targets } : {}) });
   }
   if (value.pending !== undefined && typeof value.pending !== 'boolean') return null;
   if (value.expiresAt !== undefined && !isCount(value.expiresAt)) return null;
@@ -265,6 +323,8 @@ export function readStoredRun(value: unknown): StoredRun | null {
   if (!isString(value.state) || !RUN_STATES.has(value.state) || !isCount(value.started)) return null;
   for (const key of ['generating', 'spent', 'ended', 'notes', 'tokens'] as const) if (!optional(value[key], isCount)) return null;
   for (const key of ['service', 'proposalId', 'error', 'capture', 'followUpOf'] as const) if (!optional(value[key], isString)) return null;
+  if (!optional(value.fromTurn, (turn) => Number.isInteger(turn)) || !optional(value.scope, (scope) => Array.isArray(scope) && scope.every(isString))) return null;
+  if (!optional(value.excluded, (excluded) => Array.isArray(excluded) && excluded.every((entry) => isRecord(entry) && isString(entry.path) && isString(entry.reason)))) return null;
   if (!optional(value.sent, (sent) => Array.isArray(sent) && sent.every(isString)) || !optional(value.passage, (passage) => passage === true)) return null;
   const result = value.result === undefined ? undefined : readResult(value.result);
   const outcome = value.outcome === undefined ? undefined : readOutcome(value.outcome);

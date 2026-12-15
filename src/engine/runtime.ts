@@ -74,6 +74,17 @@ export class EngineRuntime {
   private changed(): void { this.changes++; this.deps.notify(); }
 
   proposals(): StoredProposal[] { return this.runs.proposals.map(clone); }
+
+  /**
+   * Items checked in each proposal, shared by every place that shows it: the review and the conversation it was run
+   * in (docs/AI-WORKSPACE.md 4.5). In memory only; unset until the user changes a box, so the risk defaults apply.
+   */
+  private readonly checked = new Map<string, Set<string>>();
+  checkedItems(proposalId: string): ReadonlySet<string> | undefined { return this.checked.get(proposalId); }
+  check(proposalId: string, selected: ReadonlySet<string>): void {
+    this.checked.set(proposalId, new Set(selected));
+    this.changed();
+  }
   proposal(id: string): StoredProposal | undefined {
     const stored = this.runs.proposals.find((entry) => entry.proposal.id === id);
     return stored ? clone(stored) : undefined;
@@ -387,7 +398,8 @@ export class EngineRuntime {
       const record = prepareChangeSet(fixed, selected, { id: this.deps.id(), now: new Date(now).toISOString(), locale: this.deps.locale() });
       // Sources edited since the context was read make their suggestions outdated: those items pause, the rest go ahead.
       // Source revisions travel in the record: the executor pauses items whose source changed, now and on recovery.
-      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record) };
+      const edited = (stored.edited ?? []).filter((id) => record.changes.some((change) => change.id === id));
+      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record), ...(edited.length ? { edited } : {}) };
       // Step 1: the credential and the trimmed proposal are saved together, before any file is touched,
       // so a recovered change set is never left applicable again. A failed save writes nothing.
       const applied = new Set(record.changes.map((change) => change.id));
@@ -402,6 +414,8 @@ export class EngineRuntime {
         else this.runs.proposals.splice(index, 0, stored);
         throw error;
       }
+      // What stays of the proposal starts again from the risk defaults, wherever it is shown.
+      this.checked.delete(proposalId);
       const summary = await applyChangeSet(record, this.deps.host);
       await this.settle(proposalId, record);
       return { changeSetId: record.id, summary };
@@ -533,6 +547,7 @@ export class EngineRuntime {
       if (external && intake) this.runs.external = { ...external, submissions: external.submissions.map((entry) => entry === intake ? { ...entry, decision: 'dismissed' } : entry) };
       try { await this.deps.persist(); }
       catch (error) { this.runs.proposals.splice(index, 0, removed!); this.restoreExternal(external); throw error; }
+      this.checked.delete(proposalId);
       if (intake) this.deps.externalChanged?.();
     });
   }
@@ -559,6 +574,8 @@ export class EngineRuntime {
         if (leavesBlockOpen(text)) throw new Error('Close the code block or comment first.');
         change.text = text;
       } else throw new Error('This change cannot be edited.');
+      // Kept so the conversation that holds this proposal can say which items were edited (docs/AI-WORKSPACE.md 4.5).
+      if (!stored.edited?.includes(changeId)) stored.edited = [...stored.edited ?? [], changeId];
     } catch (error) { return Promise.reject(error); }
     this.changed();
     return this.exclusive(() => this.deps.persist());

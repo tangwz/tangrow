@@ -31,6 +31,8 @@ export interface StoredProposal {
   followUps?: FollowUp[];
   /** Read-only result (docs/AI-ENGINE.md 8.6): shown and copied, never applied; the record stays until dismissed. */
   report?: RunReport;
+  /** Changes the user edited in the review (docs/AI-WORKSPACE.md 4.5: marked as such where the run is shown). */
+  edited?: string[];
 }
 
 export interface StoredChangeSet {
@@ -38,6 +40,8 @@ export interface StoredChangeSet {
   device: string;
   proposalId: string;
   record: ChangeSetRecord;
+  /** Changes of this set the user edited in the review before applying. */
+  edited?: string[];
 }
 
 export interface ExternalBatch {
@@ -191,6 +195,11 @@ function readFollowUps(value: unknown): FollowUp[] {
     && typeof entry.reason === 'string' ? [{ task: entry.task as FollowUp['task'], path: entry.path, reason: entry.reason }] : []);
 }
 
+/** Edited change ids, kept only for changes that exist. */
+function readEdited(value: unknown, ids: readonly string[]): string[] {
+  return Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string' && ids.includes(id)))] : [];
+}
+
 function readStoredProposal(value: unknown, legacy: boolean): StoredProposal | null {
   if (!isRecord(value)) return null;
   const proposal = readProposal(value.proposal);
@@ -201,9 +210,11 @@ function readStoredProposal(value: unknown, legacy: boolean): StoredProposal | n
   const followUps = readFollowUps(value.followUps);
   const report = readRunReport(value.report);
   if (!proposal.changes.length && !followUps.length && !report) return null;
+  const edited = readEdited(value.edited, proposal.changes.map((change) => change.id));
   return {
     proposal, sources, usage, ...(typeof value.todayJournal === 'string' ? { todayJournal: value.todayJournal } : {}),
-    ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {}), ...(report ? { report } : {})
+    ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {}), ...(report ? { report } : {}),
+    ...(edited.length ? { edited } : {})
   };
 }
 
@@ -220,7 +231,8 @@ export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUp
 function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
   const record = readChangeSetRecord(value.record);
-  return record ? { device: value.device, proposalId: value.proposalId, record } : null;
+  const edited = readEdited(value.edited, record?.changes.map((change) => change.id) ?? []);
+  return record ? { device: value.device, proposalId: value.proposalId, record, ...(edited.length ? { edited } : {}) } : null;
 }
 
 /** Reads stored runs; a record that cannot be read whole is dropped, never half-used for writes. */

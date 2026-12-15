@@ -107,7 +107,11 @@ function setup(canUse = true, stored = proposal()) {
   let monthly: UsageTotals = { runs: 2, input: 5000, output: 1000, costUsd: null, unknownRuns: 0 };
   let detached = 0;
   let changeSet: StoredChangeSet | undefined;
+  // Checked items live in the runtime, shared with the conversation that holds the proposal (docs/AI-WORKSPACE.md 4.5).
+  const checked = new Map<string, Set<string>>();
   const engine = {
+    checkedItems: (id: string) => checked.get(id),
+    check: (id: string, selected: ReadonlySet<string>) => { checked.set(id, new Set(selected)); },
     working: false,
     proposals: () => current ? [structuredClone(current)] : [],
     proposal: (id: string) => current?.proposal.id === id ? structuredClone(current) : undefined,
@@ -121,10 +125,11 @@ function setup(canUse = true, stored = proposal()) {
     staleTargets: async () => new Set<string>(),
     whenIdle: async () => {},
     edit: async (_id: string, change: string, patch: unknown) => { edits.push([change, patch]); },
-    dismiss: async () => { current = undefined; },
+    dismiss: async (id: string) => { current = undefined; checked.delete(id); },
     undo: async () => { changeSet!.record.state = 'undone'; return { undone: ['echo', 'journal'], skipped: [] }; },
-    apply: async (_id: string, selected: Set<string>) => {
+    apply: async (id: string, selected: Set<string>) => {
       applied.push(new Set(selected));
+      checked.delete(id);
       const summary: ApplySummary = { done: ['journal'], paused: [{ id: 'echo', reason: 'conflict' }] };
       changeSet = { device: 'd', proposalId: 'p', record: { sources: {},
         version: 1, id: 'cs', taskId: 'dev-echo', taskVersion: 1, appliedAt: new Date().toISOString(), state: 'applied', broken: [], chain: {},

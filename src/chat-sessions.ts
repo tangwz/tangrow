@@ -6,7 +6,7 @@
 import { hash } from 'fast-sha256';
 import { Conversation, movePath, type ChatTurn } from './chat-conversation';
 import { CHAT_RECORD_VERSION, type ChatAnchor, type ChatRecord, type ChatStore, type StoredTurn } from './chat-store';
-import { nextOutcome, sameOutcome, storedRun, type ChatRun, type RunRecordView, type RunResult, type RunTextLabels } from './chat-runs';
+import { nextOutcome, sameOutcome, storedRun, withEdits, type ChatRun, type RunRecordView, type RunResult, type RunTextLabels } from './chat-runs';
 import { headingAt, MAX_QUOTE_CHARS, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
 import { isEffortLevel, type ModelChoice } from './engine/providers/models';
 
@@ -168,7 +168,16 @@ export interface ChatSessionsDeps {
 /** Progress of an organizing run, as `organize` reports it. */
 export type RunStep = { step: 'context'; notes: number; tokens: number; items?: number } | { step: 'generating'; service: string } | { step: 'waiting' };
 
-export interface RunOptions { focus?: string; section?: string; signal: AbortSignal; onStep(step: RunStep): void }
+export interface RunOptions {
+  focus?: string;
+  section?: string;
+  /** An answer as a hint of what to focus on (docs/AI-WORKSPACE.md 4.5). */
+  hint?: string;
+  /** Wiki: only these materials. */
+  scope?: readonly string[];
+  signal: AbortSignal;
+  onStep(step: RunStep): void;
+}
 
 /** What the panel asks to run, and how an empty conversation is named after it (docs/AI-WORKSPACE.md 3.6). */
 export interface RunSpec {
@@ -184,6 +193,17 @@ export interface RunSpec {
   anchor?: ChatAnchor | null;
   capture?: string;
   followUpOf?: string;
+  /** Started from this turn's answer: its text goes along as a hint, never as material (docs/AI-WORKSPACE.md 4.5). */
+  fromTurn?: number;
+  hint?: string;
+  /** Wiki materials chosen from the answer's evidence, and the evidence left out (with reasons). */
+  scope?: string[];
+  excluded?: Array<{ path: string; reason: string }>;
+  /**
+   * Asks to send more than the conversation already sent (docs/AI-WORKSPACE.md 4.1). False: nothing is sent and the
+   * run ends as cancelled; the conversation goes on.
+   */
+  consent?(): Promise<boolean>;
 }
 
 /** Why conversations may not be kept: the saved ones could not be read, or the latest change could not be saved. */
@@ -502,7 +522,8 @@ export class ChatSessions {
     const now = this.now();
     const run: ChatRun = {
       id: (session.runs.at(-1)?.id ?? 0) + 1, task: spec.task, path: spec.path, name: spec.name, state: 'context', started: now, controller: new AbortController(),
-      ...(spec.focus ? { focus: spec.focus } : {}), ...(spec.focus?.focus !== undefined ? { passage: true as const } : {}), ...(spec.capture ? { capture: spec.capture } : {}), ...(spec.followUpOf ? { followUpOf: spec.followUpOf } : {})
+      ...(spec.focus ? { focus: spec.focus } : {}), ...(spec.focus?.focus !== undefined ? { passage: true as const } : {}), ...(spec.capture ? { capture: spec.capture } : {}), ...(spec.followUpOf ? { followUpOf: spec.followUpOf } : {}),
+      ...(spec.fromTurn !== undefined ? { fromTurn: spec.fromTurn } : {}), ...(spec.scope ? { scope: [...spec.scope] } : {}), ...(spec.excluded?.length ? { excluded: spec.excluded.map((entry) => ({ ...entry })) } : {})
     };
     const named = !session.turns.length && !session.runs.length && session.title === null && !session.titleEdited;
     if (named) {
@@ -518,8 +539,11 @@ export class ChatSessions {
     this.notify();
     const moves = session.moveCount;
     try {
-      const outcome = await organize(spec.task, spec.path, {
+      // Nothing goes out until the user agrees to the wider scope; declining leaves the conversation as it was.
+      const agreed = spec.consent ? await spec.consent() : true;
+      const outcome = !agreed || run.controller.signal.aborted ? { state: 'cancelled' as const, proposalId: null } : await organize(spec.task, spec.path, {
         ...spec.focus,
+        ...(spec.hint ? { hint: spec.hint } : {}), ...(spec.scope ? { scope: spec.scope } : {}),
         signal: run.controller.signal,
         onStep: (step) => {
           if (step.step === 'context') {
@@ -586,8 +610,11 @@ export class ChatSessions {
     if (!run.proposalId || run.state !== 'proposal') return false;
     const view = this.deps.runRecord?.(run.proposalId);
     if (!view) return false;
+    // Items edited in the full review read as edited here, wherever they were applied (docs/AI-WORKSPACE.md 4.5).
+    const edited = run.result ? withEdits(run.result, view.edited) : null;
+    if (edited) run.result = edited;
     const next = nextOutcome(run.outcome, view, this.now());
-    if (sameOutcome(run.outcome, next)) return false;
+    if (sameOutcome(run.outcome, next)) return !!edited;
     run.outcome = next;
     return true;
   }

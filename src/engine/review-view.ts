@@ -155,7 +155,6 @@ function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: Engine
 export class TangrowEngineReview extends ItemView {
   private readonly ui: SidebarUI;
   private proposalId: string | null = null;
-  private readonly selections = new Map<string, Set<string>>();
   private editing: string | null = null;
   private outcome: Outcome | null = null;
   private previews = new Map<string, InsertionPreview | null>();
@@ -227,13 +226,9 @@ export class TangrowEngineReview extends ItemView {
 
   private selection(stored: StoredProposal, items: readonly ReviewItem[]): Set<string> {
     const known = new Set(items.filter(({ change }) => !this.protectedBlock(change)).map((item) => item.change.id));
-    let selected = this.selections.get(stored.proposal.id);
-    if (!selected) {
-      selected = initialSelection(items);
-      this.selections.set(stored.proposal.id, selected);
-    }
-    for (const id of selected) if (!known.has(id)) selected.delete(id);
-    return selected;
+    // Shared with the conversation that holds this proposal: a box checked there is checked here.
+    const saved = this.host.engine.checkedItems(stored.proposal.id);
+    return new Set([...saved ?? initialSelection(items)].filter((id) => known.has(id)));
   }
 
   private protectedBlock(change: Change): boolean {
@@ -414,7 +409,6 @@ export class TangrowEngineReview extends ItemView {
 
   private async dismiss(stored: StoredProposal): Promise<void> {
     await this.host.engine.dismiss(stored.proposal.id);
-    this.selections.delete(stored.proposal.id);
     this.proposalId = null;
     this.editing = null;
     this.render();
@@ -589,7 +583,7 @@ export class TangrowEngineReview extends ItemView {
 
   private toggle(stored: StoredProposal, items: readonly ReviewItem[], id: string, on: boolean): void {
     const current = this.selection(stored, items);
-    this.selections.set(stored.proposal.id, toggleSelection(items, current, id, on));
+    this.host.engine.check(stored.proposal.id, toggleSelection(items, current, id, on));
     this.render();
     this.focusChange(id);
   }
@@ -612,7 +606,6 @@ export class TangrowEngineReview extends ItemView {
     // Edits are saved when a field is left; let that save land before the content is fixed.
     await this.host.engine.whenIdle();
     const result = await this.host.engine.apply(stored.proposal.id, selected);
-    this.selections.delete(stored.proposal.id);
     this.editing = null;
     this.outcome = { kind: 'applied', changeSetId: result.changeSetId, summary: result.summary };
     this.proposalId = this.host.engine.proposal(stored.proposal.id) ? stored.proposal.id : null;

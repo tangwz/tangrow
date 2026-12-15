@@ -11,6 +11,7 @@ import type { TaskSpec } from '../registry';
 import type { CardRelation } from '../../knowledge-index';
 import type { Change, ContextPlan } from '../types';
 import { normalizePath } from '../validate';
+import { FOCUS_HINT_RULE } from './wiki-compile';
 import { cleanTitle, contextResolver, keepContextLinks, noteLink, oneLine, readConfidence, text, uniqueTarget } from './shared';
 
 export const DISTILL_CARDS_VERSION = 2;
@@ -119,6 +120,7 @@ export function createDistillCardsTask(options: DistillCardsOptions): TaskSpec<D
           'Do not put links in the body; connections are written separately.',
           'Write links only as [[wikilinks]] to notes in the data region. Never write reference-style links ([label]: target) or lines that start with a bracketed label followed by a colon, such as [Note]: …; footnotes like [^1]: are fine.',
           'confidence is high when the idea is clearly in the source and well formed, medium when it needs the user\'s judgment, low when it is a guess.',
+          ...(options.selection.blocks.some((block) => block.id === 'focus-hint') ? [FOCUS_HINT_RULE] : []),
           data.notice,
           `Write titles, bodies, notes and reasons in ${language}. Reply with JSON only.`
         ].join('\n'),

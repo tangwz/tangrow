@@ -31,6 +31,23 @@ export interface WikiBatchInput {
   confirm(assignments: readonly WikiAssignment[]): Promise<readonly WikiAssignment[] | null>;
   /** Checks the live settings/current revisions before each send, including after either confirmation. */
   check(plan: ContextPlan): Promise<void>;
+  /**
+   * Materials the user chose (from a conversation answer, docs/AI-WORKSPACE.md 4.5): only these are classified and
+   * compiled, through the same previews and confirmation. Nothing else waiting in the queue is sent, and the queue's
+   * rotation is left as it was.
+   */
+  scope?: readonly string[];
+  /** The answer, sent with each compile request as a hint of what to focus on; never as material. */
+  focus?: string;
+}
+
+/** The queue narrowed to the chosen materials: they go through classification again, nothing else is queued. */
+export function scopeWikiQueue(queue: WikiQueue, scope: readonly string[]): WikiQueue {
+  const unclassified = [...new Set(scope)].flatMap((path) => {
+    const revision = queue.materials.get(path);
+    return revision ? [{ path, revision }] : [];
+  });
+  return { ...queue, unclassified, ready: [], preferClassification: true, count: unclassified.length };
 }
 
 function materialNotes(paths: readonly string[], required = false): NoteRequest[] {
@@ -89,7 +106,7 @@ async function selectPage(assignment: WikiAssignment, input: WikiBatchInput, top
     taskId: 'wiki-compile', taskVersion: WIKI_COMPILE_VERSION, createFolders: [queue.folder], allowedChanges: WIKI_CHANGES,
     notes, targets: [...topics.filter(({ path }) => path !== assignment.path).map(({ path }) => ({ path, role: 'wiki-related' })),
       ...historical.map((path) => ({ path, role: queue.materials.has(path) ? 'wiki-citation' : 'wiki-safety' }))],
-    blocks: wikiCompileBlocks(assignment, topics, locale, priorSources)
+    blocks: wikiCompileBlocks(assignment, topics, locale, priorSources, input.focus)
   }, context);
   // A previous synthesis can disclose information from a source the user has since excluded.
   // Keep historical paths in the plan for live rechecks, even when their titles and paths are not sent.
@@ -102,7 +119,7 @@ async function selectPage(assignment: WikiAssignment, input: WikiBatchInput, top
     selection.plan.targets = [...selection.plan.targets, { path: current.path, role: 'wiki', revision: selection.plan.sources.find((source) => source.path === current.path)!.revision }];
   }
   const task = taskFactories['wiki-compile']({ selection, assignment, topics, priorSources, locale, changeId,
-    priorRevisions: current?.revisions, now: input.now(), id: input.id });
+    priorRevisions: current?.revisions, now: input.now(), id: input.id, ...(input.focus?.trim() ? { focus: input.focus } : {}) });
   return { path: assignment.path, selection, task };
 }
 
@@ -122,7 +139,13 @@ export function addBatchUsage(total: ProviderUsage, usage: ProviderUsage): void 
 }
 
 export async function runWikiBatch(input: WikiBatchInput): Promise<WikiBatchResult> {
-  const { queue, signal, locale, engine } = input;
+  const scoped = input.scope !== undefined;
+  const queue = scoped ? scopeWikiQueue(input.queue, input.scope!) : input.queue;
+  if (scoped) input = { ...input, queue };
+  const { signal, locale, engine } = input;
+  // A chosen scope leaves the queue's rotation alone: the materials still waiting keep their turn.
+  const saveQueue = (materials: Parameters<EngineRuntime['saveWikiQueue']>[0], cursor: Parameters<EngineRuntime['saveWikiQueue']>[1]): Promise<void> =>
+    !scoped ? engine.saveWikiQueue(materials, cursor) : Object.keys(materials).length ? engine.saveWikiQueue(materials, {}) : Promise.resolve();
   const skipped: string[] = [];
   const topics = [...queue.topics.values()].map(({ path, title }) => ({ path, title }));
   const usage: ProviderUsage = { input: 0, output: 0 };
@@ -172,7 +195,7 @@ export async function runWikiBatch(input: WikiBatchInput): Promise<WikiBatchResu
     } catch (error) {
       if (!(error instanceof ContextError) || error.code !== 'empty') throw error;
       const trimmed = error.detail.preview?.trimmed.map(({ path }) => path) ?? [];
-      if (trimmed.length) await engine.saveWikiQueue({}, { classificationCursor: cursor, preferClassification: false });
+      if (trimmed.length) await saveQueue({}, { classificationCursor: cursor, preferClassification: false });
       return { status: trimmed.length ? 'no-changes' : 'cancelled', skipped: [...skipped, ...trimmed] };
     }
     if (!selection) return { status: 'cancelled', skipped };
@@ -182,7 +205,7 @@ export async function runWikiBatch(input: WikiBatchInput): Promise<WikiBatchResu
       (path) => queue.occupied.has(wikiPathKey(path)) || input.exists(path));
     includePreviousTopics(suggested, materials, queue, locale);
     if (!suggested.length) {
-      await engine.saveWikiQueue({}, { classificationCursor: cursor, preferClassification: false });
+      await saveQueue({}, { classificationCursor: cursor, preferClassification: false });
       return { status: 'no-changes', skipped };
     }
     const decision = await input.confirm(suggested);
@@ -193,12 +216,12 @@ export async function runWikiBatch(input: WikiBatchInput): Promise<WikiBatchResu
     });
     if (signal.aborted) return { status: 'cancelled', skipped };
     if (!accepted.length) {
-      await engine.saveWikiQueue({}, { classificationCursor: cursor, preferClassification: false });
+      await saveQueue({}, { classificationCursor: cursor, preferClassification: false });
       return { status: 'cancelled', skipped };
     }
     const revisions = new Map(selection.plan.sources.flatMap(({ path, revision }) => revision ? [[path, revision] as const] : []));
     await input.check(selection.plan);
-    await engine.saveWikiQueue(confirmedWikiAssignments(accepted, revisions), { classificationCursor: cursor, preferClassification: false });
+    await saveQueue(confirmedWikiAssignments(accepted, revisions), { classificationCursor: cursor, preferClassification: false });
     await collectPages(accepted);
   }
   if (!pages.length) return { status: 'no-changes', skipped };
@@ -215,7 +238,7 @@ export async function runWikiBatch(input: WikiBatchInput): Promise<WikiBatchResu
   const plan = mergePlans(selections);
   const batch: TaskSpec = { ...pages[0]!.task, toChanges: () => changes };
   const proposal = await engine.proposeWiki(batch, plan, null, usage, signal);
-  await engine.saveWikiQueue({}, { compileCursor: pages.at(-1)!.path, preferClassification: !proposal });
+  await saveQueue({}, { compileCursor: pages.at(-1)!.path, preferClassification: !proposal });
   return proposal ? { proposal, status: 'ready', skipped } : { status: 'no-changes', skipped };
 }
 

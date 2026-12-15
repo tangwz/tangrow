@@ -85,6 +85,9 @@ export class SendPreviewModal extends Modal {
       note: `${t(note.role === TASK_LINES_ROLE ? 'Task lines only' : SENT_LABEL[note.sent])} · ${t('{tokens} tokens', { tokens: note.tokens })}${note.required ? ` · ${t('Required')}` : ''}`,
       warn: note.suspicious, check: { path: note.path, checked: true, required: !!note.required }
     })));
+    // An answer sent along as a hint (docs/AI-WORKSPACE.md 4.5) is listed, so the preview names everything that goes.
+    const hint = preview.blocks.find((block) => block.id === 'focus-hint');
+    section(t('Also sent'), hint ? [{ text: t('The conversation answer, as a hint of what to focus on (not material)'), note: t('{tokens} tokens', { tokens: hint.tokens }) }] : []);
     section(t('Tasks taken from (only the task lines are sent)'), quoted.map((source) => ({ text: source.title, warn: !!source.suspicious, check: { path: source.path, checked: true, required: false } })));
     section(t('Left out by you'), preview.omitted.map((entry) => ({ text: entry.title, check: { path: entry.path, checked: false, required: false } })));
     section(t('Sent by title only'), [...preview.titleOnly.map((entry) => entry.title), ...preview.catalogueTitles ?? []].map((title) => ({ text: title })));

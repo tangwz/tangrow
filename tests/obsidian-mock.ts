@@ -361,6 +361,7 @@ export class Notice {
   constructor(text: string) { notices.push(text); }
 }
 export class Modal {}
+export class SuggestModal<T> { constructor(_app?: unknown) {} setPlaceholder(_text: string): void {} declare readonly item?: T; }
 export class Menu {
   /** The menu opened last, so tests can pick its items. */
   static last: Menu | undefined;

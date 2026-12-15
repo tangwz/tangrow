@@ -1,7 +1,7 @@
 // Context rules for the organizing tasks (docs/AI-ENGINE.md section 8). Context selection only:
 // prompts, schemas and output mapping live with the task definitions.
 
-import { exclusionReason, folderExclusion, optedOut, selectContext, sectionText, type ContextDeps, type ContextSelection, type LoadedNote, type NoteRequest, type TargetRequest } from './context';
+import { exclusionReason, folderExclusion, optedOut, selectContext, sectionText, type ContextDeps, type ContextSelection, type DataBlock, type LoadedNote, type NoteRequest, type TargetRequest } from './context';
 import { looksLikeInstructions } from './injection';
 import { TASK_TOKENS } from '../task-display';
 import type { ChangeKind } from './types';
@@ -29,6 +29,8 @@ export interface DistillCardsInput {
   similarLimit?: number;
   /** Excerpt length per existing card. Default 300 characters. */
   excerptChars?: number;
+  /** A conversation answer as a hint of what to distill (docs/AI-WORKSPACE.md 4.5): its own data block, never the source. */
+  hint?: DataBlock[];
 }
 
 /** Characters of a selected passage sent as its own block. */
@@ -76,7 +78,7 @@ export async function distillCardsContext(input: DistillCardsInput, deps: Contex
   return selectContext({
     taskId: 'distill-cards', taskVersion: input.taskVersion, allowedChanges,
     createFolders: [input.cardFolder], notes,
-    blocks: focus ? [{ id: 'selection', label: 'Selected passage', text: Array.from(focus).slice(0, FOCUS_LIMIT).join('') }] : []
+    blocks: [...(focus ? [{ id: 'selection', label: 'Selected passage', text: Array.from(focus).slice(0, FOCUS_LIMIT).join('') }] : []), ...(input.hint ?? [])]
   }, deps);
 }
 

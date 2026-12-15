@@ -64,6 +64,10 @@ export interface WikiRunOptions {
   onStep?: (step: WikiRunStep) => void;
   /** False leaves the review to the caller, which shows the proposal itself. */
   openReview?: boolean;
+  /** Only these materials, chosen from a conversation answer (docs/AI-WORKSPACE.md 4.5); the rest of the queue waits. */
+  scope?: readonly string[];
+  /** The answer, as a hint of what the compile requests should focus on. */
+  focus?: string;
 }
 
 /**
@@ -170,6 +174,8 @@ export class WikiWorkbench {
       await engine.whenIdle();
       signal.throwIfAborted();
       const proposal = engine.proposals().find((entry) => entry.proposal.taskId === 'wiki-compile' && !engine.expired(entry));
+      // A chosen scope is its own proposal; it never reopens or mixes with another waiting Wiki proposal.
+      if (proposal && options.scope) throw new Error('A Wiki proposal is still waiting for confirmation. Apply or dismiss it first.');
       if (proposal) {
         if (open) await this.deps.openReview(proposal.proposal.id);
         return { state: 'proposal', proposalId: proposal.proposal.id };
@@ -182,7 +188,8 @@ export class WikiWorkbench {
       const context = { loader: new ContextLoader(host), index: this.deps.index(), exclusions, budget: WIKI_COMPILE_BUDGET };
       const queue = await scanWikiQueue(this.paths(), settings, context, engine.wikiState());
       signal.throwIfAborted();
-      if (!queue.count) { notice('No materials are waiting for the Wiki.'); return { state: 'nothing', proposalId: null }; }
+      if (options.scope && !options.scope.some((path) => queue.materials.has(path))) throw new Error('None of the chosen notes can be compiled into the Wiki now.');
+      if (!options.scope && !queue.count) { notice('No materials are waiting for the Wiki.'); return { state: 'nothing', proposalId: null }; }
       const config = this.deps.config();
       const service = this.deps.service(config);
       const checkSettings = () => {
@@ -200,6 +207,7 @@ export class WikiWorkbench {
       const steps = followWikiSteps(service, options.onStep);
       const result = await runWikiBatch({
         engine, context, provider: this.deps.provider(config), usageContext: this.deps.usageContext?.(config), queue, locale: settings.language, signal,
+        ...(options.scope ? { scope: options.scope } : {}), ...(options.focus?.trim() ? { focus: options.focus } : {}),
         id: () => crypto.randomUUID(), now: () => new Date().toISOString(), exists: (path) => host.exists(path),
         preview: (preview) => steps.preview(preview, () => this.ask(new SendPreviewModal(app, preview, service, settings.language), signal)),
         confirm: (assignments) => steps.confirm(() => this.ask(new WikiAssignmentModal(app, assignments, settings.language), signal)),

@@ -18,6 +18,13 @@ import { renderChatTurn, turnElapsed } from './ai-chat-view';
 import { estimateTokens } from './engine/context';
 import { ModelBar } from './ai-model-bar';
 import { CHAT_TOO_LONG, type ChatSource, type Evidence } from './engine/chat';
+import { answerHint, distillAddedScope, distillSources, wikiAddedScope, wikiScope, type AnswerAction, type DistillSource, type NotMaterial, type ScopeItem } from './chat-organize';
+import { PickModal, ScopeConsentModal } from './ai-organize-modals';
+
+/** Why an answer's evidence note was not compiled, as the run block names it. */
+const NOT_MATERIAL_LABELS: Record<NotMaterial, string> = {
+  wiki: 'Wiki page', hub: 'hub', card: 'card', excluded: 'excluded from AI', missing: 'no longer exists', other: 'not Wiki material'
+};
 
 type ComposerMenu = { kind: 'command'; items: PanelCommand[]; index: number }
   /** What a `/` task works on, when nothing fitting is open (docs/AI-WORKSPACE.md 3.5). */
@@ -92,8 +99,6 @@ export class AiPanel {
   private modelBar?: ModelBar;
   /** Unsent composer text per conversation, kept when the panel is unmounted or another conversation is opened. */
   private readonly drafts = new Map<string, string>();
-  /** Items checked in each proposal block, per panel: another window showing the same block keeps its own. */
-  private readonly selections = new Map<string, Set<string>>();
   /** Conversations this panel started; until stored, the list shows those with unsent text, sources or runs. */
   private readonly mine = new Set<string>();
   private more?: HTMLElement;
@@ -126,6 +131,8 @@ export class AiPanel {
   /** The run whose proposal has the focus, where the DOM cannot tell (⌘↵ applies only there). */
   private reviewFocus: string | null = null;
   private menu: ComposerMenu | null = null;
+  /** What an answer action could not work on, shown under that answer (docs/AI-WORKSPACE.md 4.5). */
+  private answerNote: { session: string; turn: number; action: AnswerAction; excluded: Array<{ path: string; reason: NotMaterial }> } | null = null;
   private history: string[] = [];
   private ticker: ReturnType<typeof globalThis.setInterval> | null = null;
   private readonly elapsed = new Map<string, HTMLElement>();
@@ -541,6 +548,12 @@ export class AiPanel {
     };
     const head = line('›', `${this.t(TASK_LABELS[run.task] ?? run.task)}  ${run.path ? '@' : ''}${run.name}`.trimEnd(), 'muted');
     if (run.path) head.setAttribute('title', run.path);
+    if (run.fromTurn !== undefined) {
+      const turn = this.session.turns.find((entry) => entry.id === run.fromTurn);
+      line('›', turn ? this.t('From the answer to “{question}” · the answer is only a hint', { question: preview(turn.question) }) : this.t('From an answer · the answer is only a hint'), 'muted');
+      if (run.scope?.length) line('›', this.t('This run only: {list}', { list: run.scope.map(noteName).join(' · ') }), 'muted');
+      if (run.excluded?.length) line('›', this.t('Not material: {list}', { list: this.excludedList(run.excluded) }), 'muted');
+    }
     if (run.notes !== undefined) line('✓', this.t('Read {count} notes · about {tokens} tokens', { count: run.notes, tokens: compactTokens(run.tokens ?? 0) }), 'done');
     else if (run.state === 'context') line('●', this.t('Choosing notes to send…'), 'active');
     if (run.state === 'context') return;
@@ -580,6 +593,18 @@ export class AiPanel {
   private renderRetry(block: HTMLElement, run: ChatRun): void {
     if (run.passage && !run.focus?.focus) return;
     const actions = block.createDiv({ cls: 'tangrow-ai-proposal-actions' });
+    // A run from an answer goes again from the same answer, with the same scope and the same question first.
+    const from = run.fromTurn !== undefined ? this.session.turns.find((turn) => turn.id === run.fromTurn && turn.state === 'answered') : undefined;
+    if (run.fromTurn !== undefined) {
+      if (!from) return;
+      const session = this.session;
+      this.ui.button(actions, 'Retry', () => {
+        if (this.organizeDisabled()) return;
+        if (run.task === 'wiki-compile') void this.compileFrom(session, from, run.scope ?? [], (run.excluded ?? []) as Array<{ path: string; reason: NotMaterial }>);
+        else if (run.path) void this.distillFrom(session, from, { path: run.path, title: run.focus?.focus !== undefined ? noteName(run.path) : run.name, ...(run.focus?.focus !== undefined ? { focus: run.focus.focus, ...(run.focus.section ? { section: run.focus.section } : {}) } : {}) });
+      }, { level: 'text', icon: 'rotate-ccw', disabled: this.organizeDisabled() });
+      return;
+    }
     this.ui.button(actions, 'Retry', () => {
       void this.start(run.task, { path: run.path, name: run.name, ...(run.focus ? { focus: run.focus } : {}) }, { ...(run.capture ? { capture: run.capture } : {}), ...(run.followUpOf ? { followUpOf: run.followUpOf } : {}) });
     }, { level: 'text', icon: 'rotate-ccw', disabled: this.busy() || !this.host.aiReady() });
@@ -636,12 +661,25 @@ export class AiPanel {
       row.textContent = set.skipped
         ? this.t('Undone, except {count} edited after writing (left as they are).', { count: set.skipped })
         : this.t('Undone. The notes are back as they were.');
+      if (set.skippedItems?.length) {
+        const list = box.createEl('ul', { cls: 'tangrow-ai-skipped' });
+        for (const item of set.skippedItems) {
+          const entry = list.createEl('li');
+          this.ui.userButton(entry, `${this.t(CHANGE_KIND_LABELS[item.kind])} · ${noteName(item.target)}`, () => this.host.openNote(item.target), { level: 'text', icon: 'file-text', title: item.target });
+        }
+      }
       return;
     }
     row.createSpan({ text: this.t(set.paused ? 'Applied {done} · {paused} paused' : 'Applied {done}', { done: set.done, paused: set.paused }) });
+    // What the set wrote, to open (docs/AI-WORKSPACE.md 4.5: "Open result", then "Undo this apply").
+    const targets = set.targets ?? [];
+    if (targets.length === 1) this.ui.button(row, 'Open the result', () => this.host.openNote(targets[0]!), { level: 'text', icon: 'file-text' });
+    else for (const path of targets.slice(0, 8)) {
+      this.ui.userButton(row, this.t('Open {name}', { name: noteName(path) }), () => this.host.openNote(path), { level: 'text', icon: 'file-text', title: path });
+    }
     const entry = engine.changeSet(set.id);
     if (entry && engine.undoable(entry)) {
-      this.ui.button(row, 'Undo', async () => {
+      this.ui.button(row, 'Undo this apply', async () => {
         try { await engine.undo(set.id); } catch (error) { new Notice(describeError(this.host.settings.language, error)); }
         this.sessions.syncRuns();
         this.renderFeed();
@@ -697,9 +735,8 @@ export class AiPanel {
     area.addEventListener('focusin', () => { this.reviewFocus = key; });
     const items = reviewItems({ proposal: stored.proposal, sources: stored.sources, ...(stored.todayJournal ? { todayJournal: stored.todayJournal } : {}), ...(stored.hints ? { hints: stored.hints } : {}) });
     const present = new Set(items.map((item) => item.change.id));
-    const kept = this.selections.get(key);
-    const selected = kept ? new Set([...kept].filter((id) => present.has(id))) : initialSelection(items);
-    this.selections.set(key, selected);
+    // The same checked items as in the review and every other window (docs/AI-WORKSPACE.md 4.5).
+    const selected = this.checked(stored, items);
     const scale = selectionScale(stored.proposal.changes, new Set(present));
     area.createDiv({ cls: 'tangrow-ai-scale', text: this.t('Create {created} · modify {modified}', { created: scale.created, modified: scale.modified }) });
     const list = area.createDiv({ cls: 'tangrow-ai-changes' });
@@ -710,7 +747,7 @@ export class AiPanel {
         list.createDiv({ cls: 'tangrow-ai-group', text: this.t('Needs your call') });
       }
       this.renderChange(list, item, selected.has(item.change.id), (on) => {
-        this.selections.set(key, toggleSelection(items, this.selections.get(key) ?? selected, item.change.id, on));
+        engine.check(stored.proposal.id, toggleSelection(items, this.checked(stored, items), item.change.id, on));
         this.renderFeed();
       });
     }
@@ -741,18 +778,26 @@ export class AiPanel {
     title.createSpan({ cls: 'tangrow-ai-change-kind', text: this.t(CHANGE_KIND_LABELS[change.kind]) });
     title.createSpan({ text: noteName(change.target), attr: { title: change.target } });
     if (suspicious) title.createSpan({ cls: 'tangrow-ai-change-flag', text: this.t('Check the source') });
+    if (change.edited) title.createSpan({ cls: 'tangrow-ai-change-flag', text: this.t('Edited by you') });
     if (change.detail) copy.createDiv({ cls: 'tangrow-ai-change-detail', text: change.detail, attr: { title: change.detail } });
     if (change.reason) copy.createDiv({ cls: 'tangrow-ai-change-reason', text: change.reason });
   }
 
+  /** The proposal's checked items, shared with the review: what the user changed, else the risk defaults. */
+  private checked(stored: StoredProposal, items: readonly ReviewItem[] = reviewItems({ proposal: stored.proposal, sources: stored.sources, ...(stored.todayJournal ? { todayJournal: stored.todayJournal } : {}), ...(stored.hints ? { hints: stored.hints } : {}) })): Set<string> {
+    const present = new Set(items.map((item) => item.change.id));
+    return new Set([...this.host.engine.checkedItems(stored.proposal.id) ?? initialSelection(items)].filter((id) => present.has(id)));
+  }
+
   private async apply(run: ChatRun): Promise<void> {
     const id = run.proposalId;
-    const key = this.runKey(run);
-    const selected = this.selections.get(key);
+    const stored = id ? this.host.engine.proposal(id) : undefined;
+    const selected = stored ? this.checked(stored) : null;
     if (!id || !selected?.size) return;
     try {
+      // Edits saved in the review land before the content is fixed.
+      await this.host.engine.whenIdle();
       await this.host.engine.apply(id, selected);
-      this.selections.delete(key);
     } catch (error) { new Notice(describeError(this.host.settings.language, error)); }
     this.sessions.syncRuns();
     this.renderFeed();
@@ -1311,10 +1356,10 @@ export class AiPanel {
   private applyFocused(): boolean {
     const key = this.focusedReview();
     const run = key ? this.session.runs.find((entry) => this.runKey(entry) === key) : undefined;
-    if (!run?.proposalId || !this.selections.get(key!)?.size) return false;
+    if (!run?.proposalId) return false;
     const engine = this.host.engine;
     const stored = engine.proposal(run.proposalId);
-    if (!stored || !stored.proposal.changes.length || engine.expired(stored)) return false;
+    if (!stored || !stored.proposal.changes.length || engine.expired(stored) || !this.checked(stored).size) return false;
     void this.apply(run);
     return true;
   }
@@ -1485,8 +1530,116 @@ export class AiPanel {
       stop: (target) => this.sessions.stop(target),
       resolveLink: (link, from) => this.host.resolveChatLink(link, from),
       elapsed: (target, element) => this.turnElapsed.set(target.id, element),
-      rerender: () => this.renderFeed()
+      rerender: () => this.renderFeed(),
+      organize: { run: (action) => { void this.organizeAnswer(turn, action); }, disabled: this.organizeDisabled() },
+      after: (block) => this.renderAnswerNote(block, turn)
     });
+  }
+
+  // From an answer to organizing (docs/AI-WORKSPACE.md 4.5) -------------------------------------------------------
+
+  /** Another request runs, AI is not ready, or a note this conversation sent is excluded now (section 4.4). */
+  private organizeDisabled(): boolean { return this.busy() || !this.host.aiReady() || this.sessions.locked(this.session); }
+
+  // A host that cannot tell treats nothing as material (null means "is material", so no `??` here).
+  private readonly judge = (path: string): NotMaterial | null => this.host.wikiMaterialCheck ? this.host.wikiMaterialCheck(path) : 'other';
+
+  /**
+   * "Compile into the Wiki": only this answer's evidence that is Wiki material, never the rest of the vault or the
+   * queue. "Distill into cards": one note or passage of the evidence. The answer only says what to focus on.
+   */
+  private async organizeAnswer(turn: ChatTurn, action: AnswerAction): Promise<void> {
+    if (this.organizeDisabled()) return;
+    const session = this.session;
+    this.answerNote = null;
+    if (action === 'wiki-compile') {
+      const scope = wikiScope(turn, this.judge);
+      if (!scope.materials.length) {
+        this.answerNote = { session: session.id, turn: turn.id, action, excluded: scope.excluded };
+        this.renderFeed();
+        return;
+      }
+      await this.compileFrom(session, turn, scope.materials, scope.excluded);
+      return;
+    }
+    const sources = distillSources(session, turn, this.judge);
+    if (!sources.length) {
+      this.answerNote = { session: session.id, turn: turn.id, action, excluded: [] };
+      this.renderFeed();
+      return;
+    }
+    const source = sources.length === 1 ? sources[0]! : await this.pick(sources.map((entry) => ({ ...entry, name: this.distillName(entry), detail: entry.path })), 'Pick the note or passage to distill');
+    if (source) await this.distillFrom(session, turn, source);
+  }
+
+  private distillName(source: Pick<DistillSource, 'title' | 'focus'>): string {
+    return source.focus !== undefined ? `${source.title} · ${this.t('selection')}` : source.title;
+  }
+
+  private pick<T extends { name: string; detail?: string }>(items: T[], placeholder: string): Promise<T | null> {
+    return new PickModal<T>(this.view.app, (query) => {
+      const needle = query.trim().toLowerCase();
+      return items.filter((item) => !needle || item.name.toLowerCase().includes(needle) || item.detail?.toLowerCase().includes(needle));
+    }, this.t(placeholder)).pick();
+  }
+
+  /** Asks before sending more than the conversation already sent; nothing new to send needs no question. */
+  private consent(items: readonly ScopeItem[]): Promise<boolean> {
+    return items.length ? new ScopeConsentModal(this.view.app, items, this.t.bind(this)).ask() : Promise.resolve(true);
+  }
+
+  private async compileFrom(session: ChatSession, turn: ChatTurn, materials: string[], excluded: Array<{ path: string; reason: NotMaterial }>): Promise<void> {
+    if (this.busy()) return;
+    const label = this.t('Compile into the Wiki');
+    const names = materials.map(noteName).join(' · ');
+    await this.sessions.runTask(session, {
+      task: 'wiki-compile', path: null, name: names, title: `${label} · ${names}`, anchor: null,
+      fromTurn: turn.id, hint: answerHint(turn), scope: materials, excluded,
+      consent: () => this.consent(wikiAddedScope(session, materials))
+    }, () => { if (this.root && this.sessionId === session.id) this.revealLatest(); });
+  }
+
+  private async distillFrom(session: ChatSession, turn: ChatTurn, source: DistillSource): Promise<void> {
+    if (this.busy()) return;
+    const name = this.distillName(source);
+    await this.sessions.runTask(session, {
+      task: 'distill-cards', path: source.path, name, title: `${this.t('Distill into cards')} · ${name}`, anchor: { path: source.path, kind: source.focus !== undefined ? 'selection' : 'note' },
+      ...(source.focus !== undefined ? { focus: { focus: source.focus, ...(source.section ? { section: source.section } : {}) } } : {}),
+      fromTurn: turn.id, hint: answerHint(turn),
+      consent: () => this.consent(distillAddedScope(session, source))
+    }, () => { if (this.root && this.sessionId === session.id) this.revealLatest(); });
+  }
+
+  /** Under the answer: no material to compile (pick one, never the whole vault), or no source to distill from. */
+  private renderAnswerNote(block: HTMLElement, turn: ChatTurn): void {
+    const note = this.answerNote;
+    if (!note || note.session !== this.session.id || note.turn !== turn.id) return;
+    const session = this.session;
+    const box = block.createDiv({ cls: 'tangrow-ai-answer-note', attr: { role: 'status' } });
+    if (note.action === 'wiki-compile') {
+      this.ui.paragraph(box, 'This answer rests on no Wiki material. Pick a material to compile; nothing else is added.', 'tangrow-ai-note');
+      if (note.excluded.length) this.ui.paragraph(box, this.t('Not material: {list}', { list: this.excludedList(note.excluded) }), 'tangrow-muted tangrow-ai-note');
+      const actions = box.createDiv({ cls: 'tangrow-ai-proposal-actions' });
+      this.ui.button(actions, 'Pick a material…', async () => {
+        const picked = await new PickModal<{ path: string; name: string; detail?: string }>(this.view.app,
+          (query) => (this.host.searchWikiMaterials?.(query) ?? []).map((entry) => ({ ...entry, detail: entry.path })), this.t('Pick a material to compile')).pick();
+        if (!picked || this.organizeDisabled()) return;
+        this.answerNote = null;
+        await this.compileFrom(session, turn, [picked.path], note.excluded);
+      }, { level: 'text', icon: 'file-search', disabled: this.organizeDisabled() });
+      return;
+    }
+    this.ui.paragraph(box, 'This answer has no source to trace back to. Save the text as a capture with /file first, then distill it.', 'tangrow-ai-note');
+    const actions = box.createDiv({ cls: 'tangrow-ai-proposal-actions' });
+    this.ui.button(actions, 'Write /file', () => {
+      this.answerNote = null;
+      this.replaceCommand(this.host.settings.language === 'zh-CN' ? '归位' : 'file');
+      this.renderFeed();
+    }, { level: 'text', icon: 'inbox' });
+  }
+
+  private excludedList(excluded: ReadonlyArray<{ path: string; reason: string }>): string {
+    return excluded.map((entry) => `${noteName(entry.path)} (${this.t(NOT_MATERIAL_LABELS[entry.reason as NotMaterial] ?? 'not Wiki material')})`).join(' · ');
   }
 
   // More: Claudian workflows -------------------------------------------------------------------------------------
