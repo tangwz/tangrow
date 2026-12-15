@@ -1266,12 +1266,21 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
   min-inline-size: 0;
 }
 .tangrow-settings .tangrow-settings-model-custom input { min-inline-size: 0; }
-.tangrow-settings .tangrow-ai-services {
+.tangrow-settings .tangrow-settings-sr-only {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.tangrow-settings .tangrow-ai-services:not([hidden]) {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr));
   gap: var(--size-4-2);
   inline-size: 100%;
-  padding-block-start: var(--size-4-2);
 }
 .tangrow-settings button.tangrow-ai-service {
   display: flex;
@@ -1298,16 +1307,46 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-settings button.tangrow-ai-service:disabled { opacity: 0.6; cursor: default; }
 .tangrow-settings .tangrow-ai-service strong { font-weight: var(--font-semibold); overflow-wrap: anywhere; }
 .tangrow-settings .tangrow-ai-service span { color: var(--text-muted); font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
-.tangrow-settings .tangrow-ai-connection .setting-item:has(.tangrow-ai-services) { flex-wrap: wrap; }
+.tangrow-settings .tangrow-ai-api-service {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+.tangrow-settings .tangrow-ai-api-service > span { flex-shrink: 0; }
+.tangrow-settings .tangrow-ai-api-service > select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  text-overflow: ellipsis;
+}
 .tangrow-settings .tangrow-ai-services-title {
   inline-size: 100%;
-  padding-block-start: var(--size-4-3);
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
   font-weight: var(--font-semibold);
 }
-.tangrow-settings details.tangrow-ai-services-title { margin-block-start: 0; }
-.tangrow-settings .tangrow-ai-services-title > summary { color: var(--text-normal); }
+.tangrow-settings details.tangrow-ai-other-agents {
+  inline-size: 100%;
+  margin-block-start: 0;
+  font-size: var(--font-ui-small);
+}
+.tangrow-settings .tangrow-ai-other-agents > summary { cursor: pointer; color: var(--text-muted); }
+.tangrow-settings .tangrow-ai-agent-list { margin-block-start: var(--size-4-1); }
+.tangrow-settings .tangrow-ai-agent-list button.tangrow-ai-service {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  inline-size: 100%;
+  gap: var(--size-4-2);
+  padding: var(--size-4-1) var(--size-4-2);
+  background: transparent;
+  border: none;
+}
+.tangrow-settings .tangrow-ai-agent-list button.tangrow-ai-service:hover {
+  background: var(--background-modifier-hover);
+}
 .tangrow-settings .tangrow-ai-service span[data-state="ready"] { color: var(--color-green); }
 .tangrow-settings .tangrow-ai-service span[data-state="signed-out"] { color: var(--text-warning); }
 .tangrow-settings .tangrow-ai-key-link {

@@ -20,8 +20,6 @@ export interface AgentPreset {
   hint?: string;
   /** Oldest CLI version these arguments were checked against. */
   minVersion: string;
-  /** Optional integrations are offered only when the runtime is present. */
-  installedOnly?: boolean;
 }
 
 export const AGENT_PRESETS: Readonly<Record<AgentId, AgentPreset>> = {
@@ -39,7 +37,7 @@ export const AGENT_PRESETS: Readonly<Record<AgentId, AgentPreset>> = {
   },
   'doubao-cli': {
     id: 'doubao-cli', label: 'Doubao CLI', commands: ['doubao'], models: [''], defaultModel: '', fastModel: '',
-    modelExample: 'seed-2-2-preview', minVersion: '2.40.2', installedOnly: true,
+    modelExample: 'seed-2-2-preview', minVersion: '2.40.2',
     hint: 'Tangrow uses the official Doubao CLI in the background. Sign in once with doubao login, then test the connection.'
   }
 };
