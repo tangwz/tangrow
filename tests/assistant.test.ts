@@ -3357,10 +3357,20 @@ test('choosing a task that takes no text sets the typed question aside and gives
   input.dispatchEvent(keyEvent('ArrowDown'));
   input.dispatchEvent(keyEvent('Enter'));
   assert.equal(input.value, '/tasks ');
+  // Text typed for another command and then set aside too joins the question instead of replacing it.
+  input.value = '/tasks Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.value = '/';
+  input.dispatchEvent(new Event('input'));
+  input.value = '/ Buy seeds';
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/tasks ');
   input.dispatchEvent(keyEvent('Enter'));
   await flush(); await flush();
   assert.deepEqual(calls.find((call) => call[0] === 'organize'), ['organize', 'task-review', null]);
-  assert.equal(input.value, 'Should I renew the passport?', 'the question is back, ready to send');
+  assert.equal(input.value, 'Should I renew the passport?\nBuy seeds', 'the question is back, ready to send');
   panel.destroy();
 });
 
