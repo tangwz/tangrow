@@ -1751,6 +1751,38 @@ test('an empty conversation offers at most three actions that fit what is open, 
   }
 });
 
+test('stopping a task that waits at its send preview closes the preview and frees the panel for other requests', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  plugin.settings.showComingSoon = false;
+  await plugin.setAiKey('test-stop-preview-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  app.vault.seedFile('00-Inbox/Idea.md', '---\ntangrow_kind: capture\n---\nBuy tomato seeds\n');
+  // The real preview settles on the run's stop signal; this stand-in does what it does, without a window.
+  const signals: Array<AbortSignal | undefined> = [];
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', (signal?: AbortSignal) => {
+    signals.push(signal);
+    return new Promise<PreviewAnswer>((resolve) => signal?.addEventListener('abort', () => resolve({ send: false }), { once: true }));
+  });
+  const prompts: SentPrompt[] = [];
+  useRunner(plugin, async (_config, prompt) => { prompts.push(prompt); return JSON.stringify({ items: [] }); });
+  const { root, panel } = mountPanel(plugin);
+  try {
+    const session = plugin.chatSessions.create();
+    const pending = plugin.chatSessions.runTask(session, { task: 'para-file', path: '00-Inbox/Idea.md', name: 'PARA filing', title: 'PARA filing · Idea' });
+    await flush();
+    assert.equal(signals.length, 1, 'the task waits at its send preview');
+    assert.ok(signals[0], 'the preview is given the run\'s stop signal');
+    assert.ok(plugin.chatSessions.busy, 'while it waits, it holds the foreground request');
+    plugin.chatSessions.stopRun(session.runs[0]!);
+    const run = await pending;
+    assert.equal(run?.state, 'stopped');
+    assert.equal(plugin.chatSessions.busy, null, 'the stop frees the foreground request without anyone closing the preview');
+    assert.equal(prompts.length, 0, 'nothing was sent');
+  } finally { panel.destroy(); void root; }
+});
+
 test('the live card connection button previews and reviews a proposal for the open card', async (t) => {
   const { plugin, app } = await loaded();
   plugin.settings.language = 'en';
@@ -3325,10 +3357,10 @@ test('a redraw gives proposal focus back only in the panel that had it', async (
   assert.ok(two.root.contains(doc.activeElement!), 'the redraw kept focus in the second panel');
   one.panel.refresh();
   assert.ok(two.root.contains(doc.activeElement!), 'the first panel does not take the focus');
-  one.view.scope?.handleEvent(keyEvent('Enter', { metaKey: true }) as KeyboardEvent);
+  one.view.scope?.handleEvent(keyEvent('Enter', process.platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }) as KeyboardEvent);
   await flush();
   assert.ok(!calls.some((call) => call[0] === 'apply'), 'the first panel applies nothing: its review is not focused');
-  two.view.scope?.handleEvent(keyEvent('Enter', { metaKey: true }) as KeyboardEvent);
+  two.view.scope?.handleEvent(keyEvent('Enter', process.platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }) as KeyboardEvent);
   await flush();
   assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']]);
   one.panel.destroy(); two.panel.destroy();
@@ -3399,6 +3431,29 @@ test('choosing a task that takes no text sets the typed question aside and gives
   await flush(); await flush();
   assert.deepEqual(calls.find((call) => call[0] === 'organize'), ['organize', 'task-review', null]);
   assert.equal(input.value, 'Should I renew the passport?\nBuy seeds', 'the question is back, ready to send');
+  panel.destroy();
+});
+
+test('a question set aside for a no-text task moves with the draft into a new conversation', async () => {
+  const { host, calls, setOrganize } = panelHost({ note: null, tasks: ['para-file', 'task-review'] });
+  setOrganize(async () => ({ state: 'empty', proposalId: null }));
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Should I renew the passport?';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/tasks ');
+  // "Ask AI" from the sidebar replaces the empty conversation; the draft moves along.
+  panel.startConversation([{ path: 'Cards/Retry load.md', name: 'Retry load' }]);
+  await flush();
+  const moved = root.querySelectorAll('textarea')[0]!;
+  assert.equal(moved.value, '/tasks ');
+  moved.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'organize'), ['organize', 'task-review', null]);
+  assert.equal(root.querySelectorAll('textarea')[0]!.value, 'Should I renew the passport?', 'the question set aside comes back in the new conversation');
   panel.destroy();
 });
 
