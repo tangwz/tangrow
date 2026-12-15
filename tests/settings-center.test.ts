@@ -1817,6 +1817,27 @@ test('a local tool shows only the step to take, with its command to copy; WorkBu
   }
 });
 
+test('before any default, a WorkBuddy with only the CLI installed can be opened and switched to the CLI', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.detectAgent = async (id) => {
+    const status: LocalAgentStatus = id === 'workbuddy' ? { state: 'installed', source: 'cli', version: '2.191.0', outdated: false } : { state: 'missing' };
+    (plugin as unknown as { agentStatuses: Map<AgentId, LocalAgentStatus> }).agentStatuses.set(id, status);
+    (plugin as unknown as { notify(): void }).notify();
+    return status;
+  };
+  navigate('AI');
+  await settleOnboardingWrites();
+  const list = connections(root);
+  assert.deepEqual(list.ids(), ['workbuddy']);
+  assert.equal(list.state('workbuddy'), 'Not found');
+  await list.expand('workbuddy');
+  const mode = list.rowOf('workbuddy')!.descendants().find((el) => el.getAttribute('aria-label') === 'Run mode')!;
+  await mode.descendants().find((el) => el.textContent === 'Standalone CLI')!.onclick?.();
+  assert.ok(root.descendants().some((el) => el.getAttribute('data-focus') === 'use:workbuddy'), 'now it can be used');
+  dispose();
+});
+
 test('a broken WorkBuddy desktop app keeps the chosen run mode until the user switches to the CLI', async () => {
   const { plugin, root, navigate, dispose } = fixture();
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
@@ -1933,6 +1954,12 @@ test('a running connection test survives redraws of the list and is not started 
   await settleOnboardingWrites();
   assert.ok(list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));
   assert.equal(list.inRow('deepseek', 'Test connection')!.disabled, false);
+  // A new key has not been tested: the earlier result goes.
+  const key = list.rowOf('deepseek')!.descendants().find((el) => el.getAttribute('data-focus') === 'key:deepseek')!;
+  key.value = 'sk-other';
+  await list.inRow('deepseek', 'Save')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.ok(!list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));
   dispose();
 });
 

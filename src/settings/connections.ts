@@ -46,8 +46,8 @@ export interface ConnectionParts {
   recheck(): void;
   /** A copy button for a terminal command. */
   copy(parent: HTMLElement, command: string): void;
-  /** Something outside settings changed (WorkBuddy's run mode): the list draws again. */
-  changed(): void;
+  /** Something outside settings changed (WorkBuddy's run mode): the list draws again, and the connection's test result is dropped. */
+  changed(id?: string): void;
 }
 
 export interface ConnectionsContext {
@@ -82,6 +82,8 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   /** Test results stay visible across redraws until the connection changes; a running test is kept per connection. */
   const results = new Map<string, { state: string; text: string }>();
   const tests = new Map<string, AbortController>();
+  /** A change to what a test checked (key, address, models, run mode) drops its result and any test still running. */
+  const forget = (id: string) => { results.delete(id); tests.get(id)?.abort(); tests.delete(id); };
   context.pending.push(() => { for (const test of tests.values()) test.abort(); });
 
   const presentError = (error: unknown) => new Notice(plugin.error(error));
@@ -127,7 +129,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       const save = async (value: string) => {
         if (!context.canEdit()) return;
         select.disabled = input.disabled = true;
-        try { if (value.trim() !== plugin.connectionModel(id, tier)) await plugin.setConnectionModel(id, tier, value); }
+        try { if (value.trim() !== plugin.connectionModel(id, tier)) { await plugin.setConnectionModel(id, tier, value); forget(id); } }
         catch (error) { presentError(error); }
         finally { select.disabled = input.disabled = false; }
       };
@@ -177,11 +179,13 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       draw();
       try {
         const outcome = await plugin.testAiConnection(test.signal, id);
+        // A test made stale by a change while it ran leaves nothing behind.
+        if (test.signal.aborted) return;
         results.set(id, { state: 'ok', text: t('✓ Connected · {models} · {seconds}s', { models: outcome.models.map((model) => model || t('default model')).join(', '), seconds: (outcome.ms / 1000).toFixed(1) }) });
       } catch (failure) {
         if (test.signal.aborted) return;
         results.set(id, { state: 'error', text: `✕ ${plugin.error(failure)}` });
-      } finally { tests.delete(id); }
+      } finally { if (tests.get(id) === test) tests.delete(id); }
       // The row may have been drawn again meanwhile; the result goes to the row shown now.
       refresh(true);
     });
@@ -206,7 +210,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
         try {
           await plugin.setAiKey('', id as ProviderPresetId);
           expanded.delete(id);
-          results.delete(id);
+          forget(id);
           new Notice(t('API key removed.'));
         } catch (error) { presentError(error); remove.disabled = false; }
       };
@@ -242,7 +246,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   }
   context.pending.push(() => controller?.abort());
 
-  const parts: ConnectionParts = { t, canEdit: context.canEdit, presentError, button, field, tiers, windows, actions, recheck, copy, changed: () => refresh(true) };
+  const parts: ConnectionParts = { t, canEdit: context.canEdit, presentError, button, field, tiers, windows, actions, recheck, copy, changed: (id?: string) => { if (id) forget(id); refresh(true); } };
 
   /** The address, key and its link of an API service. */
   function apiDetail(parent: HTMLElement, entry: ConnectionEntry): void {
@@ -254,6 +258,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       input.placeholder = 'https://example.com/v1';
       button(control, 'Save address', async () => {
         await plugin.updateAiSettings({ aiCustomBaseUrl: input.value });
+        forget('custom');
         draw();
         new Notice(t('Address saved.'));
       });
@@ -267,6 +272,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       const value = input.value;
       if (!value.trim()) return;
       await plugin.setAiKey(value, id);
+      forget(id);
       input.value = '';
       if (adding === id) adding = null;
       focusNext = `head:${id}`;
@@ -388,7 +394,9 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const rows = adding ? [...entries, { id: adding, label: t(PROVIDER_PRESETS[adding].label), agent: false, models: [] }] : entries;
     if (!plugin.defaultConnection()) renderFirstUse(root, entries);
     const list = root.createDiv({ cls: 'tangrow-ai-conn-list' });
-    for (const entry of rows.filter((item) => plugin.defaultConnection() || !item.agent || item.isDefault)) row(list, entry);
+    // Before a default exists, tools that can be used are offered above; one whose installation needs setting up first
+    // (a WorkBuddy run mode that is not installed) stays in the list so it can be opened.
+    for (const entry of rows.filter((item) => plugin.defaultConnection() || !item.agent || item.isDefault || item.state === 'unknown')) row(list, entry);
     if (sheet) renderSheet(root, listed);
     else {
       const add = list.createEl('button', { cls: 'tangrow-ai-conn-add', attr: { type: 'button', 'data-focus': 'add' } });

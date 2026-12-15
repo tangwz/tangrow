@@ -52,7 +52,7 @@ export function renderWorkBuddyMode(plugin: TangrowPlugin, parent: HTMLElement, 
       if (!parts.canEdit() || route === value) return;
       plugin.app.saveLocalStorage(ROUTE_KEY, value);
       // The route lives outside settings, so the list is told to draw again.
-      parts.changed();
+      parts.changed('workbuddy');
     };
   }
   parent.createDiv({ cls: 'tangrow-ai-conn-sub', text: t(route === 'desktop' ? 'Uses the signed-in WorkBuddy desktop app.'
