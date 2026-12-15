@@ -3339,3 +3339,32 @@ test('a project task from a member note runs on the project note, so a retry sta
   assert.deepEqual(calls.find((call) => call[0] === 'organize'), ['organize', 'project-brief', '10-Projects/Garden.md']);
   panel.destroy();
 });
+
+test('choosing a task that takes no text sets the typed question aside and gives it back once the task starts', async () => {
+  const { host, calls, setOrganize } = panelHost({ note: null, tasks: ['para-file', 'task-review'] });
+  setOrganize(async () => ({ state: 'empty', proposalId: null }));
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Should I renew the passport?';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/tasks ', 'the question is not made the task\'s text');
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'organize'), ['organize', 'task-review', null]);
+  assert.equal(input.value, 'Should I renew the passport?', 'the question is back, ready to send');
+  panel.destroy();
+});
+
+test('removing the default project from /brief with a member note open leaves the object to pick', async () => {
+  const { host } = panelHost({ note: { path: 'Notes/Member.md', name: 'Member', kind: '' }, project: { path: '10-Projects/Garden.md', name: 'Garden' }, tasks: ['project-brief'] });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/brief';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Remove Garden');
+  assert.ok(!byLabel(root, 'Remove Garden'), 'the project does not come straight back');
+  panel.destroy();
+});

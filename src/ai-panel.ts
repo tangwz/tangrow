@@ -116,6 +116,8 @@ export class AiPanel {
    */
   private readonly pickedBy = new Map<string, { task: string; target: RunTarget }>();
   private readonly dismissedBy = new Map<string, { task: string; path: string | null }>();
+  /** Text typed before choosing a task that takes none: it comes back to the composer once the task starts. */
+  private readonly heldBy = new Map<string, string>();
   private get picked(): { task: string; target: RunTarget } | null { return this.pickedBy.get(this.session.id) ?? null; }
   private set picked(value: { task: string; target: RunTarget } | null) { if (value) this.pickedBy.set(this.session.id, value); else this.pickedBy.delete(this.session.id); }
   private get dismissed(): { task: string; path: string | null } | null { return this.dismissedBy.get(this.session.id) ?? null; }
@@ -292,6 +294,7 @@ export class AiPanel {
     this.openEvidence.delete(session.id);
     this.pickedBy.delete(session.id);
     this.dismissedBy.delete(session.id);
+    this.heldBy.delete(session.id);
     new Notice(this.t('Conversation deleted.'));
   }
 
@@ -468,7 +471,7 @@ export class AiPanel {
       const removed = this.sessions.list().map((session) => session.id);
       await this.sessions.clear();
       // Conversations not yet stored stay, with their unsent text.
-      for (const id of removed) { this.drafts.delete(id); this.openEvidence.delete(id); this.pickedBy.delete(id); this.dismissedBy.delete(id); }
+      for (const id of removed) { this.drafts.delete(id); this.openEvidence.delete(id); this.pickedBy.delete(id); this.dismissedBy.delete(id); this.heldBy.delete(id); }
       new Notice(this.t('All conversations deleted.'));
     }, { level: 'primary', icon: 'trash', cls: 'mod-warning' });
     this.ui.button(actions, 'Cancel', () => { this.confirmingClear = false; this.renderFeed(); }, { level: 'text' });
@@ -839,6 +842,12 @@ export class AiPanel {
     }, toolbar, popover, hint);
     input.value = this.draft;
     input.addEventListener('input', () => {
+      // Leaving the command (clearing the /) puts the text set aside back instead.
+      const held = this.heldBy.get(this.session.id);
+      if (held !== undefined && !input.value.startsWith('/')) {
+        this.heldBy.delete(this.session.id);
+        if (!input.value.trim()) input.value = held;
+      }
       const command = input.value.startsWith('/') || this.draft.startsWith('/');
       this.draft = input.value;
       error.textContent = '';
@@ -935,7 +944,7 @@ export class AiPanel {
     if (!note || note.path === skip) return null;
     if (action.target === 'card') return note.kind === 'card' ? { path: note.path, name: note.name, anchor: { path: note.path, kind: 'card' } } : null;
     // The project's own note, so a retry runs on the same project even if this note moves to another one.
-    if (action.target === 'project') return note.project ? { path: note.project.path, name: note.project.name, anchor: { path: note.project.path, kind: 'note' } } : null;
+    if (action.target === 'project') return note.project && note.project.path !== skip ? { path: note.project.path, name: note.project.name, anchor: { path: note.project.path, kind: 'note' } } : null;
     if (note.focus) {
       return { path: note.path, name: this.t('{name} · selection', { name: note.name }), focus: { focus: note.focus, ...(note.section ? { section: note.section } : {}) }, anchor: { path: note.path, kind: 'selection' } };
     }
@@ -1189,7 +1198,10 @@ export class AiPanel {
       if (!entry) return;
       // Text typed before the menu opened becomes the task's text; the card then shows what will run.
       const rest = input.value.replace(/^\/\S*\s*/u, '');
-      input.value = `/${this.commandName(entry)} ${rest}`;
+      // A task that takes no text sets the typed text aside instead of refusing to run with it.
+      const hold = !TEXT_TASKS.has(entry.task) && rest.trim() ? rest : null;
+      if (hold !== null) this.heldBy.set(this.session.id, hold); else this.heldBy.delete(this.session.id);
+      input.value = `/${this.commandName(entry)} ${hold === null ? rest : ''}`;
       this.draft = input.value;
       this.picked = null;
       this.dismissed = null;
@@ -1354,6 +1366,12 @@ export class AiPanel {
       if (this.sessionId === session.id && current.value === submitted) current.value = '';
       this.pickedBy.delete(session.id);
       this.dismissedBy.delete(session.id);
+      const held = this.heldBy.get(session.id);
+      if (held !== undefined) {
+        this.heldBy.delete(session.id);
+        if (!this.drafts.get(session.id)) this.drafts.set(session.id, held);
+        if (this.sessionId === session.id && !current.value) current.value = held;
+      }
     } catch (error) {
       composer.error.textContent = describeError(this.host.settings.language, error);
       return;
