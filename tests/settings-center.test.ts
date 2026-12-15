@@ -1892,6 +1892,8 @@ test('saving the address of a custom service keeps a key typed but not saved, an
   // With a key and an address but no model it is not usable yet.
   assert.equal(list.state('custom'), 'Not found');
   assert.equal(plugin.connectionList().find((entry) => entry.id === 'custom')?.state, 'unknown');
+  await plugin.setConnectionModel('custom', 'fast', 'my-fast');
+  assert.equal(plugin.connectionList().find((entry) => entry.id === 'custom')?.state, 'unknown', 'organizing needs the strong model');
   await plugin.setConnectionModel('custom', 'strong', 'my-model');
   assert.equal(plugin.connectionList().find((entry) => entry.id === 'custom')?.state, 'ready');
   dispose();
