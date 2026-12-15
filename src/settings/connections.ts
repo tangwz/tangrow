@@ -214,7 +214,8 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
         await plugin.setDefaultConnection(id);
         focusNext = `head:${id}`;
       }, 'tangrow-ai-conn-link');
-      make.disabled = (entry.state ?? 'ready') !== 'ready';
+      // Organizing uses the strong model, so a custom service without one cannot be the default yet.
+      make.disabled = (entry.state ?? 'ready') !== 'ready' || (id === 'custom' && !plugin.connectionModel(id, 'strong'));
     }
     if (!entry.agent && plugin.hasAiKey(id as ProviderPresetId)) {
       // Removing deletes the saved key, so it asks once more.

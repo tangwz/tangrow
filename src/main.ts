@@ -3475,9 +3475,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         models: unique([...this.agentKit!.presets[id].models, this.aiAgentModel(id, 'strong'), this.aiAgentModel(id, 'fast')]) })) : [];
     const services = PROVIDER_PRESET_IDS.filter((id) => this.hasAiKey(id)).map((id): ConnectionEntry => {
       const models = unique([...PROVIDER_PRESETS[id].models, this.aiProviderModel(id, 'strong'), this.aiProviderModel(id, 'fast')].filter(Boolean));
-      // A custom service is usable once it has an address and a strong model (organizing falls back to it for the fast
-      // tier); until then its row is where both are entered.
-      const ready = id !== 'custom' || (!!this.aiProviderBaseUrl(id) && !!this.aiProviderModel(id, 'strong'));
+      // A custom service is usable in conversations once it has an address and a model; organizing also needs its
+      // strong model, which "Set as default" checks.
+      const ready = id !== 'custom' || (!!this.aiProviderBaseUrl(id) && models.length > 0);
       return { id, label: this.t(PROVIDER_PRESETS[id].label), agent: false, state: ready ? 'ready' : 'unknown', isDefault: id === current, models };
     });
     return [...agents, ...services];
