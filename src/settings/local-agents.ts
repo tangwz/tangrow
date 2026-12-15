@@ -61,7 +61,7 @@ export function renderAgentDetail(plugin: TangrowPlugin, parent: HTMLElement, en
     if (todo.command) parts.copy(callout, todo.command);
     parts.button(callout, 'Check again', async () => parts.recheck(), 'tangrow-ai-conn-link');
   }
-  if (id === 'workbuddy' && status?.state === 'installed' && status.source === 'both') renderWorkBuddyMode(plugin, parts.field(parent, 'Run mode'), parts);
+  if (id === 'workbuddy' && status?.state === 'installed' && (status.source === 'both' || status.unavailable)) renderWorkBuddyMode(plugin, parts.field(parent, 'Run mode'), parts);
   parts.tiers(parent, id);
   parts.windows(parent, id);
   const note = parent.createEl('details', { cls: 'tangrow-ai-conn-note' });

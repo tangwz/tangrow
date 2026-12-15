@@ -1813,6 +1813,27 @@ test('a local tool shows only the step to take, with its command to copy; WorkBu
   }
 });
 
+test('a broken WorkBuddy desktop app keeps the chosen run mode until the user switches to the CLI', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.detectAgent = async (id) => {
+    const status: LocalAgentStatus = id === 'workbuddy' ? { state: 'installed', source: 'cli', unavailable: 'desktop', version: '2.191.0', outdated: false } : { state: 'missing' };
+    (plugin as unknown as { agentStatuses: Map<AgentId, LocalAgentStatus> }).agentStatuses.set(id, status);
+    (plugin as unknown as { notify(): void }).notify();
+    return status;
+  };
+  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  navigate('AI');
+  await settleOnboardingWrites();
+  assert.equal(plugin.workBuddyRoute(), 'desktop', 'the CLI signs in separately, so it is not used unasked');
+  const list = connections(root);
+  await list.expand('workbuddy');
+  const mode = list.rowOf('workbuddy')!.descendants().find((el) => el.getAttribute('aria-label') === 'Run mode')!;
+  await mode.descendants().find((el) => el.textContent === 'Standalone CLI')!.onclick?.();
+  assert.equal(plugin.workBuddyRoute(), 'cli');
+  dispose();
+});
+
 test('the WorkBuddy CLI route tests once and reports sign-in without a handoff', async () => {
   const { plugin, dispose } = fixture();
   const prompts: string[] = [];

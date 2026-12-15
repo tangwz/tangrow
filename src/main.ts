@@ -3442,12 +3442,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
   }
   /**
-   * The WorkBuddy installation to run: the one installed (or the one that works) when only one does, otherwise the
-   * run mode chosen in AI settings, which is offered only when both are installed.
+   * The WorkBuddy installation to run: the only one installed, otherwise the run mode chosen in AI settings. When
+   * both are installed and the chosen one does not work, the choice is kept: the other one signs in separately, so
+   * it is used only after the user switches to it.
    */
   workBuddyRoute(): WorkBuddyRoute {
     const status = this.agentStatuses.get('workbuddy');
-    if (status?.state === 'installed' && status.source !== 'both') return status.source;
+    if (status?.state === 'installed' && status.source !== 'both' && !status.unavailable) return status.source;
     return this.agentKit!.workBuddyRoute(this.app);
   }
   /** The default connection (organizing, instant suggestions, filing); null until one is set up. */
