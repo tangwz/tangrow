@@ -383,6 +383,11 @@ export class AiPanel {
     this.renaming = false;
     this.confirmingClear = false;
     if (previous !== session) {
+      // Leaving with the task menu open and no task chosen: the conversation keeps the text it had before "/".
+      const before = this.slashFrom;
+      if (previous && before !== null && (this.drafts.get(previous.id) ?? '').replace(/^\/ ?/u, '') === before) {
+        if (before) this.drafts.set(previous.id, before); else this.drafts.delete(previous.id);
+      }
       this.sessionId = session.id;
       if (previous && this.blank(previous) && !this.drafts.get(previous.id)?.trim()) this.sessions.discard(previous);
       // Before the panel is mounted ("Ask AI" opens the panel after this), it shows nothing yet.
@@ -599,7 +604,8 @@ export class AiPanel {
       const applied = outcome?.sets.length ?? 0;
       if (expired) this.ui.paragraph(box, 'This proposal has expired. Run the task again.', 'tangrow-muted tangrow-ai-note');
       else if (outcome?.dismissed) this.ui.paragraph(box, applied ? 'The rest was dismissed.' : 'Dismissed. Nothing was written.', 'tangrow-muted tangrow-ai-note');
-      if (!applied) this.renderProposed(box, result);
+      // What was proposed stays readable after it was applied, dismissed or expired.
+      this.renderProposed(box, result);
     } else if (!stored && !result && !outcome?.sets.length) this.ui.paragraph(box, 'This proposal was handled elsewhere.');
     if (stored?.followUps?.length) {
       const follow = box.createDiv({ cls: 'tangrow-ai-followups' });

@@ -1357,6 +1357,7 @@ test('a suggested run shows its steps and the proposal inline, applies the check
   await flush();
   assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']]);
   assert.ok(texts(root).includes('Applied 2'));
+  assert.ok(texts(root).includes('Garden') && texts(root).includes('It is a garden task.'), 'what was proposed stays readable after it is applied');
   byLabel(root, 'Undo')!.dispatchEvent(new Event('click'));
   await flush();
   assert.deepEqual(calls.at(-1), ['undo', 'cs1']);
@@ -3212,4 +3213,21 @@ test('stopping a suggested next step leaves the suggestion, and only a finished 
   setOrganize(async () => ({ state: 'empty', proposalId: null }));
   await host.chatSessions.runTask(session, { task: 'distill-cards', path: '00-Inbox/Idea.md', name: 'Idea', title: 'Distill', followUpOf: 'p0' });
   assert.deepEqual(taken, ['p0']);
+});
+
+test('leaving a conversation with the task menu open keeps its text as it was before /', async () => {
+  const { host } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  await ask(root, 'First');
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'What next';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  assert.equal(input.value, '/ What next');
+  await click(root, 'New conversation');
+  titleButton(root).dispatchEvent(new Event('click'));
+  sessionRows(root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent === 'Seeds')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.equal(root.querySelectorAll('textarea')[0]!.value, 'What next');
+  panel.destroy();
 });
