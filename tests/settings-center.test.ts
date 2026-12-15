@@ -1662,10 +1662,18 @@ test('the connection list shows saved services and found tools in four states, a
   // No default yet: the tools found are offered, each one click away.
   assert.ok(list.find('Choose a default connection to start using AI. Found on this device:'));
   const use = root.descendants().filter((el) => el.getAttribute('data-focus')?.startsWith('use:')).map((el) => el.getAttribute('data-focus'));
-  assert.deepEqual(use, ['use:claude-code', 'use:workbuddy', 'use:doubao-cli']);
-  await root.descendants().find((el) => el.getAttribute('data-focus') === 'use:doubao-cli')!.onclick?.();
+  assert.deepEqual(use, ['use:claude-code', 'use:workbuddy'], 'tools ready to use');
+  // Doubao needs sign-in: it can be opened for its step before anything is set as default.
+  assert.deepEqual(list.ids(), ['doubao-cli', 'deepseek']);
+  await list.expand('doubao-cli');
+  assert.ok(list.rowOf('doubao-cli')!.descendants().some((el) => el.textContent.includes('doubao login')));
+  await list.inRow('doubao-cli', 'Set as default')?.onclick?.();
   await settleOnboardingWrites();
-  assert.equal(plugin.settings.aiConnection, 'doubao-cli');
+  assert.equal(plugin.settings.aiConnection, 'api', 'a tool that needs sign-in is not made the default');
+  await root.descendants().find((el) => el.getAttribute('data-focus') === 'use:workbuddy')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(plugin.settings.aiConnection, 'workbuddy');
+  await plugin.setDefaultConnection('doubao-cli');
   assert.equal(plugin.settings.aiEnabled, true);
   assert.deepEqual(list.ids(), ['claude-code', 'workbuddy', 'doubao-cli', 'deepseek'], 'Codex is not installed, so it is only in "Add connection"');
   assert.deepEqual(['claude-code', 'workbuddy', 'doubao-cli', 'deepseek'].map(list.state), ['Available', 'Available', 'Needs sign-in', 'Available']);
@@ -1778,8 +1786,9 @@ test('Add connection lists the tools not found with install guides, and checking
   statuses = { ...statuses, codex: { state: 'signed-out', version: '0.177.1', outdated: false } };
   await sheet().descendants().find((el) => el.textContent === 'Check local tools again')!.onclick?.();
   await settleOnboardingWrites();
-  // With no default yet, a newly found tool is offered for one-click use.
-  assert.ok(root.descendants().some((el) => el.getAttribute('data-focus') === 'use:codex'));
+  // Codex is found but needs sign-in: it joins the list, where its step is shown.
+  assert.ok(list.ids().includes('codex'));
+  assert.equal(list.state('codex'), 'Needs sign-in');
   assert.ok(sheet().descendants().some((el) => el.textContent === 'In the list'));
   assert.equal(plugin.saveCalls, 0, 'checking never changes settings');
   dispose();

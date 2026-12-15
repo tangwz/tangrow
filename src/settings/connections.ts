@@ -373,7 +373,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   /** No default connection yet: the tools found, each one click from being the default. */
   function renderFirstUse(parent: HTMLElement, entries: readonly ConnectionEntry[]): void {
     const box = parent.createDiv({ cls: 'tangrow-ai-conn-empty' });
-    const found = entries.filter((entry) => entry.agent && (entry.state ?? 'ready') !== 'unknown');
+    const found = entries.filter((entry) => entry.agent && (entry.state ?? 'ready') === 'ready');
     box.createDiv({ text: t(found.length ? 'Choose a default connection to start using AI. Found on this device:' : checking ? 'Checking local tools…' : 'Choose a default connection to start using AI.') });
     for (const entry of found) {
       const option = box.createEl('button', { cls: 'tangrow-ai-conn-option', attr: { type: 'button', 'data-focus': `use:${entry.id}` } });
@@ -416,9 +416,9 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const rows = adding ? [...entries, { id: adding, label: t(PROVIDER_PRESETS[adding].label), agent: false, models: [] }] : entries;
     if (!plugin.defaultConnection()) renderFirstUse(root, entries);
     const list = root.createDiv({ cls: 'tangrow-ai-conn-list' });
-    // Before a default exists, tools that can be used are offered above; one whose installation needs setting up first
-    // (a WorkBuddy run mode that is not installed) stays in the list so it can be opened.
-    for (const entry of rows.filter((item) => plugin.defaultConnection() || !item.agent || item.isDefault || item.state === 'unknown')) row(list, entry);
+    // Before a default exists, tools ready to use are offered above with "Use"; one that needs a step first (sign in,
+    // update, the installation for its run mode) stays in the list, where opening it shows that step.
+    for (const entry of rows.filter((item) => plugin.defaultConnection() || !item.agent || item.isDefault || (item.state ?? 'ready') !== 'ready')) row(list, entry);
     if (sheet) renderSheet(root, listed);
     else {
       const add = list.createEl('button', { cls: 'tangrow-ai-conn-add', attr: { type: 'button', 'data-focus': 'add' } });
