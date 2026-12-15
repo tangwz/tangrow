@@ -3444,9 +3444,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (this.agentPresence.has(id)) continue;
       this.agentPresence.set(id, undefined);
       void host.locate(id).then((launch) => {
-        // A full settings check takes precedence over an earlier file lookup.
+        // A full settings check takes precedence over an earlier file lookup. The picker and the toolbar read the
+        // result, so they are redrawn (a tool found now is no longer shown as needing attention).
         if (!this.agentShutdown.signal.aborted && this.agentPresence.get(id) === undefined) {
           this.agentPresence.set(id, !!launch);
+          this.notify();
         }
       }).catch(() => undefined);
     }
@@ -3518,10 +3520,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       .filter((id) => id === current || this.hasLocalAgent(id) || (this.agentStatuses.get(id)?.state ?? 'missing') !== 'missing')
       .map((id): ConnectionEntry => ({ id, label: this.t(this.agentKit!.presets[id].label), agent: true, state: this.agentState(id), isDefault: id === current,
         models: unique([...this.agentKit!.presets[id].models, this.aiAgentModel(id, 'strong'), this.aiAgentModel(id, 'fast')]) })) : [];
-    const services = PROVIDER_PRESET_IDS.filter((id) => this.hasAiKey(id))
-      .map((id): ConnectionEntry => ({ id, label: this.t(PROVIDER_PRESETS[id].label), agent: false,
-        state: id !== 'custom' || this.aiProviderBaseUrl(id) ? 'ready' : 'unknown', isDefault: id === current,
-        models: unique([...PROVIDER_PRESETS[id].models, this.aiProviderModel(id, 'strong'), this.aiProviderModel(id, 'fast')].filter(Boolean)) }));
+    const services = PROVIDER_PRESET_IDS.filter((id) => this.hasAiKey(id)).map((id): ConnectionEntry => {
+      const models = unique([...PROVIDER_PRESETS[id].models, this.aiProviderModel(id, 'strong'), this.aiProviderModel(id, 'fast')].filter(Boolean));
+      // A custom service is usable in conversations once it has an address and a model; organizing also needs its
+      // strong model, which "Set as default" checks.
+      const ready = id !== 'custom' || (!!this.aiProviderBaseUrl(id) && models.length > 0);
+      return { id, label: this.t(PROVIDER_PRESETS[id].label), agent: false, state: ready ? 'ready' : 'unknown', isDefault: id === current, models };
+    });
     return [...agents, ...services];
   }
   /** The model a connection uses for organizing in one tier. */
@@ -3571,7 +3576,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   /**
    * The model a conversation uses: its own choice while that connection is still set up, else the last choice made
-   * in any conversation, else the strong model of the connection chosen in AI settings. Null: nothing is set up.
+   * in any conversation, else the strong model of the default connection, even while that one needs attention (it
+   * is not swapped for another service the user did not choose). Only with no default at all is the first ready
+   * connection offered. Null: nothing is set up.
    */
   resolveChatChoice(saved: ModelChoice | null, last: ModelChoice | null): ModelChoice | null {
     const connections = this.chatConnections();
@@ -3579,8 +3586,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       && connections.some((connection) => connection.id === choice.connection && (connection.state ?? 'ready') === 'ready' && (connection.agent || choice.model !== ''));
     if (usable(saved)) return saved;
     if (usable(last)) return last;
-    const fallback = this.defaultChoice();
-    if (usable(fallback)) return fallback;
+    if (this.defaultConnection() && connections.length) {
+      // A custom service with only a fast model is still the default: its configured model is used.
+      const fallback = this.defaultChoice();
+      const entry = connections.find((connection) => connection.id === fallback.connection);
+      return entry && !entry.agent && !fallback.model && entry.models[0] ? { ...fallback, model: entry.models[0] } : fallback;
+    }
     const first = connections.find((connection) => (connection.state ?? 'ready') === 'ready' && (connection.agent || connection.models.length));
     return first ? { connection: first.id, model: first.models[0] ?? '', effort: null } : null;
   }
@@ -3618,9 +3629,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       : { connection: this.settings.aiProvider, model: this.aiProviderModel(this.settings.aiProvider, 'strong'), effort: null };
   }
   private chatConfig(choice: ModelChoice | null): { config: ConnectionConfig; limits: ModelLimits } {
-    // Without a conversation's own choice the default connection is used as set, like organizing; a tool not
-    // checked yet is not replaced by another one.
-    const resolved = choice ?? (this.defaultConnection() ? this.defaultChoice() : this.resolveChatChoice(null, null));
+    // Without a conversation's own choice the same rule as the picker applies: the default connection as set.
+    const resolved = choice ?? this.resolveChatChoice(null, null);
     if (!resolved) {
       this.aiProviderConfig('strong');
       throw new Error('Choose a model in Tangrow settings first.');
@@ -3779,7 +3789,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async testAiConnection(signal?: AbortSignal, connection?: AgentId | ProviderPresetId): Promise<{ models: string[]; ms: number }> {
     const started = Date.now();
     const models: string[] = [];
-    for (const tier of ['fast', 'strong'] as const) {
+    // A custom service set up only for conversations (one model) is tested with the model it has. As the default it
+    // also organizes, which needs both models, so a missing one fails the test instead of being skipped.
+    const service = connection ?? (this.aiAgent() ? null : this.settings.aiProvider);
+    const organizes = service === 'custom' && this.defaultConnection() === 'custom';
+    const tiers = (['fast', 'strong'] as const).filter((tier) => service !== 'custom' || organizes || !!this.aiProviderModel('custom', tier));
+    for (const tier of tiers.length ? tiers : (['strong'] as const)) {
       const config = this.aiProviderConfig(tier, 'low', connection);
       if (models.includes(config.model)) continue;
       const result = await this.providerFactory(config).generate({

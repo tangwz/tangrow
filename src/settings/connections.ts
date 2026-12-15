@@ -63,7 +63,9 @@ export interface ConnectionsContext {
 const AGENT_GUIDES: Readonly<Partial<Record<AgentId, string>>> = {
   'claude-code': 'https://code.claude.com/docs/en/setup',
   codex: 'https://github.com/openai/codex',
-  workbuddy: 'https://www.workbuddy.cn/docs/cli/quickstart'
+  workbuddy: 'https://www.workbuddy.cn/docs/cli/quickstart',
+  // The official npm package named in docs/AI-ENGINE.md (Doubao CLI).
+  'doubao-cli': 'https://www.npmjs.com/package/@bytedance/doubao-cli'
 };
 
 export function renderConnections(container: HTMLElement, context: ConnectionsContext): void {
@@ -214,7 +216,8 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
         await plugin.setDefaultConnection(id);
         focusNext = `head:${id}`;
       }, 'tangrow-ai-conn-link');
-      make.disabled = (entry.state ?? 'ready') !== 'ready';
+      // Organizing uses the strong model, so a custom service without one cannot be the default yet.
+      make.disabled = (entry.state ?? 'ready') !== 'ready' || (id === 'custom' && !plugin.connectionModel(id, 'strong'));
     }
     if (!entry.agent && plugin.hasAiKey(id as ProviderPresetId)) {
       // Removing deletes the saved key, so it asks once more.
@@ -326,6 +329,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       focusNext = `head:${entry.id}`;
       draw();
     };
+    if (!plugin.defaultConnection() && entry.agent && (entry.state ?? 'ready') === 'ready') useButton(item, entry);
     if (!open) return;
     const detail = item.createDiv({ cls: 'tangrow-ai-conn-detail' });
     if (entry.agent) plugin.agentKit?.renderAgentDetail(plugin, detail, entry, parts);
@@ -371,28 +375,28 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   }
 
   /** No default connection yet: the tools found, each one click from being the default. */
+  /** No default connection yet: one line, and a way to add an API service; tools ready to use get "Use" in their row. */
   function renderFirstUse(parent: HTMLElement, entries: readonly ConnectionEntry[]): void {
     const box = parent.createDiv({ cls: 'tangrow-ai-conn-empty' });
-    const found = entries.filter((entry) => entry.agent && (entry.state ?? 'ready') === 'ready');
-    box.createDiv({ text: t(found.length ? 'Choose a default connection to start using AI. Found on this device:' : checking ? 'Checking local tools…' : 'Choose a default connection to start using AI.') });
-    for (const entry of found) {
-      const option = box.createEl('button', { cls: 'tangrow-ai-conn-option', attr: { type: 'button', 'data-focus': `use:${entry.id}` } });
-      connectionLabel(option, entry, t);
-      option.createSpan({ cls: 'tangrow-ai-conn-use', text: t('Use') });
-      option.onclick = async () => {
-        if (!context.canEdit() || option.disabled) return;
-        option.disabled = true;
-        try {
-          await plugin.setDefaultConnection(entry.id as AgentId);
-          if (!plugin.settings.aiEnabled) await plugin.updateAiSettings({ aiEnabled: true });
-          focusNext = `head:${entry.id}`;
-        } catch (error) { presentError(error); }
-        finally { option.disabled = false; }
-      };
-    }
-    const more = box.createDiv({ cls: 'tangrow-ai-conn-sub' });
-    const add = more.createEl('button', { cls: 'tangrow-ai-conn-link', text: t('Add an API service'), attr: { type: 'button' } });
+    const found = entries.some((entry) => entry.agent && (entry.state ?? 'ready') === 'ready');
+    box.createSpan({ text: t(found ? 'Choose a default connection to start using AI: use a tool found on this device, or' : checking ? 'Checking local tools…' : 'Choose a default connection to start using AI:') });
+    const add = box.createEl('button', { cls: 'tangrow-ai-conn-link', text: t('Add an API service'), attr: { type: 'button' } });
     add.onclick = () => { sheet = true; focusNext = 'sheet-close'; draw(); };
+  }
+
+  /** "Use" beside a tool ready to use while there is no default: it becomes the default and AI is turned on. */
+  function useButton(item: HTMLElement, entry: ConnectionEntry): void {
+    const use = item.createEl('button', { cls: 'tangrow-ai-conn-use', text: t('Use'), attr: { type: 'button', 'data-focus': `use:${entry.id}`, 'aria-label': t('Use {connection}', { connection: entry.label }) } });
+    use.onclick = async () => {
+      if (!context.canEdit() || use.disabled) return;
+      use.disabled = true;
+      try {
+        await plugin.setDefaultConnection(entry.id as AgentId);
+        if (!plugin.settings.aiEnabled) await plugin.updateAiSettings({ aiEnabled: true });
+        focusNext = `head:${entry.id}`;
+      } catch (error) { presentError(error); }
+      finally { use.disabled = false; }
+    };
   }
 
   function signature(): string {
@@ -416,9 +420,9 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const rows = adding ? [...entries, { id: adding, label: t(PROVIDER_PRESETS[adding].label), agent: false, models: [] }] : entries;
     if (!plugin.defaultConnection()) renderFirstUse(root, entries);
     const list = root.createDiv({ cls: 'tangrow-ai-conn-list' });
-    // Before a default exists, tools ready to use are offered above with "Use"; one that needs a step first (sign in,
-    // update, the installation for its run mode) stays in the list, where opening it shows that step.
-    for (const entry of rows.filter((item) => plugin.defaultConnection() || !item.agent || item.isDefault || (item.state ?? 'ready') !== 'ready')) row(list, entry);
+    // Every connection stays in the list, so its models and test are reachable with AI still off; before a default
+    // exists, the tools ready to use carry "Use" in their row.
+    for (const entry of rows) row(list, entry);
     if (sheet) renderSheet(root, listed);
     else {
       const add = list.createEl('button', { cls: 'tangrow-ai-conn-add', attr: { type: 'button', 'data-focus': 'add' } });

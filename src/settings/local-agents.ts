@@ -6,7 +6,7 @@ import type { LocalAgentStatus } from '../engine/providers/agents';
 import type TangrowPlugin from '../main';
 import type { ConnectionEntry } from '../types';
 import type { ConnectionParts } from './connections';
-import { renderWorkBuddyMode, workBuddyGuidance, WORKBUDDY_COMMANDS } from './workbuddy';
+import { renderWorkBuddyMode, workBuddyStep } from './workbuddy';
 
 /** The command that signs a tool in, run in a terminal. */
 const SIGN_IN: Readonly<Record<AgentId, string>> = { 'claude-code': 'claude', codex: 'codex login', workbuddy: 'codebuddy', 'doubao-cli': 'doubao login' };
@@ -15,10 +15,7 @@ const SIGN_IN: Readonly<Record<AgentId, string>> = { 'claude-code': 'claude', co
 function step(plugin: TangrowPlugin, id: AgentId, status: LocalAgentStatus | undefined, entry: ConnectionEntry): { text: string; command?: string } | null {
   const t = plugin.t.bind(plugin);
   const name = t(plugin.agentKit!.presets[id].label);
-  if (id === 'workbuddy' && status && (status.state === 'installed' || status.state === 'missing')) {
-    if ((entry.state ?? 'ready') === 'ready') return null;
-    return { text: workBuddyGuidance(plugin, status, plugin.workBuddyRoute()), command: status.state === 'installed' && status.source !== 'desktop' ? WORKBUDDY_COMMANDS.signIn : WORKBUDDY_COMMANDS.install };
-  }
+  if (id === 'workbuddy' && status && (status.state === 'installed' || status.state === 'missing')) return workBuddyStep(plugin, status, plugin.workBuddyRoute());
   if (!status) return entry.state === 'unknown' ? { text: t('{name} is not found on this device. Install it, then check again.', { name }) } : null;
   if (id === 'doubao-cli') {
     switch (status.state) {

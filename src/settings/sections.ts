@@ -110,6 +110,8 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       catch (error) { presentError(error); }
       finally { control.checked = get(); control.disabled = false; }
     };
+    // A change made elsewhere (e.g. "Use" in the connection list turns AI on) shows here too; not while saving.
+    syncs.push(() => { if (!control.disabled) control.checked = get(); });
   }
 
   function integer(key: string, max: number, get: () => number, save: (value: number) => Promise<void>): void {

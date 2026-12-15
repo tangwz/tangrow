@@ -6,7 +6,7 @@ import type { ChatSession, ChatSessions } from './chat-sessions';
 import { estimateChatTurn, scopeKey } from './engine/chat';
 import { contextUsage, effortChoices, sameChoice, type ContextUsage, type EffortLevel, type ModelChoice, type ModelLimits } from './engine/providers/models';
 import { CONNECTION_STATE_LABELS, connectionLabel } from './settings/connections';
-import type { SidebarHost } from './types';
+import type { ConnectionEntry, SidebarHost } from './types';
 import type { SidebarUI } from './ui';
 
 /** Names of the thinking levels, translated at render time. */
@@ -49,6 +49,20 @@ export class ModelBar {
   /** The model the open conversation uses now (its own, else the last choice, else AI settings). */
   choice(): ModelChoice | null {
     return this.deps.host.resolveChatChoice(this.deps.session().choice(), this.deps.sessions.lastChoice);
+  }
+
+  /**
+   * Why nothing can be sent with the model shown, or null: the conversation's own model is no longer set up, or the
+   * default connection a new conversation would use needs attention. The user picks the replacement.
+   */
+  blocked(): string | null {
+    const choice = this.choice();
+    if (!choice) return null;
+    const saved = this.deps.session().choice();
+    if (saved && !sameChoice(saved, choice)) return this.t('The model of this conversation is no longer set up. Choose a model to continue.');
+    const connection = this.deps.host.chatConnections().find((entry) => entry.id === choice.connection);
+    const state = connection ? connection.state ?? 'ready' : 'unknown';
+    return state === 'ready' ? null : this.t('{connection} needs attention: {state}. Choose another model, or fix it in AI settings.', { connection: connection?.label ?? choice.connection, state: this.t(CONNECTION_STATE_LABELS[state]) });
   }
 
   private limits(choice: ModelChoice | null): ModelLimits {
@@ -106,10 +120,11 @@ export class ModelBar {
     const limits = this.limits(choice);
     // The conversation's own model is no longer set up: it is named, marked, and nothing is sent until one is picked.
     const saved = this.deps.session().choice();
-    const missing = saved && !sameChoice(saved, choice) ? saved : null;
+    const blocked = this.blocked();
+    const missing = blocked ? (saved && !sameChoice(saved, choice) ? saved : choice) : null;
     const model = this.deps.ui.userButton(bar, (missing ?? choice).model || this.t('default model'), () => this.toggle('model'), {
       level: 'text', icon: missing ? 'alert-triangle' : connection?.agent ? 'terminal' : 'cloud', cls: 'tangrow-ai-model-button',
-      title: missing ? this.t('The model of this conversation is no longer set up. Choose a model to continue.') : host.chatServiceLabel(choice) ?? ''
+      title: blocked ?? host.chatServiceLabel(choice) ?? ''
     });
     if (missing) model.setAttribute('data-state', 'missing');
     model.setAttribute('data-focus', 'model');
@@ -147,7 +162,9 @@ export class ModelBar {
   private renderModels(choice: ModelChoice): void {
     const host = this.deps.host;
     const connections = host.chatConnections();
-    const browsing = connections.find((entry) => entry.id === (this.browsing ?? choice.connection)) ?? connections.find((entry) => (entry.state ?? 'ready') === 'ready');
+    // Only a connection that can be used shows models to pick; one that became unavailable falls back to a ready one.
+    const usable = (entry: ConnectionEntry) => (entry.state ?? 'ready') === 'ready';
+    const browsing = connections.find((entry) => usable(entry) && entry.id === (this.browsing ?? choice.connection)) ?? connections.find(usable);
     const box = this.popover.createDiv({ cls: 'tangrow-ai-picker', attr: { role: 'group', 'aria-label': this.t('Choose a model') } });
     const left = box.createDiv({ cls: 'tangrow-ai-picker-connections', attr: { role: 'listbox', 'aria-label': this.t('Connections') } });
     // The connection list of AI settings, with the same names and state dots (docs/AI-WORKSPACE.md 4.7). One that

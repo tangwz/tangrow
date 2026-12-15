@@ -1566,11 +1566,15 @@ test('first-use discovery only locates supported tools once and never overwrites
   plugin.discoverLocalAgents();
   assert.deepEqual(lookups, []);
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  let redraws = 0;
+  const stop = plugin.subscribe(() => { redraws++; });
   plugin.discoverLocalAgents();
   plugin.discoverLocalAgents();
   await settleOnboardingWrites();
   assert.deepEqual(lookups, plugin.localAgentIds);
   assert.ok(plugin.hasLocalAgent('workbuddy'));
+  assert.ok(redraws > 0, 'the picker and toolbar are redrawn once a tool is found');
+  stop();
   assert.deepEqual(await plugin.detectAgent('doubao-cli'), { state: 'missing' });
   resolveLate({ command: '/test/removed' });
   await settleOnboardingWrites();
@@ -1659,20 +1663,30 @@ test('the connection list shows saved services and found tools in four states, a
   navigate('AI');
   await settleOnboardingWrites();
   const list = connections(root);
-  // No default yet: the tools found are offered, each one click away.
-  assert.ok(list.find('Choose a default connection to start using AI. Found on this device:'));
+  // No default yet: each tool ready to use carries "Use" in its own row; the list is not shown twice.
+  assert.ok(list.find('Choose a default connection to start using AI: use a tool found on this device, or'));
   const use = root.descendants().filter((el) => el.getAttribute('data-focus')?.startsWith('use:')).map((el) => el.getAttribute('data-focus'));
   assert.deepEqual(use, ['use:claude-code', 'use:workbuddy'], 'tools ready to use');
+  assert.ok(list.rowOf('claude-code')!.descendants().some((el) => el.getAttribute('data-focus') === 'use:claude-code'), '"Use" sits in the row');
+  assert.equal(root.descendants().filter((el) => el.getAttribute('data-id') === 'claude-code').length, 1, 'each connection appears once');
   // Doubao needs sign-in: it can be opened for its step before anything is set as default.
-  assert.deepEqual(list.ids(), ['doubao-cli', 'deepseek']);
+  assert.deepEqual(list.ids(), ['claude-code', 'workbuddy', 'doubao-cli', 'deepseek']);
+  // A ready tool can be set up and tested with AI still off.
+  await list.expand('claude-code');
+  assert.ok(list.inRow('claude-code', 'Test connection'));
+  assert.equal(plugin.settings.aiEnabled, false);
+  await list.expand('claude-code');
   await list.expand('doubao-cli');
   assert.ok(list.rowOf('doubao-cli')!.descendants().some((el) => el.textContent.includes('doubao login')));
   await list.inRow('doubao-cli', 'Set as default')?.onclick?.();
   await settleOnboardingWrites();
   assert.equal(plugin.settings.aiConnection, 'api', 'a tool that needs sign-in is not made the default');
+  const aiToggle = () => root.descendants().find((el) => el.tagName === 'INPUT' && el.getAttribute('type') === 'checkbox' && el.getAttribute('aria-label') === 'AI features')!;
+  assert.equal(aiToggle().checked, false);
   await root.descendants().find((el) => el.getAttribute('data-focus') === 'use:workbuddy')!.onclick?.();
   await settleOnboardingWrites();
   assert.equal(plugin.settings.aiConnection, 'workbuddy');
+  assert.equal(aiToggle().checked, true, 'the AI features switch shows that "Use" turned AI on');
   await plugin.setDefaultConnection('doubao-cli');
   assert.equal(plugin.settings.aiEnabled, true);
   assert.deepEqual(list.ids(), ['claude-code', 'workbuddy', 'doubao-cli', 'deepseek'], 'Codex is not installed, so it is only in "Add connection"');
@@ -1683,6 +1697,10 @@ test('the connection list shows saved services and found tools in four states, a
   // The model picker reads the same list.
   assert.deepEqual(plugin.chatConnections().map((entry) => [entry.id, entry.state, entry.isDefault]),
     [['claude-code', 'ready', false], ['workbuddy', 'ready', false], ['doubao-cli', 'sign-in', true], ['deepseek', 'ready', false]]);
+  // A new conversation keeps the default that needs sign-in (the picker marks it) instead of moving to another
+  // service, such as the paid API, unasked; the send path resolves a missing choice the same way.
+  assert.equal(plugin.resolveChatChoice(null, null)?.connection, 'doubao-cli');
+  assert.equal(plugin.chatServiceLabel(null), plugin.chatServiceLabel(plugin.resolveChatChoice(null, null)));
   dispose();
 });
 
@@ -1781,7 +1799,8 @@ test('Add connection lists the tools not found with install guides, and checking
   await list.find('Add an API service')!.onclick?.();
   const sheet = () => root.descendants().find((el) => el.classes.has('tangrow-ai-conn-sheet'))!;
   const guides = sheet().descendants().filter((el) => el.tagName === 'A').map((el) => el.getAttribute('href'));
-  assert.deepEqual(guides, ['https://code.claude.com/docs/en/setup', 'https://github.com/openai/codex', 'https://www.workbuddy.cn/docs/cli/quickstart']);
+  assert.deepEqual(guides, ['https://code.claude.com/docs/en/setup', 'https://github.com/openai/codex', 'https://www.workbuddy.cn/docs/cli/quickstart', 'https://www.npmjs.com/package/@bytedance/doubao-cli'],
+    'every tool not found has a way to install it, Doubao CLI included');
   assert.equal(sheet().descendants().filter((el) => el.textContent === 'Not found').length, 4);
   statuses = { ...statuses, codex: { state: 'signed-out', version: '0.177.1', outdated: false } };
   await sheet().descendants().find((el) => el.textContent === 'Check local tools again')!.onclick?.();
@@ -1884,6 +1903,56 @@ test('saving the address of a custom service keeps a key typed but not saved, an
   await settleOnboardingWrites();
   assert.equal(plugin.hasAiKey('custom'), true);
   assert.equal(field('address').value, 'https://other.example.com/v1');
+  // With a key and an address but no model it is not usable yet.
+  assert.equal(list.state('custom'), 'Not found');
+  assert.equal(plugin.connectionList().find((entry) => entry.id === 'custom')?.state, 'unknown');
+  // A fast model is enough for conversations; organizing (the default) also needs the strong one.
+  await plugin.setConnectionModel('custom', 'fast', 'my-fast');
+  await settleOnboardingWrites();
+  assert.equal(plugin.connectionList().find((entry) => entry.id === 'custom')?.state, 'ready');
+  assert.equal(list.inRow('custom', 'Set as default')!.disabled, true);
+  const sent: string[] = [];
+  plugin.providerFactory = (config) => ({ id: 'openai-compatible', generate: async () => { sent.push('model' in config ? config.model : ''); return { json: { ok: true }, usage: { input: 1, output: 1 } }; } });
+  assert.deepEqual((await plugin.testAiConnection(undefined, 'custom')).models, ['my-fast'], 'only the model it has is tested');
+  assert.deepEqual(sent, ['my-fast']);
+  // Saved earlier as the default, it keeps working for a new conversation with the model it has.
+  const before = { ...plugin.settings };
+  Object.assign(plugin.settings, { aiProvider: 'custom', aiConnection: 'api', aiEnabled: true });
+  assert.deepEqual(plugin.resolveChatChoice(null, null), { connection: 'custom', model: 'my-fast', effort: null });
+  // As the default it also organizes, so its test does not pass without the strong model.
+  await assert.rejects(plugin.testAiConnection(undefined, 'custom'), /Choose a model/u);
+  Object.assign(plugin.settings, { aiProvider: before.aiProvider, aiConnection: before.aiConnection, aiEnabled: before.aiEnabled });
+  await plugin.setConnectionModel('custom', 'strong', 'my-model');
+  await settleOnboardingWrites();
+  assert.equal(list.inRow('custom', 'Set as default')!.disabled, false);
+  dispose();
+});
+
+test('a WorkBuddy run mode whose installation is gone can always be changed back, and its step says only that', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.detectAgent = async (id) => {
+    const status: LocalAgentStatus = id === 'workbuddy' ? { state: 'installed', source: 'desktop', version: '5.13.1', outdated: false } : { state: 'missing' };
+    (plugin as unknown as { agentStatuses: Map<AgentId, LocalAgentStatus> }).agentStatuses.set(id, status);
+    (plugin as unknown as { notify(): void }).notify();
+    return status;
+  };
+  plugin.app.saveLocalStorage('tangrow:workbuddy-route:v1', 'cli');
+  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  navigate('AI');
+  await settleOnboardingWrites();
+  const list = connections(root);
+  assert.equal(list.state('workbuddy'), 'Not found');
+  await list.expand('workbuddy');
+  const row = () => list.rowOf('workbuddy')!;
+  const step = row().descendants().find((el) => el.classes.has('tangrow-ai-conn-callout'))!;
+  assert.ok(step.descendants().some((el) => el.textContent.startsWith('The standalone CLI is not installed. Change the run mode to the desktop app')));
+  for (const el of root.descendants()) assert.doesNotMatch(el.textContent, /automatic repl|enable the CLI/iu);
+  const mode = row().descendants().find((el) => el.getAttribute('aria-label') === 'Run mode')!;
+  await mode.descendants().find((el) => el.textContent === 'Desktop app')!.onclick?.();
+  assert.equal(plugin.workBuddyRoute(), 'desktop');
+  assert.equal(list.state('workbuddy'), 'Available');
+  assert.equal(row().descendants().some((el) => el.classes.has('tangrow-ai-conn-callout')), false);
   dispose();
 });
 
