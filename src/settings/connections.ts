@@ -416,9 +416,9 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const rows = adding ? [...entries, { id: adding, label: t(PROVIDER_PRESETS[adding].label), agent: false, models: [] }] : entries;
     if (!plugin.defaultConnection()) renderFirstUse(root, entries);
     const list = root.createDiv({ cls: 'tangrow-ai-conn-list' });
-    // Before a default exists, tools ready to use are offered above with "Use"; one that needs a step first (sign in,
-    // update, the installation for its run mode) stays in the list, where opening it shows that step.
-    for (const entry of rows.filter((item) => plugin.defaultConnection() || !item.agent || item.isDefault || (item.state ?? 'ready') !== 'ready')) row(list, entry);
+    // Every connection stays in the list, so its models and test are reachable with AI still off; before a default
+    // exists, the tools ready to use are also offered above with "Use".
+    for (const entry of rows) row(list, entry);
     if (sheet) renderSheet(root, listed);
     else {
       const add = list.createEl('button', { cls: 'tangrow-ai-conn-add', attr: { type: 'button', 'data-focus': 'add' } });

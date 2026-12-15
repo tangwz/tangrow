@@ -3473,10 +3473,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       .filter((id) => id === current || this.hasLocalAgent(id) || (this.agentStatuses.get(id)?.state ?? 'missing') !== 'missing')
       .map((id): ConnectionEntry => ({ id, label: this.t(this.agentKit!.presets[id].label), agent: true, state: this.agentState(id), isDefault: id === current,
         models: unique([...this.agentKit!.presets[id].models, this.aiAgentModel(id, 'strong'), this.aiAgentModel(id, 'fast')]) })) : [];
-    const services = PROVIDER_PRESET_IDS.filter((id) => this.hasAiKey(id))
-      .map((id): ConnectionEntry => ({ id, label: this.t(PROVIDER_PRESETS[id].label), agent: false,
-        state: id !== 'custom' || this.aiProviderBaseUrl(id) ? 'ready' : 'unknown', isDefault: id === current,
-        models: unique([...PROVIDER_PRESETS[id].models, this.aiProviderModel(id, 'strong'), this.aiProviderModel(id, 'fast')].filter(Boolean)) }));
+    const services = PROVIDER_PRESET_IDS.filter((id) => this.hasAiKey(id)).map((id): ConnectionEntry => {
+      const models = unique([...PROVIDER_PRESETS[id].models, this.aiProviderModel(id, 'strong'), this.aiProviderModel(id, 'fast')].filter(Boolean));
+      // A custom service is usable once it has an address and a model; until then its row is where both are entered.
+      const ready = id !== 'custom' || (!!this.aiProviderBaseUrl(id) && models.length > 0);
+      return { id, label: this.t(PROVIDER_PRESETS[id].label), agent: false, state: ready ? 'ready' : 'unknown', isDefault: id === current, models };
+    });
     return [...agents, ...services];
   }
   /** The model a connection uses for organizing in one tier. */

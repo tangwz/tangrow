@@ -1664,7 +1664,12 @@ test('the connection list shows saved services and found tools in four states, a
   const use = root.descendants().filter((el) => el.getAttribute('data-focus')?.startsWith('use:')).map((el) => el.getAttribute('data-focus'));
   assert.deepEqual(use, ['use:claude-code', 'use:workbuddy'], 'tools ready to use');
   // Doubao needs sign-in: it can be opened for its step before anything is set as default.
-  assert.deepEqual(list.ids(), ['doubao-cli', 'deepseek']);
+  assert.deepEqual(list.ids(), ['claude-code', 'workbuddy', 'doubao-cli', 'deepseek']);
+  // A ready tool can be set up and tested with AI still off.
+  await list.expand('claude-code');
+  assert.ok(list.inRow('claude-code', 'Test connection'));
+  assert.equal(plugin.settings.aiEnabled, false);
+  await list.expand('claude-code');
   await list.expand('doubao-cli');
   assert.ok(list.rowOf('doubao-cli')!.descendants().some((el) => el.textContent.includes('doubao login')));
   await list.inRow('doubao-cli', 'Set as default')?.onclick?.();
@@ -1884,6 +1889,11 @@ test('saving the address of a custom service keeps a key typed but not saved, an
   await settleOnboardingWrites();
   assert.equal(plugin.hasAiKey('custom'), true);
   assert.equal(field('address').value, 'https://other.example.com/v1');
+  // With a key and an address but no model it is not usable yet.
+  assert.equal(list.state('custom'), 'Not found');
+  assert.equal(plugin.connectionList().find((entry) => entry.id === 'custom')?.state, 'unknown');
+  await plugin.setConnectionModel('custom', 'strong', 'my-model');
+  assert.equal(plugin.connectionList().find((entry) => entry.id === 'custom')?.state, 'ready');
   dispose();
 });
 
