@@ -7,6 +7,6 @@ export const siteConfig = {
   links: {
     xiaohongshu: "",
     douyin: "",
-    download: "",
+    download: "https://github.com/tangwz/tangrow/releases/latest",
   },
 };

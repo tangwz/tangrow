@@ -55,7 +55,8 @@
 ## 5. 待定
 
 - [x] **价格**：原价 ¥129，早鸟价 ¥99（`site/config.js` 的 `price`、`earlyBirdPrice`）。早鸟结束时清空 `earlyBirdPrice`。
-- [ ] **小红书 / 抖音店铺链接**、**下载链接**：填在 `site/config.js`，填入后中英两版一起更新。
+- [x] **下载链接**：`https://github.com/tangwz/tangrow/releases/latest`，发版后自动指向最新版本。
+- [ ] **小红书 / 抖音店铺链接**：填在 `site/config.js`，填入后中英两版一起更新。
 - [ ] **域名与托管**：静态托管即可。确定后把分享图地址切到官网域名，并补 `og:url`。
 
 ## 6. 验收
