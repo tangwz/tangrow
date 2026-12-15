@@ -3539,7 +3539,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       && connections.some((connection) => connection.id === choice.connection && (connection.state ?? 'ready') === 'ready' && (connection.agent || choice.model !== ''));
     if (usable(saved)) return saved;
     if (usable(last)) return last;
-    if (this.defaultConnection() && connections.length) return this.defaultChoice();
+    if (this.defaultConnection() && connections.length) {
+      // A custom service with only a fast model is still the default: its configured model is used.
+      const fallback = this.defaultChoice();
+      const entry = connections.find((connection) => connection.id === fallback.connection);
+      return entry && !entry.agent && !fallback.model && entry.models[0] ? { ...fallback, model: entry.models[0] } : fallback;
+    }
     const first = connections.find((connection) => (connection.state ?? 'ready') === 'ready' && (connection.agent || connection.models.length));
     return first ? { connection: first.id, model: first.models[0] ?? '', effort: null } : null;
   }
