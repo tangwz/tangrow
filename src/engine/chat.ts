@@ -6,6 +6,7 @@
 // Obsidian-free: the plugin reads notes and shows the send preview; this file builds the rule, the prompt and
 // the answer schema, and checks every piece of evidence against the text that was actually sent this turn.
 
+import { hash } from 'fast-sha256';
 import { estimateTokens, renderContextData, type ContextRule, type ContextSelection, type LoadedNote } from './context';
 import { CHAT_FALLBACK_MAX_TOKENS } from './providers/models';
 import { blocksMarkdown, inlineMarkdown, parseSafeMarkdown, type SentLinkResolver } from './chat-markdown';
@@ -148,8 +149,14 @@ export function sourceLetter(index: number): string {
 }
 
 /** Identity of a source for "did the scope change": the note and, for a passage, the passage. */
+/** sha256 of a text as hex: identifies a passage without keeping its words. */
+export function digest(text: string): string {
+  return Array.from(hash(new TextEncoder().encode(text)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** A source's identity in an approval scope. The passage is hashed, so a saved approval holds no note text. */
 export function sourceKey(source: Pick<ChatSource, 'path' | 'focus'>): string {
-  return JSON.stringify([source.path, source.focus ?? null]);
+  return JSON.stringify([source.path, source.focus === undefined ? null : digest(source.focus)]);
 }
 export function scopeKey(sources: ReadonlyArray<Pick<ChatSource, 'path' | 'focus'>>): string {
   return JSON.stringify(sources.map(sourceKey).sort());
