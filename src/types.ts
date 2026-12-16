@@ -64,6 +64,11 @@ export interface Settings extends ReportPreferences {
   aiFastModels: Partial<Record<ProviderPresetId, string>>;
   /** Base URL for the custom OpenAI-compatible service. */
   aiCustomBaseUrl: string;
+  /**
+   * Context windows the user entered for models without documented limits (docs/AI-WORKSPACE.md 4.6), keyed by
+   * `<connection> <model>` (a service preset or local agent ID, a space, the model ID).
+   */
+  aiModelWindows: Record<string, number>;
   showComingSoon: boolean;
   prepareDailyReview: boolean;
   /** Tag (without #) that sends a task to Later. Only recognition depends on it; tasks are never rewritten. */
@@ -118,6 +123,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiConnection: 'api',
   aiAgentModels: {},
   aiCustomBaseUrl: '',
+  aiModelWindows: {},
   showComingSoon: true,
   prepareDailyReview: false,
   laterTag: '以后',
@@ -258,12 +264,20 @@ export interface SidebarHost {
   organize(taskId: import('./main').OrganizeTaskId, path: string | null, options?: import('./main').OrganizeFocus & { signal?: AbortSignal; onStep?: (step: import('./main').OrganizeStep) => void }): Promise<import('./main').OrganizeOutcome>;
   /** Saves a capture and returns its path. */
   captureText(text: string): Promise<string>;
-  /** "Service · model" of the current connection, or null when AI is off or not connected. */
-  aiConnectionLabel(): string | null;
   /** Conversations of the AI panel, shared by every window (docs/AI-WORKSPACE.md 3.2, 4.4). */
   readonly chatSessions: import('./chat-sessions').ChatSessions;
   /** One conversation turn in the AI panel: sources, preview when needed, the model, and the checked answer. */
   askChat(request: import('./engine/chat').ChatTurnRequest): Promise<import('./engine/chat').ChatTurnOutcome>;
+  /**
+   * The connection list of AI settings (docs/AI-WORKSPACE.md 4.7) with each connection's models, for the model
+   * picker; empty while AI features are off. Only connections in the "ready" state can be chosen.
+   */
+  chatConnections(): ConnectionEntry[];
+  chatModelLimits(connection: string, model: string): import('./engine/providers/models').ModelLimits;
+  resolveChatChoice(saved: import('./engine/providers/models').ModelChoice | null, last: import('./engine/providers/models').ModelChoice | null): import('./engine/providers/models').ModelChoice | null;
+  chatServiceLabel(choice: import('./engine/providers/models').ModelChoice | null): string | null;
+  /** `fresh`: read the sources again (unsaved edits included) instead of using the cached count. */
+  chatSourceTokens(sources: readonly import('./engine/chat').ChatSource[], fresh?: boolean): Promise<number | null>;
   /** Resolves a `[[link]]` in an answer from the note it was sent with. */
   resolveChatLink(link: string, from: string): string | null;
   /** Opens a note at a piece of evidence; false when the quote is no longer in the note. */
@@ -319,4 +333,23 @@ export interface SidebarHost {
   subscribeComposer(listener: () => void): () => void;
   loadScratch(): string;
   saveScratch(value: string): void;
+}
+
+/**
+ * One connection of AI settings (docs/AI-WORKSPACE.md 4.7): an API service with a saved key, a local tool that is
+ * installed, or the default connection. Four states only: ready (可用), sign-in (需要登录), update (需要更新) and
+ * unknown (未检测).
+ */
+export type ConnectionState = 'ready' | 'sign-in' | 'update' | 'unknown';
+export interface ConnectionEntry {
+  /** A service preset ID or a local agent ID. */
+  id: string;
+  label: string;
+  agent: boolean;
+  /** Absent means ready (test stand-ins). */
+  state?: ConnectionState;
+  /** Instant suggestions, filing and organizing use it. */
+  isDefault?: boolean;
+  /** Preset models and the models chosen for organizing; '' lets a local tool choose. */
+  models: string[];
 }

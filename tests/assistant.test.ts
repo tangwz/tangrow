@@ -13,7 +13,9 @@ import { readSettings } from '../src/model';
 import { translate } from '../src/i18n';
 import { appendTaskLine, completeTaskLine, taskLine } from '../src/task-tools';
 import type { ProviderConfig } from '../src/engine/providers/factory';
-import type { ProviderPresetId } from '../src/engine/providers/presets';
+import { PROVIDER_PRESETS, type ProviderPresetId } from '../src/engine/providers/presets';
+import { agentModelLimits, isAgentId } from '../src/engine/providers/agent-ids';
+import type { ModelChoice, ModelLimits } from '../src/engine/providers/models';
 import type { Provider } from '../src/engine/providers/types';
 import type { PreviewAnswer, SendPreviewModal } from '../src/engine/send-preview';
 import type { ChatTurnOutcome, ChatTurnRequest } from '../src/engine/chat';
@@ -27,7 +29,9 @@ interface TestPlugin extends MockPlugin {
   readonly engine: import('../src/engine/runtime').EngineRuntime;
   settings: Settings;
   providerFactory: (config: ProviderConfig) => Provider;
+  setModelWindow(connection: string, model: string, tokens: number | null): Promise<void>;
   askChat(request: import('../src/engine/chat').ChatTurnRequest): Promise<import('../src/engine/chat').ChatTurnOutcome>;
+  chatSourceTokens(sources: readonly import('../src/engine/chat').ChatSource[], fresh?: boolean): Promise<number | null>;
   setAiKey(value: string, id?: ProviderPresetId): Promise<void>;
   hasAiKey(id?: ProviderPresetId): boolean;
   aiKeyProtected(id?: ProviderPresetId): boolean;
@@ -99,6 +103,7 @@ class Element extends EventTarget {
   }
   createDiv(options = {}): Element { return this.createEl('div', options); }
   createSpan(options = {}): Element { return this.createEl('span', options); }
+  createSvg(tag: string, options = {}): Element { return this.createEl(tag, options); }
   addClass(): void {}
   empty(): void { this.children = []; }
   remove(): void { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((child) => child !== this); }
@@ -1138,7 +1143,8 @@ function keyEvent(key: string, extra: Record<string, unknown> = {}): Event {
   return Object.assign(new Event('keydown', { cancelable: true }), { key, isComposing: false, keyCode: 0, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...extra });
 }
 function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean; tasks?: string[]; project?: { path: string; name: string };
-  store?: import('../src/chat-store').ChatStore; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; contents?: Record<string, string> } = {}) {
+  store?: import('../src/chat-store').ChatStore; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; contents?: Record<string, string>;
+  connections?: Array<{ id: string; label: string; agent: boolean; models: string[]; state?: 'ready' | 'sign-in' | 'update' | 'unknown'; isDefault?: boolean }>; limits?: Record<string, ModelLimits>; sourceTokens?: number } = {}) {
   const capture = { path: '00-Inbox/Idea.md', name: 'Idea', created: 2, processed: false };
   const older = { path: '00-Inbox/Old.md', name: 'Old', created: 1, processed: false };
   const changes = [
@@ -1159,6 +1165,10 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
     return { state: 'answered', answer: { title: 'Seeds', blocks: [{ text: 'An answer.', evidence: [] }], dropped: 0 }, sent: [], approval: null, sourceTokens: 0 };
   };
   let chatSessions!: ChatSessions;
+  const connections = options.connections ?? [
+    { id: 'deepseek', label: 'DeepSeek', agent: false, models: ['deepseek-v4-pro', 'deepseek-flash'] },
+    { id: 'claude-code', label: 'Claude Code', agent: true, models: ['sonnet', 'opus'] }
+  ];
   const host = {
     get chatSessions(): ChatSessions { return chatSessions; },
     app: {},
@@ -1175,7 +1185,15 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
     noteFocus: () => options.note === undefined ? { path: '00-Inbox/Idea.md', name: 'Idea', kind: 'capture' }
       : options.note && options.project ? { ...options.note, project: options.project } : options.note,
     aiReady: () => options.ready ?? true,
-    aiConnectionLabel: () => (options.ready ?? true) ? 'DeepSeek · deepseek-v4-pro' : null,
+    chatConnections: () => (options.ready ?? true) ? connections : [],
+    chatModelLimits: (connection: string, model: string) => options.limits?.[`${connection} ${model}`] ?? (isAgentId(connection) ? agentModelLimits(connection, model, PROVIDER_PRESETS.anthropic.limits) : undefined) ?? (PROVIDER_PRESETS as Record<string, { limits: Record<string, ModelLimits> } | undefined>)[connection]?.limits[model] ?? {},
+    resolveChatChoice: (saved: ModelChoice | null, last: ModelChoice | null) => {
+      if (!(options.ready ?? true)) return null;
+      const usable = (choice: ModelChoice | null) => !!choice && connections.some((entry) => entry.id === choice.connection);
+      return usable(saved) ? saved : usable(last) ? last : { connection: 'deepseek', model: 'deepseek-v4-pro', effort: null };
+    },
+    chatServiceLabel: (choice: ModelChoice | null) => choice ? `${connections.find((entry) => entry.id === choice.connection)?.label ?? choice.connection} · ${choice.model}` : null,
+    chatSourceTokens: async (sources: readonly unknown[]) => sources.length ? options.sourceTokens ?? 1000 : 0,
     snapshot: () => ({ active: { path: capture.path, name: capture.name }, captures: [capture, older] }),
     organize: (task: string, path: string, opts: { signal?: AbortSignal; onStep?: (step: unknown) => void; focus?: string; section?: string }) => {
       calls.push(['organize', task, path]);
@@ -1279,14 +1297,17 @@ test('the AI panel asks to connect first and keeps the composer off until then',
   byLabel(root, 'Open AI settings')!.dispatchEvent(new Event('click'));
   await flush();
   assert.deepEqual(calls.at(-1), ['action', 'settings']);
-  assert.ok(texts(root).includes('Not connected'));
+  assert.ok(texts(root).includes('Set up a model'), 'without a usable model the toolbar offers to set one up');
+  byLabel(root, 'Set up a model')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(calls.at(-1), ['action', 'settings']);
   panel.destroy();
 });
 
 test('a suggested run shows its steps and the proposal inline, applies the checked items and can be undone', async () => {
   const { host, calls } = panelHost();
   const { root, panel } = mountPanel(host);
-  assert.ok(texts(root).some((text) => text.startsWith('DeepSeek · deepseek-v4-pro')));
+  assert.ok(texts(root).includes('deepseek-v4-pro'), 'the toolbar names the model');
   byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
   await flush();
   assert.deepEqual(calls[0], ['organize', 'para-file', '00-Inbox/Idea.md']);
@@ -2144,7 +2165,9 @@ test('a newly added excluded source can be removed, and earlier answers moving t
     await click(root, 'Remove Secret');
     await click(root, 'Remove Private plan');
     assert.ok(texts(root).some((text) => /^Will send: earlier turns · about /u.test(text)), 'the history still goes out without any note');
-    await plugin.updateAiSettings({ aiProviderModel: 'another-model' });
+    // Another model for this conversation, picked in the toolbar: AI settings no longer decide it.
+    await click(root, 'claude-opus-5-5');
+    await click(root, 'claude-sonnet-5-5');
     input.value = 'Summarize what we said.';
     input.dispatchEvent(keyEvent('Enter'));
     await flush(); await flush();
@@ -2553,7 +2576,9 @@ test('after a restart a conversation whose sent note is now excluded stays read-
 test('a follow-up typed before ＋ waits in its conversation; saved answers stay readable without AI; task-only conversations stay listed', async () => {
   let ready = true;
   const { host } = panelHost();
-  Object.assign(host, { aiReady: () => ready });
+  // "Without AI": neither the default connection nor any model for the conversation.
+  const resolve = host.resolveChatChoice;
+  Object.assign(host, { aiReady: () => ready, resolveChatChoice: (saved: ModelChoice | null, last: ModelChoice | null) => ready ? resolve(saved, last) : null });
   const { root, panel } = mountPanel(host);
   try {
     await ask(root, 'First question');
@@ -2648,6 +2673,255 @@ test('an answer arriving mid-rename keeps the title being typed; clearing keeps 
   } finally { panel.destroy(); }
 });
 
+test('the thinking level shows the model\'s default, follows the slider, carries over to a model that has it and is sent', async () => {
+  const { host, setAsk } = panelHost({ connections: [
+    { id: 'deepseek', label: 'DeepSeek', agent: false, models: ['deepseek-v4-pro'] },
+    { id: 'claude-code', label: 'Claude Code', agent: true, models: ['sonnet'] },
+    { id: 'codex', label: 'Codex', agent: true, models: [''] }
+  ] });
+  const choices: Array<ModelChoice | null | undefined> = [];
+  setAsk(async (request) => {
+    choices.push(request.choice);
+    return { state: 'answered', answer: { title: null, blocks: [{ text: 'Ok.', evidence: [] }], dropped: 0 }, sent: [], approval: null, sourceTokens: 0 };
+  });
+  const { root, panel } = mountPanel(host);
+  try {
+    assert.ok(texts(root).includes('Thinking High'), 'DeepSeek V4 thinks at high unless told otherwise');
+    await click(root, 'Thinking High');
+    const slider = root.querySelectorAll('input').find((element) => element.getAttribute('aria-label') === 'Thinking level')!;
+    assert.equal(slider.getAttribute('max'), '2', 'low, high and max');
+    assert.equal(slider.value, '1');
+    assert.equal(byLabel(root, 'Restore default')!.disabled, true);
+    slider.value = '2';
+    slider.dispatchEvent(new Event('change'));
+    await flush();
+    assert.ok(texts(root).includes('Thinking Max'));
+    assert.equal(byLabel(root, 'Restore default')!.disabled, false);
+    const input = root.querySelectorAll('textarea')[0]!;
+    input.value = 'Hi';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.deepEqual(choices.at(-1), { connection: 'deepseek', model: 'deepseek-v4-pro', effort: 'max' });
+    // Claude Code with the Sonnet alias also has max: the level carries over.
+    await click(root, 'deepseek-v4-pro');
+    await click(root, 'Claude Code');
+    await click(root, 'deepseek-v4-pro');
+    assert.ok(texts(root).includes('Thinking Max'));
+    // Codex documents no level Tangrow can pass: no control, and nothing is sent.
+    await click(root, 'deepseek-v4-pro');
+    await click(root, 'Codex');
+    await click(root, 'default model');
+    assert.ok(!texts(root).some((text) => text.startsWith('Thinking ')));
+    input.value = 'Again';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.deepEqual(choices.at(-1), { connection: 'codex', model: '', effort: null });
+    assert.deepEqual(host.chatSessions.lastChoice, { connection: 'codex', model: '', effort: null }, 'a new conversation starts with it');
+  } finally { panel.destroy(); }
+});
+
+test('the context ring shows the share of the window, warns above 80% and refuses a turn over it, keeping the question', async () => {
+  const limits = { 'deepseek deepseek-v4-pro': { context: 10_000 } };
+  const ring = (root: Element) => root.byClass('tangrow-ai-context')[0];
+  const hint = (root: Element) => root.byClass('tangrow-ai-context-hint')[0]?.textContent ?? '';
+  {
+    const { host } = panelHost({ limits, sourceTokens: 1_000 });
+    const { root, panel } = mountPanel(host);
+    try {
+      await click(root, 'Add Idea');
+      await flush();
+      assert.equal(ring(root)!.getAttribute('data-level'), 'ok');
+      assert.match(ring(root)!.getAttribute('title') ?? '', /^About 1\.\dk \/ 10k$/u);
+      assert.equal(hint(root), '');
+    } finally { panel.destroy(); }
+  }
+  {
+    const { host } = panelHost({ limits, sourceTokens: 8_500 });
+    const { root, panel } = mountPanel(host);
+    try {
+      await click(root, 'Add Idea');
+      await flush();
+      assert.equal(ring(root)!.getAttribute('data-level'), 'warn');
+      assert.equal(hint(root), 'Near the limit. Consider a new conversation or removing a source.');
+    } finally { panel.destroy(); }
+  }
+  {
+    const { host, calls } = panelHost({ limits, sourceTokens: 12_000 });
+    const { root, panel } = mountPanel(host);
+    try {
+      await click(root, 'Add Idea');
+      await flush();
+      assert.equal(ring(root)!.getAttribute('data-level'), 'over');
+      const input = root.querySelectorAll('textarea')[0]!;
+      input.value = 'Summarize all of it.';
+      input.dispatchEvent(keyEvent('Enter'));
+      await flush(); await flush();
+      assert.equal(calls.filter((call) => call[0] === 'ask').length, 0, 'nothing is sent');
+      assert.equal(input.value, 'Summarize all of it.');
+      assert.equal(root.byClass('tangrow-ai-composer-error')[0]!.textContent, 'This turn is longer than the model\'s context window. Remove a source or start a new conversation.');
+    } finally { panel.destroy(); }
+  }
+  {
+    // A model without a known window: the estimate alone, no share.
+    const { host } = panelHost({ connections: [{ id: 'custom', label: 'Custom', agent: false, models: ['my-model'] }] });
+    host.resolveChatChoice = () => ({ connection: 'custom', model: 'my-model', effort: null });
+    const { root, panel } = mountPanel(host);
+    try {
+      assert.match(ring(root)!.textContent, /^≈\d/u);
+      assert.equal(ring(root)!.getAttribute('data-level'), 'ok');
+    } finally { panel.destroy(); }
+  }
+});
+
+test('a conversation turn goes to its own model with its level and the model\'s maximum output, and is refused over the window', async (t) => {
+  const { plugin } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const configs: unknown[] = [];
+  const budgets: number[] = [];
+  plugin.providerFactory = (config) => {
+    configs.push(config);
+    return { id: 'anthropic', generate: async (req) => { budgets.push(req.maxTokens); return { json: { title: null, blocks: [{ text: 'Ok.', evidence: [] }] }, usage: { input: 1, output: 1 } }; } };
+  };
+  const ask = (question: string, choice: ModelChoice) =>
+    plugin.askChat({ question, sources: [], history: [], firstTurn: true, approval: null, earlierPaths: [], choice, signal: new AbortController().signal });
+  assert.equal((await ask('Hi', { connection: 'anthropic', model: 'claude-opus-5-5', effort: 'xhigh' })).state, 'answered');
+  assert.deepEqual((configs[0] as { model: string; chat: unknown }).chat, { effort: 'xhigh', maxOutput: 128_000 });
+  assert.equal((configs[0] as { model: string }).model, 'claude-opus-5-5');
+  assert.ok(budgets[0]! > 120_000 && budgets[0]! <= 128_000, 'the reply may use the model\'s maximum output');
+  // A model ID without documented limits: the engine default output and no level; a window typed in settings applies.
+  await plugin.setModelWindow('anthropic', 'claude-test', 2_000);
+  assert.equal((await ask('Hi', { connection: 'anthropic', model: 'claude-test', effort: 'max' })).state, 'answered');
+  assert.deepEqual((configs[1] as { chat: unknown }).chat, { effort: null });
+  // The engine default (8000) would not fit next to the input in a 2,000-token window: what is left is asked for.
+  assert.ok(budgets[1]! > 0 && budgets[1]! < 2_000, `asked for ${budgets[1]} output tokens`);
+  await assert.rejects(ask('word '.repeat(10_000), { connection: 'anthropic', model: 'claude-test', effort: null }),
+    /longer than the model's context window/u);
+  assert.equal(budgets.length, 2, 'nothing is sent over the window');
+  await assert.rejects(plugin.setModelWindow('anthropic', 'claude-test', 12), /whole number of tokens/u);
+  await plugin.setModelWindow('anthropic', 'claude-test', null);
+  assert.deepEqual(plugin.settings.aiModelWindows, {});
+});
+
+test('a conversation whose own model is no longer set up is not moved to another one unasked', async () => {
+  const connections = [
+    { id: 'deepseek', label: 'DeepSeek', agent: false, models: ['deepseek-v4-pro', 'deepseek-flash'] },
+    { id: 'kimi', label: 'Kimi', agent: false, models: ['kimi-k3.1-pro'] }
+  ];
+  const { host, calls } = panelHost({ connections });
+  const { root, panel } = mountPanel(host);
+  try {
+    await click(root, 'deepseek-v4-pro');
+    await click(root, 'Kimi');
+    await click(root, 'kimi-k3.1-pro');
+    // Its key is removed in AI settings.
+    connections.pop();
+    panel.refresh();
+    const button = byLabel(root, 'kimi-k3.1-pro');
+    assert.ok(button, 'the toolbar names the conversation\'s own model');
+    assert.equal(button.getAttribute('data-state'), 'missing');
+    assert.ok(!root.querySelectorAll('button').some((el) => el.getAttribute('data-focus') === 'effort'), 'no thinking level to change for a model that is gone');
+    const input = root.querySelectorAll('textarea')[0]!;
+    input.value = 'Hi';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 0, 'nothing is sent to a substitute');
+    assert.equal(input.value, 'Hi');
+    assert.ok(texts(root).includes('The model of this conversation is no longer set up. Choose a model to continue.'));
+    await click(root, 'kimi-k3.1-pro');
+    await click(root, 'DeepSeek');
+    await click(root, 'deepseek-flash');
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 1, 'a picked model sends');
+  } finally { panel.destroy(); }
+});
+
+test('the picker lists the same connections as AI settings; one that cannot be used is greyed and opens settings', async () => {
+  const connections: Array<{ id: string; label: string; agent: boolean; models: string[]; state: 'ready' | 'sign-in'; isDefault?: boolean }> = [
+    { id: 'claude-code', label: 'Claude Code', agent: true, models: ['sonnet'], state: 'ready', isDefault: true },
+    { id: 'doubao-cli', label: 'Doubao CLI', agent: true, models: [''], state: 'sign-in' },
+    { id: 'deepseek', label: 'DeepSeek', agent: false, models: ['deepseek-v4-pro'], state: 'ready' }
+  ];
+  const { host, calls } = panelHost({ connections });
+  const { root, panel } = mountPanel(host);
+  try {
+    await click(root, 'deepseek-v4-pro');
+    const items = root.querySelectorAll('button').filter((el) => el.getAttribute('role') === 'option' && el.getAttribute('data-focus')?.startsWith('connection:'));
+    assert.deepEqual(items.map((el) => el.getAttribute('aria-label')), ['Claude Code', 'Doubao CLI · Needs sign-in', 'DeepSeek']);
+    assert.deepEqual(items.map((el) => el.getAttribute('aria-disabled')), [null, 'true', null]);
+    const dots = items.map((el) => el.querySelectorAll('span').find((span) => span.className.includes('tangrow-ai-conn-state'))?.getAttribute('data-state'));
+    assert.deepEqual(dots, ['ready', 'sign-in', 'ready']);
+    await click(root, 'Doubao CLI · Needs sign-in');
+    assert.deepEqual(calls.filter((call) => call[0] === 'action'), [['action', 'settings']]);
+    // A connection browsed in the picker that becomes unavailable no longer offers its models.
+    await click(root, 'deepseek-v4-pro');
+    await click(root, 'Claude Code');
+    assert.ok(byLabel(root, 'sonnet'));
+    connections[0]!.state = 'sign-in';
+    panel.refresh();
+    assert.equal(byLabel(root, 'sonnet'), undefined);
+    assert.ok(byLabel(root, 'deepseek-v4-pro'));
+    connections[0]!.state = 'ready';
+    await click(root, 'deepseek-v4-pro');
+    await click(root, 'deepseek-v4-pro');
+    assert.ok(texts(root).includes('Only this conversation'));
+    await click(root, 'Manage connections…');
+    assert.deepEqual(calls.filter((call) => call[0] === 'action'), [['action', 'settings'], ['action', 'settings']]);
+  } finally { panel.destroy(); }
+});
+
+test('a new conversation whose default connection needs attention names it and sends nothing until a model is chosen', async () => {
+  // The default (the mock resolves a new conversation to DeepSeek) needs sign-in; Kimi is ready but was not chosen.
+  const connections = [
+    { id: 'deepseek', label: 'DeepSeek', agent: false, state: 'sign-in' as const, isDefault: true, models: ['deepseek-v4-pro'] },
+    { id: 'kimi', label: 'Kimi', agent: false, models: ['kimi-k3.1-pro'] }
+  ];
+  const { host, calls } = panelHost({ connections });
+  const { root, panel } = mountPanel(host);
+  try {
+    const button = byLabel(root, 'deepseek-v4-pro');
+    assert.ok(button, 'the default connection is shown, not swapped for Kimi');
+    assert.equal(button.getAttribute('data-state'), 'missing');
+    const input = root.querySelectorAll('textarea')[0]!;
+    input.value = 'Hi';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 0, 'nothing is sent');
+    assert.ok(texts(root).includes('DeepSeek needs attention: Needs sign-in. Choose another model, or fix it in AI settings.'));
+    await click(root, 'deepseek-v4-pro');
+    await click(root, 'Kimi');
+    await click(root, 'kimi-k3.1-pro');
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 1, 'a picked model sends');
+  } finally { panel.destroy(); }
+});
+
+test('a conversation asks with its own working model while the default connection that organizing uses needs a key', async () => {
+  // The default API service has no key (aiReady is false); the conversation was on Kimi, which has one.
+  const { host, calls } = panelHost();
+  Object.assign(host, { aiReady: () => false });
+  const { root, panel } = mountPanel(host);
+  try {
+    const input = root.querySelectorAll('textarea')[0]!;
+    assert.equal(input.disabled, false, 'the question can be typed');
+    assert.ok(!texts(root).includes('Connect AI'));
+    input.value = 'Hi';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 1, 'the question goes to the model the toolbar shows');
+    // A task needs the default connection: it says so instead of doing nothing.
+    input.value = '/review';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.ok(texts(root).includes('Tasks use the default connection. Set it up in AI settings first.'));
+    assert.ok(!calls.some((call) => call[0] === 'organize'), 'no task starts');
+  } finally { panel.destroy(); }
+});
+
 test('an earlier source opted out in its unsaved editor buffer locks the conversation before its history is resent', async (t) => {
   const { plugin, app } = await loaded();
   plugin.settings.language = 'en';
@@ -2692,4 +2966,64 @@ test('organizing rechecks the foreground request after its preview, so a convers
   assert.equal(calls, 1, 'only the conversation turn reached the provider');
   gate.release!();
   await chat;
+});
+
+test('the check before sending counts a source as it is in the editor, unsaved edits included, not a cached count', async () => {
+  const { plugin, app } = await loaded();
+  const note = app.vault.seedFile('Notes/Long.md', '# Long\n\n' + 'word '.repeat(2_000) + '\n');
+  const sources = [{ path: note.path, name: 'Long' }];
+  const saved = await plugin.chatSourceTokens(sources);
+  assert.ok(saved !== null && saved > 1_000);
+  // The note is shortened in the editor but not saved: its saved version (mtime) is unchanged.
+  const view = new harness.MarkdownView();
+  view.file = note;
+  view.editor.setValue('# Long\n\nShort now.\n');
+  app.workspace.rootLeaves.push({ view });
+  assert.equal(await plugin.chatSourceTokens(sources), saved, 'the ring may show the cached count');
+  const fresh = await plugin.chatSourceTokens(sources, true);
+  assert.ok(fresh !== null && fresh < saved / 10, `the check reads the editor again (${fresh} < ${saved})`);
+  assert.equal(await plugin.chatSourceTokens(sources), fresh, 'and the ring follows it');
+});
+
+test('removing an API service clears its key: the keychain keeps only an empty entry, and after a restart the service is not set up', async () => {
+  const { plugin, app } = await loaded();
+  const secrets = new Map<string, string>();
+  const storage = { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => { secrets.set(id, value); } };
+  (app as unknown as { secretStorage: unknown }).secretStorage = storage;
+  await plugin.setAiKey('sk-test-remove', 'openai');
+  const id = [...secrets.keys()].find((key) => secrets.get(key) === 'sk-test-remove')!;
+  assert.ok(id);
+  await plugin.setAiKey('', 'openai');
+  assert.equal(plugin.aiKeyProtected('openai'), true, 'settings then say the key was cleared and an empty keychain entry stays');
+  // Obsidian's SecretStorage has no delete: the entry stays, with nothing usable in it.
+  assert.equal(secrets.has(id), true);
+  assert.equal(storage.getSecret(id), '');
+  assert.equal(plugin.hasAiKey('openai'), false);
+  assert.equal(JSON.stringify(plugin.savedData).includes('sk-test-remove'), false);
+  const list = (p: unknown) => (p as { connectionList(): { id: string }[] }).connectionList().map((entry) => entry.id);
+  assert.ok(!list(plugin).includes('openai'));
+  // After a restart with the same keychain and plugin data, the service is still not set up.
+  const restartedApp = harness.createMockApp();
+  (restartedApp as unknown as { secretStorage: unknown }).secretStorage = storage;
+  const restarted = new harness.TangrowPlugin(restartedApp);
+  restarted.savedData = structuredClone(plugin.savedData);
+  await restarted.onload();
+  assert.equal(restarted.hasAiKey('openai'), false);
+  assert.ok(!list(restarted).includes('openai'));
+});
+
+test('closing the panel while the check before sending reads the sources sends nothing, so the turn never falls back to another model', async () => {
+  const { host, calls } = panelHost();
+  const gate: { release?: () => void } = {};
+  (host as unknown as { chatSourceTokens: () => Promise<number> }).chatSourceTokens = () => new Promise((resolve) => { gate.release = () => resolve(0); });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Hi';
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  assert.ok(gate.release, 'the check before sending is waiting on the sources');
+  panel.destroy();
+  gate.release!();
+  await flush(); await flush();
+  assert.ok(!calls.some((call) => call[0] === 'ask'), 'no question is sent');
 });

@@ -7,9 +7,11 @@
 // the answer schema, and checks every piece of evidence against the text that was actually sent this turn.
 
 import { hash } from 'fast-sha256';
-import { renderContextData, type ContextRule, type ContextSelection, type LoadedNote } from './context';
+import { estimateTokens, renderContextData, type ContextRule, type ContextSelection, type LoadedNote } from './context';
+import { CHAT_FALLBACK_MAX_TOKENS } from './providers/models';
 import { blocksMarkdown, inlineMarkdown, parseSafeMarkdown, type SentLinkResolver } from './chat-markdown';
 import type { EnginePrompt } from './registry';
+import type { ModelChoice } from './providers/models';
 import type { EngineMessage, JsonSchema } from './providers/types';
 
 /** A note or a passage of it the user added to a conversation. One source per note. */
@@ -78,6 +80,8 @@ export interface ChatHistoryEntry { question: string; answer: string }
 /** One turn as the AI panel asks the host to run it. */
 export interface ChatTurnRequest {
   question: string;
+  /** The conversation's model; null uses the strong model of the connection chosen in AI settings. */
+  choice?: ModelChoice | null;
   sources: readonly ChatSource[];
   history: readonly ChatHistoryEntry[];
   firstTurn: boolean;
@@ -100,10 +104,16 @@ export type ChatTurnOutcome =
   | { state: 'locked' }
   | { state: 'answered'; answer: ValidatedAnswer; sent: SentSummary[]; approval: ChatApproval | null; sourceTokens: number; usage?: { input: number; output: number } };
 
+/** A turn over the model's window is not sent and not shortened (docs/AI-WORKSPACE.md 4.1, 4.6). */
+export const CHAT_TOO_LONG = 'This turn is longer than the model\'s context window. Remove a source or start a new conversation.';
+
 export const MAX_QUOTE_CHARS = 80;
 export const MAX_TITLE_CHARS = 20;
-/** The reply's own length is not capped by Tangrow (decision 5); this is the request's output allowance. */
-export const CHAT_MAX_TOKENS = 8000;
+/**
+ * The reply's own length is not capped by Tangrow (decision 5): the request asks for the chosen model's maximum
+ * output (src/main.ts askChat). This allowance stands in until then, and for models whose maximum is unknown.
+ */
+export const CHAT_MAX_TOKENS = CHAT_FALLBACK_MAX_TOKENS;
 
 /** `ChatAnswer` (docs/AI-WORKSPACE.md 10): every field is required so strict structured output accepts it. */
 export const CHAT_SCHEMA: JsonSchema = {
@@ -321,6 +331,22 @@ export function buildChatPrompt(input: ChatPromptInput): EnginePrompt {
   }
   messages.push({ role: 'user', content: data ? `${data.data}\n\n${input.question}` : input.question });
   return { system: lines.join('\n'), messages, schema: CHAT_SCHEMA, maxTokens: CHAT_MAX_TOKENS };
+}
+
+/**
+ * Tokens a turn sends, estimated the same way as the send preview (`estimateTokens`): the system prompt, the answer
+ * schema, the history and this turn's message with its data region.
+ */
+export function estimateChatTokens(prompt: Pick<EnginePrompt, 'system' | 'messages' | 'schema'>): number {
+  return estimateTokens(prompt.system) + estimateTokens(JSON.stringify(prompt.schema)) + prompt.messages.reduce((sum, message) => sum + estimateTokens(message.content), 0);
+}
+
+/**
+ * The composer's estimate before sending (docs/AI-WORKSPACE.md 4.6): the turn without sources, plus the sources'
+ * estimate from the send preview's reading of them.
+ */
+export function estimateChatTurn(input: Omit<ChatPromptInput, 'selection'> & { sourceTokens: number }): number {
+  return estimateChatTokens(buildChatPrompt({ ...input, selection: null })) + input.sourceTokens;
 }
 
 // ---------------------------------------------------------------------------

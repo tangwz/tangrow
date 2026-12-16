@@ -6,6 +6,7 @@
 import { Conversation, movePath, type ChatTurn } from './chat-conversation';
 import { CHAT_RECORD_VERSION, type ChatAnchor, type ChatRecord, type ChatStore, type StoredTurn } from './chat-store';
 import { digest, headingAt, MAX_QUOTE_CHARS, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
+import { isEffortLevel, type ModelChoice } from './engine/providers/models';
 
 /** Characters of the first question in a provisional title (docs/AI-WORKSPACE.md 3.2 item 1). */
 export const PROVISIONAL_QUESTION_CHARS = 16;
@@ -33,7 +34,8 @@ export class ChatSession extends Conversation {
   updated: number;
   /** An answer arrived while the conversation was open nowhere. */
   unread = false;
-  /** Placeholders for the composer's model and effort (M1 step 3). */
+  /** The conversation's own model (docs/AI-WORKSPACE.md 4.6); unset until the user picks one or first asks. */
+  connection: string | null = null;
   model: string | null = null;
   effort: string | null = null;
   /** Kept in the store: it has had a question. Empty conversations are never stored or listed. */
@@ -47,6 +49,12 @@ export class ChatSession extends Conversation {
 
   /** Notes besides the anchor (sources and notes sent), for "Anchor +1". */
   otherNotes(): string[] { return this.involvedPaths().filter((path) => path !== this.anchor?.path); }
+
+  /** The model this conversation uses, as saved; null until one was picked or the first question went out. */
+  choice(): ModelChoice | null {
+    if (this.connection === null) return null;
+    return { connection: this.connection, model: this.model ?? '', effort: isEffortLevel(this.effort) ? this.effort : null };
+  }
 
   /** The note is this conversation's anchor or one of its sources (now or in an earlier turn). */
   involves(path: string): boolean { return this.anchor?.path === path || this.involvedPaths().includes(path); }
@@ -107,7 +115,7 @@ export function toRecord(session: ChatSession): ChatRecord {
   return JSON.parse(JSON.stringify({
     v: CHAT_RECORD_VERSION, id: session.id, title: session.title, titleEdited: session.titleEdited, anchor: session.anchor,
     created: session.created, updated: session.updated, unread: session.unread, sources: session.sources.map(storedSource), approval: session.approval,
-    sourceTokens: session.sourceTokens, model: session.model, effort: session.effort, turns
+    sourceTokens: session.sourceTokens, connection: session.connection, model: session.model, effort: session.effort, turns
   })) as ChatRecord;
 }
 
@@ -115,7 +123,7 @@ export function fromRecord(record: ChatRecord): ChatSession {
   const session = new ChatSession(record.id, record.created);
   Object.assign(session, {
     title: record.title, titleEdited: record.titleEdited, anchor: record.anchor, updated: record.updated, unread: record.unread,
-    sources: record.sources, approval: record.approval, sourceTokens: record.sourceTokens, model: record.model, effort: record.effort, stored: true
+    sources: record.sources, approval: record.approval, sourceTokens: record.sourceTokens, connection: record.connection ?? null, model: record.model, effort: record.effort, stored: true
   });
   for (const turn of record.turns) session.turns.push({ ...turn, controller: new AbortController() });
   return session;
@@ -153,6 +161,12 @@ export class ChatSessions {
   private disposed = false;
   loaded = false;
   problem: StorageProblem = null;
+  /**
+   * The model chosen last in any conversation, which a new conversation starts with (docs/AI-WORKSPACE.md 4.6).
+   * After a restart it is the one of the most recently active saved conversation.
+   */
+  lastChoice: ModelChoice | null = null;
+  private lastChoiceAt = -1;
   /** The one foreground conversation request (shared with organizing runs through the plugin). */
   inFlight: { session: ChatSession; turn: ChatTurn; settled?: (turn: ChatTurn) => void } | null = null;
 
@@ -178,6 +192,12 @@ export class ChatSessions {
       for (const record of records) {
         const session = (() => { try { return fromRecord(record); } catch { return null; } })();
         if (session && !this.sessions.has(session.id)) this.sessions.set(session.id, session);
+        const choice = session?.choice();
+        // A choice made since start-up is newer than anything saved.
+        if (session && choice && this.lastChoiceAt !== Number.POSITIVE_INFINITY && session.updated > this.lastChoiceAt) {
+          this.lastChoice = choice;
+          this.lastChoiceAt = session.updated;
+        }
       }
       if (skipped) console.warn(`Tangrow skipped ${skipped} saved conversations it could not read`);
     }, 'load').then(() => { this.loaded = true; this.notify(); });
@@ -290,6 +310,21 @@ export class ChatSessions {
     this.notify();
   }
 
+  /**
+   * The user picked a model or thinking level for this conversation: it keeps it, saved with the conversation, and
+   * new conversations start with it. A different connection or model shows the full send preview on the next turn,
+   * because the approval names the connection and model (src/main.ts askChat).
+   */
+  choose(session: ChatSession, choice: ModelChoice): void {
+    session.connection = choice.connection;
+    session.model = choice.model;
+    session.effort = choice.effort;
+    this.lastChoice = { ...choice };
+    this.lastChoiceAt = Number.POSITIVE_INFINITY;
+    this.save(session);
+    this.notify();
+  }
+
   /** Activity now in a conversation (a task run started in it). */
   touch(session: ChatSession): void { session.updated = this.now(); }
 
@@ -331,7 +366,7 @@ export class ChatSessions {
         if (turn.controller.signal.aborted) return turn;
       }
       const outcome = await this.deps.askChat({
-        question, sources: [...session.sources], history, firstTurn: !history.length,
+        question, sources: [...session.sources], history, firstTurn: !history.length, choice: session.choice(),
         approval: session.approval, earlierPaths: session.sentPaths(), currentEarlierPaths: () => session.sentPaths(), currentSources: () => session.sources,
         signal: turn.controller.signal,
         onGenerating: () => {

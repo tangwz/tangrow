@@ -1,13 +1,17 @@
 // Anthropic adapter: reuses the official SDK call and model capability checks in src/ai-client.ts.
 import { AiModelError, Anthropic, ClaudeReplyError, isUnsupportedParameterError, sendClaudeRequest, type ClaudeReply, type ClaudeRequest } from '../../ai-client';
 import { parseJsonReply } from './json';
+import type { EffortLevel } from './models';
 import { ProviderError, type GenerateRequest, type GenerateResult, type Provider } from './types';
 
 export interface AnthropicProviderOptions {
   apiKey: string;
   model: string;
-  /** Reasoning effort, sent only to models that support it. */
-  effort?: 'low' | 'medium';
+  /**
+   * Reasoning effort, sent only to models that support it. Unset: organizing tasks' `medium`. Null: nothing is sent,
+   * so the model uses its own default (a conversation the user left at the default).
+   */
+  effort?: EffortLevel | null;
   /** Test seam; defaults to the SDK call in src/ai-client.ts. */
   send?: (config: { apiKey: string; model: string }, request: ClaudeRequest, onText?: (text: string) => void, signal?: AbortSignal) => Promise<ClaudeReply>;
 }
@@ -43,7 +47,7 @@ export class AnthropicProvider implements Provider {
     try {
       reply = await send(
         { apiKey: this.options.apiKey, model: this.options.model },
-        { system: req.system, messages: req.messages, maxTokens: req.maxTokens, effort: this.options.effort ?? 'medium', schema: req.schema },
+        { system: req.system, messages: req.messages, maxTokens: req.maxTokens, ...(this.options.effort === null ? {} : { effort: this.options.effort ?? 'medium' }), schema: req.schema },
         req.onProgress ? (text) => req.onProgress?.(text.length) : undefined,
         req.signal
       );

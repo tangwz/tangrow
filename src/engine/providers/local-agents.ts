@@ -23,9 +23,9 @@ export const localAgentKit: LocalAgentKit = {
   translations,
   host: nodeAgentHost,
   detect: detectAgent,
-  provider({ agent, model, workBuddyRoute }, host) {
+  provider({ agent, model, workBuddyRoute, effort }, host) {
     if (agent === 'workbuddy') return new WorkBuddyProvider({ host, model, route: workBuddyRoute });
     const Adapter = { 'claude-code': ClaudeCodeProvider, codex: CodexProvider, 'doubao-cli': DoubaoCliProvider }[agent];
-    return new Adapter({ host, model });
+    return agent === 'claude-code' && effort ? new ClaudeCodeProvider({ host, model, effort }) : new Adapter({ host, model });
   }
 };

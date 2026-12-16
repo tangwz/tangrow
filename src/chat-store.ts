@@ -46,7 +46,11 @@ export interface ChatRecord {
   sources: ChatSource[];
   approval: ChatApproval | null;
   sourceTokens: number;
-  /** Chosen in the composer from M1 step 3; null keeps the connection's default. */
+  /**
+   * The conversation's model (docs/AI-WORKSPACE.md 4.6): connection (service preset or local agent ID), model ID and
+   * thinking level. A null connection follows the composer's default; a null effort is the model's default.
+   */
+  connection?: string | null;
   model: string | null;
   effort: string | null;
   turns: StoredTurn[];
@@ -106,12 +110,13 @@ export function readChatRecord(value: unknown): ChatRecord | null {
   if (!isTime(value.created) || !isTime(value.updated) || !isTime(value.sourceTokens)) return null;
   if (!Array.isArray(value.sources) || !value.sources.every(isSource) || !(value.approval === null || isApproval(value.approval))) return null;
   if (!(value.model === null || isString(value.model)) || !(value.effort === null || isString(value.effort))) return null;
+  if (!(value.connection === undefined || value.connection === null || isString(value.connection))) return null;
   if (!Array.isArray(value.turns) || !value.turns.every(isTurn)) return null;
   const turns = (value.turns as StoredTurn[]).map((turn): StoredTurn => {
     if (turn.state !== 'preparing' && turn.state !== 'generating') return turn;
     return { ...turn, state: turn.generating === undefined ? 'cancelled' : 'stopped', ended: turn.ended ?? turn.generating ?? turn.started };
   });
-  return { ...(value as unknown as ChatRecord), turns };
+  return { ...(value as unknown as ChatRecord), connection: (value.connection as string | null | undefined) ?? null, turns };
 }
 
 // IndexedDB ------------------------------------------------------------------------------------------------------
