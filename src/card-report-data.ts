@@ -13,7 +13,9 @@ export type CardStage = 'seed' | 'growing' | 'evergreen' | 'unset' | 'unknown';
 type CardReview = 'recentReview' | 'stale' | 'noReview' | 'invalidReview';
 const RELATION_FILTERS = ['isolated', 'inHub', 'reasoned', 'sourced', 'cited', 'candidate', 'unused'] as const;
 type RelationFilter = typeof RELATION_FILTERS[number];
-type CardGroup = 'all' | 'week' | 'unknownCreated' | CardStage | CardReview | RelationFilter;
+// `tangrow_origin: ai` marks an AI-drafted card the user has not yet rewritten; the user deletes it after rewriting.
+type CardOrigin = 'aiDrafted';
+type CardGroup = 'all' | 'week' | 'unknownCreated' | CardStage | CardReview | CardOrigin | RelationFilter;
 export type CardFilter = CardGroup | 'period';
 export interface CardDateRange { first: string; last: string }
 
@@ -103,6 +105,7 @@ export function buildCardReport(records: readonly ReportRecord[], scope: readonl
     const review = reviewed ? (reviewWindow.has(reviewed) ? 'recentReview' : 'stale')
       : reviewValue === undefined || reviewValue === null || reviewValue === '' ? 'noReview' : 'invalidReview';
     const groups = new Set<CardGroup>(['all', stage, review]);
+    if (note.frontmatter.tangrow_origin === 'ai') groups.add('aiDrafted');
     if (!creation.created) groups.add('unknownCreated');
     else if (week.has(creation.created)) groups.add('week');
     rows.set(path, {
@@ -135,7 +138,7 @@ export function buildCardReport(records: readonly ReportRecord[], scope: readonl
 
   const counts: CardReport['counts'] = {
     all: 0, week: 0, unknownCreated: 0, seed: 0, growing: 0, evergreen: 0, unset: 0, unknown: 0,
-    recentReview: 0, stale: 0, noReview: 0, invalidReview: 0, isolated: 0, inHub: 0, reasoned: 0,
+    recentReview: 0, stale: 0, noReview: 0, invalidReview: 0, aiDrafted: 0, isolated: 0, inHub: 0, reasoned: 0,
     sourced: 0, cited: 0, candidate: 0, unused: 0
   };
   const inScope = (link: CardRelationship): boolean => availablePath(link) && paths.has(link.path);

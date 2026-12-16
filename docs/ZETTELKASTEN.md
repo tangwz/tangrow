@@ -285,7 +285,7 @@ Journal 视图可显示“当日创建的速记／卡片／稿件”，但必须
 | `tangrow_external_id` | 外部代理写入时对应的消息标识，用于避免重复写入。 | 插件只保留，不赋予行为。 |
 | `tangrow_derivation` | 尚未完成的提炼操作凭据。 | 临时版本化状态，由 Tangrow 管理。成功收尾后清除。 |
 | `tangrow_derivation_id` | 产物所属提炼操作的身份。 | 与产物 ID 共同用于恢复，来源关系仍用来源链接。 |
-| `tangrow_origin` | 正文初稿由整理引擎起草。 `ai` | 用户确认已用自己的话改写后可在回顾中清除。 |
+| `tangrow_origin` | 正文初稿由整理引擎起草。 `ai` | 用户用自己的话改写后自行删除；Tangrow 不自动清除，也不按修改时间推断。 |
 | `tangrow_ai` | `false` 表示这篇笔记不发送正文给模型。 | 由用户手动设置。被排除的笔记即使被链接也只发送标题。 |
 <!-- tangrow:agent-property-table:end -->
 
