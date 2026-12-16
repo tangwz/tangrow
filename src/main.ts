@@ -45,11 +45,12 @@ import { EngineRuntime } from './engine/runtime';
 import { PROPOSAL_TTL_MS, proposalOpen, type EngineRuns } from './engine/runs';
 import { CHANGE_KIND_LABELS, ENGINE_REVIEW_VIEW_TYPE, TASK_LABELS, TangrowEngineReview } from './engine/review-view';
 import { REPORT_SECTION_LABELS } from './engine/run-report';
-import { changeSetSummary, runResult } from './chat-runs';
+import { changeSetSummary, editedLines, runResult } from './chat-runs';
 import { commandAction } from './ai-commands';
 import { createEchoTask, selectEchoContext } from './engine/tasks/dev-echo';
 import { createDistillCardsTask, DISTILL_CARDS_BUDGET, DISTILL_CARDS_VERSION } from './engine/tasks/distill-cards';
 import { createParaFileTask, PARA_FILE_BUDGET, PARA_FILE_VERSION } from './engine/tasks/para-file';
+import { focusHintBlock } from './engine/tasks/wiki-compile';
 import { dailyReviewContext, distillCardsContext, paraFileContext, periodicReviewContext, projectContext, taskReviewContext, TASK_REVIEW_NOTES, type DailyReviewInput, type ParaDestination, type ReviewPeriod, type ReviewTask } from './engine/context-rules';
 import { createPeriodicReviewTask, PERIODIC_REVIEW_BUDGETS, PERIODIC_REVIEW_VERSION } from './engine/tasks/periodic-review';
 import { createTaskReviewTask, TASK_REVIEW_BUDGET, TASK_REVIEW_VERSION } from './engine/tasks/task-review';
@@ -93,13 +94,14 @@ import { buildWorkbenchPara, hasProjectMetadataValue, projectMetadataOwner, read
   type WorkbenchProjectType } from './project-workbench-data';
 import { canonicalEntityNames, canonicalEntityNotes, reportStatusSource } from './report-metrics';
 import { writeReportStatus } from './report-editing';
-import { buildCardReport, buildWorkbenchCards, type CardFilter } from './card-report-data';
+import { buildCardReport, buildWorkbenchCards, materialReason, type CardFilter } from './card-report-data';
 import { readCardReviewQueue, type CardReviewQueue } from './card-review';
 import { readKnowledgeRecord, resolvePropertyLink } from './knowledge-index';
 import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from './markdown-links';
 import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, ReportResource, ReportSnapshot, ReportStatusChange } from './report-contract';
 import { addTranslations, translate, describeError, type TranslationValues } from './i18n';
-import { DEFAULT_WIKI_SUBFOLDER } from './wiki-path';
+import { DEFAULT_WIKI_SUBFOLDER, wikiFolderPath } from './wiki-path';
+import type { NotMaterial } from './chat-organize';
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type ConnectionEntry, type ConnectionState, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
@@ -113,9 +115,20 @@ export interface NoteFocus extends OrganizeFocus {
   project?: { path: string; name: string };
 }
 /** Narrows a distilling run to one section, or to a passage the user selected (with its section). */
-export interface OrganizeFocus { section?: string; focus?: string }
-export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null };
+export interface OrganizeFocus {
+  section?: string;
+  focus?: string;
+  /** A conversation answer: a hint of what to focus on, sent as its own block, never as material (docs/AI-WORKSPACE.md 4.5). */
+  hint?: string;
+  /** Notes the hint may carry text of (all the conversation sent); one now excluded stops the run before it sends. */
+  hintPaths?: () => readonly string[];
+  /** Wiki only: compile just these materials, chosen from an answer's evidence; the rest of the queue waits. */
+  scope?: readonly string[];
+}
+export type OrganizeOutcome = ({ state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null }) & { deferred?: number };
 
+/** How long after the last keystroke in a note the user still counts as typing. */
+const EDITING_QUIET_MS = 5_000;
 declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 /** Checked here directly, not through build-flags, so release builds can drop the local agent module entirely. */
 const LOCAL_AGENT_KIT = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true
@@ -273,11 +286,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     runRecord: (id) => {
       if (!this.dataLoaded) return null;
       const stored = this.engine.proposal(id);
-      const sets = this.engine.changeSets().filter((entry) => entry.proposalId === id).reverse().map(changeSetSummary);
+      const entries = this.engine.changeSets().filter((entry) => entry.proposalId === id).reverse();
+      const sets = entries.map(changeSetSummary);
       const created = stored ? Date.parse(stored.proposal.createdAt) : Number.NaN;
+      const edited = editedLines(stored, entries);
       return {
         open: !!stored && proposalOpen(stored), expired: !!stored && this.engine.expired(stored), pending: !!stored?.proposal.changes.length,
-        ...(Number.isFinite(created) ? { expiresAt: created + PROPOSAL_TTL_MS } : {}), sets
+        ...(Number.isFinite(created) ? { expiresAt: created + PROPOSAL_TTL_MS } : {}), sets, ...(edited.length ? { edited } : {})
       };
     },
     takeFollowUp: (id, path) => this.engine.takeFollowUp(id, path),
@@ -372,8 +387,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     settings: () => this.settings, exclusions: () => this.engineExclusions(), config: () => this.aiProviderConfig(TASK_TIERS['wiki-compile']),
     usageContext: (config) => ({ provider: isAgentConfig(config) ? config.agent : config.preset, tier: TASK_TIERS['wiki-compile'] }),
     service: (config) => this.serviceLabel(config), provider: (config) => this.providerFactory(config),
-    busy: () => this.chatInFlight, openReview: (id) => this.openEngineReview(id), refresh: () => this.notify()
+    busy: () => this.chatInFlight, editing: () => this.userEditing(), openReview: (id) => this.openEngineReview(id), refresh: () => this.notify()
   });
+  /** When a note last changed in an editor; a dialog that opens mid-run waits while the user is typing. */
+  private lastEditorChange = Number.NEGATIVE_INFINITY;
   private workflow: WorkflowRun | null = null;
   private workflowStarting = false;
   private workflowInterrupt?: Promise<void>;
@@ -481,7 +498,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.lastActivityEvent = null;
       refresh();
     }));
-    this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => this.recordEditingActivity(info)));
+    this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => { this.lastEditorChange = Date.now(); this.recordEditingActivity(info); }));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu: Menu, editor, info) => {
       const selection = editor.getSelection().trim();
       const add = (title: string, iconName: string, run: () => void): void => {
@@ -549,6 +566,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
       this.scanExternalProposals(file.path);
       this.chatSessions.renamed(oldPath, file.path);
+      void this.engine.renamed(oldPath, file.path).catch((error: unknown) => { if (this.alive) new Notice(this.error(error)); });
       refresh();
     }));
     this.registerMarkdownPostProcessor((element, context) => {
@@ -1241,11 +1259,22 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     if (this.chatInFlight) throw new Error('Another AI request is still running. Try again when it finishes.');
+    // Text of an excluded note must not go out through an answer that drew on it (docs/AI-WORKSPACE.md 4.4).
+    // Read as written now, unsaved editor text included: an opt-out typed but not saved counts (section 9).
+    const focusCheck = async (): Promise<void> => {
+      if (!options.hint) return;
+      if (!(await this.allowedAsWritten(options.hintPaths?.() ?? []))) throw new Error('A note this answer drew on is now excluded from AI, so the answer cannot be sent as a hint.');
+    };
+    await focusCheck();
     if (taskId === 'wiki-compile') {
       // The Wiki runs its own batch (queue, topic confirmation, several requests); the panel follows its steps.
-      const outcome = await this.wiki.run({ ...(options.signal ? { signal: options.signal } : {}), ...(options.onStep ? { onStep: options.onStep } : {}), openReview: false });
+      const outcome = await this.wiki.run({
+        ...(options.signal ? { signal: options.signal } : {}), ...(options.onStep ? { onStep: options.onStep } : {}), openReview: false,
+        ...(options.scope ? { scope: options.scope } : {}), ...(options.hint ? { focus: options.hint, focusCheck } : {})
+      });
       if (outcome.state === 'nothing') throw new Error('No materials are waiting for the Wiki.');
-      return outcome.state === 'proposal' && outcome.proposalId ? { state: 'proposal', proposalId: outcome.proposalId } : { state: outcome.state === 'empty' ? 'empty' : 'cancelled', proposalId: null };
+      const deferred = outcome.deferred ? { deferred: outcome.deferred } : {};
+      return outcome.state === 'proposal' && outcome.proposalId ? { state: 'proposal', proposalId: outcome.proposalId, ...deferred } : { state: outcome.state === 'empty' ? 'empty' : 'cancelled', proposalId: null, ...deferred };
     }
     const tier = TASK_TIERS[taskId];
     const config = this.aiProviderConfig(tier);
@@ -1262,8 +1291,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       selection = await confirmContext({
         select: (omit) => run.select({ loader: new ContextLoader(this.engineHost), index: this.knowledge.ready(), exclusions: this.engineExclusions(), omit }),
         preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(options.signal),
-        trusted: this.settings.engineTrustedRuns,
-        previewed: this.settings.enginePreviewedTasks.includes(taskId),
+        // A run from a conversation answer always shows the full preview: the scope dialog names no service.
+        trusted: this.settings.engineTrustedRuns && !options.hint,
+        previewed: this.settings.enginePreviewedTasks.includes(taskId) && !options.hint,
         markPreviewed: () => this.markTaskPreviewed(taskId)
       });
     } catch (error) {
@@ -1286,6 +1316,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       throw error;
     }
     if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
+    // Before the checks below, so nothing changes between this read and the send.
+    await focusCheck();
+    if (!this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
     // The preview may have stayed open while AI features were turned off; exclusions are rechecked by the last select.
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     // A conversation may have started in another window while the preview was open: one foreground request at a time.
@@ -1504,6 +1537,34 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       .sort((a, b) => b.stat.mtime - a.stat.mtime).slice(0, limit)
       .map((file) => ({ path: file.path, name: file.basename }));
   }
+  /**
+   * Why a note is not Wiki material, or null when it is (docs/AI-WORKSPACE.md 4.5, 6.1): topic pages and other files
+   * in the Wiki folder, hubs and cards never are; neither are notes excluded from AI. Local only, no model.
+   */
+  wikiMaterialCheck(path: string): NotMaterial | null {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile) || file.extension !== 'md') return 'missing';
+    if (!this.aiAllowed()(path)) return 'excluded';
+    const fields = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    const kind = fields?.tangrow_kind;
+    if (kind === 'wiki' || inFolder(path, wikiFolderPath(safeFolder(this.settings.resourcesFolder), this.settings.wikiFolder))) return 'wiki';
+    if (kind === 'hub') return 'hub';
+    if (kind === 'card') return 'card';
+    const index = this.knowledge.ready();
+    const snapshot = index.get(path);
+    return materialReason({ path, frontmatter: snapshot?.fields ?? fields ?? undefined, tags: [...snapshot?.tags ?? []], knowledge: snapshot?.record }, this.settings, index.ready) ? null : 'other';
+  }
+  /** Wiki materials matching the query, for choosing what to compile when an answer rests on none. */
+  searchWikiMaterials(query: string, limit = 8): Array<{ path: string; name: string }> {
+    const needle = query.trim().toLowerCase();
+    const found: Array<{ path: string; name: string }> = [];
+    for (const file of [...this.app.vault.getMarkdownFiles()].sort((a, b) => b.stat.mtime - a.stat.mtime)) {
+      if (found.length >= limit) break;
+      if (needle && !file.path.toLowerCase().includes(needle)) continue;
+      if (this.wikiMaterialCheck(file.path) === null) found.push({ path: file.path, name: file.basename });
+    }
+    return found;
+  }
   /** A capture that an organizing task may still work on, or an error naming why not. */
   private async readCaptureFields(path: string, filing: boolean): Promise<Record<string, unknown>> {
     const content = await this.engineHost.read(path);
@@ -1575,7 +1636,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return {
       select: (deps) => distillCardsContext({
         taskVersion: DISTILL_CARDS_VERSION, path: file.path, cardFolder,
-        ...(focus.section ? { section: focus.section } : {}), ...(passage ? { focus: passage } : {})
+        ...(focus.section ? { section: focus.section } : {}), ...(passage ? { focus: passage } : {}),
+        // A note the answer drew on that the user left out of the preview takes the answer (the hint) with it.
+        ...(focus.hint ? { hint: focusHintBlock(focus.hint, this.settings.language), hintSources: focus.hintPaths?.() ?? [] } : {})
       }, { ...deps, budget: DISTILL_CARDS_BUDGET }),
       task: (common) => createDistillCardsTask({ ...common, source: file.path, cardFolder }) as TaskSpec
     };
@@ -2068,6 +2131,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (win.document.visibilityState === 'visible') this.access.onResume('foreground');
     });
   }
+  /** Typing now: a note changed in an editor within the last few seconds, or an editor or text field has focus. */
+  private userEditing(): boolean {
+    if (Date.now() - this.lastEditorChange < EDITING_QUIET_MS) return true;
+    const doc = typeof activeDocument === 'undefined' ? (typeof document === 'undefined' ? null : document) : activeDocument;
+    const focused = doc?.activeElement as HTMLElement | null | undefined;
+    return !!focused?.closest?.('.cm-editor, textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), [contenteditable="true"]');
+  }
+
   private recordEditingActivity(info: unknown): void {
     if (!this.alive || !this.settings.trackEditingActivity || !this.access.canUse() || !(info instanceof MarkdownView) || !info.file) { this.lastActivityEvent = null; return; }
     const doc = info.containerEl.ownerDocument;

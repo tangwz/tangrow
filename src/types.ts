@@ -282,6 +282,10 @@ export interface SidebarHost {
   resolveChatLink(link: string, from: string): string | null;
   /** Opens a note at a piece of evidence; false when the quote is no longer in the note. */
   revealChatQuote(path: string, quote: string, section: string | null): Promise<boolean>;
+  /** Why a note is not Wiki material; null when it is (docs/AI-WORKSPACE.md 4.5). */
+  wikiMaterialCheck?(path: string): import('./chat-organize').NotMaterial | null;
+  /** Wiki materials matching a query, for choosing one when an answer rests on none. */
+  searchWikiMaterials?(query: string, limit?: number): Array<{ path: string; name: string }>;
   /** Notes that may be added to a conversation, by name or path. */
   searchNotes(query: string, limit?: number): Array<{ path: string; name: string }>;
   /**

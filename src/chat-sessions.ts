@@ -5,7 +5,7 @@
 
 import { Conversation, movePath, type ChatTurn } from './chat-conversation';
 import { CHAT_RECORD_VERSION, type ChatAnchor, type ChatRecord, type ChatStore, type StoredTurn } from './chat-store';
-import { nextOutcome, sameOutcome, storedRun, type ChatRun, type RunRecordView, type RunResult, type RunTextLabels } from './chat-runs';
+import { nextOutcome, sameOutcome, storedRun, withEdits, type ChatRun, type RunRecordView, type RunResult, type RunTextLabels } from './chat-runs';
 import { digest, headingAt, MAX_QUOTE_CHARS, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
 import { isEffortLevel, type ModelChoice } from './engine/providers/models';
 
@@ -147,7 +147,7 @@ export interface ChatSessionsDeps {
   t(source: string, values?: Record<string, string | number>): string;
   describeError(error: unknown): string;
   /** Runs an organizing task for the panel (src/main.ts organize): preview, model, proposal; nothing is written. */
-  organize?(task: string, path: string | null, options: RunOptions): Promise<{ state: 'proposal' | 'empty' | 'cancelled'; proposalId: string | null }>;
+  organize?(task: string, path: string | null, options: RunOptions): Promise<{ state: 'proposal' | 'empty' | 'cancelled'; proposalId: string | null; deferred?: number }>;
   /** What a run's proposal shows and which notes it sent, read once the run ends. */
   runResult?(proposalId: string): { result: RunResult; sent: string[] } | null;
   /** The proposal's state in the run records now; null when the records cannot be read. */
@@ -163,7 +163,18 @@ export interface ChatSessionsDeps {
 /** Progress of an organizing run, as `organize` reports it. */
 export type RunStep = { step: 'context'; notes: number; tokens: number; items?: number } | { step: 'generating'; service: string } | { step: 'waiting' };
 
-export interface RunOptions { focus?: string; section?: string; signal: AbortSignal; onStep(step: RunStep): void }
+export interface RunOptions {
+  focus?: string;
+  section?: string;
+  /** An answer as a hint of what to focus on (docs/AI-WORKSPACE.md 4.5). */
+  hint?: string;
+  /** Notes the hint may carry text of: every note the conversation sent, checked again before the hint goes out. */
+  hintPaths?: () => readonly string[];
+  /** Wiki: only these materials. */
+  scope?: readonly string[];
+  signal: AbortSignal;
+  onStep(step: RunStep): void;
+}
 
 /** What the panel asks to run, and how an empty conversation is named after it (docs/AI-WORKSPACE.md 3.6). */
 export interface RunSpec {
@@ -179,6 +190,18 @@ export interface RunSpec {
   anchor?: ChatAnchor | null;
   capture?: string;
   followUpOf?: string;
+  /** Started from this turn's answer: its text goes along as a hint, never as material (docs/AI-WORKSPACE.md 4.5). */
+  fromTurn?: number;
+  hint?: string;
+  /** Wiki materials chosen from the answer's evidence, and the evidence left out (with reasons). */
+  scope?: string[];
+  excluded?: Array<{ path: string; reason: string }>;
+  /**
+   * Asks to send more than the conversation already sent (docs/AI-WORKSPACE.md 4.1). False: nothing is sent and the
+   * run ends as cancelled; the conversation goes on.
+   */
+  /** Asks before sending more; the run's stop signal closes the question (nothing is sent). */
+  consent?(signal: AbortSignal): Promise<boolean>;
 }
 
 /** Why conversations may not be kept: the saved ones could not be read, or the latest change could not be saved. */
@@ -408,8 +431,9 @@ export class ChatSessions {
         await this.resolvePassages(session);
         if (turn.controller.signal.aborted) return turn;
       }
+      const sources = [...session.sources];
       const outcome = await this.deps.askChat({
-        question, sources: [...session.sources], history, firstTurn: !history.length, choice: session.choice(),
+        question, sources, history, firstTurn: !history.length, choice: session.choice(),
         approval: session.approval, earlierPaths: session.sentPaths(), currentEarlierPaths: () => session.sentPaths(), currentSources: () => session.sources,
         signal: turn.controller.signal,
         onGenerating: () => {
@@ -432,6 +456,9 @@ export class ChatSessions {
         turn.state = 'answered';
         turn.answer = outcome.answer;
         turn.sent = outcome.sent;
+        const passages = sources.flatMap((source) => source.focus !== undefined && outcome.sent.some((sent) => sent.path === source.path && sent.passage)
+          ? [{ path: source.path, focus: source.focus, ...(source.section ? { section: source.section } : {}) }] : []);
+        if (passages.length) turn.passages = passages;
         if (outcome.usage) turn.usage = outcome.usage;
         // Notes moved while the reply was generating are followed, as for earlier turns.
         session.catchUp(turn, moves);
@@ -502,7 +529,8 @@ export class ChatSessions {
     const now = this.now();
     const run: ChatRun = {
       id: (session.runs.at(-1)?.id ?? 0) + 1, task: spec.task, path: spec.path, name: spec.name, state: 'context', started: now, controller: new AbortController(),
-      ...(spec.focus ? { focus: spec.focus } : {}), ...(spec.focus?.focus !== undefined ? { passage: true as const } : {}), ...(spec.capture ? { capture: spec.capture } : {}), ...(spec.followUpOf ? { followUpOf: spec.followUpOf } : {})
+      ...(spec.focus ? { focus: spec.focus } : {}), ...(spec.focus?.focus !== undefined ? { passage: true as const } : {}), ...(spec.capture ? { capture: spec.capture } : {}), ...(spec.followUpOf ? { followUpOf: spec.followUpOf } : {}),
+      ...(spec.fromTurn !== undefined ? { fromTurn: spec.fromTurn } : {}), ...(spec.scope ? { scope: [...spec.scope] } : {}), ...(spec.excluded?.length ? { excluded: spec.excluded.map((entry) => ({ ...entry })) } : {})
     };
     const named = !session.turns.length && !session.runs.length && session.title === null && !session.titleEdited;
     if (named) {
@@ -516,10 +544,17 @@ export class ChatSessions {
     this.running = { session, run };
     this.save(session);
     this.notify();
-    const moves = session.moveCount;
+    let moves = session.moveCount;
     try {
-      const outcome = await organize(spec.task, spec.path, {
+      // Nothing goes out until the user agrees to the wider scope; declining leaves the conversation as it was.
+      const agreed = spec.consent ? await spec.consent(run.controller.signal) : true;
+      // A note or folder renamed while the question was open: the run followed it (`Conversation.rename`), so the
+      // action goes to the notes the user chose where they are now, and later moves count from here.
+      moves = session.moveCount;
+      const outcome = !agreed || run.controller.signal.aborted ? { state: 'cancelled' as const, proposalId: null } : await organize(spec.task, run.path, {
         ...spec.focus,
+        // The answer may carry text of any note this conversation sent; each is checked again before the hint goes out.
+        ...(spec.hint ? { hint: spec.hint, hintPaths: () => session.sentPaths() } : {}), ...(run.scope ? { scope: run.scope } : {}),
         signal: run.controller.signal,
         onStep: (step) => {
           if (step.step === 'context') {
@@ -542,6 +577,7 @@ export class ChatSessions {
         }
       });
       run.ended = this.now();
+      if (!run.controller.signal.aborted && 'deferred' in outcome && outcome.deferred) run.deferred = outcome.deferred;
       if (run.controller.signal.aborted) run.state = 'stopped';
       else if (outcome.state === 'proposal' && outcome.proposalId) {
         run.state = 'proposal';
@@ -586,8 +622,11 @@ export class ChatSessions {
     if (!run.proposalId || run.state !== 'proposal') return false;
     const view = this.deps.runRecord?.(run.proposalId);
     if (!view) return false;
+    // Items edited in the full review read as edited here, wherever they were applied (docs/AI-WORKSPACE.md 4.5).
+    const edited = run.result ? withEdits(run.result, view.edited) : null;
+    if (edited) run.result = edited;
     const next = nextOutcome(run.outcome, view, this.now());
-    if (sameOutcome(run.outcome, next)) return false;
+    if (sameOutcome(run.outcome, next)) return !!edited;
     run.outcome = next;
     return true;
   }

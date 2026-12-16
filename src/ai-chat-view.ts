@@ -21,6 +21,13 @@ export interface ChatViewDeps {
   /** Blocks whose evidence list is open, by `turn:block:letter`; kept across re-renders. */
   open: Set<string>;
   rerender(): void;
+  /**
+   * The two fixed actions under an answer (docs/AI-WORKSPACE.md 4.5), never suggested by the model. Absent where they
+   * do not apply; `disabled` while another request runs or the conversation can no longer continue.
+   */
+  organize?: { run(action: 'wiki-compile' | 'distill-cards'): void; disabled: boolean };
+  /** Draws below the answer's actions (what an action could not work on, and how to go on). */
+  after?(block: HTMLElement): void;
 }
 
 function seconds(ms: number): string { return `${Math.max(0, Math.round(ms / 1000))}s`; }
@@ -145,4 +152,10 @@ export function renderChatTurn(feed: HTMLElement, turn: ChatTurn, deps: ChatView
   }
   const actions = block.createDiv({ cls: 'tangrow-ai-proposal-actions' });
   ui.button(actions, 'Copy as Markdown', () => deps.copy(answerMarkdown(answer, t('Evidence'), resolve)), { level: 'text', icon: 'copy' });
+  if (deps.organize) {
+    const organize = deps.organize;
+    ui.button(actions, 'Compile into the Wiki', () => organize.run('wiki-compile'), { level: 'text', icon: 'book-open', disabled: organize.disabled });
+    ui.button(actions, 'Distill into cards', () => organize.run('distill-cards'), { level: 'text', icon: 'layers', disabled: organize.disabled });
+  }
+  deps.after?.(block);
 }

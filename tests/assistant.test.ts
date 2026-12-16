@@ -1171,7 +1171,8 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
   const calls: unknown[][] = [];
   let undoSkipped: string[] = [];
   /** Change sets made from proposals, as the run records keep them. */
-  const sets: Array<{ device: string; proposalId: string; record: { id: string; state: 'applied' | 'undone'; items: Record<string, { status: 'done' | 'paused'; undo?: 'done' | 'skipped' }> } }> = [];
+  const sets: Array<{ device: string; proposalId: string; record: { id: string; state: 'applied' | 'undone'; changes: Array<{ id: string }>; items: Record<string, { status: 'done' | 'paused'; undo?: 'done' | 'skipped' }> } }> = [];
+  const checked = new Map<string, Set<string>>();
   const hints = options.hints;
   let organizeImpl = async (_task: string, _path: string, options: { signal?: AbortSignal; onStep?: (step: unknown) => void }): Promise<{ state: string; proposalId: string | null }> => {
     options.onStep?.({ step: 'context', notes: 3, tokens: 3100 });
@@ -1232,7 +1233,9 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
       expired: () => false,
       apply: async (id: string, selected: Set<string>) => {
         calls.push(['apply', id, [...selected].sort()]);
-        const record = { id: `cs${sets.length + 1}`, state: 'applied' as const, items: Object.fromEntries([...selected].map((change) => [change, { status: 'done' as const }])) };
+        checked.delete(id);
+        const changes = stored?.proposal.id === id ? stored.proposal.changes.filter((change) => selected.has(change.id)) : [];
+        const record = { id: `cs${sets.length + 1}`, state: 'applied' as const, changes, items: Object.fromEntries([...selected].map((change) => [change, { status: 'done' as const }])) };
         sets.push({ device: 'here', proposalId: id, record });
         if (stored?.proposal.id === id) {
           const left = stored.proposal.changes.filter((change) => !selected.has(change.id));
@@ -1251,7 +1254,11 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
         return { undone: ['task'], skipped: undoSkipped };
       },
       dismiss: async (id: string) => { calls.push(['dismiss', id]); if (stored?.proposal.id === id) stored = undefined; },
-      takeFollowUp: async (_id: string, _path: string) => null
+      takeFollowUp: async (_id: string, _path: string) => null,
+      // Checked items are shared with the review (docs/AI-WORKSPACE.md 4.5), as the runtime keeps them.
+      checkedItems: (id: string) => checked.get(id),
+      check: (id: string, selected: ReadonlySet<string>) => { checked.set(id, new Set(selected)); },
+      whenIdle: async () => undefined
     }
   };
   chatSessions = new ChatSessions({
@@ -1362,6 +1369,7 @@ test('a suggested run shows its steps and the proposal inline, applies the check
   assert.ok(shown.includes('Read 3 notes · about 3.1k tokens'));
   assert.ok(shown.some((text) => /^Done · \d+s$/u.test(text)), shown.join(' | '));
   assert.ok(shown.includes('Create 0 · modify 2'));
+  assert.equal(byLabel(root, 'Compile into the Wiki'), undefined, 'a run block has no answer actions');
   const boxes = root.querySelectorAll('input').filter((box) => box.getAttribute('aria-label') !== 'Search conversations');
   assert.deepEqual(boxes.map((box) => [box.getAttribute('aria-label'), box.checked]), [['Add task · Garden', true], ['Mark processed · Idea', false]]);
   // Every control has an accessible name.
@@ -1373,7 +1381,7 @@ test('a suggested run shows its steps and the proposal inline, applies the check
   assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']]);
   assert.ok(texts(root).includes('Applied 2'));
   assert.ok(texts(root).includes('Garden') && texts(root).includes('It is a garden task.'), 'what was proposed stays readable after it is applied');
-  byLabel(root, 'Undo')!.dispatchEvent(new Event('click'));
+  byLabel(root, 'Undo this apply')!.dispatchEvent(new Event('click'));
   await flush();
   assert.deepEqual(calls.at(-1), ['undo', 'cs1']);
   assert.ok(texts(root).includes('Undone. The notes are back as they were.'));
@@ -1388,7 +1396,7 @@ test('an inline undo that leaves edited items alone says so instead of claiming 
   await flush();
   byLabel(root, 'Apply checked')!.dispatchEvent(new Event('click'));
   await flush();
-  byLabel(root, 'Undo')!.dispatchEvent(new Event('click'));
+  byLabel(root, 'Undo this apply')!.dispatchEvent(new Event('click'));
   await flush();
   assert.ok(texts(root).includes('Undone, except 1 edited after writing (left as they are).'), texts(root).join(' | '));
   assert.ok(!texts(root).includes('Undone. The notes are back as they were.'));
@@ -3083,7 +3091,7 @@ test('a run joins its conversation, follows apply and dismiss from the review, a
     again.panel.refresh();
     assert.ok(texts(again.root).includes('The rest was dismissed.'));
     assert.ok(!byLabel(again.root, 'Apply checked'));
-    assert.ok(byLabel(again.root, 'Undo'), 'the applied part can still be undone');
+    assert.ok(byLabel(again.root, 'Undo this apply'), 'the applied part can still be undone');
   } finally { again.panel.destroy(); restarted.host.chatSessions.dispose(); }
 });
 
@@ -3179,20 +3187,29 @@ test('a /file run stays in the conversation it was typed in, and a run result ne
   panel.destroy();
 });
 
-test('each window applies the items checked in it, and a note moved during a run is tracked where it went', async () => {
+test('both windows share the items checked in a proposal (docs/AI-WORKSPACE.md 4.5), and a note moved during a run is tracked where it went', async () => {
   const { host, calls, setOrganize } = panelHost();
   const one = mountPanel(host);
   await click(one.root, 'File this capture · Idea');
   await flush();
   const two = mountPanel(host);
-  // The second window opens the same conversation; checking an item there leaves the first window's choice alone.
+  // The second window opens the same conversation; an item checked there is checked in the first window and the review.
   titleButton(two.root).dispatchEvent(new Event('click'));
   sessionRows(two.root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent === 'PARA filing · Idea')!.dispatchEvent(new Event('click'));
   await flush();
-  const box = two.root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Mark processed · Idea')!;
+  const input = (root: Element, label: string) => root.querySelectorAll('input').find((entry) => entry.getAttribute('aria-label') === label)!;
+  const box = input(two.root, 'Mark processed · Idea');
   box.checked = true;
   box.dispatchEvent(new Event('change'));
-  await click(one.root, 'Apply checked');
+  one.panel.refresh();
+  assert.equal(input(one.root, 'Mark processed · Idea').checked, true, 'checked in the other window too');
+  // Unchecked again in the first window: the second follows.
+  const back = input(one.root, 'Mark processed · Idea');
+  back.checked = false;
+  back.dispatchEvent(new Event('change'));
+  two.panel.refresh();
+  assert.equal(input(two.root, 'Mark processed · Idea').checked, false);
+  await click(two.root, 'Apply checked');
   await flush();
   assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['task']]);
   one.panel.destroy(); two.panel.destroy();
@@ -3641,6 +3658,30 @@ test('a new conversation whose default connection needs attention names it and s
   } finally { panel.destroy(); }
 });
 
+test('answers carry the two fixed organizing actions; an answer that rests on no material offers to pick one and sends nothing (docs/AI-WORKSPACE.md 4.5)', async () => {
+  const { host, calls, setAsk } = panelHost();
+  // The evidence is a card: not Wiki material, and already a card, so neither action has an object.
+  (host as unknown as { wikiMaterialCheck(path: string): string | null }).wikiMaterialCheck = (path) => path.startsWith('Cards/') ? 'card' : null;
+  setAsk(async () => ({
+    state: 'answered', sent: [{ letter: 'A', path: 'Cards/Load.md', title: 'Load', passage: false }], approval: null, sourceTokens: 10,
+    answer: { title: null, dropped: 0, blocks: [{ text: 'Retries add load.', evidence: [{ source: 'S1', letter: 'A', path: 'Cards/Load.md', title: 'Load', quote: 'load', section: null }] }] }
+  }));
+  const { root, panel } = mountPanel(host);
+  await ask(root, 'Why?');
+  await click(root, 'Compile into the Wiki');
+  assert.ok(texts(root).includes('This answer rests on no Wiki material. Pick a material to compile; nothing else is added.'));
+  assert.ok(texts(root).includes('Not material: Load (card)'));
+  assert.ok(byLabel(root, 'Pick a material…'));
+  await click(root, 'Distill into cards');
+  assert.ok(texts(root).includes('This answer has no source to trace back to. Save the text as a capture with /file first, then distill it.'));
+  assert.equal(calls.some((call) => call[0] === 'organize'), false, 'nothing was sent');
+  // One answer, one pair of actions.
+  assert.equal(root.querySelectorAll('button').filter((button) => button.getAttribute('aria-label') === 'Compile into the Wiki').length, 1);
+  await click(root, 'Write /file');
+  assert.equal(root.querySelectorAll('textarea')[0]!.value.startsWith('/file'), true);
+  panel.destroy();
+});
+
 test('a conversation asks with its own working model while the default connection that organizing uses needs a key', async () => {
   // The default API service has no key (aiReady is false); the conversation was on Kimi, which has one.
   const { host, calls } = panelHost();
@@ -3662,6 +3703,42 @@ test('a conversation asks with its own working model while the default connectio
     assert.ok(!calls.some((call) => call[0] === 'organize'), 'no task starts');
   } finally { panel.destroy(); }
 });
+
+test('typing in a note counts as editing for a few seconds, so a Wiki dialog that comes up mid-run waits', async () => {
+  const { plugin, app } = await loaded();
+  const editing = () => (plugin as unknown as { userEditing(): boolean }).userEditing();
+  assert.equal(editing(), false);
+  app.workspace.trigger('editor-change', {}, null);
+  assert.equal(editing(), true);
+  Object.assign(plugin, { lastEditorChange: Date.now() - 6_000 });
+  assert.equal(editing(), false, 'a few seconds after the last keystroke the dialog may open again');
+});
+
+for (const task of ['distill-cards', 'wiki-compile'] as const) {
+  test(`${task} from an answer: a cited note opted out only in its unsaved editor buffer stops the hint before it is sent`, async (t) => {
+    const { plugin, app } = await loaded();
+    plugin.settings.language = 'en';
+    await plugin.setAiKey('test-chat-key');
+    await plugin.updateAiSettings({ aiEnabled: true });
+    t.mock.method(plugin.access, 'canUse', () => true);
+    const material = app.vault.seedFile(`${plugin.settings.resourcesFolder}/A.md`, '# A\n\nFixed intervals line up retries.\n');
+    const other = app.vault.seedFile('Notes/B.md', '# B\n\nJitter lowered the peak.\n');
+    let calls = 0;
+    plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => { calls++; throw new Error('sent to the provider'); } });
+    // While the send preview is open, B gets `tangrow_ai: false` typed in its editor; it is not saved, so the
+    // metadata cache still allows it.
+    t.mock.method(harness.SendPreviewModal.prototype, 'ask', async () => {
+      const view = new harness.MarkdownView();
+      view.file = other;
+      view.editor.setValue('---\ntangrow_ai: false\n---\n# B\n\nJitter lowered the peak.\n');
+      app.workspace.rootLeaves.push({ view });
+      return { send: true, omit: new Set<string>() };
+    });
+    const options = { hint: 'B says jitter lowered the peak.', hintPaths: () => [material.path, other.path], ...(task === 'wiki-compile' ? { scope: [material.path] } : {}) };
+    await assert.rejects(plugin.organize(task, task === 'wiki-compile' ? null : material.path, options), /drew on is now excluded from AI/u);
+    assert.equal(calls, 0, 'neither the answer nor anything else reached the provider');
+  });
+}
 
 test('an earlier source opted out in its unsaved editor buffer locks the conversation before its history is resent', async (t) => {
   const { plugin, app } = await loaded();

@@ -66,10 +66,12 @@ function wikiFixture() {
   const vault = new WikiVault();
   const settings = { ...SETTINGS };
   let persisted: ReturnType<EngineRuntime['toJSON']> | undefined;
+  // After a simulated crash nothing more reaches plugin data, as if Obsidian had closed at that moment.
+  let frozen = false;
   let ids = 0;
   const id = () => `id-${++ids}`;
   const makeEngine = () => new EngineRuntime({
-    host: vault, persist: async () => { persisted = engine.toJSON(); },
+    host: vault, persist: async () => { if (!frozen) persisted = engine.toJSON(); },
     canUse: () => true, device: () => 'device', now: () => Date.parse(NOW), id, locale: () => 'en', notify: () => {}
   });
   let engine = makeEngine();
@@ -92,7 +94,8 @@ function wikiFixture() {
   return {
     vault, load, settings,
     get engine() { return engine; },
-    restart() { assert.ok(persisted); engine = makeEngine(); engine.load(persisted); },
+    restart() { assert.ok(persisted); frozen = false; engine = makeEngine(); engine.load(persisted); vault.saveRecord = (record) => engine.saveRecord(record); },
+    freeze() { frozen = true; },
     addMaterial(path: string, fields: Record<string, unknown> = { tangrow_kind: 'literature' }): void {
       vault.files.set(path, vault.serialize(fields, `Evidence in ${path}.\n`));
     },
@@ -647,4 +650,243 @@ test('the Wiki count reads a note again only after it changes, and counts the sa
   notes.forget();
   await count();
   assert.equal(reads.length, first * 2 + 1);
+});
+
+// docs/AI-WORKSPACE.md 4.5, acceptance 11 and 12: compiling the materials an answer rests on, from the conversation.
+
+const A = 'Resources/固定间隔压测.md';
+const B = 'Resources/随机退避压测.md';
+const E = 'Resources/排队素材.md';
+const HINT = '随机退避降低了峰值，但没统计重试总量。';
+
+test('acceptance 11: a scoped compile sends only the chosen materials, the answer only as a hint, and leaves the queue as it was', async () => {
+  const fixture = wikiFixture();
+  for (const path of [A, B, E]) fixture.addMaterial(path);
+  const before = fixture.engine.wikiState();
+  const previews: string[][] = [];
+
+  // Declining the send preview sends nothing at all.
+  const declined = scriptedProvider();
+  const cancelled = await fixture.run(declined.provider, { scope: [A, B], focus: HINT, preview: async (preview) => { previews.push(preview.notes.map((note) => note.path)); return { send: false }; } });
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(declined.calls, 0);
+
+  const provider = scriptedProvider(
+    (data) => {
+      assert.ok(data.includes(`Evidence in ${A}`) && data.includes(`Evidence in ${B}`));
+      assert.equal(data.includes(E), false, 'E waits in the queue and is never sent');
+      assert.equal(data.includes(HINT), false, 'classification does not get the answer');
+      return { topics: [classifier([A, B], { newTitle: '重试策略' }), classifier([B], { newTitle: '退避' })] };
+    },
+    (data, request) => {
+      assert.ok(data.includes(HINT), 'the compile request carries the answer as a hint');
+      assert.match(data, /id="focus-hint"/u);
+      assert.match(request.system, /focus-hint.*not evidence/u);
+      assert.equal(data.includes(E), false);
+      return compiled([A, B], '随机退避降低峰值');
+    },
+    (data) => { assert.equal(data.includes(E), false); return compiled([B], '退避的效果'); }
+  );
+  const result = await fixture.run(provider.provider, { scope: [A, B], focus: HINT, preview: async (preview) => { previews.push(preview.notes.map((note) => note.path)); return { send: true, omit: new Set() }; } });
+  assert.equal(result.status, 'ready');
+  assert.equal(provider.calls, 3);
+  for (const paths of previews) assert.equal(paths.includes(E), false, 'no preview lists E');
+  // The compiled claims cite only the materials, never the answer.
+  for (const change of result.proposal!.proposal.changes) assert.equal(JSON.stringify(change).includes(HINT), false);
+  // The queue's rotation is untouched; E is still waiting to be classified.
+  const after = fixture.engine.wikiState();
+  assert.deepEqual([after.classificationCursor, after.compileCursor, after.preferClassification], [before.classificationCursor, before.compileCursor, before.preferClassification]);
+  assert.ok((await fixture.load()).queue.unclassified.some(({ path }) => path === E));
+
+  // Usage of every request is under manual organizing.
+  const kinds = fixture.engine.usageSummary().byKind.map((group) => group.key);
+  assert.deepEqual(kinds, ['manual']);
+});
+
+test('a scope over one batch compiles the first 10 and says how many wait; asking again after applying compiles the rest', async () => {
+  const fixture = wikiFixture();
+  const chosen = Array.from({ length: 12 }, (_, index) => `Resources/素材${String(index + 1).padStart(2, '0')}.md`);
+  for (const path of chosen) fixture.addMaterial(path);
+  const first = chosen.slice(0, 10);
+  const rest = chosen.slice(10);
+  const sentIn = (data: string) => chosen.filter((path) => data.includes(`Evidence in ${path}`));
+  const once = scriptedProvider(
+    (data) => { assert.deepEqual(sentIn(data), first, 'the first batch is the first 10 in the order chosen'); return { topics: [classifier(first, { newTitle: '重试策略' })] }; },
+    () => compiled(first, '前十份')
+  );
+  const result = await fixture.run(once.provider, { scope: chosen });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.deferred, 2, 'the other 2 are said to wait, not dropped');
+  await applyAll(fixture.engine, result.proposal);
+
+  const again = scriptedProvider(
+    (data) => { assert.deepEqual(sentIn(data), rest, 'asking again goes on with the 2 left, not the same 10'); return { topics: [classifier(rest, { newTitle: '退避' })] }; },
+    () => compiled(rest, '其余两份')
+  );
+  const next = await fixture.run(again.provider, { scope: chosen });
+  assert.equal(next.status, 'ready');
+  assert.equal(next.deferred, undefined);
+  assert.equal(again.calls, 2);
+  await applyAll(fixture.engine, next.proposal);
+  // Everything chosen is compiled now: asking a third time sends nothing.
+  const none = scriptedProvider();
+  assert.equal((await fixture.run(none.provider, { scope: chosen })).status, 'empty');
+  assert.equal(none.calls, 0);
+});
+
+test('a new Wiki page renamed after applying (F2, links elsewhere updated by Obsidian) is still undone: a rename is not an edit', async () => {
+  const fixture = wikiFixture();
+  fixture.addMaterial(A);
+  const provider = scriptedProvider(
+    () => ({ topics: [classifier([A], { newTitle: '重试策略' })] }),
+    () => compiled([A], '固定间隔')
+  );
+  const result = await fixture.run(provider.provider, { scope: [A] });
+  const changeSetId = await applyAll(fixture.engine, result.proposal);
+  const page = result.proposal!.proposal.changes[0]!.target;
+  const written = fixture.vault.files.get(page)!;
+  // The user renames the page; Obsidian moves the file and rewrites the link in a note that points to it.
+  const renamed = `${page.slice(0, page.lastIndexOf('/'))}/重试策略（改名）.md`;
+  fixture.vault.files.delete(page);
+  fixture.vault.files.set(renamed, written);
+  fixture.vault.files.set('Notes/Index.md', '[[重试策略（改名）]]\n');
+  await fixture.engine.renamed(page, renamed);
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.deepEqual(undo.skipped, [], 'nothing is reported as edited');
+  assert.equal(undo.undone.length, 1);
+  assert.equal(fixture.vault.exists(renamed), false, 'the renamed page goes to the trash');
+  assert.equal(fixture.vault.files.get('Notes/Index.md'), '[[重试策略（改名）]]\n', 'the user\'s own note is left alone');
+});
+
+test('a page whose folder is renamed after applying is undone where it is now; one edited after the rename is still kept', async () => {
+  const fixture = wikiFixture();
+  fixture.addMaterial(A);
+  const provider = scriptedProvider(
+    () => ({ topics: [classifier([A], { newTitle: '重试策略' })] }),
+    () => compiled([A], '固定间隔')
+  );
+  const result = await fixture.run(provider.provider, { scope: [A] });
+  const changeSetId = await applyAll(fixture.engine, result.proposal);
+  const page = result.proposal!.proposal.changes[0]!.target;
+  const folder = page.slice(0, page.lastIndexOf('/'));
+  const moved = `Archive/Wiki${page.slice(folder.length)}`;
+  fixture.vault.files.set(moved, `${fixture.vault.files.get(page)!}My own line.\n`);
+  fixture.vault.files.delete(page);
+  await fixture.engine.renamed(folder, 'Archive/Wiki');
+  assert.equal(fixture.engine.changeSet(changeSetId)!.record.changes[0]!.target, moved);
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.equal(undo.skipped.length, 1, 'an edit is still protected');
+  assert.ok(fixture.vault.exists(moved));
+});
+
+test('a chosen material the user leaves out of the preview takes the answer hint with it', async () => {
+  const fixture = wikiFixture();
+  for (const path of [A, B]) fixture.addMaterial(path);
+  const provider = scriptedProvider(
+    (data) => {
+      assert.equal(data.includes(`Evidence in ${B}`), false, 'B was unchecked');
+      return { topics: [classifier([A], { newTitle: '重试策略' })] };
+    },
+    (data) => {
+      assert.equal(data.includes(HINT), false, 'the answer may repeat B, so it does not go along');
+      assert.equal(data.includes('focus-hint'), false);
+      return compiled([A], '固定间隔');
+    }
+  );
+  let first = true;
+  const result = await fixture.run(provider.provider, { scope: [A, B], focus: HINT, preview: async () => {
+    const omit = first ? new Set([B]) : new Set<string>();
+    first = false;
+    return { send: true, omit };
+  } });
+  assert.equal(result.status, 'ready');
+  assert.equal(provider.calls, 2);
+});
+
+test('acceptance 11: the conversation and the review share one proposal; checks made in one apply from the other, and only accepted changes land', async () => {
+  const fixture = wikiFixture();
+  for (const path of [A, B]) fixture.addMaterial(path);
+  const provider = scriptedProvider(
+    () => ({ topics: [classifier([A, B], { newTitle: '重试策略' }), classifier([B], { newTitle: '退避' })] }),
+    () => compiled([A, B], '随机退避降低峰值'),
+    () => compiled([B], '退避的效果')
+  );
+  const { proposal } = await fixture.run(provider.provider, { scope: [A, B] });
+  assert.ok(proposal);
+  const engine = fixture.engine;
+  const id = proposal.proposal.id;
+  const [keep, skip] = proposal.proposal.changes;
+  assert.ok(keep && skip);
+  // Checked in the conversation's block; the review reads the same checked items.
+  engine.check(id, new Set([keep.id]));
+  assert.deepEqual([...engine.checkedItems(id)!], [keep.id]);
+  // Applied from the review with what it reads.
+  const applied = await engine.apply(id, engine.checkedItems(id)!);
+  assert.deepEqual(applied.summary.done, [keep.id]);
+  assert.ok(fixture.vault.exists(keep.target));
+  assert.equal(fixture.vault.exists(skip.target), false, 'the unchecked page is not written');
+  assert.equal(engine.checkedItems(id), undefined, 'what is left starts from the risk defaults again');
+  // The conversation reads the same state from the run records.
+  const { changeSetSummary } = await import('../src/chat-runs');
+  const left = engine.proposal(id);
+  assert.deepEqual(left?.proposal.changes.map((change) => change.id), [skip.id]);
+  assert.deepEqual(engine.changeSets().map(changeSetSummary).map((set) => [set.done, set.undone, set.targets]), [[1, false, [keep.target]]]);
+});
+
+test('acceptance 12: an interrupted apply resumes from the fixed content after the conversation is deleted, without the model; undo keeps a hand-edited page', async () => {
+  const fixture = wikiFixture();
+  for (const path of [A, B]) fixture.addMaterial(path);
+  const provider = scriptedProvider(
+    () => ({ topics: [classifier([A, B], { newTitle: '重试策略' }), classifier([B], { newTitle: '退避' })] }),
+    () => compiled([A, B], '随机退避降低峰值'),
+    () => compiled([B], '退避的效果')
+  );
+  const { proposal } = await fixture.run(provider.provider, { scope: [A, B] });
+  assert.ok(proposal);
+  const usage = fixture.engine.usageSummary().total;
+
+  // The conversation that held the run.
+  const { ChatSessions } = await import('../src/chat-sessions');
+  const { memoryChatStore } = await import('../src/chat-store');
+  const sessions = new ChatSessions({
+    store: () => memoryChatStore(), askChat: async () => ({ state: 'cancelled' }), read: async () => null, allowed: () => () => true,
+    exists: () => true, kind: () => '', t: (source) => source, describeError: String,
+    organize: async () => ({ state: 'proposal', proposalId: proposal.proposal.id })
+  });
+  const session = sessions.create();
+  await sessions.runTask(session, { task: 'wiki-compile', path: null, name: 'A · B', title: 't', scope: [A, B] });
+
+  // Obsidian closes right after the first page is written, before that write is registered.
+  const save = fixture.vault.saveRecord;
+  fixture.vault.saveRecord = async (record) => {
+    if (fixture.vault.writes === 1) { fixture.freeze(); throw new Error('Simulated crash'); }
+    return save(record);
+  };
+  const ids = proposal.proposal.changes.map((change) => change.id);
+  await assert.rejects(fixture.engine.apply(proposal.proposal.id, new Set(ids)), /Simulated crash/u);
+  assert.equal(fixture.vault.writes, 1);
+
+  // Deleting the conversation does not touch recovery.
+  await sessions.remove(session);
+  assert.equal(sessions.list().length, 0);
+  fixture.restart();
+  const resumed = await fixture.engine.recover();
+  assert.equal(resumed.length, 1);
+  assert.equal(provider.calls, 3, 'recovery never calls the model');
+  assert.deepEqual(fixture.engine.usageSummary().total, usage, 'nothing more is billed');
+  const targets = proposal.proposal.changes.map((change) => change.target);
+  for (const path of targets) assert.ok(fixture.vault.exists(path), path);
+  assert.equal(fixture.vault.writes, targets.length, 'no page is written twice');
+  const entry = fixture.engine.changeSets()[0]!;
+  assert.equal(entry.record.state, 'applied');
+
+  // The user edits one page by hand; undo leaves it and lists it.
+  const edited = targets[0]!;
+  fixture.vault.files.set(edited, `${fixture.vault.files.get(edited)!}\n我的补充\n`);
+  const undone = await fixture.engine.undo(entry.record.id);
+  assert.deepEqual(undone.skipped, [proposal.proposal.changes[0]!.id]);
+  assert.match(fixture.vault.files.get(edited)!, /我的补充/u);
+  assert.equal(fixture.vault.exists(targets[1]!), false);
+  const { changeSetSummary } = await import('../src/chat-runs');
+  assert.deepEqual(changeSetSummary(fixture.engine.changeSets()[0]!).skippedItems, [{ kind: 'create-note', target: edited }]);
 });

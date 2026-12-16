@@ -198,7 +198,7 @@ const repository = fileURLToPath(new URL('../', import.meta.url));
 const bundle = await build({
   absWorkingDir: repository,
   stdin: {
-    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { renderAgentDetail } from './src/settings/local-agents'; export { workBuddyRoute } from './src/settings/workbuddy';",
+    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { renderAgentDetail } from './src/settings/local-agents'; export { workBuddyRoute } from './src/settings/workbuddy'; export { ScopeConsentModal } from './src/ai-organize-modals'; export { ChatSessions } from './src/chat-sessions'; export { memoryChatStore } from './src/chat-store';",
     resolveDir: repository
   },
   bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22', external: ['obsidian']
@@ -214,6 +214,9 @@ const harness = moduleObject.exports as {
   TangrowPlugin: new (app: mock.MockApp) => TangrowPlugin & { saveFailures: number; saveCalls: number; savedData: unknown };
   TangrowSettings: new (host: TangrowPlugin) => PluginSettingTab & { display(): void; hide(): void };
   AccessGate: new (host: TangrowPlugin, root: Element, flush: () => void, restore: () => void) => { mount(): void; dispose(): void };
+  ScopeConsentModal: typeof import('../src/ai-organize-modals').ScopeConsentModal;
+  ChatSessions: typeof import('../src/chat-sessions').ChatSessions;
+  memoryChatStore: typeof import('../src/chat-store').memoryChatStore;
 };
 
 const localAgentKit = { ...providers, renderAgentDetail: harness.renderAgentDetail, workBuddyRoute: harness.workBuddyRoute };
@@ -413,6 +416,168 @@ test('the panel\'s Wiki button runs the same compile through organize, reports i
   // A second press reopens the waiting proposal without asking the model again.
   assert.deepEqual(await plugin.organize('wiki-compile', null), outcome);
   assert.equal(calls, 2);
+  dispose();
+});
+
+test('an answer hint stops before sending once a note the answer drew on is excluded (distill and Wiki)', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  plugin.openEngineReview = async () => undefined;
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  const original = app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  const other = app.vault.seedFile('Private/Other.md', 'Secret numbers.');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === path.replace(/\.md$/u, '') ? original : null;
+  let calls = 0;
+  plugin.providerFactory = () => ({ id: 'anthropic', async generate() { calls++; throw new Error('not expected'); } });
+  const hint = { hint: 'Other said the numbers were 42.', hintPaths: () => [path, 'Private/Other.md'] };
+  const send = () => {
+    const control = Modal.current?.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === 'Send');
+    assert.ok(control, 'the send preview is open');
+    control.click();
+  };
+  // The note is excluded while the send preview is open: nothing goes out.
+  const distill = plugin.organize('distill-cards', path, hint);
+  await settleOnboardingWrites();
+  plugin.settings.aiExcludedFolders = ['Private'];
+  send();
+  await assert.rejects(distill, /drew on is now excluded from AI/u);
+  // Already excluded: refused before anything is read or previewed.
+  await assert.rejects(plugin.organize('wiki-compile', null, { ...hint, scope: [path] }), /drew on is now excluded from AI/u);
+  plugin.settings.aiExcludedFolders = [];
+  const wiki = plugin.organize('wiki-compile', null, { ...hint, scope: [path] });
+  await settleOnboardingWrites();
+  // Excluded by its own frontmatter (no settings change) while the Wiki send preview is open.
+  other.content = '---\ntangrow_ai: false\n---\nSecret numbers.';
+  send();
+  await assert.rejects(wiki, /drew on is now excluded from AI/u);
+  assert.equal(calls, 0);
+
+  // Trusted runs skip a preview already seen, but never for a run from an answer: the preview names the service.
+  other.content = 'Secret numbers.';
+  plugin.settings.engineTrustedRuns = true;
+  plugin.settings.enginePreviewedTasks = ['distill-cards'];
+  const trusted = assert.rejects(plugin.organize('distill-cards', path), /not expected/u);
+  await settleOnboardingWrites();
+  assert.equal(Modal.current, null, 'a trusted, previewed task goes without the preview');
+  await trusted;
+  assert.equal(calls, 1);
+  const fromAnswer = plugin.organize('distill-cards', path, hint);
+  await settleOnboardingWrites();
+  const shown = Modal.current as Modal | null;
+  assert.ok(shown, 'a run from an answer shows the preview anyway');
+  shown.close();
+  await fromAnswer.catch(() => null);
+  assert.equal(calls, 1, 'closing the preview sends nothing');
+  dispose();
+});
+
+test('stopping a run from another window closes the "send more" dialog: the run ends stopped, frees the slot and sends nothing', async () => {
+  const app = mock.createMockApp();
+  const organized: string[] = [];
+  const manager = new harness.ChatSessions({
+    store: () => harness.memoryChatStore(), askChat: async () => { throw new Error('not asked'); }, read: async () => null,
+    allowed: () => () => true, exists: () => true, kind: () => '', t: (source) => source, describeError: (error) => String(error),
+    organize: async (task) => { organized.push(task); return { state: 'proposal', proposalId: 'p1' }; },
+    now: () => Date.now(), id: (() => { let next = 0; return () => `s${++next}`; })()
+  });
+  const consent = (signal: AbortSignal) => new harness.ScopeConsentModal(app as never, [{ kind: 'wiki-topics' }], (source) => source).ask(signal);
+  const session = manager.create([]);
+  const pending = manager.runTask(session, { task: 'wiki-compile', path: null, name: 'A', title: 't', hint: 'answer', scope: ['A.md'], consent });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(Modal.current, 'the dialog is open');
+  assert.ok(manager.busy?.run, 'the run holds the one foreground slot');
+  // "Stop" in another window.
+  manager.stopRun(manager.busy!.run!);
+  const run = await Promise.race([pending, new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 200))]);
+  assert.notEqual(run, 'hung', 'the run does not wait for an answer to a dialog nobody needs any more');
+  assert.equal(Modal.current, null, 'the dialog closed');
+  assert.equal(run && run !== 'hung' ? run.state : null, 'stopped');
+  assert.equal(manager.busy, null, 'the slot is free');
+  assert.deepEqual(organized, [], 'nothing was sent');
+  // Stopped before the dialog would open: it never opens.
+  const stopped = new AbortController();
+  stopped.abort();
+  assert.equal(await consent(stopped.signal), false);
+  assert.equal(Modal.current, null);
+});
+
+test('Wiki topics that arrive while the user is typing wait behind a notice; a click opens the dialog and the choice applies as usual', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  plugin.openEngineReview = async () => undefined;
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  const original = app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === path.replace(/\.md$/u, '') ? original : null;
+  let calls = 0;
+  plugin.providerFactory = () => ({
+    id: 'anthropic', async generate() {
+      // While the model works, the user types in another note (what the plugin's editor-change handler records).
+      if (calls === 0) Object.assign(plugin, { lastEditorChange: Date.now() });
+      const json = calls++ === 0
+        ? { topics: [{ topicId: '', newTitle: 'Research methods', sources: [path], reason: 'Useful topic', confidence: 'high' }] }
+        : { summary: { text: 'A cited summary', sources: [path] }, points: [], disagreements: [], relatedTopics: [], reason: 'Evidence', confidence: 'high' };
+      return { json, usage: { input: 20, output: 5 } };
+    }
+  });
+  const button = (text: string) => {
+    const control = Modal.current?.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === text);
+    assert.ok(control, `Wiki modal shows ${text}`);
+    return control;
+  };
+  const run = plugin.organize('wiki-compile', null);
+  await settleOnboardingWrites();
+  button('Send').click();
+  await settleOnboardingWrites();
+  // The topics are ready, but no dialog took the keyboard: a notice says so instead.
+  assert.equal(Modal.current as Modal | null, null, 'no dialog opens while the user is typing');
+  const notice = mock.Notice.last!;
+  assert.equal(notice.text, 'Wiki topics are ready to confirm. Click here to review them.');
+  assert.equal(notice.duration, 0, 'the notice stays until clicked');
+  assert.equal(calls, 1);
+  notice.noticeEl.click();
+  await settleOnboardingWrites();
+  assert.equal(notice.hidden, true);
+  const source = (Modal.current as Modal | null)?.contentEl.querySelector('input');
+  assert.ok(source, 'the click opens the topic dialog');
+  source.checked = true;
+  source.dispatchEvent(new Event('change'));
+  button('Continue to send preview').click();
+  await settleOnboardingWrites();
+  button('Send').click();
+  assert.equal((await run).state, 'proposal');
+  assert.equal(calls, 2);
+  dispose();
+});
+
+test('stopping a Wiki compile while its topics wait behind the notice hides the notice and sends nothing more', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  const original = app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === path.replace(/\.md$/u, '') ? original : null;
+  let calls = 0;
+  plugin.providerFactory = () => ({
+    id: 'anthropic', async generate() {
+      calls++;
+      Object.assign(plugin, { lastEditorChange: Date.now() });
+      return { json: { topics: [{ topicId: '', newTitle: 'Research methods', sources: [path], reason: 'Useful topic', confidence: 'high' }] }, usage: { input: 20, output: 5 } };
+    }
+  });
+  const controller = new AbortController();
+  const run = plugin.organize('wiki-compile', null, { signal: controller.signal });
+  await settleOnboardingWrites();
+  Modal.current!.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === 'Send')!.click();
+  await settleOnboardingWrites();
+  const notice = mock.Notice.last!;
+  assert.equal(notice.hidden, false);
+  controller.abort();
+  assert.equal((await run).state, 'cancelled');
+  assert.equal(notice.hidden, true);
+  assert.equal(Modal.current, null);
+  assert.equal(calls, 1);
   dispose();
 });
 
