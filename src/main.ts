@@ -372,7 +372,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     settings: () => this.settings, exclusions: () => this.engineExclusions(), config: () => this.aiProviderConfig(TASK_TIERS['wiki-compile']),
     usageContext: (config) => ({ provider: isAgentConfig(config) ? config.agent : config.preset, tier: TASK_TIERS['wiki-compile'] }),
     service: (config) => this.serviceLabel(config), provider: (config) => this.providerFactory(config),
-    openReview: (id) => this.openEngineReview(id), refresh: () => this.notify()
+    busy: () => this.chatInFlight, openReview: (id) => this.openEngineReview(id), refresh: () => this.notify()
   });
   private workflow: WorkflowRun | null = null;
   private workflowStarting = false;
@@ -1288,6 +1288,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
     // The preview may have stayed open while AI features were turned off; exclusions are rechecked by the last select.
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    // A conversation may have started in another window while the preview was open: one foreground request at a time.
+    if (this.chatInFlight) throw new Error('Another AI request is still running. Try again when it finishes.');
     options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens, ...(run.items !== undefined ? { items: selection.notes.filter((note) => run.items!.includes(note.path)).length } : {}) });
     const task = run.task({ selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (file: string) => this.engineHost.exists(file) });
     options.onStep?.({ step: 'generating', service });
@@ -1362,6 +1364,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     approval ??= { scope: scopeKey([]), connection, service, suspicious: [] };
     if (!this.alive || !this.access.canUse() || request.signal.aborted) return { state: 'cancelled' };
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    // An earlier source left the source list, so it is not read again this turn; its answers still go out with the
+    // history. Its opt-out is read from the text as it is now, unsaved edits included, as the context reader does.
+    if (!(await this.allowedAsWritten(request.currentEarlierPaths?.() ?? request.earlierPaths))) return { state: 'locked' };
+    if (!this.alive || request.signal.aborted) return { state: 'cancelled' };
     // Exclusions may have changed while the preview was open: neither earlier answers nor the notes read for this
     // turn may carry an excluded note out.
     const current = this.aiAllowed();
@@ -1712,6 +1718,23 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return [...counts.keys()].sort((a, b) => Number(b === overview) - Number(a === overview) || counts.get(b)! - counts.get(a)! || a.localeCompare(b));
   }
   /** Whether a note may be sent to the model, by folder exclusions and its own `tangrow_ai` opt-out. */
+  /** Whether every note at `paths` is allowed, its opt-out read from the current text (an open editor's unsaved
+   * buffer first), not only from the metadata cache, which follows the saved file. */
+  private async allowedAsWritten(paths: readonly string[]): Promise<boolean> {
+    const exclusions = this.engineExclusions();
+    for (const path of paths) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      const cached = file instanceof TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter : null;
+      if (exclusionReason(path, cached, exclusions) !== null) return false;
+      const text = await this.engineHost.read(path);
+      if (text === null) continue;
+      const info = getFrontMatterInfo(text);
+      let fields: unknown = null;
+      try { fields = info.exists ? parseYaml(info.frontmatter) : null; } catch { fields = null; }
+      if (fields && typeof fields === 'object' && exclusionReason(path, fields as Record<string, unknown>, exclusions) !== null) return false;
+    }
+    return true;
+  }
   private aiAllowed(): (path: string) => boolean {
     const exclusions = this.engineExclusions();
     return (path) => {

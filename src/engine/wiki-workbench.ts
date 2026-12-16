@@ -28,6 +28,8 @@ interface WikiWorkbenchDeps {
   provider(config: ConnectionConfig): Provider;
   /** The connection and tier the usage history records for each Wiki request. */
   usageContext?(config: ConnectionConfig): RunInput['usageContext'];
+  /** Another foreground request (a conversation turn) is generating; checked right before each Wiki request. */
+  busy?(): boolean;
   openReview(id: string): Promise<void>;
   refresh(): void;
 }
@@ -214,6 +216,7 @@ export class WikiWorkbench {
             }
           }
           checkSettings();
+          if (this.deps.busy?.()) throw new Error('Another AI request is still running. Try again when it finishes.');
         }
       });
       signal.throwIfAborted();

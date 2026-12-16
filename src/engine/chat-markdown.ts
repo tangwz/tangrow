@@ -186,19 +186,24 @@ function longestRun(text: string, char: string): number {
   return longest;
 }
 
-/** Inline content as Markdown: text escaped, code in a span longer than any backtick run it holds. */
-export function inlineMarkdown(inlines: readonly Inline[]): string {
+/**
+ * Inline content as Markdown: text escaped, code in a span longer than any backtick run it holds. In a table cell
+ * (`cell`), a pipe in code or a link alias separator is written `\|`: tables split rows on pipes before reading code
+ * or links, and Obsidian reads `[[a\|b]]` in a table as an aliased link. Text pipes are already escaped.
+ */
+export function inlineMarkdown(inlines: readonly Inline[], cell = false): string {
   return inlines.map((node) => {
     if (node.kind === 'text') return escapeText(node.text);
-    if (node.kind === 'strong') return `**${inlineMarkdown(node.children)}**`;
+    if (node.kind === 'strong') return `**${inlineMarkdown(node.children, cell)}**`;
     if (node.kind === 'code') {
       const fence = '`'.repeat(longestRun(node.text, '`') + 1);
       const pad = node.text.startsWith('`') || node.text.endsWith('`') ? ' ' : '';
-      return `${fence}${pad}${node.text}${pad}${fence}`;
+      const text = cell ? node.text.replace(/\|/gu, '\\|') : node.text;
+      return `${fence}${pad}${text}${pad}${fence}`;
     }
     const target = node.path.replace(/\.md$/iu, '');
     const alias = node.text.replace(/[[\]|]/gu, ' ').replace(/\s+/gu, ' ').trim();
-    return `[[${target}${node.subpath ? `#${node.subpath.replace(/[[\]|#^]/gu, ' ').trim()}` : ''}${alias ? `|${alias}` : ''}]]`;
+    return `[[${target}${node.subpath ? `#${node.subpath.replace(/[[\]|#^]/gu, ' ').trim()}` : ''}${alias ? `${cell ? '\\|' : '|'}${alias}` : ''}]]`;
   }).join('');
 }
 
@@ -211,7 +216,7 @@ export function blocksMarkdown(blocks: readonly SafeBlock[]): string {
       const fence = '`'.repeat(Math.max(3, longestRun(block.text, '`') + 1));
       return `${fence}\n${block.text}\n${fence}`;
     }
-    const row = (cells: readonly Inline[][]): string => `| ${cells.map((cell) => inlineMarkdown(cell).replace(/\n/gu, ' ')).join(' | ')} |`;
+    const row = (cells: readonly Inline[][]): string => `| ${cells.map((cell) => inlineMarkdown(cell, true).replace(/\n/gu, ' ')).join(' | ')} |`;
     return [row(block.header), `| ${block.header.map(() => '---').join(' | ')} |`, ...block.rows.map(row)].join('\n');
   }).join('\n\n');
 }
