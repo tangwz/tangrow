@@ -5,7 +5,7 @@ import { describeError } from './i18n';
 import type { CaptureSummary, SidebarHost } from './types';
 import type { NoteFocus } from './main';
 import { SidebarUI, icon } from './ui';
-import { CHANGE_KIND_LABELS, TASK_LABELS } from './engine/review-view';
+import { CHANGE_KIND_LABELS, TASK_LABELS, linkageNotes } from './engine/review-view';
 import { initialSelection, reviewItems, selectionScale, toggleSelection, type ReviewItem } from './engine/review-model';
 import type { StoredProposal } from './engine/runs';
 import { REPORT_SECTION_LABELS, reportMarkdown, type RunReport } from './engine/run-report';
@@ -711,7 +711,7 @@ export class AiPanel {
         judging = true;
         list.createDiv({ cls: 'tangrow-ai-group', text: this.t('Needs your call') });
       }
-      this.renderChange(list, item, selected.has(item.change.id), (on) => {
+      this.renderChange(list, item, selected.has(item.change.id), linkageNotes(items, item, selected.has(item.change.id), (text, values) => this.t(text, values)), (on) => {
         this.selections.set(key, toggleSelection(items, this.selections.get(key) ?? selected, item.change.id, on));
         this.renderFeed();
       });
@@ -719,6 +719,8 @@ export class AiPanel {
     const actions = area.createDiv({ cls: 'tangrow-ai-proposal-actions' });
     this.ui.button(actions, 'Apply checked ⌘↵', () => this.apply(run), { level: 'primary', icon: 'check', disabled: !selected.size })
       .setAttribute('aria-label', this.t('Apply checked'));
+    // Linked items are counted here, so the number matches what applying writes.
+    actions.createSpan({ cls: 'tangrow-muted tangrow-ai-count', text: this.t('Writes {count} items', { count: selected.size }) });
     this.ui.button(actions, 'Review in full', () => this.host.openEngineReview(stored.proposal.id), { level: 'text', icon: 'maximize-2' });
     this.ui.button(actions, 'Dismiss', async () => {
       try { await engine.dismiss(stored.proposal.id); } catch (error) { new Notice(describeError(this.host.settings.language, error)); }
@@ -728,16 +730,16 @@ export class AiPanel {
     }, { level: 'text', icon: 'x' });
   }
 
-  private renderChange(list: HTMLElement, item: ReviewItem, checked: boolean, toggle: (on: boolean) => void): void {
+  private renderChange(list: HTMLElement, item: ReviewItem, checked: boolean, notes: readonly string[], toggle: (on: boolean) => void): void {
     const row = list.createEl('label', { cls: 'tangrow-ai-change' });
     const box = row.createEl('input', { type: 'checkbox', attr: { 'aria-label': `${this.t(CHANGE_KIND_LABELS[item.change.kind])} · ${noteName(item.change.target)}`, 'data-change': item.change.id } });
     box.checked = checked;
     box.addEventListener('change', () => toggle(box.checked));
     const detail = changeDetail(item.change);
-    this.renderChangeLine(row, { id: item.change.id, kind: item.change.kind, target: item.change.target, ...(detail ? { detail } : {}), ...(item.change.reason ? { reason: item.change.reason } : {}) }, item.suspicious);
+    this.renderChangeLine(row, { id: item.change.id, kind: item.change.kind, target: item.change.target, ...(detail ? { detail } : {}), ...(item.change.reason ? { reason: item.change.reason } : {}) }, item.suspicious, notes);
   }
 
-  private renderChangeLine(row: HTMLElement, change: RunChangeLine, suspicious: boolean): void {
+  private renderChangeLine(row: HTMLElement, change: RunChangeLine, suspicious: boolean, notes: readonly string[] = []): void {
     const copy = row.createDiv({ cls: 'tangrow-ai-change-copy' });
     const title = copy.createDiv({ cls: 'tangrow-ai-change-title' });
     title.createSpan({ cls: 'tangrow-ai-change-kind', text: this.t(CHANGE_KIND_LABELS[change.kind]) });
@@ -745,6 +747,8 @@ export class AiPanel {
     if (suspicious) title.createSpan({ cls: 'tangrow-ai-change-flag', text: this.t('Check the source') });
     if (change.detail) copy.createDiv({ cls: 'tangrow-ai-change-detail', text: change.detail, attr: { title: change.detail } });
     if (change.reason) copy.createDiv({ cls: 'tangrow-ai-change-reason', text: change.reason });
+    // What checking or unchecking this item also does to the others.
+    for (const note of notes) copy.createDiv({ cls: 'tangrow-ai-change-needs', text: note });
   }
 
   private async apply(run: ChatRun): Promise<void> {

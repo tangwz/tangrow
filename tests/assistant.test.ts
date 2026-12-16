@@ -1160,7 +1160,7 @@ function keyEvent(key: string, extra: Record<string, unknown> = {}): Event {
 }
 function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean; tasks?: string[]; project?: { path: string; name: string };
   store?: import('../src/chat-store').ChatStore; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; contents?: Record<string, string>;
-  connections?: Array<{ id: string; label: string; agent: boolean; models: string[]; state?: 'ready' | 'sign-in' | 'update' | 'unknown'; isDefault?: boolean }>; limits?: Record<string, ModelLimits>; sourceTokens?: number } = {}) {
+  connections?: Array<{ id: string; label: string; agent: boolean; models: string[]; state?: 'ready' | 'sign-in' | 'update' | 'unknown'; isDefault?: boolean }>; limits?: Record<string, ModelLimits>; sourceTokens?: number; hints?: Record<string, { needs?: string[] }> } = {}) {
   const capture = { path: '00-Inbox/Idea.md', name: 'Idea', created: 2, processed: false };
   const older = { path: '00-Inbox/Old.md', name: 'Old', created: 1, processed: false };
   const changes = [
@@ -1172,10 +1172,11 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
   let undoSkipped: string[] = [];
   /** Change sets made from proposals, as the run records keep them. */
   const sets: Array<{ device: string; proposalId: string; record: { id: string; state: 'applied' | 'undone'; items: Record<string, { status: 'done' | 'paused'; undo?: 'done' | 'skipped' }> } }> = [];
+  const hints = options.hints;
   let organizeImpl = async (_task: string, _path: string, options: { signal?: AbortSignal; onStep?: (step: unknown) => void }): Promise<{ state: string; proposalId: string | null }> => {
     options.onStep?.({ step: 'context', notes: 3, tokens: 3100 });
     options.onStep?.({ step: 'generating', service: 'DeepSeek · deepseek-v4-pro' });
-    stored = { proposal: { id: 'p1', taskId: 'para-file', changes, createdAt: '2026-12-09T00:00:00Z' }, sources: [{ path: capture.path }], usage: { input: 1, output: 1 } };
+    stored = { proposal: { id: 'p1', taskId: 'para-file', changes, createdAt: '2026-12-09T00:00:00Z' }, sources: [{ path: capture.path }], usage: { input: 1, output: 1 }, ...(hints ? { hints } : {}) };
     return { state: 'proposal', proposalId: 'p1' };
   };
   let askImpl = async (request: ChatTurnRequest): Promise<ChatTurnOutcome> => {
@@ -3346,6 +3347,29 @@ test('a capture saved while another window took the request says where it is ins
   await flush(); await flush();
   assert.ok(!calls.some((call) => call[0] === 'organize'));
   assert.ok(texts(root).includes('The capture is saved, but another request is running. When it finishes, pick it with @ and run the task again.'));
+  panel.destroy();
+});
+
+test('checking only "mark processed" in the panel checks the task it needs, says so, and counts what applying writes', async () => {
+  // As in PARA filing: marking the capture processed needs the task filed from it.
+  const { host, calls } = panelHost({ hints: { done: { needs: ['task'] } } });
+  const { root, panel } = mountPanel(host);
+  await click(root, 'File this capture · Idea');
+  await flush();
+  const box = (label: string) => root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === label)!;
+  const toggle = (label: string, on: boolean) => { const input = box(label); input.checked = on; input.dispatchEvent(new Event('change')); };
+  assert.ok(texts(root).includes('Unchecking it also unchecks Mark processed · Idea, which need it.'), 'the task says what depends on it');
+  toggle('Add task · Garden', false);
+  assert.equal(box('Mark processed · Idea').checked, false, 'unchecking the task unchecks what needs it');
+  assert.ok(texts(root).includes('Checking it also writes: Add task · Garden'));
+  assert.ok(texts(root).includes('Writes 0 items'));
+  toggle('Mark processed · Idea', true);
+  assert.equal(box('Add task · Garden').checked, true, 'checking it brings the task along, visibly');
+  assert.ok(texts(root).includes('Also writes: Add task · Garden'));
+  assert.ok(texts(root).includes('Writes 2 items'));
+  await click(root, 'Apply checked');
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']], 'the count shown is what was written');
   panel.destroy();
 });
 

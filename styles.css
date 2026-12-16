@@ -1163,6 +1163,8 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-change-flag { color: var(--text-warning); }
 .tangrow-ai-change-detail { font-family: var(--font-monospace); font-size: var(--font-ui-smaller); color: var(--text-normal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tangrow-ai-change-reason { font-size: var(--font-ui-smaller); color: var(--text-muted); overflow-wrap: anywhere; }
+.tangrow-ai-change-needs { font-size: var(--font-ui-smaller); color: var(--text-accent); overflow-wrap: anywhere; }
+.tangrow-ai-count { align-self: center; font-size: var(--font-ui-smaller); color: var(--text-muted); }
 .tangrow-ai-proposal-actions, .tangrow-ai-followups { display: flex; flex-wrap: wrap; gap: 6px; }
 .tangrow-ai-proposal-actions .tangrow-button, .tangrow-ai-followups .tangrow-button, .tangrow-ai-applied .tangrow-button { min-height: 28px; padding: 4px 8px; font-size: var(--font-ui-smaller); }
 .tangrow-ai-note { margin: 0; font-size: var(--font-ui-smaller); }
@@ -2251,6 +2253,7 @@ button.tangrow-tag-tree-label {
 .tangrow-engine-report-heading { margin: 8px 0 4px; font-size: var(--font-ui-small); font-weight: var(--font-semibold); color: var(--text-muted); }
 .tangrow-engine-report-text { margin: 0; font-size: var(--font-ui-small); line-height: 1.5; color: var(--text-normal); overflow-wrap: anywhere; }
 .tangrow-engine-needs, .tangrow-engine-where { font-size: 11px; color: var(--text-muted); }
+.tangrow-engine-count { align-self: center; font-size: 11px; color: var(--text-muted); }
 .tangrow-engine-diff { margin: 0; max-height: 220px; overflow: auto; padding: 6px 8px; border-radius: var(--radius-s); background: var(--background-secondary); font-family: var(--font-monospace); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .tangrow-engine-diff-context { color: var(--text-faint); }
 .tangrow-engine-diff-added { color: var(--text-success); }
