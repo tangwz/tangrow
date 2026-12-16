@@ -203,7 +203,7 @@
   "Needs update": "需要更新",
   "Not found": "未检测",
   "Organizing uses the default connection; conversations can switch connection and model under the AI panel's input.": "整理用「默认」连接；对话里可以在输入框下方换别的连接和模型。",
-  "Remove the key?": "确认移除密钥？",
+  "Clear the key?": "确认清空密钥？",
   "Saved · enter a new key to replace it": "已保存 · 输入新密钥可替换",
   "Set as default": "设为默认",
   "Use": "使用",

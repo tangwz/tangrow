@@ -2984,3 +2984,30 @@ test('the check before sending counts a source as it is in the editor, unsaved e
   assert.ok(fresh !== null && fresh < saved / 10, `the check reads the editor again (${fresh} < ${saved})`);
   assert.equal(await plugin.chatSourceTokens(sources), fresh, 'and the ring follows it');
 });
+
+test('removing an API service clears its key: the keychain keeps only an empty entry, and after a restart the service is not set up', async () => {
+  const { plugin, app } = await loaded();
+  const secrets = new Map<string, string>();
+  const storage = { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => { secrets.set(id, value); } };
+  (app as unknown as { secretStorage: unknown }).secretStorage = storage;
+  await plugin.setAiKey('sk-test-remove', 'openai');
+  const id = [...secrets.keys()].find((key) => secrets.get(key) === 'sk-test-remove')!;
+  assert.ok(id);
+  await plugin.setAiKey('', 'openai');
+  assert.equal(plugin.aiKeyProtected('openai'), true, 'settings then say the key was cleared and an empty keychain entry stays');
+  // Obsidian's SecretStorage has no delete: the entry stays, with nothing usable in it.
+  assert.equal(secrets.has(id), true);
+  assert.equal(storage.getSecret(id), '');
+  assert.equal(plugin.hasAiKey('openai'), false);
+  assert.equal(JSON.stringify(plugin.savedData).includes('sk-test-remove'), false);
+  const list = (p: unknown) => (p as { connectionList(): { id: string }[] }).connectionList().map((entry) => entry.id);
+  assert.ok(!list(plugin).includes('openai'));
+  // After a restart with the same keychain and plugin data, the service is still not set up.
+  const restartedApp = harness.createMockApp();
+  (restartedApp as unknown as { secretStorage: unknown }).secretStorage = storage;
+  const restarted = new harness.TangrowPlugin(restartedApp);
+  restarted.savedData = structuredClone(plugin.savedData);
+  await restarted.onload();
+  assert.equal(restarted.hasAiKey('openai'), false);
+  assert.ok(!list(restarted).includes('openai'));
+});

@@ -1773,9 +1773,10 @@ test('an expanded API service saves its key, edits both organizing models, tests
   assert.equal(list.isDefault('gemini'), true);
   await list.inRow('gemini', 'Remove')!.onclick?.();
   assert.equal(plugin.hasAiKey('gemini'), true, 'the first click asks again');
-  await list.inRow('gemini', 'Remove the key?')!.onclick?.();
+  await list.inRow('gemini', 'Clear the key?')!.onclick?.();
   await settleOnboardingWrites();
   assert.equal(plugin.hasAiKey('gemini'), false);
+  assert.equal(mock.notices.at(-1), 'API key removed.', 'without a keychain the plaintext key is deleted from plugin data');
   assert.deepEqual(list.ids(), []);
   dispose();
 });
