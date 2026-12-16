@@ -222,6 +222,15 @@ export async function runWikiBatch(input: WikiBatchInput): Promise<WikiBatchResu
     const revisions = new Map(selection.plan.sources.flatMap(({ path, revision }) => revision ? [[path, revision] as const] : []));
     await input.check(selection.plan);
     await saveQueue(confirmedWikiAssignments(accepted, revisions), { classificationCursor: cursor, preferClassification: false });
+    // The answer may repeat what a chosen material says: once the user leaves one out (in the preview or the topic
+    // confirmation), the answer no longer goes along as a hint.
+    if (scoped && input.focus !== undefined) {
+      const kept = new Set(accepted.flatMap((assignment) => assignment.sources));
+      if (paths.some((path) => !kept.has(path))) {
+        const { focus: _focus, ...rest } = input;
+        input = rest;
+      }
+    }
     await collectPages(accepted);
   }
   if (!pages.length) return { status: 'no-changes', skipped };

@@ -703,6 +703,30 @@ test('acceptance 11: a scoped compile sends only the chosen materials, the answe
   assert.deepEqual(kinds, ['manual']);
 });
 
+test('a chosen material the user leaves out of the preview takes the answer hint with it', async () => {
+  const fixture = wikiFixture();
+  for (const path of [A, B]) fixture.addMaterial(path);
+  const provider = scriptedProvider(
+    (data) => {
+      assert.equal(data.includes(`Evidence in ${B}`), false, 'B was unchecked');
+      return { topics: [classifier([A], { newTitle: '重试策略' })] };
+    },
+    (data) => {
+      assert.equal(data.includes(HINT), false, 'the answer may repeat B, so it does not go along');
+      assert.equal(data.includes('focus-hint'), false);
+      return compiled([A], '固定间隔');
+    }
+  );
+  let first = true;
+  const result = await fixture.run(provider.provider, { scope: [A, B], focus: HINT, preview: async () => {
+    const omit = first ? new Set([B]) : new Set<string>();
+    first = false;
+    return { send: true, omit };
+  } });
+  assert.equal(result.status, 'ready');
+  assert.equal(provider.calls, 2);
+});
+
 test('acceptance 11: the conversation and the review share one proposal; checks made in one apply from the other, and only accepted changes land', async () => {
   const fixture = wikiFixture();
   for (const path of [A, B]) fixture.addMaterial(path);

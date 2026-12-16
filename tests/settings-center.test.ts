@@ -449,6 +449,23 @@ test('an answer hint stops before sending once a note the answer drew on is excl
   send();
   await assert.rejects(wiki, /drew on is now excluded from AI/u);
   assert.equal(calls, 0);
+
+  // Trusted runs skip a preview already seen, but never for a run from an answer: the preview names the service.
+  other.content = 'Secret numbers.';
+  plugin.settings.engineTrustedRuns = true;
+  plugin.settings.enginePreviewedTasks = ['distill-cards'];
+  const trusted = assert.rejects(plugin.organize('distill-cards', path), /not expected/u);
+  await settleOnboardingWrites();
+  assert.equal(Modal.current, null, 'a trusted, previewed task goes without the preview');
+  await trusted;
+  assert.equal(calls, 1);
+  const fromAnswer = plugin.organize('distill-cards', path, hint);
+  await settleOnboardingWrites();
+  const shown = Modal.current as Modal | null;
+  assert.ok(shown, 'a run from an answer shows the preview anyway');
+  shown.close();
+  await fromAnswer.catch(() => null);
+  assert.equal(calls, 1, 'closing the preview sends nothing');
   dispose();
 });
 

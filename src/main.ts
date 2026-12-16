@@ -1285,8 +1285,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       selection = await confirmContext({
         select: (omit) => run.select({ loader: new ContextLoader(this.engineHost), index: this.knowledge.ready(), exclusions: this.engineExclusions(), omit }),
         preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(options.signal),
-        trusted: this.settings.engineTrustedRuns,
-        previewed: this.settings.enginePreviewedTasks.includes(taskId),
+        // A run from a conversation answer always shows the full preview: the scope dialog names no service.
+        trusted: this.settings.engineTrustedRuns && !options.hint,
+        previewed: this.settings.enginePreviewedTasks.includes(taskId) && !options.hint,
         markPreviewed: () => this.markTaskPreviewed(taskId)
       });
     } catch (error) {
@@ -1620,7 +1621,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       select: (deps) => distillCardsContext({
         taskVersion: DISTILL_CARDS_VERSION, path: file.path, cardFolder,
         ...(focus.section ? { section: focus.section } : {}), ...(passage ? { focus: passage } : {}),
-        ...(focus.hint ? { hint: focusHintBlock(focus.hint, this.settings.language) } : {})
+        // A note the answer drew on that the user left out of the preview takes the answer (the hint) with it.
+        ...(focus.hint && !(focus.hintPaths?.() ?? []).some((note) => deps.omit?.has(note)) ? { hint: focusHintBlock(focus.hint, this.settings.language) } : {})
       }, { ...deps, budget: DISTILL_CARDS_BUDGET }),
       task: (common) => createDistillCardsTask({ ...common, source: file.path, cardFolder }) as TaskSpec
     };
