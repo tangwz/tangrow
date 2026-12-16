@@ -703,6 +703,37 @@ test('acceptance 11: a scoped compile sends only the chosen materials, the answe
   assert.deepEqual(kinds, ['manual']);
 });
 
+test('a scope over one batch compiles the first 10 and says how many wait; asking again after applying compiles the rest', async () => {
+  const fixture = wikiFixture();
+  const chosen = Array.from({ length: 12 }, (_, index) => `Resources/素材${String(index + 1).padStart(2, '0')}.md`);
+  for (const path of chosen) fixture.addMaterial(path);
+  const first = chosen.slice(0, 10);
+  const rest = chosen.slice(10);
+  const sentIn = (data: string) => chosen.filter((path) => data.includes(`Evidence in ${path}`));
+  const once = scriptedProvider(
+    (data) => { assert.deepEqual(sentIn(data), first, 'the first batch is the first 10 in the order chosen'); return { topics: [classifier(first, { newTitle: '重试策略' })] }; },
+    () => compiled(first, '前十份')
+  );
+  const result = await fixture.run(once.provider, { scope: chosen });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.deferred, 2, 'the other 2 are said to wait, not dropped');
+  await applyAll(fixture.engine, result.proposal);
+
+  const again = scriptedProvider(
+    (data) => { assert.deepEqual(sentIn(data), rest, 'asking again goes on with the 2 left, not the same 10'); return { topics: [classifier(rest, { newTitle: '退避' })] }; },
+    () => compiled(rest, '其余两份')
+  );
+  const next = await fixture.run(again.provider, { scope: chosen });
+  assert.equal(next.status, 'ready');
+  assert.equal(next.deferred, undefined);
+  assert.equal(again.calls, 2);
+  await applyAll(fixture.engine, next.proposal);
+  // Everything chosen is compiled now: asking a third time sends nothing.
+  const none = scriptedProvider();
+  assert.equal((await fixture.run(none.provider, { scope: chosen })).status, 'empty');
+  assert.equal(none.calls, 0);
+});
+
 test('a chosen material the user leaves out of the preview takes the answer hint with it', async () => {
   const fixture = wikiFixture();
   for (const path of [A, B]) fixture.addMaterial(path);

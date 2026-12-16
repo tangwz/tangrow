@@ -96,6 +96,8 @@ export interface ChatRun {
   fromTurn?: number;
   /** The Wiki materials chosen from the answer's evidence: the run's whole scope, apart from the queue. */
   scope?: string[];
+  /** Chosen Wiki materials beyond this run's batch; asking again goes on with them. */
+  deferred?: number;
   /** Evidence notes that were not material, and why. */
   excluded?: Array<{ path: string; reason: string }>;
   /** Paths of the notes the run sent, so a later question that repeats its result is locked once one is excluded. */
@@ -346,7 +348,7 @@ function readOutcome(value: unknown): RunOutcome | null {
 export function readStoredRun(value: unknown): StoredRun | null {
   if (!isRecord(value) || !Number.isInteger(value.id) || !isString(value.task) || !(value.path === null || isString(value.path)) || !isString(value.name)) return null;
   if (!isString(value.state) || !RUN_STATES.has(value.state) || !isCount(value.started)) return null;
-  for (const key of ['generating', 'spent', 'ended', 'notes', 'tokens'] as const) if (!optional(value[key], isCount)) return null;
+  for (const key of ['generating', 'spent', 'ended', 'notes', 'tokens', 'deferred'] as const) if (!optional(value[key], isCount)) return null;
   for (const key of ['service', 'proposalId', 'error', 'capture', 'followUpOf'] as const) if (!optional(value[key], isString)) return null;
   if (!optional(value.fromTurn, (turn) => Number.isInteger(turn)) || !optional(value.scope, (scope) => Array.isArray(scope) && scope.every(isString))) return null;
   if (!optional(value.excluded, (excluded) => Array.isArray(excluded) && excluded.every((entry) => isRecord(entry) && isString(entry.path) && isString(entry.reason)))) return null;

@@ -147,7 +147,7 @@ export interface ChatSessionsDeps {
   t(source: string, values?: Record<string, string | number>): string;
   describeError(error: unknown): string;
   /** Runs an organizing task for the panel (src/main.ts organize): preview, model, proposal; nothing is written. */
-  organize?(task: string, path: string | null, options: RunOptions): Promise<{ state: 'proposal' | 'empty' | 'cancelled'; proposalId: string | null }>;
+  organize?(task: string, path: string | null, options: RunOptions): Promise<{ state: 'proposal' | 'empty' | 'cancelled'; proposalId: string | null; deferred?: number }>;
   /** What a run's proposal shows and which notes it sent, read once the run ends. */
   runResult?(proposalId: string): { result: RunResult; sent: string[] } | null;
   /** The proposal's state in the run records now; null when the records cannot be read. */
@@ -577,6 +577,7 @@ export class ChatSessions {
         }
       });
       run.ended = this.now();
+      if (!run.controller.signal.aborted && 'deferred' in outcome && outcome.deferred) run.deferred = outcome.deferred;
       if (run.controller.signal.aborted) run.state = 'stopped';
       else if (outcome.state === 'proposal' && outcome.proposalId) {
         run.state = 'proposal';

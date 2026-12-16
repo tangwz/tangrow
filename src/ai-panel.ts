@@ -20,6 +20,7 @@ import { ModelBar } from './ai-model-bar';
 import { CHAT_TOO_LONG, type ChatSource, type Evidence } from './engine/chat';
 import { answerHint, distillAddedScope, distillSources, wikiAddedScope, wikiScope, type AnswerAction, type DistillSource, type NotMaterial, type ScopeItem } from './chat-organize';
 import { PickModal, ScopeConsentModal } from './ai-organize-modals';
+import { MAX_WIKI_MATERIALS } from './engine/tasks/wiki-compile';
 
 /** Why an answer's evidence note was not compiled, as the run block names it. */
 const NOT_MATERIAL_LABELS: Record<NotMaterial, string> = {
@@ -555,6 +556,7 @@ export class AiPanel {
       line('›', turn ? this.t('From the answer to “{question}” · the answer is only a hint', { question: preview(turn.question) }) : this.t('From an answer · the answer is only a hint'), 'muted');
       if (run.scope?.length) line('›', this.t('This run only: {list}', { list: run.scope.map(noteName).join(' · ') }), 'muted');
       if (run.excluded?.length) line('›', this.t('Not material: {list}', { list: this.excludedList(run.excluded) }), 'muted');
+      if (run.deferred) line('›', this.t('This run compiles the first {max}; ask again to go on with the other {count}.', { max: MAX_WIKI_MATERIALS, count: run.deferred }), 'muted');
     }
     if (run.notes !== undefined) line('✓', this.t('Read {count} notes · about {tokens} tokens', { count: run.notes, tokens: compactTokens(run.tokens ?? 0) }), 'done');
     else if (run.state === 'context') line('●', this.t('Choosing notes to send…'), 'active');

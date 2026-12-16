@@ -125,7 +125,7 @@ export interface OrganizeFocus {
   /** Wiki only: compile just these materials, chosen from an answer's evidence; the rest of the queue waits. */
   scope?: readonly string[];
 }
-export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null };
+export type OrganizeOutcome = ({ state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null }) & { deferred?: number };
 
 /** How long after the last keystroke in a note the user still counts as typing. */
 const EDITING_QUIET_MS = 5_000;
@@ -1272,7 +1272,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         ...(options.scope ? { scope: options.scope } : {}), ...(options.hint ? { focus: options.hint, focusCheck } : {})
       });
       if (outcome.state === 'nothing') throw new Error('No materials are waiting for the Wiki.');
-      return outcome.state === 'proposal' && outcome.proposalId ? { state: 'proposal', proposalId: outcome.proposalId } : { state: outcome.state === 'empty' ? 'empty' : 'cancelled', proposalId: null };
+      const deferred = outcome.deferred ? { deferred: outcome.deferred } : {};
+      return outcome.state === 'proposal' && outcome.proposalId ? { state: 'proposal', proposalId: outcome.proposalId, ...deferred } : { state: outcome.state === 'empty' ? 'empty' : 'cancelled', proposalId: null, ...deferred };
     }
     const tier = TASK_TIERS[taskId];
     const config = this.aiProviderConfig(tier);

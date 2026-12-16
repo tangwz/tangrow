@@ -140,6 +140,7 @@
   "Pick the note or passage to distill": "选择要提炼的笔记或选段",
   "This answer rests on no Wiki material. Pick a material to compile; nothing else is added.": "这条回答的依据里没有可以编入的素材。请选择要编入的素材，不会自动加入其他内容。",
   "Not material: {list}": "不作为素材：{list}",
+  "This run compiles the first {max}; ask again to go on with the other {count}.": "本次编入前 {max} 份，其余 {count} 份再点一次继续。",
   "Pick a material…": "选择素材…",
   "Pick a material to compile": "选择要编入的素材",
   "This answer has no source to trace back to. Save the text as a capture with /file first, then distill it.": "这条回答没有可以追溯的来源。先用 /归位 把这段文字记为速记，再提炼。",

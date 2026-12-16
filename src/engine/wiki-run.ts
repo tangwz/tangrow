@@ -41,11 +41,16 @@ export interface WikiBatchInput {
   focus?: string;
 }
 
-/** The queue narrowed to the chosen materials: they go through classification again, nothing else is queued. */
+/**
+ * The queue narrowed to the chosen materials: they go through classification again, nothing else is queued. A material
+ * whose current version a topic page already records (its managed block's receipt, as for the queue) is done and
+ * left out, so asking again goes on with the rest instead of the same first batch.
+ */
 export function scopeWikiQueue(queue: WikiQueue, scope: readonly string[]): WikiQueue {
+  const compiled = (path: string, revision: string): boolean => [...queue.topics.values()].some((topic) => topic.revisions[path] === revision);
   const unclassified = [...new Set(scope)].flatMap((path) => {
     const revision = queue.materials.get(path);
-    return revision ? [{ path, revision }] : [];
+    return revision && !compiled(path, revision) ? [{ path, revision }] : [];
   });
   return { ...queue, unclassified, ready: [], preferClassification: true, count: unclassified.length };
 }
@@ -127,6 +132,8 @@ export interface WikiBatchResult {
   proposal?: StoredProposal;
   status: 'ready' | 'empty' | 'cancelled' | 'no-changes';
   skipped: string[];
+  /** Chosen materials beyond this batch: asking again compiles them (docs/AI-WORKSPACE.md 6.1, the rest wait). */
+  deferred?: number;
 }
 
 /** Adds one request to the batch total; a count any request left unreported stays unknown, and costs add up. */
@@ -139,6 +146,13 @@ export function addBatchUsage(total: ProviderUsage, usage: ProviderUsage): void 
 }
 
 export async function runWikiBatch(input: WikiBatchInput): Promise<WikiBatchResult> {
+  const result = await compileBatch(input);
+  if (input.scope === undefined || result.status === 'cancelled') return result;
+  const left = Math.max(0, scopeWikiQueue(input.queue, input.scope).unclassified.length - MAX_WIKI_MATERIALS);
+  return left ? { ...result, deferred: left } : result;
+}
+
+async function compileBatch(input: WikiBatchInput): Promise<WikiBatchResult> {
   const scoped = input.scope !== undefined;
   const queue = scoped ? scopeWikiQueue(input.queue, input.scope!) : input.queue;
   if (scoped) input = { ...input, queue };

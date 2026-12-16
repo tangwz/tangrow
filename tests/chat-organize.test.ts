@@ -140,6 +140,18 @@ test('distilling offers the evidence notes (a selection as its passage) and asks
   assert.deepEqual([organized[0]!.path, organized[0]!.options.focus, organized[0]!.options.section, organized[0]!.options.hint], [B, passage.focus, '结果', answerHint(turn)]);
 });
 
+test('a Wiki run whose chosen materials exceed one batch keeps the count still waiting, and it survives a restart', async () => {
+  const { manager, session, turn, deps } = await askedSession();
+  deps.organize = async () => ({ state: 'proposal', proposalId: 'p1', deferred: 2 });
+  const run = await manager.runTask(session, { task: 'wiki-compile', path: null, name: 'A · B', title: 't', fromTurn: turn.id, hint: answerHint(turn), scope: [A, B] });
+  assert.equal(run?.deferred, 2);
+  const { readStoredRun } = await import('../src/chat-runs');
+  assert.equal(readStoredRun(JSON.parse(JSON.stringify({ ...run, controller: undefined })))?.deferred, 2);
+  deps.organize = async () => ({ state: 'proposal', proposalId: 'p1' });
+  const next = await manager.runTask(session, { task: 'wiki-compile', path: null, name: 'A · B', title: 't', fromTurn: turn.id, hint: answerHint(turn), scope: [A, B] });
+  assert.equal(next?.deferred, undefined);
+});
+
 test('a note or folder renamed while the "send more" question is open: Continue works on the chosen notes where they are now', async () => {
   const { manager, session, turn, organized } = await askedSession();
   // Distilling B: B is renamed in another window, then the user continues.

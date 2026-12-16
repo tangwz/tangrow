@@ -83,7 +83,12 @@ export interface WikiRunOptions {
  * `proposal`: a proposal is waiting (new or earlier); `nothing`: no material is waiting; `empty`: the model
  * suggested no changes; `cancelled`: nothing was sent, or the compile was paused.
  */
-export interface WikiRunOutcome { state: 'proposal' | 'nothing' | 'empty' | 'cancelled'; proposalId: string | null }
+export interface WikiRunOutcome {
+  state: 'proposal' | 'nothing' | 'empty' | 'cancelled';
+  proposalId: string | null;
+  /** Chosen materials left for the next run (a scope larger than one batch). */
+  deferred?: number;
+}
 
 /** Coordinates the vault queue and one explicitly started compile across all Tangrow views. */
 export class WikiWorkbench {
@@ -258,10 +263,10 @@ export class WikiWorkbench {
       if (result.skipped.length) notice('Could not prepare these Wiki materials or topics: {paths}', { paths: result.skipped.join(', ') });
       if (result.proposal) {
         if (open) await this.deps.openReview(result.proposal.proposal.id);
-        return { state: 'proposal', proposalId: result.proposal.proposal.id };
+        return { state: 'proposal', proposalId: result.proposal.proposal.id, ...(result.deferred ? { deferred: result.deferred } : {}) };
       }
       if (result.status === 'no-changes' && !result.skipped.length) notice('The model suggested no changes.');
-      return result.status === 'cancelled' ? cancelled : { state: 'empty', proposalId: null };
+      return result.status === 'cancelled' ? cancelled : { state: 'empty', proposalId: null, ...(result.deferred ? { deferred: result.deferred } : {}) };
     } catch (error) {
       if (signal.aborted) {
         notice('Wiki compilation paused.');
