@@ -1219,16 +1219,21 @@ export class AiPanel {
     if (this.sessions.locked(session)) { composer.error.textContent = this.t('A source is now excluded from AI. Start a new conversation to keep asking.'); return; }
     if (this.sessions.inFlight || this.sending) return;
     // Over the model's window nothing is sent and the question stays in the composer (docs/AI-WORKSPACE.md 4.6).
+    const bar = this.modelBar;
+    if (!bar) return;
     this.sending = true;
     let usage;
-    try { usage = await this.modelBar?.check(); } finally { this.sending = false; }
+    try { usage = await bar.check(); } finally { this.sending = false; }
+    // The panel was closed or drawn again while the sources were read: the model shown when Send was pressed is gone,
+    // so nothing is sent rather than letting the turn fall back to another service.
+    if (this.modelBar !== bar) return;
     if (usage?.level === 'over') { composer.error.textContent = this.t(CHAT_TOO_LONG); return; }
     if (this.sessions.inFlight || this.session !== session || composer.input.value.trim() !== question) return;
     // The model shown is the one used, and the conversation keeps it (docs/AI-WORKSPACE.md 4.6). A conversation whose
     // own model is no longer set up never moves to another one unasked: the user picks the replacement.
-    const choice = this.modelBar?.choice();
+    const choice = bar.choice();
     const saved = session.choice();
-    const blocked = this.modelBar?.blocked();
+    const blocked = bar.blocked();
     if (blocked) { composer.error.textContent = blocked; return; }
     if (choice && !saved) Object.assign(session, { connection: choice.connection, model: choice.model, effort: choice.effort });
     this.history.push(question);

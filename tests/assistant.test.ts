@@ -3011,3 +3011,19 @@ test('removing an API service clears its key: the keychain keeps only an empty e
   assert.equal(restarted.hasAiKey('openai'), false);
   assert.ok(!list(restarted).includes('openai'));
 });
+
+test('closing the panel while the check before sending reads the sources sends nothing, so the turn never falls back to another model', async () => {
+  const { host, calls } = panelHost();
+  const gate: { release?: () => void } = {};
+  (host as unknown as { chatSourceTokens: () => Promise<number> }).chatSourceTokens = () => new Promise((resolve) => { gate.release = () => resolve(0); });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Hi';
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  assert.ok(gate.release, 'the check before sending is waiting on the sources');
+  panel.destroy();
+  gate.release!();
+  await flush(); await flush();
+  assert.ok(!calls.some((call) => call[0] === 'ask'), 'no question is sent');
+});
