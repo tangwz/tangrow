@@ -24,5 +24,6 @@
   "Compiling the Wiki…": "正在编译主题百科…",
   "The Wiki compilation is already running.": "主题百科正在编译中。",
   "A Wiki proposal is still waiting for confirmation. Apply or dismiss it first.": "还有一份主题百科提案待确认。请先应用或拒绝它。",
-  "None of the chosen notes can be compiled into the Wiki now.": "选中的笔记现在都不能编入主题百科。"
+  "None of the chosen notes can be compiled into the Wiki now.": "选中的笔记现在都不能编入主题百科。",
+  "Wiki topics are ready to confirm. Click here to review them.": "主题归类已就绪，点这里去确认。"
 }

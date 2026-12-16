@@ -3659,6 +3659,16 @@ test('a conversation asks with its own working model while the default connectio
   } finally { panel.destroy(); }
 });
 
+test('typing in a note counts as editing for a few seconds, so a Wiki dialog that comes up mid-run waits', async () => {
+  const { plugin, app } = await loaded();
+  const editing = () => (plugin as unknown as { userEditing(): boolean }).userEditing();
+  assert.equal(editing(), false);
+  app.workspace.trigger('editor-change', {}, null);
+  assert.equal(editing(), true);
+  Object.assign(plugin, { lastEditorChange: Date.now() - 6_000 });
+  assert.equal(editing(), false, 'a few seconds after the last keystroke the dialog may open again');
+});
+
 for (const task of ['distill-cards', 'wiki-compile'] as const) {
   test(`${task} from an answer: a cited note opted out only in its unsaved editor buffer stops the hint before it is sent`, async (t) => {
     const { plugin, app } = await loaded();

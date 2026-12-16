@@ -127,6 +127,8 @@ export interface OrganizeFocus {
 }
 export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null };
 
+/** How long after the last keystroke in a note the user still counts as typing. */
+const EDITING_QUIET_MS = 5_000;
 declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
 /** Checked here directly, not through build-flags, so release builds can drop the local agent module entirely. */
 const LOCAL_AGENT_KIT = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true
@@ -385,8 +387,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     settings: () => this.settings, exclusions: () => this.engineExclusions(), config: () => this.aiProviderConfig(TASK_TIERS['wiki-compile']),
     usageContext: (config) => ({ provider: isAgentConfig(config) ? config.agent : config.preset, tier: TASK_TIERS['wiki-compile'] }),
     service: (config) => this.serviceLabel(config), provider: (config) => this.providerFactory(config),
-    busy: () => this.chatInFlight, openReview: (id) => this.openEngineReview(id), refresh: () => this.notify()
+    busy: () => this.chatInFlight, editing: () => this.userEditing(), openReview: (id) => this.openEngineReview(id), refresh: () => this.notify()
   });
+  /** When a note last changed in an editor; a dialog that opens mid-run waits while the user is typing. */
+  private lastEditorChange = Number.NEGATIVE_INFINITY;
   private workflow: WorkflowRun | null = null;
   private workflowStarting = false;
   private workflowInterrupt?: Promise<void>;
@@ -494,7 +498,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.lastActivityEvent = null;
       refresh();
     }));
-    this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => this.recordEditingActivity(info)));
+    this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => { this.lastEditorChange = Date.now(); this.recordEditingActivity(info); }));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu: Menu, editor, info) => {
       const selection = editor.getSelection().trim();
       const add = (title: string, iconName: string, run: () => void): void => {
@@ -2125,6 +2129,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (win.document.visibilityState === 'visible') this.access.onResume('foreground');
     });
   }
+  /** Typing now: a note changed in an editor within the last few seconds, or an editor or text field has focus. */
+  private userEditing(): boolean {
+    if (Date.now() - this.lastEditorChange < EDITING_QUIET_MS) return true;
+    const doc = typeof activeDocument === 'undefined' ? (typeof document === 'undefined' ? null : document) : activeDocument;
+    const focused = doc?.activeElement as HTMLElement | null | undefined;
+    return !!focused?.closest?.('.cm-editor, textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), [contenteditable="true"]');
+  }
+
   private recordEditingActivity(info: unknown): void {
     if (!this.alive || !this.settings.trackEditingActivity || !this.access.canUse() || !(info instanceof MarkdownView) || !info.file) { this.lastActivityEvent = null; return; }
     const doc = info.containerEl.ownerDocument;

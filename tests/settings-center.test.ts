@@ -502,6 +502,85 @@ test('stopping a run from another window closes the "send more" dialog: the run 
   assert.equal(Modal.current, null);
 });
 
+test('Wiki topics that arrive while the user is typing wait behind a notice; a click opens the dialog and the choice applies as usual', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  plugin.openEngineReview = async () => undefined;
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  const original = app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === path.replace(/\.md$/u, '') ? original : null;
+  let calls = 0;
+  plugin.providerFactory = () => ({
+    id: 'anthropic', async generate() {
+      // While the model works, the user types in another note (what the plugin's editor-change handler records).
+      if (calls === 0) Object.assign(plugin, { lastEditorChange: Date.now() });
+      const json = calls++ === 0
+        ? { topics: [{ topicId: '', newTitle: 'Research methods', sources: [path], reason: 'Useful topic', confidence: 'high' }] }
+        : { summary: { text: 'A cited summary', sources: [path] }, points: [], disagreements: [], relatedTopics: [], reason: 'Evidence', confidence: 'high' };
+      return { json, usage: { input: 20, output: 5 } };
+    }
+  });
+  const button = (text: string) => {
+    const control = Modal.current?.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === text);
+    assert.ok(control, `Wiki modal shows ${text}`);
+    return control;
+  };
+  const run = plugin.organize('wiki-compile', null);
+  await settleOnboardingWrites();
+  button('Send').click();
+  await settleOnboardingWrites();
+  // The topics are ready, but no dialog took the keyboard: a notice says so instead.
+  assert.equal(Modal.current as Modal | null, null, 'no dialog opens while the user is typing');
+  const notice = mock.Notice.last!;
+  assert.equal(notice.text, 'Wiki topics are ready to confirm. Click here to review them.');
+  assert.equal(notice.duration, 0, 'the notice stays until clicked');
+  assert.equal(calls, 1);
+  notice.noticeEl.click();
+  await settleOnboardingWrites();
+  assert.equal(notice.hidden, true);
+  const source = (Modal.current as Modal | null)?.contentEl.querySelector('input');
+  assert.ok(source, 'the click opens the topic dialog');
+  source.checked = true;
+  source.dispatchEvent(new Event('change'));
+  button('Continue to send preview').click();
+  await settleOnboardingWrites();
+  button('Send').click();
+  assert.equal((await run).state, 'proposal');
+  assert.equal(calls, 2);
+  dispose();
+});
+
+test('stopping a Wiki compile while its topics wait behind the notice hides the notice and sends nothing more', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  const original = app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === path.replace(/\.md$/u, '') ? original : null;
+  let calls = 0;
+  plugin.providerFactory = () => ({
+    id: 'anthropic', async generate() {
+      calls++;
+      Object.assign(plugin, { lastEditorChange: Date.now() });
+      return { json: { topics: [{ topicId: '', newTitle: 'Research methods', sources: [path], reason: 'Useful topic', confidence: 'high' }] }, usage: { input: 20, output: 5 } };
+    }
+  });
+  const controller = new AbortController();
+  const run = plugin.organize('wiki-compile', null, { signal: controller.signal });
+  await settleOnboardingWrites();
+  Modal.current!.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === 'Send')!.click();
+  await settleOnboardingWrites();
+  const notice = mock.Notice.last!;
+  assert.equal(notice.hidden, false);
+  controller.abort();
+  assert.equal((await run).state, 'cancelled');
+  assert.equal(notice.hidden, true);
+  assert.equal(Modal.current, null);
+  assert.equal(calls, 1);
+  dispose();
+});
+
 test('stopping a Wiki compile from the panel closes the topic dialog that waits for the user', async () => {
   const { app, plugin, dispose } = fixture();
   plugin.settings.aiEnabled = true;
