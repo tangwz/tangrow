@@ -280,7 +280,8 @@ export class TangrowEngineReview extends ItemView {
 
   private signature(): string {
     const engine = this.host.engine;
-    return JSON.stringify([engine.proposals().map((entry) => [entry.proposal, entry.usage]), engine.changeSets().map((entry) => entry.record),
+    // The checks are shared with the conversation and other windows: a change there redraws the boxes here.
+    return JSON.stringify([engine.proposals().map((entry) => [entry.proposal, entry.usage, [...engine.checkedItems(entry.proposal.id) ?? []].sort()]), engine.changeSets().map((entry) => entry.record),
       engine.usage(), engine.working, this.host.access.canUse(), this.host.settings.language]);
   }
 

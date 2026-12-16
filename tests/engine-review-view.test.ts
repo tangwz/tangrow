@@ -158,7 +158,7 @@ function setup(canUse = true, stored = proposal()) {
     monthly = month;
     notify();
   };
-  return { view, root, document, applied, detached: () => detached, edits, notify, setUsage, setNote: (content: string) => { note = content; } };
+  return { view, root, document, engine, applied, detached: () => detached, edits, notify, setUsage, setNote: (content: string) => { note = content; } };
 }
 
 function key(target: FakeElement, name: string, extra: Partial<KeyboardEvent> = {}): void {
@@ -193,6 +193,23 @@ test('the review shows scale, usage and groups, and checks by risk with dependen
   echo.dispatchEvent(new Event('change'));
   assert.deepEqual(boxes().map((box) => box.checked), [true, true, false]);
   assert.match(root.text, /Create 1 · modify 0/u);
+});
+
+test('an open review redraws its boxes when the checks change in the conversation or another window, and applies what it shows', async () => {
+  const { view, root, engine, notify, applied } = setup();
+  await view.onOpen();
+  await settle();
+  const boxes = () => root.querySelectorAll('input.tangrow-engine-check');
+  assert.deepEqual(boxes().map((box) => box.checked), [true, true, false]);
+  // The conversation panel unchecks the append; the runtime tells every view.
+  engine.check(proposal().proposal.id, new Set(['journal']));
+  notify();
+  assert.deepEqual(boxes().map((box) => [box.dataset.changeId, box.checked]), [['journal', true], ['echo', false], ['prop', false]]);
+  const apply = root.querySelectorAll('button').find((button) => /Apply/u.test(button.text));
+  assert.ok(apply);
+  apply.click();
+  await settle();
+  assert.deepEqual([...applied[0] ?? []], ['journal'], 'what is applied is what the boxes show');
 });
 
 test('wiki review refreshes the diff after a manual edit and protects the edited block', async () => {
