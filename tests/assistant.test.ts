@@ -1217,6 +1217,16 @@ function mountPanel(host: unknown): { root: Element; panel: TestAiPanel; view: {
   panel.mount(root);
   return { root, panel, view };
 }
+
+test('opening the AI panel primes discovery without repeating it on feed updates', () => {
+  const { host, calls } = panelHost({ ready: false });
+  let discoveries = 0;
+  const { panel } = mountPanel({ ...host, discoverLocalAgents: () => discoveries++ });
+  panel.refresh();
+  assert.equal(discoveries, 1);
+  assert.deepEqual(calls, []);
+  panel.destroy();
+});
 const byLabel = (root: Element, label: string) => root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === label);
 
 test('unsent composer text survives switching away from the panel and is cleared once sent', async () => {

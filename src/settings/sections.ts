@@ -1,6 +1,5 @@
 import { Notice, Setting } from 'obsidian';
-import type { AgentId } from '../engine/providers/agent-ids';
-import { PROVIDER_PRESET_IDS, PROVIDER_PRESETS, type ModelTier } from '../engine/providers/presets';
+import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, type ModelTier } from '../engine/providers/presets';
 import type TangrowPlugin from '../main';
 import { DEFAULT_SETTINGS, type Locale } from '../types';
 import { renderAiUsage } from './ai-usage';
@@ -48,7 +47,7 @@ export interface RenderedSection {
   dispose(): void;
 }
 
-export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'activation' | 'welcome'>, plugin: TangrowPlugin, refresh: () => void): RenderedSection {
+export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'activation' | 'welcome'>, plugin: TangrowPlugin, refresh: () => HTMLElement | undefined): RenderedSection {
   const t = plugin.t.bind(plugin);
   const rows = settingRows(plugin, id);
   const pending: (() => void)[] = [];
@@ -244,76 +243,54 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
     sync();
   }
 
-  /**
-   * Connection picker: local agents first where available (desktop owner build), then API key services as a grid
-   * of buttons with a one-line hint each. Choosing one redraws the section, whose rows depend on the connection.
-   */
+  /** Local agent choices and the API selector share one saved connection. */
   function provider(row: Setting): void {
+    row.nameEl.addClass('tangrow-settings-sr-only');
     const renderedAgent = plugin.aiAgent();
     const rendered = plugin.settings.aiProvider;
-    const all: HTMLButtonElement[] = [];
+    const all: (HTMLButtonElement | HTMLSelectElement)[] = [];
     let choosing = false;
     const choose = async (patch: Parameters<typeof plugin.updateAiSettings>[0]) => {
       if (!canEdit() || choosing) return;
       choosing = true;
+      const doc = row.settingEl.ownerDocument;
+      const focused = all.find((control) => control === doc.activeElement);
       for (const other of all) other.disabled = true;
       try { await plugin.updateAiSettings(patch); }
       catch (failure) { presentError(failure); }
       finally { choosing = false; for (const other of all) other.disabled = false; }
-      if (plugin.aiAgent() !== renderedAgent || plugin.settings.aiProvider !== rendered) refresh();
+      // Disabling the picker drops keyboard focus. Do not steal it back if the user moved on.
+      const restore = focused && (doc.activeElement === focused || doc.activeElement === doc.body);
+      if (plugin.aiAgent() !== renderedAgent || plugin.settings.aiProvider !== rendered) {
+        const next = refresh()?.querySelector<HTMLElement>('[data-setting-id="aiProvider"]');
+        if (restore) (next?.querySelector<HTMLElement>('[aria-pressed="true"]') ?? next?.querySelector('select'))?.focus({ preventScroll: true });
+      } else if (restore) focused.focus({ preventScroll: true });
     };
     const kit = plugin.localAgents ? plugin.agentKit : null;
-    let services = row.settingEl;
     if (kit) {
-      const hint = renderedAgent && kit.presets[renderedAgent].hint;
-      row.setDesc(t(hint || 'Local agents need no API key here. Both connection types may use online models.'));
-      row.settingEl.createDiv({ cls: 'tangrow-ai-services-title', text: t('Local agents') });
-      const agents = row.settingEl.createDiv({ cls: 'tangrow-ai-services', attr: { role: 'group', 'aria-label': t('Local agents') } });
-      const addChoice = (id: AgentId) => {
-        const choice = agents.createEl('button', { cls: 'tangrow-ai-service', attr: { type: 'button', 'aria-pressed': String(id === renderedAgent), 'data-agent': id } });
-        choice.createEl('strong', { text: t(kit.presets[id].label) });
-        const label = choice.createSpan({ text: t('Checking…') });
-        choice.disabled = choosing;
-        choice.onclick = () => id === plugin.aiAgent() ? undefined : choose({ aiConnection: id });
-        all.push(choice);
-        return label;
-      };
-      const controller = new AbortController();
-      pending.push(() => controller.abort());
-      for (const id of plugin.localAgentIds) {
-        // Do not flash optional services while probes are pending. A saved but missing connection stays pinned.
-        const initial = kit.presets[id].installedOnly ? null : addChoice(id);
-        void plugin.detectAgent(id, controller.signal).then((status) => {
-          if (controller.signal.aborted) return;
-          const selected = renderedAgent === id;
-          if (!initial && (!status || status.state === 'missing')) {
-            if (selected) {
-              if (status) kit.renderAgentSetup(plugin, id, status, row, button, refresh);
-              else row.setDesc(t('Could not check the selected CLI. Reopen AI settings to try again.'));
-            }
-            return;
-          }
-          const label = initial ?? addChoice(id);
-          if (!status) { label.textContent = t('Could not check'); return; }
-          label.textContent = kit.renderAgentSetup(plugin, id, status, selected ? row : null, button, refresh);
-          label.dataset.state = status.state;
-        });
-      }
-      if (renderedAgent) {
-        services = row.settingEl.createEl('details', { cls: 'tangrow-ai-services-title' });
-        services.createEl('summary', { text: t('Switch to an API key service') });
-      } else row.settingEl.createDiv({ cls: 'tangrow-ai-services-title', text: t('API key') });
+      const agents = kit.renderLocalAgents(plugin, row, button, refresh, (id) => choose({ aiConnection: id }));
+      all.push(...agents.choices);
+      pending.push(agents.dispose);
     }
-    const grid = services.createDiv({ cls: 'tangrow-ai-services', attr: { role: 'group', 'aria-label': t('Model service') } });
+    const picker = row.settingEl.createEl('label', { cls: 'tangrow-ai-api-service' });
+    picker.createSpan({ text: t('API service') });
+    const select = picker.createEl('select', { cls: 'dropdown', attr: { 'aria-label': t('API service') } });
+    all.push(select);
+    // Use an empty value while a local agent is active so the previous API service is selectable again.
+    if (renderedAgent) select.createEl('option', { value: '', text: t('Switch to an API key service') }).disabled = true;
     for (const id of PROVIDER_PRESET_IDS) {
       const preset = PROVIDER_PRESETS[id];
-      const choice = grid.createEl('button', { cls: 'tangrow-ai-service', attr: { type: 'button', 'aria-pressed': String(!renderedAgent && id === rendered), 'data-service': id } });
-      choice.createEl('strong', { text: t(preset.label) });
-      choice.createSpan({ text: t(preset.hint) });
-      choice.onclick = () => !plugin.aiAgent() && id === plugin.settings.aiProvider ? undefined
-        : choose({ ...(plugin.localAgents ? { aiConnection: 'api' as const } : {}), aiProvider: id });
-      all.push(choice);
+      select.createEl('option', { value: id, text: t(preset.label), attr: { 'aria-description': t(preset.hint) } });
     }
+    const initial = renderedAgent ? '' : rendered;
+    select.value = initial;
+    select.onchange = async () => {
+      const id = select.value;
+      if (isProviderPresetId(id) && id !== initial) {
+        await choose({ ...(kit ? { aiConnection: 'api' as const } : {}), aiProvider: id });
+      }
+      if (plugin.aiAgent() === renderedAgent && plugin.settings.aiProvider === rendered) select.value = initial;
+    };
     syncs.push(() => {
       if ((plugin.aiAgent() !== renderedAgent || plugin.settings.aiProvider !== rendered) && !all.some((choice) => choice.disabled)) refresh();
     });
@@ -355,10 +332,11 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       describe();
       new Notice(t(value.trim() ? 'API key saved.' : 'API key removed.'));
     });
-    const keyUrl = PROVIDER_PRESETS[service].keyUrl;
+    const { keyUrl, label } = PROVIDER_PRESETS[service];
     if (keyUrl) {
+      const source = service === 'gemini' ? 'Google AI Studio' : label;
       row.infoEl.createEl('a', {
-        cls: 'tangrow-ai-key-link', text: t('Get a key from {service} ↗', { service: t(PROVIDER_PRESETS[service].label) }),
+        cls: 'tangrow-ai-key-link', text: t('Get a key from {service} ↗', { service: t(source) }),
         href: keyUrl, attr: { target: '_blank', rel: 'noopener noreferrer' }
       });
     }
@@ -366,6 +344,7 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
 
   /** Send a fixed sample through the same provider that handles real tasks. */
   function connectionTest(row: Setting): void {
+    row.nameEl.addClass('tangrow-settings-sr-only');
     const status = row.infoEl.createDiv({ cls: 'tangrow-ai-test', attr: { role: 'status', 'aria-live': 'polite' } });
     let controller: AbortController | undefined;
     const run = row.controlEl.createEl('button', { text: t('Test connection'), attr: { type: 'button' } });

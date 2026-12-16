@@ -181,6 +181,7 @@ export class AiPanel {
   }
 
   mount(container: HTMLElement): void {
+    this.host.discoverLocalAgents?.();
     const root = container.createDiv({ cls: 'tangrow-ai-panel' });
     this.root = root;
     root.addEventListener('keydown', (event) => this.onPanelKey(event as KeyboardEvent));
