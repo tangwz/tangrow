@@ -220,18 +220,19 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       make.disabled = (entry.state ?? 'ready') !== 'ready' || (id === 'custom' && !plugin.connectionModel(id, 'strong'));
     }
     if (!entry.agent && plugin.hasAiKey(id as ProviderPresetId)) {
-      // Removing deletes the saved key, so it asks once more.
+      // Removing clears the saved key, so it asks once more. Obsidian's secret storage has no delete: the entry stays
+      // there, empty.
       let confirming = false;
       const remove = row.createEl('button', { cls: 'tangrow-ai-conn-link mod-warning', text: t('Remove'), attr: { type: 'button' } });
       remove.onclick = async () => {
         if (!context.canEdit() || remove.disabled) return;
-        if (!confirming) { confirming = true; remove.textContent = t('Remove the key?'); return; }
+        if (!confirming) { confirming = true; remove.textContent = t('Clear the key?'); return; }
         remove.disabled = true;
         try {
           await plugin.setAiKey('', id as ProviderPresetId);
           expanded.delete(id);
           forget(id);
-          new Notice(t('API key removed.'));
+          new Notice(t(plugin.aiKeyProtected(id as ProviderPresetId) ? 'API key cleared. Obsidian\'s keychain keeps an empty entry for it; you can delete that entry in Obsidian\'s keychain settings if you like.' : 'API key removed.'));
         } catch (error) { presentError(error); remove.disabled = false; }
       };
     }

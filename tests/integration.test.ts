@@ -5634,7 +5634,7 @@ test('an external capture writes the same note as a sidebar capture, plus an htt
 test('external capture rejects empty, oversized, disabled, repeated and too-frequent requests without writing', async () => {
   await withWindow(async () => {
     const { plugin, app } = externalCapturePlugin();
-    // A restart prunes saved IDs against the real clock (7 days), so the requests are timed from it too.
+    // A restart prunes remembered ids against the real clock, so the test runs at the current time, not a fixed date.
     const now = Date.now();
     plugin.settings.externalCapture = false;
     await plugin.captureFromUri({ text: 'Off by default' }, now);
