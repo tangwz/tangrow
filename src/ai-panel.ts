@@ -5,7 +5,7 @@ import { describeError } from './i18n';
 import type { CaptureSummary, SidebarHost } from './types';
 import type { NoteFocus } from './main';
 import { SidebarUI, icon } from './ui';
-import { CHANGE_KIND_LABELS, TASK_LABELS } from './engine/review-view';
+import { CHANGE_KIND_LABELS, TASK_LABELS, linkageNotes } from './engine/review-view';
 import { initialSelection, reviewItems, selectionScale, toggleSelection, type ReviewItem } from './engine/review-model';
 import type { StoredProposal } from './engine/runs';
 import { REPORT_SECTION_LABELS, reportMarkdown, type RunReport } from './engine/run-report';
@@ -748,7 +748,7 @@ export class AiPanel {
         judging = true;
         list.createDiv({ cls: 'tangrow-ai-group', text: this.t('Needs your call') });
       }
-      this.renderChange(list, item, selected.has(item.change.id), (on) => {
+      this.renderChange(list, item, selected.has(item.change.id), linkageNotes(items, item, selected.has(item.change.id), (text, values) => this.t(text, values)), (on) => {
         engine.check(stored.proposal.id, toggleSelection(items, this.checked(stored, items), item.change.id, on));
         this.renderFeed();
       });
@@ -756,6 +756,8 @@ export class AiPanel {
     const actions = area.createDiv({ cls: 'tangrow-ai-proposal-actions' });
     this.ui.button(actions, 'Apply checked ⌘↵', () => this.apply(run), { level: 'primary', icon: 'check', disabled: !selected.size })
       .setAttribute('aria-label', this.t('Apply checked'));
+    // Linked items are counted here, so the number matches what applying writes.
+    actions.createSpan({ cls: 'tangrow-muted tangrow-ai-count', text: this.t('Writes {count} items', { count: selected.size }) });
     this.ui.button(actions, 'Review in full', () => this.host.openEngineReview(stored.proposal.id), { level: 'text', icon: 'maximize-2' });
     this.ui.button(actions, 'Dismiss', async () => {
       try { await engine.dismiss(stored.proposal.id); } catch (error) { new Notice(describeError(this.host.settings.language, error)); }
@@ -765,16 +767,16 @@ export class AiPanel {
     }, { level: 'text', icon: 'x' });
   }
 
-  private renderChange(list: HTMLElement, item: ReviewItem, checked: boolean, toggle: (on: boolean) => void): void {
+  private renderChange(list: HTMLElement, item: ReviewItem, checked: boolean, notes: readonly string[], toggle: (on: boolean) => void): void {
     const row = list.createEl('label', { cls: 'tangrow-ai-change' });
     const box = row.createEl('input', { type: 'checkbox', attr: { 'aria-label': `${this.t(CHANGE_KIND_LABELS[item.change.kind])} · ${noteName(item.change.target)}`, 'data-change': item.change.id } });
     box.checked = checked;
     box.addEventListener('change', () => toggle(box.checked));
     const detail = changeDetail(item.change);
-    this.renderChangeLine(row, { id: item.change.id, kind: item.change.kind, target: item.change.target, ...(detail ? { detail } : {}), ...(item.change.reason ? { reason: item.change.reason } : {}) }, item.suspicious);
+    this.renderChangeLine(row, { id: item.change.id, kind: item.change.kind, target: item.change.target, ...(detail ? { detail } : {}), ...(item.change.reason ? { reason: item.change.reason } : {}) }, item.suspicious, notes);
   }
 
-  private renderChangeLine(row: HTMLElement, change: RunChangeLine, suspicious: boolean): void {
+  private renderChangeLine(row: HTMLElement, change: RunChangeLine, suspicious: boolean, notes: readonly string[] = []): void {
     const copy = row.createDiv({ cls: 'tangrow-ai-change-copy' });
     const title = copy.createDiv({ cls: 'tangrow-ai-change-title' });
     title.createSpan({ cls: 'tangrow-ai-change-kind', text: this.t(CHANGE_KIND_LABELS[change.kind]) });
@@ -783,6 +785,8 @@ export class AiPanel {
     if (change.edited) title.createSpan({ cls: 'tangrow-ai-change-flag', text: this.t('Edited by you') });
     if (change.detail) copy.createDiv({ cls: 'tangrow-ai-change-detail', text: change.detail, attr: { title: change.detail } });
     if (change.reason) copy.createDiv({ cls: 'tangrow-ai-change-reason', text: change.reason });
+    // What checking or unchecking this item also does to the others.
+    for (const note of notes) copy.createDiv({ cls: 'tangrow-ai-change-needs', text: note });
   }
 
   /** The proposal's checked items, shared with the review: what the user changed, else the risk defaults. */
@@ -1430,6 +1434,9 @@ export class AiPanel {
     const submitted = composer.input.value;
     // The run joins the conversation it was typed in, even if another one is opened while the capture is saved.
     const session = this.session;
+    // The object chosen for this command; one picked for a new command typed while the capture is saved stays.
+    const picked = this.pickedBy.get(session.id);
+    const dismissed = this.dismissedBy.get(session.id);
     this.sending = true;
     this.syncComposer();
     try {
@@ -1444,8 +1451,8 @@ export class AiPanel {
       if (this.drafts.get(session.id) === submitted) this.drafts.delete(session.id);
       const current = this.composer?.input ?? composer.input;
       if (this.sessionId === session.id && current.value === submitted) current.value = '';
-      this.pickedBy.delete(session.id);
-      this.dismissedBy.delete(session.id);
+      if (this.pickedBy.get(session.id) === picked) this.pickedBy.delete(session.id);
+      if (this.dismissedBy.get(session.id) === dismissed) this.dismissedBy.delete(session.id);
       const held = this.heldBy.get(session.id);
       if (held !== undefined) {
         this.heldBy.delete(session.id);
@@ -1481,16 +1488,21 @@ export class AiPanel {
     if (this.sessions.locked(session)) { composer.error.textContent = this.t('A source is now excluded from AI. Start a new conversation to keep asking.'); return; }
     if (this.sessions.busy || this.sending) return;
     // Over the model's window nothing is sent and the question stays in the composer (docs/AI-WORKSPACE.md 4.6).
+    const bar = this.modelBar;
+    if (!bar) return;
     this.sending = true;
     let usage;
-    try { usage = await this.modelBar?.check(); } finally { this.sending = false; }
+    try { usage = await bar.check(); } finally { this.sending = false; }
+    // The panel was closed or drawn again while the sources were read: the model shown when Send was pressed is gone,
+    // so nothing is sent rather than letting the turn fall back to another service.
+    if (this.modelBar !== bar) return;
     if (usage?.level === 'over') { composer.error.textContent = this.t(CHAT_TOO_LONG); return; }
     if (this.sessions.busy || this.session !== session || composer.input.value.trim() !== question) return;
     // The model shown is the one used, and the conversation keeps it (docs/AI-WORKSPACE.md 4.6). A conversation whose
     // own model is no longer set up never moves to another one unasked: the user picks the replacement.
-    const choice = this.modelBar?.choice();
+    const choice = bar.choice();
     const saved = session.choice();
-    const blocked = this.modelBar?.blocked();
+    const blocked = bar.blocked();
     if (blocked) { composer.error.textContent = blocked; return; }
     if (choice && !saved) Object.assign(session, { connection: choice.connection, model: choice.model, effort: choice.effort });
     this.history.push(question);

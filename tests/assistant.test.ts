@@ -1160,7 +1160,7 @@ function keyEvent(key: string, extra: Record<string, unknown> = {}): Event {
 }
 function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean; tasks?: string[]; project?: { path: string; name: string };
   store?: import('../src/chat-store').ChatStore; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; contents?: Record<string, string>;
-  connections?: Array<{ id: string; label: string; agent: boolean; models: string[]; state?: 'ready' | 'sign-in' | 'update' | 'unknown'; isDefault?: boolean }>; limits?: Record<string, ModelLimits>; sourceTokens?: number } = {}) {
+  connections?: Array<{ id: string; label: string; agent: boolean; models: string[]; state?: 'ready' | 'sign-in' | 'update' | 'unknown'; isDefault?: boolean }>; limits?: Record<string, ModelLimits>; sourceTokens?: number; hints?: Record<string, { needs?: string[] }> } = {}) {
   const capture = { path: '00-Inbox/Idea.md', name: 'Idea', created: 2, processed: false };
   const older = { path: '00-Inbox/Old.md', name: 'Old', created: 1, processed: false };
   const changes = [
@@ -1173,10 +1173,11 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
   /** Change sets made from proposals, as the run records keep them. */
   const sets: Array<{ device: string; proposalId: string; record: { id: string; state: 'applied' | 'undone'; changes: Array<{ id: string }>; items: Record<string, { status: 'done' | 'paused'; undo?: 'done' | 'skipped' }> } }> = [];
   const checked = new Map<string, Set<string>>();
+  const hints = options.hints;
   let organizeImpl = async (_task: string, _path: string, options: { signal?: AbortSignal; onStep?: (step: unknown) => void }): Promise<{ state: string; proposalId: string | null }> => {
     options.onStep?.({ step: 'context', notes: 3, tokens: 3100 });
     options.onStep?.({ step: 'generating', service: 'DeepSeek · deepseek-v4-pro' });
-    stored = { proposal: { id: 'p1', taskId: 'para-file', changes, createdAt: '2026-12-09T00:00:00Z' }, sources: [{ path: capture.path }], usage: { input: 1, output: 1 } };
+    stored = { proposal: { id: 'p1', taskId: 'para-file', changes, createdAt: '2026-12-09T00:00:00Z' }, sources: [{ path: capture.path }], usage: { input: 1, output: 1 }, ...(hints ? { hints } : {}) };
     return { state: 'proposal', proposalId: 'p1' };
   };
   let askImpl = async (request: ChatTurnRequest): Promise<ChatTurnOutcome> => {
@@ -3346,6 +3347,27 @@ test('"Ask AI" while a /file capture in an empty conversation is saved neither d
   panel.destroy();
 });
 
+test('an object picked for a new command while a /file capture is saved stays with that command', async () => {
+  const { host } = panelHost({ note: { path: 'Notes/Open.md', name: 'Open', kind: '' } });
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = () => new Promise<string>((resolve) => { finish = resolve; });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  // While the capture is saved, the next command and its object are chosen.
+  input.value = '/distill @Ret';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.ok(byLabel(root, 'Remove Retry'));
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.ok(byLabel(root, 'Remove Retry'), 'the newer command keeps its object');
+  panel.destroy();
+});
+
 test('a capture saved while another window took the request says where it is instead of dropping the run', async () => {
   const { host, calls, setAsk } = panelHost();
   let finish: (path: string) => void = () => undefined;
@@ -3363,6 +3385,29 @@ test('a capture saved while another window took the request says where it is ins
   await flush(); await flush();
   assert.ok(!calls.some((call) => call[0] === 'organize'));
   assert.ok(texts(root).includes('The capture is saved, but another request is running. When it finishes, pick it with @ and run the task again.'));
+  panel.destroy();
+});
+
+test('checking only "mark processed" in the panel checks the task it needs, says so, and counts what applying writes', async () => {
+  // As in PARA filing: marking the capture processed needs the task filed from it.
+  const { host, calls } = panelHost({ hints: { done: { needs: ['task'] } } });
+  const { root, panel } = mountPanel(host);
+  await click(root, 'File this capture · Idea');
+  await flush();
+  const box = (label: string) => root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === label)!;
+  const toggle = (label: string, on: boolean) => { const input = box(label); input.checked = on; input.dispatchEvent(new Event('change')); };
+  assert.ok(texts(root).includes('Unchecking it also unchecks Mark processed · Idea, which need it.'), 'the task says what depends on it');
+  toggle('Add task · Garden', false);
+  assert.equal(box('Mark processed · Idea').checked, false, 'unchecking the task unchecks what needs it');
+  assert.ok(texts(root).includes('Checking it also writes: Add task · Garden'));
+  assert.ok(texts(root).includes('Writes 0 items'));
+  toggle('Mark processed · Idea', true);
+  assert.equal(box('Add task · Garden').checked, true, 'checking it brings the task along, visibly');
+  assert.ok(texts(root).includes('Also writes: Add task · Garden'));
+  assert.ok(texts(root).includes('Writes 2 items'));
+  await click(root, 'Apply checked');
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']], 'the count shown is what was written');
   panel.destroy();
 });
 
@@ -3756,4 +3801,47 @@ test('the check before sending counts a source as it is in the editor, unsaved e
   const fresh = await plugin.chatSourceTokens(sources, true);
   assert.ok(fresh !== null && fresh < saved / 10, `the check reads the editor again (${fresh} < ${saved})`);
   assert.equal(await plugin.chatSourceTokens(sources), fresh, 'and the ring follows it');
+});
+
+test('removing an API service clears its key: the keychain keeps only an empty entry, and after a restart the service is not set up', async () => {
+  const { plugin, app } = await loaded();
+  const secrets = new Map<string, string>();
+  const storage = { getSecret: (id: string) => secrets.get(id) ?? null, setSecret: (id: string, value: string) => { secrets.set(id, value); } };
+  (app as unknown as { secretStorage: unknown }).secretStorage = storage;
+  await plugin.setAiKey('sk-test-remove', 'openai');
+  const id = [...secrets.keys()].find((key) => secrets.get(key) === 'sk-test-remove')!;
+  assert.ok(id);
+  await plugin.setAiKey('', 'openai');
+  assert.equal(plugin.aiKeyProtected('openai'), true, 'settings then say the key was cleared and an empty keychain entry stays');
+  // Obsidian's SecretStorage has no delete: the entry stays, with nothing usable in it.
+  assert.equal(secrets.has(id), true);
+  assert.equal(storage.getSecret(id), '');
+  assert.equal(plugin.hasAiKey('openai'), false);
+  assert.equal(JSON.stringify(plugin.savedData).includes('sk-test-remove'), false);
+  const list = (p: unknown) => (p as { connectionList(): { id: string }[] }).connectionList().map((entry) => entry.id);
+  assert.ok(!list(plugin).includes('openai'));
+  // After a restart with the same keychain and plugin data, the service is still not set up.
+  const restartedApp = harness.createMockApp();
+  (restartedApp as unknown as { secretStorage: unknown }).secretStorage = storage;
+  const restarted = new harness.TangrowPlugin(restartedApp);
+  restarted.savedData = structuredClone(plugin.savedData);
+  await restarted.onload();
+  assert.equal(restarted.hasAiKey('openai'), false);
+  assert.ok(!list(restarted).includes('openai'));
+});
+
+test('closing the panel while the check before sending reads the sources sends nothing, so the turn never falls back to another model', async () => {
+  const { host, calls } = panelHost();
+  const gate: { release?: () => void } = {};
+  (host as unknown as { chatSourceTokens: () => Promise<number> }).chatSourceTokens = () => new Promise((resolve) => { gate.release = () => resolve(0); });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Hi';
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  assert.ok(gate.release, 'the check before sending is waiting on the sources');
+  panel.destroy();
+  gate.release!();
+  await flush(); await flush();
+  assert.ok(!calls.some((call) => call[0] === 'ask'), 'no question is sent');
 });
