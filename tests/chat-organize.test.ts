@@ -150,7 +150,7 @@ test('acceptance 11: items edited in the full review are marked as edited in the
   // The review edited the task text; then the proposal was applied there.
   view = { open: false, expired: false, sets: [{ id: 'cs', done: 1, paused: 0, undone: false, skipped: 0, targets: ['Tasks.md'] }], edited: [{ id: 'task', kind: 'add-task', target: 'Tasks.md', detail: 'My own words', edited: true }] };
   manager.syncRuns();
-  assert.deepEqual(run.result?.changes[0], { id: 'task', kind: 'add-task', target: 'Tasks.md', detail: 'My own words', edited: true });
+  assert.deepEqual(run.result?.changes[0], { id: 'task', kind: 'add-task', target: 'Tasks.md', detail: 'My own words', edited: true, proposed: 'Tasks.md' });
   const labels = { task: (task: string) => task, change: (kind: string) => kind, section: (id: string) => id, t: (source: string, values?: Record<string, string | number>) => translate('en', source, values) };
   const history = runHistory(run, labels)!;
   // Marked as edited in the history sent with later turns, but what the user typed in the review stays local.
@@ -183,6 +183,31 @@ test('the links under an applied set follow renames and folder moves, and keep f
   manager.syncRuns();
   assert.deepEqual(run.outcome?.sets[0]?.skippedItems, [{ kind: 'create-note', target: moved[0] }]);
   assert.deepEqual(run.outcome?.sets[0]?.targets, moved);
+});
+
+test('an edited card follows a new title given in the review, and a rename in the vault, each where it happened', async () => {
+  const { manager, session, deps } = await askedSession();
+  const OLD = 'Cards/旧标题.md';
+  const NEW = 'Cards/新标题.md';
+  let view: RunRecordView = { open: true, expired: false, pending: true, sets: [] };
+  deps.runRecord = () => view;
+  deps.runResult = () => ({ result: { created: 1, modified: 0, changes: [{ id: 'card', kind: 'create-note', target: OLD }] }, sent: [A] });
+  const run = (await manager.runTask(session, { task: 'distill-cards', path: A, name: 'A', title: 't' }))!;
+  const edit = (target: string) => [{ id: 'card', kind: 'create-note' as const, target, edited: true as const }];
+  // First the body is edited (same target), then the title: the proposal now names another note.
+  view = { ...view, edited: edit(OLD) };
+  manager.syncRuns();
+  assert.equal(run.result?.changes[0]?.target, OLD);
+  view = { ...view, edited: edit(NEW) };
+  manager.syncRuns();
+  assert.equal(run.result?.changes[0]?.target, NEW, 'a new title in the review is followed');
+  // Applied, then the card is renamed in the vault: the records keep the written path, the line follows the note.
+  view = { open: false, expired: false, sets: [{ id: 'cs', done: 1, paused: 0, undone: false, skipped: 0, targets: [NEW] }], edited: edit(NEW) };
+  manager.syncRuns();
+  session.rename(NEW, 'Cards/改名后.md');
+  manager.syncRuns();
+  assert.equal(run.result?.changes[0]?.target, 'Cards/改名后.md', 'a rename in the vault is followed and kept');
+  assert.deepEqual(run.outcome?.sets[0]?.targets, ['Cards/改名后.md']);
 });
 
 test('edited lines come from the open proposal and from change sets made from it', () => {

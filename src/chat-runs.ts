@@ -21,6 +21,11 @@ export interface RunChangeLine {
   reason?: string;
   /** Edited in the review before it was applied: the line shows the edited target and text. */
   edited?: true;
+  /**
+   * The target as the proposal last named it, for an edited line. Tells a new edit in the review (the proposal names
+   * another target: follow it) from a rename in the vault (the proposal still names this one: keep the followed path).
+   */
+  proposed?: string;
 }
 
 /** What the block shows of a run's result, kept after the proposal itself is gone. */
@@ -182,8 +187,10 @@ export function withEdits(result: RunResult, edited: readonly RunChangeLine[] | 
   const changes = result.changes.map((line) => {
     const edit = edited.find((entry) => entry.id === line.id);
     if (!edit) return line;
-    // A line already marked keeps the path the conversation followed since (renames, moves).
-    const next: RunChangeLine = { ...line, target: line.edited ? line.target : edit.target, edited: true };
+    // A line already marked keeps the path the conversation followed since (renames, moves), unless the review has
+    // given it another target since (a new title, say).
+    const reviewed = !line.edited || edit.target !== (line.proposed ?? line.target);
+    const next: RunChangeLine = { ...line, target: reviewed ? edit.target : line.target, edited: true, proposed: edit.target };
     if (edit.detail) next.detail = edit.detail; else delete next.detail;
     if (JSON.stringify(next) !== JSON.stringify(line)) changed = true;
     return next;
@@ -297,7 +304,7 @@ function readResult(value: unknown): RunResult | null {
   const changes: RunChangeLine[] = [];
   for (const entry of value.changes) {
     if (!isRecord(entry) || !isString(entry.id) || !isString(entry.kind) || !CHANGE_KINDS.has(entry.kind) || !isString(entry.target)
-      || !optional(entry.detail, isString) || !optional(entry.reason, isString) || !optional(entry.edited, (edited) => edited === true)) return null;
+      || !optional(entry.detail, isString) || !optional(entry.reason, isString) || !optional(entry.edited, (edited) => edited === true) || !optional(entry.proposed, isString)) return null;
     changes.push(entry as unknown as RunChangeLine);
   }
   const report = value.report === undefined ? undefined : readRunReport(value.report);
