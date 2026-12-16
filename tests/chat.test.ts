@@ -270,3 +270,21 @@ test('copied Markdown keeps evidence marks off code fences and table rows, and e
   assert.match(markdown, /Plain\. 〔A〕/u);
   assert.match(markdown, /“\\`\\`\\` \\!\\\[x\\\]\(https:\/\/example\.com\/p\.png\)”/u);
 });
+
+test('Setext headings mark sections when locating evidence, and frontmatter is not a heading', () => {
+  const body = '---\ntitle: x\n---\nFirst\n=====\n\nRetry with jitter.\n\nSecond\n------\n\nRetry with jitter.\n';
+  assert.equal(headingAt(body, body.indexOf('Retry')), 'First');
+  assert.equal(headingAt(body, body.lastIndexOf('Retry')), 'Second');
+  assert.equal(headingAt(body, body.indexOf('title')), null);
+  assert.equal(locateQuoteIn(body, 'Retry with jitter.', 'Second')?.start, body.lastIndexOf('Retry'));
+  assert.equal(passageRange(body, 'Retry with jitter.', 'Second')?.start, body.lastIndexOf('Retry'));
+  assert.equal(headingAt('- item\n---\ntext', 12), null, 'a list item over a rule is not a heading');
+});
+
+test('copied tables escape pipes in note link aliases and code, so cells do not split', () => {
+  const resolve = (target: string) => target === 'Retry' ? 'Notes/Retry.md' : null;
+  const markdown = answerMarkdown({ blocks: [{ text: '| Link | Code |\n| --- | --- |\n| [[Retry\\|budget]] | `a\\|b` |', evidence: [] }] }, 'Evidence', resolve);
+  assert.equal(markdown.split('\n').at(-1), '| [[Notes/Retry\\|budget]] | `a\\|b` |');
+  assert.equal(answerMarkdown({ blocks: [{ text: 'See [[Retry|budget]] and `a|b`.', evidence: [] }] }, 'Evidence', resolve),
+    'See [[Notes/Retry|budget]] and `a|b`.', 'outside a table, pipes stay as they are');
+});
