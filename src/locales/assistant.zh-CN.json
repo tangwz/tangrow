@@ -164,6 +164,7 @@
   "Review in full": "展开审阅",
   "See paused items": "查看暂停的项",
   "Stopped. Nothing was written.": "已停止，没有写入任何内容。",
+  "Stopped. The capture is saved; Retry files it.": "已停止。速记已保存，点「重试」继续归位。",
   "Suggest where a capture belongs": "建议速记该放在哪里",
   "Suggestions": "建议",
   "This proposal was handled elsewhere.": "这个提案已在别处处理。",
@@ -194,6 +195,7 @@
   "Brings new and changed material into the topic pages.": "把新增和改动的素材编入主题页。",
   "More · Claudian": "更多 · Claudian",
   "Pick a task above, or write a thought below and AI saves it as a capture and suggests where it belongs. Type / for tasks and @ to pick a capture.": "点上方的任务，或在下面写下一个想法，AI 会把它存为速记并建议放到哪里。输入 / 选择任务，输入 @ 选择速记。",
-  "Multi-step jobs that Claudian's agent carries out with this vault's folders and properties. Their buttons are under One-click tasks.": "由 Claudian 的代理按本库的文件夹和属性完成的多步任务。按钮在「一键任务」里。",
-  "{count} captures wait to be sorted": "{count} 条速记待整理"
+  "{count} captures wait to be sorted": "{count} 条速记待整理",
+  "Multi-step jobs that Claudian's agent carries out with this vault's folders and properties. Organizing tasks that cover a workflow replace it; they are in the / menu.": "由 Claudian 的代理按本库的文件夹和属性完成的多步任务。已有整理任务覆盖的工作流不再列出，这些任务在 / 菜单里。",
+  "Proposed changes (items may have been edited before they were applied):": "建议的改动（应用前可能改过其中的条目）："
 }

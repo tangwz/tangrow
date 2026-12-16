@@ -5,6 +5,7 @@
 
 import { Conversation, movePath, type ChatTurn } from './chat-conversation';
 import { CHAT_RECORD_VERSION, type ChatAnchor, type ChatRecord, type ChatStore, type StoredTurn } from './chat-store';
+import { nextOutcome, sameOutcome, storedRun, type ChatRun, type RunRecordView, type RunResult, type RunTextLabels } from './chat-runs';
 import { digest, headingAt, MAX_QUOTE_CHARS, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
 import { isEffortLevel, type ModelChoice } from './engine/providers/models';
 
@@ -71,7 +72,7 @@ export function matchesSearch(session: ChatSession, query: string): boolean {
   const words = query.toLowerCase().split(/\s+/u).filter(Boolean);
   if (!words.length) return true;
   const names = [...(session.anchor ? [session.anchor.path] : []), ...session.involvedPaths()].map(noteName);
-  const text = [session.title ?? '', ...session.turns.map((turn) => turn.question), ...names].join('\n').toLowerCase();
+  const text = [session.title ?? '', ...session.turns.map((turn) => turn.question), ...session.runs.map((run) => run.name), ...names].join('\n').toLowerCase();
   return words.every((word) => text.includes(word));
 }
 
@@ -115,7 +116,8 @@ export function toRecord(session: ChatSession): ChatRecord {
   return JSON.parse(JSON.stringify({
     v: CHAT_RECORD_VERSION, id: session.id, title: session.title, titleEdited: session.titleEdited, anchor: session.anchor,
     created: session.created, updated: session.updated, unread: session.unread, sources: session.sources.map(storedSource), approval: session.approval,
-    sourceTokens: session.sourceTokens, connection: session.connection, model: session.model, effort: session.effort, turns
+    sourceTokens: session.sourceTokens, connection: session.connection, model: session.model, effort: session.effort, turns,
+    runs: session.runs.map(storedRun)
   })) as ChatRecord;
 }
 
@@ -126,6 +128,7 @@ export function fromRecord(record: ChatRecord): ChatSession {
     sources: record.sources, approval: record.approval, sourceTokens: record.sourceTokens, connection: record.connection ?? null, model: record.model, effort: record.effort, stored: true
   });
   for (const turn of record.turns) session.turns.push({ ...turn, controller: new AbortController() });
+  for (const run of record.runs ?? []) session.runs.push({ ...run, controller: new AbortController() });
   return session;
 }
 
@@ -143,8 +146,39 @@ export interface ChatSessionsDeps {
   kind(path: string): string;
   t(source: string, values?: Record<string, string | number>): string;
   describeError(error: unknown): string;
+  /** Runs an organizing task for the panel (src/main.ts organize): preview, model, proposal; nothing is written. */
+  organize?(task: string, path: string | null, options: RunOptions): Promise<{ state: 'proposal' | 'empty' | 'cancelled'; proposalId: string | null }>;
+  /** What a run's proposal shows and which notes it sent, read once the run ends. */
+  runResult?(proposalId: string): { result: RunResult; sent: string[] } | null;
+  /** The proposal's state in the run records now; null when the records cannot be read. */
+  runRecord?(proposalId: string): RunRecordView | null;
+  /** Takes a follow-up out of the proposal that suggested it, once it was started. */
+  takeFollowUp?(proposalId: string, path: string): Promise<unknown>;
+  /** Labels for telling the model about earlier runs (docs/AI-WORKSPACE.md 3.6). */
+  runLabels?: RunTextLabels;
   now?(): number;
   id?(): string;
+}
+
+/** Progress of an organizing run, as `organize` reports it. */
+export type RunStep = { step: 'context'; notes: number; tokens: number; items?: number } | { step: 'generating'; service: string } | { step: 'waiting' };
+
+export interface RunOptions { focus?: string; section?: string; signal: AbortSignal; onStep(step: RunStep): void }
+
+/** What the panel asks to run, and how an empty conversation is named after it (docs/AI-WORKSPACE.md 3.6). */
+export interface RunSpec {
+  task: string;
+  path: string | null;
+  name: string;
+  focus?: { focus?: string; section?: string };
+  /** "Task · object" for a conversation that starts with this run. */
+  title: string;
+  /** The title once the run knows how many items it covers ("Sort the inbox · 12 items"). */
+  countedTitle?(count: number): string;
+  /** The task's object, when it is a note. */
+  anchor?: ChatAnchor | null;
+  capture?: string;
+  followUpOf?: string;
 }
 
 /** Why conversations may not be kept: the saved ones could not be read, or the latest change could not be saved. */
@@ -169,6 +203,13 @@ export class ChatSessions {
   private lastChoiceAt = -1;
   /** The one foreground conversation request (shared with organizing runs through the plugin). */
   inFlight: { session: ChatSession; turn: ChatTurn; settled?: (turn: ChatTurn) => void } | null = null;
+  /** The one foreground organizing run started from a panel (docs/AI-WORKSPACE.md 3.6). */
+  running: { session: ChatSession; run: ChatRun } | null = null;
+
+  /** A conversation turn or an organizing run is in the foreground: only one request at a time (section 3.2 item 7). */
+  get busy(): { session: ChatSession; turn?: ChatTurn; run?: ChatRun } | null {
+    return this.inFlight ? { session: this.inFlight.session, turn: this.inFlight.turn } : this.running ? { session: this.running.session, run: this.running.run } : null;
+  }
 
   constructor(private readonly deps: ChatSessionsDeps) {}
 
@@ -191,6 +232,7 @@ export class ChatSessions {
       const { records, skipped } = await store.load();
       for (const record of records) {
         const session = (() => { try { return fromRecord(record); } catch { return null; } })();
+        if (session) session.runLabels = this.deps.runLabels ?? null;
         if (session && !this.sessions.has(session.id)) this.sessions.set(session.id, session);
         const choice = session?.choice();
         // A choice made since start-up is newer than anything saved.
@@ -200,7 +242,7 @@ export class ChatSessions {
         }
       }
       if (skipped) console.warn(`Tangrow skipped ${skipped} saved conversations it could not read`);
-    }, 'load').then(() => { this.loaded = true; this.notify(); });
+    }, 'load').then(() => { this.loaded = true; this.syncRuns(); this.notify(); });
     return this.loading;
   }
 
@@ -267,6 +309,7 @@ export class ChatSessions {
   /** A new, empty conversation, optionally about these sources; the first one is its anchor. Stored once asked. */
   create(sources: readonly ChatSource[] = []): ChatSession {
     const session = new ChatSession(this.deps.id?.() ?? globalThis.crypto.randomUUID(), this.now());
+    session.runLabels = this.deps.runLabels ?? null;
     for (const source of sources) session.addSource(source);
     const first = sources[0];
     if (first) session.anchor = anchorFor(first, this.deps.kind(first.path));
@@ -286,7 +329,7 @@ export class ChatSessions {
 
   /** Forgets an empty conversation a panel moved away from; a stored one stays (the panel keeps task-only ones). */
   discard(session: ChatSession): void {
-    if (!session.stored && !session.turns.length) this.sessions.delete(session.id);
+    if (!session.stored && !session.turns.length && !session.runs.length) this.sessions.delete(session.id);
   }
 
   private shown(session: ChatSession): boolean { return [...this.viewers.values()].includes(session.id); }
@@ -343,7 +386,7 @@ export class ChatSessions {
    * caller offers to wait or to stop it. Resolves with the turn once it is settled (answered, stopped, failed).
    */
   async ask(session: ChatSession, question: string, settled?: (turn: ChatTurn) => void): Promise<ChatTurn | null> {
-    if (this.inFlight || this.disposed) return null;
+    if (this.busy || this.disposed) return null;
     const now = this.now();
     const turn: ChatTurn = { id: (session.turns.at(-1)?.id ?? 0) + 1, question, state: 'preparing', started: now, controller: new AbortController() };
     const history = session.history();
@@ -447,6 +490,124 @@ export class ChatSessions {
     this.notify();
   }
 
+  /**
+   * Runs an organizing task in a conversation (docs/AI-WORKSPACE.md 3.6): the run block joins the conversation and
+   * is saved with it, progress, proposal and read-only result included. A conversation that starts with a run is
+   * named "Task · object" and anchored on the object. Shares the one foreground request with turns.
+   */
+  async runTask(session: ChatSession, spec: RunSpec, settled?: (run: ChatRun) => void): Promise<ChatRun | null> {
+    const organize = this.deps.organize;
+    // A conversation deleted meanwhile (while its capture was saved, say) does not come back.
+    if (this.busy || this.disposed || !organize || this.sessions.get(session.id) !== session) return null;
+    const now = this.now();
+    const run: ChatRun = {
+      id: (session.runs.at(-1)?.id ?? 0) + 1, task: spec.task, path: spec.path, name: spec.name, state: 'context', started: now, controller: new AbortController(),
+      ...(spec.focus ? { focus: spec.focus } : {}), ...(spec.focus?.focus !== undefined ? { passage: true as const } : {}), ...(spec.capture ? { capture: spec.capture } : {}), ...(spec.followUpOf ? { followUpOf: spec.followUpOf } : {})
+    };
+    const named = !session.turns.length && !session.runs.length && session.title === null && !session.titleEdited;
+    if (named) {
+      session.title = spec.title;
+      if (!session.anchor && spec.anchor) session.anchor = spec.anchor;
+    }
+    session.runs.push(run);
+    session.updated = now;
+    session.stored = true;
+    this.sessions.set(session.id, session);
+    this.running = { session, run };
+    this.save(session);
+    this.notify();
+    const moves = session.moveCount;
+    try {
+      const outcome = await organize(spec.task, spec.path, {
+        ...spec.focus,
+        signal: run.controller.signal,
+        onStep: (step) => {
+          if (step.step === 'context') {
+            run.notes = step.notes;
+            run.tokens = step.tokens;
+            // Only the title Tangrow gave it, never one the user typed or a later answer's.
+            if (named && step.items !== undefined && spec.countedTitle && session.title === spec.title && !session.titleEdited) session.title = spec.countedTitle(step.items);
+          } else if (step.step === 'waiting') {
+            if (run.generating !== undefined) run.spent = (run.spent ?? 0) + this.now() - run.generating;
+            delete run.generating;
+            run.state = 'waiting';
+          } else {
+            run.state = 'generating';
+            run.service = step.service;
+            run.generating = this.now();
+            // Once the request is out, a crash must reopen as stopped, not as never sent.
+            this.save(session);
+          }
+          this.notify();
+        }
+      });
+      run.ended = this.now();
+      if (run.controller.signal.aborted) run.state = 'stopped';
+      else if (outcome.state === 'proposal' && outcome.proposalId) {
+        run.state = 'proposal';
+        run.proposalId = outcome.proposalId;
+        const read = this.deps.runResult?.(outcome.proposalId);
+        if (read) {
+          run.result = read.result;
+          // The records name the notes as they were sent; any moved since (into an excluded folder, say) follow.
+          run.sent = session.movedSince(read.sent, moves);
+          for (const change of read.result.changes) change.target = session.movedSince([change.target], moves)[0]!;
+          for (const section of read.result.report?.sections ?? []) for (const item of section.items) item.notes = session.movedSince(item.notes, moves);
+          // The result is history from now on and may draw on notes this conversation never previewed for its own
+          // connection: the next turn shows the send preview again (docs/AI-WORKSPACE.md 4.4).
+          session.approval = null;
+        }
+        this.syncRun(run);
+      } else run.state = outcome.state === 'proposal' ? 'empty' : outcome.state;
+      // Only a run that finished uses up the suggestion; a stopped or cancelled one leaves it to try again.
+      if (spec.followUpOf && spec.path && (run.state === 'proposal' || run.state === 'empty')) await this.deps.takeFollowUp?.(spec.followUpOf, spec.path)?.catch(() => null);
+    } catch (error) {
+      run.ended = this.now();
+      run.state = run.controller.signal.aborted ? 'stopped' : 'error';
+      run.error = this.deps.describeError(error);
+    } finally {
+      if (this.running?.run === run) this.running = null;
+      session.updated = run.ended ?? this.now();
+      if (run.state !== 'cancelled' && !this.shown(session)) session.unread = true;
+      this.save(session);
+      try { settled?.(run); } catch (error) { console.error('Tangrow could not finish an organizing run', error); }
+      this.notify();
+    }
+    return run;
+  }
+
+  /** Stops the foreground run: its request is aborted and nothing it would have proposed is kept. */
+  stopRun(run: ChatRun): void {
+    if (this.running?.run === run) run.controller.abort();
+  }
+
+  /** Reads the proposal's fate from the run records into the block; true when it changed. */
+  private syncRun(run: ChatRun): boolean {
+    if (!run.proposalId || run.state !== 'proposal') return false;
+    const view = this.deps.runRecord?.(run.proposalId);
+    if (!view) return false;
+    const next = nextOutcome(run.outcome, view, this.now());
+    if (sameOutcome(run.outcome, next)) return false;
+    run.outcome = next;
+    return true;
+  }
+
+  /**
+   * The run records changed (a proposal applied, dismissed, undone or expired, here, in the review or in another
+   * window): every run block follows them, and conversations whose blocks changed are saved.
+   */
+  syncRuns(): void {
+    let changed = false;
+    for (const session of this.sessions.values()) {
+      let any = false;
+      for (const run of session.runs) if (this.syncRun(run)) any = true;
+      if (!any) continue;
+      changed = true;
+      this.save(session);
+    }
+    if (changed) this.notify();
+  }
+
   /** Deletes a conversation: its record leaves the store. Notes, proposals, change sets and receipts are untouched. */
   /**
    * Throws when the record could not be removed: the conversation comes back to the list so deleting can be tried
@@ -454,6 +615,7 @@ export class ChatSessions {
    */
   async remove(session: ChatSession): Promise<void> {
     if (this.inFlight?.session === session) this.stop(this.inFlight.turn);
+    if (this.running?.session === session) this.stopRun(this.running.run);
     this.sessions.delete(session.id);
     this.notify();
     if (!session.stored || await this.enqueue((store) => store.delete(session.id), 'save', true)) { this.saved(session.id, true); return; }
@@ -467,6 +629,7 @@ export class ChatSessions {
     // Saved conversations still loading would otherwise come back after the store is cleared.
     await this.load();
     if (this.inFlight) this.stop(this.inFlight.turn);
+    if (this.running) this.stopRun(this.running.run);
     const removed = [...this.sessions.values()].filter((session) => session.stored);
     for (const session of removed) this.sessions.delete(session.id);
     this.notify();
@@ -500,6 +663,7 @@ export class ChatSessions {
 
   dispose(): void {
     if (this.inFlight) this.stop(this.inFlight.turn);
+    if (this.running) this.stopRun(this.running.run);
     // Writes already queued (the stopped turn included) still go out before the connection closes.
     void this.queue.then(() => this.store?.close());
     this.disposed = true;

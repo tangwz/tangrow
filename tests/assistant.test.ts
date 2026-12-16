@@ -22,6 +22,7 @@ import type { ChatTurnOutcome, ChatTurnRequest } from '../src/engine/chat';
 import type { Settings, Snapshot, WritingDraft } from '../src/types';
 import { ChatSessions } from '../src/chat-sessions';
 import { memoryChatStore } from '../src/chat-store';
+import { changeSetSummary, runResult } from '../src/chat-runs';
 import type { FileView as MockFileView, MarkdownView as MockMarkdownView, MockApp, Plugin as MockPlugin, TFile as MockFile, createMockApp as MockAppFactory } from './obsidian-mock';
 
 interface TestPlugin extends MockPlugin {
@@ -64,6 +65,8 @@ interface TestPlugin extends MockPlugin {
   exportAgentContract(): Promise<string>;
   updateFolderSetting(key: import('../src/folders').FolderSettingKey, path: string): Promise<void>;
   organize(task: string, path: string | null, options?: object): Promise<{ state: string; proposalId: string | null }>;
+  runOrganizeTask(task: string, path: string | null): Promise<boolean>;
+  openEngineReview(id?: string): Promise<void>;
   readonly chatSessions: ChatSessions;
 }
 interface TestAiPanel {
@@ -112,9 +115,21 @@ class Element extends EventTarget {
   removeAttribute(key: string): void { this.attributes.delete(key); }
   hidden = false;
   checked = false;
-  focus(): void {}
+  /** Set on a panel root by a test that tracks focus; descendants find it through their parents. */
+  document?: { activeElement: Element | null };
+  get ownerDocument(): { activeElement: Element | null } | undefined { return this.document ?? this.parentElement?.ownerDocument; }
+  focus(): void { const doc = this.ownerDocument; if (doc) doc.activeElement = this; }
+  contains(other: Element): boolean { for (let node: Element | undefined = other; node; node = node.parentElement) if (node === this) return true; return false; }
+  /** Only `[attribute]` selectors. */
+  closest(selector: string): Element | null {
+    const attribute = /^\[([\w-]+)\]$/u.exec(selector)?.[1];
+    for (let node: Element | undefined = this; node; node = node.parentElement) if (attribute && node.attributes.has(attribute)) return node;
+    return null;
+  }
   querySelectorAll(tag: string): Element[] {
-    return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]);
+    const attribute = /^\[([\w-]+)\]$/u.exec(tag)?.[1];
+    const matches = (child: Element) => attribute ? child.attributes.has(attribute) : child.tag === tag;
+    return this.children.flatMap((child) => [...(matches(child) ? [child] : []), ...child.querySelectorAll(tag)]);
   }
   /** Descendants with this exact class name, in document order. */
   byClass(cls: string): Element[] {
@@ -794,7 +809,8 @@ test('Claudian workflows are one-click buttons; the ones the engine covers are h
   const root = new Element();
   const panel = new harness.AiPanel(plugin, {});
   panel.mount(root);
-  const workflows = (): Element[] => root.byClass('tangrow-ai-task-grid')[1]!.querySelectorAll('button');
+  // Workflows sit under "More"; organizing tasks are in the / menu.
+  const workflows = (): Element[] => root.byClass('tangrow-ai-task-grid')[0]!.querySelectorAll('button');
   // The inbox, weekly review, task review and both project workflows run on the engine (docs/AI-ENGINE.md 16.7);
   // only connecting a note keeps its Claudian button.
   const listed = WORKFLOWS.filter((item) => item.id === 'connect');
@@ -1144,20 +1160,23 @@ function keyEvent(key: string, extra: Record<string, unknown> = {}): Event {
 }
 function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<string, string> | null; comingSoon?: boolean; tasks?: string[]; project?: { path: string; name: string };
   store?: import('../src/chat-store').ChatStore; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; contents?: Record<string, string>;
-  connections?: Array<{ id: string; label: string; agent: boolean; models: string[]; state?: 'ready' | 'sign-in' | 'update' | 'unknown'; isDefault?: boolean }>; limits?: Record<string, ModelLimits>; sourceTokens?: number } = {}) {
+  connections?: Array<{ id: string; label: string; agent: boolean; models: string[]; state?: 'ready' | 'sign-in' | 'update' | 'unknown'; isDefault?: boolean }>; limits?: Record<string, ModelLimits>; sourceTokens?: number; hints?: Record<string, { needs?: string[] }> } = {}) {
   const capture = { path: '00-Inbox/Idea.md', name: 'Idea', created: 2, processed: false };
   const older = { path: '00-Inbox/Old.md', name: 'Old', created: 1, processed: false };
   const changes = [
     { id: 'task', kind: 'add-task', target: '10-Projects/Garden.md', text: 'Plant', reason: 'It is a garden task.', sources: [capture.path], confidence: 'high' },
     { id: 'done', kind: 'mark-processed', target: capture.path, at: '2026-12-09T00:00:00Z', reason: 'Filed.', sources: [capture.path], confidence: 'medium' }
   ];
-  let stored: Record<string, unknown> | undefined;
+  let stored: { proposal: { id: string; taskId: string; changes: Array<{ id: string }>; createdAt: string }; sources: Array<{ path: string }>; [key: string]: unknown } | undefined;
   const calls: unknown[][] = [];
   let undoSkipped: string[] = [];
+  /** Change sets made from proposals, as the run records keep them. */
+  const sets: Array<{ device: string; proposalId: string; record: { id: string; state: 'applied' | 'undone'; items: Record<string, { status: 'done' | 'paused'; undo?: 'done' | 'skipped' }> } }> = [];
+  const hints = options.hints;
   let organizeImpl = async (_task: string, _path: string, options: { signal?: AbortSignal; onStep?: (step: unknown) => void }): Promise<{ state: string; proposalId: string | null }> => {
     options.onStep?.({ step: 'context', notes: 3, tokens: 3100 });
     options.onStep?.({ step: 'generating', service: 'DeepSeek · deepseek-v4-pro' });
-    stored = { proposal: { id: 'p1', taskId: 'para-file', changes, createdAt: '2026-12-09T00:00:00Z' }, sources: [{ path: capture.path }], usage: { input: 1, output: 1 } };
+    stored = { proposal: { id: 'p1', taskId: 'para-file', changes, createdAt: '2026-12-09T00:00:00Z' }, sources: [{ path: capture.path }], usage: { input: 1, output: 1 }, ...(hints ? { hints } : {}) };
     return { state: 'proposal', proposalId: 'p1' };
   };
   let askImpl = async (request: ChatTurnRequest): Promise<ChatTurnOutcome> => {
@@ -1209,22 +1228,49 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
     engine: {
       usage: () => ({ input: 1200, output: 300 }),
       pendingCount: () => 0,
-      proposal: (id: string) => stored && (stored.proposal as { id: string }).id === id ? stored : undefined,
+      proposal: (id: string) => stored && stored.proposal.id === id ? stored : undefined,
       expired: () => false,
-      apply: async (id: string, selected: Set<string>) => { calls.push(['apply', id, [...selected].sort()]); stored = undefined; return { changeSetId: 'cs1', summary: { done: [...selected], paused: [] } }; },
-      changeSet: (id: string) => id === 'cs1' ? { record: { id: 'cs1' } } : undefined,
-      undoable: () => true,
-      undo: async (id: string) => { calls.push(['undo', id]); return { undone: ['task'], skipped: undoSkipped }; },
-      dismiss: async () => undefined,
-      takeFollowUp: async () => null
+      apply: async (id: string, selected: Set<string>) => {
+        calls.push(['apply', id, [...selected].sort()]);
+        const record = { id: `cs${sets.length + 1}`, state: 'applied' as const, items: Object.fromEntries([...selected].map((change) => [change, { status: 'done' as const }])) };
+        sets.push({ device: 'here', proposalId: id, record });
+        if (stored?.proposal.id === id) {
+          const left = stored.proposal.changes.filter((change) => !selected.has(change.id));
+          stored = left.length ? { ...stored, proposal: { ...stored.proposal, changes: left } } : undefined;
+        }
+        return { changeSetId: record.id, summary: { done: [...selected], paused: [] } };
+      },
+      changeSets: () => [...sets].reverse(),
+      changeSet: (id: string) => sets.find((entry) => entry.record.id === id),
+      undoable: (entry: { record: { state: string } }) => entry.record.state === 'applied',
+      undo: async (id: string) => {
+        calls.push(['undo', id]);
+        const entry = sets.find((set) => set.record.id === id)!;
+        entry.record.state = 'undone';
+        for (const [change, item] of Object.entries(entry.record.items)) item.undo = undoSkipped.includes(change) ? 'skipped' : 'done';
+        return { undone: ['task'], skipped: undoSkipped };
+      },
+      dismiss: async (id: string) => { calls.push(['dismiss', id]); if (stored?.proposal.id === id) stored = undefined; },
+      takeFollowUp: async (_id: string, _path: string) => null
     }
   };
   chatSessions = new ChatSessions({
     store: () => options.store ?? memoryChatStore(), askChat: (request) => host.askChat(request), read: async (path) => options.contents?.[path] ?? null, allowed: () => (path) => !(options.excluded ?? new Set<string>()).has(path),
     exists: (path) => !(options.missing ?? new Set<string>()).has(path), kind: (path) => options.kinds?.[path] ?? '',
     t: (source, values) => translate('en', source, values), describeError: (error) => error instanceof Error ? error.message : String(error),
-    // Distinct times, so the newest conversation is always known.
-    now: (() => { let clock = Date.now(); return () => ++clock; })()
+    organize: (task, path, opts) => host.organize(task, path as string, opts as Parameters<typeof host.organize>[2]) as ReturnType<NonNullable<import('../src/chat-sessions').ChatSessionsDeps['organize']>>,
+    runResult: (id) => {
+      const proposal = host.engine.proposal(id) as unknown as import('../src/engine/runs').StoredProposal | undefined;
+      return proposal ? { result: runResult(proposal), sent: proposal.sources.map((source) => source.path) } : null;
+    },
+    runRecord: (id) => {
+      const proposal = host.engine.proposal(id);
+      return { open: !!proposal, expired: false, pending: !!proposal?.proposal.changes.length, sets: (host.engine.changeSets() as unknown as import('../src/engine/runs').StoredChangeSet[]).filter((entry) => entry.proposalId === id).reverse().map(changeSetSummary) };
+    },
+    takeFollowUp: (id, path) => host.engine.takeFollowUp(id, path),
+    runLabels: { task: (task) => task, change: (kind) => kind, section: (id) => id, t: (source, values) => translate('en', source, values) },
+    // Distinct times, so the newest conversation is always known; a mocked Date.now still moves it.
+    now: (() => { let clock = 0; return () => (clock = Math.max(Date.now(), clock + 1)); })()
   });
   return { host, calls, setAsk: (impl: typeof askImpl) => { askImpl = impl; }, setOrganize: (impl: typeof organizeImpl) => { organizeImpl = impl; }, setUndoSkipped: (ids: string[]) => { undoSkipped = ids; } };
 }
@@ -1308,7 +1354,7 @@ test('a suggested run shows its steps and the proposal inline, applies the check
   const { host, calls } = panelHost();
   const { root, panel } = mountPanel(host);
   assert.ok(texts(root).includes('deepseek-v4-pro'), 'the toolbar names the model');
-  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  byLabel(root, 'File this capture · Idea')!.dispatchEvent(new Event('click'));
   await flush();
   assert.deepEqual(calls[0], ['organize', 'para-file', '00-Inbox/Idea.md']);
   const shown = texts(root);
@@ -1326,6 +1372,7 @@ test('a suggested run shows its steps and the proposal inline, applies the check
   await flush();
   assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']]);
   assert.ok(texts(root).includes('Applied 2'));
+  assert.ok(texts(root).includes('Garden') && texts(root).includes('It is a garden task.'), 'what was proposed stays readable after it is applied');
   byLabel(root, 'Undo')!.dispatchEvent(new Event('click'));
   await flush();
   assert.deepEqual(calls.at(-1), ['undo', 'cs1']);
@@ -1335,9 +1382,9 @@ test('a suggested run shows its steps and the proposal inline, applies the check
 
 test('an inline undo that leaves edited items alone says so instead of claiming a full restore', async () => {
   const { host, setUndoSkipped } = panelHost();
-  setUndoSkipped(['done']);
+  setUndoSkipped(['task']);
   const { root, panel } = mountPanel(host);
-  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  byLabel(root, 'File this capture · Idea')!.dispatchEvent(new Event('click'));
   await flush();
   byLabel(root, 'Apply checked')!.dispatchEvent(new Event('click'));
   await flush();
@@ -1374,8 +1421,8 @@ test('free text asks; /file text saves a capture and files it; /distill works on
   assert.deepEqual(calls.slice(1, 3), [['capture', 'Buy seeds'], ['organize', 'para-file', '00-Inbox/New capture.md']]);
   input.value = '/distill';
   input.dispatchEvent(new Event('input'));
-  assert.ok(texts(root).includes('@Idea'), 'after /, the active capture is the task\'s default context');
-  assert.ok(texts(root).some((text) => text === '/distill · Draft cards from a capture or the open note'));
+  assert.ok(byLabel(root, 'Remove Idea'), 'after /, the open note is the task\'s object, shown before it runs');
+  assert.ok(texts(root).some((text) => text === '/distill · Distill cards'));
   input.dispatchEvent(keyEvent('Enter'));
   assert.equal(input.value, '/distill ');
   input.dispatchEvent(keyEvent('Enter'));
@@ -1409,7 +1456,7 @@ test('a run waiting on a dialog shows waiting, not generating, and the wait is l
     };
   }));
   const { root, panel } = mountPanel(host);
-  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  byLabel(root, 'File this capture · Idea')!.dispatchEvent(new Event('click'));
   await flush();
   assert.ok(texts(root).includes('Waiting for your choice…'));
   assert.ok(!texts(root).some((text) => text.startsWith('Generating')));
@@ -1430,7 +1477,7 @@ test('stopping a run aborts its request and reports that nothing was written', a
     options.signal?.addEventListener('abort', () => reject(new Error('The request was stopped.')));
   }));
   const { root, panel } = mountPanel(host);
-  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  byLabel(root, 'File this capture · Idea')!.dispatchEvent(new Event('click'));
   await flush();
   assert.ok(texts(root).some((text) => text.startsWith('Generating · Codex · default model')));
   byLabel(root, 'Stop')!.dispatchEvent(new Event('click'));
@@ -1461,7 +1508,7 @@ test('nothing reads Done while the send preview is open', async () => {
   let release: () => void = () => undefined;
   setOrganize(async () => { await new Promise<void>((resolve) => { release = resolve; }); return { state: 'cancelled', proposalId: null }; });
   const { root, panel } = mountPanel(host);
-  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  byLabel(root, 'File this capture · Idea')!.dispatchEvent(new Event('click'));
   await flush();
   assert.ok(texts(root).includes('Choosing notes to send…'));
   assert.equal(texts(root).some((text) => text.startsWith('Done')), false);
@@ -1471,34 +1518,43 @@ test('nothing reads Done while the send preview is open', async () => {
   panel.destroy();
 });
 
-test('after a partial apply, ⌘↵ applies the changes checked from what is left', async () => {
+/** Puts the focus in the run block's review area, where ⌘↵ applies (the stand-in DOM has no document focus). */
+function focusReview(root: Element): void { root.byClass('tangrow-ai-review')[0]!.dispatchEvent(new Event('focusin')); }
+
+test('after a partial apply, ⌘↵ applies the changes checked from what is left; from the chat input it applies nothing', async () => {
   const { host, calls } = panelHost();
-  let current: { proposal: { id: string; changes: Array<{ id: string }> } } | undefined;
-  const proposal = host.engine.proposal;
-  Object.assign(host.engine, {
-    proposal: (id: string) => current ?? (current = proposal(id) as typeof current),
-    apply: async (id: string, selected: Set<string>) => {
-      calls.push(['apply', id, [...selected].sort()]);
-      if (current) current = { ...current, proposal: { ...current.proposal, changes: current.proposal.changes.filter((change) => !selected.has(change.id)) } };
-      return { changeSetId: 'cs1', summary: { done: [...selected], paused: [] } };
-    }
-  });
   const { root, panel, view } = mountPanel(host);
-  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  byLabel(root, 'File this capture · Idea')!.dispatchEvent(new Event('click'));
   await flush();
-  const mod = (): void => {
-    for (const flag of ['metaKey', 'ctrlKey']) if (view.scope!.handleEvent(keyEvent('Enter', { [flag]: true }) as KeyboardEvent)) return;
+  /** True when ⌘↵ was taken to apply a proposal. */
+  const mod = (): boolean => {
+    for (const flag of ['metaKey', 'ctrlKey']) {
+      const event = keyEvent('Enter', { [flag]: true }) as KeyboardEvent;
+      if (view.scope!.handleEvent(event)) return event.defaultPrevented;
+    }
+    return false;
   };
-  mod();
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.dispatchEvent(new Event('focus'));
+  assert.equal(mod(), false, 'typing in the chat input never applies a proposal');
+  await flush();
+  assert.deepEqual(calls.filter((call) => call[0] === 'apply'), []);
+  focusReview(root);
+  assert.equal(mod(), true);
   await flush();
   assert.deepEqual(calls.filter((call) => call[0] === 'apply'), [['apply', 'p1', ['task']]]);
+  assert.ok(texts(root).includes('Applied 1'), 'the block shows what was applied, from the run records');
   const box = root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Mark processed · Idea')!;
   assert.ok(box, 'the remaining change is still offered');
   box.checked = true;
   box.dispatchEvent(new Event('change'));
+  input.dispatchEvent(new Event('focus'));
+  assert.equal(mod(), false);
+  focusReview(root);
   mod();
   await flush();
   assert.deepEqual(calls.filter((call) => call[0] === 'apply'), [['apply', 'p1', ['task']], ['apply', 'p1', ['done']]]);
+  assert.equal(texts(root).filter((text) => text === 'Applied 1').length, 2);
   panel.destroy();
 });
 
@@ -1518,7 +1574,7 @@ test('picking an @ note removes only the mention, keeps the draft\'s line breaks
 test('⌘↵ and ⌘K reach the panel through the view scope, and each change says what it writes', async () => {
   const { host, calls } = panelHost();
   const { root, panel, view } = mountPanel(host);
-  byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+  byLabel(root, 'File this capture · Idea')!.dispatchEvent(new Event('click'));
   await flush();
   assert.ok(texts(root).includes('Plant'), texts(root).join(' | '));
   const mod = (key: string): KeyboardEvent | null => {
@@ -1529,7 +1585,8 @@ test('⌘↵ and ⌘K reach the panel through the view scope, and each change sa
     return null;
   };
   assert.ok(mod('k')?.defaultPrevented, '⌘K is taken by the panel');
-  assert.ok(mod('Enter')?.defaultPrevented, '⌘↵ applies');
+  focusReview(root);
+  assert.ok(mod('Enter')?.defaultPrevented, '⌘↵ applies the proposal that has the focus');
   await flush();
   assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['task']]);
   panel.destroy();
@@ -1558,78 +1615,167 @@ test('/review runs the daily review without a note, and /file with no capture so
   panel.destroy();
 });
 
-test('one-click tasks stay visible, gather their own context and wait for what they need', async () => {
-  const tasks = (root: Element): Element[] => root.byClass('tangrow-ai-task-grid')[0]!.querySelectorAll('button');
-  const names = (root: Element): string[] => tasks(root).map((button) => button.getAttribute('aria-label')!.split(' · ')[0]!);
-  // Without a note open, distilling waits for one; later stages stay hidden unless coming-soon hints are on.
+test('the / menu holds every organizing task, filters by either language, shows the task and its object first and corrects unknown commands', async () => {
+  const all = ['para-file', 'distill-cards', 'daily-review', 'wiki-compile', 'weekly-review', 'monthly-review', 'task-review', 'project-brief', 'project-plan', 'connect-card'];
+  const menu = (root: Element): string[] => root.byClass('tangrow-ai-menu')[0]!.querySelectorAll('button').map((button) => button.getAttribute('aria-label')!);
+  const type = (input: Element, value: string): void => {
+    input.value = value;
+    (input as unknown as { selectionStart: number }).selectionStart = value.length;
+    input.dispatchEvent(new Event('input'));
+  };
   {
-    const { host, calls } = panelHost({ note: null });
+    const { host, calls } = panelHost({ note: null, tasks: all });
     const { root, panel } = mountPanel(host);
-    assert.deepEqual(names(root), ['Sort the inbox', 'Distill cards', 'Today\'s review', 'Compile the topic wiki']);
-    assert.deepEqual(tasks(root).map((button) => button.disabled), [false, true, false, false]);
-    assert.equal(tasks(root)[1]!.getAttribute('aria-label'), 'Distill cards · Open a Markdown note first');
-    tasks(root)[0]!.dispatchEvent(new Event('click'));
+    const input = root.querySelectorAll('textarea')[0]!;
+    type(input, '/');
+    assert.deepEqual(menu(root), ['/file · Sort the inbox', '/distill · Distill cards', '/review · Today\'s review', '/connect · Connect this card', '/wiki · Compile the topic wiki',
+      '/weekly · This week\'s review', '/monthly · This month\'s review', '/tasks · Review open tasks', '/brief · Brief me on this project', '/plan · Break this project down']);
+    // By command or task name, in English or Chinese.
+    type(input, '/revi');
+    assert.deepEqual(menu(root), ['/review · Today\'s review', '/tasks · Review open tasks', '/weekly · This week\'s review', '/monthly · This month\'s review'], 'names that start with it come first');
+    type(input, '/检查');
+    assert.deepEqual(menu(root), ['/tasks · Review open tasks']);
+    type(input, '/归');
+    assert.deepEqual(menu(root), ['/file · Sort the inbox']);
+    type(input, '/zzz');
+    assert.ok(texts(root).includes('No matching task.'));
+    // Choosing shows the task and its object before anything runs; nothing open means a note has to be picked here.
+    type(input, '/dist');
+    input.dispatchEvent(keyEvent('Enter'));
+    assert.equal(input.value, '/distill ');
+    assert.deepEqual(calls, []);
+    assert.ok(texts(root).includes('Pick a note'));
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush();
+    assert.ok(texts(root).includes('Pick a note to work on first.'));
+    assert.deepEqual(calls, []);
+    await click(root, 'Retry');
+    assert.ok(byLabel(root, 'Remove Retry'), 'the picked note is the object');
+    input.dispatchEvent(keyEvent('Enter'));
     await flush();
     await flush();
-    assert.deepEqual(calls[0], ['organize', 'para-file', null]);
-    assert.ok(names(root).length === 4, 'the buttons stay after a run');
-    tasks(root)[3]!.dispatchEvent(new Event('click'));
+    assert.deepEqual(calls.at(-1), ['organize', 'distill-cards', 'Notes/Retry.md']);
+    assert.equal(host.chatSessions.list()[0]!.title, 'Distill cards · Retry', 'a conversation that starts with a task is named after it');
+    // An unknown command names the likely one, which replaces it in one click.
+    await click(root, 'New conversation');
+    type(input, '/fiel Buy seeds');
+    assert.ok(texts(root).includes('Unknown command /fiel.'));
+    input.dispatchEvent(keyEvent('Enter'));
     await flush();
-    await flush();
-    assert.deepEqual(calls.at(-1), ['organize', 'wiki-compile', null]);
-    assert.ok(texts(root).includes('Wiki compile'), 'a run with no note is headed by its task alone');
+    assert.ok(texts(root).includes('Unknown command /fiel. Did you mean /file?'));
+    await click(root, 'Use /file');
+    assert.equal(input.value, '/file Buy seeds');
+    assert.ok(texts(root).includes('Saves the text as 1 capture first, then runs on it.'));
+    // Text is only for the tasks that save a capture first.
+    type(input, '/brief Launch');
+    assert.ok(texts(root).includes('This task takes no text. Remove the text after the command.'));
+    // The / button opens the menu over what was typed, which becomes the chosen task's text; Esc gives it back.
+    type(input, 'Call the plumber');
+    await click(root, 'Open the task menu');
+    assert.equal(input.value, '/ Call the plumber');
+    assert.equal(menu(root).length, 10);
+    input.dispatchEvent(keyEvent('Escape'));
+    assert.equal(input.value, 'Call the plumber');
+    await click(root, 'Open the task menu');
+    input.dispatchEvent(keyEvent('Enter'));
+    assert.equal(input.value, '/file Call the plumber');
     panel.destroy();
   }
-  // With text selected, distilling sends just that passage and its section.
   {
-    const { host, calls } = panelHost({ note: { path: 'Notes/Book.md', name: 'Book', kind: '', focus: 'own words', section: 'Chapter 5' } });
+    const zh = panelHost({ note: null, tasks: all });
+    (zh.host.settings as { language: string }).language = 'zh-CN';
+    const { root, panel } = mountPanel(zh.host);
+    const input = root.querySelectorAll('textarea')[0]!;
+    type(input, '/rev');
+    assert.deepEqual(menu(root), ['/回顾 · 今日回顾', '/任务 · 检查未完成任务', '/周回顾 · 本周回顾', '/月回顾 · 本月回顾'], 'English names find the commands in Chinese too');
+    panel.destroy();
+  }
+});
+
+test('an empty conversation offers at most three actions that fit what is open, each running in the conversation', async () => {
+  const all = ['para-file', 'distill-cards', 'daily-review', 'wiki-compile', 'task-review', 'project-brief', 'project-plan', 'connect-card'];
+  const offered = (root: Element): string[] => root.byClass('tangrow-ai-suggestion-list')[0]?.querySelectorAll('button').map((button) => button.getAttribute('aria-label')!) ?? [];
+  const cases: Array<[Record<string, string> | null, { path: string; name: string } | undefined, string[]]> = [
+    [{ path: 'Notes/Book.md', name: 'Book', kind: '', focus: 'own words', section: 'Chapter 5' }, undefined, ['Ask about this passage', 'Distill cards · Book · selection']],
+    [{ path: 'Notes/Book.md', name: 'Book', kind: '' }, undefined, ['Ask about this note', 'Distill cards · Book']],
+    [{ path: '20-Project/Launch/Plan.md', name: 'Plan', kind: '' }, { path: '20-Project/Launch/Launch.md', name: 'Launch' }, ['Ask about this note', 'Distill cards · Plan', 'Brief me on this project · Launch']],
+    [{ path: 'Wiki/Retries.md', name: 'Retries', kind: 'wiki' }, undefined, ['Ask about this topic', 'Compile the topic wiki']],
+    [{ path: '00-Inbox/Idea.md', name: 'Idea', kind: 'capture' }, undefined, ['Distill cards · Idea', 'File this capture · Idea', 'Ask about this capture']],
+    [{ path: 'Cards/Load.md', name: 'Load', kind: 'card' }, undefined, ['Connect this card · Load', 'Ask about this card']],
+    [null, undefined, ['Sort the inbox · Inbox', 'Today\'s review · Today']]
+  ];
+  for (const [note, project, expected] of cases) {
+    const { host } = panelHost({ note, tasks: all, ...(project ? { project } : {}) });
     const { root, panel } = mountPanel(host);
-    assert.equal(tasks(root)[1]!.getAttribute('aria-label'), 'Distill cards · Uses the selected text in Book.');
-    tasks(root)[1]!.dispatchEvent(new Event('click'));
-    await flush();
+    assert.deepEqual(offered(root), expected, JSON.stringify(note));
+    assert.ok(offered(root).length <= 3);
+    assert.equal(root.byClass('tangrow-ai-feed')[0]!.byClass('tangrow-ai-task-grid').length, 0, 'no flat list of every task');
+    panel.destroy();
+  }
+  // Asking adds the passage as a source; a task runs on the selection in this conversation.
+  {
+    const { host, calls } = panelHost({ note: { path: 'Notes/Book.md', name: 'Book', kind: '', focus: 'own words', section: 'Chapter 5' }, tasks: all });
+    const { root, panel } = mountPanel(host);
+    await click(root, 'Ask about this passage');
+    assert.ok(byLabel(root, 'Remove Book · selection'));
+    assert.deepEqual(calls, []);
+    await click(root, 'New conversation');
+    await click(root, 'Distill cards · Book · selection');
     await flush();
     assert.deepEqual(calls.slice(0, 2), [['organize', 'distill-cards', 'Notes/Book.md'], ['focus', 'own words', 'Chapter 5']]);
-    assert.ok(texts(root).includes('Distill cards  @Book · selection'));
+    const session = host.chatSessions.list()[0]!;
+    assert.equal(session.title, 'Distill cards · Book · selection');
+    assert.deepEqual(session.anchor, { path: 'Notes/Book.md', kind: 'selection' });
     panel.destroy();
   }
+  // With nothing open: the latest conversation can be continued; sorting the inbox names how many items it covers.
   {
-    const { host } = panelHost({ ready: false, comingSoon: true });
+    const { host, setOrganize } = panelHost({ note: null, tasks: all });
+    setOrganize(async (_task, _path, options) => {
+      options.onStep?.({ step: 'context', notes: 14, tokens: 2000, items: 12 });
+      return { state: 'empty', proposalId: null };
+    });
     const { root, panel } = mountPanel(host);
-    assert.deepEqual(names(root), ['Sort the inbox', 'Distill cards', 'Today\'s review', 'Connect this card', 'Compile the topic wiki',
-      'This week\'s review', 'This month\'s review', 'Review open tasks', 'Brief me on this project', 'Break this project down']);
-    assert.ok(tasks(root).every((button) => button.disabled));
-    assert.deepEqual(tasks(root).map((button) => button.getAttribute('aria-label')!.split(' · ')[1]),
-      ['Connect AI first', 'Connect AI first', 'Connect AI first', 'Coming soon', 'Connect AI first',
-        'Coming soon', 'Coming soon', 'Coming soon', 'Coming soon', 'Coming soon']);
+    await click(root, 'Sort the inbox · Inbox');
+    await flush();
+    assert.equal(host.chatSessions.list()[0]!.title, 'Sort the inbox · 12 items');
+    assert.equal(host.chatSessions.list()[0]!.anchor, null);
+    await click(root, 'New conversation');
+    assert.deepEqual(offered(root), ['Continue · Sort the inbox · 12 items', 'Sort the inbox · Inbox', 'Today\'s review · Today']);
     panel.destroy();
   }
-  // Project tasks run on the open note's project and name the project; a note outside any project leaves them waiting.
-  {
-    const all = ['para-file', 'distill-cards', 'daily-review', 'wiki-compile', 'weekly-review', 'monthly-review', 'task-review', 'project-brief', 'project-plan'];
-    const { host, calls } = panelHost({ note: { path: 'Notes/Loose.md', name: 'Loose', kind: '' }, tasks: all });
-    const { root, panel } = mountPanel(host);
-    assert.deepEqual(names(root), ['Sort the inbox', 'Distill cards', 'Today\'s review', 'Compile the topic wiki',
-      'This week\'s review', 'This month\'s review', 'Review open tasks', 'Brief me on this project', 'Break this project down']);
-    assert.equal(byLabel(root, 'Brief me on this project · Open a note in a project first')?.disabled, true);
-    assert.equal(byLabel(root, 'Break this project down · Open a note in a project first')?.disabled, true);
-    assert.equal(byLabel(root, 'Review open tasks · Finds stale and duplicate tasks and suggests what to do today. Changes nothing.')?.disabled, false);
-    byLabel(root, 'This week\'s review · Drafts a review of this week into your weekly note.')!.dispatchEvent(new Event('click'));
+});
+
+test('stopping a task that waits at its send preview closes the preview and frees the panel for other requests', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  plugin.settings.showComingSoon = false;
+  await plugin.setAiKey('test-stop-preview-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  app.vault.seedFile('00-Inbox/Idea.md', '---\ntangrow_kind: capture\n---\nBuy tomato seeds\n');
+  // The real preview settles on the run's stop signal; this stand-in does what it does, without a window.
+  const signals: Array<AbortSignal | undefined> = [];
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', (signal?: AbortSignal) => {
+    signals.push(signal);
+    return new Promise<PreviewAnswer>((resolve) => signal?.addEventListener('abort', () => resolve({ send: false }), { once: true }));
+  });
+  const prompts: SentPrompt[] = [];
+  useRunner(plugin, async (_config, prompt) => { prompts.push(prompt); return JSON.stringify({ items: [] }); });
+  const { root, panel } = mountPanel(plugin);
+  try {
+    const session = plugin.chatSessions.create();
+    const pending = plugin.chatSessions.runTask(session, { task: 'para-file', path: '00-Inbox/Idea.md', name: 'PARA filing', title: 'PARA filing · Idea' });
     await flush();
-    await flush();
-    assert.deepEqual(calls[0], ['organize', 'weekly-review', null]);
-    panel.destroy();
-    const project = panelHost({ note: { path: '20-Project/Launch/Plan draft.md', name: 'Plan draft', kind: '' }, project: { path: '20-Project/Launch/Launch.md', name: 'Launch' }, tasks: all });
-    const mounted = mountPanel(project.host);
-    const brief = byLabel(mounted.root, 'Brief me on this project · Where the project of the open note stands, what is stuck, and the next steps. Changes nothing.')!;
-    assert.equal(brief.disabled, false);
-    assert.ok(texts(brief).includes('Project · Launch'));
-    brief.dispatchEvent(new Event('click'));
-    await flush();
-    await flush();
-    assert.deepEqual(project.calls[0], ['organize', 'project-brief', '20-Project/Launch/Plan draft.md']);
-    assert.ok(texts(mounted.root).includes('Project brief  @Launch'), texts(mounted.root).join(' | '));
-    mounted.panel.destroy();
-  }
+    assert.equal(signals.length, 1, 'the task waits at its send preview');
+    assert.ok(signals[0], 'the preview is given the run\'s stop signal');
+    assert.ok(plugin.chatSessions.busy, 'while it waits, it holds the foreground request');
+    plugin.chatSessions.stopRun(session.runs[0]!);
+    const run = await pending;
+    assert.equal(run?.state, 'stopped');
+    assert.equal(plugin.chatSessions.busy, null, 'the stop frees the foreground request without anyone closing the preview');
+    assert.equal(prompts.length, 0, 'nothing was sent');
+  } finally { panel.destroy(); void root; }
 });
 
 test('the live card connection button previews and reviews a proposal for the open card', async (t) => {
@@ -1658,11 +1804,24 @@ test('the live card connection button previews and reviews a proposal for the op
   app.workspace.setActiveFile(note);
   const { root, panel } = mountPanel(plugin);
   try {
-    assert.equal(byLabel(root, 'Connect this card · Open a card first')?.disabled, true);
+    assert.equal(root.querySelectorAll('button').some((button) => button.getAttribute('aria-label')?.startsWith('Connect this card')), false, 'an ordinary note is not offered card connections');
+    const input = root.querySelectorAll('textarea')[0]!;
+    input.value = '/connect';
+    input.dispatchEvent(new Event('input'));
+    assert.ok(texts(root).includes('Pick a card'), 'without a card open, /connect asks for one in place');
+    assert.ok(byLabel(root, 'Operation identity in retries'), 'cards are offered to pick');
+    assert.ok(root.byClass('tangrow-ai-menu').some((menu) => !menu.hidden && menu.children.length), 'the command menu is open while the card is picked');
+    await click(root, 'Operation identity in retries');
+    assert.ok(byLabel(root, 'Remove Operation identity in retries'), 'the picked card is the object');
+    assert.ok(!root.byClass('tangrow-ai-menu').some((menu) => !menu.hidden && menu.children.length), 'picking the object closes the command menu, so Enter runs the task');
+    await click(root, 'Remove Operation identity in retries');
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
     app.workspace.setActiveFile(card);
     panel.refresh();
     const buttons = root.querySelectorAll('button').filter((button) => button.getAttribute('aria-label')?.startsWith('Connect this card · '));
     assert.equal(buttons.length, 1);
+    assert.equal(buttons[0]!.getAttribute('aria-label'), 'Connect this card · Operation identity in retries');
     assert.equal(buttons[0]!.disabled, false);
     buttons[0]!.dispatchEvent(new Event('click'));
     await flush();
@@ -1905,7 +2064,7 @@ test('PARA filing offers the inbox for a project note at the project root, never
   ]);
 });
 
-test('a read-only result shows in the panel with its notes, copies as Markdown and can be dismissed', async (t) => {
+test('a read-only result shows in its conversation with its notes, copies as Markdown and stays after the record goes', async (t) => {
   const { host, calls, setOrganize } = panelHost({ note: null, tasks: ['task-review'] });
   let stored: Record<string, unknown> | undefined = {
     proposal: { id: 'r1', taskId: 'task-review', changes: [], createdAt: '2026-12-10T00:00:00Z' }, sources: [{ path: '10-Life/Tasks.md' }], usage: null,
@@ -1921,7 +2080,12 @@ test('a read-only result shows in the panel with its notes, copies as Markdown a
   Object.defineProperty(globalThis.navigator, 'clipboard', { value: { writeText: async (text: string) => { written.push(text); } }, configurable: true });
   t.after(() => { if (clipboard) Object.defineProperty(globalThis.navigator, 'clipboard', clipboard); else delete (globalThis.navigator as unknown as { clipboard?: unknown }).clipboard; });
   const { root, panel } = mountPanel(host);
-  byLabel(root, 'Review open tasks · Finds stale and duplicate tasks and suggests what to do today. Changes nothing.')!.dispatchEvent(new Event('click'));
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/tasks';
+  input.dispatchEvent(new Event('input'));
+  assert.ok(texts(root).includes('Finds stale and duplicate tasks and suggests what to do today. Changes nothing.'), 'the task shows before it runs');
+  input.dispatchEvent(keyEvent('Escape'));
+  input.dispatchEvent(keyEvent('Enter'));
   await flush();
   await flush();
   const shown = texts(root);
@@ -1931,9 +2095,13 @@ test('a read-only result shows in the panel with its notes, copies as Markdown a
   assert.deepEqual(calls.at(-1), ['open', '10-Life/Tasks.md']);
   await click(root, 'Copy as Markdown');
   assert.deepEqual(written, ['## Open task review\n\n### Do today\n\n- Renew the passport — It takes ten minutes. [[10-Life/Tasks|Tasks]]\n\n### Can be dropped\n\n- Learn the harp\n']);
-  await click(root, 'Dismiss');
-  assert.deepEqual(calls.at(-1), ['dismiss', 'r1']);
-  assert.ok(!texts(root).includes('Renew the passport'));
+  assert.ok(!byLabel(root, 'Dismiss'), 'the result belongs to the conversation; the run records keep their own copy');
+  // Dismissed from the run records elsewhere: the conversation still shows the result it got.
+  await host.engine.dismiss('r1');
+  host.chatSessions.syncRuns();
+  panel.refresh();
+  assert.ok(texts(root).includes('Renew the passport'));
+  assert.equal(host.chatSessions.list()[0]!.title, 'Review open tasks');
   panel.destroy();
 });
 
@@ -2489,7 +2657,8 @@ test('two windows share the conversations but not what is open or typed; one con
 
 test('⋯ deletes this conversation or, after asking again, all of them; a restart reopens one to continue', async () => {
   const store = memoryChatStore();
-  const { host, setAsk } = panelHost({ store });
+  // Nothing open: an empty conversation offers to continue the latest one.
+  const { host, setAsk } = panelHost({ store, note: null });
   setAsk(async (request) => { request.onGenerating?.('Svc'); return answer(`Answer to ${request.question}`, `Title ${request.question}`); });
   const { root, panel } = mountPanel(host);
   try {
@@ -2524,7 +2693,7 @@ test('⋯ deletes this conversation or, after asking again, all of them; a resta
   host.chatSessions.dispose();
 
   // Obsidian restarts: a new plugin instance reads the same store.
-  const restarted = panelHost({ store });
+  const restarted = panelHost({ store, note: null });
   const requests: ChatTurnRequest[] = [];
   restarted.setAsk(async (request) => { requests.push(request); return answer('Continued.', null); });
   await restarted.host.chatSessions.load();
@@ -2600,7 +2769,7 @@ test('a follow-up typed before ＋ waits in its conversation; saved answers stay
     input.value = '';
     input.dispatchEvent(new Event('input'));
     await click(root, 'New conversation');
-    byLabel(root, 'File the latest capture · Idea')!.dispatchEvent(new Event('click'));
+    byLabel(root, 'File this capture · Idea')!.dispatchEvent(new Event('click'));
     await flush(); await flush();
     await click(root, 'New conversation');
     titleButton(root).dispatchEvent(new Event('click'));
@@ -2612,7 +2781,7 @@ test('a follow-up typed before ＋ waits in its conversation; saved answers stay
 });
 
 test('an unsent question in a new conversation stays reachable; one deleted in another window leaves no stale text here', async () => {
-  const { host } = panelHost();
+  const { host } = panelHost({ note: null });
   const one = mountPanel(host);
   const two = mountPanel(host);
   try {
@@ -2871,6 +3040,578 @@ test('the picker lists the same connections as AI settings; one that cannot be u
     await click(root, 'Manage connections…');
     assert.deepEqual(calls.filter((call) => call[0] === 'action'), [['action', 'settings'], ['action', 'settings']]);
   } finally { panel.destroy(); }
+});
+
+test('a run joins its conversation, follows apply and dismiss from the review, and comes back after a restart', async () => {
+  const store = memoryChatStore();
+  const first = panelHost({ store });
+  const { root, panel } = mountPanel(first.host);
+  await first.host.chatSessions.load();
+  await click(root, 'File this capture · Idea');
+  await flush();
+  const [session] = first.host.chatSessions.list();
+  assert.ok(session);
+  assert.equal(session.title, 'PARA filing · Idea', 'an empty conversation is named after the task and its object');
+  assert.deepEqual(session.anchor, { path: '00-Inbox/Idea.md', kind: 'note' });
+  // Applied from the review view, outside the panel: the engine's notify syncs the conversation.
+  await first.host.engine.apply('p1', new Set(['task']));
+  first.host.chatSessions.syncRuns();
+  panel.refresh();
+  assert.ok(texts(root).includes('Applied 1'), texts(root).join(' | '));
+  await first.host.chatSessions.flush();
+  const record = [...store.records.values()][0] as { runs?: Array<Record<string, unknown>> };
+  assert.equal(record.runs?.length, 1);
+  assert.equal(record.runs![0]!.proposalId, 'p1', 'the run keeps the proposal ID');
+  assert.ok(!JSON.stringify(record).includes('Retry pattern body'), 'no note text is stored');
+  panel.destroy();
+  first.host.chatSessions.dispose();
+
+  // Obsidian restarts; the run records are still there.
+  const restarted = panelHost({ store, note: null });
+  Object.assign(restarted.host.engine, { proposal: first.host.engine.proposal, changeSets: first.host.engine.changeSets, changeSet: first.host.engine.changeSet,
+    undoable: first.host.engine.undoable, apply: first.host.engine.apply, dismiss: first.host.engine.dismiss });
+  await restarted.host.chatSessions.load();
+  const again = mountPanel(restarted.host);
+  try {
+    await click(again.root, 'Continue · PARA filing · Idea');
+    const shown = texts(again.root);
+    assert.ok(shown.includes('Applied 1'), shown.join(' | '));
+    assert.ok(again.root.querySelectorAll('input').some((box) => box.getAttribute('aria-label') === 'Mark processed · Idea'), 'what is left can still be applied');
+    // Dismissed from the review view: the block says so and offers nothing more to apply.
+    await restarted.host.engine.dismiss('p1');
+    restarted.host.chatSessions.syncRuns();
+    again.panel.refresh();
+    assert.ok(texts(again.root).includes('The rest was dismissed.'));
+    assert.ok(!byLabel(again.root, 'Apply checked'));
+    assert.ok(byLabel(again.root, 'Undo'), 'the applied part can still be undone');
+  } finally { again.panel.destroy(); restarted.host.chatSessions.dispose(); }
+});
+
+test('/file text saves one capture; after a stop the capture stays and Retry files the same one', async () => {
+  const { host, calls, setOrganize } = panelHost();
+  const original = (_task: string, _path: string, options: { signal?: AbortSignal; onStep?: (step: unknown) => void }) => new Promise<{ state: string; proposalId: string | null }>((_resolve, reject) => {
+    options.onStep?.({ step: 'generating', service: 'Svc' });
+    options.signal?.addEventListener('abort', () => reject(new Error('The request was stopped.')));
+  });
+  setOrganize(original);
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  assert.ok(texts(root).includes('Saves the text as 1 capture first, then runs on it.'), texts(root).join(' | '));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  await click(root, 'Stop');
+  await flush(); await flush();
+  assert.ok(texts(root).includes('Stopped. The capture is saved; Retry files it.'));
+  setOrganize(async () => ({ state: 'empty', proposalId: null }));
+  await click(root, 'Retry');
+  await flush(); await flush();
+  assert.deepEqual(calls.filter((call) => call[0] === 'capture'), [['capture', 'Buy seeds']], 'the capture is saved once');
+  assert.deepEqual(calls.filter((call) => call[0] === 'organize'), [['organize', 'para-file', '00-Inbox/New capture.md'], ['organize', 'para-file', '00-Inbox/New capture.md']]);
+  assert.equal(host.chatSessions.list().length, 1, 'both runs are in one conversation');
+  assert.equal(host.chatSessions.list()[0]!.runs.length, 2);
+  panel.destroy();
+});
+
+test('while a task runs in one conversation, another cannot ask or run, and is told which one is generating', async () => {
+  const { host, calls, setOrganize } = panelHost();
+  let finish!: () => void;
+  setOrganize((_task, _path, options) => new Promise((resolve) => {
+    options.onStep?.({ step: 'generating', service: 'Svc' });
+    finish = () => resolve({ state: 'empty', proposalId: null });
+  }));
+  const { root, panel } = mountPanel(host);
+  await click(root, 'File this capture · Idea');
+  await flush();
+  await click(root, 'New conversation');
+  assert.ok(texts(root).includes('“PARA filing · Idea” is generating'), texts(root).join(' | '));
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'A question';
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  assert.ok(!calls.some((call) => call[0] === 'ask'), 'nothing is sent while the run holds the request');
+  assert.equal(await host.chatSessions.ask(host.chatSessions.create(), 'Also blocked'), null);
+  finish();
+  await flush(); await flush();
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  assert.ok(calls.some((call) => call[0] === 'ask'), 'the question goes once the run is done');
+  panel.destroy();
+});
+
+test('organizing from outside the panel opens the review and starts no conversation', async (t) => {
+  const { plugin, app, reply } = await organizingPlugin(t);
+  const reviews: Array<string | undefined> = [];
+  t.mock.method(plugin, 'openEngineReview', async (id?: string) => { reviews.push(id); });
+  const capture = seed(app, `${plugin.settings.inboxFolder}/Seeds.md`, '---\ntangrow_kind: capture\n---\nBuy seeds.\n');
+  const root = plugin.settings.projectFolder;
+  seed(app, `${root}/Garden.md`, '---\ntangrow_kind: project\n---\n# Garden\n');
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => app.vault.getAbstractFileByPath(`${link.replace(/\.md$/u, '')}.md`));
+  reply({ items: [{ path: capture.path, action: 'note', title: 'Seeds', body: 'Kept.', destination: `${root}/Garden.md`, project: '', reason: 'Fits.', confidence: 'high' }] });
+  assert.equal(await plugin.runOrganizeTask('para-file', capture.path), true);
+  assert.equal(reviews.length, 1, 'the review view opens');
+  assert.equal(plugin.engine.pendingCount(), 1, 'the proposal counts as waiting for confirmation');
+  assert.equal(plugin.chatSessions.list().length, 0, 'no conversation is created');
+});
+
+test('a /file run stays in the conversation it was typed in, and a run result needs a new send preview', async () => {
+  const { host } = panelHost();
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = () => new Promise<string>((resolve) => { finish = resolve; });
+  const { root, panel } = mountPanel(host);
+  await ask(root, 'First question');
+  const [origin] = host.chatSessions.list();
+  assert.ok(origin);
+  origin.approval = { scope: origin.scope, connection: 'c', service: 'Svc', suspicious: [] };
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await click(root, 'New conversation');
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.equal(origin.runs.length, 1, 'the run joined the conversation it was typed in');
+  assert.equal(host.chatSessions.list().filter((session) => session.runs.length).length, 1);
+  assert.equal(origin.approval, null, 'the result is history now, so the next turn is previewed again');
+  assert.ok(origin.involves('00-Inbox/Idea.md'), 'notes the run sent are found with the conversation');
+  panel.destroy();
+});
+
+test('each window applies the items checked in it, and a note moved during a run is tracked where it went', async () => {
+  const { host, calls, setOrganize } = panelHost();
+  const one = mountPanel(host);
+  await click(one.root, 'File this capture · Idea');
+  await flush();
+  const two = mountPanel(host);
+  // The second window opens the same conversation; checking an item there leaves the first window's choice alone.
+  titleButton(two.root).dispatchEvent(new Event('click'));
+  sessionRows(two.root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent === 'PARA filing · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  const box = two.root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Mark processed · Idea')!;
+  box.checked = true;
+  box.dispatchEvent(new Event('change'));
+  await click(one.root, 'Apply checked');
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['task']]);
+  one.panel.destroy(); two.panel.destroy();
+
+  let finish!: () => void;
+  // The proposal p1 is still in the records with its source, the capture, as it was when sent.
+  setOrganize((_task, _path, options) => new Promise((resolve) => {
+    options.onStep?.({ step: 'generating', service: 'Svc' });
+    finish = () => resolve({ state: 'proposal', proposalId: 'p1' });
+  }));
+  const session = host.chatSessions.create();
+  const pending = host.chatSessions.runTask(session, { task: 'para-file', path: null, name: 'Inbox', title: 'Sort' });
+  await flush();
+  host.chatSessions.renamed('00-Inbox/Idea.md', 'Private/Idea.md');
+  finish();
+  const run = await pending;
+  assert.deepEqual(run?.sent, ['Private/Idea.md'], 'the exclusion check sees where the note is now');
+  assert.ok(run?.result?.changes.some((change) => change.target === 'Private/Idea.md'), 'the result links to where the note is now');
+});
+
+test('text that starts with / never goes out as a question, and a deleted conversation is not brought back by its run', async () => {
+  const { host, calls } = panelHost();
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = (text: string) => { calls.push(['capture', text]); return new Promise<string>((resolve) => { finish = resolve; }); };
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  for (const text of ['/ Buy seeds', '/ file Buy seeds']) {
+    input.value = text;
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush();
+  }
+  assert.ok(!calls.some((call) => call[0] === 'ask'), 'nothing is asked');
+  assert.ok(texts(root).includes('Unknown command. Type / to see the tasks.'));
+  await ask(root, 'Keep me');
+  const [session] = host.chatSessions.list();
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  await host.chatSessions.remove(session!);
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.ok(!calls.some((call) => call[0] === 'organize'), 'the run does not start');
+  assert.equal(host.chatSessions.get(session!.id), undefined, 'the deleted conversation stays deleted');
+  panel.destroy();
+});
+
+test('a task object picked with @ stays with its conversation\'s draft', async () => {
+  const { host } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  await ask(root, 'First');
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/distill @Ret';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  assert.ok(byLabel(root, 'Remove Retry'), texts(root).join(' | '));
+  await click(root, 'New conversation');
+  assert.ok(!byLabel(root, 'Remove Retry'), 'the new conversation has no object picked');
+  titleButton(root).dispatchEvent(new Event('click'));
+  sessionRows(root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent === 'Seeds')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.ok(byLabel(root, 'Remove Retry'), 'coming back, the picked note is still the object');
+  panel.destroy();
+});
+
+test('stopping a suggested next step leaves the suggestion, and only a finished run uses it up', async () => {
+  const { host, setOrganize } = panelHost();
+  const taken: string[] = [];
+  host.engine.takeFollowUp = async (id: string) => { taken.push(id); return null; };
+  setOrganize((_task, _path, options) => new Promise((resolve) => {
+    options.signal?.addEventListener('abort', () => resolve({ state: 'cancelled', proposalId: null }));
+  }));
+  const session = host.chatSessions.create();
+  const pending = host.chatSessions.runTask(session, { task: 'distill-cards', path: '00-Inbox/Idea.md', name: 'Idea', title: 'Distill', followUpOf: 'p0' });
+  await flush();
+  host.chatSessions.stopRun(host.chatSessions.busy!.run!);
+  assert.equal((await pending)?.state, 'stopped');
+  assert.deepEqual(taken, [], 'the suggestion is still there to try again');
+  setOrganize(async () => ({ state: 'empty', proposalId: null }));
+  await host.chatSessions.runTask(session, { task: 'distill-cards', path: '00-Inbox/Idea.md', name: 'Idea', title: 'Distill', followUpOf: 'p0' });
+  assert.deepEqual(taken, ['p0']);
+});
+
+test('leaving a conversation with the task menu open keeps its text as it was before /', async () => {
+  const { host } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  await ask(root, 'First');
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'What next';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  assert.equal(input.value, '/ What next');
+  await click(root, 'New conversation');
+  titleButton(root).dispatchEvent(new Event('click'));
+  sessionRows(root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent === 'Seeds')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.equal(root.querySelectorAll('textarea')[0]!.value, 'What next');
+  panel.destroy();
+});
+
+test('sorting the inbox counts the items actually sent, plain notes included and left-out ones not', async (t) => {
+  const { plugin, app, reply } = await organizingPlugin(t, ['00-Inbox/Skip.md']);
+  const inbox = plugin.settings.inboxFolder;
+  for (const name of ['Keep', 'Skip']) seed(app, `${inbox}/${name}.md`, `---\ntangrow_kind: capture\n---\n${name}.\n`);
+  seed(app, `${inbox}/Plain.md`, '# Plain\n\nA plain note.\n');
+  reply({ items: [] });
+  const counts: number[] = [];
+  await plugin.organize('para-file', null, { onStep: (step: { step: string; items?: number }) => { if (step.step === 'context' && step.items !== undefined) counts.push(step.items); } }).catch(() => undefined);
+  assert.equal(inbox, '00-Inbox');
+  assert.deepEqual(counts, [2], 'the kept capture and the plain note; the one left out in the preview is not counted');
+});
+
+test('"Ask AI" while a /file capture in an empty conversation is saved neither drops its run nor carries the command along', async () => {
+  const { host, calls } = panelHost({ note: null });
+  let finish: (path: string) => void = () => undefined;
+  let saves = 0;
+  host.captureText = () => { saves++; return new Promise<string>((resolve) => { finish = resolve; }); };
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  // The editor's "Ask AI" opens a new conversation about a note while the capture is still being saved.
+  panel.startConversation([{ path: 'Cards/Retry load.md', name: 'Retry load' }]);
+  await flush();
+  assert.equal(root.querySelectorAll('textarea')[0]!.value, '', 'the submitted command does not come along to be sent again');
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.equal(saves, 1);
+  assert.ok(calls.some((call) => call[0] === 'organize' && call[2] === '00-Inbox/New capture.md'), 'the saved capture is still filed');
+  const filed = [...host.chatSessions.list()].find((session) => session.runs.some((run) => run.capture === '00-Inbox/New capture.md'));
+  assert.ok(filed, 'its run joins the conversation the command was typed in');
+  panel.destroy();
+});
+
+test('an object picked for a new command while a /file capture is saved stays with that command', async () => {
+  const { host } = panelHost({ note: { path: 'Notes/Open.md', name: 'Open', kind: '' } });
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = () => new Promise<string>((resolve) => { finish = resolve; });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  // While the capture is saved, the next command and its object are chosen.
+  input.value = '/distill @Ret';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.ok(byLabel(root, 'Remove Retry'));
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.ok(byLabel(root, 'Remove Retry'), 'the newer command keeps its object');
+  panel.destroy();
+});
+
+test('a capture saved while another window took the request says where it is instead of dropping the run', async () => {
+  const { host, calls, setAsk } = panelHost();
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = () => new Promise<string>((resolve) => { finish = resolve; });
+  setAsk(() => new Promise(() => undefined));
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  void host.chatSessions.ask(host.chatSessions.create(), 'From another window');
+  await flush();
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.ok(!calls.some((call) => call[0] === 'organize'));
+  assert.ok(texts(root).includes('The capture is saved, but another request is running. When it finishes, pick it with @ and run the task again.'));
+  panel.destroy();
+});
+
+test('checking only "mark processed" in the panel checks the task it needs, says so, and counts what applying writes', async () => {
+  // As in PARA filing: marking the capture processed needs the task filed from it.
+  const { host, calls } = panelHost({ hints: { done: { needs: ['task'] } } });
+  const { root, panel } = mountPanel(host);
+  await click(root, 'File this capture · Idea');
+  await flush();
+  const box = (label: string) => root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === label)!;
+  const toggle = (label: string, on: boolean) => { const input = box(label); input.checked = on; input.dispatchEvent(new Event('change')); };
+  assert.ok(texts(root).includes('Unchecking it also unchecks Mark processed · Idea, which need it.'), 'the task says what depends on it');
+  toggle('Add task · Garden', false);
+  assert.equal(box('Mark processed · Idea').checked, false, 'unchecking the task unchecks what needs it');
+  assert.ok(texts(root).includes('Checking it also writes: Add task · Garden'));
+  assert.ok(texts(root).includes('Writes 0 items'));
+  toggle('Mark processed · Idea', true);
+  assert.equal(box('Add task · Garden').checked, true, 'checking it brings the task along, visibly');
+  assert.ok(texts(root).includes('Also writes: Add task · Garden'));
+  assert.ok(texts(root).includes('Writes 2 items'));
+  await click(root, 'Apply checked');
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']], 'the count shown is what was written');
+  panel.destroy();
+});
+
+test('a redraw gives proposal focus back only in the panel that had it', async () => {
+  const { host, calls } = panelHost();
+  const doc = { activeElement: null as Element | null };
+  const one = mountPanel(host);
+  one.root.document = doc;
+  await click(one.root, 'File this capture · Idea');
+  await flush();
+  const two = mountPanel(host);
+  two.root.document = doc;
+  titleButton(two.root).dispatchEvent(new Event('click'));
+  sessionRows(two.root).find((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent === 'PARA filing · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  // The user is reviewing in the second panel and checks the other change there.
+  const box = two.root.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === 'Mark processed · Idea')!;
+  box.focus();
+  box.checked = true;
+  box.dispatchEvent(new Event('change'));
+  assert.ok(two.root.contains(doc.activeElement!), 'the redraw kept focus in the second panel');
+  one.panel.refresh();
+  assert.ok(two.root.contains(doc.activeElement!), 'the first panel does not take the focus');
+  one.view.scope?.handleEvent(keyEvent('Enter', process.platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }) as KeyboardEvent);
+  await flush();
+  assert.ok(!calls.some((call) => call[0] === 'apply'), 'the first panel applies nothing: its review is not focused');
+  two.view.scope?.handleEvent(keyEvent('Enter', process.platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }) as KeyboardEvent);
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']]);
+  one.panel.destroy(); two.panel.destroy();
+});
+
+test('a suggested next step stays readable after its proposal leaves the records', async () => {
+  const { host, setOrganize } = panelHost({ note: null });
+  let stored: Record<string, unknown> | undefined = {
+    proposal: { id: 'f1', taskId: 'para-file', changes: [], createdAt: '2026-12-10T00:00:00Z' }, sources: [{ path: '00-Inbox/Idea.md' }], usage: null,
+    followUps: [{ task: 'distill-cards', path: '00-Inbox/Idea.md', reason: 'Two ideas.' }]
+  };
+  Object.assign(host.engine, { proposal: (id: string) => stored && (stored.proposal as { id: string }).id === id ? stored : undefined });
+  setOrganize(async () => ({ state: 'proposal', proposalId: 'f1' }));
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Escape'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  assert.ok(byLabel(root, 'Next: Distill cards · Idea'), 'a live suggestion can be run');
+  stored = undefined;
+  host.chatSessions.syncRuns();
+  panel.refresh();
+  assert.ok(!byLabel(root, 'Next: Distill cards · Idea'));
+  assert.ok(texts(root).includes('Next: Distill cards · Idea'), 'the saved suggestion stays readable');
+  panel.destroy();
+});
+
+test('a project task from a member note runs on the project note, so a retry stays on that project', async () => {
+  const { host, calls } = panelHost({ note: { path: 'Notes/Member.md', name: 'Member', kind: '' }, project: { path: '10-Projects/Garden.md', name: 'Garden' }, tasks: ['distill-cards', 'project-brief'] });
+  const { root, panel } = mountPanel(host);
+  const button = root.querySelectorAll('button').find((entry) => entry.getAttribute('aria-label')?.endsWith('· Garden'));
+  assert.ok(button, texts(root).join(' | '));
+  button.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'organize'), ['organize', 'project-brief', '10-Projects/Garden.md']);
+  panel.destroy();
+});
+
+test('choosing a task that takes no text sets the typed question aside and gives it back once the task starts', async () => {
+  const { host, calls, setOrganize } = panelHost({ note: null, tasks: ['para-file', 'task-review'] });
+  setOrganize(async () => ({ state: 'empty', proposalId: null }));
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Should I renew the passport?';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/tasks ', 'the question is not made the task\'s text');
+  // Switching to another task keeps the question set aside.
+  await click(root, 'Open the task menu');
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/tasks ');
+  // Text typed for another command and then set aside too joins the question instead of replacing it.
+  input.value = '/tasks Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.value = '/';
+  input.dispatchEvent(new Event('input'));
+  input.value = '/ Buy seeds';
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/tasks ');
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'organize'), ['organize', 'task-review', null]);
+  assert.equal(input.value, 'Should I renew the passport?\nBuy seeds', 'the question is back, ready to send');
+  panel.destroy();
+});
+
+test('a question set aside for a no-text task moves with the draft into a new conversation', async () => {
+  const { host, calls, setOrganize } = panelHost({ note: null, tasks: ['para-file', 'task-review'] });
+  setOrganize(async () => ({ state: 'empty', proposalId: null }));
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Should I renew the passport?';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/tasks ');
+  // "Ask AI" from the sidebar replaces the empty conversation; the draft moves along.
+  panel.startConversation([{ path: 'Cards/Retry load.md', name: 'Retry load' }]);
+  await flush();
+  const moved = root.querySelectorAll('textarea')[0]!;
+  assert.equal(moved.value, '/tasks ');
+  moved.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'organize'), ['organize', 'task-review', null]);
+  assert.equal(root.querySelectorAll('textarea')[0]!.value, 'Should I renew the passport?', 'the question set aside comes back in the new conversation');
+  panel.destroy();
+});
+
+test('removing the default project from /brief with a member note open leaves the object to pick', async () => {
+  const { host } = panelHost({ note: { path: 'Notes/Member.md', name: 'Member', kind: '' }, project: { path: '10-Projects/Garden.md', name: 'Garden' }, tasks: ['project-brief'] });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/brief';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Remove Garden');
+  assert.ok(!byLabel(root, 'Remove Garden'), 'the project does not come straight back');
+  panel.destroy();
+});
+
+test('an @ inside the text of a /task is kept as text; right after the command it picks the object', async () => {
+  const { host, calls } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Ask @Ret';
+  input.dispatchEvent(new Event('input'));
+  assert.ok(!root.byClass('tangrow-ai-menu').some((menu) => !menu.hidden && menu.children.length), 'no picker for an @ in the text');
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'capture'), ['capture', 'Ask @Ret']);
+  input.value = '/distill @Ret';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.ok(byLabel(root, 'Remove Retry'), 'right after the command, @ picks the object');
+  panel.destroy();
+});
+
+test('a task object picked with @ moves with the draft when "Ask AI" replaces the empty conversation', async () => {
+  const { host, calls } = panelHost({ note: { path: 'Notes/Open.md', name: 'Open', kind: '' } });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/distill @Ret';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.ok(byLabel(root, 'Remove Retry'), 'Retry is the picked object');
+  panel.startConversation([{ path: 'Cards/Retry load.md', name: 'Retry load' }]);
+  await flush();
+  assert.ok(byLabel(root, 'Remove Retry'), 'the picked object came along');
+  root.querySelectorAll('textarea')[0]!.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  const run = calls.find((call) => call[0] === 'organize');
+  assert.ok(run && run[1] === 'distill-cards' && run[2] !== 'Notes/Open.md', `the task runs on the picked note, not the open one: ${JSON.stringify(run)}`);
+  panel.destroy();
+});
+
+test('closing the task menu after typing a filter gives the question back', async () => {
+  const { host, calls } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Should I renew?';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.value = '/fi Should I renew?';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Escape'));
+  assert.equal(input.value, 'Should I renew?');
+  assert.ok(!calls.some((call) => call[0] === 'capture'));
+  panel.destroy();
+});
+
+test('leaving a no-text task for a new question keeps the question that was set aside', async () => {
+  const { host } = panelHost({ note: null, tasks: ['para-file', 'task-review'] });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'First question';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/tasks ');
+  input.value = 'Another question';
+  input.dispatchEvent(new Event('input'));
+  assert.equal(input.value, 'First question\nAnother question');
+  panel.destroy();
+});
+
+test('a question set aside comes back before text typed while a capture was saved', async () => {
+  const { host } = panelHost({ note: null, tasks: ['para-file', 'task-review'] });
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = () => new Promise<string>((resolve) => { finish = resolve; });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Set aside';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  input.dispatchEvent(keyEvent('ArrowDown'));
+  input.dispatchEvent(keyEvent('Enter'));
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  input.value = 'Typed meanwhile';
+  input.dispatchEvent(new Event('input'));
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.equal(input.value, 'Set aside\nTyped meanwhile');
+  panel.destroy();
 });
 
 test('a new conversation whose default connection needs attention names it and sends nothing until a model is chosen', async () => {

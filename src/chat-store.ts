@@ -1,9 +1,10 @@
 // Where AI panel conversations live (docs/AI-WORKSPACE.md 4.4): this device's IndexedDB, one database per vault,
 // never `data.json`, so they are not synced. A record holds the title, anchor, source paths and selected passages,
-// questions, answers, evidence (quotes of at most 80 characters), usage, and the model and effort chosen for the
-// conversation; never the full text of a source note. Obsidian-free.
+// questions, answers, evidence (quotes of at most 80 characters), usage, the model and effort chosen for the
+// conversation, and the organizing runs started in it; never the full text of a source note. Obsidian-free.
 
 import type { ChatApproval, ChatSource, Evidence, SentSummary, ValidatedAnswer } from './engine/chat';
+import { readStoredRun, type StoredRun } from './chat-runs';
 
 export const CHAT_RECORD_VERSION = 1;
 const STORE = 'sessions';
@@ -54,6 +55,11 @@ export interface ChatRecord {
   model: string | null;
   effort: string | null;
   turns: StoredTurn[];
+  /**
+   * Organizing runs started in the conversation (docs/AI-WORKSPACE.md 3.6): their proposal IDs and what it takes to
+   * show their results again, never the text of the notes they sent. Missing in records written before runs were kept.
+   */
+  runs?: StoredRun[];
 }
 
 export interface ChatStore {
@@ -112,11 +118,18 @@ export function readChatRecord(value: unknown): ChatRecord | null {
   if (!(value.model === null || isString(value.model)) || !(value.effort === null || isString(value.effort))) return null;
   if (!(value.connection === undefined || value.connection === null || isString(value.connection))) return null;
   if (!Array.isArray(value.turns) || !value.turns.every(isTurn)) return null;
+  if (value.runs !== undefined && !Array.isArray(value.runs)) return null;
+  const runs: StoredRun[] = [];
+  for (const entry of (value.runs as unknown[] | undefined) ?? []) {
+    const run = readStoredRun(entry);
+    if (!run) return null;
+    runs.push(run);
+  }
   const turns = (value.turns as StoredTurn[]).map((turn): StoredTurn => {
     if (turn.state !== 'preparing' && turn.state !== 'generating') return turn;
     return { ...turn, state: turn.generating === undefined ? 'cancelled' : 'stopped', ended: turn.ended ?? turn.generating ?? turn.started };
   });
-  return { ...(value as unknown as ChatRecord), connection: (value.connection as string | null | undefined) ?? null, turns };
+  return { ...(value as unknown as ChatRecord), connection: (value.connection as string | null | undefined) ?? null, turns, runs };
 }
 
 // IndexedDB ------------------------------------------------------------------------------------------------------

@@ -29,10 +29,16 @@ export class SendPreviewModal extends Modal {
     super(app);
   }
 
-  /** Opens the preview; resolves with the notes to leave out when the user chooses to send. */
-  ask(): Promise<PreviewAnswer> {
+  /**
+   * Opens the preview; resolves with the notes to leave out when the user chooses to send. A stop through `signal`
+   * (the run was stopped, from this window or another) closes it without sending.
+   */
+  ask(signal?: AbortSignal): Promise<PreviewAnswer> {
+    if (signal?.aborted) return Promise.resolve({ send: false });
     return new Promise((resolve) => {
-      this.settle = resolve;
+      const stop = (): void => this.finish(false);
+      signal?.addEventListener('abort', stop, { once: true });
+      this.settle = (answer) => { signal?.removeEventListener('abort', stop); resolve(answer); };
       this.open();
     });
   }

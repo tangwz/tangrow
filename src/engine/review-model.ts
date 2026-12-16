@@ -59,6 +59,29 @@ export function toggleSelection(items: readonly ReviewItem[], selected: Readonly
   return closeSelection(linked(items), selected, { id, on });
 }
 
+/**
+ * What checking or unchecking one item does to the others, so the review can say it before the user decides
+ * (docs/AI-ENGINE.md 6.3): `brings` are the changes checked along with it (everything it needs, transitively),
+ * `takes` the changes unchecked along with it (everything that needs it, transitively). Both in display order.
+ */
+export function linkage(items: readonly ReviewItem[], id: string): { brings: ReviewItem[]; takes: ReviewItem[] } {
+  const reach = (start: string, next: (id: string) => readonly string[]): Set<string> => {
+    const seen = new Set<string>();
+    const pending = [...next(start)];
+    while (pending.length) {
+      const current = pending.pop()!;
+      if (current === start || seen.has(current)) continue;
+      seen.add(current);
+      pending.push(...next(current));
+    }
+    return seen;
+  };
+  const byId = new Map(items.map((item) => [item.change.id, item]));
+  const brings = reach(id, (current) => byId.get(current)?.needs ?? []);
+  const takes = reach(id, (current) => items.filter((item) => item.needs.includes(current)).map((item) => item.change.id));
+  return { brings: items.filter((item) => brings.has(item.change.id)), takes: items.filter((item) => takes.has(item.change.id)) };
+}
+
 /** "Create 3, modify 2" for the checked items. */
 export function selectionScale(changes: readonly Change[], selected: ReadonlySet<string>): { created: number; modified: number } {
   const chosen = changes.filter((change) => selected.has(change.id));

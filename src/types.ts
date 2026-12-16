@@ -284,6 +284,11 @@ export interface SidebarHost {
   revealChatQuote(path: string, quote: string, section: string | null): Promise<boolean>;
   /** Notes that may be added to a conversation, by name or path. */
   searchNotes(query: string, limit?: number): Array<{ path: string; name: string }>;
+  /**
+   * What a `/` task can work on when nothing fitting is open (docs/AI-WORKSPACE.md 3.5): notes, cards, or projects
+   * (by their project note), matching the query; never a note excluded from AI.
+   */
+  searchTaskTargets?(target: 'note' | 'card' | 'project', query: string, limit?: number): Array<{ path: string; name: string }>;
   wikiPendingCount(): Promise<number>;
   wikiStatus(): { running: boolean; tokens: number };
   runWikiCompile(): Promise<void>;

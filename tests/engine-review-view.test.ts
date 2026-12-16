@@ -190,6 +190,36 @@ test('the review shows scale, usage and groups, and checks by risk with dependen
   assert.match(root.text, /Create 1 · modify 0/u);
 });
 
+test('checking only "mark processed" shows the task and receipts it writes with it, and the count matches what is applied', async () => {
+  // PARA filing: the receipts and the processed marker need the task they record (src/engine/tasks/para-file.ts).
+  const stored = proposal();
+  stored.proposal.taskId = 'para-file';
+  const capture = 'Notes/A.md';
+  const common = { reason: '', sources: [capture] };
+  stored.proposal.changes = [
+    { ...common, id: 'task-1', kind: 'add-task', target: 'Tasks.md', text: 'Buy seeds', confidence: 'high' },
+    { ...common, id: 'result-1', kind: 'set-property', target: capture, key: 'tangrow_capture_results', value: ['[[Tasks]]'], merge: 'list', confidence: 'high' },
+    { ...common, id: 'processed-1', kind: 'mark-processed', target: capture, at: '2026-12-09T00:00:00Z', confidence: 'high' }
+  ] as StoredProposal['proposal']['changes'];
+  stored.hints = { 'result-1': { needs: ['task-1'] }, 'processed-1': { needs: ['task-1'] } };
+  const { view, root, applied } = setup(true, stored);
+  await view.onOpen();
+  await settle();
+  const box = (id: string) => root.querySelectorAll('input.tangrow-engine-check').find((input) => input.dataset.changeId === id)!;
+  const toggle = (id: string, on: boolean) => { const input = box(id); input.checked = on; input.dispatchEvent(new Event('change')); };
+  assert.match(root.text, /Unchecking it also unchecks Set property · A, Mark processed · A, which need it\./u);
+  toggle('task-1', false);
+  assert.deepEqual(['task-1', 'result-1', 'processed-1'].map((id) => box(id).checked), [false, false, false], 'unchecking the task unchecks what records it');
+  assert.match(root.text, /Writes 0 items/u);
+  toggle('processed-1', true);
+  assert.deepEqual(['task-1', 'result-1', 'processed-1'].map((id) => box(id).checked), [true, false, true], 'the task comes along and stays visible');
+  assert.match(root.text, /Also writes: Add task · Tasks/u);
+  assert.match(root.text, /Writes 2 items/u);
+  root.querySelectorAll('button').find((button) => button.dataset.tangrowAction === 'engine-apply')!.dispatchEvent(new Event('click'));
+  await settle();
+  assert.deepEqual([...applied[0]!].sort(), ['processed-1', 'task-1'], 'exactly the items counted are applied');
+});
+
 test('wiki review refreshes the diff after a manual edit and protects the edited block', async () => {
   const stored = proposal();
   stored.proposal.taskId = 'wiki-compile';

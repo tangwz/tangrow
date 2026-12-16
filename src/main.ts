@@ -42,8 +42,11 @@ import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecr
 import type { Provider } from './engine/providers/types';
 import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
 import { EngineRuntime } from './engine/runtime';
-import type { EngineRuns } from './engine/runs';
-import { ENGINE_REVIEW_VIEW_TYPE, TangrowEngineReview } from './engine/review-view';
+import { PROPOSAL_TTL_MS, proposalOpen, type EngineRuns } from './engine/runs';
+import { CHANGE_KIND_LABELS, ENGINE_REVIEW_VIEW_TYPE, TASK_LABELS, TangrowEngineReview } from './engine/review-view';
+import { REPORT_SECTION_LABELS } from './engine/run-report';
+import { changeSetSummary, runResult } from './chat-runs';
+import { commandAction } from './ai-commands';
 import { createEchoTask, selectEchoContext } from './engine/tasks/dev-echo';
 import { createDistillCardsTask, DISTILL_CARDS_BUDGET, DISTILL_CARDS_VERSION } from './engine/tasks/distill-cards';
 import { createParaFileTask, PARA_FILE_BUDGET, PARA_FILE_VERSION } from './engine/tasks/para-file';
@@ -100,7 +103,7 @@ import { DEFAULT_WIKI_SUBFOLDER } from './wiki-path';
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type ConnectionEntry, type ConnectionState, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
-export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string } | { step: 'waiting' };
+export type OrganizeStep = { step: 'context'; notes: number; tokens: number; items?: number } | { step: 'generating'; service: string } | { step: 'waiting' };
 export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review' | 'connect-card' | 'wiki-compile'
   | 'weekly-review' | 'monthly-review' | 'task-review' | 'project-brief' | 'project-plan';
 /** The open note for a one-click task: its kind, and the selected passage with its section when there is one. */
@@ -135,6 +138,8 @@ interface PreparedRun {
   select(deps: Omit<ContextDeps, 'budget'>): Promise<ContextSelection>;
   task(common: { selection: ContextSelection; locale: Locale; now: string; id(): string; exists(path: string): boolean }): TaskSpec;
   todayJournal?: string;
+  /** The inbox notes the run would sort; those still in the confirmed selection name it "Sort the inbox · 12 items". */
+  items?: readonly string[];
 }
 
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
@@ -258,7 +263,30 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       return file instanceof TFile ? String(this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind ?? '') : '';
     },
     t: (source, values) => this.t(source, values),
-    describeError: (error) => this.error(error)
+    describeError: (error) => this.error(error),
+    organize: (task, path, options) => this.organize(task as OrganizeTaskId, path, options),
+    runResult: (id) => {
+      const stored = this.engine.proposal(id);
+      return stored ? { result: runResult(stored), sent: [...new Set(stored.sources.map((source) => source.path))] } : null;
+    },
+    // Until the run records are loaded, nothing can be said about a proposal (it would read as dismissed).
+    runRecord: (id) => {
+      if (!this.dataLoaded) return null;
+      const stored = this.engine.proposal(id);
+      const sets = this.engine.changeSets().filter((entry) => entry.proposalId === id).reverse().map(changeSetSummary);
+      const created = stored ? Date.parse(stored.proposal.createdAt) : Number.NaN;
+      return {
+        open: !!stored && proposalOpen(stored), expired: !!stored && this.engine.expired(stored), pending: !!stored?.proposal.changes.length,
+        ...(Number.isFinite(created) ? { expiresAt: created + PROPOSAL_TTL_MS } : {}), sets
+      };
+    },
+    takeFollowUp: (id, path) => this.engine.takeFollowUp(id, path),
+    runLabels: {
+      task: (task) => this.t(commandAction(task)?.label ?? TASK_LABELS[task] ?? task),
+      change: (kind) => this.t(CHANGE_KIND_LABELS[kind as keyof typeof CHANGE_KIND_LABELS] ?? kind),
+      section: (id) => this.t(REPORT_SECTION_LABELS[id as keyof typeof REPORT_SECTION_LABELS] ?? id),
+      t: (source, values) => this.t(source, values)
+    }
   });
   private onboardingModal?: OnboardingModal;
   private commandsRegistered = false;
@@ -319,7 +347,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     now: () => Date.now(),
     id: () => crypto.randomUUID(),
     locale: () => this.settings.language,
-    notify: () => this.notify(),
+    // Run blocks in conversations follow their proposals (docs/AI-WORKSPACE.md 3.6).
+    notify: () => { this.chatSessions.syncRuns(); this.notify(); },
     externalChanged: () => this.scanExternalProposals(),
     externalScope: () => this.externalProposalScope()
   });
@@ -1232,7 +1261,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     try {
       selection = await confirmContext({
         select: (omit) => run.select({ loader: new ContextLoader(this.engineHost), index: this.knowledge.ready(), exclusions: this.engineExclusions(), omit }),
-        preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(),
+        preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(options.signal),
         trusted: this.settings.engineTrustedRuns,
         previewed: this.settings.enginePreviewedTasks.includes(taskId),
         markPreviewed: () => this.markTaskPreviewed(taskId)
@@ -1261,7 +1290,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     // A conversation may have started in another window while the preview was open: one foreground request at a time.
     if (this.chatInFlight) throw new Error('Another AI request is still running. Try again when it finishes.');
-    options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens });
+    options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens, ...(run.items !== undefined ? { items: selection.notes.filter((note) => run.items!.includes(note.path)).length } : {}) });
     const task = run.task({ selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (file: string) => this.engineHost.exists(file) });
     options.onStep?.({ step: 'generating', service });
     const stored = await this.engine.run({
@@ -1460,6 +1489,21 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       .slice(0, limit)
       .map((file) => ({ path: file.path, name: file.basename }));
   }
+  searchTaskTargets(target: 'note' | 'card' | 'project', query: string, limit = 6): Array<{ path: string; name: string }> {
+    const needle = query.trim().toLowerCase();
+    if (target === 'note') return this.searchNotes(query, limit);
+    if (target === 'project') {
+      const allowed = this.aiAllowed();
+      return this.workbenchProjects().flatMap((project) => project.notePath && allowed(project.notePath) && (!needle || project.name.toLowerCase().includes(needle)) ? [{ path: project.notePath, name: project.name }] : [])
+        .slice(0, limit);
+    }
+    const allowed = this.aiAllowed();
+    return this.app.vault.getMarkdownFiles()
+      .filter((file) => this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind === 'card' && allowed(file.path)
+        && (!needle || file.basename.toLowerCase().includes(needle)))
+      .sort((a, b) => b.stat.mtime - a.stat.mtime).slice(0, limit)
+      .map((file) => ({ path: file.path, name: file.basename }));
+  }
   /** A capture that an organizing task may still work on, or an error naming why not. */
   private async readCaptureFields(path: string, filing: boolean): Promise<Record<string, unknown>> {
     const content = await this.engineHost.read(path);
@@ -1516,6 +1560,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const { projectFolder, areaFolder } = this.settings;
     const avoidNames = (folder: string) => filedNoteNamesToAvoid({ projectFolder, areaFolder }, folder);
     return {
+      items: [...items],
       select: (deps) => paraFileContext({ taskVersion: PARA_FILE_VERSION, items, plainNotes, destinations, taskOverviewPath }, { ...deps, budget: PARA_FILE_BUDGET }),
       task: (common) => createParaFileTask({ ...common, items, destinations, taskOverviewPath, avoidNames }) as TaskSpec
     };

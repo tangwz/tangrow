@@ -6,7 +6,7 @@ import { describeError } from '../i18n';
 import type { Locale } from '../types';
 import { SidebarUI, icon } from '../ui';
 import type { ApplySummary, UndoSummary } from './apply';
-import { initialSelection, insertionPreview, reviewItems, selectionScale, toggleSelection, type InsertionPreview, type ReviewItem } from './review-model';
+import { initialSelection, insertionPreview, linkage, reviewItems, selectionScale, toggleSelection, type InsertionPreview, type ReviewItem } from './review-model';
 import { readManagedBlock } from './managed-block';
 import { readWikiReceipt } from './wiki-receipt';
 import type { EngineRuntime } from './runtime';
@@ -86,6 +86,19 @@ const CONFIDENCE_LABELS = { high: 'High confidence', medium: 'Medium confidence'
 function editable(change: Change): boolean {
   return (change.kind === 'create-note' && change.fields.tangrow_kind !== 'wiki') || change.kind === 'append-section' || change.kind === 'add-task';
 }
+/**
+ * The lines under a change saying what checking or unchecking it also does (docs/AI-ENGINE.md 6.3): a receipt or a
+ * "mark processed" is only written with the task or note it records, so the review says so before the user decides.
+ */
+export function linkageNotes(items: readonly ReviewItem[], item: ReviewItem, checked: boolean, t: (text: string, values?: Record<string, string | number>) => string): string[] {
+  const { brings, takes } = linkage(items, item.change.id);
+  const names = (list: readonly ReviewItem[]): string => list.map((other) => `${t(CHANGE_KIND_LABELS[other.change.kind])} · ${noteName(other.change.target)}`).join(t(', '));
+  const notes: string[] = [];
+  if (brings.length) notes.push(t(checked ? 'Also writes: {names}' : 'Checking it also writes: {names}', { names: names(brings) }));
+  if (takes.length && checked) notes.push(t('Unchecking it also unchecks {names}, which need it.', { names: names(takes) }));
+  return notes;
+}
+
 function noteName(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, '');
 }
@@ -408,6 +421,8 @@ export class TangrowEngineReview extends ItemView {
       icon: 'check', level: 'primary', disabled: expired || selected.size === 0
     });
     apply.dataset.tangrowAction = 'engine-apply';
+    // Linked items are counted here, so the number matches what applying writes.
+    footer.createSpan({ cls: 'tangrow-muted tangrow-engine-count', text: this.ui.t('Writes {count} items', { count: this.ui.number(selected.size) }) });
     this.ui.button(footer, 'Dismiss proposal', () => this.dismiss(stored), { icon: 'x', level: 'text' });
     this.ui.paragraph(root, 'J/K to move · Space to check · E to edit · ⌘/Ctrl+Enter to apply · Esc to close and keep the proposal', 'tangrow-muted tangrow-engine-keys');
   }
@@ -496,10 +511,7 @@ export class TangrowEngineReview extends ItemView {
       similar.createSpan({ cls: 'tangrow-muted', text: this.ui.t('May duplicate') });
       for (const path of duplicates) this.ui.userButton(similar, noteName(path), () => this.host.openNote(path), { level: 'text', title: path });
     }
-    if (change.requires?.length) {
-      const needs = change.requires.map((id) => stored.proposal.changes.find((other) => other.id === id)?.target).filter((path): path is string => !!path).map(noteName);
-      if (needs.length) row.createDiv({ cls: 'tangrow-muted tangrow-engine-needs', text: this.ui.t('Needs new note · {names}', { names: needs.join(', ') }) });
-    }
+    for (const note of linkageNotes(items, item, selected.has(change.id), this.ui.t.bind(this.ui))) row.createDiv({ cls: 'tangrow-muted tangrow-engine-needs', text: note });
     if (change.sources.length) {
       const sources = row.createDiv({ cls: 'tangrow-engine-sources' });
       sources.createSpan({ cls: 'tangrow-muted', text: this.ui.t('Based on') });
