@@ -26,9 +26,13 @@ export class ScopeConsentModal extends Modal {
 
   constructor(app: App, private readonly items: readonly ScopeItem[], private readonly t: Translate) { super(app); }
 
-  ask(): Promise<boolean> {
+  /** A run stopped meanwhile (from another window, say) closes the dialog; one stopped already never opens it. */
+  ask(signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false);
     return new Promise((resolve) => {
-      this.settle = resolve;
+      const stop = (): void => this.finish(false);
+      signal?.addEventListener('abort', stop, { once: true });
+      this.settle = (agreed) => { signal?.removeEventListener('abort', stop); resolve(agreed); };
       this.open();
     });
   }

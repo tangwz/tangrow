@@ -198,7 +198,7 @@ const repository = fileURLToPath(new URL('../', import.meta.url));
 const bundle = await build({
   absWorkingDir: repository,
   stdin: {
-    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { renderAgentDetail } from './src/settings/local-agents'; export { workBuddyRoute } from './src/settings/workbuddy';",
+    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { renderAgentDetail } from './src/settings/local-agents'; export { workBuddyRoute } from './src/settings/workbuddy'; export { ScopeConsentModal } from './src/ai-organize-modals'; export { ChatSessions } from './src/chat-sessions'; export { memoryChatStore } from './src/chat-store';",
     resolveDir: repository
   },
   bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22', external: ['obsidian']
@@ -214,6 +214,9 @@ const harness = moduleObject.exports as {
   TangrowPlugin: new (app: mock.MockApp) => TangrowPlugin & { saveFailures: number; saveCalls: number; savedData: unknown };
   TangrowSettings: new (host: TangrowPlugin) => PluginSettingTab & { display(): void; hide(): void };
   AccessGate: new (host: TangrowPlugin, root: Element, flush: () => void, restore: () => void) => { mount(): void; dispose(): void };
+  ScopeConsentModal: typeof import('../src/ai-organize-modals').ScopeConsentModal;
+  ChatSessions: typeof import('../src/chat-sessions').ChatSessions;
+  memoryChatStore: typeof import('../src/chat-store').memoryChatStore;
 };
 
 const localAgentKit = { ...providers, renderAgentDetail: harness.renderAgentDetail, workBuddyRoute: harness.workBuddyRoute };
@@ -467,6 +470,36 @@ test('an answer hint stops before sending once a note the answer drew on is excl
   await fromAnswer.catch(() => null);
   assert.equal(calls, 1, 'closing the preview sends nothing');
   dispose();
+});
+
+test('stopping a run from another window closes the "send more" dialog: the run ends stopped, frees the slot and sends nothing', async () => {
+  const app = mock.createMockApp();
+  const organized: string[] = [];
+  const manager = new harness.ChatSessions({
+    store: () => harness.memoryChatStore(), askChat: async () => { throw new Error('not asked'); }, read: async () => null,
+    allowed: () => () => true, exists: () => true, kind: () => '', t: (source) => source, describeError: (error) => String(error),
+    organize: async (task) => { organized.push(task); return { state: 'proposal', proposalId: 'p1' }; },
+    now: () => Date.now(), id: (() => { let next = 0; return () => `s${++next}`; })()
+  });
+  const consent = (signal: AbortSignal) => new harness.ScopeConsentModal(app as never, [{ kind: 'wiki-topics' }], (source) => source).ask(signal);
+  const session = manager.create([]);
+  const pending = manager.runTask(session, { task: 'wiki-compile', path: null, name: 'A', title: 't', hint: 'answer', scope: ['A.md'], consent });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(Modal.current, 'the dialog is open');
+  assert.ok(manager.busy?.run, 'the run holds the one foreground slot');
+  // "Stop" in another window.
+  manager.stopRun(manager.busy!.run!);
+  const run = await Promise.race([pending, new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 200))]);
+  assert.notEqual(run, 'hung', 'the run does not wait for an answer to a dialog nobody needs any more');
+  assert.equal(Modal.current, null, 'the dialog closed');
+  assert.equal(run && run !== 'hung' ? run.state : null, 'stopped');
+  assert.equal(manager.busy, null, 'the slot is free');
+  assert.deepEqual(organized, [], 'nothing was sent');
+  // Stopped before the dialog would open: it never opens.
+  const stopped = new AbortController();
+  stopped.abort();
+  assert.equal(await consent(stopped.signal), false);
+  assert.equal(Modal.current, null);
 });
 
 test('stopping a Wiki compile from the panel closes the topic dialog that waits for the user', async () => {

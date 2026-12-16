@@ -205,7 +205,8 @@ export interface RunSpec {
    * Asks to send more than the conversation already sent (docs/AI-WORKSPACE.md 4.1). False: nothing is sent and the
    * run ends as cancelled; the conversation goes on.
    */
-  consent?(): Promise<boolean>;
+  /** Asks before sending more; the run's stop signal closes the question (nothing is sent). */
+  consent?(signal: AbortSignal): Promise<boolean>;
 }
 
 /** Why conversations may not be kept: the saved ones could not be read, or the latest change could not be saved. */
@@ -546,7 +547,7 @@ export class ChatSessions {
     const moves = session.moveCount;
     try {
       // Nothing goes out until the user agrees to the wider scope; declining leaves the conversation as it was.
-      const agreed = spec.consent ? await spec.consent() : true;
+      const agreed = spec.consent ? await spec.consent(run.controller.signal) : true;
       const outcome = !agreed || run.controller.signal.aborted ? { state: 'cancelled' as const, proposalId: null } : await organize(spec.task, spec.path, {
         ...spec.focus,
         // The answer may carry text of any note this conversation sent; each is checked again before the hint goes out.

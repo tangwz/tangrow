@@ -1590,8 +1590,8 @@ export class AiPanel {
   }
 
   /** Asks before sending more than the conversation already sent; nothing new to send needs no question. */
-  private consent(items: readonly ScopeItem[]): Promise<boolean> {
-    return items.length ? new ScopeConsentModal(this.view.app, items, this.t.bind(this)).ask() : Promise.resolve(true);
+  private consent(items: readonly ScopeItem[], signal: AbortSignal): Promise<boolean> {
+    return items.length ? new ScopeConsentModal(this.view.app, items, this.t.bind(this)).ask(signal) : Promise.resolve(!signal.aborted);
   }
 
   private async compileFrom(session: ChatSession, turn: ChatTurn, materials: string[], excluded: Array<{ path: string; reason: NotMaterial }>): Promise<void> {
@@ -1601,7 +1601,7 @@ export class AiPanel {
     await this.sessions.runTask(session, {
       task: 'wiki-compile', path: null, name: names, title: `${label} · ${names}`, anchor: null,
       fromTurn: turn.id, hint: answerHint(turn), scope: materials, excluded,
-      consent: () => this.consent(wikiAddedScope(session, materials))
+      consent: (signal) => this.consent(wikiAddedScope(session, materials), signal)
     }, () => { if (this.root && this.sessionId === session.id) this.revealLatest(); });
   }
 
@@ -1612,7 +1612,7 @@ export class AiPanel {
       task: 'distill-cards', path: source.path, name, title: `${this.t('Distill into cards')} · ${name}`, anchor: { path: source.path, kind: source.focus !== undefined ? 'selection' : 'note' },
       ...(source.focus !== undefined ? { focus: { focus: source.focus, ...(source.section ? { section: source.section } : {}) } } : {}),
       fromTurn: turn.id, hint: answerHint(turn),
-      consent: () => this.consent(distillAddedScope(session, source))
+      consent: (signal) => this.consent(distillAddedScope(session, source), signal)
     }, () => { if (this.root && this.sessionId === session.id) this.revealLatest(); });
   }
 

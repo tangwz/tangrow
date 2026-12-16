@@ -1622,7 +1622,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         taskVersion: DISTILL_CARDS_VERSION, path: file.path, cardFolder,
         ...(focus.section ? { section: focus.section } : {}), ...(passage ? { focus: passage } : {}),
         // A note the answer drew on that the user left out of the preview takes the answer (the hint) with it.
-        ...(focus.hint && !(focus.hintPaths?.() ?? []).some((note) => deps.omit?.has(note)) ? { hint: focusHintBlock(focus.hint, this.settings.language) } : {})
+        ...(focus.hint ? { hint: focusHintBlock(focus.hint, this.settings.language), hintSources: focus.hintPaths?.() ?? [] } : {})
       }, { ...deps, budget: DISTILL_CARDS_BUDGET }),
       task: (common) => createDistillCardsTask({ ...common, source: file.path, cardFolder }) as TaskSpec
     };

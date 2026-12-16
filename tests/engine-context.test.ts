@@ -377,6 +377,19 @@ test('distill-cards: source in full plus derived and keyword-similar cards by ex
   ]);
   assert.equal(selection.notes[2]?.text, '同一操作用同一标识，服务端去重。\n\n很长的其他内容。', 'excerpt skips the title and section headings');
   assert.equal(files.reads.filter((path) => path === 'Inbox/重试.md').length, 1);
+
+  // From a conversation answer (docs/AI-WORKSPACE.md 4.5): the answer goes as a hint block, unless the user leaves
+  // out of the preview a note the answer drew on (here the similar card it cited); then the hint goes too.
+  const hint = [{ id: 'focus-hint', label: 'Focus', text: '回答：操作标识保证幂等。' }];
+  const fromAnswer = { taskVersion: 2, path: 'Inbox/重试.md', cardFolder: 'Cards', hint, hintSources: ['Inbox/重试.md', 'Cards/操作标识保证幂等.md'] };
+  const withHint = await distillCardsContext(fromAnswer, deps(files, index));
+  assert.deepEqual(withHint.preview.blocks.map((block) => block.id), ['focus-hint']);
+  const leftOut = await distillCardsContext(fromAnswer, { ...deps(files, index), omit: new Set(['Cards/操作标识保证幂等.md']) });
+  assert.deepEqual(leftOut.preview.blocks.map((block) => block.id), [], 'the cited card was unchecked: no hint');
+  assert.equal(leftOut.notes.some((entry) => entry.path === 'Cards/操作标识保证幂等.md'), false);
+  // Leaving out a card the answer did not draw on keeps the hint.
+  const other = await distillCardsContext(fromAnswer, { ...deps(files, index), omit: new Set(['Cards/已提炼.md']) });
+  assert.deepEqual(other.preview.blocks.map((block) => block.id), ['focus-hint']);
   assert.deepEqual(selection.plan.createFolders, ['Cards']);
   assert.deepEqual(selection.plan.allowedChanges, ['create-note', 'add-connection', 'mark-processed']);
   assert.equal(selection.plan.taskId, 'distill-cards');
