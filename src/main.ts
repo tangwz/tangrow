@@ -3532,8 +3532,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   /**
    * The model a conversation uses: its own choice while that connection is still set up, else the last choice made
    * in any conversation, else the strong model of the default connection, even while that one needs attention (it
-   * is not swapped for another service the user did not choose). Only with no default at all is the first ready
-   * connection offered. Null: nothing is set up.
+   * is not swapped for another service the user did not choose; docs/AI-WORKSPACE.md 4.6). Null: AI is off, or
+   * there is neither an earlier choice nor a default connection; no service is picked for the user then, not even
+   * one with a saved key.
    */
   resolveChatChoice(saved: ModelChoice | null, last: ModelChoice | null): ModelChoice | null {
     const connections = this.chatConnections();
@@ -3547,8 +3548,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const entry = connections.find((connection) => connection.id === fallback.connection);
       return entry && !entry.agent && !fallback.model && entry.models[0] ? { ...fallback, model: entry.models[0] } : fallback;
     }
-    const first = connections.find((connection) => (connection.state ?? 'ready') === 'ready' && (connection.agent || connection.models.length));
-    return first ? { connection: first.id, model: first.models[0] ?? '', effort: null } : null;
+    return null;
   }
   /** "Service · model" of a conversation's model, as the send preview names it; null when it cannot be used. */
   chatServiceLabel(choice: ModelChoice | null): string | null {

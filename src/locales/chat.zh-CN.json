@@ -99,5 +99,6 @@
   "Manage connections…": "管理连接…",
   "Only this conversation": "仅对此会话生效",
   "{state}: open AI settings": "{state}：打开 AI 设置",
-  "{connection} needs attention: {state}. Choose another model, or fix it in AI settings.": "{connection}：{state}。请选择其他模型，或到 AI 设置里处理。"
+  "{connection} needs attention: {state}. Choose another model, or fix it in AI settings.": "{connection}：{state}。请选择其他模型，或到 AI 设置里处理。",
+  "Tasks use the default connection. Set it up in AI settings first.": "整理任务使用默认连接，请先在 AI 设置里设置好。"
 }

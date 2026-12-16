@@ -2574,7 +2574,9 @@ test('after a restart a conversation whose sent note is now excluded stays read-
 test('a follow-up typed before ＋ waits in its conversation; saved answers stay readable without AI; task-only conversations stay listed', async () => {
   let ready = true;
   const { host } = panelHost();
-  Object.assign(host, { aiReady: () => ready });
+  // "Without AI": neither the default connection nor any model for the conversation.
+  const resolve = host.resolveChatChoice;
+  Object.assign(host, { aiReady: () => ready, resolveChatChoice: (saved: ModelChoice | null, last: ModelChoice | null) => ready ? resolve(saved, last) : null });
   const { root, panel } = mountPanel(host);
   try {
     await ask(root, 'First question');
@@ -2791,7 +2793,8 @@ test('a conversation turn goes to its own model with its level and the model\'s 
   await plugin.setModelWindow('anthropic', 'claude-test', 2_000);
   assert.equal((await ask('Hi', { connection: 'anthropic', model: 'claude-test', effort: 'max' })).state, 'answered');
   assert.deepEqual((configs[1] as { chat: unknown }).chat, { effort: null });
-  assert.equal(budgets[1], 8000);
+  // The engine default (8000) would not fit next to the input in a 2,000-token window: what is left is asked for.
+  assert.ok(budgets[1]! > 0 && budgets[1]! < 2_000, `asked for ${budgets[1]} output tokens`);
   await assert.rejects(ask('word '.repeat(10_000), { connection: 'anthropic', model: 'claude-test', effort: null }),
     /longer than the model's context window/u);
   assert.equal(budgets.length, 2, 'nothing is sent over the window');
@@ -2892,5 +2895,27 @@ test('a new conversation whose default connection needs attention names it and s
     input.dispatchEvent(keyEvent('Enter'));
     await flush(); await flush();
     assert.equal(calls.filter((call) => call[0] === 'ask').length, 1, 'a picked model sends');
+  } finally { panel.destroy(); }
+});
+
+test('a conversation asks with its own working model while the default connection that organizing uses needs a key', async () => {
+  // The default API service has no key (aiReady is false); the conversation was on Kimi, which has one.
+  const { host, calls } = panelHost();
+  Object.assign(host, { aiReady: () => false });
+  const { root, panel } = mountPanel(host);
+  try {
+    const input = root.querySelectorAll('textarea')[0]!;
+    assert.equal(input.disabled, false, 'the question can be typed');
+    assert.ok(!texts(root).includes('Connect AI'));
+    input.value = 'Hi';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 1, 'the question goes to the model the toolbar shows');
+    // A task needs the default connection: it says so instead of doing nothing.
+    input.value = '/review';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.ok(texts(root).includes('Tasks use the default connection. Set it up in AI settings first.'));
+    assert.ok(!calls.some((call) => call[0] === 'organize'), 'no task starts');
   } finally { panel.destroy(); }
 });
