@@ -3331,7 +3331,7 @@ test('"Ask AI" while a /file capture in an empty conversation is saved neither d
 });
 
 test('an object picked for a new command while a /file capture is saved stays with that command', async () => {
-  const { host, calls } = panelHost({ note: { path: 'Notes/Open.md', name: 'Open', kind: '' } });
+  const { host } = panelHost({ note: { path: 'Notes/Open.md', name: 'Open', kind: '' } });
   let finish: (path: string) => void = () => undefined;
   host.captureText = () => new Promise<string>((resolve) => { finish = resolve; });
   const { root, panel } = mountPanel(host);
