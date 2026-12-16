@@ -1405,17 +1405,19 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   /**
    * The conversation's sources as the send preview would read them now, in estimated tokens (the same estimate as
    * the preview); for the composer's context ring (docs/AI-WORKSPACE.md 4.6). Null when they cannot be read now.
-   * Cached per sources and note versions.
+   * Cached per sources and saved note versions for the ring. The notes are read as open in the editor, whose unsaved
+   * edits do not change the saved version, so the check before sending passes `fresh` to read them again.
    */
-  chatSourceTokens(sources: readonly ChatSource[]): Promise<number | null> {
+  chatSourceTokens(sources: readonly ChatSource[], fresh = false): Promise<number | null> {
     if (!sources.length) return Promise.resolve(0);
     const versions = sources.map((source) => {
       const file = this.app.vault.getAbstractFileByPath(source.path);
       return file instanceof TFile ? file.stat.mtime : -1;
     });
     const key = JSON.stringify([scopeKey(sources), sources.map((source) => source.excerpt?.digest ?? null), versions]);
-    const cached = this.sourceTokenCache.get(key);
+    const cached = fresh ? undefined : this.sourceTokenCache.get(key);
     if (cached) return cached;
+    this.sourceTokenCache.delete(key);
     const estimate = (async (): Promise<number | null> => {
       // A saved long passage keeps only its ends; it is found in the note again, as before a turn.
       const current: ChatSource[] = [];
