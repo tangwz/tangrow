@@ -434,8 +434,8 @@ export class AiPanel {
     if (this.confirmingClear) this.renderClearConfirmation(feed);
     const entries = this.entries();
     // Earlier answers and results stay readable and copyable without a connection.
-    if (!this.host.aiReady()) this.renderConnect(feed);
-    else if (!entries.length) { this.renderSuggestions(feed); return; }
+    if (!this.host.aiReady() && !this.chatReady()) this.renderConnect(feed);
+    else if (!entries.length && this.host.aiReady()) { this.renderSuggestions(feed); return; }
     for (const entry of entries) {
       if (entry.kind === 'run') this.renderRun(feed, entry.run);
       else this.renderTurn(feed, entry.turn);
@@ -863,10 +863,19 @@ export class AiPanel {
     this.syncComposer();
   }
 
+  /**
+   * Whether the open conversation can ask: AI is on and it has a model (its own, the last one chosen, or the default
+   * connection's). Not the same as `aiReady()`, which checks the default connection that organizing tasks use: a
+   * conversation on another working service can still ask while that default needs a key.
+   */
+  private chatReady(): boolean {
+    return this.host.settings.aiEnabled && !!this.host.resolveChatChoice(this.session.choice(), this.sessions.lastChoice);
+  }
+
   private syncComposer(): void {
     const composer = this.composer;
     if (!composer) return;
-    const ready = this.host.aiReady();
+    const ready = this.host.aiReady() || this.chatReady();
     composer.input.disabled = !ready;
     composer.send.disabled = !ready || this.busy();
     composer.chips.empty();
@@ -1336,7 +1345,13 @@ export class AiPanel {
    */
   private async submit(): Promise<void> {
     const composer = this.composer;
-    if (!composer || !this.host.aiReady()) return;
+    if (!composer) return;
+    const typed = composer.input.value.trim();
+    // A question needs the conversation's model; a `/task` needs the default connection, which organizing uses.
+    if (!(typed.startsWith('/') ? this.host.aiReady() : this.chatReady())) {
+      if (typed.startsWith('/') && this.chatReady()) composer.error.textContent = this.t('Tasks use the default connection. Set it up in AI settings first.');
+      return;
+    }
     if (this.busy()) {
       const other = this.sessions.busy;
       if (other && other.session.id !== this.sessionId) composer.error.textContent = this.t('“{title}” is generating. Wait for it or stop it.', { title: this.sessionTitle(other.session) });

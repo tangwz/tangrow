@@ -129,5 +129,6 @@
   "Dismissed": "已拒绝",
   "Waiting for confirmation": "待确认",
   "The capture is saved, but another request is running. When it finishes, pick it with @ and run the task again.": "速记已保存，但另一个请求正在运行。等它结束后，用 @ 选中这条速记再运行一次。",
-  "{connection} needs attention: {state}. Choose another model, or fix it in AI settings.": "{connection}：{state}。请选择其他模型，或到 AI 设置里处理。"
+  "{connection} needs attention: {state}. Choose another model, or fix it in AI settings.": "{connection}：{state}。请选择其他模型，或到 AI 设置里处理。",
+  "Tasks use the default connection. Set it up in AI settings first.": "整理任务使用默认连接，请先在 AI 设置里设置好。"
 }
