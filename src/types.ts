@@ -276,7 +276,8 @@ export interface SidebarHost {
   chatModelLimits(connection: string, model: string): import('./engine/providers/models').ModelLimits;
   resolveChatChoice(saved: import('./engine/providers/models').ModelChoice | null, last: import('./engine/providers/models').ModelChoice | null): import('./engine/providers/models').ModelChoice | null;
   chatServiceLabel(choice: import('./engine/providers/models').ModelChoice | null): string | null;
-  chatSourceTokens(sources: readonly import('./engine/chat').ChatSource[]): Promise<number | null>;
+  /** `fresh`: read the sources again (unsaved edits included) instead of using the cached count. */
+  chatSourceTokens(sources: readonly import('./engine/chat').ChatSource[], fresh?: boolean): Promise<number | null>;
   /** Resolves a `[[link]]` in an answer from the note it was sent with. */
   resolveChatLink(link: string, from: string): string | null;
   /** Opens a note at a piece of evidence; false when the quote is no longer in the note. */
