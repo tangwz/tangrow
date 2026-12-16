@@ -1145,6 +1145,11 @@ export class AiPanel {
       this.heldBy.set(session.id, held);
       this.heldBy.delete(previous.id);
     }
+    // So does the object picked for the command (or the default object removed from it): the task works on the same note.
+    const picked = moving ? this.pickedBy.get(previous.id) : undefined;
+    if (picked) { this.pickedBy.set(session.id, picked); this.pickedBy.delete(previous.id); }
+    const dismissed = moving ? this.dismissedBy.get(previous.id) : undefined;
+    if (dismissed) { this.dismissedBy.set(session.id, dismissed); this.dismissedBy.delete(previous.id); }
     this.openSession(session);
     this.composer?.input.focus();
   }

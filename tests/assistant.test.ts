@@ -3495,6 +3495,24 @@ test('an @ inside the text of a /task is kept as text; right after the command i
   panel.destroy();
 });
 
+test('a task object picked with @ moves with the draft when "Ask AI" replaces the empty conversation', async () => {
+  const { host, calls } = panelHost({ note: { path: 'Notes/Open.md', name: 'Open', kind: '' } });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/distill @Ret';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.ok(byLabel(root, 'Remove Retry'), 'Retry is the picked object');
+  panel.startConversation([{ path: 'Cards/Retry load.md', name: 'Retry load' }]);
+  await flush();
+  assert.ok(byLabel(root, 'Remove Retry'), 'the picked object came along');
+  root.querySelectorAll('textarea')[0]!.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  const run = calls.find((call) => call[0] === 'organize');
+  assert.ok(run && run[1] === 'distill-cards' && run[2] !== 'Notes/Open.md', `the task runs on the picked note, not the open one: ${JSON.stringify(run)}`);
+  panel.destroy();
+});
+
 test('closing the task menu after typing a filter gives the question back', async () => {
   const { host, calls } = panelHost({ note: null });
   const { root, panel } = mountPanel(host);
