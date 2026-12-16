@@ -15,7 +15,7 @@ const FILTER_LABELS: Record<Exclude<CardFilter, 'period'>, string> = {
   candidate: 'Only collected as material', unused: 'Unused in manuscripts', seed: 'Seed', growing: 'Growing', evergreen: 'Evergreen',
   unset: 'Card maturity not set', unknown: 'Unrecognized card stage', recentReview: 'Reviewed in the last 30 days',
   stale: 'Last reviewed 30 or more days ago', noReview: 'No review recorded', invalidReview: 'Review date needs checking',
-  unknownCreated: 'Creation date needs checking'
+  unknownCreated: 'Creation date needs checking', aiDrafted: 'Marked AI-drafted'
 };
 const RELATIONS: Record<CardRelation, string> = {
   supports: 'Supports', challenges: 'Challenges', extends: 'Extends', exemplifies: 'Exemplifies', contrasts: 'Contrasts', related: 'Related'
@@ -126,6 +126,7 @@ export class ReportKnowledgeView {
     this.breakdown(panel, cards, 'Card maturity', ['seed', 'growing', 'evergreen', 'unset', 'unknown']);
     this.breakdown(panel, cards, 'Writing usage', ['cited', 'candidate', 'unused']);
     this.breakdown(panel, cards, 'Review history', ['recentReview', 'stale', 'noReview', 'invalidReview']);
+    this.breakdown(panel, cards, 'Card origin', ['aiDrafted'], 'After rewriting, delete tangrow_origin from the properties and the card no longer appears here.');
 
     const listing = panel.createEl('section', { cls: 'tangrow-card-listing' });
     listing.createEl('h3', { text: this.ui.t('Card details'), attr: { tabindex: '-1', 'data-card-list-destination': '' } });
@@ -162,9 +163,10 @@ export class ReportKnowledgeView {
     input.addEventListener('input', () => { if (!this.composing) update(); });
   }
 
-  private breakdown(parent: HTMLElement, cards: CardReport, label: string, filters: Array<Exclude<CardFilter, 'period'>>): void {
+  private breakdown(parent: HTMLElement, cards: CardReport, label: string, filters: Array<Exclude<CardFilter, 'period'>>, note?: string): void {
     const section = parent.createDiv({ cls: 'tangrow-card-breakdown' });
     section.createEl('h3', { text: this.ui.t(label) });
+    if (note) this.ui.paragraph(section, note);
     const controls = section.createDiv({ cls: 'tangrow-card-controls' });
     for (const key of filters) {
       if ((key === 'unknown' || key === 'invalidReview') && !cards.counts[key]) continue;

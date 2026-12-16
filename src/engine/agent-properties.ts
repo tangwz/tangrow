@@ -76,7 +76,7 @@ export const AGENT_PROPERTIES: Readonly<Record<string, AgentProperty>> = {
   tangrow_derivation_id: property(text, '产物所属提炼操作的身份。', 'Identity of the derivation that produced the note.',
     '与产物 ID 共同用于恢复，来源关系仍用来源链接。', 'Works with the output’s ID for recovery. Source relationships use source links.'),
   tangrow_origin: property(values('ai'), '正文初稿由整理引擎起草。', 'The organizing engine drafted the initial body.',
-    '用户确认已用自己的话改写后可在回顾中清除。', 'A review can clear this after the user confirms rewriting in their own words.'),
+    '用户用自己的话改写后自行删除；Tangrow 不自动清除，也不按修改时间推断。', 'The user deletes it after rewriting in their own words. Tangrow never clears it or infers rewriting from modification times.'),
   tangrow_ai: property(flag, '`false` 表示这篇笔记不发送正文给模型。', '`false` excludes the note’s body from model requests.',
     '由用户手动设置。被排除的笔记即使被链接也只发送标题。', 'Set by the user. An excluded note is sent by title only even when linked.')
 };
