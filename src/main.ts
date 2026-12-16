@@ -1255,12 +1255,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     if (this.chatInFlight) throw new Error('Another AI request is still running. Try again when it finishes.');
     // Text of an excluded note must not go out through an answer that drew on it (docs/AI-WORKSPACE.md 4.4).
-    const focusCheck = (): void => {
+    // Read as written now, unsaved editor text included: an opt-out typed but not saved counts (section 9).
+    const focusCheck = async (): Promise<void> => {
       if (!options.hint) return;
-      const allowed = this.aiAllowed();
-      if ((options.hintPaths?.() ?? []).some((note) => !allowed(note))) throw new Error('A note this answer drew on is now excluded from AI, so the answer cannot be sent as a hint.');
+      if (!(await this.allowedAsWritten(options.hintPaths?.() ?? []))) throw new Error('A note this answer drew on is now excluded from AI, so the answer cannot be sent as a hint.');
     };
-    focusCheck();
+    await focusCheck();
     if (taskId === 'wiki-compile') {
       // The Wiki runs its own batch (queue, topic confirmation, several requests); the panel follows its steps.
       const outcome = await this.wiki.run({
@@ -1310,11 +1310,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       throw error;
     }
     if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
+    // Before the checks below, so nothing changes between this read and the send.
+    await focusCheck();
+    if (!this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
     // The preview may have stayed open while AI features were turned off; exclusions are rechecked by the last select.
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     // A conversation may have started in another window while the preview was open: one foreground request at a time.
     if (this.chatInFlight) throw new Error('Another AI request is still running. Try again when it finishes.');
-    focusCheck();
     options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens, ...(run.items !== undefined ? { items: selection.notes.filter((note) => run.items!.includes(note.path)).length } : {}) });
     const task = run.task({ selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (file: string) => this.engineHost.exists(file) });
     options.onStep?.({ step: 'generating', service });

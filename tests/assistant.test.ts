@@ -3659,6 +3659,32 @@ test('a conversation asks with its own working model while the default connectio
   } finally { panel.destroy(); }
 });
 
+for (const task of ['distill-cards', 'wiki-compile'] as const) {
+  test(`${task} from an answer: a cited note opted out only in its unsaved editor buffer stops the hint before it is sent`, async (t) => {
+    const { plugin, app } = await loaded();
+    plugin.settings.language = 'en';
+    await plugin.setAiKey('test-chat-key');
+    await plugin.updateAiSettings({ aiEnabled: true });
+    t.mock.method(plugin.access, 'canUse', () => true);
+    const material = app.vault.seedFile(`${plugin.settings.resourcesFolder}/A.md`, '# A\n\nFixed intervals line up retries.\n');
+    const other = app.vault.seedFile('Notes/B.md', '# B\n\nJitter lowered the peak.\n');
+    let calls = 0;
+    plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => { calls++; throw new Error('sent to the provider'); } });
+    // While the send preview is open, B gets `tangrow_ai: false` typed in its editor; it is not saved, so the
+    // metadata cache still allows it.
+    t.mock.method(harness.SendPreviewModal.prototype, 'ask', async () => {
+      const view = new harness.MarkdownView();
+      view.file = other;
+      view.editor.setValue('---\ntangrow_ai: false\n---\n# B\n\nJitter lowered the peak.\n');
+      app.workspace.rootLeaves.push({ view });
+      return { send: true, omit: new Set<string>() };
+    });
+    const options = { hint: 'B says jitter lowered the peak.', hintPaths: () => [material.path, other.path], ...(task === 'wiki-compile' ? { scope: [material.path] } : {}) };
+    await assert.rejects(plugin.organize(task, task === 'wiki-compile' ? null : material.path, options), /drew on is now excluded from AI/u);
+    assert.equal(calls, 0, 'neither the answer nor anything else reached the provider');
+  });
+}
+
 test('an earlier source opted out in its unsaved editor buffer locks the conversation before its history is resent', async (t) => {
   const { plugin, app } = await loaded();
   plugin.settings.language = 'en';
