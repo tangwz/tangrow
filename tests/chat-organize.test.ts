@@ -161,6 +161,30 @@ test('acceptance 11: items edited in the full review are marked as edited in the
   assert.equal(withEdits(run.result!, view.edited), null);
 });
 
+test('the links under an applied set follow renames and folder moves, and keep following after the next sync', async () => {
+  const { manager, session, deps } = await askedSession();
+  let view: RunRecordView = { open: true, expired: false, pending: true, sets: [] };
+  deps.runRecord = () => view;
+  deps.runResult = () => ({ result: { created: 1, modified: 1, changes: [{ id: 'page', kind: 'create-note', target: TOPIC }, { id: 'task', kind: 'add-task', target: 'Tasks.md' }] }, sent: [A] });
+  const run = (await manager.runTask(session, { task: 'wiki-compile', path: null, name: 'A', title: 't' }))!;
+  view = { open: false, expired: false, sets: [{ id: 'cs', done: 2, paused: 0, undone: false, skipped: 0, targets: [TOPIC, 'Tasks.md'] }] };
+  manager.syncRuns();
+  // The result page's folder is renamed, and the task note moved.
+  session.rename('Resources/Wiki', 'Resources/百科');
+  session.rename('Tasks.md', 'Areas/Tasks.md');
+  const moved = ['Resources/百科/重试策略.md', 'Areas/Tasks.md'];
+  assert.deepEqual(run.outcome?.sets[0]?.targets, moved);
+  // The records still name the old paths; the next sync keeps the followed ones.
+  manager.syncRuns();
+  assert.deepEqual(run.outcome?.sets[0]?.targets, moved);
+  assert.deepEqual(run.result?.changes.map((change) => change.target), moved);
+  // Undone later, leaving the hand-edited page: the skipped item opens where the page is now.
+  view = { open: false, expired: false, sets: [{ id: 'cs', done: 2, paused: 0, undone: true, skipped: 1, targets: [TOPIC, 'Tasks.md'], skippedItems: [{ kind: 'create-note', target: TOPIC }] }] };
+  manager.syncRuns();
+  assert.deepEqual(run.outcome?.sets[0]?.skippedItems, [{ kind: 'create-note', target: moved[0] }]);
+  assert.deepEqual(run.outcome?.sets[0]?.targets, moved);
+});
+
 test('edited lines come from the open proposal and from change sets made from it', () => {
   const change = (id: string, text: string) => ({ id, kind: 'add-task' as const, target: 'Tasks.md', text, reason: '', sources: [], confidence: 'high' as const });
   const stored = { proposal: { id: 'p', changes: [change('b', 'Open edit')] }, edited: ['b'] } as unknown as StoredProposal;

@@ -182,12 +182,28 @@ export function withEdits(result: RunResult, edited: readonly RunChangeLine[] | 
   const changes = result.changes.map((line) => {
     const edit = edited.find((entry) => entry.id === line.id);
     if (!edit) return line;
-    const next: RunChangeLine = { ...line, target: edit.target, edited: true };
+    // A line already marked keeps the path the conversation followed since (renames, moves).
+    const next: RunChangeLine = { ...line, target: line.edited ? line.target : edit.target, edited: true };
     if (edit.detail) next.detail = edit.detail; else delete next.detail;
     if (JSON.stringify(next) !== JSON.stringify(line)) changed = true;
     return next;
   });
   return changed ? { ...result, changes } : null;
+}
+
+/**
+ * A change set as the records give it now, with its links where the conversation followed them: the records keep the
+ * paths as written, the conversation follows renames and moves (`Conversation.rename`), and a set's targets never
+ * change once written, so each record path maps to the path the conversation tracked for it.
+ */
+function followedSet(previous: RunChangeSet, next: RunChangeSet): RunChangeSet {
+  const followed = { ...next };
+  const known = previous.targets;
+  if (!known || !next.targets || known.length !== next.targets.length) return followed;
+  const where = new Map(next.targets.map((path, index) => [path, known[index]!]));
+  followed.targets = [...known];
+  if (next.skippedItems) followed.skippedItems = next.skippedItems.map((item) => ({ ...item, target: where.get(item.target) ?? item.target }));
+  return followed;
 }
 
 /**
@@ -199,7 +215,7 @@ export function nextOutcome(previous: RunOutcome | undefined, view: RunRecordVie
   let added = false;
   for (const set of view.sets) {
     const index = sets.findIndex((entry) => entry.id === set.id);
-    if (index >= 0) sets[index] = { ...set };
+    if (index >= 0) sets[index] = followedSet(sets[index]!, set);
     else { sets.push({ ...set }); added = true; }
   }
   const dismissed = view.open ? false

@@ -83,6 +83,11 @@ export class Conversation {
         for (const change of run.result.changes) change.target = moved(change.target);
         for (const section of run.result.report?.sections ?? []) for (const item of section.items) item.notes = item.notes.map(moved);
       }
+      // So do the links under an applied or undone set ("Open the result", items undo left alone).
+      for (const set of run.outcome?.sets ?? []) {
+        if (set.targets) set.targets = set.targets.map(moved);
+        if (set.skippedItems) set.skippedItems = set.skippedItems.map((item) => ({ ...item, target: moved(item.target) }));
+      }
     }
   }
 
