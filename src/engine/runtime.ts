@@ -161,7 +161,7 @@ export class EngineRuntime {
    * the history under "chat" with no question, path or text, also when the turn is stopped and the reply comes
    * late or the request fails after reporting usage. Nothing is stored besides usage.
    */
-  async chat(prompt: EnginePrompt, provider: Provider, signal: AbortSignal, usageContext?: RunInput['usageContext']): Promise<unknown> {
+  async chat(prompt: EnginePrompt, provider: Provider, signal: AbortSignal, usageContext?: RunInput['usageContext']): Promise<{ json: unknown; usage: ProviderUsage | null }> {
     const usageRecord = this.usageRecord(CHAT_USAGE_ID, provider, usageContext);
     const result = await this.generate(prompt, provider, signal, usageRecord);
     // Saved in the background: a slow save or a queued apply never delays showing the answer.
@@ -169,7 +169,7 @@ export class EngineRuntime {
       this.runs.usageLedger.push(usageRecord(result.at, result.usage));
       await this.deps.persist();
     }).catch((error: unknown) => { console.error('Tangrow could not save AI usage', error); });
-    return result.json;
+    return { json: result.json, usage: result.usage };
   }
 
   wikiState(): WikiState { return clone(this.runs.wiki ?? emptyWikiState()); }

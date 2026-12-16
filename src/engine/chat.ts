@@ -6,6 +6,7 @@
 // Obsidian-free: the plugin reads notes and shows the send preview; this file builds the rule, the prompt and
 // the answer schema, and checks every piece of evidence against the text that was actually sent this turn.
 
+import { hash } from 'fast-sha256';
 import { renderContextData, type ContextRule, type ContextSelection, type LoadedNote } from './context';
 import { blocksMarkdown, inlineMarkdown, parseSafeMarkdown, type SentLinkResolver } from './chat-markdown';
 import type { EnginePrompt } from './registry';
@@ -19,6 +20,11 @@ export interface ChatSource {
   focus?: string;
   /** The heading above the selection when it was taken, used when the passage sits before any heading. */
   section?: string;
+  /**
+   * A long passage of a conversation read back from storage, which keeps only its start and end: its text is found
+   * again in the note before the next turn and never sent until then (docs/AI-WORKSPACE.md 4.4).
+   */
+  excerpt?: { head: string; tail: string; length: number; digest: string };
 }
 
 /** A source as sent in one turn: its id in the prompt (S1, S2…), the letter shown to the user, and what was sent. */
@@ -92,7 +98,7 @@ export type ChatTurnOutcome =
   | { state: 'cancelled' }
   /** A source is excluded from AI now; nothing was sent. */
   | { state: 'locked' }
-  | { state: 'answered'; answer: ValidatedAnswer; sent: SentSummary[]; approval: ChatApproval | null; sourceTokens: number };
+  | { state: 'answered'; answer: ValidatedAnswer; sent: SentSummary[]; approval: ChatApproval | null; sourceTokens: number; usage?: { input: number; output: number } };
 
 export const MAX_QUOTE_CHARS = 80;
 export const MAX_TITLE_CHARS = 20;
@@ -133,8 +139,14 @@ export function sourceLetter(index: number): string {
 }
 
 /** Identity of a source for "did the scope change": the note and, for a passage, the passage. */
+/** sha256 of a text as hex: identifies a passage without keeping its words. */
+export function digest(text: string): string {
+  return Array.from(hash(new TextEncoder().encode(text)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** A source's identity in an approval scope. The passage is hashed, so a saved approval holds no note text. */
 export function sourceKey(source: Pick<ChatSource, 'path' | 'focus'>): string {
-  return JSON.stringify([source.path, source.focus ?? null]);
+  return JSON.stringify([source.path, source.focus === undefined ? null : digest(source.focus)]);
 }
 export function scopeKey(sources: ReadonlyArray<Pick<ChatSource, 'path' | 'focus'>>): string {
   return JSON.stringify(sources.map(sourceKey).sort());

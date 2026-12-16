@@ -22,6 +22,8 @@ import { buildTagTree, type TagNode } from './tag-index';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
 import { CapturePanel } from './capture-panel';
 import { FLOMO_AUTO_SYNC_MS, FLOMO_SECRET_ID, FlomoClient, flomoFingerprint, addDays as addFlomoDays, emptyFlomoState, flomoFileExtension, flomoFileName, isFlomoDay, readFlomoState, runFlomoSync, splitFrontmatter, type FlomoFile, type FlomoMemo, type FlomoReport, type FlomoState, type FlomoSyncHost, type FlomoVaultNote, type HttpPost } from './flomo';
+import { ChatSessions } from './chat-sessions';
+import { indexedDbChatStore } from './chat-store';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
 import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, captureProjectNoteFolder, filedNoteNamesToAvoid, processCapturedNote } from './capture-processing';
@@ -237,6 +239,26 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private onboardingCompleted = false;
   /** A conversation turn is waiting for its reply; with organizing runs, at most one foreground request runs. */
   private chatInFlight = false;
+  /**
+   * AI panel conversations (docs/AI-WORKSPACE.md 3.2, 4.4), shared by the panels of every window. Kept in this
+   * device's IndexedDB per vault, never in data.json.
+   */
+  readonly chatSessions: ChatSessions = new ChatSessions({
+    store: () => {
+      const factory = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+      return factory ? indexedDbChatStore(factory, this.vaultFingerprint(), { onRecreated: () => this.chatSessions.restore() }) : null;
+    },
+    askChat: (request) => this.askChat(request),
+    read: (path) => this.engineHost.read(path),
+    allowed: () => this.aiAllowed(),
+    exists: (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile,
+    kind: (path) => {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      return file instanceof TFile ? String(this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind ?? '') : '';
+    },
+    t: (source, values) => this.t(source, values),
+    describeError: (error) => this.error(error)
+  });
   private onboardingModal?: OnboardingModal;
   private commandsRegistered = false;
   private ribbon: HTMLElement | null = null;
@@ -402,6 +424,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (event.key === null || /^tangrow:(device|lease|trial):v1$/.test(event.key)) this.access.refresh(false, false);
     });
     this.registerDomEvent(window, 'online', () => this.access.onResume('online'));
+    void this.chatSessions.load();
     this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowSidebar(leaf, this));
     this.registerView(REPORT_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowReport(leaf, this));
     this.registerView(CAPTURE_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowCapture(leaf, this));
@@ -485,6 +508,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.invalidateNoteData(file instanceof TFolder ? undefined : file.path);
       if (file instanceof TFile && file.extension === 'md') this.reportSource.markLinksDirty();
       this.updateRecentOpened(removeRecentOpened(this.recentOpened, file.path));
+      this.chatSessions.deleted(file.path);
       refresh();
     }));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
@@ -494,7 +518,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (this.widePages.delete(oldPath)) this.widePages.add(file.path);
       this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
       this.scanExternalProposals(file.path);
-      for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof TangrowSidebar) leaf.view.renamedNote(oldPath, file.path);
+      this.chatSessions.renamed(oldPath, file.path);
       refresh();
     }));
     this.registerMarkdownPostProcessor((element, context) => {
@@ -536,6 +560,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
 
   onunload(): void {
     this.agentShutdown.abort();
+    this.chatSessions.dispose();
     this.wiki.dispose();
     this.externalInbox.dispose();
     const onboarding = this.onboardingModal;
@@ -1329,14 +1354,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const prompt = buildChatPrompt({ question: request.question, history: request.history, selection, firstTurn: request.firstTurn, locale: this.settings.language });
     request.onGenerating?.(service);
     this.chatInFlight = true;
-    let json: unknown;
+    let reply: { json: unknown; usage: { input: number; output: number } | null };
     try {
-      json = await this.engine.chat(prompt, this.providerFactory(config), request.signal,
+      reply = await this.engine.chat(prompt, this.providerFactory(config), request.signal,
         { provider: isAgentConfig(config) ? config.agent : config.preset, tier: 'strong' });
     } finally { this.chatInFlight = false; }
-    const answer = validateChatAnswer(json, sent, request.firstTurn);
+    const answer = validateChatAnswer(reply.json, sent, request.firstTurn);
     return {
-      state: 'answered', answer, approval,
+      state: 'answered', answer, approval, ...(reply.usage ? { usage: { input: reply.usage.input, output: reply.usage.output } } : {}),
       sent: sent.map((source) => ({ letter: source.letter, path: source.path, title: source.title, passage: source.passage })),
       sourceTokens: selection?.preview.estimatedTokens ?? 0
     };
@@ -3010,10 +3035,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * never syncs with it, replaces it or removes it.
    */
   private flomoSecretId(): string {
+    return `${FLOMO_SECRET_ID}-${this.vaultFingerprint()}`;
+  }
+  /** A short fingerprint of this vault (its app id, else its folder or name); never the path itself. */
+  private vaultFingerprint(): string {
     const app = this.app as unknown as { appId?: unknown; vault: { getName?(): string; adapter?: { basePath?: unknown } } };
     const base = app.vault.adapter?.basePath;
     const vault = typeof app.appId === 'string' && app.appId ? app.appId : typeof base === 'string' && base ? base : app.vault.getName?.() ?? '';
-    return `${FLOMO_SECRET_ID}-${flomoFingerprint(vault)}`;
+    return flomoFingerprint(vault);
   }
   private flomoToken(): string {
     try {

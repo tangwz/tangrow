@@ -1,0 +1,473 @@
+// Conversations of the AI panel (docs/AI-WORKSPACE.md 3.2, 4.4): titles, anchors, the list and its search, the
+// single foreground request, and storage. One instance per plugin, shared by the panels of every window of the
+// vault, so a conversation shows the same turns wherever it is open and only one place can send at a time.
+// Obsidian-free: the plugin passes in the model call, exclusions and the store.
+
+import { Conversation, movePath, type ChatTurn } from './chat-conversation';
+import { CHAT_RECORD_VERSION, type ChatAnchor, type ChatRecord, type ChatStore, type StoredTurn } from './chat-store';
+import { digest, headingAt, MAX_QUOTE_CHARS, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
+
+/** Characters of the first question in a provisional title (docs/AI-WORKSPACE.md 3.2 item 1). */
+export const PROVISIONAL_QUESTION_CHARS = 16;
+
+export function noteName(path: string): string { return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/iu, ''); }
+
+/** "Anchor · first 16 characters of the question", or the question alone without an anchor. */
+export function provisionalTitle(anchor: string | null, question: string): string {
+  const head = Array.from(question.replace(/\s+/gu, ' ').trim()).slice(0, PROVISIONAL_QUESTION_CHARS).join('').trimEnd();
+  return anchor ? `${anchor} · ${head}` : head;
+}
+
+/** The anchor for a source: a passage, a Wiki topic page, a card, or a note. */
+export function anchorFor(source: ChatSource, kind: string): ChatAnchor {
+  return { path: source.path, kind: source.focus !== undefined ? 'selection' : kind === 'wiki' ? 'topic' : kind === 'card' ? 'card' : 'note' };
+}
+
+export class ChatSession extends Conversation {
+  title: string | null = null;
+  /** The user renamed it; Tangrow no longer changes the title. */
+  titleEdited = false;
+  anchor: ChatAnchor | null = null;
+  created: number;
+  /** Last activity: the newest question or answer. */
+  updated: number;
+  /** An answer arrived while the conversation was open nowhere. */
+  unread = false;
+  /** Placeholders for the composer's model and effort (M1 step 3). */
+  model: string | null = null;
+  effort: string | null = null;
+  /** Kept in the store: it has had a question. Empty conversations are never stored or listed. */
+  stored = false;
+
+  constructor(readonly id: string, now: number) {
+    super();
+    this.created = now;
+    this.updated = now;
+  }
+
+  /** Notes besides the anchor (sources and notes sent), for "Anchor +1". */
+  otherNotes(): string[] { return this.involvedPaths().filter((path) => path !== this.anchor?.path); }
+
+  /** The note is this conversation's anchor or one of its sources (now or in an earlier turn). */
+  involves(path: string): boolean { return this.anchor?.path === path || this.involvedPaths().includes(path); }
+}
+
+/** Related to the open note first, then the most recent activity first; no groups, no pinning, no numbers. */
+export function orderSessions<T extends ChatSession>(sessions: readonly T[], current: string | null): T[] {
+  const related = (session: ChatSession): number => Number(current !== null && session.involves(current));
+  return [...sessions].sort((a, b) => related(b) - related(a) || b.updated - a.updated || b.created - a.created);
+}
+
+/** Local search over titles, questions and the names of the notes involved; every word must match. No model call. */
+export function matchesSearch(session: ChatSession, query: string): boolean {
+  const words = query.toLowerCase().split(/\s+/u).filter(Boolean);
+  if (!words.length) return true;
+  const names = [...(session.anchor ? [session.anchor.path] : []), ...session.involvedPaths()].map(noteName);
+  const text = [session.title ?? '', ...session.turns.map((turn) => turn.question), ...names].join('\n').toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
+/** Characters kept from each end of a long passage; a passage up to MAX_QUOTE_CHARS is kept whole. */
+export const PASSAGE_EXCERPT_CHARS = 40;
+
+/** A source as stored: a long passage keeps only its start, end and length, never the selected text in full. */
+export function storedSource(source: ChatSource): ChatSource {
+  const chars = source.focus === undefined ? [] : Array.from(source.focus);
+  if (source.focus === undefined || chars.length <= MAX_QUOTE_CHARS) return source;
+  const { focus, ...rest } = source;
+  return { ...rest, excerpt: { head: chars.slice(0, PASSAGE_EXCERPT_CHARS).join(''), tail: chars.slice(-PASSAGE_EXCERPT_CHARS).join(''), length: focus.length, digest: digest(focus) } };
+}
+
+/** The passage a stored excerpt stands for, as it is in the note now; null when it changed or is gone. */
+export function resolveExcerpt(content: string, excerpt: NonNullable<ChatSource['excerpt']>, section: string | undefined): string | null {
+  const matches: number[] = [];
+  for (let at = content.indexOf(excerpt.head); at >= 0; at = content.indexOf(excerpt.head, at + 1)) {
+    // Only the very same text counts: a digest of the whole selection, not just its ends, has to match.
+    const candidate = content.slice(at, at + excerpt.length);
+    if (candidate.endsWith(excerpt.tail) && digest(candidate) === excerpt.digest) matches.push(at);
+  }
+  const start = matches.find((at) => section !== undefined && headingAt(content, at) === section) ?? matches[0];
+  return start === undefined ? null : content.slice(start, start + excerpt.length);
+}
+
+export function toRecord(session: ChatSession): ChatRecord {
+  const turns = session.turns.map((turn): StoredTurn => {
+    const stored = {
+      id: turn.id, question: turn.question, state: turn.state, started: turn.started,
+      ...(turn.generating !== undefined ? { generating: turn.generating } : {}),
+      ...(turn.ended !== undefined ? { ended: turn.ended } : {}),
+      ...(turn.answer ? { answer: turn.answer } : {}),
+      ...(turn.sent ? { sent: turn.sent } : {}),
+      ...(turn.error !== undefined ? { error: turn.error } : {}),
+      ...(turn.usage ? { usage: turn.usage } : {})
+    };
+    // A turn still waiting is saved as it is; reading it back shows it stopped (see readChatRecord).
+    return stored as StoredTurn;
+  });
+  return JSON.parse(JSON.stringify({
+    v: CHAT_RECORD_VERSION, id: session.id, title: session.title, titleEdited: session.titleEdited, anchor: session.anchor,
+    created: session.created, updated: session.updated, unread: session.unread, sources: session.sources.map(storedSource), approval: session.approval,
+    sourceTokens: session.sourceTokens, model: session.model, effort: session.effort, turns
+  })) as ChatRecord;
+}
+
+export function fromRecord(record: ChatRecord): ChatSession {
+  const session = new ChatSession(record.id, record.created);
+  Object.assign(session, {
+    title: record.title, titleEdited: record.titleEdited, anchor: record.anchor, updated: record.updated, unread: record.unread,
+    sources: record.sources, approval: record.approval, sourceTokens: record.sourceTokens, model: record.model, effort: record.effort, stored: true
+  });
+  for (const turn of record.turns) session.turns.push({ ...turn, controller: new AbortController() });
+  return session;
+}
+
+export interface ChatSessionsDeps {
+  /** Opens the store; null or an error leaves conversations in memory only, with a notice in the panel. */
+  store(): ChatStore | null;
+  askChat(request: ChatTurnRequest): Promise<ChatTurnOutcome>;
+  /** A note's current text, to find a stored passage again; null when the note is gone. */
+  read(path: string): Promise<string | null>;
+  /** The current exclusion rule: false for notes AI may not read (`tangrow_ai: false`, excluded folders). */
+  allowed(): (path: string) => boolean;
+  /** Whether a note exists now, for "the original note was deleted". */
+  exists(path: string): boolean;
+  /** The note's `tangrow_kind`, for the anchor's icon. */
+  kind(path: string): string;
+  t(source: string, values?: Record<string, string | number>): string;
+  describeError(error: unknown): string;
+  now?(): number;
+  id?(): string;
+}
+
+/** Why conversations may not be kept: the saved ones could not be read, or the latest change could not be saved. */
+export type StorageProblem = 'load' | 'save' | null;
+
+export class ChatSessions {
+  private readonly sessions = new Map<string, ChatSession>();
+  private readonly listeners = new Set<() => void>();
+  /** Which conversation each mounted panel shows; an answer for one shown nowhere marks it unread. */
+  private readonly viewers = new Map<object, string>();
+  private store: ChatStore | null | undefined;
+  private queue: Promise<void> = Promise.resolve();
+  private loading?: Promise<void>;
+  private disposed = false;
+  loaded = false;
+  problem: StorageProblem = null;
+  /** The one foreground conversation request (shared with organizing runs through the plugin). */
+  inFlight: { session: ChatSession; turn: ChatTurn; settled?: (turn: ChatTurn) => void } | null = null;
+
+  constructor(private readonly deps: ChatSessionsDeps) {}
+
+  private now(): number { return this.deps.now?.() ?? Date.now(); }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private notify(): void {
+    for (const listener of [...this.listeners]) {
+      try { listener(); } catch (error) { console.error('Tangrow could not update the AI panel', error); }
+    }
+  }
+
+  /** Reads the saved conversations once; conversations started meanwhile are kept. */
+  load(): Promise<void> {
+    this.loading ??= this.enqueue(async (store) => {
+      const { records, skipped } = await store.load();
+      for (const record of records) {
+        const session = (() => { try { return fromRecord(record); } catch { return null; } })();
+        if (session && !this.sessions.has(session.id)) this.sessions.set(session.id, session);
+      }
+      if (skipped) console.warn(`Tangrow skipped ${skipped} saved conversations it could not read`);
+    }, 'load').then(() => { this.loaded = true; this.notify(); });
+    return this.loading;
+  }
+
+  private openStore(): ChatStore | null {
+    if (this.store !== undefined) return this.store;
+    try { this.store = this.deps.store(); } catch (error) {
+      console.error('Tangrow could not open conversation storage', error);
+      this.store = null;
+    }
+    return this.store;
+  }
+
+  /** Store work in order, so a late save never brings back a deleted conversation. Failures become a notice. */
+  /** Resolves true once the work is done, false if storage failed (or is missing: `ok` says what then counts as done). */
+  private enqueue(work: (store: ChatStore) => Promise<void>, kind: 'load' | 'save' = 'save', withoutStore = false): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    const next = this.queue.then(async () => {
+      const store = this.openStore();
+      if (!store) { this.fail(kind); return withoutStore; }
+      try {
+        await work(store);
+        return true;
+      } catch (error) {
+        console.error('Tangrow could not use conversation storage', error);
+        this.fail(kind);
+        return false;
+      }
+    });
+    this.queue = next.then(() => undefined);
+    return next;
+  }
+
+  private fail(kind: 'load' | 'save'): void {
+    if (this.problem === 'load' && kind === 'save') return;
+    this.problem = kind;
+    this.notify();
+  }
+
+  /** Conversations whose latest change could not be written; the notice stays until each is saved or deleted. */
+  private readonly unsaved = new Set<string>();
+
+  private saved(id: string, ok: boolean): void {
+    if (ok) this.unsaved.delete(id); else this.unsaved.add(id);
+    if (!this.unsaved.size && this.problem === 'save') { this.problem = null; this.notify(); }
+  }
+
+  private save(session: ChatSession): void {
+    if (!session.stored) return;
+    void this.enqueue(async (store) => {
+      // Saved as it is when the write runs; a conversation deleted meanwhile stays deleted.
+      if (this.sessions.get(session.id) !== session) return;
+      await store.put(toRecord(session));
+    }).then((ok) => this.saved(session.id, ok));
+  }
+
+  /** Writes back every stored conversation; after the database was deleted while Obsidian ran. */
+  restore(): void { for (const session of this.sessions.values()) this.save(session); }
+
+  /** Stored conversations, in no particular order. */
+  list(): ChatSession[] { return [...this.sessions.values()].filter((session) => session.stored); }
+
+  get(id: string): ChatSession | undefined { return this.sessions.get(id); }
+
+  /** A new, empty conversation, optionally about these sources; the first one is its anchor. Stored once asked. */
+  create(sources: readonly ChatSource[] = []): ChatSession {
+    const session = new ChatSession(this.deps.id?.() ?? globalThis.crypto.randomUUID(), this.now());
+    for (const source of sources) session.addSource(source);
+    const first = sources[0];
+    if (first) session.anchor = anchorFor(first, this.deps.kind(first.path));
+    this.sessions.set(session.id, session);
+    return session;
+  }
+
+  /** A panel shows this conversation (or none, when it unmounts); showing it clears its unread mark. */
+  view(viewer: object, session: ChatSession | null): void {
+    if (session) this.viewers.set(viewer, session.id); else this.viewers.delete(viewer);
+    if (session?.unread) {
+      session.unread = false;
+      this.save(session);
+      this.notify();
+    }
+  }
+
+  /** Forgets an empty conversation a panel moved away from; a stored one stays (the panel keeps task-only ones). */
+  discard(session: ChatSession): void {
+    if (!session.stored && !session.turns.length) this.sessions.delete(session.id);
+  }
+
+  private shown(session: ChatSession): boolean { return [...this.viewers.values()].includes(session.id); }
+
+  /**
+   * A note sent in an earlier turn is excluded from AI now (docs/AI-WORKSPACE.md 4.4). Judged from the notes' current
+   * state every time, never from a saved flag, so it also holds after a restart.
+   */
+  locked(session: ChatSession): boolean {
+    const paths = session.sentPaths();
+    if (!paths.length) return false;
+    const allowed = this.deps.allowed();
+    return paths.some((path) => !allowed(path));
+  }
+
+  anchorMissing(session: ChatSession): boolean { return !!session.anchor && !this.deps.exists(session.anchor.path); }
+
+  /** Sources were added or removed: saved with the conversation, so reopening it keeps them. */
+  changed(session: ChatSession): void {
+    this.save(session);
+    this.notify();
+  }
+
+  /** Activity now in a conversation (a task run started in it). */
+  touch(session: ChatSession): void { session.updated = this.now(); }
+
+  /** The user's title; from now on Tangrow leaves it alone. A blank title is ignored. */
+  rename(session: ChatSession, title: string): void {
+    const next = title.replace(/\s+/gu, ' ').trim();
+    if (!next || next === session.title) return;
+    session.title = next;
+    session.titleEdited = true;
+    this.save(session);
+    this.notify();
+  }
+
+  /**
+   * Asks in a conversation. Only one request runs in the foreground: while another conversation is generating, the
+   * caller offers to wait or to stop it. Resolves with the turn once it is settled (answered, stopped, failed).
+   */
+  async ask(session: ChatSession, question: string, settled?: (turn: ChatTurn) => void): Promise<ChatTurn | null> {
+    if (this.inFlight || this.disposed) return null;
+    const now = this.now();
+    const turn: ChatTurn = { id: (session.turns.at(-1)?.id ?? 0) + 1, question, state: 'preparing', started: now, controller: new AbortController() };
+    const history = session.history();
+    const moves = session.moveCount;
+    if (!session.turns.length) {
+      const first = session.sources[0];
+      if (!session.anchor && first) session.anchor = anchorFor(first, this.deps.kind(first.path));
+      if (session.title === null && !session.titleEdited) session.title = provisionalTitle(session.anchor ? noteName(session.anchor.path) : null, question);
+    }
+    session.turns.push(turn);
+    session.updated = now;
+    session.stored = true;
+    this.sessions.set(session.id, session);
+    this.inFlight = { session, turn, ...(settled ? { settled } : {}) };
+    this.save(session);
+    this.notify();
+    try {
+      if (session.sources.some((source) => source.excerpt && source.focus === undefined)) {
+        await this.resolvePassages(session);
+        if (turn.controller.signal.aborted) return turn;
+      }
+      const outcome = await this.deps.askChat({
+        question, sources: [...session.sources], history, firstTurn: !history.length,
+        approval: session.approval, earlierPaths: session.sentPaths(), currentEarlierPaths: () => session.sentPaths(), currentSources: () => session.sources,
+        signal: turn.controller.signal,
+        onGenerating: () => {
+          if (turn.controller.signal.aborted) return;
+          turn.state = 'generating';
+          turn.generating = this.now();
+          // Once the request is out, a crash must reopen as stopped, not as never sent.
+          this.save(session);
+          this.notify();
+        }
+      });
+      // A stopped turn was settled by `stop`; a reply that arrives later is dropped.
+      if (turn.controller.signal.aborted) return turn;
+      turn.ended = this.now();
+      if (outcome.state === 'cancelled') turn.state = 'cancelled';
+      else if (outcome.state === 'locked') {
+        turn.state = 'error';
+        turn.error = this.deps.t('A source is now excluded from AI. Start a new conversation to keep asking.');
+      } else {
+        turn.state = 'answered';
+        turn.answer = outcome.answer;
+        turn.sent = outcome.sent;
+        if (outcome.usage) turn.usage = outcome.usage;
+        // Notes moved while the reply was generating are followed, as for earlier turns.
+        session.catchUp(turn, moves);
+        session.approval = outcome.approval;
+        session.sourceTokens = outcome.sourceTokens;
+        if (outcome.answer.title && !session.titleEdited) session.title = outcome.answer.title;
+      }
+    } catch (error) {
+      if (turn.controller.signal.aborted) return turn;
+      turn.ended = this.now();
+      turn.state = 'error';
+      turn.error = this.deps.describeError(error);
+    } finally {
+      if (this.inFlight?.turn === turn) this.settle(session, turn);
+    }
+    return turn;
+  }
+
+  /** Finds stored passages in their notes again; a passage that changed stops the turn instead of the whole note going. */
+  private async resolvePassages(session: ChatSession): Promise<void> {
+    const unresolved = () => session.sources.filter((source) => source.excerpt && source.focus === undefined);
+    // A note renamed while it is read is read again at its new path, a few times at most.
+    for (let attempt = 0; attempt < 3 && unresolved().length; attempt++) {
+      for (const source of unresolved()) {
+        const content = await this.deps.read(source.path);
+        const focus = content === null ? null : resolveExcerpt(content, source.excerpt!, source.section);
+        if (focus === null) throw new Error('The selected passage is no longer in this note. Remove it or add the whole note.');
+        const { excerpt: _excerpt, ...rest } = source;
+        const index = session.sources.findIndex((entry) => entry.path === source.path);
+        if (index >= 0 && session.sources[index]?.excerpt) session.sources[index] = { ...rest, focus };
+      }
+    }
+    // A passage that could not be placed is never sent as the whole note.
+    if (unresolved().length) throw new Error('The selected passage is no longer in this note. Remove it or add the whole note.');
+  }
+
+  /** Stops the foreground turn at once: a late reply is dropped, its usage is still recorded by the engine. */
+  stop(turn: ChatTurn): void {
+    if (this.inFlight?.turn !== turn) return;
+    turn.controller.abort();
+    turn.ended = this.now();
+    // Before the request went out (the preview was open), nothing was sent.
+    turn.state = turn.generating === undefined ? 'cancelled' : 'stopped';
+    this.settle(this.inFlight.session, turn);
+  }
+
+  private settle(session: ChatSession, turn: ChatTurn): void {
+    const settled = this.inFlight?.settled;
+    this.inFlight = null;
+    if (turn.state === 'answered') {
+      session.updated = turn.ended ?? this.now();
+      if (!this.shown(session)) session.unread = true;
+    }
+    this.save(session);
+    try { settled?.(turn); } catch (error) { console.error('Tangrow could not finish a conversation turn', error); }
+    this.notify();
+  }
+
+  /** Deletes a conversation: its record leaves the store. Notes, proposals, change sets and receipts are untouched. */
+  /**
+   * Throws when the record could not be removed: the conversation comes back to the list so deleting can be tried
+   * again, instead of seeming gone and reappearing after a restart. Without any store it only lived in memory.
+   */
+  async remove(session: ChatSession): Promise<void> {
+    if (this.inFlight?.session === session) this.stop(this.inFlight.turn);
+    this.sessions.delete(session.id);
+    this.notify();
+    if (!session.stored || await this.enqueue((store) => store.delete(session.id), 'save', true)) { this.saved(session.id, true); return; }
+    if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
+    this.notify();
+    throw new Error('The conversation could not be deleted on this device. Try again.');
+  }
+
+  /** Deletes every conversation of this vault on this device; on a storage failure they all come back, as above. */
+  async clear(): Promise<void> {
+    // Saved conversations still loading would otherwise come back after the store is cleared.
+    await this.load();
+    if (this.inFlight) this.stop(this.inFlight.turn);
+    const removed = [...this.sessions.values()].filter((session) => session.stored);
+    for (const session of removed) this.sessions.delete(session.id);
+    this.notify();
+    if (await this.enqueue((store) => store.clear(), 'save', true)) { for (const session of removed) this.saved(session.id, true); return; }
+    for (const session of removed) if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
+    this.notify();
+    throw new Error('The conversations could not be deleted on this device. Try again.');
+  }
+
+  /** A note or folder moved: anchors, sources, sent notes and evidence follow it. */
+  renamed(oldPath: string, newPath: string): void {
+    let changed = false;
+    for (const session of this.sessions.values()) {
+      const before = JSON.stringify(toRecord(session));
+      session.rename(oldPath, newPath);
+      if (session.anchor) session.anchor = { ...session.anchor, path: movePath(session.anchor.path, oldPath, newPath) };
+      if (JSON.stringify(toRecord(session)) === before) continue;
+      changed = true;
+      this.save(session);
+    }
+    if (changed) this.notify();
+  }
+
+  /** A note was deleted: a conversation anchored on it now says so. */
+  deleted(path: string): void {
+    if ([...this.sessions.values()].some((session) => session.anchor && (session.anchor.path === path || session.anchor.path.startsWith(`${path}/`)))) this.notify();
+  }
+
+  /** Waits for writes queued so far (tests, unload). */
+  flush(): Promise<void> { return this.queue; }
+
+  dispose(): void {
+    if (this.inFlight) this.stop(this.inFlight.turn);
+    // Writes already queued (the stopped turn included) still go out before the connection closes.
+    void this.queue.then(() => this.store?.close());
+    this.disposed = true;
+    this.listeners.clear();
+  }
+}
