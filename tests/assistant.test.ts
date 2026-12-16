@@ -3300,6 +3300,30 @@ test('sorting the inbox counts the items actually sent, plain notes included and
   assert.deepEqual(counts, [2], 'the kept capture and the plain note; the one left out in the preview is not counted');
 });
 
+test('"Ask AI" while a /file capture in an empty conversation is saved neither drops its run nor carries the command along', async () => {
+  const { host, calls } = panelHost({ note: null });
+  let finish: (path: string) => void = () => undefined;
+  let saves = 0;
+  host.captureText = () => { saves++; return new Promise<string>((resolve) => { finish = resolve; }); };
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  // The editor's "Ask AI" opens a new conversation about a note while the capture is still being saved.
+  panel.startConversation([{ path: 'Cards/Retry load.md', name: 'Retry load' }]);
+  await flush();
+  assert.equal(root.querySelectorAll('textarea')[0]!.value, '', 'the submitted command does not come along to be sent again');
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.equal(saves, 1);
+  assert.ok(calls.some((call) => call[0] === 'organize' && call[2] === '00-Inbox/New capture.md'), 'the saved capture is still filed');
+  const filed = [...host.chatSessions.list()].find((session) => session.runs.some((run) => run.capture === '00-Inbox/New capture.md'));
+  assert.ok(filed, 'its run joins the conversation the command was typed in');
+  panel.destroy();
+});
+
 test('a capture saved while another window took the request says where it is instead of dropping the run', async () => {
   const { host, calls, setAsk } = panelHost();
   let finish: (path: string) => void = () => undefined;

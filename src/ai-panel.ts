@@ -117,6 +117,8 @@ export class AiPanel {
   private readonly dismissedBy = new Map<string, { task: string; path: string | null }>();
   /** Text typed before choosing a task that takes none: it comes back to the composer once the task starts. */
   private readonly heldBy = new Map<string, string>();
+  /** Conversations whose typed /file capture is still being saved: their run joins them once it is. */
+  private readonly submitting = new Set<string>();
   private get picked(): { task: string; target: RunTarget } | null { return this.pickedBy.get(this.session.id) ?? null; }
   private set picked(value: { task: string; target: RunTarget } | null) { if (value) this.pickedBy.set(this.session.id, value); else this.pickedBy.delete(this.session.id); }
   private get dismissed(): { task: string; path: string | null } | null { return this.dismissedBy.get(this.session.id) ?? null; }
@@ -391,7 +393,7 @@ export class AiPanel {
         if (before) this.drafts.set(previous.id, before); else this.drafts.delete(previous.id);
       }
       this.sessionId = session.id;
-      if (previous && this.blank(previous) && !this.drafts.get(previous.id)?.trim()) this.sessions.discard(previous);
+      if (previous && this.blank(previous) && !this.drafts.get(previous.id)?.trim() && !this.submitting.has(previous.id)) this.sessions.discard(previous);
       // Before the panel is mounted ("Ask AI" opens the panel after this), it shows nothing yet.
       if (this.root) this.sessions.view(this, session);
     }
@@ -1119,9 +1121,11 @@ export class AiPanel {
    */
   startConversation(sources: ChatSource[]): void {
     const previous = this.session;
-    const carried = this.blank(previous) ? this.draft : '';
+    // A conversation still saving its /file capture keeps its command: the run joins it once the capture is saved.
+    const moving = this.blank(previous) && !this.submitting.has(previous.id);
+    const carried = moving ? this.draft : '';
     // A question set aside for a no-text task moves along with the draft that holds the command.
-    const held = this.blank(previous) ? this.heldBy.get(previous.id) : undefined;
+    const held = moving ? this.heldBy.get(previous.id) : undefined;
     const session = this.sessions.create(sources);
     this.mine.add(session.id);
     if (carried) {
@@ -1365,7 +1369,8 @@ export class AiPanel {
     this.syncComposer();
     try {
       if (state.capture) {
-        capture = await this.host.captureText(state.text);
+        this.submitting.add(session.id);
+        try { capture = await this.host.captureText(state.text); } finally { this.submitting.delete(session.id); }
         if (task !== 'daily-review') target = { path: capture, name: noteName(capture), anchor: { path: capture, kind: 'note' } };
       }
       this.history.push(raw);
