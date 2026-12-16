@@ -241,10 +241,12 @@ export function runHistory(run: ChatRun, labels: RunTextLabels): { question: str
       for (const item of section.items) lines.push(`- ${item.text}${item.reason ? ` (${item.reason})` : ''}`);
     }
   }
-  // Items the user edited in the review are marked, and read as edited (docs/AI-WORKSPACE.md 4.5).
+  // Items the user edited in the review are marked as edited (docs/AI-WORKSPACE.md 4.5). What the user typed there
+  // stays local: it was never previewed for sending, so only the kind and the mark go out, not the edited text.
   if (result.changes.length) lines.push(labels.t('Proposed changes:'));
   for (const change of result.changes) {
-    lines.push(`- ${labels.change(change.kind)} · ${change.target}${change.detail ? ` · ${change.detail}` : ''}${change.edited ? ` [${labels.t('edited by the user')}]` : ''}${change.reason ? ` (${change.reason})` : ''}`);
+    lines.push(change.edited ? `- ${labels.change(change.kind)} [${labels.t('edited by the user')}]`
+      : `- ${labels.change(change.kind)} · ${change.target}${change.detail ? ` · ${change.detail}` : ''}${change.reason ? ` (${change.reason})` : ''}`);
   }
   for (const next of result.followUps ?? []) {
     lines.push(`- ${labels.t('Next: {task} · {name}', { task: labels.task(next.task), name: next.path })}${next.reason ? ` (${next.reason})` : ''}`);

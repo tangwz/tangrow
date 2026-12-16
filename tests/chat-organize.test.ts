@@ -150,7 +150,9 @@ test('acceptance 11: items edited in the full review are marked as edited in the
   assert.deepEqual(run.result?.changes[0], { id: 'task', kind: 'add-task', target: 'Tasks.md', detail: 'My own words', edited: true });
   const labels = { task: (task: string) => task, change: (kind: string) => kind, section: (id: string) => id, t: (source: string, values?: Record<string, string | number>) => translate('en', source, values) };
   const history = runHistory(run, labels)!;
-  assert.match(history.answer, /add-task · Tasks\.md · My own words \[edited by the user\]/u);
+  // Marked as edited in the history sent with later turns, but what the user typed in the review stays local.
+  assert.match(history.answer, /^- add-task \[edited by the user\]$/mu);
+  assert.doesNotMatch(history.answer, /My own words|Original/u);
   assert.match(history.answer, /Applied 1/u);
   // Nothing new to take in: no change.
   assert.equal(withEdits(run.result!, view.edited), null);
