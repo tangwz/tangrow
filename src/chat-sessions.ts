@@ -3,11 +3,10 @@
 // vault, so a conversation shows the same turns wherever it is open and only one place can send at a time.
 // Obsidian-free: the plugin passes in the model call, exclusions and the store.
 
-import { hash } from 'fast-sha256';
 import { Conversation, movePath, type ChatTurn } from './chat-conversation';
 import { CHAT_RECORD_VERSION, type ChatAnchor, type ChatRecord, type ChatStore, type StoredTurn } from './chat-store';
 import { nextOutcome, sameOutcome, storedRun, type ChatRun, type RunRecordView, type RunResult, type RunTextLabels } from './chat-runs';
-import { headingAt, MAX_QUOTE_CHARS, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
+import { digest, headingAt, MAX_QUOTE_CHARS, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
 import { isEffortLevel, type ModelChoice } from './engine/providers/models';
 
 /** Characters of the first question in a provisional title (docs/AI-WORKSPACE.md 3.2 item 1). */
@@ -79,10 +78,6 @@ export function matchesSearch(session: ChatSession, query: string): boolean {
 
 /** Characters kept from each end of a long passage; a passage up to MAX_QUOTE_CHARS is kept whole. */
 export const PASSAGE_EXCERPT_CHARS = 40;
-
-function digest(text: string): string {
-  return Array.from(hash(new TextEncoder().encode(text)), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
 
 /** A source as stored: a long passage keeps only its start, end and length, never the selected text in full. */
 export function storedSource(source: ChatSource): ChatSource {
@@ -457,15 +452,20 @@ export class ChatSessions {
 
   /** Finds stored passages in their notes again; a passage that changed stops the turn instead of the whole note going. */
   private async resolvePassages(session: ChatSession): Promise<void> {
-    for (const source of [...session.sources]) {
-      if (!source.excerpt || source.focus !== undefined) continue;
-      const content = await this.deps.read(source.path);
-      const focus = content === null ? null : resolveExcerpt(content, source.excerpt, source.section);
-      if (focus === null) throw new Error('The selected passage is no longer in this note. Remove it or add the whole note.');
-      const { excerpt: _excerpt, ...rest } = source;
-      const index = session.sources.findIndex((entry) => entry.path === source.path);
-      if (index >= 0 && session.sources[index]?.excerpt) session.sources[index] = { ...rest, focus };
+    const unresolved = () => session.sources.filter((source) => source.excerpt && source.focus === undefined);
+    // A note renamed while it is read is read again at its new path, a few times at most.
+    for (let attempt = 0; attempt < 3 && unresolved().length; attempt++) {
+      for (const source of unresolved()) {
+        const content = await this.deps.read(source.path);
+        const focus = content === null ? null : resolveExcerpt(content, source.excerpt!, source.section);
+        if (focus === null) throw new Error('The selected passage is no longer in this note. Remove it or add the whole note.');
+        const { excerpt: _excerpt, ...rest } = source;
+        const index = session.sources.findIndex((entry) => entry.path === source.path);
+        if (index >= 0 && session.sources[index]?.excerpt) session.sources[index] = { ...rest, focus };
+      }
     }
+    // A passage that could not be placed is never sent as the whole note.
+    if (unresolved().length) throw new Error('The selected passage is no longer in this note. Remove it or add the whole note.');
   }
 
   /** Stops the foreground turn at once: a late reply is dropped, its usage is still recorded by the engine. */
