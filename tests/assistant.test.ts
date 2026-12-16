@@ -3330,6 +3330,27 @@ test('"Ask AI" while a /file capture in an empty conversation is saved neither d
   panel.destroy();
 });
 
+test('an object picked for a new command while a /file capture is saved stays with that command', async () => {
+  const { host, calls } = panelHost({ note: { path: 'Notes/Open.md', name: 'Open', kind: '' } });
+  let finish: (path: string) => void = () => undefined;
+  host.captureText = () => new Promise<string>((resolve) => { finish = resolve; });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  // While the capture is saved, the next command and its object are chosen.
+  input.value = '/distill @Ret';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.ok(byLabel(root, 'Remove Retry'));
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.ok(byLabel(root, 'Remove Retry'), 'the newer command keeps its object');
+  panel.destroy();
+});
+
 test('a capture saved while another window took the request says where it is instead of dropping the run', async () => {
   const { host, calls, setAsk } = panelHost();
   let finish: (path: string) => void = () => undefined;

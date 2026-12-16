@@ -1389,6 +1389,9 @@ export class AiPanel {
     const submitted = composer.input.value;
     // The run joins the conversation it was typed in, even if another one is opened while the capture is saved.
     const session = this.session;
+    // The object chosen for this command; one picked for a new command typed while the capture is saved stays.
+    const picked = this.pickedBy.get(session.id);
+    const dismissed = this.dismissedBy.get(session.id);
     this.sending = true;
     this.syncComposer();
     try {
@@ -1403,8 +1406,8 @@ export class AiPanel {
       if (this.drafts.get(session.id) === submitted) this.drafts.delete(session.id);
       const current = this.composer?.input ?? composer.input;
       if (this.sessionId === session.id && current.value === submitted) current.value = '';
-      this.pickedBy.delete(session.id);
-      this.dismissedBy.delete(session.id);
+      if (this.pickedBy.get(session.id) === picked) this.pickedBy.delete(session.id);
+      if (this.dismissedBy.get(session.id) === dismissed) this.dismissedBy.delete(session.id);
       const held = this.heldBy.get(session.id);
       if (held !== undefined) {
         this.heldBy.delete(session.id);
