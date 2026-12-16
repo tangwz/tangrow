@@ -3,7 +3,7 @@ import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { ChatSessions, matchesSearch, orderSessions, provisionalTitle, toRecord, type ChatSessionsDeps } from '../src/chat-sessions';
 import { chatDatabaseName, indexedDbChatStore, memoryChatStore, readChatRecord, type ChatStore } from '../src/chat-store';
-import type { ChatTurnOutcome, ChatTurnRequest } from '../src/engine/chat';
+import { scopeKey, type ChatTurnOutcome, type ChatTurnRequest } from '../src/engine/chat';
 import { translate } from '../src/i18n';
 
 type Answer = (request: ChatTurnRequest) => Promise<ChatTurnOutcome>;
@@ -16,12 +16,12 @@ function answered(text: string, title: string | null = null, sent: Array<{ path:
   };
 }
 
-function sessions(options: { store?: () => ChatStore | null; ask?: Answer; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; now?: () => number; contents?: Record<string, string> } = {}) {
+function sessions(options: { store?: () => ChatStore | null; ask?: Answer; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; now?: () => number; contents?: Record<string, string>; read?: (path: string) => Promise<string | null> } = {}) {
   const asked: ChatTurnRequest[] = [];
   let clock = 1_000;
   const deps: ChatSessionsDeps = {
     store: options.store ?? (() => memoryChatStore()),
-    read: async (path) => options.contents?.[path] ?? null,
+    read: options.read ?? (async (path) => options.contents?.[path] ?? null),
     askChat: (request) => { asked.push(request); request.onGenerating?.('Svc'); return (options.ask ?? (async () => answered('An answer.', 'Suggested title')))(request); },
     allowed: () => (path) => !(options.excluded ?? new Set()).has(path),
     exists: (path) => !(options.missing ?? new Set()).has(path),
@@ -438,4 +438,56 @@ test('a request that was sent is saved as generating, so a crash reopens it as s
   const [record] = [...memory.records.values()];
   assert.equal(record?.turns[0]?.state, 'generating');
   assert.equal(readChatRecord(JSON.parse(JSON.stringify(record)))?.turns[0]?.state, 'stopped');
+});
+
+test('the saved approval names a long passage by its digest, never by its text', async () => {
+  const passage = `${'第一段讲固定间隔的结果。'.repeat(6)}中间部分不会被保存。${'最后一段讲随机退避的结果。'.repeat(6)}`;
+  const memory = memoryChatStore();
+  const { manager, asked } = sessions({
+    store: () => memory,
+    ask: async (request) => ({ ...answered('An answer.'), approval: { scope: scopeKey(request.sources), connection: 'c', service: 's', suspicious: [] } } as ChatTurnOutcome)
+  });
+  const session = manager.create([{ ...B, focus: passage }]);
+  await manager.ask(session, 'Q');
+  await manager.flush();
+  assert.doesNotMatch(JSON.stringify(memory.records.get(session.id)), /中间部分不会被保存/u);
+  // The approval still matches the same passage when it is asked about again.
+  assert.equal(session.approval?.scope, scopeKey(asked[0]!.sources));
+});
+
+test('a passage whose note is renamed while it is found again is read at the new path, never sent as the whole note', async () => {
+  const passage = `${'第一段讲固定间隔的结果。'.repeat(6)}中间部分不会被保存。${'最后一段讲随机退避的结果。'.repeat(6)}`;
+  const memory = memoryChatStore();
+  const first = sessions({ store: () => memory });
+  const session = first.manager.create([{ ...B, focus: passage, section: '结果' }]);
+  await first.manager.ask(session, 'Q');
+  await first.manager.flush();
+
+  const moved = 'Notes/改名后.md';
+  const note = `# 随机退避压测\n\n## 结果\n\n${passage}\n`;
+  let renamed = false;
+  const again = sessions({
+    store: () => memory,
+    read: async (path) => {
+      // The note is renamed while its first read is still pending.
+      if (!renamed) { renamed = true; again.manager.renamed(B.path, moved); return note; }
+      return path === moved ? note : null;
+    }
+  });
+  await again.manager.load();
+  await again.manager.ask(again.manager.get(session.id)!, 'Again');
+  assert.equal(again.asked.length, 1);
+  assert.equal(again.asked[0]!.sources[0]!.path, moved);
+  assert.equal(again.asked[0]!.sources[0]!.focus, passage, 'the passage is sent, not the whole note');
+
+  // When the passage cannot be found at the new path either, nothing is sent.
+  let firstRead = true;
+  const lost = sessions({
+    store: () => memory,
+    read: async () => { if (firstRead) { firstRead = false; lost.manager.renamed(moved, 'Notes/又改名.md'); return note; } return null; }
+  });
+  await lost.manager.load();
+  const turn = await lost.manager.ask(lost.manager.get(session.id)!, 'Once more');
+  assert.equal(turn?.state, 'error');
+  assert.equal(lost.asked.length, 0);
 });
