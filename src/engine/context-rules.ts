@@ -2,6 +2,7 @@
 // prompts, schemas and output mapping live with the task definitions.
 
 import { ContextError, exclusionReason, folderExclusion, optedOut, selectContext, sectionText, type ContextDeps, type ContextSelection, type DataBlock, type LoadedNote, type NoteRequest, type TargetRequest } from './context';
+import { passageRange } from './chat';
 import { looksLikeInstructions } from './injection';
 import { TASK_TOKENS } from '../task-display';
 import type { ChangeKind } from './types';
@@ -61,13 +62,19 @@ export async function distillCardsContext(input: DistillCardsInput, deps: Contex
   };
   // Read the source now (the selection reuses this same read) unless it is excluded; selectContext reports that.
   let sourceFields: Record<string, unknown> | null = deps.index.get(path)?.fields ?? null;
+  let located: string | null = null;
   if (deps.index.ready && allowed(path)) {
     const loaded = await deps.loader.load(path);
     if (loaded.content !== null) {
       // A passage chosen earlier (a selection, or the one a conversation turn sent) must still be in the note, or the
       // cards would cite text the note no longer has. Checked again by the select after the send preview.
+      // Located as a conversation locates it (whitespace and line endings may differ), then sent as the note has it.
       const passage = input.focus?.trim();
-      if (passage && !loaded.body.includes(passage)) throw new ContextError('section-missing', { path });
+      if (passage) {
+        const range = passageRange(loaded.body, passage, input.section ?? null);
+        if (!range) throw new ContextError('section-missing', { path });
+        located = loaded.body.slice(range.start, range.end);
+      }
       sourceFields = loaded.fields;
       const derived = deps.index.derivedFrom(path, { kind: 'card', filter: (snapshot) => allowed(snapshot.path) });
       derived.forEach((card, rank) => notes.push({ path: card, role: 'derived-card', priority: 60 - rank * 0.01, send: 'excerpt', excerptChars }));
@@ -80,7 +87,7 @@ export async function distillCardsContext(input: DistillCardsInput, deps: Contex
   const allowedChanges: ChangeKind[] = ['create-note', 'add-connection'];
   // Distilling leaves a capture pending; the user may tick "mark processed" in the same review (ZETTELKASTEN 5.2).
   if (sourceFields?.tangrow_kind === 'capture' && !processed(sourceFields)) allowedChanges.push('mark-processed');
-  const focus = input.focus?.trim();
+  const focus = located?.trim() || input.focus?.trim();
   return selectContext({
     taskId: 'distill-cards', taskVersion: input.taskVersion, allowedChanges,
     createFolders: [input.cardFolder], notes,

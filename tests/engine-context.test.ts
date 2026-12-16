@@ -414,6 +414,10 @@ test('distill-cards: source in full plus derived and keyword-similar cards by ex
   files.files.set('Notes/plain.md', '# Plain\n\nIntro.\n\n## 重试\n\n改过的说法。\n\n## Other\n\nUnrelated.');
   await assert.rejects(distillCardsContext({ taskVersion: 2, path: 'Notes/plain.md', section: '重试', focus: '稳定的操作标识', cardFolder: 'Cards' }, deps(files, index)),
     (error: unknown) => error instanceof ContextError && error.code === 'section-missing');
+  // Whitespace and line endings are matched as a conversation matches them; the note's own text is what goes out.
+  files.files.set('Notes/plain.md', '# Plain\n\n## 重试\n\n稳定的\n操作标识。\n');
+  const spaced = await distillCardsContext({ taskVersion: 2, path: 'Notes/plain.md', section: '重试', focus: '稳定的\r\n  操作标识。', cardFolder: 'Cards' }, deps(files, index));
+  assert.equal(spaced.blocks.find((block) => block.id === 'selection')?.text, '稳定的\n操作标识。');
 });
 
 test('para-file: inbox items, destination catalogue, and registered targets without content', async () => {
