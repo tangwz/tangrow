@@ -18,7 +18,7 @@ import type { Provider } from '../src/engine/providers/types';
 import type { PreviewAnswer, SendPreviewModal } from '../src/engine/send-preview';
 import type { ChatTurnOutcome, ChatTurnRequest } from '../src/engine/chat';
 import type { Settings, Snapshot, WritingDraft } from '../src/types';
-import type { FileView as MockFileView, MockApp, Plugin as MockPlugin, TFile as MockFile, createMockApp as MockAppFactory } from './obsidian-mock';
+import type { FileView as MockFileView, MarkdownView as MockMarkdownView, MockApp, Plugin as MockPlugin, TFile as MockFile, createMockApp as MockAppFactory } from './obsidian-mock';
 
 interface TestPlugin extends MockPlugin {
   readonly access: { canUse(): boolean };
@@ -68,6 +68,7 @@ interface TestAiPanel {
 interface Harness {
   TangrowPlugin: new (app: MockApp) => TestPlugin;
   FileView: typeof MockFileView;
+  MarkdownView: typeof MockMarkdownView;
   AiPanel: new (host: TestPlugin, component: object) => TestAiPanel;
   SendPreviewModal: typeof SendPreviewModal;
   createMockApp: typeof MockAppFactory;
@@ -2308,4 +2309,50 @@ test('leaving the panel mid-turn settles the turn, so coming back shows it stopp
     assert.equal(byLabel(again, 'Stop'), undefined, 'no dead Stop button');
     assert.equal(byLabel(again, 'Send')!.disabled, false);
   } finally { panel.destroy(); }
+});
+
+test('an earlier source opted out in its unsaved editor buffer locks the conversation before its history is resent', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', () => Promise.resolve({ send: true, omit: new Set<string>() }));
+  const note = app.vault.seedFile('Notes/Plan.md', '# Plan\n\nLaunch on Friday.\n');
+  // The opt-out is typed but not saved yet, so the metadata cache still allows the note.
+  const view = new harness.MarkdownView();
+  view.file = note;
+  view.editor.setValue('---\ntangrow_ai: false\n---\n# Plan\n\nLaunch on Friday.\n');
+  app.workspace.rootLeaves.push({ view });
+  let calls = 0;
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => { calls++; return { json: { title: null, blocks: [{ text: 'Ok.', evidence: [] }] }, usage: { input: 1, output: 1 } }; } });
+  const outcome = await plugin.askChat({ question: 'And then?', sources: [], history: [{ question: 'When?', answer: 'It launches on Friday.' }],
+    firstTurn: false, approval: null, earlierPaths: ['Notes/Plan.md'], signal: new AbortController().signal });
+  assert.equal(outcome.state, 'locked');
+  assert.equal(calls, 0, 'the answers drawn from the note are not sent');
+});
+
+test('organizing rechecks the foreground request after its preview, so a conversation started meanwhile wins', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const note = app.vault.seedFile('Notes/Idea.md', '# Idea\n\nA thought worth distilling into a card.\n');
+  let calls = 0;
+  const gate: { release?: () => void } = {};
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: (req) => { calls++; return new Promise((resolve) => {
+    gate.release = () => { req.onUsage?.({ input: 1, output: 1 }); resolve({ json: { title: null, blocks: [{ text: 'Done.', evidence: [] }] }, usage: { input: 1, output: 1 } }); };
+  }); } });
+  let chat: Promise<unknown> | undefined;
+  // While the organizing preview is open, a conversation in another window starts generating.
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', async () => {
+    chat = plugin.askChat({ question: 'Hi', sources: [], history: [], firstTurn: true, approval: null, earlierPaths: [], signal: new AbortController().signal });
+    await flush();
+    return { send: true, omit: new Set<string>() };
+  });
+  await assert.rejects(plugin.organize('distill', note.path), /Another AI request is still running/u);
+  assert.equal(calls, 1, 'only the conversation turn reached the provider');
+  gate.release!();
+  await chat;
 });

@@ -188,18 +188,32 @@ export function locateQuoteIn(text: string, quote: string, section: string | nul
 
 const ATX = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/u;
 
-/** The heading a position sits under: the nearest ATX heading line above it, outside code fences. */
+/**
+ * The heading a position sits under: the nearest heading above it, outside code fences. ATX headings and Setext
+ * headings (a text line underlined with `=` or `-`) both count, by the same rule as `sectionText`, so the section
+ * agrees with the one Obsidian shows. Leading frontmatter is skipped, so its closing `---` is not an underline.
+ */
 export function headingAt(body: string, offset: number): string | null {
+  const all = body.split(/\r?\n/u);
   // The whole line the position is on counts, so a quote of a heading line sits under that heading.
-  const lineEnd = body.indexOf('\n', offset);
-  const lines = body.slice(0, lineEnd < 0 ? body.length : lineEnd).split(/\r?\n/u);
+  const last = body.slice(0, Math.max(0, Math.min(offset, body.length))).split(/\r?\n/u).length - 1;
+  let start = 0;
+  if (all[0] === '---') {
+    const close = all.findIndex((line, index) => index > 0 && (line === '---' || line === '...'));
+    if (close > 0) start = close + 1;
+  }
   let fence = false;
   let heading: string | null = null;
-  for (const line of lines) {
+  for (let i = start; i <= last && i < all.length; i++) {
+    const line = all[i]!;
     if (/^\s*(?:```|~~~)/u.test(line)) { fence = !fence; continue; }
     if (fence) continue;
     const match = ATX.exec(line);
-    if (match) heading = match[2]!.trim();
+    if (match) { heading = match[2]!.trim(); continue; }
+    const underline = /^ {0,3}(?:=+|-+)[ \t]*$/u.test(all[i + 1] ?? '');
+    const setext = underline && line.trim() !== '' && /^ {0,3}\S/u.test(line)
+      && !/^ {0,3}(?:[-*+>#]|\d{1,9}[.)]|`{3}|~{3})/u.test(line);
+    if (setext) { heading = line.trim(); i++; }
   }
   return heading;
 }
