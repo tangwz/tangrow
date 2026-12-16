@@ -122,6 +122,8 @@ export class AiPanel {
   private readonly dismissedBy = new Map<string, { task: string; path: string | null }>();
   /** Text typed before choosing a task that takes none: it comes back to the composer once the task starts. */
   private readonly heldBy = new Map<string, string>();
+  /** Conversations whose typed /file capture is still being saved: their run joins them once it is. */
+  private readonly submitting = new Set<string>();
   private get picked(): { task: string; target: RunTarget } | null { return this.pickedBy.get(this.session.id) ?? null; }
   private set picked(value: { task: string; target: RunTarget } | null) { if (value) this.pickedBy.set(this.session.id, value); else this.pickedBy.delete(this.session.id); }
   private get dismissed(): { task: string; path: string | null } | null { return this.dismissedBy.get(this.session.id) ?? null; }
@@ -398,7 +400,7 @@ export class AiPanel {
         if (before) this.drafts.set(previous.id, before); else this.drafts.delete(previous.id);
       }
       this.sessionId = session.id;
-      if (previous && this.blank(previous) && !this.drafts.get(previous.id)?.trim()) this.sessions.discard(previous);
+      if (previous && this.blank(previous) && !this.drafts.get(previous.id)?.trim() && !this.submitting.has(previous.id)) this.sessions.discard(previous);
       // Before the panel is mounted ("Ask AI" opens the panel after this), it shows nothing yet.
       if (this.root) this.sessions.view(this, session);
     }
@@ -439,8 +441,8 @@ export class AiPanel {
     if (this.confirmingClear) this.renderClearConfirmation(feed);
     const entries = this.entries();
     // Earlier answers and results stay readable and copyable without a connection.
-    if (!this.host.aiReady()) this.renderConnect(feed);
-    else if (!entries.length) { this.renderSuggestions(feed); return; }
+    if (!this.host.aiReady() && !this.chatReady()) this.renderConnect(feed);
+    else if (!entries.length && this.host.aiReady()) { this.renderSuggestions(feed); return; }
     for (const entry of entries) {
       if (entry.kind === 'run') this.renderRun(feed, entry.run);
       else this.renderTurn(feed, entry.turn);
@@ -906,10 +908,19 @@ export class AiPanel {
     this.syncComposer();
   }
 
+  /**
+   * Whether the open conversation can ask: AI is on and it has a model (its own, the last one chosen, or the default
+   * connection's). Not the same as `aiReady()`, which checks the default connection that organizing tasks use: a
+   * conversation on another working service can still ask while that default needs a key.
+   */
+  private chatReady(): boolean {
+    return this.host.settings.aiEnabled && !!this.host.resolveChatChoice(this.session.choice(), this.sessions.lastChoice);
+  }
+
   private syncComposer(): void {
     const composer = this.composer;
     if (!composer) return;
-    const ready = this.host.aiReady();
+    const ready = this.host.aiReady() || this.chatReady();
     composer.input.disabled = !ready;
     composer.send.disabled = !ready || this.busy();
     composer.chips.empty();
@@ -1164,9 +1175,11 @@ export class AiPanel {
    */
   startConversation(sources: ChatSource[]): void {
     const previous = this.session;
-    const carried = this.blank(previous) ? this.draft : '';
+    // A conversation still saving its /file capture keeps its command: the run joins it once the capture is saved.
+    const moving = this.blank(previous) && !this.submitting.has(previous.id);
+    const carried = moving ? this.draft : '';
     // A question set aside for a no-text task moves along with the draft that holds the command.
-    const held = this.blank(previous) ? this.heldBy.get(previous.id) : undefined;
+    const held = moving ? this.heldBy.get(previous.id) : undefined;
     const session = this.sessions.create(sources);
     this.mine.add(session.id);
     if (carried) {
@@ -1177,6 +1190,11 @@ export class AiPanel {
       this.heldBy.set(session.id, held);
       this.heldBy.delete(previous.id);
     }
+    // So does the object picked for the command (or the default object removed from it): the task works on the same note.
+    const picked = moving ? this.pickedBy.get(previous.id) : undefined;
+    if (picked) { this.pickedBy.set(session.id, picked); this.pickedBy.delete(previous.id); }
+    const dismissed = moving ? this.dismissedBy.get(previous.id) : undefined;
+    if (dismissed) { this.dismissedBy.set(session.id, dismissed); this.dismissedBy.delete(previous.id); }
     this.openSession(session);
     this.composer?.input.focus();
   }
@@ -1377,7 +1395,13 @@ export class AiPanel {
    */
   private async submit(): Promise<void> {
     const composer = this.composer;
-    if (!composer || !this.host.aiReady()) return;
+    if (!composer) return;
+    const typed = composer.input.value.trim();
+    // A question needs the conversation's model; a `/task` needs the default connection, which organizing uses.
+    if (!(typed.startsWith('/') ? this.host.aiReady() : this.chatReady())) {
+      if (typed.startsWith('/') && this.chatReady()) composer.error.textContent = this.t('Tasks use the default connection. Set it up in AI settings first.');
+      return;
+    }
     if (this.busy()) {
       const other = this.sessions.busy;
       if (other && other.session.id !== this.sessionId) composer.error.textContent = this.t('“{title}” is generating. Wait for it or stop it.', { title: this.sessionTitle(other.session) });
@@ -1410,7 +1434,8 @@ export class AiPanel {
     this.syncComposer();
     try {
       if (state.capture) {
-        capture = await this.host.captureText(state.text);
+        this.submitting.add(session.id);
+        try { capture = await this.host.captureText(state.text); } finally { this.submitting.delete(session.id); }
         if (task !== 'daily-review') target = { path: capture, name: noteName(capture), anchor: { path: capture, kind: 'note' } };
       }
       this.history.push(raw);

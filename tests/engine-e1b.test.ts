@@ -302,6 +302,19 @@ test('distilling a selected passage sends it as its own block alongside its sect
   assert.deepEqual(selection.plan.allowedChanges, ['create-note', 'add-connection'], 'a plain note has no processed state');
 });
 
+test('a passage selected under a Setext heading is found in that section, with the conversation\'s whitespace rules', async () => {
+  // The same sentence sits under two Setext headings; the selection was made under the second, and its line breaks
+  // differ from the note's. The properties block above the headings is skipped, as when sections are read.
+  const body = '---\ntitle: Book\n---\nChapter 5\n---------\n\nWrite in your own words.\n\nChapter 6\n=========\n\nWrite in your\nown words, then link.\n';
+  const vault = new Vault({ 'Notes/Book.md': body });
+  const selection = await distillCardsContext({ taskVersion: 2, path: 'Notes/Book.md', section: 'Chapter 6', focus: 'Write in your own words', cardFolder: '50-Zettel' },
+    { loader: new ContextLoader(vault), index: index(vault), exclusions: EXCLUSIONS, budget: BUDGET });
+  assert.deepEqual(selection.notes.map((note) => [note.role, note.sent]), [['source', 'section']]);
+  assert.ok(selection.notes[0]!.text.startsWith('Chapter 6') && selection.notes[0]!.text.includes('then link') && !selection.notes[0]!.text.includes('Chapter 5'));
+  // The passage goes out as the note has it under Chapter 6, line break included.
+  assert.deepEqual(selection.blocks.map((block) => [block.label, block.text]), [['Selected passage', 'Write in your\nown words']]);
+});
+
 test('a plain inbox note can only be linked to an existing project; it is never moved or marked processed', async () => {
   const vault = files();
   const destinations: ParaDestination[] = [{ kind: 'project', title: 'Launch', folder: '20-Project/Launch', notePath: PROJECT }];

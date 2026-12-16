@@ -163,5 +163,6 @@
   "Also sent": "另外发送",
   "The conversation answer, as a hint of what to focus on (not material)": "对话中的回答，作为关注点提示（不是素材）",
   "Continue": "继续",
-  "A note this answer drew on is now excluded from AI, so the answer cannot be sent as a hint.": "这条回答用到的笔记现已排除在 AI 之外，回答不能再作为提示发送。"
+  "A note this answer drew on is now excluded from AI, so the answer cannot be sent as a hint.": "这条回答用到的笔记现已排除在 AI 之外，回答不能再作为提示发送。",
+  "Tasks use the default connection. Set it up in AI settings first.": "整理任务使用默认连接，请先在 AI 设置里设置好。"
 }

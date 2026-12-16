@@ -2014,6 +2014,22 @@ test('saving the address of a custom service keeps a key typed but not saved, an
   dispose();
 });
 
+test('without a default connection a new conversation is not given a service the user did not choose, even one with a key', async () => {
+  const { plugin, dispose } = fixture();
+  // The default API service (Anthropic) has no key; Kimi has one but was never chosen.
+  await plugin.setAiKey('sk-kimi', 'kimi');
+  Object.assign(plugin.settings, { aiConnection: 'api', aiProvider: 'anthropic', aiEnabled: true });
+  assert.equal(plugin.defaultConnection(), null);
+  assert.ok(plugin.chatConnections().some((entry) => entry.id === 'kimi' && (entry.state ?? 'ready') === 'ready'));
+  assert.equal(plugin.resolveChatChoice(null, null), null, 'nothing is picked: the toolbar points to AI settings');
+  assert.equal(plugin.chatServiceLabel(null), null, 'and nothing would be sent');
+  // A conversation that already uses Kimi keeps it.
+  const kimi = { connection: 'kimi', model: 'kimi-k3.1-pro', effort: null };
+  assert.deepEqual(plugin.resolveChatChoice(null, kimi), kimi);
+  assert.deepEqual(plugin.resolveChatChoice(kimi, null), kimi);
+  dispose();
+});
+
 test('a WorkBuddy run mode whose installation is gone can always be changed back, and its step says only that', async () => {
   const { plugin, root, navigate, dispose } = fixture();
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });

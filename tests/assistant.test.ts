@@ -23,7 +23,7 @@ import type { Settings, Snapshot, WritingDraft } from '../src/types';
 import { ChatSessions } from '../src/chat-sessions';
 import { memoryChatStore } from '../src/chat-store';
 import { changeSetSummary, runResult } from '../src/chat-runs';
-import type { FileView as MockFileView, MockApp, Plugin as MockPlugin, TFile as MockFile, createMockApp as MockAppFactory } from './obsidian-mock';
+import type { FileView as MockFileView, MarkdownView as MockMarkdownView, MockApp, Plugin as MockPlugin, TFile as MockFile, createMockApp as MockAppFactory } from './obsidian-mock';
 
 interface TestPlugin extends MockPlugin {
   readonly access: { canUse(): boolean };
@@ -77,6 +77,7 @@ interface TestAiPanel {
 interface Harness {
   TangrowPlugin: new (app: MockApp) => TestPlugin;
   FileView: typeof MockFileView;
+  MarkdownView: typeof MockMarkdownView;
   AiPanel: new (host: TestPlugin, component: object) => TestAiPanel;
   SendPreviewModal: typeof SendPreviewModal;
   createMockApp: typeof MockAppFactory;
@@ -2750,7 +2751,9 @@ test('after a restart a conversation whose sent note is now excluded stays read-
 test('a follow-up typed before ＋ waits in its conversation; saved answers stay readable without AI; task-only conversations stay listed', async () => {
   let ready = true;
   const { host } = panelHost();
-  Object.assign(host, { aiReady: () => ready });
+  // "Without AI": neither the default connection nor any model for the conversation.
+  const resolve = host.resolveChatChoice;
+  Object.assign(host, { aiReady: () => ready, resolveChatChoice: (saved: ModelChoice | null, last: ModelChoice | null) => ready ? resolve(saved, last) : null });
   const { root, panel } = mountPanel(host);
   try {
     await ask(root, 'First question');
@@ -2967,7 +2970,8 @@ test('a conversation turn goes to its own model with its level and the model\'s 
   await plugin.setModelWindow('anthropic', 'claude-test', 2_000);
   assert.equal((await ask('Hi', { connection: 'anthropic', model: 'claude-test', effort: 'max' })).state, 'answered');
   assert.deepEqual((configs[1] as { chat: unknown }).chat, { effort: null });
-  assert.equal(budgets[1], 8000);
+  // The engine default (8000) would not fit next to the input in a 2,000-token window: what is left is asked for.
+  assert.ok(budgets[1]! > 0 && budgets[1]! < 2_000, `asked for ${budgets[1]} output tokens`);
   await assert.rejects(ask('word '.repeat(10_000), { connection: 'anthropic', model: 'claude-test', effort: null }),
     /longer than the model's context window/u);
   assert.equal(budgets.length, 2, 'nothing is sent over the window');
@@ -3317,6 +3321,30 @@ test('sorting the inbox counts the items actually sent, plain notes included and
   assert.deepEqual(counts, [2], 'the kept capture and the plain note; the one left out in the preview is not counted');
 });
 
+test('"Ask AI" while a /file capture in an empty conversation is saved neither drops its run nor carries the command along', async () => {
+  const { host, calls } = panelHost({ note: null });
+  let finish: (path: string) => void = () => undefined;
+  let saves = 0;
+  host.captureText = () => { saves++; return new Promise<string>((resolve) => { finish = resolve; }); };
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file Buy seeds';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  await flush();
+  // The editor's "Ask AI" opens a new conversation about a note while the capture is still being saved.
+  panel.startConversation([{ path: 'Cards/Retry load.md', name: 'Retry load' }]);
+  await flush();
+  assert.equal(root.querySelectorAll('textarea')[0]!.value, '', 'the submitted command does not come along to be sent again');
+  finish('00-Inbox/New capture.md');
+  await flush(); await flush();
+  assert.equal(saves, 1);
+  assert.ok(calls.some((call) => call[0] === 'organize' && call[2] === '00-Inbox/New capture.md'), 'the saved capture is still filed');
+  const filed = [...host.chatSessions.list()].find((session) => session.runs.some((run) => run.capture === '00-Inbox/New capture.md'));
+  assert.ok(filed, 'its run joins the conversation the command was typed in');
+  panel.destroy();
+});
+
 test('a capture saved while another window took the request says where it is instead of dropping the run', async () => {
   const { host, calls, setAsk } = panelHost();
   let finish: (path: string) => void = () => undefined;
@@ -3485,6 +3513,24 @@ test('an @ inside the text of a /task is kept as text; right after the command i
   panel.destroy();
 });
 
+test('a task object picked with @ moves with the draft when "Ask AI" replaces the empty conversation', async () => {
+  const { host, calls } = panelHost({ note: { path: 'Notes/Open.md', name: 'Open', kind: '' } });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/distill @Ret';
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.ok(byLabel(root, 'Remove Retry'), 'Retry is the picked object');
+  panel.startConversation([{ path: 'Cards/Retry load.md', name: 'Retry load' }]);
+  await flush();
+  assert.ok(byLabel(root, 'Remove Retry'), 'the picked object came along');
+  root.querySelectorAll('textarea')[0]!.dispatchEvent(keyEvent('Enter'));
+  await flush(); await flush();
+  const run = calls.find((call) => call[0] === 'organize');
+  assert.ok(run && run[1] === 'distill-cards' && run[2] !== 'Notes/Open.md', `the task runs on the picked note, not the open one: ${JSON.stringify(run)}`);
+  panel.destroy();
+});
+
 test('closing the task menu after typing a filter gives the question back', async () => {
   const { host, calls } = panelHost({ note: null });
   const { root, panel } = mountPanel(host);
@@ -3588,4 +3634,72 @@ test('answers carry the two fixed organizing actions; an answer that rests on no
   await click(root, 'Write /file');
   assert.equal(root.querySelectorAll('textarea')[0]!.value.startsWith('/file'), true);
   panel.destroy();
+});
+
+test('a conversation asks with its own working model while the default connection that organizing uses needs a key', async () => {
+  // The default API service has no key (aiReady is false); the conversation was on Kimi, which has one.
+  const { host, calls } = panelHost();
+  Object.assign(host, { aiReady: () => false });
+  const { root, panel } = mountPanel(host);
+  try {
+    const input = root.querySelectorAll('textarea')[0]!;
+    assert.equal(input.disabled, false, 'the question can be typed');
+    assert.ok(!texts(root).includes('Connect AI'));
+    input.value = 'Hi';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.equal(calls.filter((call) => call[0] === 'ask').length, 1, 'the question goes to the model the toolbar shows');
+    // A task needs the default connection: it says so instead of doing nothing.
+    input.value = '/review';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    assert.ok(texts(root).includes('Tasks use the default connection. Set it up in AI settings first.'));
+    assert.ok(!calls.some((call) => call[0] === 'organize'), 'no task starts');
+  } finally { panel.destroy(); }
+});
+
+test('an earlier source opted out in its unsaved editor buffer locks the conversation before its history is resent', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', () => Promise.resolve({ send: true, omit: new Set<string>() }));
+  const note = app.vault.seedFile('Notes/Plan.md', '# Plan\n\nLaunch on Friday.\n');
+  // The opt-out is typed but not saved yet, so the metadata cache still allows the note.
+  const view = new harness.MarkdownView();
+  view.file = note;
+  view.editor.setValue('---\ntangrow_ai: false\n---\n# Plan\n\nLaunch on Friday.\n');
+  app.workspace.rootLeaves.push({ view });
+  let calls = 0;
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => { calls++; return { json: { title: null, blocks: [{ text: 'Ok.', evidence: [] }] }, usage: { input: 1, output: 1 } }; } });
+  const outcome = await plugin.askChat({ question: 'And then?', sources: [], history: [{ question: 'When?', answer: 'It launches on Friday.' }],
+    firstTurn: false, approval: null, earlierPaths: ['Notes/Plan.md'], signal: new AbortController().signal });
+  assert.equal(outcome.state, 'locked');
+  assert.equal(calls, 0, 'the answers drawn from the note are not sent');
+});
+
+test('organizing rechecks the foreground request after its preview, so a conversation started meanwhile wins', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const note = app.vault.seedFile('Notes/Idea.md', '# Idea\n\nA thought worth distilling into a card.\n');
+  let calls = 0;
+  const gate: { release?: () => void } = {};
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: (req) => { calls++; return new Promise((resolve) => {
+    gate.release = () => { req.onUsage?.({ input: 1, output: 1 }); resolve({ json: { title: null, blocks: [{ text: 'Done.', evidence: [] }] }, usage: { input: 1, output: 1 } }); };
+  }); } });
+  let chat: Promise<unknown> | undefined;
+  // While the organizing preview is open, a conversation in another window starts generating.
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', async () => {
+    chat = plugin.askChat({ question: 'Hi', sources: [], history: [], firstTurn: true, approval: null, earlierPaths: [], signal: new AbortController().signal });
+    await flush();
+    return { send: true, omit: new Set<string>() };
+  });
+  await assert.rejects(plugin.organize('distill', note.path), /Another AI request is still running/u);
+  assert.equal(calls, 1, 'only the conversation turn reached the provider');
+  gate.release!();
+  await chat;
 });

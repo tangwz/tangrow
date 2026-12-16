@@ -67,10 +67,14 @@ test('a turn asks for the model\'s maximum output, kept inside what the window l
   assert.equal(CHAT_MAX_TOKENS, CHAT_FALLBACK_MAX_TOKENS);
   assert.equal(chatOutputTokens({}, 10), CHAT_FALLBACK_MAX_TOKENS);
   assert.equal(chatOutputTokens({ context: 200_000 }, 10), CHAT_FALLBACK_MAX_TOKENS);
+  // Only the window known (typed in AI settings): the default allowance is kept inside what the window leaves.
+  assert.equal(chatOutputTokens({ context: 4096 }, 1000), 3096);
   assert.equal(chatOutputTokens({ context: 1_000_000, maxOutput: 128_000 }, 10_000), 128_000);
   assert.equal(chatOutputTokens({ context: 1_000_000, maxOutput: 128_000 }, 950_000), 50_000);
-  // Never so small that the model cannot answer at all; the window check before sending refuses a turn that is over.
-  assert.equal(chatOutputTokens({ context: 1_000_000, maxOutput: 128_000 }, 999_900), 1024);
+  // Input plus output never asks for more than the window, even when little is left; a turn already over the window
+  // is refused before sending.
+  assert.equal(chatOutputTokens({ context: 1_000_000, maxOutput: 128_000 }, 999_900), 100);
+  assert.equal(chatOutputTokens({ context: 4096 }, 4096), 1);
   assert.equal(chatOutputTokens({ maxOutput: 64_000 }, 999_999), 64_000);
 });
 
