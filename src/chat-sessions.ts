@@ -173,6 +173,8 @@ export interface RunOptions {
   section?: string;
   /** An answer as a hint of what to focus on (docs/AI-WORKSPACE.md 4.5). */
   hint?: string;
+  /** Notes the hint may carry text of: every note the conversation sent, checked again before the hint goes out. */
+  hintPaths?: () => readonly string[];
   /** Wiki: only these materials. */
   scope?: readonly string[];
   signal: AbortSignal;
@@ -433,8 +435,9 @@ export class ChatSessions {
         await this.resolvePassages(session);
         if (turn.controller.signal.aborted) return turn;
       }
+      const sources = [...session.sources];
       const outcome = await this.deps.askChat({
-        question, sources: [...session.sources], history, firstTurn: !history.length, choice: session.choice(),
+        question, sources, history, firstTurn: !history.length, choice: session.choice(),
         approval: session.approval, earlierPaths: session.sentPaths(), currentEarlierPaths: () => session.sentPaths(), currentSources: () => session.sources,
         signal: turn.controller.signal,
         onGenerating: () => {
@@ -457,6 +460,9 @@ export class ChatSessions {
         turn.state = 'answered';
         turn.answer = outcome.answer;
         turn.sent = outcome.sent;
+        const passages = sources.flatMap((source) => source.focus !== undefined && outcome.sent.some((sent) => sent.path === source.path && sent.passage)
+          ? [{ path: source.path, focus: source.focus, ...(source.section ? { section: source.section } : {}) }] : []);
+        if (passages.length) turn.passages = passages;
         if (outcome.usage) turn.usage = outcome.usage;
         // Notes moved while the reply was generating are followed, as for earlier turns.
         session.catchUp(turn, moves);
@@ -543,7 +549,8 @@ export class ChatSessions {
       const agreed = spec.consent ? await spec.consent() : true;
       const outcome = !agreed || run.controller.signal.aborted ? { state: 'cancelled' as const, proposalId: null } : await organize(spec.task, spec.path, {
         ...spec.focus,
-        ...(spec.hint ? { hint: spec.hint } : {}), ...(spec.scope ? { scope: spec.scope } : {}),
+        // The answer may carry text of any note this conversation sent; each is checked again before the hint goes out.
+        ...(spec.hint ? { hint: spec.hint, hintPaths: () => session.sentPaths() } : {}), ...(spec.scope ? { scope: spec.scope } : {}),
         signal: run.controller.signal,
         onStep: (step) => {
           if (step.step === 'context') {

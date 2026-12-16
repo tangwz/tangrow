@@ -1568,7 +1568,7 @@ export class AiPanel {
       await this.compileFrom(session, turn, scope.materials, scope.excluded);
       return;
     }
-    const sources = distillSources(session, turn, this.judge);
+    const sources = distillSources(turn, this.judge);
     if (!sources.length) {
       this.answerNote = { session: session.id, turn: turn.id, action, excluded: [] };
       this.renderFeed();

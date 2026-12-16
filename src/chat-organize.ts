@@ -55,16 +55,18 @@ export interface DistillSource {
 }
 
 /**
- * The notes (or passages) an answer can be distilled from: its evidence. A note the conversation holds as a
- * selected passage is offered as that passage, so the cards stay with what was asked about.
+ * The notes (or passages) an answer can be distilled from: its evidence. A note the turn sent as a selected passage
+ * is offered as that passage, so the cards stay with what was asked about.
  */
-export function distillSources(conversation: Pick<Conversation, 'sources'>, turn: Pick<ChatTurn, 'state' | 'answer'>, judge: (path: string) => NotMaterial | null): DistillSource[] {
+export function distillSources(turn: Pick<ChatTurn, 'state' | 'answer' | 'passages'>, judge: (path: string) => NotMaterial | null): DistillSource[] {
   return evidenceNotes(turn).flatMap(({ path, title }) => {
     const reason = judge(path);
     // A card is distilled already and a note excluded or gone cannot be sent; topic pages and hubs may be distilled.
     if (reason === 'card' || reason === 'excluded' || reason === 'missing') return [];
-    const source = conversation.sources.find((entry) => entry.path === path);
-    return [{ path, title, ...(source?.focus !== undefined ? { focus: source.focus, ...(source.section ? { section: source.section } : {}) } : {}) }];
+    // The passage this turn sent, never whatever the conversation holds now; once it is lost (after a restart) the
+    // source is the whole note, which the scope dialog then names before anything goes.
+    const passage = turn.passages?.find((entry) => entry.path === path);
+    return [{ path, title, ...(passage ? { focus: passage.focus, ...(passage.section ? { section: passage.section } : {}) } : {}) }];
   });
 }
 

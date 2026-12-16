@@ -162,5 +162,6 @@
   "The answer goes along only as a hint of what to focus on. If you cancel, nothing is sent and you can keep asking.": "回答只作为「这次关注什么」的提示一起发送。取消后什么都不发送，可以继续对话。",
   "Also sent": "另外发送",
   "The conversation answer, as a hint of what to focus on (not material)": "对话中的回答，作为关注点提示（不是素材）",
-  "Continue": "继续"
+  "Continue": "继续",
+  "A note this answer drew on is now excluded from AI, so the answer cannot be sent as a hint.": "这条回答用到的笔记现已排除在 AI 之外，回答不能再作为提示发送。"
 }

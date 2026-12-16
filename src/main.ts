@@ -120,6 +120,8 @@ export interface OrganizeFocus {
   focus?: string;
   /** A conversation answer: a hint of what to focus on, sent as its own block, never as material (docs/AI-WORKSPACE.md 4.5). */
   hint?: string;
+  /** Notes the hint may carry text of (all the conversation sent); one now excluded stops the run before it sends. */
+  hintPaths?: () => readonly string[];
   /** Wiki only: compile just these materials, chosen from an answer's evidence; the rest of the queue waits. */
   scope?: readonly string[];
 }
@@ -1252,11 +1254,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     if (this.chatInFlight) throw new Error('Another AI request is still running. Try again when it finishes.');
+    // Text of an excluded note must not go out through an answer that drew on it (docs/AI-WORKSPACE.md 4.4).
+    const focusCheck = (): void => {
+      if (!options.hint) return;
+      const allowed = this.aiAllowed();
+      if ((options.hintPaths?.() ?? []).some((note) => !allowed(note))) throw new Error('A note this answer drew on is now excluded from AI, so the answer cannot be sent as a hint.');
+    };
+    focusCheck();
     if (taskId === 'wiki-compile') {
       // The Wiki runs its own batch (queue, topic confirmation, several requests); the panel follows its steps.
       const outcome = await this.wiki.run({
         ...(options.signal ? { signal: options.signal } : {}), ...(options.onStep ? { onStep: options.onStep } : {}), openReview: false,
-        ...(options.scope ? { scope: options.scope } : {}), ...(options.hint ? { focus: options.hint } : {})
+        ...(options.scope ? { scope: options.scope } : {}), ...(options.hint ? { focus: options.hint, focusCheck } : {})
       });
       if (outcome.state === 'nothing') throw new Error('No materials are waiting for the Wiki.');
       return outcome.state === 'proposal' && outcome.proposalId ? { state: 'proposal', proposalId: outcome.proposalId } : { state: outcome.state === 'empty' ? 'empty' : 'cancelled', proposalId: null };
@@ -1302,6 +1311,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
     // The preview may have stayed open while AI features were turned off; exclusions are rechecked by the last select.
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    focusCheck();
     options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens, ...(run.items !== undefined ? { items: selection.notes.filter((note) => run.items!.includes(note.path)).length } : {}) });
     const task = run.task({ selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (file: string) => this.engineHost.exists(file) });
     options.onStep?.({ step: 'generating', service });

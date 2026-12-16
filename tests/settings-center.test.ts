@@ -416,6 +416,42 @@ test('the panel\'s Wiki button runs the same compile through organize, reports i
   dispose();
 });
 
+test('an answer hint stops before sending once a note the answer drew on is excluded (distill and Wiki)', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  plugin.openEngineReview = async () => undefined;
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  const original = app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  const other = app.vault.seedFile('Private/Other.md', 'Secret numbers.');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === path.replace(/\.md$/u, '') ? original : null;
+  let calls = 0;
+  plugin.providerFactory = () => ({ id: 'anthropic', async generate() { calls++; throw new Error('not expected'); } });
+  const hint = { hint: 'Other said the numbers were 42.', hintPaths: () => [path, 'Private/Other.md'] };
+  const send = () => {
+    const control = Modal.current?.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === 'Send');
+    assert.ok(control, 'the send preview is open');
+    control.click();
+  };
+  // The note is excluded while the send preview is open: nothing goes out.
+  const distill = plugin.organize('distill-cards', path, hint);
+  await settleOnboardingWrites();
+  plugin.settings.aiExcludedFolders = ['Private'];
+  send();
+  await assert.rejects(distill, /drew on is now excluded from AI/u);
+  // Already excluded: refused before anything is read or previewed.
+  await assert.rejects(plugin.organize('wiki-compile', null, { ...hint, scope: [path] }), /drew on is now excluded from AI/u);
+  plugin.settings.aiExcludedFolders = [];
+  const wiki = plugin.organize('wiki-compile', null, { ...hint, scope: [path] });
+  await settleOnboardingWrites();
+  // Excluded by its own frontmatter (no settings change) while the Wiki send preview is open.
+  other.content = '---\ntangrow_ai: false\n---\nSecret numbers.';
+  send();
+  await assert.rejects(wiki, /drew on is now excluded from AI/u);
+  assert.equal(calls, 0);
+  dispose();
+});
+
 test('stopping a Wiki compile from the panel closes the topic dialog that waits for the user', async () => {
   const { app, plugin, dispose } = fixture();
   plugin.settings.aiEnabled = true;

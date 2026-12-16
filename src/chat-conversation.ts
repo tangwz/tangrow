@@ -16,6 +16,11 @@ export interface ChatTurn {
   ended?: number;
   answer?: ValidatedAnswer;
   sent?: SentSummary[];
+  /**
+   * Not stored: the passages this turn sent, as they were sent, so an organizing action on its answer works on the
+   * passage the answer drew on even after the conversation's sources change (docs/AI-WORKSPACE.md 4.5).
+   */
+  passages?: Array<{ path: string; focus: string; section?: string }>;
   error?: string;
   /** Tokens the provider reported for this turn's request. */
   usage?: { input: number; output: number };
@@ -30,6 +35,7 @@ function followMoves(turn: ChatTurn, moves: ReadonlyArray<readonly [string, stri
   if (!moves.length) return;
   const moved = (path: string): string => moves.reduce((current, [from, to]) => movePath(current, from, to), path);
   if (turn.sent) turn.sent = turn.sent.map((source) => ({ ...source, path: moved(source.path) }));
+  if (turn.passages) turn.passages = turn.passages.map((passage) => ({ ...passage, path: moved(passage.path) }));
   if (turn.answer) turn.answer = { ...turn.answer, blocks: turn.answer.blocks.map((block) => ({ ...block, evidence: block.evidence.map((entry) => ({ ...entry, path: moved(entry.path) })) })) };
 }
 

@@ -100,6 +100,8 @@ test('acceptance 11: declining the wider scope sends nothing and the conversatio
   assert.equal(organized[0]!.task, 'wiki-compile');
   assert.deepEqual(organized[0]!.options.scope, [A, B], 'only A and B: E waiting in the queue is not part of the run');
   assert.equal(organized[0]!.options.hint, answerHint(turn));
+  // Every note the conversation sent goes along for the live exclusion check before the hint is sent.
+  assert.deepEqual([...organized[0]!.options.hintPaths!()].sort(), [A, B, D, TOPIC].sort());
   assert.deepEqual(asked, [turn.id, turn.id]);
   // The run block keeps where it came from, but never the answer text or note bodies.
   const stored = JSON.stringify(session.runs.map(({ controller: _c, ...run }) => run));
@@ -108,14 +110,24 @@ test('acceptance 11: declining the wider scope sends nothing and the conversatio
 
 test('distilling offers the evidence notes (a selection as its passage) and asks before sending its section and similar cards', async () => {
   const { session, turn, manager, organized } = await askedSession();
-  const sources = distillSources(session, turn, judge);
+  const sources = distillSources(turn, judge);
   assert.deepEqual(sources.map((source) => source.path), [A, B, TOPIC], 'cards are not distilled again');
   const passage = sources.find((source) => source.path === B)!;
   assert.deepEqual([passage.focus, passage.section], ['加入随机延迟后峰值降低', '结果']);
+  // The passage is the one this turn sent: replacing or removing the selection afterwards changes nothing.
+  session.addSource({ path: B, name: '随机退避压测', focus: '另一段无关的文字', section: '附录' });
+  assert.deepEqual(distillSources(turn, judge).find((source) => source.path === B)?.focus, '加入随机延迟后峰值降低');
+  session.removeSource(B);
+  assert.deepEqual(distillSources(turn, judge).find((source) => source.path === B)?.focus, '加入随机延迟后峰值降低');
+  // Once the passage is lost (a restart keeps no passage text), the source is the whole note, named as such in the scope dialog.
+  const restarted = { ...turn, passages: undefined };
+  const whole = distillSources(restarted, judge).find((source) => source.path === B)!;
+  assert.equal(whole.focus, undefined);
+  assert.deepEqual(distillAddedScope(session, whole), [{ kind: 'full', path: B }, { kind: 'similar-cards' }]);
   assert.deepEqual(distillAddedScope(session, passage), [{ kind: 'section', path: B, section: '结果' }, { kind: 'similar-cards' }]);
   assert.deepEqual(distillAddedScope(session, sources[0]!), [{ kind: 'similar-cards' }], 'A was already sent whole');
   // No traceable source: nothing to distill from (the panel suggests /file).
-  assert.deepEqual(distillSources(session, { state: 'answered', answer: { title: null, blocks: [{ text: 'x', evidence: [] }], dropped: 0 } }, judge), []);
+  assert.deepEqual(distillSources({ state: 'answered', answer: { title: null, blocks: [{ text: 'x', evidence: [] }], dropped: 0 } }, judge), []);
 
   const run = await manager.runTask(session, {
     task: 'distill-cards', path: B, name: '随机退避压测 · selection', title: 't', focus: { focus: passage.focus!, section: passage.section! },

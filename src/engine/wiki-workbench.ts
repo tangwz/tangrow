@@ -68,6 +68,8 @@ export interface WikiRunOptions {
   scope?: readonly string[];
   /** The answer, as a hint of what the compile requests should focus on. */
   focus?: string;
+  /** Throws when the hint may no longer go out (a note it drew on is now excluded); checked before each send. */
+  focusCheck?: () => void;
 }
 
 /**
@@ -213,6 +215,7 @@ export class WikiWorkbench {
         confirm: (assignments) => steps.confirm(() => this.ask(new WikiAssignmentModal(app, assignments, settings.language), signal)),
         check: async (plan: ContextPlan) => {
           checkSettings();
+          options.focusCheck?.();
           const current = new ContextLoader(host);
           const notes = new Map([...plan.sources, ...plan.targets].map((note) => [note.path, note]));
           for (const { path, revision } of notes.values()) {
@@ -222,6 +225,7 @@ export class WikiWorkbench {
             }
           }
           checkSettings();
+          options.focusCheck?.();
         }
       });
       signal.throwIfAborted();
