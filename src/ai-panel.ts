@@ -10,6 +10,10 @@ import { initialSelection, reviewItems, selectionScale, toggleSelection, type Re
 import type { StoredProposal } from './engine/runs';
 import { REPORT_SECTION_LABELS, reportMarkdown } from './engine/run-report';
 import { monthlyUsageLabel } from './engine/usage-display';
+import { Conversation, type ChatTurn } from './chat-conversation';
+import { renderChatTurn, turnElapsed } from './ai-chat-view';
+import { estimateTokens } from './engine/context';
+import type { ChatSource, Evidence } from './engine/chat';
 
 type TaskId = OrganizeTaskId;
 
@@ -55,7 +59,13 @@ interface PanelRun {
   focus?: OrganizeFocus;
 }
 
-type Menu = { kind: 'command'; items: typeof COMMANDS[number][]; index: number } | { kind: 'note'; items: CaptureSummary[]; index: number; start: number };
+type Menu = { kind: 'command'; items: typeof COMMANDS[number][]; index: number }
+  | { kind: 'note'; items: CaptureSummary[]; index: number; start: number }
+  /** Notes to add as conversation sources. */
+  | { kind: 'source'; items: Array<{ path: string; name: string }>; index: number; start: number };
+
+/** The feed in order: task runs, conversation turns, and a divider where a new conversation began. */
+type FeedEntry = { kind: 'run'; run: PanelRun } | { kind: 'turn'; turn: ChatTurn } | { kind: 'divider' };
 
 /** What a change writes, in one line, so two changes to the same note can be told apart. */
 function changeDetail(change: ReviewItem['change']): string {
@@ -83,14 +93,22 @@ export class AiPanel {
   private status?: HTMLElement;
   private tasks?: HTMLElement;
   private feed?: HTMLElement;
-  private composer?: { input: HTMLTextAreaElement; chips: HTMLElement; menu: HTMLElement; send: HTMLButtonElement; error: HTMLElement };
+  private composer?: { input: HTMLTextAreaElement; chips: HTMLElement; menu: HTMLElement; send: HTMLButtonElement; error: HTMLElement; scope: HTMLElement };
   /** Unsent composer text, kept when the panel is unmounted (switching sections, changing language). */
   private draft = '';
   private more?: HTMLElement;
   private sending = false;
   private readonly runs: PanelRun[] = [];
+  private readonly entries: FeedEntry[] = [];
   private nextId = 1;
   private active: PanelRun | null = null;
+  /** The conversation the composer asks in (docs/AI-WORKSPACE.md 4); a new one starts from "Ask AI" or ＋. */
+  private conversation = new Conversation();
+  /** The turn waiting for the preview or the model; one foreground request at a time, shared with runs. */
+  private asking: ChatTurn | null = null;
+  /** Evidence lists the user opened, so they stay open when the feed is drawn again. */
+  private readonly openEvidence = new Set<string>();
+  private readonly turnElapsed = new Map<number, HTMLElement>();
   /** The capture the next command works on; defaults to the active note when it is a capture. */
   private context: { path: string; name: string } | null = null;
   private contextDismissed: string | null = null;
@@ -107,10 +125,13 @@ export class AiPanel {
   /** Re-renders the status bar, the feed and "More"; the composer keeps its text and focus. */
   refresh(): void {
     if (!this.root) return;
-    this.syncContext();
-    this.renderStatus();
-    this.renderFeed();
-    this.renderMore();
+    // Rebuilding empties the feed for a moment; a layout read then would clamp the sidebar's scroll to the top.
+    this.keepScroll(() => {
+      this.syncContext();
+      this.renderStatus();
+      this.renderFeed();
+      this.renderMore();
+    });
   }
 
   mount(container: HTMLElement): void {
@@ -138,6 +159,8 @@ export class AiPanel {
     this.keys = [];
     this.stopTicker();
     this.active?.controller.abort();
+    // The turn ends here, so a later remount shows it stopped rather than generating with a dead Stop button.
+    if (this.asking) this.stopTurn(this.asking);
     this.root?.remove();
     this.root = undefined;
   }
@@ -160,19 +183,27 @@ export class AiPanel {
     bar.createSpan({ cls: 'tangrow-ai-usage', text: monthlyUsageLabel(usage, t, number, compactTokens), attr: { title: monthlyUsageLabel(usage, t, number) } });
     const pending = this.host.engine.pendingCount();
     this.ui.userButton(bar, this.t(pending ? 'Records · {count} to confirm' : 'Records', { count: pending }), () => this.host.openEngineReview(), { level: 'text', icon: 'history', cls: 'tangrow-ai-records' });
+    this.ui.button(bar, 'New conversation', () => this.startConversation([]), { level: 'text', icon: 'plus', cls: 'tangrow-ai-new', disabled: !this.conversation.turns.length && !this.conversation.sources.length });
   }
 
   // Feed ---------------------------------------------------------------------------------------------------------
 
-  private renderFeed(): void {
+  private renderFeed(): void { this.keepScroll(() => this.drawFeed()); }
+
+  private drawFeed(): void {
     const feed = this.feed;
     if (!feed) return;
     feed.empty();
     this.elapsed.clear();
+    this.turnElapsed.clear();
     this.renderTasks();
     if (!this.host.aiReady()) { this.renderConnect(feed); return; }
-    if (!this.runs.length) { this.renderSuggestions(feed); return; }
-    for (const run of this.runs) this.renderRun(feed, run);
+    if (!this.entries.length) { this.renderSuggestions(feed); return; }
+    for (const entry of this.entries) {
+      if (entry.kind === 'run') this.renderRun(feed, entry.run);
+      else if (entry.kind === 'turn') this.renderTurn(feed, entry.turn);
+      else feed.createDiv({ cls: 'tangrow-ai-divider', text: this.t('New conversation'), attr: { role: 'separator' } });
+    }
   }
 
   private renderConnect(feed: HTMLElement): void {
@@ -188,8 +219,8 @@ export class AiPanel {
   /** Empty state: two to four things worth doing now, each the same as typing its command. */
   private renderSuggestions(feed: HTMLElement): void {
     const box = feed.createDiv({ cls: 'tangrow-ai-suggestions' });
-    box.createEl('strong', { text: this.t('What should AI sort out?') });
-    this.ui.paragraph(box, 'Pick a task above, or write a thought below and AI saves it as a capture and suggests where it belongs. Type / for tasks and @ to pick a capture.');
+    box.createEl('strong', { text: this.t('Ask AI, or let it sort things out') });
+    this.ui.paragraph(box, 'Ask anything below. Add notes with @ or Add source to ask about them; answers show where they come from. Pick a task above, or type / for tasks; /file text saves a capture and files it.');
     const list = box.createDiv({ cls: 'tangrow-ai-suggestion-list' });
     const pending = this.pendingCaptures();
     const latest = pending[0];
@@ -266,7 +297,7 @@ export class AiPanel {
       const follow = box.createDiv({ cls: 'tangrow-ai-followups' });
       for (const followUp of stored.followUps) {
         this.ui.userButton(follow, this.t('Next: {task} · {name}', { task: this.t(TASK_LABELS[followUp.task] ?? followUp.task), name: noteName(followUp.path) }),
-          () => this.start(followUp.task, followUp.path, noteName(followUp.path), id), { icon: 'arrow-right', level: 'text', disabled: Boolean(this.active) || engine.expired(stored) });
+          () => this.start(followUp.task, followUp.path, noteName(followUp.path), id), { icon: 'arrow-right', level: 'text', disabled: this.busy() || engine.expired(stored) });
       }
     }
   }
@@ -389,7 +420,7 @@ export class AiPanel {
     box.empty();
     const runnable = this.host.organizeTasks();
     const note = this.host.noteFocus(this.view.leaf);
-    const busy = Boolean(this.active) || this.sending;
+    const busy = this.busy();
     const ready = this.host.aiReady();
     box.createDiv({ cls: 'tangrow-ai-tasks-title', text: this.t('One-click tasks') });
     const engine = box.createDiv({ cls: 'tangrow-ai-task-grid' });
@@ -453,9 +484,10 @@ export class AiPanel {
   // Runs ---------------------------------------------------------------------------------------------------------
 
   private async start(task: TaskId, path: string | null, name: string, followUpOf?: string, focus?: OrganizeFocus): Promise<void> {
-    if (this.active) return;
+    if (this.active || this.asking) return;
     const run: PanelRun = { id: this.nextId++, task, path, name, state: 'context', started: Date.now(), controller: new AbortController(), ...(followUpOf ? { followUpOf } : {}), ...(focus ? { focus } : {}) };
     this.runs.push(run);
+    this.entries.push({ kind: 'run', run });
     this.active = run;
     this.renderFeed();
     this.syncComposer();
@@ -495,6 +527,9 @@ export class AiPanel {
       const run = this.active;
       const element = run ? this.elapsed.get(run.id) : undefined;
       if (run && element) this.updateElapsed(run, element);
+      const turn = this.asking;
+      const line = turn ? this.turnElapsed.get(turn.id) : undefined;
+      if (turn && line) line.textContent = this.t('Generating · {elapsed}', { elapsed: turnElapsed(turn, Date.now()) });
     }, 1000);
   }
 
@@ -510,16 +545,24 @@ export class AiPanel {
     const menu = box.createDiv({ cls: 'tangrow-ai-menu', attr: { role: 'listbox', 'aria-label': this.t('Suggestions') } });
     menu.hidden = true;
     const chips = box.createDiv({ cls: 'tangrow-ai-chips' });
+    const scope = box.createDiv({ cls: 'tangrow-ai-scope tangrow-muted', attr: { role: 'status' } });
     const input = box.createEl('textarea', {
       cls: 'tangrow-ai-input',
-      attr: { rows: '2', 'aria-label': this.t('Message to AI'), placeholder: this.t('Write a thought for AI to file · / tasks · @ captures') }
+      attr: { rows: '2', 'aria-label': this.t('Message to AI'), placeholder: this.t('Ask anything · / tasks · @ add notes') }
     });
     const footer = box.createDiv({ cls: 'tangrow-ai-composer-footer' });
     const error = footer.createSpan({ cls: 'tangrow-ai-composer-error', attr: { role: 'status' } });
     const send = this.ui.button(footer, 'Send', () => this.submit(), { level: 'primary', icon: 'arrow-up', cls: 'tangrow-ai-send' });
-    this.composer = { input, chips, menu, send, error };
+    this.composer = { input, chips, menu, send, error, scope };
     input.value = this.draft;
-    input.addEventListener('input', () => { this.draft = input.value; error.textContent = ''; this.updateMenu(); });
+    input.addEventListener('input', () => {
+      const command = input.value.startsWith('/') !== this.draft.startsWith('/');
+      this.draft = input.value;
+      error.textContent = '';
+      this.updateMenu();
+      // The chips follow the mode: a task's capture for `/`, conversation sources otherwise.
+      if (command) this.syncComposer();
+    });
     input.addEventListener('keydown', (event) => this.onInputKey(event as KeyboardEvent));
     this.syncComposer();
   }
@@ -529,14 +572,94 @@ export class AiPanel {
     if (!composer) return;
     const ready = this.host.aiReady();
     composer.input.disabled = !ready;
-    composer.send.disabled = !ready || Boolean(this.active) || this.sending;
+    composer.send.disabled = !ready || this.busy();
     composer.chips.empty();
-    if (this.context) {
-      const chip = composer.chips.createSpan({ cls: 'tangrow-ai-chip', text: `@${this.context.name}`, attr: { title: this.context.path } });
-      const path = this.context.path;
-      this.ui.button(chip, 'Remove', () => { this.contextDismissed = path; this.context = null; this.syncComposer(); }, { level: 'text', icon: 'x', cls: 'tangrow-ai-chip-remove' })
-        .setAttribute('aria-label', this.t('Remove {name}', { name: this.context.name }));
+    composer.scope.empty();
+    // A `/task` works on its capture; everything else is a question about the conversation's sources.
+    if (composer.input.value.startsWith('/')) {
+      if (this.context) {
+        const chip = composer.chips.createSpan({ cls: 'tangrow-ai-chip', text: `@${this.context.name}`, attr: { title: this.context.path } });
+        const path = this.context.path;
+        this.ui.button(chip, 'Remove', () => { this.contextDismissed = path; this.context = null; this.syncComposer(); }, { level: 'text', icon: 'x', cls: 'tangrow-ai-chip-remove' })
+          .setAttribute('aria-label', this.t('Remove {name}', { name: this.context.name }));
+      }
+      return;
     }
+    this.renderSources(composer.chips, composer.scope);
+  }
+
+  /**
+   * The conversation's sources, each removable; the open note as a suggestion until added; "Add source"; and above
+   * the input what a follow-up will send without a new preview (docs/AI-WORKSPACE.md 4.1).
+   */
+  private renderSources(chips: HTMLElement, scope: HTMLElement): void {
+    const conversation = this.conversation;
+    if (conversation.locked) {
+      scope.textContent = this.t('A source is now excluded from AI. Start a new conversation to keep asking.');
+      return;
+    }
+    for (const source of conversation.sources) {
+      const label = source.focus !== undefined ? this.t('{name} · selection', { name: source.name }) : source.name;
+      const chip = chips.createSpan({ cls: 'tangrow-ai-chip', text: label, attr: { title: source.focus ?? source.path } });
+      this.ui.button(chip, 'Remove', () => { conversation.removeSource(source.path); this.syncComposer(); this.renderStatus(); }, { level: 'text', icon: 'x', cls: 'tangrow-ai-chip-remove' })
+        .setAttribute('aria-label', this.t('Remove {name}', { name: label }));
+    }
+    const note = this.host.noteFocus(this.view.leaf);
+    if (note && !conversation.has(note.path) && note.path.toLowerCase().endsWith('.md')) {
+      const suggestion: ChatSource = { path: note.path, name: note.name, ...(note.focus ? { focus: note.focus } : {}), ...(note.section ? { section: note.section } : {}) };
+      const label = note.focus ? this.t('{name} · selection', { name: note.name }) : note.name;
+      this.ui.userButton(chips, this.t('Add {name}', { name: label }), () => { conversation.addSource(suggestion); this.syncComposer(); this.renderStatus(); },
+        { level: 'text', icon: 'plus', cls: 'tangrow-ai-chip-suggestion', title: note.path });
+    }
+    this.ui.button(chips, 'Add source', () => this.openSourceMenu(), { level: 'text', icon: 'at-sign', cls: 'tangrow-ai-add-source' });
+    // Earlier questions and answers go out with every turn, also once the last source is removed: they can repeat
+    // note text, so the line says so even when no note is attached.
+    const history = conversation.history();
+    const withoutSources = !conversation.sources.length && history.length > 0;
+    if (withoutSources || conversation.followUpWithoutPreview(this.host.aiConnectionLabel())) {
+      const tokens = (withoutSources ? 0 : conversation.sourceTokens) + estimateTokens(history.map((entry) => `${entry.question}\n${entry.answer}`).join('\n'));
+      const parts = conversation.sources.map((source) => source.focus !== undefined ? this.t('{name} selection', { name: source.name }) : this.t('{name} full text', { name: source.name }));
+      if (history.length) parts.push(this.t('earlier turns'));
+      scope.textContent = this.t('Will send: {list} · about {tokens}', { list: parts.join(this.t(', ')), tokens: compactTokens(tokens) });
+    }
+  }
+
+  /** "Add source": puts `@` at the caret so the note menu opens there. */
+  private openSourceMenu(): void {
+    const input = this.composer?.input;
+    if (!input || input.disabled) return;
+    const caret = input.selectionStart ?? input.value.length;
+    const before = input.value.slice(0, caret);
+    const insert = before && !/\s$/u.test(before) ? ' @' : '@';
+    input.value = `${before}${insert}${input.value.slice(caret)}`;
+    input.selectionStart = input.selectionEnd = caret + insert.length;
+    this.draft = input.value;
+    input.focus();
+    this.updateMenu();
+  }
+
+  /** Busy with a run, a turn or saving a capture: one foreground request at a time. */
+  private busy(): boolean { return Boolean(this.active) || Boolean(this.asking) || this.sending; }
+
+  /**
+   * Starts a new conversation, optionally about the given notes or passages (from "Ask AI" in the editor). Earlier
+   * turns stay in the feed above a divider but are not sent again.
+   */
+  /** A note or folder moved: the conversation follows it (see `Conversation.rename`). */
+  renamed(oldPath: string, newPath: string): void {
+    this.conversation.rename(oldPath, newPath);
+    if (this.root) { this.renderFeed(); this.syncComposer(); }
+  }
+
+  startConversation(sources: ChatSource[]): void {
+    if (this.conversation.turns.length) this.entries.push({ kind: 'divider' });
+    this.conversation = new Conversation();
+    for (const source of sources) this.conversation.addSource(source);
+    if (!this.root) return;
+    this.renderFeed();
+    this.renderStatus();
+    this.syncComposer();
+    this.composer?.input.focus();
   }
 
   /** The active note becomes the context chip while it is a pending capture, unless the user removed it. */
@@ -575,10 +698,15 @@ export class AiPanel {
       const query = command[1]!.toLowerCase();
       const items = COMMANDS.filter((entry) => entry.names.some((name) => name.startsWith(query)));
       this.menu = items.length ? { kind: 'command', items, index: 0 } : null;
-    } else if (mention) {
+    } else if (mention && value.startsWith('/')) {
+      // After a `/task`, @ picks the capture it works on.
       const query = mention[2]!.toLowerCase();
       const items = this.pendingCaptures().filter((capture) => capture.name.toLowerCase().includes(query)).slice(0, 8);
       this.menu = items.length ? { kind: 'note', items, index: 0, start: before.length - mention[2]!.length - 1 } : null;
+    } else if (mention && !this.conversation.locked) {
+      // In a question, @ adds a note as a source (docs/AI-WORKSPACE.md 4.1).
+      const items = this.host.searchNotes(mention[2]!, 8);
+      this.menu = items.length ? { kind: 'source', items, index: 0, start: before.length - mention[2]!.length - 1 } : null;
     } else this.menu = null;
     this.renderMenu();
   }
@@ -593,7 +721,8 @@ export class AiPanel {
     const zh = this.host.settings.language === 'zh-CN';
     const labels = menu.kind === 'command'
       ? menu.items.map((entry) => `/${zh ? entry.zh : entry.en} · ${this.t(entry.hint)}`)
-      : menu.items.map((capture) => `@${capture.name}`);
+      : menu.kind === 'note' ? menu.items.map((capture) => `@${capture.name}`)
+      : menu.items.map((note) => `@${note.name}`);
     labels.forEach((label, index) => {
       const option = this.ui.userButton(composer.menu, label, () => this.choose(index), { level: 'text', cls: 'tangrow-ai-menu-item' });
       option.setAttribute('role', 'option');
@@ -614,17 +743,20 @@ export class AiPanel {
       input.value = `/${zh ? entry.zh : entry.en} ${rest}`;
       this.draft = input.value;
     } else {
-      const capture = menu.items[index];
-      if (!capture) return;
+      const picked = menu.items[index];
+      if (!picked) return;
       const caret = input.selectionStart ?? input.value.length;
       // Only the mention goes, with one of the spaces around it; line breaks and indentation elsewhere stay.
       const before = input.value.slice(0, menu.start);
       const after = input.value.slice(caret);
       input.value = /[ \t]$/u.test(before) && /^[ \t]/u.test(after) ? `${before}${after.slice(1)}` : `${before}${after}`;
       this.draft = input.value;
-      this.context = { path: capture.path, name: capture.name };
-      this.contextPicked = true;
+      if (menu.kind === 'note') {
+        this.context = { path: picked.path, name: picked.name };
+        this.contextPicked = true;
+      } else this.conversation.addSource({ path: picked.path, name: picked.name });
       this.syncComposer();
+      this.renderStatus();
     }
     this.menu = null;
     this.renderMenu();
@@ -662,6 +794,7 @@ export class AiPanel {
   private onPanelKey(event: KeyboardEvent): void {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape' && this.active) { event.preventDefault(); this.active.controller.abort(); }
+    else if (event.key === 'Escape' && this.asking) { event.preventDefault(); this.stopTurn(this.asking); }
   }
 
   /** The AI page is the one showing in the sidebar. */
@@ -686,25 +819,23 @@ export class AiPanel {
   }
 
   /**
-   * `/task` runs on the picked capture, or on the text after it saved as a new capture; plain text is saved as a
-   * capture and filed (16.4). The text stays in the composer until the capture is saved.
+   * Plain text is a question in the current conversation (docs/AI-WORKSPACE.md 3.5, decision 1). `/task` runs on the
+   * picked capture, or on the text after it saved as a new capture first: `/file text` keeps a thought and files it.
+   * The text stays in the composer until the capture is saved.
    */
   private async submit(): Promise<void> {
     const composer = this.composer;
-    if (!composer || this.sending || this.active || !this.host.aiReady()) return;
+    if (!composer || this.busy() || !this.host.aiReady()) return;
     const raw = composer.input.value.trim();
     if (!raw) return;
-    let task: TaskId = 'para-file';
-    let text = raw;
     const command = /^\/(\S+)\s*/u.exec(raw);
-    if (command) {
-      const entry = COMMANDS.find((item) => item.names.includes(command[1]!.toLowerCase()));
-      if (!entry) { composer.error.textContent = this.t('Unknown command. Type / to see the tasks.'); return; }
-      task = entry.id;
-      text = raw.slice(command[0].length).trim();
-    }
+    if (!command) { await this.ask(raw); return; }
+    const entry = COMMANDS.find((item) => item.names.includes(command[1]!.toLowerCase()));
+    if (!entry) { composer.error.textContent = this.t('Unknown command. Type / to see the tasks.'); return; }
+    const task: TaskId = entry.id;
+    const text = raw.slice(command[0].length).trim();
     let target: { path: string | null; name: string } | null = this.context;
-    if (command && !text && !target) {
+    if (!text && !target) {
       // `/file` alone sorts the inbox, `/review` needs no note, `/distill` alone works on the open note.
       const open = task === 'distill-cards' ? this.activeNote() : null;
       if (task === 'para-file') target = { path: null, name: this.t('Inbox') };
@@ -736,6 +867,139 @@ export class AiPanel {
       this.syncComposer();
     }
     if (target) await this.start(task, target.path, target.name);
+  }
+
+  // Conversation (docs/AI-WORKSPACE.md 4) -----------------------------------------------------------------------
+
+  /**
+   * Asks the current conversation. The question moves into the feed; if no answer comes (cancelled, stopped,
+   * failed) it returns to an empty composer. Needs access; existing turns stay readable and copyable without it.
+   */
+  private async ask(question: string): Promise<void> {
+    const composer = this.composer;
+    if (!composer) return;
+    if (!this.host.access.canUse()) { composer.error.textContent = this.t('Activate Tangrow to use this feature.'); return; }
+    const conversation = this.conversation;
+    if (conversation.locked) { composer.error.textContent = this.t('A source is now excluded from AI. Start a new conversation to keep asking.'); return; }
+    const turn: ChatTurn = { id: this.nextId++, question, state: 'preparing', started: Date.now(), controller: new AbortController() };
+    const history = conversation.history();
+    const moves = conversation.moveCount;
+    conversation.turns.push(turn);
+    this.entries.push({ kind: 'turn', turn });
+    this.asking = turn;
+    this.history.push(question);
+    const submitted = composer.input.value;
+    if (this.draft === submitted) this.draft = '';
+    if (composer.input.value === submitted) composer.input.value = '';
+    this.menu = null;
+    this.renderMenu();
+    this.renderFeed();
+    this.renderStatus();
+    this.syncComposer();
+    this.revealLatest();
+    try {
+      const outcome = await this.host.askChat({
+        question, sources: [...conversation.sources], history, firstTurn: !history.length,
+        approval: conversation.approval, earlierPaths: conversation.sentPaths(), currentEarlierPaths: () => conversation.sentPaths(), currentSources: () => conversation.sources, signal: turn.controller.signal,
+        onGenerating: () => {
+          if (turn.controller.signal.aborted) return;
+          turn.state = 'generating';
+          turn.generating = Date.now();
+          this.startTicker();
+          if (this.root) { this.renderFeed(); this.revealLatest(); }
+        }
+      });
+      // A stopped turn was settled by `stopTurn`; a reply that arrives later is dropped.
+      if (turn.controller.signal.aborted) return;
+      turn.ended = Date.now();
+      if (outcome.state === 'cancelled') turn.state = 'cancelled';
+      else if (outcome.state === 'locked') {
+        conversation.locked = true;
+        turn.state = 'error';
+        turn.error = this.t('A source is now excluded from AI. Start a new conversation to keep asking.');
+      } else {
+        turn.state = 'answered';
+        turn.answer = outcome.answer;
+        turn.sent = outcome.sent;
+        // Notes moved while the reply was generating are followed, as for earlier turns.
+        conversation.catchUp(turn, moves);
+        conversation.approval = outcome.approval;
+        conversation.sourceTokens = outcome.sourceTokens;
+        if (outcome.answer.title && conversation.title === null) conversation.title = outcome.answer.title;
+      }
+    } catch (error) {
+      if (turn.controller.signal.aborted) return;
+      turn.ended = Date.now();
+      turn.state = 'error';
+      turn.error = describeError(this.host.settings.language, error);
+    } finally {
+      if (this.asking === turn) this.settleTurn(turn);
+    }
+  }
+
+  /** Stops a turn at once: a late reply is dropped, its usage is still recorded by the engine. */
+  private stopTurn(turn: ChatTurn): void {
+    if (this.asking !== turn) return;
+    turn.controller.abort();
+    turn.ended = Date.now();
+    // Before the request went out (the preview was open), nothing was sent.
+    turn.state = turn.generating === undefined ? 'cancelled' : 'stopped';
+    this.settleTurn(turn);
+  }
+
+  private settleTurn(turn: ChatTurn): void {
+    this.asking = null;
+    if (!this.active) this.stopTicker();
+    // The question comes back for a retry, unless the user has started typing something else.
+    const input = this.composer?.input;
+    if (turn.state !== 'answered' && !this.draft.trim() && (!input || !input.value.trim())) {
+      this.draft = turn.question;
+      if (input) input.value = turn.question;
+    }
+    if (this.root) { this.renderFeed(); this.renderStatus(); this.syncComposer(); this.revealLatest(); }
+  }
+
+  /**
+   * Brings the newest turn into view. The sidebar scrolls as a whole and the composer sticks to its bottom, so a
+   * new answer would otherwise sit under the composer, out of sight.
+   */
+  private revealLatest(): void {
+    const scroller = this.scroller();
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }
+
+  /** The element that scrolls the panel (the sidebar's content), if any. */
+  private scroller(): HTMLElement | null {
+    const view = this.root?.ownerDocument?.defaultView;
+    for (let element = this.root?.parentElement ?? null; element && view; element = element.parentElement ?? null) {
+      const overflow = view.getComputedStyle(element).overflowY;
+      if (overflow === 'auto' || overflow === 'scroll') return element;
+    }
+    return null;
+  }
+
+  private keepScroll(render: () => void): void {
+    const scroller = this.scroller();
+    const top = scroller?.scrollTop;
+    render();
+    if (scroller && top !== undefined && scroller.scrollTop !== top) scroller.scrollTop = top;
+  }
+
+  private renderTurn(feed: HTMLElement, turn: ChatTurn): void {
+    renderChatTurn(feed, turn, {
+      ui: this.ui, t: this.t.bind(this), open: this.openEvidence,
+      openNote: (path, subpath) => { void this.host.openNote(path, undefined, subpath ? `#${subpath}` : undefined).catch((error) => new Notice(describeError(this.host.settings.language, error))); },
+      reveal: (evidence: Evidence) => {
+        void this.host.revealChatQuote(evidence.path, evidence.quote, evidence.section)
+          .then((found) => { if (!found) new Notice(this.t('The source has been updated since this answer. Opened the note instead.')); })
+          .catch((error) => new Notice(describeError(this.host.settings.language, error)));
+      },
+      copy: (text) => { void navigator.clipboard.writeText(text).then(() => new Notice(this.t('Copied.'))); },
+      stop: (target) => this.stopTurn(target),
+      resolveLink: (link, from) => this.host.resolveChatLink(link, from),
+      elapsed: (target, element) => this.turnElapsed.set(target.id, element),
+      rerender: () => this.renderFeed()
+    });
   }
 
   // More: Claudian workflows -------------------------------------------------------------------------------------

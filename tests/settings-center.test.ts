@@ -631,19 +631,23 @@ test('AI settings show usage by provider, task and day and require confirmation 
   const empty: UsageTotals = { runs: 0, input: null, output: null, costUsd: null, unknownRuns: 0 };
   const totals: UsageTotals = { runs: 1, input: null, output: 135, costUsd: 0.00125, unknownRuns: 1 };
   let usage: UsageSummary = {
-    total: totals, byProvider: [{ key: 'deepseek', ...totals }], byTask: [{ key: 'para-file', ...totals }],
+    total: totals, byProvider: [{ key: 'deepseek', ...totals }], byKind: [{ key: 'chat', ...totals }, { key: 'manual', ...totals }], byTask: [{ key: 'para-file', ...totals }],
     byDay: [{ key: '2026-12-09', ...totals }], legacy: { ...empty, input: 42, output: 8, month: '2026-11' }
   };
   let clears = 0;
   plugin.engine.usageSummary = () => usage;
   plugin.engine.clearUsage = async () => {
     clears++;
-    usage = { total: empty, byProvider: [], byTask: [], byDay: [], legacy: null };
+    usage = { total: empty, byProvider: [], byKind: [], byTask: [], byDay: [], legacy: null };
   };
   navigate('AI');
   byText('DeepSeek');
   byText('Earlier monthly total · 2026-11 · 42 in, 8 out tokens');
   const chooser = byText('Group usage by').parentElement!.querySelector('select')!;
+  chooser.value = 'byKind';
+  await chooser.onchange?.();
+  byText('Conversations');
+  byText('Manual organizing');
   chooser.value = 'byTask';
   await chooser.onchange?.();
   byText('PARA filing');

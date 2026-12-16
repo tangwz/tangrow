@@ -260,6 +260,14 @@ export interface SidebarHost {
   captureText(text: string): Promise<string>;
   /** "Service · model" of the current connection, or null when AI is off or not connected. */
   aiConnectionLabel(): string | null;
+  /** One conversation turn in the AI panel: sources, preview when needed, the model, and the checked answer. */
+  askChat(request: import('./engine/chat').ChatTurnRequest): Promise<import('./engine/chat').ChatTurnOutcome>;
+  /** Resolves a `[[link]]` in an answer from the note it was sent with. */
+  resolveChatLink(link: string, from: string): string | null;
+  /** Opens a note at a piece of evidence; false when the quote is no longer in the note. */
+  revealChatQuote(path: string, quote: string, section: string | null): Promise<boolean>;
+  /** Notes that may be added to a conversation, by name or path. */
+  searchNotes(query: string, limit?: number): Array<{ path: string; name: string }>;
   wikiPendingCount(): Promise<number>;
   wikiStatus(): { running: boolean; tokens: number };
   runWikiCompile(): Promise<void>;

@@ -13,7 +13,7 @@ import {
 import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
-import { monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTotals } from './usage';
+import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
 import type { ValidationHost } from './validate';
 import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState } from './wiki-state';
 
@@ -64,6 +64,8 @@ export class EngineRuntime {
   load(value: unknown): void { this.runs = readEngineRuns(value, this.deps.now()); }
   toJSON(): EngineRuns { return clone(pruneRuns(this.runs, this.deps.now())); }
 
+  /** True while a model request (an organizing run or a conversation turn) is waiting for its reply. */
+  get generating(): boolean { return this.running > 0; }
   /** True while a run, apply, undo or recovery is in progress. */
   get working(): boolean { return this.busy > 0 || this.running > 0; }
   /** Goes up with every change the runtime announces, so views can tell whether proposals or runs changed. */
@@ -154,6 +156,22 @@ export class EngineRuntime {
     return this.storeProposal(input, result.json, result.usage, usageRecord(result.at, result.usage));
   }
 
+  /**
+   * One conversation turn (docs/AI-WORKSPACE.md 4, 10): a model request outside the task registry. Usage goes into
+   * the history under "chat" with no question, path or text, also when the turn is stopped and the reply comes
+   * late or the request fails after reporting usage. Nothing is stored besides usage.
+   */
+  async chat(prompt: EnginePrompt, provider: Provider, signal: AbortSignal, usageContext?: RunInput['usageContext']): Promise<unknown> {
+    const usageRecord = this.usageRecord(CHAT_USAGE_ID, provider, usageContext);
+    const result = await this.generate(prompt, provider, signal, usageRecord);
+    // Saved in the background: a slow save or a queued apply never delays showing the answer.
+    void this.exclusive(async () => {
+      this.runs.usageLedger.push(usageRecord(result.at, result.usage));
+      await this.deps.persist();
+    }).catch((error: unknown) => { console.error('Tangrow could not save AI usage', error); });
+    return result.json;
+  }
+
   wikiState(): WikiState { return clone(this.runs.wiki ?? emptyWikiState()); }
 
   saveWikiQueue(materials: Readonly<Record<string, WikiMaterialState>>, cursor: WikiCursor): Promise<void> {
@@ -201,7 +219,7 @@ export class EngineRuntime {
   }
 
   /** Builds the usage history entry for one request, with the connection and tier chosen before the preview. */
-  private usageRecord(taskId: TaskSpec['id'], provider: Provider, context?: RunInput['usageContext']): (at: number, usage: ProviderUsage | null) => UsageRecord {
+  private usageRecord(taskId: UsageTaskId, provider: Provider, context?: RunInput['usageContext']): (at: number, usage: ProviderUsage | null) => UsageRecord {
     const service = context?.provider ?? provider.id;
     const tier = context?.tier ?? null;
     return (at, usage) => ({ at, provider: service, tier, taskId, ...usageAmounts(usage) });

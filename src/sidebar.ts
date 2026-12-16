@@ -137,6 +137,16 @@ export class TangrowSidebar extends ItemView {
     }, () => this.showProjectTab('scratchpad'));
   }
 
+  /** Opens the AI panel with a new conversation about a note or passage; a locked sidebar only opens. */
+  /** A note or folder moved; the AI panel's conversation follows it. */
+  renamedNote(oldPath: string, newPath: string): void { this.aiPanel.renamed(oldPath, newPath); }
+
+  askAi(source: import('./engine/chat').ChatSource): void {
+    if (this.gate?.locked) return;
+    this.aiPanel.startConversation([source]);
+    this.showSection('ai');
+  }
+
   /** Opens a workspace from a command or menu item. */
   showSection(entry: WorkbenchEntry): void {
     if (this.gate?.locked) {
