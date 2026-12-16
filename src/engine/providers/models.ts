@@ -68,12 +68,15 @@ export function contextUsage(tokens: number, limits: ModelLimits): ContextUsage 
 
 /**
  * Output tokens to request for one turn: the model's maximum, kept inside the window left after the input so a
- * long conversation is not refused for asking more than fits. Unknown maximum: CHAT_FALLBACK_MAX_TOKENS.
+ * long conversation is not refused for asking more than fits. Unknown maximum: CHAT_FALLBACK_MAX_TOKENS, kept
+ * inside the window the same way when the window is known.
  */
 export function chatOutputTokens(limits: ModelLimits, inputTokens: number): number {
-  if (!limits.maxOutput) return CHAT_FALLBACK_MAX_TOKENS;
-  const room = limits.context ? limits.context - inputTokens : Number.POSITIVE_INFINITY;
-  return Math.max(Math.min(limits.maxOutput, 1024), Math.min(limits.maxOutput, Math.floor(room)));
+  const wanted = limits.maxOutput ?? CHAT_FALLBACK_MAX_TOKENS;
+  if (!limits.context) return wanted;
+  // Services that count input and output against one window refuse a request asking for more than is left, so the
+  // allowance stays inside it, also when only the window is known (a context window typed in AI settings).
+  return Math.max(1, Math.min(wanted, Math.floor(limits.context - inputTokens)));
 }
 
 /** Levels offered in the composer: none when the model has only one level or its levels are unknown. */
