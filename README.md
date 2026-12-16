@@ -298,7 +298,7 @@ npm run package
 
 **桌面主人版使用 WorkBuddy。** 在「Tangrow 设置 → AI → 连接」的列表里找到 **WorkBuddy**；列表里没有时，它在「添加连接」中，附安装指南。默认使用 [WorkBuddy 国内桌面版](https://www.workbuddy.cn/work/)，也可改用独立 CLI `codebuddy`。设为默认后，即时建议和整理任务使用此连接。无需在插件里填写 API 密钥，测试和生成都可能消耗账户额度。
 
-1. **要自动回传**，按[腾讯快速入门](https://www.workbuddy.cn/docs/cli/quickstart)安装独立 CLI 2.191.0 或更高版本，也可在设置里复制安装命令 `npm install -g @tencent-ai/codebuddy-code`。安装后在「添加连接」里点「重新检测本机工具」。
+1. **要用独立命令行**，按[腾讯快速入门](https://www.workbuddy.cn/docs/cli/quickstart)安装独立 CLI 2.191.0 或更高版本，也可在设置里复制安装命令 `npm install -g @tencent-ai/codebuddy-code`。安装后在「添加连接」里点「重新检测本机工具」。
 2. 首次在笔记库外的终端运行 `codebuddy`，选择「Log in via Chinese Site」，在浏览器用 WorkBuddy 同一账号授权。CLI 与桌面应用分别登录。已完成 CLI 国内站授权可跳过此步。
 3. 展开 WorkBuddy。桌面版和独立 CLI 都已安装时，在「运行方式」里选「独立命令行」。保留两档默认模型，点「测试连接」，这一步只发送固定消息。看到「已连接」后点「设为默认」，再开启「AI 功能」。运行方式保存在本机当前笔记库，需要时可切回「桌面版」。安装或更新 CLI 不会自动切换账号。
 
