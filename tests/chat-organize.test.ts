@@ -140,6 +140,26 @@ test('distilling offers the evidence notes (a selection as its passage) and asks
   assert.deepEqual([organized[0]!.path, organized[0]!.options.focus, organized[0]!.options.section, organized[0]!.options.hint], [B, passage.focus, '结果', answerHint(turn)]);
 });
 
+test('a note or folder renamed while the "send more" question is open: Continue works on the chosen notes where they are now', async () => {
+  const { manager, session, turn, organized } = await askedSession();
+  // Distilling B: B is renamed in another window, then the user continues.
+  const renamedB = 'Resources/随机退避（改名）.md';
+  const distill = await manager.runTask(session, {
+    task: 'distill-cards', path: B, name: 'B', title: 't', fromTurn: turn.id, hint: answerHint(turn),
+    consent: async () => { session.rename(B, renamedB); return true; }
+  });
+  assert.equal(distill?.state, 'proposal');
+  assert.equal(organized[0]!.path, renamedB, 'the distill goes to the renamed note');
+  // Compiling A and the renamed B: their folder is renamed meanwhile.
+  const compile = await manager.runTask(session, {
+    task: 'wiki-compile', path: null, name: 'A · B', title: 't', fromTurn: turn.id, hint: answerHint(turn), scope: [A, renamedB],
+    consent: async () => { session.rename('Resources', 'Library'); return true; }
+  });
+  assert.equal(compile?.state, 'proposal');
+  assert.deepEqual(organized[1]!.options.scope, ['Library/固定间隔压测.md', 'Library/随机退避（改名）.md'], 'no chosen material is lost');
+  assert.deepEqual(compile?.scope, organized[1]!.options.scope);
+});
+
 test('acceptance 11: items edited in the full review are marked as edited in the conversation and its history', async () => {
   const { manager, session, deps } = await askedSession();
   let view: RunRecordView = { open: true, expired: false, pending: true, sets: [] };

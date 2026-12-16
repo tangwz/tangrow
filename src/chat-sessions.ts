@@ -544,14 +544,17 @@ export class ChatSessions {
     this.running = { session, run };
     this.save(session);
     this.notify();
-    const moves = session.moveCount;
+    let moves = session.moveCount;
     try {
       // Nothing goes out until the user agrees to the wider scope; declining leaves the conversation as it was.
       const agreed = spec.consent ? await spec.consent(run.controller.signal) : true;
-      const outcome = !agreed || run.controller.signal.aborted ? { state: 'cancelled' as const, proposalId: null } : await organize(spec.task, spec.path, {
+      // A note or folder renamed while the question was open: the run followed it (`Conversation.rename`), so the
+      // action goes to the notes the user chose where they are now, and later moves count from here.
+      moves = session.moveCount;
+      const outcome = !agreed || run.controller.signal.aborted ? { state: 'cancelled' as const, proposalId: null } : await organize(spec.task, run.path, {
         ...spec.focus,
         // The answer may carry text of any note this conversation sent; each is checked again before the hint goes out.
-        ...(spec.hint ? { hint: spec.hint, hintPaths: () => session.sentPaths() } : {}), ...(spec.scope ? { scope: spec.scope } : {}),
+        ...(spec.hint ? { hint: spec.hint, hintPaths: () => session.sentPaths() } : {}), ...(run.scope ? { scope: run.scope } : {}),
         signal: run.controller.signal,
         onStep: (step) => {
           if (step.step === 'context') {
