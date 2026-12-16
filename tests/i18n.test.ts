@@ -22,6 +22,7 @@ import tasks from '../src/locales/tasks.zh-CN.json';
 import engine from '../src/locales/engine.zh-CN.json';
 import localAgents from '../src/locales/local-agents.zh-CN.json';
 import flomo from '../src/locales/flomo.zh-CN.json';
+import chat from '../src/locales/chat.zh-CN.json';
 import { readFileSync } from 'node:fs';
 
 function placeholders(value: string): string[] {
@@ -59,7 +60,7 @@ test('the Bases dictionary retains every interpolation token and supplies Chines
 
 test('all interface dictionaries keep shared terms and interpolation tokens consistent', () => {
   const seen = new Map<string, string>();
-  for (const dictionary of [core, sidebar, chinese, report, capture, expanded, reportSettings, activity, periodic, assistant, reportKnowledge, workbench, projects, accessGate, settingsCenter, onboarding, tasks, engine, localAgents, flomo]) {
+  for (const dictionary of [core, sidebar, chinese, report, capture, expanded, reportSettings, activity, periodic, assistant, reportKnowledge, workbench, projects, accessGate, settingsCenter, onboarding, tasks, engine, localAgents, flomo, chat]) {
     for (const [source, translated] of Object.entries(dictionary)) {
       assert.deepEqual(placeholders(translated), placeholders(source), source);
       if (seen.has(source)) assert.equal(translated, seen.get(source), source);

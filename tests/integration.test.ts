@@ -4648,7 +4648,7 @@ test('every registered command and editor menu item has a purchase-scope classif
     ];
     // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
     // Organizing commands are restricted too, and listed only while AI features are on.
-    const organizing = ['ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan'];
+    const organizing = ['ai-ask', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan'];
     assert.deepEqual([...commands.keys()].sort(), [...restricted, ...organizing, 'open-companion', 'open-engine-review', 'engine-wiki-pause', 'export-agent-contract', 'open-tasks', 'toggle-note-immersion'].sort());
     for (const id of organizing) assert.equal(commands.get(id)!.checkCallback!(true), false, id);
     assert.equal(commands.get('engine-wiki-pause')!.checkCallback!(true), false);
@@ -5635,7 +5635,7 @@ test('an external capture writes the same note as a sidebar capture, plus an htt
 test('external capture rejects empty, oversized, disabled, repeated and too-frequent requests without writing', async () => {
   await withWindow(async () => {
     const { plugin, app } = externalCapturePlugin();
-    // Loading prunes stored request ids against the real clock, so a fixed date would age out of the window.
+    // A restart prunes remembered ids against the real clock, so the test runs at the current time, not a fixed date.
     const now = Date.now();
     plugin.settings.externalCapture = false;
     await plugin.captureFromUri({ text: 'Off by default' }, now);

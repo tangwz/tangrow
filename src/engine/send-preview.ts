@@ -21,7 +21,11 @@ export class SendPreviewModal extends Modal {
   private settle: (answer: PreviewAnswer) => void = () => undefined;
   private boxes: CheckBox[] = [];
 
-  constructor(app: App, private readonly preview: ContextPreview, private readonly service: string, private readonly language: Locale) {
+  /**
+   * `history` is set when earlier turns of a conversation go out with this one (docs/AI-WORKSPACE.md 4.1): it names
+   * the notes those answers drew on, so a new connection or scope discloses them too.
+   */
+  constructor(app: App, private readonly preview: ContextPreview, private readonly service: string, private readonly language: Locale, private readonly history?: readonly string[]) {
     super(app);
   }
 
@@ -42,7 +46,10 @@ export class SendPreviewModal extends Modal {
     contentEl.createEl('p', { text: t('Service: {service}', { service: this.service }) });
     contentEl.createEl('p', {
       cls: 'tangrow-muted',
-      text: t('About {tokens} input tokens of note data (limit {available}).', { tokens: preview.estimatedTokens, available: preview.available })
+      // A conversation has no budget of its own (docs/AI-WORKSPACE.md decision 5), so no limit is shown.
+      text: Number.isFinite(preview.available)
+        ? t('About {tokens} input tokens of note data (limit {available}).', { tokens: preview.estimatedTokens, available: preview.available })
+        : t('About {tokens} input tokens of note data.', { tokens: preview.estimatedTokens })
     });
 
     const section = (heading: string, rows: Array<{ text: string; note?: string; warn?: boolean; check?: { path: string; checked: boolean; required: boolean } }>): void => {
@@ -70,6 +77,8 @@ export class SendPreviewModal extends Modal {
     if (preview.notes.some((note) => !note.required) || preview.omitted.length || quoted.length) {
       contentEl.createEl('p', { cls: 'tangrow-muted', text: t('Uncheck notes you do not want to send. The context is selected again without them.') });
     }
+    if (this.history) contentEl.createEl('p', { cls: 'tangrow-muted', text: t('Earlier questions and answers in this conversation are sent too.') });
+    section(t('Earlier answers in this conversation, which draw on'), (this.history ?? []).map((title) => ({ text: title })));
     section(t('Notes sent'), preview.notes.map((note) => ({
       text: note.title,
       // Task-line notes send only some of their task lines (docs/AI-ENGINE.md 8.7–8.10), not a section.

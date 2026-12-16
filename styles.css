@@ -1106,6 +1106,33 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-report-notes { display: flex; flex-wrap: wrap; gap: 2px 6px; min-width: 0; }
 .tangrow-ai-report-notes .tangrow-button { min-height: 24px; padding: 2px 4px; font-size: var(--font-ui-smaller); }
 .tangrow-ai-report-notes .tangrow-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.tangrow-ai-turn { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tangrow-ai-question { align-self: flex-end; max-width: 92%; padding: 6px 10px; border-radius: var(--radius-m); background: var(--background-modifier-hover); font-size: var(--font-ui-small); overflow-wrap: anywhere; white-space: pre-wrap; }
+.tangrow-ai-speaker { display: block; font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); color: var(--text-muted); white-space: normal; }
+.tangrow-ai-turn-sources { font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
+.tangrow-ai-turn > .tangrow-ai-step { font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
+.tangrow-ai-answer { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: var(--font-ui-small); line-height: 1.55; user-select: text; }
+.tangrow-ai-answer-block { min-width: 0; overflow-wrap: anywhere; }
+.tangrow-ai-answer-block > p, .tangrow-ai-answer-block > ul, .tangrow-ai-answer-block > ol, .tangrow-ai-answer-block > pre { margin: 0 0 4px; }
+.tangrow-ai-answer-block > ul, .tangrow-ai-answer-block > ol { padding-inline-start: 20px; }
+.tangrow-ai-answer-block > p { white-space: pre-wrap; }
+.tangrow-ai-answer-block pre { max-width: 100%; overflow-x: auto; padding: 6px 8px; border-radius: var(--radius-s); background: var(--code-background); font-size: var(--font-ui-smaller); }
+.tangrow-ai-answer-table { max-width: 100%; overflow-x: auto; }
+.tangrow-ai-answer-table table { border-collapse: collapse; font-size: var(--font-ui-smaller); }
+.tangrow-ai-answer-table th, .tangrow-ai-answer-table td { padding: 2px 6px; border: 1px solid var(--background-modifier-border); text-align: start; }
+.tangrow-ai-evidence-marks { display: inline-flex; flex-wrap: wrap; gap: 2px; }
+.tangrow-ai-evidence-marks .tangrow-ai-evidence-mark { min-height: 22px; padding: 0 2px; color: var(--text-accent); font-size: var(--font-ui-smaller); }
+.tangrow-ai-evidence { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding: 6px 8px; border-inline-start: 2px solid var(--background-modifier-border-focus); }
+.tangrow-ai-evidence-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tangrow-ai-evidence-where { font-size: var(--font-ui-smaller); color: var(--text-muted); overflow-wrap: anywhere; }
+.tangrow-ai-evidence-quote { font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
+.tangrow-ai-evidence-item .tangrow-ai-evidence-open { align-self: flex-start; min-height: 24px; padding: 2px 4px; font-size: var(--font-ui-smaller); }
+.tangrow-ai-divider { display: flex; align-items: center; gap: 8px; font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.tangrow-ai-divider::before, .tangrow-ai-divider::after { content: ""; flex: 1 1 auto; border-top: 1px solid var(--background-modifier-border); }
+.tangrow-ai-scope:empty { display: none; }
+.tangrow-ai-scope { font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
+.tangrow-ai-chips .tangrow-ai-chip-suggestion, .tangrow-ai-chips .tangrow-ai-add-source { min-height: 22px; padding: 1px 6px; font-size: var(--font-ui-smaller); max-width: 100%; }
+.tangrow-ai-chips .tangrow-ai-chip-suggestion > span:not(.tangrow-icon) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tangrow-ai-composer {
   /* Sticky stops at the sidebar's bottom padding; the shadow fills that strip so the feed does not show under it. */
   box-shadow: 0 max(var(--safe-area-inset-bottom, 0px), calc(16px + var(--status-bar-scroll-padding, var(--tangrow-status-bar-height, 0px)))) 0 0 var(--background-primary);
@@ -1117,7 +1144,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .tangrow-ai-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 1px 2px 1px 8px; border-radius: 999px; font-size: var(--font-ui-smaller); color: var(--text-normal); background: var(--background-modifier-hover); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tangrow-ai-chip .tangrow-ai-chip-remove { min-height: 20px; padding: 0 4px; }
-.tangrow-ai-chip .tangrow-ai-chip-remove > span { display: none; }
+.tangrow-ai-chip .tangrow-ai-chip-remove > span:not(.tangrow-icon) { display: none; }
 .tangrow-ai-menu { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; padding-bottom: 6px; border-bottom: 1px solid var(--background-modifier-border); }
 .tangrow-ai-menu[hidden] { display: none; }
 .tangrow-ai-menu .tangrow-ai-menu-item { justify-content: flex-start; min-height: 26px; padding: 3px 6px; font-size: var(--font-ui-smaller); text-align: start; white-space: normal; }
