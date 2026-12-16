@@ -32,6 +32,7 @@ interface TestPlugin extends MockPlugin {
   providerFactory: (config: ProviderConfig) => Provider;
   setModelWindow(connection: string, model: string, tokens: number | null): Promise<void>;
   askChat(request: import('../src/engine/chat').ChatTurnRequest): Promise<import('../src/engine/chat').ChatTurnOutcome>;
+  chatSourceTokens(sources: readonly import('../src/engine/chat').ChatSource[], fresh?: boolean): Promise<number | null>;
   setAiKey(value: string, id?: ProviderPresetId): Promise<void>;
   hasAiKey(id?: ProviderPresetId): boolean;
   aiKeyProtected(id?: ProviderPresetId): boolean;
@@ -3702,4 +3703,21 @@ test('organizing rechecks the foreground request after its preview, so a convers
   assert.equal(calls, 1, 'only the conversation turn reached the provider');
   gate.release!();
   await chat;
+});
+
+test('the check before sending counts a source as it is in the editor, unsaved edits included, not a cached count', async () => {
+  const { plugin, app } = await loaded();
+  const note = app.vault.seedFile('Notes/Long.md', '# Long\n\n' + 'word '.repeat(2_000) + '\n');
+  const sources = [{ path: note.path, name: 'Long' }];
+  const saved = await plugin.chatSourceTokens(sources);
+  assert.ok(saved !== null && saved > 1_000);
+  // The note is shortened in the editor but not saved: its saved version (mtime) is unchanged.
+  const view = new harness.MarkdownView();
+  view.file = note;
+  view.editor.setValue('# Long\n\nShort now.\n');
+  app.workspace.rootLeaves.push({ view });
+  assert.equal(await plugin.chatSourceTokens(sources), saved, 'the ring may show the cached count');
+  const fresh = await plugin.chatSourceTokens(sources, true);
+  assert.ok(fresh !== null && fresh < saved / 10, `the check reads the editor again (${fresh} < ${saved})`);
+  assert.equal(await plugin.chatSourceTokens(sources), fresh, 'and the ring follows it');
 });

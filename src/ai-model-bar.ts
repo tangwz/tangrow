@@ -253,7 +253,7 @@ export class ModelBar {
   /** The same estimate after reading the sources now, for the check before sending. */
   async check(): Promise<ContextUsage | null> {
     const session = this.deps.session();
-    const tokens = await this.deps.host.chatSourceTokens(session.sources);
+    const tokens = await this.deps.host.chatSourceTokens(session.sources, true);
     this.sources = { key: this.sourceKey(session), tokens, pending: false };
     return this.usage();
   }
