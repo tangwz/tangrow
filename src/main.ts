@@ -566,6 +566,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
       this.scanExternalProposals(file.path);
       this.chatSessions.renamed(oldPath, file.path);
+      void this.engine.renamed(oldPath, file.path).catch((error: unknown) => { if (this.alive) new Notice(this.error(error)); });
       refresh();
     }));
     this.registerMarkdownPostProcessor((element, context) => {

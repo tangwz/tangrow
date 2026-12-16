@@ -734,6 +734,51 @@ test('a scope over one batch compiles the first 10 and says how many wait; askin
   assert.equal(none.calls, 0);
 });
 
+test('a new Wiki page renamed after applying (F2, links elsewhere updated by Obsidian) is still undone: a rename is not an edit', async () => {
+  const fixture = wikiFixture();
+  fixture.addMaterial(A);
+  const provider = scriptedProvider(
+    () => ({ topics: [classifier([A], { newTitle: '重试策略' })] }),
+    () => compiled([A], '固定间隔')
+  );
+  const result = await fixture.run(provider.provider, { scope: [A] });
+  const changeSetId = await applyAll(fixture.engine, result.proposal);
+  const page = result.proposal!.proposal.changes[0]!.target;
+  const written = fixture.vault.files.get(page)!;
+  // The user renames the page; Obsidian moves the file and rewrites the link in a note that points to it.
+  const renamed = `${page.slice(0, page.lastIndexOf('/'))}/重试策略（改名）.md`;
+  fixture.vault.files.delete(page);
+  fixture.vault.files.set(renamed, written);
+  fixture.vault.files.set('Notes/Index.md', '[[重试策略（改名）]]\n');
+  await fixture.engine.renamed(page, renamed);
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.deepEqual(undo.skipped, [], 'nothing is reported as edited');
+  assert.equal(undo.undone.length, 1);
+  assert.equal(fixture.vault.exists(renamed), false, 'the renamed page goes to the trash');
+  assert.equal(fixture.vault.files.get('Notes/Index.md'), '[[重试策略（改名）]]\n', 'the user\'s own note is left alone');
+});
+
+test('a page whose folder is renamed after applying is undone where it is now; one edited after the rename is still kept', async () => {
+  const fixture = wikiFixture();
+  fixture.addMaterial(A);
+  const provider = scriptedProvider(
+    () => ({ topics: [classifier([A], { newTitle: '重试策略' })] }),
+    () => compiled([A], '固定间隔')
+  );
+  const result = await fixture.run(provider.provider, { scope: [A] });
+  const changeSetId = await applyAll(fixture.engine, result.proposal);
+  const page = result.proposal!.proposal.changes[0]!.target;
+  const folder = page.slice(0, page.lastIndexOf('/'));
+  const moved = `Archive/Wiki${page.slice(folder.length)}`;
+  fixture.vault.files.set(moved, `${fixture.vault.files.get(page)!}My own line.\n`);
+  fixture.vault.files.delete(page);
+  await fixture.engine.renamed(folder, 'Archive/Wiki');
+  assert.equal(fixture.engine.changeSet(changeSetId)!.record.changes[0]!.target, moved);
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.equal(undo.skipped.length, 1, 'an edit is still protected');
+  assert.ok(fixture.vault.exists(moved));
+});
+
 test('a chosen material the user leaves out of the preview takes the answer hint with it', async () => {
   const fixture = wikiFixture();
   for (const path of [A, B]) fixture.addMaterial(path);

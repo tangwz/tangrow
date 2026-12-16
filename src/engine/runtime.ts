@@ -149,6 +149,30 @@ export class EngineRuntime {
     });
   }
 
+  /**
+   * A note or folder moved (an F2 rename, say): the change sets follow it, so undo and recovery find what they wrote
+   * where it is now. A rename is not an edit; undo still checks the content itself. Queued behind any apply or undo
+   * in progress, which would otherwise save its own copy of the record over this one.
+   */
+  renamed(oldPath: string, newPath: string): Promise<void> {
+    return this.exclusive(async () => {
+      const move = (path: string): string => path === oldPath ? newPath : path.startsWith(`${oldPath}/`) ? `${newPath}${path.slice(oldPath.length)}` : path;
+      const moveKeys = <T>(map: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(map).map(([path, value]) => [move(path), value]));
+      let changed = false;
+      for (const entry of this.runs.changeSets) {
+        const record = entry.record;
+        const paths = [...record.changes.map((change) => change.target), ...Object.keys(record.chain), ...Object.keys(record.sources), ...record.broken];
+        if (!paths.some((path) => move(path) !== path)) continue;
+        changed = true;
+        record.changes = record.changes.map((change) => ({ ...change, target: move(change.target) }));
+        record.chain = moveKeys(record.chain);
+        record.sources = moveKeys(record.sources);
+        record.broken = record.broken.map(move);
+      }
+      if (changed) await this.deps.persist();
+    });
+  }
+
   /** Called by the executor before and after every write. */
   async saveRecord(record: ChangeSetRecord): Promise<void> {
     const entry = this.runs.changeSets.find((item) => item.record.id === record.id);
