@@ -9,6 +9,7 @@ import type { StoredChangeSet, StoredProposal } from '../src/engine/runs';
 import type { ApplySummary } from '../src/engine/apply';
 import type { UsageTotals } from '../src/engine/usage';
 import { formatManagedBlock } from '../src/engine/managed-block';
+import { reviewItems, toggleSelection } from '../src/engine/review-model';
 
 interface Options { cls?: string; text?: string; attr?: Record<string, string> }
 
@@ -240,6 +241,39 @@ test('checking only "mark processed" shows the task and receipts it writes with 
   root.querySelectorAll('button').find((button) => button.dataset.tangrowAction === 'engine-apply')!.dispatchEvent(new Event('click'));
   await settle();
   assert.deepEqual([...applied[0]!].sort(), ['processed-1', 'task-1'], 'exactly the items counted are applied');
+});
+
+test('unchecking the task in the conversation redraws an open review: "mark processed" goes with it and the count follows', async () => {
+  const stored = proposal();
+  stored.proposal.taskId = 'para-file';
+  const capture = 'Notes/A.md';
+  const common = { reason: '', sources: [capture] };
+  stored.proposal.changes = [
+    { ...common, id: 'task-1', kind: 'add-task', target: 'Tasks.md', text: 'Buy seeds', confidence: 'high' },
+    { ...common, id: 'processed-1', kind: 'mark-processed', target: capture, at: '2026-12-09T00:00:00Z', confidence: 'high' }
+  ] as StoredProposal['proposal']['changes'];
+  stored.hints = { 'processed-1': { needs: ['task-1'] } };
+  const { view, root, engine, notify, applied } = setup(true, stored);
+  await view.onOpen();
+  await settle();
+  const box = (id: string) => root.querySelectorAll('input.tangrow-engine-check').find((input) => input.dataset.changeId === id)!;
+  assert.deepEqual(['task-1', 'processed-1'].map((id) => box(id).checked), [true, true]);
+  assert.match(root.text, /Writes 2 items/u);
+  // The conversation's run block unchecks the task, the way it does (src/ai-panel.ts): linked items go with it.
+  const items = reviewItems({ proposal: stored.proposal, sources: stored.sources, hints: stored.hints });
+  engine.check(stored.proposal.id, toggleSelection(items, new Set(['task-1', 'processed-1']), 'task-1', false));
+  notify();
+  assert.deepEqual(['task-1', 'processed-1'].map((id) => box(id).checked), [false, false], 'the open review shows the shared checks');
+  assert.match(root.text, /Writes 0 items/u);
+  // Checking the marker again there brings the task back; the review and what it applies agree.
+  engine.check(stored.proposal.id, toggleSelection(items, new Set(), 'processed-1', true));
+  notify();
+  assert.deepEqual(['task-1', 'processed-1'].map((id) => box(id).checked), [true, true]);
+  assert.match(root.text, /Also writes: Add task · Tasks/u);
+  assert.match(root.text, /Writes 2 items/u);
+  root.querySelectorAll('button').find((button) => button.dataset.tangrowAction === 'engine-apply')!.dispatchEvent(new Event('click'));
+  await settle();
+  assert.deepEqual([...applied[0]!].sort(), ['processed-1', 'task-1']);
 });
 
 test('wiki review refreshes the diff after a manual edit and protects the edited block', async () => {

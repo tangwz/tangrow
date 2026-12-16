@@ -293,8 +293,10 @@ export class TangrowEngineReview extends ItemView {
 
   private signature(): string {
     const engine = this.host.engine;
+    // Nothing checked is not the same as never checked (the defaults show): both must redraw when they change.
+    const checks = (id: string): string[] | null => { const saved = engine.checkedItems(id); return saved ? [...saved].sort() : null; };
     // The checks are shared with the conversation and other windows: a change there redraws the boxes here.
-    return JSON.stringify([engine.proposals().map((entry) => [entry.proposal, entry.usage, [...engine.checkedItems(entry.proposal.id) ?? []].sort()]), engine.changeSets().map((entry) => entry.record),
+    return JSON.stringify([engine.proposals().map((entry) => [entry.proposal, entry.usage, checks(entry.proposal.id)]), engine.changeSets().map((entry) => entry.record),
       engine.usage(), engine.working, this.host.access.canUse(), this.host.settings.language]);
   }
 
