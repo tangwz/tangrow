@@ -394,6 +394,13 @@ test('distill-cards: source in full plus derived and keyword-similar cards by ex
   assert.equal(section.plan.sources[0]?.revision, revisionOf({ split }, files.files.get('Notes/plain.md')!));
   await assert.rejects(distillCardsContext({ taskVersion: 2, path: 'Cards/私密操作标识.md', cardFolder: 'Cards' }, deps(files, index)),
     (error: unknown) => error instanceof ContextError && error.code === 'source-excluded');
+
+  // A passage chosen earlier must still be in the note; once corrected or removed, nothing is sent.
+  const kept = await distillCardsContext({ taskVersion: 2, path: 'Notes/plain.md', section: '重试', focus: '稳定的操作标识', cardFolder: 'Cards' }, deps(files, index));
+  assert.equal(kept.notes[0]?.text, '## 重试\n\n稳定的操作标识。');
+  files.files.set('Notes/plain.md', '# Plain\n\nIntro.\n\n## 重试\n\n改过的说法。\n\n## Other\n\nUnrelated.');
+  await assert.rejects(distillCardsContext({ taskVersion: 2, path: 'Notes/plain.md', section: '重试', focus: '稳定的操作标识', cardFolder: 'Cards' }, deps(files, index)),
+    (error: unknown) => error instanceof ContextError && error.code === 'section-missing');
 });
 
 test('para-file: inbox items, destination catalogue, and registered targets without content', async () => {

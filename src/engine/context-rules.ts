@@ -1,7 +1,7 @@
 // Context rules for the organizing tasks (docs/AI-ENGINE.md section 8). Context selection only:
 // prompts, schemas and output mapping live with the task definitions.
 
-import { exclusionReason, folderExclusion, optedOut, selectContext, sectionText, type ContextDeps, type ContextSelection, type DataBlock, type LoadedNote, type NoteRequest, type TargetRequest } from './context';
+import { ContextError, exclusionReason, folderExclusion, optedOut, selectContext, sectionText, type ContextDeps, type ContextSelection, type DataBlock, type LoadedNote, type NoteRequest, type TargetRequest } from './context';
 import { looksLikeInstructions } from './injection';
 import { TASK_TOKENS } from '../task-display';
 import type { ChangeKind } from './types';
@@ -62,6 +62,10 @@ export async function distillCardsContext(input: DistillCardsInput, deps: Contex
   if (deps.index.ready && allowed(path)) {
     const loaded = await deps.loader.load(path);
     if (loaded.content !== null) {
+      // A passage chosen earlier (a selection, or the one a conversation turn sent) must still be in the note, or the
+      // cards would cite text the note no longer has. Checked again by the select after the send preview.
+      const passage = input.focus?.trim();
+      if (passage && !loaded.body.includes(passage)) throw new ContextError('section-missing', { path });
       sourceFields = loaded.fields;
       const derived = deps.index.derivedFrom(path, { kind: 'card', filter: (snapshot) => allowed(snapshot.path) });
       derived.forEach((card, rank) => notes.push({ path: card, role: 'derived-card', priority: 60 - rank * 0.01, send: 'excerpt', excerptChars }));

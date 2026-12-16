@@ -103,6 +103,9 @@ test('acceptance 11: declining the wider scope sends nothing and the conversatio
   // Every note the conversation sent goes along for the live exclusion check before the hint is sent.
   assert.deepEqual([...organized[0]!.options.hintPaths!()].sort(), [A, B, D, TOPIC].sort());
   assert.deepEqual(asked, [turn.id, turn.id]);
+  // A chosen material that moves is followed, so a retry from the run block still finds it.
+  session.rename(B, 'Resources/改名后.md');
+  assert.deepEqual(agreed?.scope, [A, 'Resources/改名后.md']);
   // The run block keeps where it came from, but never the answer text or note bodies.
   const stored = JSON.stringify(session.runs.map(({ controller: _c, ...run }) => run));
   assert.doesNotMatch(stored, /随机退避降低了峰值/u);

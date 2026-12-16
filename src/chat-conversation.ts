@@ -76,6 +76,8 @@ export class Conversation {
       if (run.path !== null) run.path = moved(run.path);
       if (run.capture !== undefined) run.capture = moved(run.capture);
       if (run.sent) run.sent = run.sent.map(moved);
+      if (run.scope) run.scope = run.scope.map(moved);
+      if (run.excluded) run.excluded = run.excluded.map((entry) => ({ ...entry, path: moved(entry.path) }));
       // The saved result opens and links its notes where they are now.
       if (run.result) {
         for (const change of run.result.changes) change.target = moved(change.target);
