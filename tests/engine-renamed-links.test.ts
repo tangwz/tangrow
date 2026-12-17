@@ -150,6 +150,19 @@ test('only links a rename could have changed are read back, all written the same
   assert.ok(check('See [[Cards/Backoff rules]].\n', ['absolute']));
   assert.ok(check('See [[Cards/Backoff rules]].\n', ['shortest', 'absolute']));
   assert.ok(check('See [[Cards/Backoff rules]].\n'));
+  // Renames made with different formats each wrote the links to their own note in theirs.
+  const two = { 'Cards/A2.md': 'Cards/A.md', 'Cards/B2.md': 'Cards/B.md' };
+  const own2 = (link: string) => ({ A2: 'Cards/A2.md', B2: 'Cards/B2.md', 'Cards/A2': 'Cards/A2.md', '../Cards/B2': 'Cards/B2.md' })[link] ?? null;
+  const mixed = (formats: LinkFormat[]) => onlyRenamedLinksDiffer(
+    { ...host, resolveLink: own2 }, '[[Cards/A2]] [[../Cards/B2]]\n', 'Notes/Retry.md', two, revisionOf(host, '[[Cards/A]] [[Cards/B]]\n')!, formats
+  );
+  assert.ok(mixed(['absolute', 'relative']));
+  assert.equal(mixed(['absolute']), false);
+  // But one rename wrote both links to its note one way.
+  const same = (link: string) => (['A2', 'Cards/A2', '../Cards/A2'].includes(link) ? 'Cards/A2.md' : null);
+  assert.equal(onlyRenamedLinksDiffer(
+    { ...host, resolveLink: same }, '[[Cards/A2]] [[../Cards/A2]]\n', 'Notes/Retry.md', two, revisionOf(host, '[[Cards/A]] [[Cards/A]]\n')!, ['absolute', 'relative']
+  ), false);
   // Obsidian leaves `.md` out of a wikilink and keeps it in a Markdown link.
   assert.equal(untouched('See [[Backoff plan]].\n', 'See [[Backoff rules.md]].\n', 'Cards/Retry.md', renamed), false);
   assert.equal(untouched('[details](Backoff%20plan.md)\n', '[details](Backoff%20rules)\n', 'Cards/Retry.md', renamed), false);
@@ -171,6 +184,10 @@ test('links Obsidian does not index are never read back: code, comments, and pro
     // A fence in a quote, or indented four, inside a block does not close it.
     ['```\n> ```\n[[Backoff plan]]\n```\n', '```\n> ```\n[[Backoff rules]]\n```\n'],
     ['```\n    ```\n[[Backoff plan]]\n```\n', '```\n    ```\n[[Backoff rules]]\n```\n'],
+    // A backtick escaped opens no code, so the code after it is still code.
+    ['See \\` and `[[Backoff plan]]`.\n', 'See \\` and `[[Backoff rules]]`.\n'],
+    // A fence in a quote in a list item.
+    ['- > ~~~\n  > [[Backoff plan]]\n  > ~~~\n', '- > ~~~\n  > [[Backoff rules]]\n  > ~~~\n'],
     // An escaped opening bracket is plain text.
     ['\\[details](Backoff%20plan.md)\n', '\\[details](Backoff%20rules.md)\n'],
     ['\\[[Backoff plan]]\n', '\\[[Backoff rules]]\n'],

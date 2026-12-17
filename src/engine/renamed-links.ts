@@ -17,8 +17,8 @@ const MARKDOWN_LINK = /(!?)\[([^[\]\r\n]*)\]\((\s*)(<[^<>\r\n]*>|(?:[^\s()<>]|\(
 /** A property Obsidian updates holds one link and nothing else (and no embed). */
 const PROPERTY_WIKILINK = /^\[\[[^[\]\r\n]+\]\]$/u;
 const PROPERTY_MARKDOWN_LINK = new RegExp(`^${MARKDOWN_LINK.source}$`, 'u');
-/** Where links are not indexed, so Obsidian never updates them: inline code, HTML comments and Obsidian comments. */
-const HIDDEN = /(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)|<!--[\s\S]*?(?:-->|$)|%%[\s\S]*?(?:%%|$)/gu;
+/** Quote markers and list markers at the start of a line, in any nesting: the containers a block sits in. */
+const CONTAINERS = /^(?:[ \t]*>|[ \t]*(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*/u;
 
 // Path helpers with the same results as Obsidian's own, which shape the rewritten links.
 function basename(path: string): string { return path.slice(path.lastIndexOf('/') + 1); }
@@ -107,9 +107,10 @@ function writtenShapes(original: string, writtenAt: string, markdown: boolean): 
 const ABSOLUTE = 1;
 const RELATIVE = 2;
 const SHORTEST = 4;
+const ANY_FORMAT = ABSOLUTE | RELATIVE | SHORTEST;
 const FORMAT_BITS: Readonly<Record<LinkFormat, number>> = { absolute: ABSOLUTE, relative: RELATIVE, shortest: SHORTEST };
 
-interface Option { text: string; kind: string; formats: number }
+interface Option { text: string; kind: string; target: string; formats: number }
 
 /** Written spellings a link may have had. `kept`: it may still read as written (a name kept by a folder move). */
 interface Found { options: Option[]; kept: boolean }
@@ -164,7 +165,7 @@ function wikilinkOptions(token: string, renames: Renames): Found {
       const aliases = alias === null ? [null]
         : unique([withoutExtension(basename(before)), alias]).filter((name) => updatedAlias(name, before, path) === alias);
       for (const name of aliases) {
-        found.options.push({ kind, formats, text: `${embed ? '!' : ''}[[${written}${name === null ? '' : `${escaped ? '\\|' : '|'}${name}`}]]` });
+        found.options.push({ kind, target: current, formats, text: `${embed ? '!' : ''}[[${written}${name === null ? '' : `${escaped ? '\\|' : '|'}${name}`}]]` });
       }
     }
   }
@@ -188,7 +189,7 @@ function markdownOptions(match: RegExpMatchArray, renames: Renames): Found {
       const written = `${shape}${subpath}`;
       const destinations = angle ? [`<${written}>`] : unique([encodeDestination(written), encodeURI(written)]);
       const texts = unique([shownName(shape), shownPath(shape), shown]).filter((text) => updatedText(text, shape, path) === shown);
-      for (const text of texts) for (const target of destinations) found.options.push({ kind, formats, text: `${bang}[${text}](${before}${target}${title}${after})` });
+      for (const text of texts) for (const target of destinations) found.options.push({ kind, target: current, formats, text: `${bang}[${text}](${before}${target}${title}${after})` });
     }
   }
   return found;
@@ -207,14 +208,16 @@ function hiddenRanges(body: string): Array<[number, number]> {
   for (const line of body.split(/(?<=\n)/u)) {
     const text = line.replace(/\r?\n$/u, '');
     // Fences count inside quotes and list items too, at any indent: taking too much for code only leaves links alone.
-    const quoted = /^(?:[ \t]*>)*/u.exec(text)![0];
-    const quotes = quoted.split('>').length - 1;
-    const item = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/u.exec(text.slice(quoted.length))?.[0] ?? '';
-    const match = /^(\s*)(`{3,}|~{3,})(.*)$/u.exec(text.slice(quoted.length + item.length));
-    const column = item.length + (match?.[1]!.length ?? 0);
+    const containers = CONTAINERS.exec(text)![0];
+    const quotes = containers.split('>').length - 1;
+    const item = /[-*+]|\d[.)]/u.test(containers);
+    const rest = text.slice(containers.length);
+    const match = /^(\s*)(`{3,}|~{3,})(.*)$/u.exec(rest);
+    const column = containers.length - containers.lastIndexOf('>') - 1 + (match?.[1]!.length ?? 0);
     if (fence) {
       // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block, in the same
-      // quote and indented no more than three past where the block opened: anything else leaves it open.
+      // quote, in no new list item, and indented no more than three past where the block opened: anything else
+      // leaves it open.
       if (match && !item && quotes === fence.quotes && column <= fence.column + 3
         && match[2]![0] === fence.marker[0] && match[2]!.length >= fence.marker.length && !match[3]!.trim()) {
         ranges.push([fence.start, offset + line.length]);
@@ -224,8 +227,9 @@ function hiddenRanges(body: string): Array<[number, number]> {
       fence = { marker: match[2]!, start: offset, quotes, column };
       indented = false;
     } else if (text.trim() && /^(?: {4}|\t)/u.test(text) && (afterBlank || indented)
-      // In a quote, any line indented that far past its `>` counts: taking too much for code only leaves links alone.
-      || /^(?:[ \t]*>)+(?: {4}|\t)/u.test(text)) {
+      // In a quote or list item, any line indented that far past its marker counts: taking too much for code only
+      // leaves links alone.
+      || (containers && /^(?: {4}|\t)/u.test(rest))) {
       ranges.push([offset, offset + line.length]);
       indented = true;
     } else if (text.trim()) indented = false;
@@ -236,32 +240,86 @@ function hiddenRanges(body: string): Array<[number, number]> {
   // Inline code and comments only in the text outside those blocks, so a backtick in a block never pairs with one after it.
   let outside = body;
   for (const [start, end] of ranges) outside = `${outside.slice(0, start)}${body.slice(start, end).replace(/[^\n]/gu, ' ')}${outside.slice(end)}`;
-  for (const match of outside.matchAll(HIDDEN)) ranges.push([match.index, match.index + match[0].length]);
+  return [...ranges, ...inlineHidden(outside)];
+}
+
+/**
+ * Inline code, HTML comments and Obsidian comments in `text`, read left to right as Markdown does: an escaped
+ * backtick opens no code, a run of backticks closes only at a run as long, before a blank line. Comments run to
+ * their end or the end of the text, escaped or not.
+ */
+function backticks(text: string, at: number): number {
+  let end = at;
+  while (text[end] === '`') end++;
+  return end - at;
+}
+
+function inlineHidden(text: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let at = 0;
+  while (at < text.length) {
+    if (text[at] === '\\') { at += text[at + 1] === '\\' || text[at + 1] === '`' ? 2 : 1; continue; }
+    const comment = text.startsWith('<!--', at) ? '-->' : text.startsWith('%%', at) ? '%%' : null;
+    if (comment) {
+      const end = text.indexOf(comment, at + (comment === '%%' ? 2 : 4));
+      const stop = end < 0 ? text.length : end + comment.length;
+      ranges.push([at, stop]);
+      at = stop;
+      continue;
+    }
+    if (text[at] !== '`') { at++; continue; }
+    const run = backticks(text, at);
+    const paragraph = /\n[ \t]*\n/gu;
+    paragraph.lastIndex = at + run;
+    const limit = paragraph.exec(text)?.index ?? text.length;
+    let close = -1;
+    for (let look = at + run; look < limit;) {
+      if (text[look] !== '`') { look++; continue; }
+      const length = backticks(text, look);
+      if (length === run) { close = look; break; }
+      look += length;
+    }
+    if (close < 0) { at += run; continue; }
+    ranges.push([at, close + run]);
+    at = close + run;
+  }
   return ranges;
 }
 
 interface Occurrence {
-  text: string; options: string[]; kinds: Map<string, string>; formats: Map<string, number>;
+  text: string; options: string[]; kinds: Map<string, string>; rewrites: Map<string, { target: string; formats: number }>;
   start?: number; end?: number; field?: Array<string | number>;
 }
 
 function occurrence(text: string, found: Found, place: Pick<Occurrence, 'start' | 'end' | 'field'>): Occurrence {
   const kinds = new Map<string, string>();
-  const formats = new Map<string, number>();
+  const rewrites = new Map<string, { target: string; formats: number }>();
   for (const option of found.options) {
     if (!kinds.has(option.kind)) kinds.set(option.kind, option.text);
-    formats.set(option.text, (formats.get(option.text) ?? 0) | option.formats);
+    rewrites.set(option.text, { target: option.target, formats: (rewrites.get(option.text)?.formats ?? 0) | option.formats });
   }
   // A link to a renamed note was rewritten unless it may still read as written; then the link as it is comes first.
   const options = unique([...(found.kept ? [text] : []), ...found.options.map((option) => option.text)]);
-  return { text, options, kinds, formats, ...place };
+  return { text, options, kinds, rewrites, ...place };
 }
 
-/** Every link read back as rewritten was written in one link format, the one the renames were made with. */
-function consistent(links: readonly Occurrence[], choice: readonly string[]): boolean {
-  let formats = ABSOLUTE | RELATIVE | SHORTEST;
-  for (const [index, link] of links.entries()) if (choice[index] !== link.text) formats &= link.formats.get(choice[index]!) ?? 0;
-  return formats !== 0;
+/**
+ * The links read back as rewritten were written in one link format: those to one note always, as one rename
+ * rewrote them together; all of them when the renames were made with one format, or with formats not recorded.
+ */
+function consistent(links: readonly Occurrence[], choice: readonly string[], oneFormat: boolean): boolean {
+  let all = ANY_FORMAT;
+  const byTarget = new Map<string, number>();
+  for (const [index, link] of links.entries()) {
+    if (choice[index] === link.text) continue;
+    const rewrite = link.rewrites.get(choice[index]!);
+    if (!rewrite) return false;
+    const formats = (byTarget.get(rewrite.target) ?? ANY_FORMAT) & rewrite.formats;
+    all &= rewrite.formats;
+    if (!formats || (oneFormat && !all)) return false;
+    byTarget.set(rewrite.target, formats);
+  }
+  return true;
 }
 
 /**
@@ -313,8 +371,9 @@ export function onlyRenamedLinksDiffer(
   if (!Object.keys(renamedFrom).length) return false;
   const renames: Renames = {
     notePath, writtenAt: renamedFrom[notePath] ?? notePath, renamedFrom, resolve: (path) => host.resolveLink?.(path, notePath) ?? null,
-    formats: formats ? formats.reduce((bits, format) => bits | FORMAT_BITS[format], 0) : ABSOLUTE | RELATIVE | SHORTEST
+    formats: formats ? formats.reduce((bits, format) => bits | FORMAT_BITS[format], 0) : ANY_FORMAT
   };
+  const oneFormat = !formats || new Set(formats).size <= 1;
   // The same parts the revision is computed from (revision.ts): properties and body, or else the raw text.
   let fields: Record<string, unknown> | null = null;
   let body = content;
@@ -358,7 +417,7 @@ export function onlyRenamedLinksDiffer(
   let tried = 0;
   for (const choice of choices(links)) {
     if (tried++ === MAX_CANDIDATES) return false;
-    if (!consistent(links, choice)) continue;
+    if (!consistent(links, choice, oneFormat)) continue;
     const pick = new Map(links.map((link, index) => [link, choice[index]!]));
     let text = '';
     let at = 0;
