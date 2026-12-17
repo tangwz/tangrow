@@ -13,8 +13,8 @@ const host = {
 };
 
 /** Whether undo would take `current` for the untouched `written` text of the note now at `notePath`. */
-function untouched(written: string, current: string, notePath: string, renamedFrom: Record<string, string>): boolean {
-  return onlyRenamedLinksDiffer(host, current, notePath, renamedFrom, revisionOf(host, written)!);
+function untouched(written: string, current: string, notePath: string, renamedFrom: Record<string, string>, resolveLink?: (link: string) => string | null): boolean {
+  return onlyRenamedLinksDiffer({ ...host, ...(resolveLink ? { resolveLink } : {}) }, current, notePath, renamedFrom, revisionOf(host, written)!);
 }
 
 const PLAN = 'Cards/Backoff plan.md';
@@ -55,6 +55,9 @@ test('the same written shape for every link is tried first, so many rewritten li
   const written = `${names.map((name) => `- [[${name}]]`).join('\n')}\n`;
   const current = `${names.map((name) => `- [[Archive/Topics/${name}]]`).join('\n')}\n`;
   assert.ok(untouched(written, current, 'Archive/Topics/甲.md', renamedFrom));
+  // Written half by full path and half by title: every rewritten link must have changed, which keeps the search short.
+  const mixed = `${names.map((name, index) => `- [[${index % 2 ? name : `Resources/Topics/${name}`}]]`).join('\n')}\n`;
+  assert.ok(untouched(mixed, current, 'Archive/Topics/甲.md', renamedFrom));
 });
 
 test('one current link written two ways is read back link by link', () => {
@@ -86,6 +89,16 @@ test('anything besides links rewritten by a rename is still an edit', () => {
   assert.equal(untouched('[Backoff plan](Cards/Backoff%20plan.md)\n', '[Backoff plan](Backoff%20rules.md)\n', 'Cards/Retry.md', renamed), false, 'link text set back by hand');
 });
 
+test('a link that leads to another note now is the user\'s, even when it reads like the renamed one', () => {
+  const renamed = { [RULES]: PLAN };
+  // Absolute links: Obsidian wrote [[Cards/Backoff rules]]; the user pointed it at a note of the same name elsewhere.
+  const elsewhere = (link: string) => (link === 'Backoff rules' ? 'Journal/Backoff rules.md' : link === 'Cards/Backoff rules' ? RULES : null);
+  assert.equal(untouched('See [[Cards/Backoff plan]].\n', 'See [[Backoff rules]].\n', 'Cards/Retry.md', renamed, elsewhere), false);
+  assert.ok(untouched('See [[Cards/Backoff plan]].\n', 'See [[Cards/Backoff rules]].\n', 'Cards/Retry.md', renamed, elsewhere));
+  // The renamed note is already in the trash when this one is checked: nothing to lead to is fine.
+  assert.ok(untouched('See [[Cards/Backoff plan]].\n', 'See [[Backoff rules]].\n', 'Cards/Retry.md', renamed, () => null));
+});
+
 test('links Obsidian does not index are never read back: code, comments, and properties that hold more than a link', () => {
   const renamed = { [RULES]: PLAN };
   // The user updated an example by hand: Obsidian never rewrites code.
@@ -93,7 +106,8 @@ test('links Obsidian does not index are never read back: code, comments, and pro
     ['```md\n[[Backoff plan]]\n```\n', '```md\n[[Backoff rules]]\n```\n'],
     ['Use `[[Backoff plan]]` here.\n', 'Use `[[Backoff rules]]` here.\n'],
     ['<!-- [[Backoff plan]] -->\n', '<!-- [[Backoff rules]] -->\n'],
-    ['%% [[Backoff plan]] %%\n', '%% [[Backoff rules]] %%\n']
+    ['%% [[Backoff plan]] %%\n', '%% [[Backoff rules]] %%\n'],
+    ['Example:\n\n    [[Backoff plan]]\n', 'Example:\n\n    [[Backoff rules]]\n']
   ]) assert.equal(untouched(written!, current!, 'Cards/Retry.md', renamed), false, written);
   // A rewritten link next to an untouched code block is still recognized.
   assert.ok(untouched('```\n[[Backoff plan]]\n```\n[[Backoff plan]]\n', '```\n[[Backoff plan]]\n```\n[[Backoff rules]]\n', 'Cards/Retry.md', renamed));

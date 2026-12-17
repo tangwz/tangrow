@@ -192,4 +192,9 @@ export interface EngineHost {
   split(content: string): { fields: Record<string, unknown> | null; body: string };
   serialize(fields: Record<string, unknown>, body: string): string;
   saveRecord(record: ChangeSetRecord): Promise<void>;
+  /**
+   * The note a link from `from` leads to now, or null. Undo uses it, when the host offers it, to make sure a link
+   * it reads back after a rename still leads to the renamed note.
+   */
+  resolveLink?(linkpath: string, from: string): string | null;
 }

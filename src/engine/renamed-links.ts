@@ -54,15 +54,22 @@ function splitSubpath(link: string): { path: string; subpath: string } {
 }
 function unique<T>(values: readonly T[]): T[] { return [...new Set(values)]; }
 
+type Resolve = (path: string) => string | null;
+
+interface Renames { notePath: string; writtenAt: string; renamedFrom: Readonly<Record<string, string>>; resolve: Resolve }
+
 /**
- * Where each renamed note was, for a link path in the note at `notePath` that Obsidian could have written for
- * it after a rename: by full path, by name, or relative, with or without `.md`.
+ * Where each renamed note was, for a link path in the note that Obsidian could have written for it after a rename:
+ * by full path, by name, or relative, with or without `.md`. A link that leads to another note now is the user's.
  */
-function originalsOf(path: string, notePath: string, renamedFrom: Readonly<Record<string, string>>): string[] {
+function originalsOf(path: string, { notePath, renamedFrom, resolve }: Renames): string[] {
   const found: string[] = [];
   for (const [current, original] of Object.entries(renamedFrom)) {
     const shapes = [current, withoutMd(current), basename(current), withoutMd(basename(current)), relative(current, notePath), relative(withoutMd(current), notePath)];
-    if (shapes.includes(path)) found.push(original);
+    if (!shapes.includes(path)) continue;
+    // Nothing found is fine: this undo may have trashed the renamed note already.
+    const leads = resolve(path);
+    if (leads === null || leads === current) found.push(original);
   }
   return found;
 }
@@ -99,7 +106,7 @@ function updatedText(text: string, writtenPath: string, newPath: string): string
   return shown.includes('/') && shown === shownPath(writtenPath) ? shownPath(newPath) : text;
 }
 
-function wikilinkOptions(token: string, notePath: string, writtenAt: string, renamedFrom: Readonly<Record<string, string>>): Option[] {
+function wikilinkOptions(token: string, renames: Renames): Option[] {
   const embed = token.startsWith('!');
   const inner = token.slice(embed ? 3 : 2, -2);
   const bar = inner.indexOf('|');
@@ -108,8 +115,8 @@ function wikilinkOptions(token: string, notePath: string, writtenAt: string, ren
   const alias = bar < 0 ? null : inner.slice(bar + 1);
   const { path, subpath } = splitSubpath(link.trim());
   const options: Option[] = [];
-  for (const original of originalsOf(path, notePath, renamedFrom)) {
-    for (const { kind, shape } of writtenShapes(original, writtenAt, false)) {
+  for (const original of originalsOf(path, renames)) {
+    for (const { kind, shape } of writtenShapes(original, renames.writtenAt, false)) {
       const written = `${shape}${subpath}`;
       // What Obsidian compares the alias with: the text before `|`, the escaping backslash of a table cell included.
       const before = `${written}${escaped ? '\\' : ''}`;
@@ -123,13 +130,13 @@ function wikilinkOptions(token: string, notePath: string, writtenAt: string, ren
   return options;
 }
 
-function markdownOptions(match: RegExpMatchArray, notePath: string, writtenAt: string, renamedFrom: Readonly<Record<string, string>>): Option[] {
+function markdownOptions(match: RegExpMatchArray, renames: Renames): Option[] {
   const [, bang = '', shown = '', before = '', destination = '', title = '', after = ''] = match;
   const angle = destination.startsWith('<');
   const { path, subpath } = splitSubpath(decode(angle ? destination.slice(1, -1) : destination));
   const options: Option[] = [];
-  for (const original of originalsOf(path, notePath, renamedFrom)) {
-    for (const { kind, shape } of writtenShapes(original, writtenAt, true)) {
+  for (const original of originalsOf(path, renames)) {
+    for (const { kind, shape } of writtenShapes(original, renames.writtenAt, true)) {
       const written = `${shape}${subpath}`;
       const destinations = angle ? [`<${written}>`] : unique([encodeDestination(written), encodeURI(written)]);
       const texts = unique([shownName(shape), shownPath(shape), shown]).filter((text) => updatedText(text, shape, path) === shown);
@@ -139,20 +146,33 @@ function markdownOptions(match: RegExpMatchArray, notePath: string, writtenAt: s
   return options;
 }
 
-/** Spans of `body` where links are not indexed: fenced code blocks, inline code and comments. */
+/**
+ * Spans of `body` where links are not indexed: fenced and indented code blocks, inline code and comments. Lines
+ * indented after a blank line count as code even inside a list, which only ever leaves a link as it is.
+ */
 function hiddenRanges(body: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   let offset = 0;
   let fence: { marker: string; start: number } | null = null;
+  let afterBlank = true;
+  let indented = false;
   for (const line of body.split(/(?<=\n)/u)) {
-    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line.replace(/\r?\n$/u, ''));
+    const text = line.replace(/\r?\n$/u, '');
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(text);
     if (fence) {
       // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block.
       if (match && match[1]![0] === fence.marker[0] && match[1]!.length >= fence.marker.length && !match[2]!.trim()) {
         ranges.push([fence.start, offset + line.length]);
         fence = null;
       }
-    } else if (match && (match[1]![0] !== '`' || !match[2]!.includes('`'))) fence = { marker: match[1]!, start: offset };
+    } else if (match && (match[1]![0] !== '`' || !match[2]!.includes('`'))) {
+      fence = { marker: match[1]!, start: offset };
+      indented = false;
+    } else if (text.trim() && /^(?: {4}|\t)/u.test(text) && (afterBlank || indented)) {
+      ranges.push([offset, offset + line.length]);
+      indented = true;
+    } else if (text.trim()) indented = false;
+    afterBlank = !text.trim();
     offset += line.length;
   }
   if (fence) ranges.push([fence.start, body.length]);
@@ -168,8 +188,10 @@ interface Occurrence { text: string; options: string[]; kinds: Map<string, strin
 function occurrence(text: string, found: readonly Option[], place: Pick<Occurrence, 'start' | 'end' | 'field'>): Occurrence {
   const kinds = new Map<string, string>();
   for (const option of found) if (!kinds.has(option.kind)) kinds.set(option.kind, option.text);
-  // The link as it is now comes first: a link to a renamed note may still read as written (a name kept by a folder move).
-  return { text, options: unique([text, ...found.map((option) => option.text)]), kinds, ...place };
+  // A link to a renamed note was rewritten unless it is also how it may have been written (a name kept by a folder
+  // move); then the link as it is comes first.
+  const kept = !found.length || found.some((option) => option.text === text);
+  return { text, options: unique([...(kept ? [text] : []), ...found.map((option) => option.text)]), kinds, ...place };
 }
 
 /**
@@ -178,7 +200,7 @@ function occurrence(text: string, found: readonly Option[], place: Pick<Occurren
  * same current text written two ways. Combinations closer to the current text come first.
  */
 function* choices(links: readonly Occurrence[]): Generator<string[]> {
-  for (const kind of unique(links.flatMap((link) => [...link.kinds.keys()]))) yield links.map((link) => link.kinds.get(kind) ?? link.text);
+  for (const kind of unique(links.flatMap((link) => [...link.kinds.keys()]))) yield links.map((link) => link.kinds.get(kind) ?? link.options[0]!);
   const texts = unique(links.map((link) => link.text));
   const groups = texts.map((text) => links.find((link) => link.text === text)!.options);
   for (const choice of combinations(groups.map((options) => options.length))) {
@@ -189,7 +211,7 @@ function* choices(links: readonly Occurrence[]): Generator<string[]> {
   for (const choice of combinations(links.map((link) => link.options.length))) yield links.map((link, index) => link.options[choice[index]!]!);
 }
 
-/** Option indexes, fewest steps away from the current text (index 0 everywhere) first; the current text itself is left out. */
+/** Option indexes, fewest steps away from the likeliest choice (index 0 everywhere) first. */
 function* combinations(sizes: readonly number[]): Generator<number[]> {
   const room = sizes.map((size) => size - 1);
   // Steps the groups from `index` on can still take.
@@ -200,7 +222,7 @@ function* combinations(sizes: readonly number[]): Generator<number[]> {
       yield* spread(index + 1, steps - step, [...prefix, step]);
     }
   }
-  for (let steps = 1; steps <= (left[0] ?? 0); steps++) yield* spread(0, steps, []);
+  for (let steps = 0; steps <= (left[0] ?? 0); steps++) yield* spread(0, steps, []);
 }
 
 function setAt(value: unknown, path: ReadonlyArray<string | number>, next: string): void {
@@ -215,10 +237,12 @@ function setAt(value: unknown, path: ReadonlyArray<string | number>, next: strin
  * to where they were.
  */
 export function onlyRenamedLinksDiffer(
-  host: Pick<EngineHost, 'split'>, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>, after: string
+  host: Pick<EngineHost, 'split' | 'resolveLink'>, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>, after: string
 ): boolean {
   if (!Object.keys(renamedFrom).length) return false;
-  const writtenAt = renamedFrom[notePath] ?? notePath;
+  const renames: Renames = {
+    notePath, writtenAt: renamedFrom[notePath] ?? notePath, renamedFrom, resolve: (path) => host.resolveLink?.(path, notePath) ?? null
+  };
   // The same parts the revision is computed from (revision.ts): properties and body, or else the raw text.
   let fields: Record<string, unknown> | null = null;
   let body = content;
@@ -232,11 +256,11 @@ export function onlyRenamedLinksDiffer(
   const visible = (index: number): boolean => !hidden.some(([start, end]) => index >= start && index < end);
   for (const match of body.matchAll(WIKILINK)) {
     if (!visible(match.index)) continue;
-    found.push(occurrence(match[0], wikilinkOptions(match[0], notePath, writtenAt, renamedFrom), { start: match.index, end: match.index + match[0].length }));
+    found.push(occurrence(match[0], wikilinkOptions(match[0], renames), { start: match.index, end: match.index + match[0].length }));
   }
   for (const match of body.matchAll(MARKDOWN_LINK)) {
     if (!visible(match.index)) continue;
-    found.push(occurrence(match[0], markdownOptions(match, notePath, writtenAt, renamedFrom), { start: match.index, end: match.index + match[0].length }));
+    found.push(occurrence(match[0], markdownOptions(match, renames), { start: match.index, end: match.index + match[0].length }));
   }
   found.sort((left, right) => left.start! - right.start!);
   const inBody: Occurrence[] = [];
@@ -245,14 +269,14 @@ export function onlyRenamedLinksDiffer(
   const walk = (value: unknown, path: Array<string | number>): void => {
     if (typeof value === 'string') {
       const markdown = PROPERTY_MARKDOWN_LINK.exec(value);
-      if (PROPERTY_WIKILINK.test(value)) inFields.push(occurrence(value, wikilinkOptions(value, notePath, writtenAt, renamedFrom), { field: path }));
-      else if (markdown && !markdown[1]) inFields.push(occurrence(value, markdownOptions(markdown, notePath, writtenAt, renamedFrom), { field: path }));
+      if (PROPERTY_WIKILINK.test(value)) inFields.push(occurrence(value, wikilinkOptions(value, renames), { field: path }));
+      else if (markdown && !markdown[1]) inFields.push(occurrence(value, markdownOptions(markdown, renames), { field: path }));
     } else if (Array.isArray(value)) value.forEach((item, index) => walk(item, [...path, index]));
     else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) walk(item, [...path, key]);
   };
   walk(fields, []);
 
-  const links = [...inBody, ...inFields].filter((link) => link.options.length > 1);
+  const links = [...inBody, ...inFields].filter((link) => link.options.some((option) => option !== link.text));
   if (!links.length) return false;
   let tried = 0;
   for (const choice of choices(links)) {
