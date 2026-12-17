@@ -128,6 +128,16 @@ test('only links a rename could have changed are read back, all written the same
   const both = '[[Backoff plan]] and [details](Backoff%20plan.md)\n';
   assert.ok(untouched(both, '[[Backoff rules]] and [details](Backoff%20rules.md)\n', 'Cards/Retry.md', renamed));
   assert.equal(untouched(both, '[[Backoff rules]] and [details](Cards/Backoff%20rules.md)\n', 'Cards/Retry.md', renamed), false);
+  // And links to different notes in the same format: under the shortest format, a note whose name is its own
+  // gets its name, so one spelled out in full beside one shortened was changed by hand.
+  const folder = { 'Archive/A.md': 'Cards/A.md', 'Archive/B.md': 'Cards/B.md' };
+  const own = (link: string) => ({ A: 'Archive/A.md', B: 'Archive/B.md', 'Archive/A': 'Archive/A.md', 'Archive/B': 'Archive/B.md' })[link] ?? null;
+  assert.ok(untouched('[[Cards/A]] [[Cards/B]]\n', '[[A]] [[B]]\n', 'Notes/Retry.md', folder, own));
+  assert.ok(untouched('[[Cards/A]] [[Cards/B]]\n', '[[Archive/A]] [[Archive/B]]\n', 'Notes/Retry.md', folder, own));
+  assert.equal(untouched('[[Cards/A]] [[Cards/B]]\n', '[[Archive/A]] [[B]]\n', 'Notes/Retry.md', folder, own), false);
+  // A name another note shares is written in full under the shortest format too.
+  const shared = (link: string) => (link === 'A' ? 'Other/A.md' : own(link));
+  assert.ok(untouched('[[Cards/A]] [[Cards/B]]\n', '[[Archive/A]] [[B]]\n', 'Notes/Retry.md', folder, shared));
   // Obsidian leaves `.md` out of a wikilink and keeps it in a Markdown link.
   assert.equal(untouched('See [[Backoff plan]].\n', 'See [[Backoff rules.md]].\n', 'Cards/Retry.md', renamed), false);
   assert.equal(untouched('[details](Backoff%20plan.md)\n', '[details](Backoff%20rules)\n', 'Cards/Retry.md', renamed), false);
@@ -144,6 +154,8 @@ test('links Obsidian does not index are never read back: code, comments, and pro
     ['Example:\n\n    [[Backoff plan]]\n', 'Example:\n\n    [[Backoff rules]]\n'],
     ['> ~~~\n> [[Backoff plan]]\n> ~~~\n', '> ~~~\n> [[Backoff rules]]\n> ~~~\n'],
     ['- ```\n  [[Backoff plan]]\n  ```\n', '- ```\n  [[Backoff rules]]\n  ```\n'],
+    ['> Example:\n>\n>     [[Backoff plan]]\n', '> Example:\n>\n>     [[Backoff rules]]\n'],
+    ['Text\n>     [[Backoff plan]]\n', 'Text\n>     [[Backoff rules]]\n'],
     // An escaped opening bracket is plain text.
     ['\\[details](Backoff%20plan.md)\n', '\\[details](Backoff%20rules.md)\n'],
     ['\\[[Backoff plan]]\n', '\\[[Backoff rules]]\n'],
