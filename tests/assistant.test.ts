@@ -1888,9 +1888,14 @@ async function organizingPlugin(t: import('node:test').TestContext, omit: string
   await plugin.updateAiSettings({ aiEnabled: true });
   t.mock.method(plugin.access, 'canUse', () => true);
   const previews: string[][] = [];
-  t.mock.method(harness.SendPreviewModal.prototype, 'ask', function (this: { preview?: { notes: { path: string }[] } }) {
-    previews.push(this.preview?.notes.map((note) => note.path) ?? []);
-    return Promise.resolve<PreviewAnswer>({ send: true, omit: new Set(omit) });
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', function (this: { preview?: { notes: { path: string; required?: boolean }[] } }) {
+    const notes = this.preview?.notes ?? [];
+    previews.push(notes.map((note) => note.path));
+    // A run that keeps asking again fails here instead of looping in microtasks until the heap runs out.
+    if (previews.length > 10) return Promise.reject(new Error(`The send preview was shown ${previews.length} times.`));
+    // As in the dialog, a required note cannot be unchecked: the run would select it again and ask again forever.
+    const required = new Set(notes.filter((note) => note.required).map((note) => note.path));
+    return Promise.resolve<PreviewAnswer>({ send: true, omit: new Set(omit.filter((path) => !required.has(path))) });
   });
   const prompts: SentPrompt[] = [];
   let reply: unknown = {};
@@ -3312,14 +3317,18 @@ test('leaving a conversation with the task menu open keeps its text as it was be
 });
 
 test('sorting the inbox counts the items actually sent, plain notes included and left-out ones not', async (t) => {
-  const { plugin, app, reply } = await organizingPlugin(t, ['00-Inbox/Skip.md']);
+  const { plugin, app, previews, reply } = await organizingPlugin(t, ['00-Inbox/Skip.md']);
   const inbox = plugin.settings.inboxFolder;
-  for (const name of ['Keep', 'Skip']) seed(app, `${inbox}/${name}.md`, `---\ntangrow_kind: capture\n---\n${name}.\n`);
+  // Fixed creation times: the newest capture is the run's first item, which is required and cannot be left out.
+  // Times taken from the clock while seeding made Skip the newest whenever the millisecond turned in between.
+  const created = { Keep: '2026-12-02T09:00:00.000Z', Skip: '2026-12-01T09:00:00.000Z' };
+  for (const [name, at] of Object.entries(created)) seed(app, `${inbox}/${name}.md`, `---\ntangrow_kind: capture\ncreated: ${at}\n---\n${name}.\n`);
   seed(app, `${inbox}/Plain.md`, '# Plain\n\nA plain note.\n');
   reply({ items: [] });
   const counts: number[] = [];
   await plugin.organize('para-file', null, { onStep: (step: { step: string; items?: number }) => { if (step.step === 'context' && step.items !== undefined) counts.push(step.items); } }).catch(() => undefined);
   assert.equal(inbox, '00-Inbox');
+  assert.deepEqual(previews, [['00-Inbox/Keep.md', '00-Inbox/Skip.md', '00-Inbox/Plain.md']], 'shown once, the newest capture first');
   assert.deepEqual(counts, [2], 'the kept capture and the plain note; the one left out in the preview is not counted');
 });
 
