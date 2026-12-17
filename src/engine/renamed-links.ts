@@ -58,20 +58,21 @@ type Resolve = (path: string) => string | null;
 
 interface Renames { notePath: string; writtenAt: string; renamedFrom: Readonly<Record<string, string>>; resolve: Resolve }
 
+/** A link path may lead to the renamed note now at `current`: to it, or to nothing (this undo may have trashed it already). */
+function mayLeadTo(path: string, current: string, { resolve }: Renames): boolean {
+  const leads = resolve(path);
+  return leads === null || leads === current;
+}
+
 /**
- * Where each renamed note was, for a link path in the note that Obsidian could have written for it after a rename:
- * by full path, by name, or relative, with or without `.md`. A link that leads to another note now is the user's.
+ * Renamed notes, where they are now and where they were, that a link path in the note could lead to after Obsidian
+ * rewrote it: by full path, by name, or relative, with or without `.md`. A link that leads to another note is the user's.
  */
-function originalsOf(path: string, { notePath, renamedFrom, resolve }: Renames): string[] {
-  const found: string[] = [];
-  for (const [current, original] of Object.entries(renamedFrom)) {
-    const shapes = [current, withoutMd(current), basename(current), withoutMd(basename(current)), relative(current, notePath), relative(withoutMd(current), notePath)];
-    if (!shapes.includes(path)) continue;
-    // Nothing found is fine: this undo may have trashed the renamed note already.
-    const leads = resolve(path);
-    if (leads === null || leads === current) found.push(original);
-  }
-  return found;
+function renamedTargets(path: string, renames: Renames): Array<{ current: string; original: string }> {
+  const { notePath, renamedFrom } = renames;
+  return Object.entries(renamedFrom).filter(([current]) => [
+    current, withoutMd(current), basename(current), withoutMd(basename(current)), relative(current, notePath), relative(withoutMd(current), notePath)
+  ].includes(path) && mayLeadTo(path, current, renames)).map(([current, original]) => ({ current, original }));
 }
 
 /**
@@ -115,8 +116,10 @@ function wikilinkOptions(token: string, renames: Renames): Option[] {
   const alias = bar < 0 ? null : inner.slice(bar + 1);
   const { path, subpath } = splitSubpath(link.trim());
   const options: Option[] = [];
-  for (const original of originalsOf(path, renames)) {
+  for (const { current, original } of renamedTargets(path, renames)) {
     for (const { kind, shape } of writtenShapes(original, renames.writtenAt, false)) {
+      // A spelling that leads to another note never pointed at this one, so Obsidian left it alone.
+      if (!mayLeadTo(shape, current, renames)) continue;
       const written = `${shape}${subpath}`;
       // What Obsidian compares the alias with: the text before `|`, the escaping backslash of a table cell included.
       const before = `${written}${escaped ? '\\' : ''}`;
@@ -133,10 +136,15 @@ function wikilinkOptions(token: string, renames: Renames): Option[] {
 function markdownOptions(match: RegExpMatchArray, renames: Renames): Option[] {
   const [, bang = '', shown = '', before = '', destination = '', title = '', after = ''] = match;
   const angle = destination.startsWith('<');
-  const { path, subpath } = splitSubpath(decode(angle ? destination.slice(1, -1) : destination));
+  const raw = angle ? destination.slice(1, -1) : destination;
+  const decoded = decode(raw);
+  // Obsidian encodes only spaces and control characters, and nothing inside angle brackets: any other spelling is the user's.
+  if (raw !== (angle ? decoded : encodeDestination(decoded))) return [];
+  const { path, subpath } = splitSubpath(decoded);
   const options: Option[] = [];
-  for (const original of originalsOf(path, renames)) {
+  for (const { current, original } of renamedTargets(path, renames)) {
     for (const { kind, shape } of writtenShapes(original, renames.writtenAt, true)) {
+      if (!mayLeadTo(shape, current, renames)) continue;
       const written = `${shape}${subpath}`;
       const destinations = angle ? [`<${written}>`] : unique([encodeDestination(written), encodeURI(written)]);
       const texts = unique([shownName(shape), shownPath(shape), shown]).filter((text) => updatedText(text, shape, path) === shown);
@@ -148,7 +156,7 @@ function markdownOptions(match: RegExpMatchArray, renames: Renames): Option[] {
 
 /**
  * Spans of `body` where links are not indexed: fenced and indented code blocks, inline code and comments. Lines
- * indented after a blank line count as code even inside a list, which only ever leaves a link as it is.
+ * indented after a blank line count as code even inside a list: taking too much for code only leaves links as they are.
  */
 function hiddenRanges(body: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
@@ -158,7 +166,8 @@ function hiddenRanges(body: string): Array<[number, number]> {
   let indented = false;
   for (const line of body.split(/(?<=\n)/u)) {
     const text = line.replace(/\r?\n$/u, '');
-    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(text);
+    // Fences count inside quotes and list items too, at any indent: taking too much for code only leaves links alone.
+    const match = /^\s*(`{3,}|~{3,})(.*)$/u.exec(text.replace(/^(?:[ \t]*>)+/u, '').replace(/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/u, ''));
     if (fence) {
       // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block.
       if (match && match[1]![0] === fence.marker[0] && match[1]!.length >= fence.marker.length && !match[2]!.trim()) {

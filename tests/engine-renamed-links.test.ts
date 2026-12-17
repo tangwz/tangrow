@@ -97,6 +97,12 @@ test('a link that leads to another note now is the user\'s, even when it reads l
   assert.ok(untouched('See [[Cards/Backoff plan]].\n', 'See [[Cards/Backoff rules]].\n', 'Cards/Retry.md', renamed, elsewhere));
   // The renamed note is already in the trash when this one is checked: nothing to lead to is fine.
   assert.ok(untouched('See [[Cards/Backoff plan]].\n', 'See [[Backoff rules]].\n', 'Cards/Retry.md', renamed, () => null));
+  // The written title led to a note of that name next to this one, so the rename left it alone: pointing it at the
+  // renamed note is the user's edit.
+  const nearby = (link: string) => (link === 'Backoff plan' ? 'Notes/Backoff plan.md' : null);
+  assert.equal(untouched('See [[Backoff plan]].\n', 'See [[Backoff rules]].\n', 'Notes/Retry.md', renamed, nearby), false);
+  // Obsidian writes a destination with only spaces encoded; spelled any other way, it was typed.
+  assert.equal(untouched('[details](Cards/Backoff%20plan.md)\n', '[details](Backoff%20%72ules.md)\n', 'Cards/Retry.md', renamed), false);
 });
 
 test('links Obsidian does not index are never read back: code, comments, and properties that hold more than a link', () => {
@@ -107,7 +113,9 @@ test('links Obsidian does not index are never read back: code, comments, and pro
     ['Use `[[Backoff plan]]` here.\n', 'Use `[[Backoff rules]]` here.\n'],
     ['<!-- [[Backoff plan]] -->\n', '<!-- [[Backoff rules]] -->\n'],
     ['%% [[Backoff plan]] %%\n', '%% [[Backoff rules]] %%\n'],
-    ['Example:\n\n    [[Backoff plan]]\n', 'Example:\n\n    [[Backoff rules]]\n']
+    ['Example:\n\n    [[Backoff plan]]\n', 'Example:\n\n    [[Backoff rules]]\n'],
+    ['> ~~~\n> [[Backoff plan]]\n> ~~~\n', '> ~~~\n> [[Backoff rules]]\n> ~~~\n'],
+    ['- ```\n  [[Backoff plan]]\n  ```\n', '- ```\n  [[Backoff rules]]\n  ```\n']
   ]) assert.equal(untouched(written!, current!, 'Cards/Retry.md', renamed), false, written);
   // A rewritten link next to an untouched code block is still recognized.
   assert.ok(untouched('```\n[[Backoff plan]]\n```\n[[Backoff plan]]\n', '```\n[[Backoff plan]]\n```\n[[Backoff rules]]\n', 'Cards/Retry.md', renamed));
