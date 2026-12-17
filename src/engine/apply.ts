@@ -386,8 +386,10 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
   // first would lead nowhere when the note holding it is checked.
   const resolved = new Map<string, string | null>();
   const resolveLink = host.resolveLink?.bind(host);
-  const links: Pick<EngineHost, 'split' | 'resolveLink'> = {
+  const indexedLinks = host.indexedLinks?.bind(host);
+  const links: Pick<EngineHost, 'split' | 'resolveLink' | 'indexedLinks'> = {
     split: (content) => host.split(content),
+    ...(indexedLinks ? { indexedLinks } : {}),
     ...(resolveLink ? {
       resolveLink: (link: string, from: string) => {
         const key = `${from}\n${link}`;

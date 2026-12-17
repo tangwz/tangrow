@@ -207,4 +207,17 @@ export interface EngineHost {
   resolveLink?(linkpath: string, from: string): string | null;
   /** The vault's new link format now, or undefined when unknown. Recorded with each rename for undo. */
   linkFormat?(): LinkFormat | undefined;
+  /**
+   * The links Obsidian indexed in the note, which are the ones it updates after a rename, or null when it has not
+   * indexed the note. Undo reads back only these.
+   */
+  indexedLinks?(path: string): IndexedLinks | null;
+}
+
+/** Links Obsidian indexed in a note, each with its text as indexed. */
+export interface IndexedLinks {
+  /** Links and embeds in the text, by offset in the whole file. */
+  body: Array<{ start: number; end: number; original: string }>;
+  /** Properties whose value is one link, by key path joined with dots (`related.0`). */
+  properties: Array<{ key: string; original: string }>;
 }

@@ -15,6 +15,7 @@ import { scanWikiQueue, WikiCountNotes } from '../src/engine/wiki-queue';
 import { readWikiReceipt } from '../src/engine/wiki-receipt';
 import { followWikiSteps, runWikiBatch, type WikiBatchInput } from '../src/engine/wiki-run';
 import { DEFAULT_SETTINGS } from '../src/types';
+import { linkIndex } from './link-index';
 import { getFrontMatterInfo, parseYaml, stringifyYaml } from './obsidian-mock';
 
 const SETTINGS = { ...DEFAULT_SETTINGS, resourcesFolder: 'Resources', wikiFolder: 'Topics' };
@@ -36,6 +37,10 @@ class WikiVault implements EngineHost {
       if (bare === wanted || bare.endsWith(`/${wanted}`)) return path;
     }
     return null;
+  }
+  indexedLinks(path: string) {
+    const content = this.files.get(path);
+    return content === undefined ? null : linkIndex(this, content);
   }
   split(content: string) {
     const info = getFrontMatterInfo(content);

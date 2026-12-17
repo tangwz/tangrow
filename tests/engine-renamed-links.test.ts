@@ -3,7 +3,8 @@ import test from 'node:test';
 import { readChangeSetRecord } from '../src/engine/record';
 import { onlyRenamedLinksDiffer } from '../src/engine/renamed-links';
 import { revisionOf } from '../src/engine/revision';
-import type { LinkFormat } from '../src/engine/types';
+import type { IndexedLinks, LinkFormat } from '../src/engine/types';
+import { linkIndex } from './link-index';
 import { getFrontMatterInfo, parseYaml, stringifyYaml } from './obsidian-mock';
 
 const host = {
@@ -13,9 +14,18 @@ const host = {
   }
 };
 
+type Resolve = (link: string) => string | null;
+
+/** A host that indexes `current` as Obsidian does (or as `index` says), and resolves links with `resolveLink`. */
+function hostFor(current: string, resolveLink?: Resolve, index: IndexedLinks | null = linkIndex(host, current)) {
+  return { ...host, indexedLinks: () => index, ...(resolveLink ? { resolveLink } : {}) };
+}
+
 /** Whether undo would take `current` for the untouched `written` text of the note now at `notePath`. */
-function untouched(written: string, current: string, notePath: string, renamedFrom: Record<string, string>, resolveLink?: (link: string) => string | null): boolean {
-  return onlyRenamedLinksDiffer({ ...host, ...(resolveLink ? { resolveLink } : {}) }, current, notePath, renamedFrom, revisionOf(host, written)!);
+function untouched(
+  written: string, current: string, notePath: string, renamedFrom: Record<string, string>, resolveLink?: Resolve, index?: IndexedLinks | null
+): boolean {
+  return onlyRenamedLinksDiffer(hostFor(current, resolveLink, index), current, notePath, renamedFrom, revisionOf(host, written)!);
 }
 
 const PLAN = 'Cards/Backoff plan.md';
@@ -98,8 +108,9 @@ test('a link that leads to another note now is the user\'s, even when it reads l
   const elsewhere = (link: string) => (link === 'Backoff rules' ? 'Journal/Backoff rules.md' : link === 'Cards/Backoff rules' ? RULES : null);
   assert.equal(untouched('See [[Cards/Backoff plan]].\n', 'See [[Backoff rules]].\n', 'Cards/Retry.md', renamed, elsewhere), false);
   assert.ok(untouched('See [[Cards/Backoff plan]].\n', 'See [[Cards/Backoff rules]].\n', 'Cards/Retry.md', renamed, elsewhere));
-  // The renamed note is already in the trash when this one is checked: nothing to lead to is fine.
-  assert.ok(untouched('See [[Cards/Backoff plan]].\n', 'See [[Backoff rules]].\n', 'Cards/Retry.md', renamed, () => null));
+  // A link that leads nowhere is not one Obsidian wrote for the renamed note (undo looks links up before it
+  // trashes anything, so a note it trashes still counts).
+  assert.equal(untouched('See [[Cards/Backoff plan]].\n', 'See [[Backoff rules]].\n', 'Cards/Retry.md', renamed, () => null), false);
   // The written title led to a note of that name next to this one, so the rename left it alone: pointing it at the
   // renamed note is the user's edit.
   const nearby = (link: string) => (link === 'Backoff plan' ? 'Notes/Backoff plan.md' : null);
@@ -143,7 +154,7 @@ test('only links a rename could have changed are read back, all written the same
   // its name, so one spelled out in full was changed by hand.
   const unique = (link: string) => (link === 'Backoff rules' || link === 'Cards/Backoff rules' ? RULES : null);
   const check = (current: string, formats?: LinkFormat[]) => onlyRenamedLinksDiffer(
-    { ...host, resolveLink: unique }, current, 'Notes/Retry.md', renamed, revisionOf(host, 'See [[Cards/Backoff plan]].\n')!, formats
+    hostFor(current, unique), current, 'Notes/Retry.md', renamed, revisionOf(host, 'See [[Cards/Backoff plan]].\n')!, formats
   );
   assert.ok(check('See [[Backoff rules]].\n', ['shortest']));
   assert.equal(check('See [[Cards/Backoff rules]].\n', ['shortest']), false);
@@ -154,56 +165,46 @@ test('only links a rename could have changed are read back, all written the same
   const two = { 'Cards/A2.md': 'Cards/A.md', 'Cards/B2.md': 'Cards/B.md' };
   const own2 = (link: string) => ({ A2: 'Cards/A2.md', B2: 'Cards/B2.md', 'Cards/A2': 'Cards/A2.md', '../Cards/B2': 'Cards/B2.md' })[link] ?? null;
   const mixed = (formats: LinkFormat[]) => onlyRenamedLinksDiffer(
-    { ...host, resolveLink: own2 }, '[[Cards/A2]] [[../Cards/B2]]\n', 'Notes/Retry.md', two, revisionOf(host, '[[Cards/A]] [[Cards/B]]\n')!, formats
+    hostFor('[[Cards/A2]] [[../Cards/B2]]\n', own2), '[[Cards/A2]] [[../Cards/B2]]\n', 'Notes/Retry.md', two, revisionOf(host, '[[Cards/A]] [[Cards/B]]\n')!, formats
   );
   assert.ok(mixed(['absolute', 'relative']));
   assert.equal(mixed(['absolute']), false);
   // But one rename wrote both links to its note one way.
   const same = (link: string) => (['A2', 'Cards/A2', '../Cards/A2'].includes(link) ? 'Cards/A2.md' : null);
   assert.equal(onlyRenamedLinksDiffer(
-    { ...host, resolveLink: same }, '[[Cards/A2]] [[../Cards/A2]]\n', 'Notes/Retry.md', two, revisionOf(host, '[[Cards/A]] [[Cards/A]]\n')!, ['absolute', 'relative']
+    hostFor('[[Cards/A2]] [[../Cards/A2]]\n', same), '[[Cards/A2]] [[../Cards/A2]]\n', 'Notes/Retry.md', two, revisionOf(host, '[[Cards/A]] [[Cards/A]]\n')!, ['absolute', 'relative']
   ), false);
   // Obsidian leaves `.md` out of a wikilink and keeps it in a Markdown link.
   assert.equal(untouched('See [[Backoff plan]].\n', 'See [[Backoff rules.md]].\n', 'Cards/Retry.md', renamed), false);
   assert.equal(untouched('[details](Backoff%20plan.md)\n', '[details](Backoff%20rules)\n', 'Cards/Retry.md', renamed), false);
 });
 
-test('links Obsidian does not index are never read back: code, comments, and properties that hold more than a link', () => {
+test('only links Obsidian indexed are read back, and only from an index of this very text', () => {
   const renamed = { [RULES]: PLAN };
-  // The user updated an example by hand: Obsidian never rewrites code.
-  for (const [written, current] of [
-    ['```md\n[[Backoff plan]]\n```\n', '```md\n[[Backoff rules]]\n```\n'],
-    ['Use `[[Backoff plan]]` here.\n', 'Use `[[Backoff rules]]` here.\n'],
-    ['<!-- [[Backoff plan]] -->\n', '<!-- [[Backoff rules]] -->\n'],
-    ['%% [[Backoff plan]] %%\n', '%% [[Backoff rules]] %%\n'],
-    ['Example:\n\n    [[Backoff plan]]\n', 'Example:\n\n    [[Backoff rules]]\n'],
-    ['> ~~~\n> [[Backoff plan]]\n> ~~~\n', '> ~~~\n> [[Backoff rules]]\n> ~~~\n'],
-    ['- ```\n  [[Backoff plan]]\n  ```\n', '- ```\n  [[Backoff rules]]\n  ```\n'],
-    ['> Example:\n>\n>     [[Backoff plan]]\n', '> Example:\n>\n>     [[Backoff rules]]\n'],
-    ['Text\n>     [[Backoff plan]]\n', 'Text\n>     [[Backoff rules]]\n'],
-    // A fence in a quote, or indented four, inside a block does not close it.
-    ['```\n> ```\n[[Backoff plan]]\n```\n', '```\n> ```\n[[Backoff rules]]\n```\n'],
-    ['```\n    ```\n[[Backoff plan]]\n```\n', '```\n    ```\n[[Backoff rules]]\n```\n'],
-    // A fence indented four at the root, or by a tab, is code, not the end of the block.
-    ['  ```\n    ```\n[[Backoff plan]]\n```\n', '  ```\n    ```\n[[Backoff rules]]\n```\n'],
-    ['```\n\t```\n[[Backoff plan]]\n```\n', '```\n\t```\n[[Backoff rules]]\n```\n'],
-    // An HTML comment block is a comment, even where a backtick before it could pair with one in it.
-    ['Text `\n<!-- `\n[[Backoff plan]]\n-->\n', 'Text `\n<!-- `\n[[Backoff rules]]\n-->\n'],
-    // A backtick escaped opens no code, so the code after it is still code.
-    ['See \\` and `[[Backoff plan]]`.\n', 'See \\` and `[[Backoff rules]]`.\n'],
-    // A fence in a quote in a list item.
-    ['- > ~~~\n  > [[Backoff plan]]\n  > ~~~\n', '- > ~~~\n  > [[Backoff rules]]\n  > ~~~\n'],
-    // An escaped opening bracket is plain text.
-    ['\\[details](Backoff%20plan.md)\n', '\\[details](Backoff%20rules.md)\n'],
-    ['\\[[Backoff plan]]\n', '\\[[Backoff rules]]\n'],
-    // A lone backtick inside a fence does not hide the inline code after it.
-    ['~~~\n`\n~~~\n`[[Backoff plan]]`\n', '~~~\n`\n~~~\n`[[Backoff rules]]`\n']
-  ]) assert.equal(untouched(written!, current!, 'Cards/Retry.md', renamed), false, written);
-  // A rewritten link next to an untouched code block is still recognized.
-  assert.ok(untouched('```\n[[Backoff plan]]\n```\n[[Backoff plan]]\n', '```\n[[Backoff plan]]\n```\n[[Backoff rules]]\n', 'Cards/Retry.md', renamed));
+  // The user updated an example in code by hand: Obsidian indexes no link there, so it never rewrote one.
+  const written = 'Rewritten [[Backoff plan]].\n```md\n[[Backoff plan]]\n```\n';
+  const current = 'Rewritten [[Backoff rules]].\n```md\n[[Backoff rules]]\n```\n';
+  const inCode = (_link: string, start: number) => start > current.indexOf('```');
+  assert.equal(untouched(written, current, 'Cards/Retry.md', renamed, undefined, linkIndex(host, current, inCode)), false);
+  // Which links count is Obsidian's to say, not a guess at Markdown: had it indexed that one, it would have
+  // rewritten it too.
+  assert.ok(untouched(written, current, 'Cards/Retry.md', renamed));
+  // Next to an untouched example, the rewritten link outside it is still recognized.
+  const example = 'Rewritten [[Backoff rules]].\n```md\n[[Backoff plan]]\n```\n';
+  assert.ok(untouched(written, example, 'Cards/Retry.md', renamed, undefined, linkIndex(host, example, inCode)));
+  // Without Obsidian's index, or with an index of other text (Obsidian has not caught up with a change yet),
+  // nothing is read back.
+  const simple = ['See [[Backoff plan]].\n', 'See [[Backoff rules]].\n'] as const;
+  assert.equal(untouched(...simple, 'Cards/Retry.md', renamed, undefined, null), false);
+  // The user changed the link Obsidian rewrote; its index still has the rewrite.
+  assert.equal(untouched(simple[0], 'See [[Backoff rulez]].\n', 'Cards/Retry.md', renamed, undefined, linkIndex(host, simple[1])), false);
+  // Properties count when Obsidian indexed their value as one link, and only with the value it indexed.
   const property = (value: string) => `---\n${stringifyYaml({ note: value })}---\nBody\n`;
   assert.equal(untouched(property('see [[Backoff plan]]'), property('see [[Backoff rules]]'), 'Cards/Retry.md', renamed), false, 'text around a link in a property');
   assert.ok(untouched(property('[[Backoff plan]]'), property('[[Backoff rules]]'), 'Cards/Retry.md', renamed));
+  assert.equal(untouched(property('[[Backoff plan]]'), property('see [[Backoff rules]]'), 'Cards/Retry.md', renamed, undefined, {
+    body: [], properties: [{ key: 'note', original: '[[Backoff rules]]' }]
+  }), false, 'an index from before the user added text to the property');
 });
 
 test('where renamed notes were is kept with the change set record and read back strictly', () => {

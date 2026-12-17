@@ -1,24 +1,20 @@
 // Undo of a note this change set created (docs/AI-ENGINE.md section 7, step 5) after notes of the same change set
 // were renamed. With "Automatically update internal links" on, Obsidian rewrites each link to a renamed note in the
 // link format the user chose, so the created note no longer reads as written although nobody edited it. The record
-// keeps only the digest of what was written, so the written text is rebuilt instead: each link to a renamed note is
-// turned back into a link to where that note was, in each shape the written link may have had, keeping only the
-// ones Obsidian's update would turn into the current link, and a candidate counts only when it matches the written
-// digest exactly. Any other difference, a changed alias or link text included, stays an edit.
+// keeps only the digest of what was written, so the written text is rebuilt instead: each link Obsidian indexed that
+// leads to a renamed note is turned back into a link to where that note was, in each shape the written link may have
+// had, keeping only the ones Obsidian's update would turn into the current link, and a candidate counts only when
+// it matches the written digest exactly. Any other difference, a changed alias or link text included, stays an edit.
 
 import { revisionOfParts } from './revision';
-import type { EngineHost, LinkFormat } from './types';
+import type { EngineHost, IndexedLinks, LinkFormat } from './types';
 
 /** Most candidate texts tried for one note; past that the note is kept as edited, as before. */
 const MAX_CANDIDATES = 256;
 
-const WIKILINK = /!?\[\[[^[\]\r\n]+\]\]/gu;
-const MARKDOWN_LINK = /(!?)\[([^[\]\r\n]*)\]\((\s*)(<[^<>\r\n]*>|(?:[^\s()<>]|\([^\s()<>]*\))+)((?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?)(\s*)\)/gu;
-/** A property Obsidian updates holds one link and nothing else (and no embed). */
-const PROPERTY_WIKILINK = /^\[\[[^[\]\r\n]+\]\]$/u;
-const PROPERTY_MARKDOWN_LINK = new RegExp(`^${MARKDOWN_LINK.source}$`, 'u');
-/** Quote markers and list markers at the start of a line, in any nesting: the containers a block sits in. */
-const CONTAINERS = /^(?:[ \t]*>|[ \t]*(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*/u;
+/** The link shapes read back, each as the whole text Obsidian indexed. Any other is left as it is. */
+const WIKILINK = /^!?\[\[[^[\]\r\n]+\]\]$/u;
+const MARKDOWN_LINK = /^(!?)\[([^[\]\r\n]*)\]\((\s*)(<[^<>\r\n]*>|(?:[^\s()<>]|\([^\s()<>]*\))+)((?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?)(\s*)\)$/u;
 
 // Path helpers with the same results as Obsidian's own, which shape the rewritten links.
 function basename(path: string): string { return path.slice(path.lastIndexOf('/') + 1); }
@@ -56,12 +52,12 @@ function unique<T>(values: readonly T[]): T[] { return [...new Set(values)]; }
 
 type Resolve = (path: string) => string | null;
 
-interface Renames { notePath: string; writtenAt: string; renamedFrom: Readonly<Record<string, string>>; resolve: Resolve; formats: number }
+/** `resolve` is null when the host cannot say where links lead; then any may. */
+interface Renames { notePath: string; writtenAt: string; renamedFrom: Readonly<Record<string, string>>; resolve: Resolve | null; formats: number }
 
-/** A link path may lead to the renamed note now at `current`: to it, or to nothing (no host to ask, say). */
+/** A link path leads to the renamed note now at `current`. */
 function mayLeadTo(path: string, current: string, { resolve }: Renames): boolean {
-  const leads = resolve(path);
-  return leads === null || leads === current;
+  return !resolve || resolve(path) === current;
 }
 
 /**
@@ -70,6 +66,7 @@ function mayLeadTo(path: string, current: string, { resolve }: Renames): boolean
  * back (its links may have been rewritten on the way).
  */
 function wasRewritten(shape: string, current: string, original: string, { resolve }: Renames): boolean {
+  if (!resolve) return true;
   const leads = resolve(shape);
   return leads === null || (leads === current && current === original);
 }
@@ -126,7 +123,7 @@ function formatsOf(path: string, target: string, markdown: boolean, { notePath, 
   const full = note && !markdown ? withoutMd(target) : target;
   const name = note && !markdown ? withoutMd(basename(target)) : basename(target);
   // Only where a name leads can be asked: a name that leads to this note, or nowhere, counts as its own.
-  const leads = resolve(withoutMd(basename(target)));
+  const leads = resolve?.(withoutMd(basename(target))) ?? null;
   const own = leads === null || leads === target;
   return formats & ((path === full ? ABSOLUTE : 0) | (path === relative(full, notePath) ? RELATIVE : 0) | (path === (own ? name : full) ? SHORTEST : 0));
 }
@@ -193,102 +190,6 @@ function markdownOptions(match: RegExpMatchArray, renames: Renames): Found {
     }
   }
   return found;
-}
-
-/**
- * Spans of `body` where links are not indexed: fenced and indented code blocks, inline code and comments. Lines
- * indented after a blank line count as code even inside a list: taking too much for code only leaves links as they are.
- */
-function hiddenRanges(body: string): Array<[number, number]> {
-  const ranges: Array<[number, number]> = [];
-  let offset = 0;
-  let fence: { marker: string; start: number; quotes: number; base: number } | null = null;
-  let afterBlank = true;
-  let indented = false;
-  for (const line of body.split(/(?<=\n)/u)) {
-    const text = line.replace(/\r?\n$/u, '');
-    // Fences count inside quotes and list items too, at any indent: taking too much for code only leaves links alone.
-    const containers = CONTAINERS.exec(text)![0];
-    const quotes = containers.split('>').length - 1;
-    const item = /[-*+]|\d[.)]/u.test(containers);
-    const rest = text.slice(containers.length);
-    const match = /^(\s*)(`{3,}|~{3,})(.*)$/u.exec(rest);
-    if (fence) {
-      // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block, in the same
-      // quote, in no new list item, and indented no more than three past where its container starts (a tab as four):
-      // anything else leaves it open.
-      const indent = [...match?.[1] ?? ''].reduce((width, character) => width + (character === '\t' ? 4 : 1), 0);
-      if (match && !item && quotes === fence.quotes && indent <= fence.base + 3
-        && match[2]![0] === fence.marker[0] && match[2]!.length >= fence.marker.length && !match[3]!.trim()) {
-        ranges.push([fence.start, offset + line.length]);
-        fence = null;
-      }
-    } else if (match && (match[2]![0] !== '`' || !match[3]!.includes('`'))) {
-      // Where the container starts, not counting the space after a list marker: closing indents are measured from it.
-      fence = { marker: match[2]!, start: offset, quotes, base: containers.length - containers.lastIndexOf('>') - 1 };
-      indented = false;
-    } else if (text.trim() && /^(?: {4}|\t)/u.test(text) && (afterBlank || indented)
-      // In a quote or list item, any line indented that far past its marker counts: taking too much for code only
-      // leaves links alone.
-      || (containers && /^(?: {4}|\t)/u.test(rest))) {
-      ranges.push([offset, offset + line.length]);
-      indented = true;
-    } else if (text.trim()) indented = false;
-    afterBlank = !text.trim();
-    offset += line.length;
-  }
-  if (fence) ranges.push([fence.start, body.length]);
-  // Inline code and comments only in the text outside those blocks, so a backtick in a block never pairs with one after it.
-  let outside = body;
-  for (const [start, end] of ranges) outside = `${outside.slice(0, start)}${body.slice(start, end).replace(/[^\n]/gu, ' ')}${outside.slice(end)}`;
-  // Comments read before code as well: whichever way Markdown pairs them, a link in either is left alone. An HTML
-  // comment hides the rest of the line it ends on, which an HTML block keeps out of Markdown.
-  const comments = [...outside.matchAll(/<!--[\s\S]*?(?:-->[^\n]*|$)|%%[\s\S]*?(?:%%|$)/gu)]
-    .map((match): [number, number] => [match.index, match.index + match[0].length]);
-  return [...ranges, ...inlineHidden(outside), ...comments];
-}
-
-/**
- * Inline code, HTML comments and Obsidian comments in `text`, read left to right as Markdown does: an escaped
- * backtick opens no code, a run of backticks closes only at a run as long, before a blank line. Comments run to
- * their end or the end of the text, escaped or not.
- */
-function backticks(text: string, at: number): number {
-  let end = at;
-  while (text[end] === '`') end++;
-  return end - at;
-}
-
-function inlineHidden(text: string): Array<[number, number]> {
-  const ranges: Array<[number, number]> = [];
-  let at = 0;
-  while (at < text.length) {
-    if (text[at] === '\\') { at += text[at + 1] === '\\' || text[at + 1] === '`' ? 2 : 1; continue; }
-    const comment = text.startsWith('<!--', at) ? '-->' : text.startsWith('%%', at) ? '%%' : null;
-    if (comment) {
-      const end = text.indexOf(comment, at + (comment === '%%' ? 2 : 4));
-      const stop = end < 0 ? text.length : end + comment.length;
-      ranges.push([at, stop]);
-      at = stop;
-      continue;
-    }
-    if (text[at] !== '`') { at++; continue; }
-    const run = backticks(text, at);
-    const paragraph = /\n[ \t]*\n/gu;
-    paragraph.lastIndex = at + run;
-    const limit = paragraph.exec(text)?.index ?? text.length;
-    let close = -1;
-    for (let look = at + run; look < limit;) {
-      if (text[look] !== '`') { look++; continue; }
-      const length = backticks(text, look);
-      if (length === run) { close = look; break; }
-      look += length;
-    }
-    if (close < 0) { at += run; continue; }
-    ranges.push([at, close + run]);
-    at = close + run;
-  }
-  return ranges;
 }
 
 interface Occurrence {
@@ -364,18 +265,42 @@ function setAt(value: unknown, path: ReadonlyArray<string | number>, next: strin
   parent[path[path.length - 1]!] = next;
 }
 
+/** The links a link's text may have been written as, for the shapes read back. */
+function optionsFor(token: string, renames: Renames): Found {
+  if (WIKILINK.test(token)) return wikilinkOptions(token, renames);
+  const markdown = MARKDOWN_LINK.exec(token);
+  return markdown ? markdownOptions(markdown, renames) : { options: [], kept: false };
+}
+
+/** Each string value in `fields` by its key path, joined with dots as Obsidian names property links. */
+function propertyValues(fields: Record<string, unknown> | null): Map<string, { path: Array<string | number>; value: string }> {
+  const values = new Map<string, { path: Array<string | number>; value: string }>();
+  const walk = (value: unknown, path: Array<string | number>): void => {
+    if (typeof value === 'string') values.set(path.join('.'), { path, value });
+    else if (Array.isArray(value)) value.forEach((item, index) => walk(item, [...path, index]));
+    else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) walk(item, [...path, key]);
+  };
+  walk(fields, []);
+  return values;
+}
+
 /**
  * True when the note at `notePath`, now reading `content`, differs from what was written (registered revision
  * `after`) only in links Obsidian updated after notes were renamed. `renamedFrom` maps where renamed notes are now
  * to where they were; `formats`, the link formats the vault was set to at those renames (any when not known).
+ * Only the links Obsidian indexed in the note are read back, and only when its index is of this very text.
  */
 export function onlyRenamedLinksDiffer(
-  host: Pick<EngineHost, 'split' | 'resolveLink'>, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>,
-  after: string, formats?: readonly LinkFormat[]
+  host: Pick<EngineHost, 'split' | 'resolveLink' | 'indexedLinks'>, content: string, notePath: string,
+  renamedFrom: Readonly<Record<string, string>>, after: string, formats?: readonly LinkFormat[]
 ): boolean {
   if (!Object.keys(renamedFrom).length) return false;
+  const index: IndexedLinks | null = host.indexedLinks?.(notePath) ?? null;
+  if (!index) return false;
+  const resolveLink = host.resolveLink?.bind(host);
   const renames: Renames = {
-    notePath, writtenAt: renamedFrom[notePath] ?? notePath, renamedFrom, resolve: (path) => host.resolveLink?.(path, notePath) ?? null,
+    notePath, writtenAt: renamedFrom[notePath] ?? notePath, renamedFrom,
+    resolve: resolveLink ? (path) => resolveLink(path, notePath) : null,
     formats: formats ? formats.reduce((bits, format) => bits | FORMAT_BITS[format], 0) : ANY_FORMAT
   };
   const oneFormat = !formats || new Set(formats).size <= 1;
@@ -386,36 +311,20 @@ export function onlyRenamedLinksDiffer(
     const parts = host.split(content);
     if (parts.fields) ({ fields, body } = parts);
   } catch { /* the revision covers the raw text */ }
+  if (!content.endsWith(body)) return false;
+  const offset = content.length - body.length;
 
-  const found: Occurrence[] = [];
-  const hidden = hiddenRanges(body);
-  const visible = (index: number): boolean => {
-    // A backslash before the opening bracket makes it plain text, which Obsidian leaves alone.
-    let escapes = 0;
-    while (body[index - 1 - escapes] === '\\') escapes++;
-    return escapes % 2 === 0 && !hidden.some(([start, end]) => index >= start && index < end);
-  };
-  for (const match of body.matchAll(WIKILINK)) {
-    if (!visible(match.index)) continue;
-    found.push(occurrence(match[0], wikilinkOptions(match[0], renames), { start: match.index, end: match.index + match[0].length }));
-  }
-  for (const match of body.matchAll(MARKDOWN_LINK)) {
-    if (!visible(match.index)) continue;
-    found.push(occurrence(match[0], markdownOptions(match, renames), { start: match.index, end: match.index + match[0].length }));
-  }
-  found.sort((left, right) => left.start! - right.start!);
+  // An index of other text (Obsidian has not caught up with a change yet) says nothing about this one.
+  const values = propertyValues(fields);
+  if (!index.body.every(({ start, end, original }) => content.slice(start, end) === original)) return false;
+  if (!index.properties.every(({ key, original }) => values.get(key)?.value === original)) return false;
+
   const inBody: Occurrence[] = [];
-  for (const link of found) if (!inBody.length || link.start! >= inBody[inBody.length - 1]!.end!) inBody.push(link);
-  const inFields: Occurrence[] = [];
-  const walk = (value: unknown, path: Array<string | number>): void => {
-    if (typeof value === 'string') {
-      const markdown = PROPERTY_MARKDOWN_LINK.exec(value);
-      if (PROPERTY_WIKILINK.test(value)) inFields.push(occurrence(value, wikilinkOptions(value, renames), { field: path }));
-      else if (markdown && !markdown[1]) inFields.push(occurrence(value, markdownOptions(markdown, renames), { field: path }));
-    } else if (Array.isArray(value)) value.forEach((item, index) => walk(item, [...path, index]));
-    else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) walk(item, [...path, key]);
-  };
-  walk(fields, []);
+  for (const { start, end, original } of [...index.body].sort((left, right) => left.start - right.start)) {
+    if (start < offset || (inBody.length && start - offset < inBody[inBody.length - 1]!.end!)) continue;
+    inBody.push(occurrence(original, optionsFor(original, renames), { start: start - offset, end: end - offset }));
+  }
+  const inFields = index.properties.map(({ key, original }) => occurrence(original, optionsFor(original, renames), { field: values.get(key)!.path }));
 
   const links = [...inBody, ...inFields].filter((link) => link.options.some((option) => option !== link.text));
   if (!links.length) return false;
