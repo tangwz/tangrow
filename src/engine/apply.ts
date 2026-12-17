@@ -400,7 +400,9 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     const item = record.items[change.id]!;
     if (change.kind !== 'create-note' || item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped' || item.after === undefined) continue;
     const current = await host.read(change.target);
-    if (current !== null && revisionOf(host, current) !== item.after) onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom!, item.after);
+    if (current !== null && revisionOf(host, current) !== item.after) {
+      onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom!, item.after, record.renameLinkFormats);
+    }
   }
   for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
     const item = record.items[change.id]!;
@@ -417,7 +419,10 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       // in links Obsidian rewrote after notes of this change set were renamed.
       if (current === null) { if (resuming) await finish(); else await skip(); continue; }
       if (item.after === undefined || (revisionOf(host, current) !== item.after
-        && !onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom ?? {}, item.after))) { await skip(); continue; }
+        && !onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom ?? {}, item.after, record.renameLinkFormats))) {
+        await skip();
+        continue;
+      }
       run = async () => { if (!await host.trash(change.target, current)) throw new WriteConflict(); };
     } else if (current === null) {
       await skip();

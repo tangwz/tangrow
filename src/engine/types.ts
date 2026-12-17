@@ -167,7 +167,15 @@ export interface ChangeSetRecord {
    * since. Undo uses it to tell links Obsidian rewrote after those renames from edits (docs/AI-ENGINE.md 7, step 5).
    */
   renamedFrom?: Record<string, string>;
+  /**
+   * The vault's new link format at each of those renames, which decides how Obsidian wrote the links it updated.
+   * Missing: unknown, any format.
+   */
+  renameLinkFormats?: LinkFormat[];
 }
+
+/** Obsidian's "new link format" setting: how it writes a link, including the ones it updates after a rename. */
+export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
 export interface EngineHost {
@@ -197,4 +205,6 @@ export interface EngineHost {
    * it reads back after a rename still leads to the renamed note.
    */
   resolveLink?(linkpath: string, from: string): string | null;
+  /** The vault's new link format now, or undefined when unknown. Recorded with each rename for undo. */
+  linkFormat?(): LinkFormat | undefined;
 }

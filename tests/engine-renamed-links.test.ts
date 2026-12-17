@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readChangeSetRecord } from '../src/engine/record';
 import { onlyRenamedLinksDiffer } from '../src/engine/renamed-links';
 import { revisionOf } from '../src/engine/revision';
+import type { LinkFormat } from '../src/engine/types';
 import { getFrontMatterInfo, parseYaml, stringifyYaml } from './obsidian-mock';
 
 const host = {
@@ -138,6 +139,17 @@ test('only links a rename could have changed are read back, all written the same
   // A name another note shares is written in full under the shortest format too.
   const shared = (link: string) => (link === 'A' ? 'Other/A.md' : own(link));
   assert.ok(untouched('[[Cards/A]] [[Cards/B]]\n', '[[Archive/A]] [[B]]\n', 'Notes/Retry.md', folder, shared));
+  // The format the vault was set to at the rename decides: under the shortest, a note whose name is its own gets
+  // its name, so one spelled out in full was changed by hand.
+  const unique = (link: string) => (link === 'Backoff rules' || link === 'Cards/Backoff rules' ? RULES : null);
+  const check = (current: string, formats?: LinkFormat[]) => onlyRenamedLinksDiffer(
+    { ...host, resolveLink: unique }, current, 'Notes/Retry.md', renamed, revisionOf(host, 'See [[Cards/Backoff plan]].\n')!, formats
+  );
+  assert.ok(check('See [[Backoff rules]].\n', ['shortest']));
+  assert.equal(check('See [[Cards/Backoff rules]].\n', ['shortest']), false);
+  assert.ok(check('See [[Cards/Backoff rules]].\n', ['absolute']));
+  assert.ok(check('See [[Cards/Backoff rules]].\n', ['shortest', 'absolute']));
+  assert.ok(check('See [[Cards/Backoff rules]].\n'));
   // Obsidian leaves `.md` out of a wikilink and keeps it in a Markdown link.
   assert.equal(untouched('See [[Backoff plan]].\n', 'See [[Backoff rules.md]].\n', 'Cards/Retry.md', renamed), false);
   assert.equal(untouched('[details](Backoff%20plan.md)\n', '[details](Backoff%20rules)\n', 'Cards/Retry.md', renamed), false);
@@ -156,6 +168,9 @@ test('links Obsidian does not index are never read back: code, comments, and pro
     ['- ```\n  [[Backoff plan]]\n  ```\n', '- ```\n  [[Backoff rules]]\n  ```\n'],
     ['> Example:\n>\n>     [[Backoff plan]]\n', '> Example:\n>\n>     [[Backoff rules]]\n'],
     ['Text\n>     [[Backoff plan]]\n', 'Text\n>     [[Backoff rules]]\n'],
+    // A fence in a quote, or indented four, inside a block does not close it.
+    ['```\n> ```\n[[Backoff plan]]\n```\n', '```\n> ```\n[[Backoff rules]]\n```\n'],
+    ['```\n    ```\n[[Backoff plan]]\n```\n', '```\n    ```\n[[Backoff rules]]\n```\n'],
     // An escaped opening bracket is plain text.
     ['\\[details](Backoff%20plan.md)\n', '\\[details](Backoff%20rules.md)\n'],
     ['\\[[Backoff plan]]\n', '\\[[Backoff rules]]\n'],
@@ -179,4 +194,8 @@ test('where renamed notes were is kept with the change set record and read back 
   assert.equal(readChangeSetRecord(record)?.renamedFrom, undefined);
   assert.equal(readChangeSetRecord({ ...record, renamedFrom: { [RULES]: 1 } }), null);
   assert.equal(readChangeSetRecord({ ...record, renamedFrom: [PLAN] }), null);
+  assert.deepEqual(readChangeSetRecord({ ...record, renameLinkFormats: ['shortest', 'absolute'] })?.renameLinkFormats, ['shortest', 'absolute']);
+  assert.equal(readChangeSetRecord(record)?.renameLinkFormats, undefined);
+  assert.equal(readChangeSetRecord({ ...record, renameLinkFormats: ['wikilink'] }), null);
+  assert.equal(readChangeSetRecord({ ...record, renameLinkFormats: 'shortest' }), null);
 });

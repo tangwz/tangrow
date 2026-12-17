@@ -160,6 +160,7 @@ export class EngineRuntime {
       const move = (path: string): string => path === oldPath ? newPath : path.startsWith(`${oldPath}/`) ? `${newPath}${path.slice(oldPath.length)}` : path;
       const moveKeys = <T>(map: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(map).map(([path, value]) => [move(path), value]));
       let changed = false;
+      const format = this.deps.host.linkFormat?.();
       for (const entry of this.runs.changeSets) {
         const record = entry.record;
         const paths = [...record.changes.map((change) => change.target), ...Object.keys(record.chain), ...Object.keys(record.sources), ...record.broken];
@@ -171,6 +172,11 @@ export class EngineRuntime {
         for (const path of new Set([...Object.keys(record.chain), ...Object.keys(record.sources)])) {
           const original = record.renamedFrom?.[path] ?? (move(path) === path ? undefined : path);
           if (original !== undefined) renamedFrom[move(path)] = original;
+        }
+        if ([...Object.keys(record.chain), ...Object.keys(record.sources)].some((path) => move(path) !== path)) {
+          // And the link format Obsidian rewrites them in; once one rename's format is unknown, any format may be.
+          if (format && (!record.renamedFrom || record.renameLinkFormats)) record.renameLinkFormats = [...new Set([...record.renameLinkFormats ?? [], format])];
+          else delete record.renameLinkFormats;
         }
         if (Object.keys(renamedFrom).length) record.renamedFrom = renamedFrom;
         record.changes = record.changes.map((change) => ({ ...change, target: move(change.target) }));

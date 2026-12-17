@@ -4,7 +4,7 @@
 
 import { MarkdownView, TFile, TFolder, getFrontMatterInfo, normalizePath, parseYaml, stringifyYaml, type App, type Editor } from 'obsidian';
 import { WriteConflict } from './apply';
-import type { ChangeSetRecord, EngineHost } from './types';
+import type { ChangeSetRecord, EngineHost, LinkFormat } from './types';
 import type { ValidationHost } from './validate';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -169,5 +169,9 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
   exists(path: string): boolean { return this.app.vault.getAbstractFileByPath(normalizePath(path)) !== null; }
   resolveLink(linkpath: string, from: string): string | null {
     return this.app.metadataCache.getFirstLinkpathDest(linkpath, from)?.path ?? null;
+  }
+  linkFormat(): LinkFormat | undefined {
+    const format = (this.app.vault as unknown as { getConfig?(key: string): unknown }).getConfig?.('newLinkFormat');
+    return format === 'shortest' || format === 'relative' || format === 'absolute' ? format : undefined;
   }
 }

@@ -7,7 +7,7 @@
 // digest exactly. Any other difference, a changed alias or link text included, stays an edit.
 
 import { revisionOfParts } from './revision';
-import type { EngineHost } from './types';
+import type { EngineHost, LinkFormat } from './types';
 
 /** Most candidate texts tried for one note; past that the note is kept as edited, as before. */
 const MAX_CANDIDATES = 256;
@@ -56,7 +56,7 @@ function unique<T>(values: readonly T[]): T[] { return [...new Set(values)]; }
 
 type Resolve = (path: string) => string | null;
 
-interface Renames { notePath: string; writtenAt: string; renamedFrom: Readonly<Record<string, string>>; resolve: Resolve }
+interface Renames { notePath: string; writtenAt: string; renamedFrom: Readonly<Record<string, string>>; resolve: Resolve; formats: number }
 
 /** A link path may lead to the renamed note now at `current`: to it, or to nothing (no host to ask, say). */
 function mayLeadTo(path: string, current: string, { resolve }: Renames): boolean {
@@ -107,6 +107,7 @@ function writtenShapes(original: string, writtenAt: string, markdown: boolean): 
 const ABSOLUTE = 1;
 const RELATIVE = 2;
 const SHORTEST = 4;
+const FORMAT_BITS: Readonly<Record<LinkFormat, number>> = { absolute: ABSOLUTE, relative: RELATIVE, shortest: SHORTEST };
 
 interface Option { text: string; kind: string; formats: number }
 
@@ -119,14 +120,14 @@ interface Found { options: Option[]; kept: boolean }
  * the full path otherwise. A note's `.md` stays in a Markdown link and is left out of a wikilink. None: not
  * Obsidian's spelling.
  */
-function formatsOf(path: string, target: string, markdown: boolean, { notePath, resolve }: Renames): number {
+function formatsOf(path: string, target: string, markdown: boolean, { notePath, resolve, formats }: Renames): number {
   const note = target.endsWith('.md');
   const full = note && !markdown ? withoutMd(target) : target;
   const name = note && !markdown ? withoutMd(basename(target)) : basename(target);
   // Only where a name leads can be asked: a name that leads to this note, or nowhere, counts as its own.
   const leads = resolve(withoutMd(basename(target)));
   const own = leads === null || leads === target;
-  return (path === full ? ABSOLUTE : 0) | (path === relative(full, notePath) ? RELATIVE : 0) | (path === (own ? name : full) ? SHORTEST : 0);
+  return formats & ((path === full ? ABSOLUTE : 0) | (path === relative(full, notePath) ? RELATIVE : 0) | (path === (own ? name : full) ? SHORTEST : 0));
 }
 
 /** Obsidian renames an alias that repeated the name of a full-path link (`written`, the text before `|`) along with the link. */
@@ -200,21 +201,27 @@ function markdownOptions(match: RegExpMatchArray, renames: Renames): Found {
 function hiddenRanges(body: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   let offset = 0;
-  let fence: { marker: string; start: number } | null = null;
+  let fence: { marker: string; start: number; quotes: number; column: number } | null = null;
   let afterBlank = true;
   let indented = false;
   for (const line of body.split(/(?<=\n)/u)) {
     const text = line.replace(/\r?\n$/u, '');
     // Fences count inside quotes and list items too, at any indent: taking too much for code only leaves links alone.
-    const match = /^\s*(`{3,}|~{3,})(.*)$/u.exec(text.replace(/^(?:[ \t]*>)+/u, '').replace(/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/u, ''));
+    const quoted = /^(?:[ \t]*>)*/u.exec(text)![0];
+    const quotes = quoted.split('>').length - 1;
+    const item = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/u.exec(text.slice(quoted.length))?.[0] ?? '';
+    const match = /^(\s*)(`{3,}|~{3,})(.*)$/u.exec(text.slice(quoted.length + item.length));
+    const column = item.length + (match?.[1]!.length ?? 0);
     if (fence) {
-      // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block.
-      if (match && match[1]![0] === fence.marker[0] && match[1]!.length >= fence.marker.length && !match[2]!.trim()) {
+      // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block, in the same
+      // quote and indented no more than three past where the block opened: anything else leaves it open.
+      if (match && !item && quotes === fence.quotes && column <= fence.column + 3
+        && match[2]![0] === fence.marker[0] && match[2]!.length >= fence.marker.length && !match[3]!.trim()) {
         ranges.push([fence.start, offset + line.length]);
         fence = null;
       }
-    } else if (match && (match[1]![0] !== '`' || !match[2]!.includes('`'))) {
-      fence = { marker: match[1]!, start: offset };
+    } else if (match && (match[2]![0] !== '`' || !match[3]!.includes('`'))) {
+      fence = { marker: match[2]!, start: offset, quotes, column };
       indented = false;
     } else if (text.trim() && /^(?: {4}|\t)/u.test(text) && (afterBlank || indented)
       // In a quote, any line indented that far past its `>` counts: taking too much for code only leaves links alone.
@@ -297,14 +304,16 @@ function setAt(value: unknown, path: ReadonlyArray<string | number>, next: strin
 /**
  * True when the note at `notePath`, now reading `content`, differs from what was written (registered revision
  * `after`) only in links Obsidian updated after notes were renamed. `renamedFrom` maps where renamed notes are now
- * to where they were.
+ * to where they were; `formats`, the link formats the vault was set to at those renames (any when not known).
  */
 export function onlyRenamedLinksDiffer(
-  host: Pick<EngineHost, 'split' | 'resolveLink'>, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>, after: string
+  host: Pick<EngineHost, 'split' | 'resolveLink'>, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>,
+  after: string, formats?: readonly LinkFormat[]
 ): boolean {
   if (!Object.keys(renamedFrom).length) return false;
   const renames: Renames = {
-    notePath, writtenAt: renamedFrom[notePath] ?? notePath, renamedFrom, resolve: (path) => host.resolveLink?.(path, notePath) ?? null
+    notePath, writtenAt: renamedFrom[notePath] ?? notePath, renamedFrom, resolve: (path) => host.resolveLink?.(path, notePath) ?? null,
+    formats: formats ? formats.reduce((bits, format) => bits | FORMAT_BITS[format], 0) : ABSOLUTE | RELATIVE | SHORTEST
   };
   // The same parts the revision is computed from (revision.ts): properties and body, or else the raw text.
   let fields: Record<string, unknown> | null = null;

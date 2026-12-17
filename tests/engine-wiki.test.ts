@@ -820,12 +820,14 @@ test('new notes that link to each other are both undone after one is renamed and
   const fixture = wikiFixture();
   const changeSetId = await linkedPages(fixture);
   const renamed = `${WIKI}/指数退避.md`;
+  Object.assign(fixture.vault, { linkFormat: () => 'shortest' });
   // The full-path link loses its folder under the shortest-path setting, and its title alias follows the new name.
   await renameNote(fixture, BACKOFF, renamed, { [RETRY]: [`[[${WIKI}/退避|退避]]`, '[[指数退避|指数退避]]'] });
   // Then the other note is renamed too: the bare-title link in the first one is rewritten as well.
   const retry = `${WIKI}/重试.md`;
   await renameNote(fixture, RETRY, retry, { [renamed]: ['[[重试策略]]', '[[重试]]'] });
   assert.deepEqual(fixture.engine.changeSet(changeSetId)!.record.renamedFrom, { [renamed]: BACKOFF, [retry]: RETRY });
+  assert.deepEqual(fixture.engine.changeSet(changeSetId)!.record.renameLinkFormats, ['shortest']);
   // Where the notes were is saved with the record, so undo after a restart tells the rewrites apart too.
   fixture.restart();
   const undo = await fixture.engine.undo(changeSetId);
@@ -839,11 +841,15 @@ test('a note the user really edited is kept after a rename rewrote its link, and
   const fixture = wikiFixture();
   const changeSetId = await linkedPages(fixture);
   const renamed = `${WIKI}/指数退避.md`;
+  Object.assign(fixture.vault, { linkFormat: () => 'shortest' });
   await renameNote(fixture, BACKOFF, renamed, { [RETRY]: [`[[${WIKI}/退避|退避]]`, '[[指数退避|指数退避]]'] });
   // A note renamed and renamed back keeps its entry, as the links to it may have been rewritten on the way.
   await fixture.engine.renamed(A, 'Resources/改名中.md');
+  // Once one rename's link format is unknown, any format may have been used.
+  Object.assign(fixture.vault, { linkFormat: () => undefined });
   await fixture.engine.renamed('Resources/改名中.md', A);
   assert.deepEqual(fixture.engine.changeSet(changeSetId)!.record.renamedFrom, { [renamed]: BACKOFF, [A]: A });
+  assert.equal(fixture.engine.changeSet(changeSetId)!.record.renameLinkFormats, undefined);
   const edited = `${fixture.vault.files.get(RETRY)!}我自己补了一句。\n`;
   fixture.vault.files.set(RETRY, edited);
   const undo = await fixture.engine.undo(changeSetId);

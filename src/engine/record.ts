@@ -2,7 +2,7 @@
 // a half-understood recovery credential must not drive writes.
 
 import { isSafeId, readChange } from './validate';
-import type { ChangeSetRecord, ChangeSetState, ItemState, ItemStatus, PauseReason, UndoStatus } from './types';
+import type { ChangeSetRecord, ChangeSetState, ItemState, ItemStatus, LinkFormat, PauseReason, UndoStatus } from './types';
 
 const STATES: readonly ChangeSetState[] = ['applying', 'applied', 'undoing', 'undone'];
 const STATUSES: readonly ItemStatus[] = ['pending', 'writing', 'done', 'paused'];
@@ -84,9 +84,14 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
     if (typeof original !== 'string') return null;
     renamedFrom[path] = original;
   }
+  const formats: readonly unknown[] = ['shortest', 'relative', 'absolute'];
+  if (value.renameLinkFormats !== undefined
+    && (!Array.isArray(value.renameLinkFormats) || !value.renameLinkFormats.every((format) => formats.includes(format)))) return null;
+  const renameLinkFormats = (value.renameLinkFormats ?? []) as LinkFormat[];
   return {
     version: 1, id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, appliedAt: value.appliedAt,
     state: value.state as ChangeSetState, changes: changes as ChangeSetRecord['changes'], items, chain, broken: value.broken as string[], sources,
-    ...(Object.keys(renamedFrom).length ? { renamedFrom } : {})
+    ...(Object.keys(renamedFrom).length ? { renamedFrom } : {}),
+    ...(renameLinkFormats.length ? { renameLinkFormats: [...new Set(renameLinkFormats)] } : {})
   };
 }
