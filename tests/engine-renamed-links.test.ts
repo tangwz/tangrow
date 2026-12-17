@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readChangeSetRecord } from '../src/engine/record';
-import { onlyRenamedLinksDiffer } from '../src/engine/renamed-links';
+import { carriedIndex, onlyRenamedLinksDiffer, renamedInsertion } from '../src/engine/renamed-links';
 import { revisionOf } from '../src/engine/revision';
 import type { IndexedLinks, LinkFormat } from '../src/engine/types';
 import { linkIndex } from './link-index';
@@ -227,6 +227,92 @@ test('only links Obsidian indexed are read back, and only from an index of this 
   assert.equal(untouched(property('[[Backoff plan]]'), property('see [[Backoff rules]]'), 'Cards/Retry.md', renamed, undefined, {
     body: [], properties: [{ key: 'note', original: '[[Backoff rules]]' }]
   }), false, 'an index from before the user added text to the property');
+});
+
+const MARK = '<!-- tangrow:change:set-1.see-also -->';
+
+/** The text undo would remove for `inserted` from `current`, the note now at `notePath`, or null. */
+function insertedNow(
+  inserted: string, current: string, notePath: string, renamedFrom: Record<string, string>,
+  { resolveLink, index, formats }: { resolveLink?: Resolve; index?: IndexedLinks | null; formats?: LinkFormat[] } = {}
+): string | null {
+  return renamedInsertion(hostFor(current, resolveLink, index), current, notePath, renamedFrom, inserted, MARK, formats);
+}
+
+test('inserted text is read back from its marker, link by link, and nothing around it is', () => {
+  const renamed = { [RULES]: PLAN };
+  const inserted = `\n## See also\n\nSee [[Cards/Backoff plan|Backoff plan]] and [why](Cards/Backoff%20plan.md#Why).\n${MARK}\n`;
+  const rewritten = `\n## See also\n\nSee [[Backoff rules|Backoff rules]] and [why](Backoff%20rules.md#Why).\n${MARK}\n`;
+  // The user's own links to the renamed note, before and after it, were rewritten too: they stay.
+  const current = `# Retry\n\nMine: [[Backoff rules]].\n${rewritten}\nLater: [[Backoff rules]].\n`;
+  assert.equal(insertedNow(inserted, current, 'Cards/Retry.md', renamed), rewritten);
+  // Right after the properties, with nothing before it in the body.
+  const line = `- [ ] Read [[Cards/Backoff plan]] ${MARK}\n`;
+  const withProperties = `---\n${stringifyYaml({ related: '[[Backoff rules]]' })}---\n- [ ] Read [[Backoff rules]] ${MARK}\n`;
+  assert.equal(insertedNow(line, withProperties, 'Cards/Retry.md', renamed), `- [ ] Read [[Backoff rules]] ${MARK}\n`);
+  // A link that still leads where it did, and one to another note, are matched as they read.
+  const moved = { 'Archive/Plan.md': 'Cards/Plan.md' };
+  const leads = (link: string) => (['Plan', 'Archive/Plan'].includes(link) ? 'Archive/Plan.md' : link === 'Other' ? 'Notes/Other.md' : null);
+  const three = `- [[Plan]], [[Cards/Plan]] and [[Other]] ${MARK}\n`;
+  const threeNow = `- [[Plan]], [[Archive/Plan]] and [[Other]] ${MARK}\n`;
+  assert.equal(insertedNow(three, `# Retry\n${threeNow}`, 'Cards/Retry.md', moved, { resolveLink: leads }), threeNow);
+  // An inserted example in code was not indexed, so Obsidian left it as written.
+  const example = `\n\`\`\`md\n[[Backoff plan]]\n\`\`\`\nSee [[Backoff plan]].\n${MARK}\n`;
+  const exampleNow = `\n\`\`\`md\n[[Backoff plan]]\n\`\`\`\nSee [[Backoff rules]].\n${MARK}\n`;
+  const inCode = (_link: string, start: number) => start < exampleNow.indexOf('See');
+  assert.equal(insertedNow(example, exampleNow, 'Cards/Retry.md', renamed, { index: linkIndex(host, exampleNow, inCode) }), exampleNow);
+  // Inserted text that reads as inserted is found too.
+  assert.equal(insertedNow(line, `x\n${line}`, 'Cards/Retry.md', renamed), line);
+  // Text that ended a line when inserted (it ends with the marker) still does, and may close the note.
+  const connection = `\n- [[Cards/Backoff plan]] — related ${MARK}`;
+  const connectionNow = `\n- [[Backoff rules]] — related ${MARK}`;
+  assert.equal(insertedNow(connection, `# Retry${connectionNow}\nMore.\n`, 'Cards/Retry.md', renamed), connectionNow);
+  assert.equal(insertedNow(connection, `# Retry${connectionNow}`, 'Cards/Retry.md', renamed), connectionNow);
+});
+
+test('inserted text that differs in anything but links a rename rewrote is not read back', () => {
+  const renamed = { [RULES]: PLAN };
+  const inserted = `\n- [[Cards/Backoff plan|Backoff plan]] — related: same topic ${MARK}\n`;
+  const rewritten = `\n- [[Backoff rules|Backoff rules]] — related: same topic ${MARK}\n`;
+  const none = (current: string, options?: Parameters<typeof insertedNow>[4], renamedFrom: Record<string, string> = renamed) =>
+    assert.equal(insertedNow(inserted, `# Retry\n${current}`, 'Cards/Retry.md', renamedFrom, options), null);
+  assert.equal(insertedNow(inserted, `# Retry\n${rewritten}`, 'Cards/Retry.md', renamed), rewritten);
+  none(rewritten.replace('same topic', 'same idea'));
+  none(rewritten.replace('|Backoff rules]]', '|my name]]'));
+  none(rewritten.replace('[[Backoff rules|', '[[Other|'));
+  none(rewritten.replace('- [[', '- see [['));
+  none(`${rewritten}${rewritten}`, undefined);
+  none(rewritten.replace(MARK, ''));
+  none(rewritten.replace(`${MARK}\n`, `${MARK} mine\n`));
+  none(rewritten, undefined, {});
+  none(rewritten, { index: null });
+  none(rewritten, { index: linkIndex(host, `# Retry\n${inserted}`) });
+  // The link must lead to the renamed note, and be one the recorded link format writes.
+  none(rewritten, { resolveLink: (link) => (link === 'Backoff rules' ? 'Journal/Backoff rules.md' : null) });
+  none(rewritten, { formats: ['absolute'] });
+  // Joined to the user's own text: a task inserted at the start of a line, now indented to nest it under another;
+  // a connection that ended its line, now with text after it.
+  const task = `- [ ] Read [[Cards/Backoff plan]] ${MARK}\n`;
+  assert.equal(insertedNow(task, `- Plan\n  - [ ] Read [[Backoff rules]] ${MARK}\nNext\n`, 'Cards/Retry.md', renamed), null);
+  assert.equal(insertedNow(task, `- Plan\n- [ ] Read [[Backoff rules]] ${MARK}\nNext\n`, 'Cards/Retry.md', renamed), `- [ ] Read [[Backoff rules]] ${MARK}\n`);
+  const connection = `\n- [[Cards/Backoff plan]] — related ${MARK}`;
+  assert.equal(insertedNow(connection, `# Retry\n- [[Backoff rules]] — related ${MARK} and mine\n`, 'Cards/Retry.md', renamed), null);
+  assert.equal(insertedNow(inserted, `# Retry\n${rewritten}`, 'Cards/Retry.md', renamed, { formats: ['shortest'] }), rewritten);
+});
+
+test('an index carried over a write keeps the links around the change, moved, and leaves out the changed ones', () => {
+  const note = (status: string, middle: string) => `---\n${stringifyYaml({ status, related: '[[B]]' })}---\nBefore [[A]].\n${middle}After [[C]].\n`;
+  // A property restored, then text cut out: each time what Obsidian indexes once it catches up.
+  const before = note('read and linked', 'Cut [[B]] here.\n');
+  const restored = note('read', 'Cut [[B]] here.\n');
+  const cut = note('read', '');
+  const once = carriedIndex(host, linkIndex(host, before), before, restored);
+  assert.deepEqual(once, linkIndex(host, restored));
+  assert.deepEqual(carriedIndex(host, once, restored, cut), linkIndex(host, cut));
+  // A property whose value changed is left out; Obsidian indexes it again only later.
+  const relinked = restored.replace('related: "[[B]]"', 'related: "[[D]]"');
+  assert.deepEqual(carriedIndex(host, linkIndex(host, restored), restored, relinked)?.properties, []);
+  assert.equal(carriedIndex(host, null, before, restored), null);
 });
 
 test('where renamed notes were is kept with the change set record and read back strictly', () => {
