@@ -1,10 +1,12 @@
-// Undo of a note this change set created (docs/AI-ENGINE.md section 7, step 5) after notes of the same change set
-// were renamed. With "Automatically update internal links" on, Obsidian rewrites each link to a renamed note in the
+// Undo of a note this change set created, or of text it inserted (docs/AI-ENGINE.md section 7, step 5), after notes
+// of the same change set were renamed. With "Automatically update internal links" on, Obsidian rewrites each link to a renamed note in the
 // link format the user chose, so the created note no longer reads as written although nobody edited it. The record
 // keeps only the digest of what was written, so the written text is rebuilt instead: each link Obsidian indexed that
 // leads to a renamed note is turned back into a link to where that note was, in each shape the written link may have
 // had, keeping only the ones Obsidian's update would turn into the current link, and a candidate counts only when
 // it matches the written digest exactly. Any other difference, a changed alias or link text included, stays an edit.
+// Text inserted into a note (an appended section, a connection, a task) is read back the same way, against the
+// inserted text the record keeps.
 
 import { revisionOfParts } from './revision';
 import type { EngineHost, IndexedLinks, LinkFormat } from './types';
@@ -306,19 +308,22 @@ function propertyValues(fields: Record<string, unknown> | null): Map<string, { p
   return values;
 }
 
+type LinkHost = Pick<EngineHost, 'split' | 'resolveLink' | 'indexedLinks'>;
+
+/** A note read back: its parts, and each link Obsidian indexed in it with the texts it may have been written as. */
+interface ReadBack { fields: Record<string, unknown> | null; body: string; inBody: Occurrence[]; inFields: Occurrence[]; oneFormat: boolean }
+
 /**
- * True when the note at `notePath`, now reading `content`, differs from what was written (registered revision
- * `after`) only in links Obsidian updated after notes were renamed. `renamedFrom` maps where renamed notes are now
- * to where they were; `formats`, the link formats the vault was set to at those renames (any when not known).
- * Only the links Obsidian indexed in the note are read back, and only when its index is of this very text.
+ * The links Obsidian indexed in the note at `notePath`, now reading `content`, each with what it may have been
+ * written as before notes were renamed. Null when no note was renamed, the note is not indexed, or its index is of
+ * other text.
  */
-export function onlyRenamedLinksDiffer(
-  host: Pick<EngineHost, 'split' | 'resolveLink' | 'indexedLinks'>, content: string, notePath: string,
-  renamedFrom: Readonly<Record<string, string>>, after: string, formats?: readonly LinkFormat[]
-): boolean {
-  if (!Object.keys(renamedFrom).length) return false;
+function readBack(
+  host: LinkHost, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>, formats?: readonly LinkFormat[]
+): ReadBack | null {
+  if (!Object.keys(renamedFrom).length) return null;
   const index: IndexedLinks | null = host.indexedLinks?.(notePath) ?? null;
-  if (!index) return false;
+  if (!index) return null;
   const resolveLink = host.resolveLink?.bind(host);
   const renames: Renames = {
     notePath, writtenAt: renamedFrom[notePath] ?? notePath, renamedFrom,
@@ -333,13 +338,13 @@ export function onlyRenamedLinksDiffer(
     const parts = host.split(content);
     if (parts.fields) ({ fields, body } = parts);
   } catch { /* the revision covers the raw text */ }
-  if (!content.endsWith(body)) return false;
+  if (!content.endsWith(body)) return null;
   const offset = content.length - body.length;
 
   // An index of other text (Obsidian has not caught up with a change yet) says nothing about this one.
   const values = propertyValues(fields);
-  if (!index.body.every(({ start, end, original }) => content.slice(start, end) === original)) return false;
-  if (!index.properties.every(({ key, original }) => values.get(key)?.value === original)) return false;
+  if (!index.body.every(({ start, end, original }) => content.slice(start, end) === original)) return null;
+  if (!index.properties.every(({ key, original }) => values.get(key)?.value === original)) return null;
 
   const inBody: Occurrence[] = [];
   for (const { start, end, original } of [...index.body].sort((left, right) => left.start - right.start)) {
@@ -347,7 +352,21 @@ export function onlyRenamedLinksDiffer(
     inBody.push(occurrence(original, optionsFor(original, renames), { start: start - offset, end: end - offset }));
   }
   const inFields = index.properties.map(({ key, original }) => occurrence(original, optionsFor(original, renames), { field: values.get(key)!.path }));
+  return { fields, body, inBody, inFields, oneFormat };
+}
 
+/**
+ * True when the note at `notePath`, now reading `content`, differs from what was written (registered revision
+ * `after`) only in links Obsidian updated after notes were renamed. `renamedFrom` maps where renamed notes are now
+ * to where they were; `formats`, the link formats the vault was set to at those renames (any when not known).
+ * Only the links Obsidian indexed in the note are read back, and only when its index is of this very text.
+ */
+export function onlyRenamedLinksDiffer(
+  host: LinkHost, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>, after: string, formats?: readonly LinkFormat[]
+): boolean {
+  const read = readBack(host, content, notePath, renamedFrom, formats);
+  if (!read) return false;
+  const { fields, body, inBody, inFields, oneFormat } = read;
   const links = [...inBody, ...inFields].filter((link) => link.options.some((option) => option !== link.text));
   if (!links.length) return false;
   let tried = 0;
@@ -370,4 +389,63 @@ export function onlyRenamedLinksDiffer(
     if (revisionOfParts(nextFields, text, text) === after) return true;
   }
   return false;
+}
+
+/** Most links matched in one inserted text, counting each spelling tried; past that it is kept as edited. */
+const MAX_STEPS = 4096;
+
+/**
+ * Text this change set inserted into the note at `notePath`, as it reads now in `content`, when it differs from
+ * what was inserted (`inserted`, which holds the change's `marker` once) only in links Obsidian updated after notes
+ * were renamed; null otherwise. The links are read back as for onlyRenamedLinksDiffer, under the same rules, but
+ * the inserted text is known whole, so it is matched exactly: it ends where the marker is now, and from there back,
+ * the text between links must be as inserted and each link one of the spellings it may have been written as, read
+ * back into exactly the inserted text at its place.
+ */
+export function renamedInsertion(
+  host: LinkHost, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>,
+  inserted: string, marker: string, formats?: readonly LinkFormat[]
+): string | null {
+  const at = inserted.indexOf(marker);
+  if (at < 0 || inserted.indexOf(marker, at + 1) >= 0) return null;
+  const read = readBack(host, content, notePath, renamedFrom, formats);
+  if (!read) return null;
+  const { body, inBody, oneFormat } = read;
+  // The marker, once in the note and in its text, and what followed it when inserted, still there.
+  const markerAt = body.indexOf(marker);
+  const end = markerAt + inserted.length - at;
+  if (markerAt < 0 || content.indexOf(marker) !== content.lastIndexOf(marker) || body.slice(markerAt, end) !== inserted.slice(at)) return null;
+  if (inBody.some((link) => link.start! < end && link.end! > markerAt)) return null;
+  const head = inserted.slice(0, at);
+  const before = inBody.filter((link) => link.end! <= markerAt).reverse();
+  const region: Occurrence[] = [];
+  const choice: string[] = [];
+  let steps = 0;
+  let tried = 0;
+  // Matches the first `left` characters of the inserted text back from `to`, with the links from `next` on (latest
+  // first): where the inserted text starts now, or null.
+  const match = (next: number, to: number, left: number): number | null => {
+    const link = before[next];
+    const gap = body.slice(link ? link.end! : 0, to);
+    if (left <= gap.length) {
+      // The inserted text starts before this link's end: the links it holds are all read back.
+      if (body.slice(to - left, to) !== head.slice(0, left) || tried++ >= MAX_CANDIDATES) return null;
+      return consistent(region, choice, oneFormat) ? to - left : null;
+    }
+    if (!link || head.slice(left - gap.length, left) !== gap) return null;
+    const rest = left - gap.length;
+    region.push(link);
+    // A link that may not have been rewritten (or leads to no renamed note) is tried as it reads, then each way it may have been written.
+    for (const option of link.options.length ? link.options : [link.text]) {
+      if (option.length > rest || head.slice(rest - option.length, rest) !== option || steps++ >= MAX_STEPS) continue;
+      choice.push(option);
+      const start = match(next + 1, link.start!, rest - option.length);
+      choice.pop();
+      if (start !== null) { region.pop(); return start; }
+    }
+    region.pop();
+    return null;
+  };
+  const start = match(0, markerAt, head.length);
+  return start === null ? null : body.slice(start, end);
 }

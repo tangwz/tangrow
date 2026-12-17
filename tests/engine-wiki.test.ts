@@ -10,7 +10,7 @@ import { revisionOf } from '../src/engine/revision';
 import { EngineRuntime } from '../src/engine/runtime';
 import type { StoredProposal } from '../src/engine/runs';
 import { classifyWikiTopics } from '../src/engine/tasks/wiki-compile';
-import type { ChangeSetRecord, ContextPlan, EngineHost } from '../src/engine/types';
+import type { ChangeKind, ChangeSetRecord, ContextPlan, EngineHost } from '../src/engine/types';
 import { scanWikiQueue, WikiCountNotes } from '../src/engine/wiki-queue';
 import { readWikiReceipt } from '../src/engine/wiki-receipt';
 import { followWikiSteps, runWikiBatch, type WikiBatchInput } from '../src/engine/wiki-run';
@@ -793,7 +793,7 @@ async function linkedPages(fixture: ReturnType<typeof wikiFixture>, retryBody = 
   fixture.addMaterial(A);
   const plan: ContextPlan = {
     taskId: 'distill-cards', taskVersion: 1, sources: [{ path: A, revision: revisionOf(fixture.vault, fixture.vault.files.get(A)!) }],
-    targets: [], createFolders: [WIKI], allowedChanges: ['create-note', ...(more.length ? ['append-section' as const] : [])]
+    targets: [], createFolders: [WIKI], allowedChanges: ['create-note', ...new Set(more.map((change) => change.kind as ChangeKind))]
   };
   const changes = [
     { id: 'retry', kind: 'create-note', target: RETRY, reason: 'r', sources: [A], confidence: 'high', objectId: 'retry-page', fields: { tangrow_kind: 'card' }, body: retryBody },
@@ -898,6 +898,62 @@ test('a new note the same change set appended to is undone once the append is, t
   const undo = await fixture.engine.undo(changeSetId);
   assert.deepEqual(undo.skipped, []);
   assert.equal(fixture.vault.files.has(RETRY), false);
+});
+
+/** Text, a connection and a task inserted into the material, each linking to a new note of the same change set. */
+const INSERTIONS: Array<Record<string, unknown>> = [
+  { id: 'see-also', kind: 'append-section', target: A, reason: 'r', sources: [A], confidence: 'high', heading: '延伸', text: `间隔见 [[${WIKI}/退避|退避]]。` },
+  { id: 'link-backoff', kind: 'add-connection', target: A, reason: 'r', sources: [A], confidence: 'high', heading: 'Connections', link: `[[${WIKI}/退避]]`, relation: 'related', note: '同一主题' },
+  { id: 'read-backoff', kind: 'add-task', target: A, reason: 'r', sources: [A], confidence: 'high', text: `读 [退避](${WIKI}/退避.md)` }
+];
+const INSERTION_IDS = ['see-also', 'link-backoff', 'read-backoff'];
+
+/** Renames the new note under the shortest-path setting; Obsidian rewrites the links to it, in the material too. */
+async function renameBackoff(fixture: ReturnType<typeof wikiFixture>, edit: (material: string) => string = (material) => material) {
+  const material = fixture.vault.files.get(A)!;
+  const rewritten = material.replace(`[[${WIKI}/退避|退避]]`, '[[指数退避|指数退避]]').replace(`[[${WIKI}/退避]]`, '[[指数退避]]')
+    .replace(`[退避](${WIKI}/退避.md)`, '[指数退避](指数退避.md)');
+  assert.ok(!rewritten.includes(`${WIKI}/退避`), 'every link to the note was rewritten');
+  fixture.vault.files.set(A, edit(rewritten));
+  Object.assign(fixture.vault, { linkFormat: () => 'shortest' });
+  await renameNote(fixture, BACKOFF, `${WIKI}/指数退避.md`, { [RETRY]: [`[[${WIKI}/退避|退避]]`, '[[指数退避|指数退避]]'] });
+}
+
+/** Obsidian indexes a note some time after it is written: during undo, the index is of each note as undo found it. */
+function indexAsUndoFindsIt(fixture: ReturnType<typeof wikiFixture>) {
+  const indexed = new Map([...fixture.vault.files].map(([path, content]) => [path, linkIndex(fixture.vault, content)]));
+  Object.assign(fixture.vault, { indexedLinks: (path: string) => indexed.get(path) ?? null });
+}
+
+test('text inserted into a note is undone after a note it links to is renamed and Obsidian rewrote the link in it', async () => {
+  const fixture = wikiFixture();
+  const material = fixture.vault.serialize({ tangrow_kind: 'literature' }, `Evidence in ${A}.\n`);
+  const changeSetId = await linkedPages(fixture, undefined, INSERTIONS);
+  for (const text of [`[[${WIKI}/退避|退避]]`, `- [[${WIKI}/退避]] — related`, `- [ ] 读 [退避](${WIKI}/退避.md)`]) {
+    assert.ok(fixture.vault.files.get(A)!.includes(text), text);
+  }
+  await renameBackoff(fixture);
+  indexAsUndoFindsIt(fixture);
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.deepEqual(undo.skipped, [], 'a link rewritten by a rename is not an edit of the inserted text');
+  assert.deepEqual(new Set(undo.undone), new Set(['retry', 'backoff', ...INSERTION_IDS]));
+  assert.equal(fixture.vault.files.get(A), material, 'the material reads as before the change set');
+  assert.equal(fixture.vault.exists(`${WIKI}/指数退避.md`), false);
+});
+
+test('inserted text the user really edited is kept after a rename rewrote its link, and so is one whose rewritten link they changed', async () => {
+  const fixture = wikiFixture();
+  const changeSetId = await linkedPages(fixture, undefined, INSERTIONS);
+  // A word changed next to the rewritten link, and an alias given to the rewritten connection link.
+  await renameBackoff(fixture, (material) => material.replace('间隔见 [[指数退避|指数退避]]', '间隔参见 [[指数退避|指数退避]]')
+    .replace('- [[指数退避]] — related', '- [[指数退避|退避算法]] — related'));
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.deepEqual(new Set(undo.skipped), new Set(['see-also', 'link-backoff']), 'the edits are reported');
+  assert.deepEqual(new Set(undo.undone), new Set(['retry', 'backoff', 'read-backoff']));
+  const kept = fixture.vault.files.get(A)!;
+  assert.ok(kept.includes('间隔参见 [[指数退避|指数退避]]。'), 'the edited text is left as it is');
+  assert.ok(kept.includes('- [[指数退避|退避算法]] — related'), 'the changed link is left as it is');
+  assert.ok(!kept.includes('读 [指数退避]'), 'the untouched task is removed');
 });
 
 test('a chosen material the user leaves out of the preview takes the answer hint with it', async () => {

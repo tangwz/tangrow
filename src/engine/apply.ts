@@ -5,7 +5,7 @@
 import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment, removeInserted } from './markdown-edit';
 import { formatManagedBlock, managedContentRevision, readManagedBlock, validManagedContent } from './managed-block';
 import { CONNECTION_HEADINGS } from '../knowledge-index';
-import { onlyRenamedLinksDiffer } from './renamed-links';
+import { onlyRenamedLinksDiffer, renamedInsertion } from './renamed-links';
 import { revisionOf, revisionOfParts } from './revision';
 import { closeSelection } from './risk';
 import { isSafeId } from './validate';
@@ -382,8 +382,8 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
   // the order was kept fall back to the proposal order.
   const position = new Map(record.changes.map((change, index) => [change.id, index]));
   const finished = (change: Change): number => record.items[change.id]?.seq ?? position.get(change.id)!;
-  // Where the links of new notes lead, looked up before anything is trashed: a link to a note this undo trashes
-  // first would lead nowhere when the note holding it is checked.
+  // Where the links of new notes and inserted text lead, looked up before anything is trashed: a link to a note this
+  // undo trashes first would lead nowhere when the note holding it is checked.
   const resolved = new Map<string, string | null>();
   const resolveLink = host.resolveLink?.bind(host);
   const indexedLinks = host.indexedLinks?.bind(host);
@@ -398,12 +398,24 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       }
     } : {})
   };
+  // Inserted text that differs only in links Obsidian rewrote after renames, by change, as it reads now: read back
+  // here, before undo writes anything, while Obsidian's index is still of the text as it is (it catches up with
+  // undo's own writes only later), and removed below only while it still reads exactly so.
+  const renamedInsertions = new Map<string, string>();
   for (const change of record.renamedFrom ? record.changes : []) {
     const item = record.items[change.id]!;
-    if (change.kind !== 'create-note' || item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped' || item.after === undefined) continue;
+    if (item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped') continue;
     const current = await host.read(change.target);
-    if (current !== null && revisionOf(host, current) !== item.after) {
-      onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom!, item.after, record.renameLinkFormats);
+    if (current === null) continue;
+    if (change.kind === 'create-note') {
+      if (item.after !== undefined && revisionOf(host, current) !== item.after) {
+        onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom!, item.after, record.renameLinkFormats);
+      }
+    } else if ((change.kind === 'append-section' || change.kind === 'add-connection' || change.kind === 'add-task')
+      && item.inserted !== undefined && removeInserted(current, item.inserted) === null) {
+      const region = renamedInsertion(links, current, change.target, record.renamedFrom!, item.inserted,
+        changeMarker(markerId(record.id, change.id)), record.renameLinkFormats);
+      if (region !== null) renamedInsertions.set(change.id, region);
     }
   }
   for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
@@ -492,9 +504,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         };
       }
     } else {
-      // Body insertions are found by their exact marked text, so edits elsewhere in the note do not block undo.
+      // Body insertions are found by their exact marked text, so edits elsewhere in the note do not block undo; or
+      // by the text read back above, when they differ only in links Obsidian rewrote after notes were renamed.
       if (item.inserted === undefined) { await skip(); continue; }
-      const next = removeInserted(current, item.inserted);
+      const renamed = renamedInsertions.get(change.id);
+      const next = removeInserted(current, item.inserted) ?? (renamed === undefined ? null : removeInserted(current, renamed));
       if (next === null) {
         if (resuming && !current.includes(changeMarker(markerId(record.id, change.id)))) await finish();
         else await skip();
