@@ -784,14 +784,14 @@ const RETRY = `${WIKI}/重试策略.md`;
 const BACKOFF = `${WIKI}/退避.md`;
 
 /** One apply that creates two notes linking to each other: one by full path with its title (Tangrow's own shape), one by bare title. */
-async function linkedPages(fixture: ReturnType<typeof wikiFixture>) {
+async function linkedPages(fixture: ReturnType<typeof wikiFixture>, retryBody = `# 重试策略\n\n间隔见 [[${WIKI}/退避|退避]]。\n`) {
   fixture.addMaterial(A);
   const plan: ContextPlan = {
     taskId: 'distill-cards', taskVersion: 1, sources: [{ path: A, revision: revisionOf(fixture.vault, fixture.vault.files.get(A)!) }],
     targets: [], createFolders: [WIKI], allowedChanges: ['create-note']
   };
   const changes = [
-    { id: 'retry', kind: 'create-note', target: RETRY, reason: 'r', sources: [A], confidence: 'high', objectId: 'retry-page', fields: { tangrow_kind: 'card' }, body: `# 重试策略\n\n间隔见 [[${WIKI}/退避|退避]]。\n` },
+    { id: 'retry', kind: 'create-note', target: RETRY, reason: 'r', sources: [A], confidence: 'high', objectId: 'retry-page', fields: { tangrow_kind: 'card' }, body: retryBody },
     { id: 'backoff', kind: 'create-note', target: BACKOFF, reason: 'r', sources: [A], confidence: 'high', objectId: 'backoff-page', fields: { tangrow_kind: 'card' }, body: '# 退避\n\n用于 [[重试策略]]。\n' }
   ];
   const task: TaskSpec = {
@@ -859,6 +859,21 @@ test('a note the user really edited is kept after a rename rewrote its link, and
   const again = await second.engine.undo(secondId);
   assert.deepEqual(again.skipped, ['retry']);
   assert.equal(second.vault.files.get(RETRY), kept);
+});
+
+test('links are checked before undo trashes anything, so a link to a note it trashes first still counts as the user\'s edit', async () => {
+  const fixture = wikiFixture();
+  const changeSetId = await linkedPages(fixture, '# 重试策略\n\n间隔见 [[退避]]。\n');
+  // Moved to another folder, the note keeps its title, so Obsidian leaves [[退避]] alone; the user spells it out.
+  const moved = 'Resources/归档/退避.md';
+  await renameNote(fixture, BACKOFF, moved, {});
+  const edited = '[[Resources/归档/退避]]';
+  fixture.vault.files.set(RETRY, fixture.vault.files.get(RETRY)!.replace('[[退避]]', edited));
+  // Undo trashes the moved note first, then checks the edited one.
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.deepEqual(undo.undone, ['backoff']);
+  assert.deepEqual(undo.skipped, ['retry']);
+  assert.ok(fixture.vault.files.get(RETRY)!.includes(edited));
 });
 
 test('a chosen material the user leaves out of the preview takes the answer hint with it', async () => {

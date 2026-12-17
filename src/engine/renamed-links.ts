@@ -58,10 +58,20 @@ type Resolve = (path: string) => string | null;
 
 interface Renames { notePath: string; writtenAt: string; renamedFrom: Readonly<Record<string, string>>; resolve: Resolve }
 
-/** A link path may lead to the renamed note now at `current`: to it, or to nothing (this undo may have trashed it already). */
+/** A link path may lead to the renamed note now at `current`: to it, or to nothing (no host to ask, say). */
 function mayLeadTo(path: string, current: string, { resolve }: Renames): boolean {
   const leads = resolve(path);
   return leads === null || leads === current;
+}
+
+/**
+ * Obsidian rewrites a link only when it no longer leads where it did. A written spelling that leads to another note
+ * never pointed at the renamed one, and one that still leads to it was left alone, unless the note was renamed
+ * back (its links may have been rewritten on the way).
+ */
+function wasRewritten(shape: string, current: string, original: string, { resolve }: Renames): boolean {
+  const leads = resolve(shape);
+  return leads === null || (leads === current && current === original);
 }
 
 /**
@@ -93,7 +103,13 @@ function writtenShapes(original: string, writtenAt: string, markdown: boolean): 
   return markdown ? [...full, ...bare] : [...bare, ...full];
 }
 
-interface Option { text: string; kind: string }
+interface Option { text: string; kind: string; target: string }
+
+/**
+ * Written spellings a link may have had. `kept`: it may still read as written (a name kept by a folder move).
+ * `spelling` is the link's target as it reads now, which one rename writes the same way for every link it updates.
+ */
+interface Found { options: Option[]; kept: boolean; spelling: string }
 
 /** Obsidian renames an alias that repeated the name of a full-path link (`written`, the text before `|`) along with the link. */
 function updatedAlias(alias: string, written: string, newPath: string): string {
@@ -107,53 +123,54 @@ function updatedText(text: string, writtenPath: string, newPath: string): string
   return shown.includes('/') && shown === shownPath(writtenPath) ? shownPath(newPath) : text;
 }
 
-function wikilinkOptions(token: string, renames: Renames): Option[] {
+function wikilinkOptions(token: string, renames: Renames): Found {
   const embed = token.startsWith('!');
   const inner = token.slice(embed ? 3 : 2, -2);
   const bar = inner.indexOf('|');
   const escaped = bar > 0 && inner[bar - 1] === '\\';
   const link = bar < 0 ? inner : inner.slice(0, escaped ? bar - 1 : bar);
   const alias = bar < 0 ? null : inner.slice(bar + 1);
-  // Obsidian writes the link with no space around it: any other spelling is the user's.
-  if (link !== link.trim()) return [];
   const { path, subpath } = splitSubpath(link);
-  const options: Option[] = [];
+  const found: Found = { options: [], kept: false, spelling: `wiki:${path}` };
+  // Obsidian writes the link with no space around it: any other spelling is the user's.
+  if (link !== link.trim()) return found;
   for (const { current, original } of renamedTargets(path, renames)) {
     for (const { kind, shape } of writtenShapes(original, renames.writtenAt, false)) {
-      // A spelling that leads to another note never pointed at this one, so Obsidian left it alone.
-      if (!mayLeadTo(shape, current, renames)) continue;
+      if (shape === path) found.kept = true;
+      if (shape === path || !wasRewritten(shape, current, original, renames)) continue;
       const written = `${shape}${subpath}`;
       // What Obsidian compares the alias with: the text before `|`, the escaping backslash of a table cell included.
       const before = `${written}${escaped ? '\\' : ''}`;
       const aliases = alias === null ? [null]
         : unique([withoutExtension(basename(before)), alias]).filter((name) => updatedAlias(name, before, path) === alias);
       for (const name of aliases) {
-        options.push({ kind, text: `${embed ? '!' : ''}[[${written}${name === null ? '' : `${escaped ? '\\|' : '|'}${name}`}]]` });
+        found.options.push({ kind, target: current, text: `${embed ? '!' : ''}[[${written}${name === null ? '' : `${escaped ? '\\|' : '|'}${name}`}]]` });
       }
     }
   }
-  return options;
+  return found;
 }
 
-function markdownOptions(match: RegExpMatchArray, renames: Renames): Option[] {
+function markdownOptions(match: RegExpMatchArray, renames: Renames): Found {
   const [, bang = '', shown = '', before = '', destination = '', title = '', after = ''] = match;
   const angle = destination.startsWith('<');
   const raw = angle ? destination.slice(1, -1) : destination;
   const decoded = decode(raw);
-  // Obsidian encodes only spaces and control characters, and nothing inside angle brackets: any other spelling is the user's.
-  if (raw !== (angle ? decoded : encodeDestination(decoded))) return [];
   const { path, subpath } = splitSubpath(decoded);
-  const options: Option[] = [];
+  const found: Found = { options: [], kept: false, spelling: `md:${path}` };
+  // Obsidian encodes only spaces and control characters, and nothing inside angle brackets: any other spelling is the user's.
+  if (raw !== (angle ? decoded : encodeDestination(decoded))) return found;
   for (const { current, original } of renamedTargets(path, renames)) {
     for (const { kind, shape } of writtenShapes(original, renames.writtenAt, true)) {
-      if (!mayLeadTo(shape, current, renames)) continue;
+      if (shape === path) found.kept = true;
+      if (shape === path || !wasRewritten(shape, current, original, renames)) continue;
       const written = `${shape}${subpath}`;
       const destinations = angle ? [`<${written}>`] : unique([encodeDestination(written), encodeURI(written)]);
       const texts = unique([shownName(shape), shownPath(shape), shown]).filter((text) => updatedText(text, shape, path) === shown);
-      for (const text of texts) for (const target of destinations) options.push({ kind, text: `${bang}[${text}](${before}${target}${title}${after})` });
+      for (const text of texts) for (const target of destinations) found.options.push({ kind, target: current, text: `${bang}[${text}](${before}${target}${title}${after})` });
     }
   }
-  return options;
+  return found;
 }
 
 /**
@@ -194,15 +211,34 @@ function hiddenRanges(body: string): Array<[number, number]> {
   return ranges;
 }
 
-interface Occurrence { text: string; options: string[]; kinds: Map<string, string>; start?: number; end?: number; field?: Array<string | number> }
+interface Occurrence {
+  text: string; options: string[]; kinds: Map<string, string>; targets: Map<string, string>; spelling: string;
+  start?: number; end?: number; field?: Array<string | number>;
+}
 
-function occurrence(text: string, found: readonly Option[], place: Pick<Occurrence, 'start' | 'end' | 'field'>): Occurrence {
+function occurrence(text: string, found: Found, place: Pick<Occurrence, 'start' | 'end' | 'field'>): Occurrence {
   const kinds = new Map<string, string>();
-  for (const option of found) if (!kinds.has(option.kind)) kinds.set(option.kind, option.text);
-  // A link to a renamed note was rewritten unless it is also how it may have been written (a name kept by a folder
-  // move); then the link as it is comes first.
-  const kept = !found.length || found.some((option) => option.text === text);
-  return { text, options: unique([...(kept ? [text] : []), ...found.map((option) => option.text)]), kinds, ...place };
+  const targets = new Map<string, string>();
+  for (const option of found.options) {
+    if (!kinds.has(option.kind)) kinds.set(option.kind, option.text);
+    if (!targets.has(option.text)) targets.set(option.text, option.target);
+  }
+  // A link to a renamed note was rewritten unless it may still read as written; then the link as it is comes first.
+  const options = unique([...(found.kept ? [text] : []), ...found.options.map((option) => option.text)]);
+  return { text, options, kinds, targets, spelling: found.spelling, ...place };
+}
+
+/** One rename writes every link it updates to the same note, from this note, the same way. */
+function consistent(links: readonly Occurrence[], choice: readonly string[]): boolean {
+  const spellings = new Map<string, string>();
+  for (const [index, link] of links.entries()) {
+    const target = choice[index] === link.text ? undefined : link.targets.get(choice[index]!);
+    if (target === undefined) continue;
+    const key = `${link.spelling.slice(0, link.spelling.indexOf(':'))}:${target}`;
+    if ((spellings.get(key) ?? link.spelling) !== link.spelling) return false;
+    spellings.set(key, link.spelling);
+  }
+  return true;
 }
 
 /**
@@ -292,6 +328,7 @@ export function onlyRenamedLinksDiffer(
   let tried = 0;
   for (const choice of choices(links)) {
     if (tried++ === MAX_CANDIDATES) return false;
+    if (!consistent(links, choice)) continue;
     const pick = new Map(links.map((link, index) => [link, choice[index]!]));
     let text = '';
     let at = 0;

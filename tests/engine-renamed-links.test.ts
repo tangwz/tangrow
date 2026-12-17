@@ -109,6 +109,23 @@ test('a link that leads to another note now is the user\'s, even when it reads l
   assert.equal(untouched('See [[Cards/Backoff plan]].\n', 'See [[ Backoff rules ]].\n', 'Cards/Retry.md', renamed), false);
 });
 
+test('only links a rename could have changed are read back, all written the same way', () => {
+  // A folder move under the absolute-path setting: the full-path link no longer leads anywhere and is rewritten,
+  // the bare title still leads to the note and is left alone.
+  const moved = { 'Archive/Plan.md': 'Cards/Plan.md' };
+  const leads = (link: string) => (['Plan', 'Archive/Plan'].includes(link) ? 'Archive/Plan.md' : null);
+  assert.ok(untouched('[[Plan]] and [[Cards/Plan]]\n', '[[Plan]] and [[Archive/Plan]]\n', 'Cards/Retry.md', moved, leads));
+  // So a bare title the user turned into a full path is their edit.
+  assert.equal(untouched('See [[Plan]].\n', 'See [[Archive/Plan]].\n', 'Cards/Retry.md', moved, leads), false);
+  // Unless the note came back where it was: the link may have been rewritten on the way.
+  const back = (link: string) => (['Plan', 'Cards/Plan'].includes(link) ? 'Cards/Plan.md' : null);
+  assert.ok(untouched('See [[Cards/Plan]].\n', 'See [[Plan]].\n', 'Cards/Retry.md', { 'Cards/Plan.md': 'Cards/Plan.md' }, back));
+  // One rename writes both copies of a link the same way: one of them spelled differently was changed by hand.
+  const renamed = { [RULES]: PLAN };
+  assert.ok(untouched('[[Backoff plan]] [[Backoff plan]]\n', '[[Backoff rules]] [[Backoff rules]]\n', 'Cards/Retry.md', renamed));
+  assert.equal(untouched('[[Backoff plan]] [[Backoff plan]]\n', '[[Backoff rules]] [[Cards/Backoff rules]]\n', 'Cards/Retry.md', renamed), false);
+});
+
 test('links Obsidian does not index are never read back: code, comments, and properties that hold more than a link', () => {
   const renamed = { [RULES]: PLAN };
   // The user updated an example by hand: Obsidian never rewrites code.

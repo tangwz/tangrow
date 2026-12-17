@@ -382,6 +382,16 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
   // the order was kept fall back to the proposal order.
   const position = new Map(record.changes.map((change, index) => [change.id, index]));
   const finished = (change: Change): number => record.items[change.id]?.seq ?? position.get(change.id)!;
+  // New notes that differ from what was written only in links Obsidian updated after renames, decided before anything
+  // is trashed, so links to notes this undo removes still lead where they did. Kept with the content that was checked.
+  const renamedOnly = new Map<string, string>();
+  for (const change of record.renamedFrom ? record.changes : []) {
+    const item = record.items[change.id]!;
+    if (change.kind !== 'create-note' || item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped' || item.after === undefined) continue;
+    const current = await host.read(change.target);
+    if (current !== null && revisionOf(host, current) !== item.after
+      && onlyRenamedLinksDiffer(host, current, change.target, record.renamedFrom!, item.after)) renamedOnly.set(change.id, current);
+  }
   for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
     const item = record.items[change.id]!;
     if (item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped') continue;
@@ -396,9 +406,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       // A new note is trashed only when the whole file is exactly what this change set left there, or differs only
       // in links Obsidian rewrote after notes of this change set were renamed.
       if (current === null) { if (resuming) await finish(); else await skip(); continue; }
-      const after = item.after;
-      if (after === undefined || (revisionOf(host, current) !== after
-        && !onlyRenamedLinksDiffer(host, current, change.target, record.renamedFrom ?? {}, after))) { await skip(); continue; }
+      if (item.after === undefined || (revisionOf(host, current) !== item.after && renamedOnly.get(change.id) !== current)) { await skip(); continue; }
       run = async () => { if (!await host.trash(change.target, current)) throw new WriteConflict(); };
     } else if (current === null) {
       await skip();
