@@ -124,6 +124,13 @@ test('only links a rename could have changed are read back, all written the same
   const renamed = { [RULES]: PLAN };
   assert.ok(untouched('[[Backoff plan]] [[Backoff plan]]\n', '[[Backoff rules]] [[Backoff rules]]\n', 'Cards/Retry.md', renamed));
   assert.equal(untouched('[[Backoff plan]] [[Backoff plan]]\n', '[[Backoff rules]] [[Cards/Backoff rules]]\n', 'Cards/Retry.md', renamed), false);
+  // Wikilinks and Markdown links alike, but for the `.md` a Markdown link keeps.
+  const both = '[[Backoff plan]] and [details](Backoff%20plan.md)\n';
+  assert.ok(untouched(both, '[[Backoff rules]] and [details](Backoff%20rules.md)\n', 'Cards/Retry.md', renamed));
+  assert.equal(untouched(both, '[[Backoff rules]] and [details](Cards/Backoff%20rules.md)\n', 'Cards/Retry.md', renamed), false);
+  // Obsidian leaves `.md` out of a wikilink and keeps it in a Markdown link.
+  assert.equal(untouched('See [[Backoff plan]].\n', 'See [[Backoff rules.md]].\n', 'Cards/Retry.md', renamed), false);
+  assert.equal(untouched('[details](Backoff%20plan.md)\n', '[details](Backoff%20rules)\n', 'Cards/Retry.md', renamed), false);
 });
 
 test('links Obsidian does not index are never read back: code, comments, and properties that hold more than a link', () => {
@@ -137,6 +144,9 @@ test('links Obsidian does not index are never read back: code, comments, and pro
     ['Example:\n\n    [[Backoff plan]]\n', 'Example:\n\n    [[Backoff rules]]\n'],
     ['> ~~~\n> [[Backoff plan]]\n> ~~~\n', '> ~~~\n> [[Backoff rules]]\n> ~~~\n'],
     ['- ```\n  [[Backoff plan]]\n  ```\n', '- ```\n  [[Backoff rules]]\n  ```\n'],
+    // An escaped opening bracket is plain text.
+    ['\\[details](Backoff%20plan.md)\n', '\\[details](Backoff%20rules.md)\n'],
+    ['\\[[Backoff plan]]\n', '\\[[Backoff rules]]\n'],
     // A lone backtick inside a fence does not hide the inline code after it.
     ['~~~\n`\n~~~\n`[[Backoff plan]]`\n', '~~~\n`\n~~~\n`[[Backoff rules]]`\n']
   ]) assert.equal(untouched(written!, current!, 'Cards/Retry.md', renamed), false, written);

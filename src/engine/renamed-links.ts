@@ -107,9 +107,14 @@ interface Option { text: string; kind: string; target: string }
 
 /**
  * Written spellings a link may have had. `kept`: it may still read as written (a name kept by a folder move).
- * `spelling` is the link's target as it reads now, which one rename writes the same way for every link it updates.
+ * `path`: the link's target as it reads now, which one rename writes the same way for every link it updates.
  */
-interface Found { options: Option[]; kept: boolean; spelling: string }
+interface Found { options: Option[]; kept: boolean; path: string; markdown: boolean }
+
+/** Obsidian writes a note's `.md` in a Markdown link and leaves it out of a wikilink. */
+function obsidianSpelling(path: string, target: string, markdown: boolean): boolean {
+  return !target.endsWith('.md') || path.endsWith('.md') === markdown;
+}
 
 /** Obsidian renames an alias that repeated the name of a full-path link (`written`, the text before `|`) along with the link. */
 function updatedAlias(alias: string, written: string, newPath: string): string {
@@ -131,13 +136,13 @@ function wikilinkOptions(token: string, renames: Renames): Found {
   const link = bar < 0 ? inner : inner.slice(0, escaped ? bar - 1 : bar);
   const alias = bar < 0 ? null : inner.slice(bar + 1);
   const { path, subpath } = splitSubpath(link);
-  const found: Found = { options: [], kept: false, spelling: `wiki:${path}` };
+  const found: Found = { options: [], kept: false, path, markdown: false };
   // Obsidian writes the link with no space around it: any other spelling is the user's.
   if (link !== link.trim()) return found;
   for (const { current, original } of renamedTargets(path, renames)) {
     for (const { kind, shape } of writtenShapes(original, renames.writtenAt, false)) {
       if (shape === path) found.kept = true;
-      if (shape === path || !wasRewritten(shape, current, original, renames)) continue;
+      if (shape === path || !obsidianSpelling(path, current, false) || !wasRewritten(shape, current, original, renames)) continue;
       const written = `${shape}${subpath}`;
       // What Obsidian compares the alias with: the text before `|`, the escaping backslash of a table cell included.
       const before = `${written}${escaped ? '\\' : ''}`;
@@ -157,13 +162,13 @@ function markdownOptions(match: RegExpMatchArray, renames: Renames): Found {
   const raw = angle ? destination.slice(1, -1) : destination;
   const decoded = decode(raw);
   const { path, subpath } = splitSubpath(decoded);
-  const found: Found = { options: [], kept: false, spelling: `md:${path}` };
+  const found: Found = { options: [], kept: false, path, markdown: true };
   // Obsidian encodes only spaces and control characters, and nothing inside angle brackets: any other spelling is the user's.
   if (raw !== (angle ? decoded : encodeDestination(decoded))) return found;
   for (const { current, original } of renamedTargets(path, renames)) {
     for (const { kind, shape } of writtenShapes(original, renames.writtenAt, true)) {
       if (shape === path) found.kept = true;
-      if (shape === path || !wasRewritten(shape, current, original, renames)) continue;
+      if (shape === path || !obsidianSpelling(path, current, true) || !wasRewritten(shape, current, original, renames)) continue;
       const written = `${shape}${subpath}`;
       const destinations = angle ? [`<${written}>`] : unique([encodeDestination(written), encodeURI(written)]);
       const texts = unique([shownName(shape), shownPath(shape), shown]).filter((text) => updatedText(text, shape, path) === shown);
@@ -212,7 +217,7 @@ function hiddenRanges(body: string): Array<[number, number]> {
 }
 
 interface Occurrence {
-  text: string; options: string[]; kinds: Map<string, string>; targets: Map<string, string>; spelling: string;
+  text: string; options: string[]; kinds: Map<string, string>; targets: Map<string, string>; path: string; markdown: boolean;
   start?: number; end?: number; field?: Array<string | number>;
 }
 
@@ -225,18 +230,21 @@ function occurrence(text: string, found: Found, place: Pick<Occurrence, 'start' 
   }
   // A link to a renamed note was rewritten unless it may still read as written; then the link as it is comes first.
   const options = unique([...(found.kept ? [text] : []), ...found.options.map((option) => option.text)]);
-  return { text, options, kinds, targets, spelling: found.spelling, ...place };
+  return { text, options, kinds, targets, path: found.path, markdown: found.markdown, ...place };
 }
 
-/** One rename writes every link it updates to the same note, from this note, the same way. */
+/**
+ * One rename writes every link it updates to the same note, from this note, the same way: wikilinks and Markdown
+ * links alike, but for the `.md` a Markdown link keeps.
+ */
 function consistent(links: readonly Occurrence[], choice: readonly string[]): boolean {
   const spellings = new Map<string, string>();
   for (const [index, link] of links.entries()) {
     const target = choice[index] === link.text ? undefined : link.targets.get(choice[index]!);
     if (target === undefined) continue;
-    const key = `${link.spelling.slice(0, link.spelling.indexOf(':'))}:${target}`;
-    if ((spellings.get(key) ?? link.spelling) !== link.spelling) return false;
-    spellings.set(key, link.spelling);
+    const spelling = link.markdown || !target.endsWith('.md') ? link.path : `${link.path}.md`;
+    if ((spellings.get(target) ?? spelling) !== spelling) return false;
+    spellings.set(target, spelling);
   }
   return true;
 }
@@ -300,7 +308,12 @@ export function onlyRenamedLinksDiffer(
 
   const found: Occurrence[] = [];
   const hidden = hiddenRanges(body);
-  const visible = (index: number): boolean => !hidden.some(([start, end]) => index >= start && index < end);
+  const visible = (index: number): boolean => {
+    // A backslash before the opening bracket makes it plain text, which Obsidian leaves alone.
+    let escapes = 0;
+    while (body[index - 1 - escapes] === '\\') escapes++;
+    return escapes % 2 === 0 && !hidden.some(([start, end]) => index >= start && index < end);
+  };
   for (const match of body.matchAll(WIKILINK)) {
     if (!visible(match.index)) continue;
     found.push(occurrence(match[0], wikilinkOptions(match[0], renames), { start: match.index, end: match.index + match[0].length }));

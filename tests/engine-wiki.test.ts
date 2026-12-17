@@ -784,18 +784,19 @@ const RETRY = `${WIKI}/重试策略.md`;
 const BACKOFF = `${WIKI}/退避.md`;
 
 /** One apply that creates two notes linking to each other: one by full path with its title (Tangrow's own shape), one by bare title. */
-async function linkedPages(fixture: ReturnType<typeof wikiFixture>, retryBody = `# 重试策略\n\n间隔见 [[${WIKI}/退避|退避]]。\n`) {
+async function linkedPages(fixture: ReturnType<typeof wikiFixture>, retryBody = `# 重试策略\n\n间隔见 [[${WIKI}/退避|退避]]。\n`, more: Array<Record<string, unknown>> = []) {
   fixture.addMaterial(A);
   const plan: ContextPlan = {
     taskId: 'distill-cards', taskVersion: 1, sources: [{ path: A, revision: revisionOf(fixture.vault, fixture.vault.files.get(A)!) }],
-    targets: [], createFolders: [WIKI], allowedChanges: ['create-note']
+    targets: [], createFolders: [WIKI], allowedChanges: ['create-note', ...(more.length ? ['append-section' as const] : [])]
   };
   const changes = [
     { id: 'retry', kind: 'create-note', target: RETRY, reason: 'r', sources: [A], confidence: 'high', objectId: 'retry-page', fields: { tangrow_kind: 'card' }, body: retryBody },
-    { id: 'backoff', kind: 'create-note', target: BACKOFF, reason: 'r', sources: [A], confidence: 'high', objectId: 'backoff-page', fields: { tangrow_kind: 'card' }, body: '# 退避\n\n用于 [[重试策略]]。\n' }
+    { id: 'backoff', kind: 'create-note', target: BACKOFF, reason: 'r', sources: [A], confidence: 'high', objectId: 'backoff-page', fields: { tangrow_kind: 'card' }, body: '# 退避\n\n用于 [[重试策略]]。\n' },
+    ...more
   ];
   const task: TaskSpec = {
-    id: 'distill-cards', version: 1, allowedChanges: ['create-note'],
+    id: 'distill-cards', version: 1, allowedChanges: plan.allowedChanges,
     buildPrompt: () => ({ system: '', messages: [], schema: {}, maxTokens: 1 }), toChanges: () => changes
   };
   const provider: Provider = { id: 'openai-compatible', generate: async () => ({ json: {}, usage: USAGE }) };
@@ -874,6 +875,18 @@ test('links are checked before undo trashes anything, so a link to a note it tra
   assert.deepEqual(undo.undone, ['backoff']);
   assert.deepEqual(undo.skipped, ['retry']);
   assert.ok(fixture.vault.files.get(RETRY)!.includes(edited));
+});
+
+test('a new note the same change set appended to is undone once the append is, though a rename rewrote its link', async () => {
+  const fixture = wikiFixture();
+  const changeSetId = await linkedPages(fixture, undefined, [
+    { id: 'retry-more', kind: 'append-section', target: RETRY, reason: 'r', sources: [A], confidence: 'high', heading: '补充', text: '最多重试三次。', requires: ['retry'] }
+  ]);
+  assert.ok(fixture.vault.files.get(RETRY)!.includes('最多重试三次。'));
+  await renameNote(fixture, BACKOFF, `${WIKI}/指数退避.md`, { [RETRY]: [`[[${WIKI}/退避|退避]]`, '[[指数退避|指数退避]]'] });
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.deepEqual(undo.skipped, []);
+  assert.equal(fixture.vault.files.has(RETRY), false);
 });
 
 test('a chosen material the user leaves out of the preview takes the answer hint with it', async () => {

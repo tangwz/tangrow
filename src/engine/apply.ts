@@ -382,15 +382,25 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
   // the order was kept fall back to the proposal order.
   const position = new Map(record.changes.map((change, index) => [change.id, index]));
   const finished = (change: Change): number => record.items[change.id]?.seq ?? position.get(change.id)!;
-  // New notes that differ from what was written only in links Obsidian updated after renames, decided before anything
-  // is trashed, so links to notes this undo removes still lead where they did. Kept with the content that was checked.
-  const renamedOnly = new Map<string, string>();
+  // Where the links of new notes lead, looked up before anything is trashed: a link to a note this undo trashes
+  // first would lead nowhere when the note holding it is checked.
+  const resolved = new Map<string, string | null>();
+  const resolveLink = host.resolveLink?.bind(host);
+  const links: Pick<EngineHost, 'split' | 'resolveLink'> = {
+    split: (content) => host.split(content),
+    ...(resolveLink ? {
+      resolveLink: (link: string, from: string) => {
+        const key = `${from}\n${link}`;
+        if (!resolved.has(key)) resolved.set(key, resolveLink(link, from));
+        return resolved.get(key)!;
+      }
+    } : {})
+  };
   for (const change of record.renamedFrom ? record.changes : []) {
     const item = record.items[change.id]!;
     if (change.kind !== 'create-note' || item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped' || item.after === undefined) continue;
     const current = await host.read(change.target);
-    if (current !== null && revisionOf(host, current) !== item.after
-      && onlyRenamedLinksDiffer(host, current, change.target, record.renamedFrom!, item.after)) renamedOnly.set(change.id, current);
+    if (current !== null && revisionOf(host, current) !== item.after) onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom!, item.after);
   }
   for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
     const item = record.items[change.id]!;
@@ -406,7 +416,8 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       // A new note is trashed only when the whole file is exactly what this change set left there, or differs only
       // in links Obsidian rewrote after notes of this change set were renamed.
       if (current === null) { if (resuming) await finish(); else await skip(); continue; }
-      if (item.after === undefined || (revisionOf(host, current) !== item.after && renamedOnly.get(change.id) !== current)) { await skip(); continue; }
+      if (item.after === undefined || (revisionOf(host, current) !== item.after
+        && !onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom ?? {}, item.after))) { await skip(); continue; }
       run = async () => { if (!await host.trash(change.target, current)) throw new WriteConflict(); };
     } else if (current === null) {
       await skip();
