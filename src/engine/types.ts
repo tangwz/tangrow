@@ -162,6 +162,11 @@ export interface ChangeSetRecord {
   broken: string[];
   /** Revisions of every source the changes are based on, fixed at context selection. */
   sources: Record<string, string | null>;
+  /**
+   * Where notes this change set wrote or read were when it ran, keyed by where they are now: only notes renamed
+   * since. Undo uses it to tell links Obsidian rewrote after those renames from edits (docs/AI-ENGINE.md 7, step 5).
+   */
+  renamedFrom?: Record<string, string>;
 }
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */

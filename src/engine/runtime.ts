@@ -151,8 +151,9 @@ export class EngineRuntime {
 
   /**
    * A note or folder moved (an F2 rename, say): the change sets follow it, so undo and recovery find what they wrote
-   * where it is now. A rename is not an edit; undo still checks the content itself. Queued behind any apply or undo
-   * in progress, which would otherwise save its own copy of the record over this one.
+   * where it is now, and remember where it was, so the links Obsidian rewrites in the change set's new notes are
+   * not taken for edits. A rename is not an edit; undo still checks the content itself. Queued behind any apply or
+   * undo in progress, which would otherwise save its own copy of the record over this one.
    */
   renamed(oldPath: string, newPath: string): Promise<void> {
     return this.exclusive(async () => {
@@ -164,6 +165,14 @@ export class EngineRuntime {
         const paths = [...record.changes.map((change) => change.target), ...Object.keys(record.chain), ...Object.keys(record.sources), ...record.broken];
         if (!paths.some((path) => move(path) !== path)) continue;
         changed = true;
+        // Undo tells the links Obsidian rewrites after this rename from edits by where each note was.
+        const renamedFrom: Record<string, string> = {};
+        for (const path of new Set([...Object.keys(record.chain), ...Object.keys(record.sources)])) {
+          const original = record.renamedFrom?.[path] ?? path;
+          if (move(path) !== original) renamedFrom[move(path)] = original;
+        }
+        if (Object.keys(renamedFrom).length) record.renamedFrom = renamedFrom;
+        else delete record.renamedFrom;
         record.changes = record.changes.map((change) => ({ ...change, target: move(change.target) }));
         record.chain = moveKeys(record.chain);
         record.sources = moveKeys(record.sources);

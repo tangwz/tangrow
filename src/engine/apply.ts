@@ -5,6 +5,7 @@
 import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment, removeInserted } from './markdown-edit';
 import { formatManagedBlock, managedContentRevision, readManagedBlock, validManagedContent } from './managed-block';
 import { CONNECTION_HEADINGS } from '../knowledge-index';
+import { onlyRenamedLinksDiffer } from './renamed-links';
 import { revisionOf, revisionOfParts } from './revision';
 import { closeSelection } from './risk';
 import { isSafeId } from './validate';
@@ -392,9 +393,12 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     let run: () => Promise<void>;
 
     if (change.kind === 'create-note') {
-      // A new note is trashed only when the whole file is exactly what this change set left there.
+      // A new note is trashed only when the whole file is exactly what this change set left there, or differs only
+      // in links Obsidian rewrote after notes of this change set were renamed.
       if (current === null) { if (resuming) await finish(); else await skip(); continue; }
-      if (item.after === undefined || revisionOf(host, current) !== item.after) { await skip(); continue; }
+      const after = item.after;
+      if (after === undefined || (revisionOf(host, current) !== after
+        && !onlyRenamedLinksDiffer(current, change.target, record.renamedFrom ?? {}, (text) => revisionOf(host, text) === after))) { await skip(); continue; }
       run = async () => { if (!await host.trash(change.target, current)) throw new WriteConflict(); };
     } else if (current === null) {
       await skip();

@@ -78,8 +78,15 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
     sources[path] = revision;
   }
   if (changes.some((change) => !(change!.target in chain))) return null;
+  if (value.renamedFrom !== undefined && !isRecord(value.renamedFrom)) return null;
+  const renamedFrom: Record<string, string> = {};
+  for (const [path, original] of Object.entries(value.renamedFrom ?? {})) {
+    if (typeof original !== 'string') return null;
+    renamedFrom[path] = original;
+  }
   return {
     version: 1, id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, appliedAt: value.appliedAt,
-    state: value.state as ChangeSetState, changes: changes as ChangeSetRecord['changes'], items, chain, broken: value.broken as string[], sources
+    state: value.state as ChangeSetState, changes: changes as ChangeSetRecord['changes'], items, chain, broken: value.broken as string[], sources,
+    ...(Object.keys(renamedFrom).length ? { renamedFrom } : {})
   };
 }
