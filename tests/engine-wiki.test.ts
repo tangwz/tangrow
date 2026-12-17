@@ -930,6 +930,29 @@ test('undo resumed after an interruption decides as it would have, though it alr
   assert.deepEqual([record.items.retry!.undo, record.items.backoff!.undo], ['done', 'done']);
   assert.equal(fixture.vault.exists(RETRY), false, 'the link to the trashed note was rewritten by the rename, not edited');
   assert.equal(record.undoLinks, undefined, 'where links led is dropped once undo is done');
+
+  // A link that leads to another note by the time undo resumes is looked up again: the user pointed it there.
+  const second = wikiFixture();
+  const secondId = await linkedPages(second);
+  Object.assign(second.vault, { linkFormat: () => 'shortest' });
+  await renameNote(second, BACKOFF, renamed, { [RETRY]: [`[[${WIKI}/退避|退避]]`, '[[指数退避|参考]]'] });
+  const secondTrash = second.vault.trash.bind(second.vault);
+  const secondSave = second.vault.saveRecord;
+  let gone = false;
+  second.vault.trash = async (path, expected) => { gone = await secondTrash(path, expected); return gone; };
+  second.vault.saveRecord = async (record) => {
+    if (gone) { second.freeze(); throw new Error('Simulated crash'); }
+    return secondSave(record);
+  };
+  await assert.rejects(second.engine.undo(secondId), /Simulated crash/u);
+  // Meanwhile the user writes a note of that name and names the link after it.
+  second.vault.files.set('Notes/指数退避.md', '# 指数退避\n');
+  const pointed = second.vault.files.get(RETRY)!.replace('[[指数退避|参考]]', '[[指数退避|指数退避]]');
+  second.vault.files.set(RETRY, pointed);
+  second.restart();
+  await second.engine.recover();
+  assert.equal(second.engine.changeSet(secondId)!.record.items.retry!.undo, 'skipped');
+  assert.equal(second.vault.files.get(RETRY), pointed);
 });
 
 test('links are checked before undo trashes anything, so a link to a note it trashes first still counts as the user\'s edit', async () => {

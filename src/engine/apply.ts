@@ -384,8 +384,12 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
   const finished = (change: Change): number => record.items[change.id]?.seq ?? position.get(change.id)!;
   // Where the links of new notes and inserted text lead, looked up before anything is trashed: a link to a note this
   // undo trashes first would lead nowhere when the note holding it is checked. Kept in the record until undo is done,
-  // for an undo resumed after an interruption, by when some of those notes are in the trash.
-  const resolved = new Map<string, string | null>(Object.entries(record.undoLinks ?? {}));
+  // for an undo resumed after an interruption: a link that leads nowhere now because undo trashed the note it led to
+  // still leads there; any other is looked up again.
+  const resolved = new Map<string, string | null>();
+  const saved = record.undoLinks ?? {};
+  const trashed = new Set(record.changes.filter((change) => change.kind === 'create-note'
+    && (record.items[change.id]?.undo === 'done' || record.items[change.id]?.undo === 'writing')).map((change) => change.target));
   const resolveLink = host.resolveLink?.bind(host);
   const indexedLinks = host.indexedLinks?.bind(host);
   // Obsidian indexes a note again only some time after a write: for a note undo wrote to, its index from just before
@@ -397,7 +401,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     ...(resolveLink ? {
       resolveLink: (link: string, from: string) => {
         const key = `${from}\n${link}`;
-        if (!resolved.has(key)) resolved.set(key, resolveLink(link, from));
+        if (!resolved.has(key)) {
+          const leads = resolveLink(link, from);
+          const before = saved[key];
+          resolved.set(key, leads === null && typeof before === 'string' && trashed.has(before) ? before : leads);
+        }
         return resolved.get(key)!;
       }
     } : {})
@@ -420,7 +428,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     }
   }
   if (resolved.size) {
-    record.undoLinks = Object.fromEntries(resolved);
+    record.undoLinks = { ...saved, ...Object.fromEntries(resolved) };
     await host.saveRecord(record);
   }
   for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
