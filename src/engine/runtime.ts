@@ -151,19 +151,40 @@ export class EngineRuntime {
 
   /**
    * A note or folder moved (an F2 rename, say): the change sets follow it, so undo and recovery find what they wrote
-   * where it is now. A rename is not an edit; undo still checks the content itself. Queued behind any apply or undo
-   * in progress, which would otherwise save its own copy of the record over this one.
+   * where it is now, and remember where it was, so the links Obsidian rewrites in the change set's new notes are
+   * not taken for edits. A rename is not an edit; undo still checks the content itself. Queued behind any apply or
+   * undo in progress, which would otherwise save its own copy of the record over this one.
    */
   renamed(oldPath: string, newPath: string): Promise<void> {
     return this.exclusive(async () => {
       const move = (path: string): string => path === oldPath ? newPath : path.startsWith(`${oldPath}/`) ? `${newPath}${path.slice(oldPath.length)}` : path;
       const moveKeys = <T>(map: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(map).map(([path, value]) => [move(path), value]));
       let changed = false;
+      const format = this.deps.host.linkFormat?.();
       for (const entry of this.runs.changeSets) {
         const record = entry.record;
         const paths = [...record.changes.map((change) => change.target), ...Object.keys(record.chain), ...Object.keys(record.sources), ...record.broken];
         if (!paths.some((path) => move(path) !== path)) continue;
         changed = true;
+        // Undo tells the links Obsidian rewrites after this rename from edits by where each note was. A note renamed
+        // back keeps its entry: the links to it may have been rewritten on the way.
+        const renamedFrom: Record<string, string> = {};
+        for (const path of new Set([...Object.keys(record.chain), ...Object.keys(record.sources)])) {
+          const original = record.renamedFrom?.[path] ?? (move(path) === path ? undefined : path);
+          if (original !== undefined) renamedFrom[move(path)] = original;
+        }
+        if ([...Object.keys(record.chain), ...Object.keys(record.sources)].some((path) => move(path) !== path)) {
+          // And the link format Obsidian rewrites them in; once one rename's format is unknown, any format may be.
+          if (format && (!record.renamedFrom || record.renameLinkFormats)) record.renameLinkFormats = [...new Set([...record.renameLinkFormats ?? [], format])];
+          else delete record.renameLinkFormats;
+        }
+        // A note renamed before is renamed again: how its links read in between is not kept.
+        const again = new Set((record.renamedAgain ?? []).map(move));
+        for (const path of new Set([...Object.keys(record.chain), ...Object.keys(record.sources)])) {
+          if (move(path) !== path && record.renamedFrom?.[path] !== undefined) again.add(move(path));
+        }
+        if (again.size) record.renamedAgain = [...again];
+        if (Object.keys(renamedFrom).length) record.renamedFrom = renamedFrom;
         record.changes = record.changes.map((change) => ({ ...change, target: move(change.target) }));
         record.chain = moveKeys(record.chain);
         record.sources = moveKeys(record.sources);

@@ -2,7 +2,7 @@
 // a half-understood recovery credential must not drive writes.
 
 import { isSafeId, readChange } from './validate';
-import type { ChangeSetRecord, ChangeSetState, ItemState, ItemStatus, PauseReason, UndoStatus } from './types';
+import type { ChangeSetRecord, ChangeSetState, ItemState, ItemStatus, LinkFormat, PauseReason, UndoStatus } from './types';
 
 const STATES: readonly ChangeSetState[] = ['applying', 'applied', 'undoing', 'undone'];
 const STATUSES: readonly ItemStatus[] = ['pending', 'writing', 'done', 'paused'];
@@ -78,8 +78,28 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
     sources[path] = revision;
   }
   if (changes.some((change) => !(change!.target in chain))) return null;
+  if (value.renamedFrom !== undefined && !isRecord(value.renamedFrom)) return null;
+  const renamedFrom: Record<string, string> = {};
+  for (const [path, original] of Object.entries(value.renamedFrom ?? {})) {
+    if (typeof original !== 'string') return null;
+    renamedFrom[path] = original;
+  }
+  const formats: readonly unknown[] = ['shortest', 'relative', 'absolute'];
+  if (value.renameLinkFormats !== undefined
+    && (!Array.isArray(value.renameLinkFormats) || !value.renameLinkFormats.every((format) => formats.includes(format)))) return null;
+  const renameLinkFormats = (value.renameLinkFormats ?? []) as LinkFormat[];
+  if (value.renamedAgain !== undefined
+    && (!Array.isArray(value.renamedAgain) || !value.renamedAgain.every((path) => typeof path === 'string'))) return null;
+  const renamedAgain = [...new Set((value.renamedAgain ?? []) as string[])];
+  if (value.undoLinks !== undefined && (!isRecord(value.undoLinks)
+    || !Object.values(value.undoLinks).every((path) => path === null || typeof path === 'string'))) return null;
+  const undoLinks = (value.undoLinks ?? {}) as Record<string, string | null>;
   return {
     version: 1, id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, appliedAt: value.appliedAt,
-    state: value.state as ChangeSetState, changes: changes as ChangeSetRecord['changes'], items, chain, broken: value.broken as string[], sources
+    state: value.state as ChangeSetState, changes: changes as ChangeSetRecord['changes'], items, chain, broken: value.broken as string[], sources,
+    ...(Object.keys(renamedFrom).length ? { renamedFrom } : {}),
+    ...(renameLinkFormats.length ? { renameLinkFormats: [...new Set(renameLinkFormats)] } : {}),
+    ...(renamedAgain.length ? { renamedAgain } : {}),
+    ...(Object.keys(undoLinks).length ? { undoLinks: { ...undoLinks } } : {})
   };
 }
