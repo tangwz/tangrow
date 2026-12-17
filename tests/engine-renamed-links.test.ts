@@ -263,6 +263,11 @@ test('inserted text is read back from its marker, link by link, and nothing arou
   assert.equal(insertedNow(example, exampleNow, 'Cards/Retry.md', renamed, { index: linkIndex(host, exampleNow, inCode) }), exampleNow);
   // Inserted text that reads as inserted is found too.
   assert.equal(insertedNow(line, `x\n${line}`, 'Cards/Retry.md', renamed), line);
+  // Text that ended a line when inserted (it ends with the marker) still does, and may close the note.
+  const connection = `\n- [[Cards/Backoff plan]] — related ${MARK}`;
+  const connectionNow = `\n- [[Backoff rules]] — related ${MARK}`;
+  assert.equal(insertedNow(connection, `# Retry${connectionNow}\nMore.\n`, 'Cards/Retry.md', renamed), connectionNow);
+  assert.equal(insertedNow(connection, `# Retry${connectionNow}`, 'Cards/Retry.md', renamed), connectionNow);
 });
 
 test('inserted text that differs in anything but links a rename rewrote is not read back', () => {
@@ -285,6 +290,13 @@ test('inserted text that differs in anything but links a rename rewrote is not r
   // The link must lead to the renamed note, and be one the recorded link format writes.
   none(rewritten, { resolveLink: (link) => (link === 'Backoff rules' ? 'Journal/Backoff rules.md' : null) });
   none(rewritten, { formats: ['absolute'] });
+  // Joined to the user's own text: a task inserted at the start of a line, now indented to nest it under another;
+  // a connection that ended its line, now with text after it.
+  const task = `- [ ] Read [[Cards/Backoff plan]] ${MARK}\n`;
+  assert.equal(insertedNow(task, `- Plan\n  - [ ] Read [[Backoff rules]] ${MARK}\nNext\n`, 'Cards/Retry.md', renamed), null);
+  assert.equal(insertedNow(task, `- Plan\n- [ ] Read [[Backoff rules]] ${MARK}\nNext\n`, 'Cards/Retry.md', renamed), `- [ ] Read [[Backoff rules]] ${MARK}\n`);
+  const connection = `\n- [[Cards/Backoff plan]] — related ${MARK}`;
+  assert.equal(insertedNow(connection, `# Retry\n- [[Backoff rules]] — related ${MARK} and mine\n`, 'Cards/Retry.md', renamed), null);
   assert.equal(insertedNow(inserted, `# Retry\n${rewritten}`, 'Cards/Retry.md', renamed, { formats: ['shortest'] }), rewritten);
 });
 

@@ -415,6 +415,10 @@ export function renamedInsertion(
   const markerAt = body.indexOf(marker);
   const end = markerAt + inserted.length - at;
   if (markerAt < 0 || content.indexOf(marker) !== content.lastIndexOf(marker) || body.slice(markerAt, end) !== inserted.slice(at)) return null;
+  // Text was inserted at the start of a line unless it starts with a line break, and before one (or at the end)
+  // unless it ends with one: still so, or the user joined it to their own text (indenting a task to nest it, say).
+  const startsLine = !inserted.startsWith('\n');
+  if (!inserted.endsWith('\n') && end < body.length && body[end] !== '\n') return null;
   if (inBody.some((link) => link.start! < end && link.end! > markerAt)) return null;
   const head = inserted.slice(0, at);
   const before = inBody.filter((link) => link.end! <= markerAt).reverse();
@@ -428,9 +432,10 @@ export function renamedInsertion(
     const link = before[next];
     const gap = body.slice(link ? link.end! : 0, to);
     if (left <= gap.length) {
-      // The inserted text starts before this link's end: the links it holds are all read back.
-      if (body.slice(to - left, to) !== head.slice(0, left) || tried++ >= MAX_CANDIDATES) return null;
-      return consistent(region, choice, oneFormat) ? to - left : null;
+      // The inserted text starts after this link: the links it holds are all read back.
+      const start = to - left;
+      if (body.slice(start, to) !== head.slice(0, left) || (startsLine && start > 0 && body[start - 1] !== '\n') || tried++ >= MAX_CANDIDATES) return null;
+      return consistent(region, choice, oneFormat) ? start : null;
     }
     if (!link || head.slice(left - gap.length, left) !== gap) return null;
     const rest = left - gap.length;

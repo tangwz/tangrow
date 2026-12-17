@@ -908,15 +908,16 @@ const INSERTIONS: Array<Record<string, unknown>> = [
 ];
 const INSERTION_IDS = ['see-also', 'link-backoff', 'read-backoff'];
 
-/** Renames the new note under the shortest-path setting; Obsidian rewrites the links to it, in the material too. */
+/** Renames the new note under the shortest-path setting; Obsidian rewrites every link to it, in the material too. */
 async function renameBackoff(fixture: ReturnType<typeof wikiFixture>, edit: (material: string) => string = (material) => material) {
-  const material = fixture.vault.files.get(A)!;
-  const rewritten = material.replace(`[[${WIKI}/退避|退避]]`, '[[指数退避|指数退避]]').replace(`[[${WIKI}/退避]]`, '[[指数退避]]')
-    .replace(`[退避](${WIKI}/退避.md)`, '[指数退避](指数退避.md)');
-  assert.ok(!rewritten.includes(`${WIKI}/退避`), 'every link to the note was rewritten');
-  fixture.vault.files.set(A, edit(rewritten));
+  for (const path of [A, RETRY]) {
+    const rewritten = fixture.vault.files.get(path)!.replaceAll(`[[${WIKI}/退避|退避]]`, '[[指数退避|指数退避]]')
+      .replaceAll(`[[${WIKI}/退避]]`, '[[指数退避]]').replaceAll(`[退避](${WIKI}/退避.md)`, '[指数退避](指数退避.md)');
+    assert.ok(!rewritten.includes(`${WIKI}/退避`), 'every link to the note was rewritten');
+    fixture.vault.files.set(path, path === A ? edit(rewritten) : rewritten);
+  }
   Object.assign(fixture.vault, { linkFormat: () => 'shortest' });
-  await renameNote(fixture, BACKOFF, `${WIKI}/指数退避.md`, { [RETRY]: [`[[${WIKI}/退避|退避]]`, '[[指数退避|指数退避]]'] });
+  await renameNote(fixture, BACKOFF, `${WIKI}/指数退避.md`, {});
 }
 
 /** Obsidian indexes a note some time after it is written: during undo, the index is of each note as undo found it. */
@@ -954,6 +955,22 @@ test('inserted text the user really edited is kept after a rename rewrote its li
   assert.ok(kept.includes('间隔参见 [[指数退避|指数退避]]。'), 'the edited text is left as it is');
   assert.ok(kept.includes('- [[指数退避|退避算法]] — related'), 'the changed link is left as it is');
   assert.ok(!kept.includes('读 [指数退避]'), 'the untouched task is removed');
+});
+
+test('a new note is undone after undo took text out of it, though Obsidian has not indexed the note again yet', async () => {
+  const fixture = wikiFixture();
+  // The new note links to the other one, and so does what the same change set appended to it.
+  const changeSetId = await linkedPages(fixture, undefined, [
+    { id: 'retry-more', kind: 'append-section', target: RETRY, reason: 'r', sources: [A], confidence: 'high', heading: '补充', text: `退避上限见 [[${WIKI}/退避]]。`, requires: ['retry'] },
+    INSERTIONS[0]!
+  ]);
+  await renameBackoff(fixture);
+  assert.ok(fixture.vault.files.get(RETRY)!.includes('退避上限见 [[指数退避]]。'));
+  indexAsUndoFindsIt(fixture);
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.deepEqual(undo.skipped, []);
+  assert.deepEqual(new Set(undo.undone), new Set(['retry', 'backoff', 'retry-more', 'see-also']));
+  assert.equal(fixture.vault.exists(RETRY), false, 'the new note goes to the trash once what was appended to it is gone');
 });
 
 test('a chosen material the user leaves out of the preview takes the answer hint with it', async () => {

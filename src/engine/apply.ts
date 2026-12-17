@@ -2,14 +2,14 @@
 // Every write is registered in the change set record before it touches a file, so an interrupted run
 // resumes from fixed content without calling the model again.
 
-import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment, removeInserted } from './markdown-edit';
+import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment } from './markdown-edit';
 import { formatManagedBlock, managedContentRevision, readManagedBlock, validManagedContent } from './managed-block';
 import { CONNECTION_HEADINGS } from '../knowledge-index';
 import { onlyRenamedLinksDiffer, renamedInsertion } from './renamed-links';
 import { revisionOf, revisionOfParts } from './revision';
 import { closeSelection } from './risk';
 import { isSafeId } from './validate';
-import type { Change, ChangeKind, ChangeSetRecord, EngineHost, ItemState, PauseReason, Proposal } from './types';
+import type { Change, ChangeKind, ChangeSetRecord, EngineHost, IndexedLinks, ItemState, PauseReason, Proposal } from './types';
 
 export const MAX_CREATED_PER_APPLY = 8;
 export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -373,6 +373,20 @@ export function canUndo(record: ChangeSetRecord, now: number): boolean {
 
 export interface UndoSummary { undone: string[]; skipped: string[] }
 
+/** Undo's own cuts from a note, in order, and Obsidian's index of the note from just before the first. */
+interface Cuts { index: IndexedLinks | null; cuts: Array<{ at: number; length: number }> }
+
+/** The index of a note after `cuts`: links in a cut left out, links after it moved up. */
+function afterCuts({ index, cuts }: Cuts): IndexedLinks | null {
+  if (!index) return null;
+  let body = index.body;
+  for (const { at, length } of cuts) {
+    body = body.filter(({ start, end }) => end <= at || start >= at + length)
+      .map((link) => link.start >= at + length ? { ...link, start: link.start - length, end: link.end - length } : link);
+  }
+  return { body, properties: index.properties };
+}
+
 /** Reverts what this change set wrote, newest first, only where nothing changed since (step 5). */
 export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number): Promise<UndoSummary> {
   if (!canUndo(record, now)) throw new Error('This change set can no longer be undone.');
@@ -387,9 +401,12 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
   const resolved = new Map<string, string | null>();
   const resolveLink = host.resolveLink?.bind(host);
   const indexedLinks = host.indexedLinks?.bind(host);
+  // Obsidian indexes a note again only some time after a write: for a note undo cut inserted text out of, its index
+  // from just before the first cut stands in, kept in step with undo's own cuts (and still checked against the text).
+  const cut = new Map<string, Cuts>();
   const links: Pick<EngineHost, 'split' | 'resolveLink' | 'indexedLinks'> = {
     split: (content) => host.split(content),
-    ...(indexedLinks ? { indexedLinks } : {}),
+    ...(indexedLinks ? { indexedLinks: (path: string) => { const own = cut.get(path); return own ? afterCuts(own) : indexedLinks(path); } } : {}),
     ...(resolveLink ? {
       resolveLink: (link: string, from: string) => {
         const key = `${from}\n${link}`;
@@ -398,10 +415,6 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       }
     } : {})
   };
-  // Inserted text that differs only in links Obsidian rewrote after renames, by change, as it reads now: read back
-  // here, before undo writes anything, while Obsidian's index is still of the text as it is (it catches up with
-  // undo's own writes only later), and removed below only while it still reads exactly so.
-  const renamedInsertions = new Map<string, string>();
   for (const change of record.renamedFrom ? record.changes : []) {
     const item = record.items[change.id]!;
     if (item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped') continue;
@@ -412,10 +425,8 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom!, item.after, record.renameLinkFormats);
       }
     } else if ((change.kind === 'append-section' || change.kind === 'add-connection' || change.kind === 'add-task')
-      && item.inserted !== undefined && removeInserted(current, item.inserted) === null) {
-      const region = renamedInsertion(links, current, change.target, record.renamedFrom!, item.inserted,
-        changeMarker(markerId(record.id, change.id)), record.renameLinkFormats);
-      if (region !== null) renamedInsertions.set(change.id, region);
+      && item.inserted !== undefined && !current.includes(item.inserted)) {
+      renamedInsertion(links, current, change.target, record.renamedFrom!, item.inserted, changeMarker(markerId(record.id, change.id)), record.renameLinkFormats);
     }
   }
   for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
@@ -504,17 +515,24 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         };
       }
     } else {
-      // Body insertions are found by their exact marked text, so edits elsewhere in the note do not block undo; or
-      // by the text read back above, when they differ only in links Obsidian rewrote after notes were renamed.
+      // Body insertions are found by their exact marked text, so edits elsewhere in the note do not block undo; or,
+      // when they differ only in links Obsidian rewrote after notes were renamed, by that text read back.
       if (item.inserted === undefined) { await skip(); continue; }
-      const renamed = renamedInsertions.get(change.id);
-      const next = removeInserted(current, item.inserted) ?? (renamed === undefined ? null : removeInserted(current, renamed));
-      if (next === null) {
-        if (resuming && !current.includes(changeMarker(markerId(record.id, change.id)))) await finish();
+      const marker = changeMarker(markerId(record.id, change.id));
+      const text = current.includes(item.inserted) ? item.inserted
+        : renamedInsertion(links, current, change.target, record.renamedFrom ?? {}, item.inserted, marker, record.renameLinkFormats);
+      if (text === null) {
+        if (resuming && !current.includes(marker)) await finish();
         else await skip();
         continue;
       }
-      run = async () => { if (!await host.replace(change.target, current, next)) throw new WriteConflict(); };
+      const at = current.indexOf(text);
+      const next = `${current.slice(0, at)}${current.slice(at + text.length)}`;
+      run = async () => {
+        const before = cut.get(change.target) ?? { index: indexedLinks?.(change.target) ?? null, cuts: [] };
+        if (!await host.replace(change.target, current, next)) throw new WriteConflict();
+        cut.set(change.target, { index: before.index, cuts: [...before.cuts, { at, length: text.length }] });
+      };
     }
     item.undo = 'writing';
     await host.saveRecord(record);
