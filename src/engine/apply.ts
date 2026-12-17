@@ -383,8 +383,9 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
   const position = new Map(record.changes.map((change, index) => [change.id, index]));
   const finished = (change: Change): number => record.items[change.id]?.seq ?? position.get(change.id)!;
   // Where the links of new notes and inserted text lead, looked up before anything is trashed: a link to a note this
-  // undo trashes first would lead nowhere when the note holding it is checked.
-  const resolved = new Map<string, string | null>();
+  // undo trashes first would lead nowhere when the note holding it is checked. Kept in the record until undo is done,
+  // for an undo resumed after an interruption, by when some of those notes are in the trash.
+  const resolved = new Map<string, string | null>(Object.entries(record.undoLinks ?? {}));
   const resolveLink = host.resolveLink?.bind(host);
   const indexedLinks = host.indexedLinks?.bind(host);
   // Obsidian indexes a note again only some time after a write: for a note undo wrote to, its index from just before
@@ -408,12 +409,19 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     if (current === null) continue;
     if (change.kind === 'create-note') {
       if (item.after !== undefined && revisionOf(host, current) !== item.after) {
-        onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom!, item.after, record.renameLinkFormats);
+        onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom!, item.after, record.renameLinkFormats, record.renamedAgain);
       }
     } else if ((change.kind === 'append-section' || change.kind === 'add-connection' || change.kind === 'add-task')
       && item.inserted !== undefined && !current.includes(item.inserted)) {
-      renamedInsertion(links, current, change.target, record.renamedFrom!, item.inserted, changeMarker(markerId(record.id, change.id)), record.renameLinkFormats);
+      renamedInsertion(
+        links, current, change.target, record.renamedFrom!, item.inserted, changeMarker(markerId(record.id, change.id)),
+        record.renameLinkFormats, record.renamedAgain
+      );
     }
+  }
+  if (resolved.size) {
+    record.undoLinks = Object.fromEntries(resolved);
+    await host.saveRecord(record);
   }
   for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
     const item = record.items[change.id]!;
@@ -431,7 +439,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       // in links Obsidian rewrote after notes of this change set were renamed.
       if (current === null) { if (resuming) await finish(); else await skip(); continue; }
       if (item.after === undefined || (revisionOf(host, current) !== item.after
-        && !onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom ?? {}, item.after, record.renameLinkFormats))) {
+        && !onlyRenamedLinksDiffer(links, current, change.target, record.renamedFrom ?? {}, item.after, record.renameLinkFormats, record.renamedAgain))) {
         await skip();
         continue;
       }
@@ -508,7 +516,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       if (item.inserted === undefined) { await skip(); continue; }
       const marker = changeMarker(markerId(record.id, change.id));
       const text = current.includes(item.inserted) ? item.inserted
-        : renamedInsertion(links, current, change.target, record.renamedFrom ?? {}, item.inserted, marker, record.renameLinkFormats);
+        : renamedInsertion(links, current, change.target, record.renamedFrom ?? {}, item.inserted, marker, record.renameLinkFormats, record.renamedAgain);
       if (text === null) {
         if (resuming && !current.includes(marker)) await finish();
         else await skip();
@@ -533,6 +541,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     await host.saveRecord(record);
   }
   record.state = 'undone';
+  delete record.undoLinks;
   await host.saveRecord(record);
   const result: UndoSummary = { undone: [], skipped: [] };
   for (const change of record.changes) {

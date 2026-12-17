@@ -201,6 +201,25 @@ test('only links a rename could have changed are read back, all written the same
   assert.equal(untouched('[details](Backoff%20plan.md)\n', '[details](Backoff%20rules)\n', 'Cards/Retry.md', renamed), false);
 });
 
+test('links to a note renamed more than once are read back only without an alias or link text', () => {
+  const renamed = { [RULES]: PLAN };
+  const read = (written: string, current: string, again: string[]) => onlyRenamedLinksDiffer(
+    hostFor(current), current, 'Notes/Retry.md', renamed, revisionOf(host, written)!, ['absolute'], again
+  );
+  // Renamed once, each is read back.
+  assert.ok(read('See [[Cards/Backoff plan]].\n', 'See [[Cards/Backoff rules]].\n', []));
+  assert.ok(read('See [[Cards/Backoff plan|Backoff plan]].\n', 'See [[Cards/Backoff rules|Backoff rules]].\n', []));
+  assert.ok(read('See [Backoff plan](Cards/Backoff%20plan.md).\n', 'See [Backoff rules](Cards/Backoff%20rules.md).\n', []));
+  // Renamed again, the alias or text may have been carried along differently in between: only the plain link is.
+  assert.ok(read('See [[Cards/Backoff plan]].\n', 'See [[Cards/Backoff rules]].\n', [RULES]));
+  assert.equal(read('See [[Cards/Backoff plan|Backoff plan]].\n', 'See [[Cards/Backoff rules|Backoff rules]].\n', [RULES]), false);
+  assert.equal(read('See [[Cards/Backoff plan|notes]].\n', 'See [[Cards/Backoff rules|notes]].\n', [RULES]), false);
+  assert.equal(read('See [Backoff plan](Cards/Backoff%20plan.md).\n', 'See [Backoff rules](Cards/Backoff%20rules.md).\n', [RULES]), false);
+  assert.equal(read('See [notes](Cards/Backoff%20plan.md).\n', 'See [notes](Cards/Backoff%20rules.md).\n', [RULES]), false);
+  // Another note renamed twice changes nothing for this one.
+  assert.ok(read('See [Backoff plan](Cards/Backoff%20plan.md).\n', 'See [Backoff rules](Cards/Backoff%20rules.md).\n', ['Cards/Other.md']));
+});
+
 test('only links Obsidian indexed are read back, and only from an index of this very text', () => {
   const renamed = { [RULES]: PLAN };
   // The user updated an example in code by hand: Obsidian indexes no link there, so it never rewrote one.
@@ -329,4 +348,13 @@ test('where renamed notes were is kept with the change set record and read back 
   assert.equal(readChangeSetRecord(record)?.renameLinkFormats, undefined);
   assert.equal(readChangeSetRecord({ ...record, renameLinkFormats: ['wikilink'] }), null);
   assert.equal(readChangeSetRecord({ ...record, renameLinkFormats: 'shortest' }), null);
+  assert.deepEqual(readChangeSetRecord({ ...record, renamedAgain: [RULES, RULES] })?.renamedAgain, [RULES]);
+  assert.equal(readChangeSetRecord(record)?.renamedAgain, undefined);
+  assert.equal(readChangeSetRecord({ ...record, renamedAgain: [1] }), null);
+  assert.equal(readChangeSetRecord({ ...record, renamedAgain: RULES }), null);
+  const undoLinks = { [`${RULES}\nPlan`]: RULES, [`${RULES}\nGone`]: null };
+  assert.deepEqual(readChangeSetRecord({ ...record, undoLinks })?.undoLinks, undoLinks);
+  assert.equal(readChangeSetRecord(record)?.undoLinks, undefined);
+  assert.equal(readChangeSetRecord({ ...record, undoLinks: { [RULES]: 1 } }), null);
+  assert.equal(readChangeSetRecord({ ...record, undoLinks: [RULES] }), null);
 });

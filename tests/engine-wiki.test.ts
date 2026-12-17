@@ -873,6 +873,65 @@ test('a note the user really edited is kept after a rename rewrote its link, and
   assert.equal(second.vault.files.get(RETRY), kept);
 });
 
+test('after a note is renamed twice, only links to it without an alias are read back: how Obsidian carried the alias depends on the renames in between', async () => {
+  const fixture = wikiFixture();
+  const changeSetId = await linkedPages(fixture);
+  Object.assign(fixture.vault, { linkFormat: () => 'shortest' });
+  // The first rename drops the folder and the alias follows the new name; the second leaves the alias, as the link
+  // no longer has a folder.
+  const first = `${WIKI}/指数退避.md`;
+  const last = `${WIKI}/退避规则.md`;
+  await renameNote(fixture, BACKOFF, first, { [RETRY]: [`[[${WIKI}/退避|退避]]`, '[[指数退避|指数退避]]'] });
+  await renameNote(fixture, first, last, { [RETRY]: ['[[指数退避|指数退避]]', '[[退避规则|指数退避]]'] });
+  const record = fixture.engine.changeSet(changeSetId)!.record;
+  assert.deepEqual(record.renamedFrom, { [last]: BACKOFF });
+  assert.deepEqual(record.renamedAgain, [last]);
+  // The user makes the alias the note's name now: what one rename from the first path would have left. It is an edit.
+  const edited = fixture.vault.files.get(RETRY)!.replace('[[退避规则|指数退避]]', '[[退避规则|退避规则]]');
+  fixture.vault.files.set(RETRY, edited);
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.deepEqual(undo.skipped, ['retry']);
+  assert.equal(fixture.vault.files.get(RETRY), edited);
+
+  // A link with no alias reads the same whatever the renames in between: the note renamed twice is still undone.
+  const plain = wikiFixture();
+  const plainId = await linkedPages(plain);
+  Object.assign(plain.vault, { linkFormat: () => 'shortest' });
+  await renameNote(plain, RETRY, `${WIKI}/重试.md`, { [BACKOFF]: ['[[重试策略]]', '[[重试]]'] });
+  await renameNote(plain, `${WIKI}/重试.md`, `${WIKI}/重试规则.md`, { [BACKOFF]: ['[[重试]]', '[[重试规则]]'] });
+  assert.deepEqual(plain.engine.changeSet(plainId)!.record.renamedAgain, [`${WIKI}/重试规则.md`]);
+  const plainUndo = await plain.engine.undo(plainId);
+  assert.deepEqual(plainUndo.skipped, []);
+  assert.equal(plain.vault.exists(BACKOFF), false);
+});
+
+test('undo resumed after an interruption decides as it would have, though it already trashed the note a link leads to', async () => {
+  const fixture = wikiFixture();
+  const changeSetId = await linkedPages(fixture);
+  const renamed = `${WIKI}/指数退避.md`;
+  Object.assign(fixture.vault, { linkFormat: () => 'shortest' });
+  await renameNote(fixture, BACKOFF, renamed, { [RETRY]: [`[[${WIKI}/退避|退避]]`, '[[指数退避|指数退避]]'] });
+  // Obsidian closes right after undo trashed the renamed note, before the note linking to it is checked.
+  const trash = fixture.vault.trash.bind(fixture.vault);
+  const save = fixture.vault.saveRecord;
+  let trashed = false;
+  fixture.vault.trash = async (path, expected) => { trashed = await trash(path, expected); return trashed; };
+  fixture.vault.saveRecord = async (record) => {
+    if (trashed) { fixture.freeze(); throw new Error('Simulated crash'); }
+    return save(record);
+  };
+  await assert.rejects(fixture.engine.undo(changeSetId), /Simulated crash/u);
+  assert.equal(fixture.vault.exists(renamed), false);
+  assert.ok(fixture.vault.exists(RETRY));
+  fixture.restart();
+  assert.deepEqual(await fixture.engine.recover(), [changeSetId]);
+  const record = fixture.engine.changeSet(changeSetId)!.record;
+  assert.equal(record.state, 'undone');
+  assert.deepEqual([record.items.retry!.undo, record.items.backoff!.undo], ['done', 'done']);
+  assert.equal(fixture.vault.exists(RETRY), false, 'the link to the trashed note was rewritten by the rename, not edited');
+  assert.equal(record.undoLinks, undefined, 'where links led is dropped once undo is done');
+});
+
 test('links are checked before undo trashes anything, so a link to a note it trashes first still counts as the user\'s edit', async () => {
   const fixture = wikiFixture();
   const changeSetId = await linkedPages(fixture, '# 重试策略\n\n间隔见 [[退避]]。\n');

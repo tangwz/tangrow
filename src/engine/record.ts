@@ -88,10 +88,18 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
   if (value.renameLinkFormats !== undefined
     && (!Array.isArray(value.renameLinkFormats) || !value.renameLinkFormats.every((format) => formats.includes(format)))) return null;
   const renameLinkFormats = (value.renameLinkFormats ?? []) as LinkFormat[];
+  if (value.renamedAgain !== undefined
+    && (!Array.isArray(value.renamedAgain) || !value.renamedAgain.every((path) => typeof path === 'string'))) return null;
+  const renamedAgain = [...new Set((value.renamedAgain ?? []) as string[])];
+  if (value.undoLinks !== undefined && (!isRecord(value.undoLinks)
+    || !Object.values(value.undoLinks).every((path) => path === null || typeof path === 'string'))) return null;
+  const undoLinks = (value.undoLinks ?? {}) as Record<string, string | null>;
   return {
     version: 1, id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, appliedAt: value.appliedAt,
     state: value.state as ChangeSetState, changes: changes as ChangeSetRecord['changes'], items, chain, broken: value.broken as string[], sources,
     ...(Object.keys(renamedFrom).length ? { renamedFrom } : {}),
-    ...(renameLinkFormats.length ? { renameLinkFormats: [...new Set(renameLinkFormats)] } : {})
+    ...(renameLinkFormats.length ? { renameLinkFormats: [...new Set(renameLinkFormats)] } : {}),
+    ...(renamedAgain.length ? { renamedAgain } : {}),
+    ...(Object.keys(undoLinks).length ? { undoLinks: { ...undoLinks } } : {})
   };
 }

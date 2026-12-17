@@ -172,6 +172,18 @@ export interface ChangeSetRecord {
    * Missing: unknown, any format.
    */
   renameLinkFormats?: LinkFormat[];
+  /**
+   * The renamed notes renamed more than once (renamed back included), by where they are now. Whether Obsidian carried
+   * a link's alias or text along with a rename depends on how the link read just before it, which the record does not
+   * keep for the renames in between: only links to these notes with neither are read back.
+   */
+  renamedAgain?: string[];
+  /**
+   * Where the links undo reads back led (keyed by the note holding the link and the link, joined by a line break)
+   * before undo trashed anything: kept while undo runs, so that undo resumed after an interruption decides as it
+   * would have, though a note it has already trashed no longer leads anywhere.
+   */
+  undoLinks?: Record<string, string | null>;
 }
 
 /** Obsidian's "new link format" setting: how it writes a link, including the ones it updates after a rename. */

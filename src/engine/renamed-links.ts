@@ -54,8 +54,14 @@ function unique<T>(values: readonly T[]): T[] { return [...new Set(values)]; }
 
 type Resolve = (path: string) => string | null;
 
-/** `resolve` is null when the host cannot say where links lead; then any may. */
-interface Renames { notePath: string; writtenAt: string; renamedFrom: Readonly<Record<string, string>>; resolve: Resolve | null; formats: number }
+/**
+ * `resolve` is null when the host cannot say where links lead; then any may. `again`: the notes renamed more than
+ * once, whose links are read back only without an alias or link text.
+ */
+interface Renames {
+  notePath: string; writtenAt: string; renamedFrom: Readonly<Record<string, string>>; resolve: Resolve | null; formats: number;
+  again: ReadonlySet<string>;
+}
 
 /** A link path leads to the renamed note now at `current`. */
 function mayLeadTo(path: string, current: string, { resolve }: Renames): boolean {
@@ -168,6 +174,8 @@ function wikilinkOptions(token: string, renames: Renames): Found {
   // Obsidian writes the link with no space around it: any other spelling is the user's.
   if (link !== link.trim()) return found;
   for (const { current, original } of renamedTargets(path, renames)) {
+    // Obsidian carries an alias along only while the link has a folder, which may have changed between renames.
+    if (alias !== null && renames.again.has(current)) continue;
     const formats = formatsOf(path, current, false, renames);
     for (const { kind, shape } of writtenShapes(original, renames.writtenAt, false)) {
       if (shape === path) found.kept = true;
@@ -196,6 +204,8 @@ function markdownOptions(match: RegExpMatchArray, renames: Renames): Found {
   // Obsidian encodes only spaces and control characters, and nothing inside angle brackets: any other spelling is the user's.
   if (raw !== (angle ? decoded : encodeDestination(decoded))) return found;
   for (const { current, original } of renamedTargets(path, renames)) {
+    // Obsidian renames the text with the link when it repeated the link as it read just then, which may have changed between renames.
+    if (renames.again.has(current)) continue;
     const formats = formatsOf(path, current, true, renames);
     for (const { kind, shape } of writtenShapes(original, renames.writtenAt, true)) {
       if (shape === path) found.kept = true;
@@ -343,7 +353,8 @@ interface ReadBack { fields: Record<string, unknown> | null; body: string; inBod
  * other text.
  */
 function readBack(
-  host: LinkHost, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>, formats?: readonly LinkFormat[]
+  host: LinkHost, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>, formats?: readonly LinkFormat[],
+  renamedAgain: readonly string[] = []
 ): ReadBack | null {
   if (!Object.keys(renamedFrom).length) return null;
   const index: IndexedLinks | null = host.indexedLinks?.(notePath) ?? null;
@@ -352,7 +363,8 @@ function readBack(
   const renames: Renames = {
     notePath, writtenAt: renamedFrom[notePath] ?? notePath, renamedFrom,
     resolve: resolveLink ? (path) => resolveLink(path, notePath) : null,
-    formats: formats ? formats.reduce((bits, format) => bits | FORMAT_BITS[format], 0) : ANY_FORMAT
+    formats: formats ? formats.reduce((bits, format) => bits | FORMAT_BITS[format], 0) : ANY_FORMAT,
+    again: new Set(renamedAgain)
   };
   const oneFormat = !formats || new Set(formats).size <= 1;
   // The same parts the revision is computed from (revision.ts): properties and body, or else the raw text.
@@ -382,13 +394,15 @@ function readBack(
 /**
  * True when the note at `notePath`, now reading `content`, differs from what was written (registered revision
  * `after`) only in links Obsidian updated after notes were renamed. `renamedFrom` maps where renamed notes are now
- * to where they were; `formats`, the link formats the vault was set to at those renames (any when not known).
- * Only the links Obsidian indexed in the note are read back, and only when its index is of this very text.
+ * to where they were; `formats`, the link formats the vault was set to at those renames (any when not known);
+ * `renamedAgain`, the renamed notes renamed more than once. Only the links Obsidian indexed in the note are read
+ * back, and only when its index is of this very text.
  */
 export function onlyRenamedLinksDiffer(
-  host: LinkHost, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>, after: string, formats?: readonly LinkFormat[]
+  host: LinkHost, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>, after: string, formats?: readonly LinkFormat[],
+  renamedAgain?: readonly string[]
 ): boolean {
-  const read = readBack(host, content, notePath, renamedFrom, formats);
+  const read = readBack(host, content, notePath, renamedFrom, formats, renamedAgain);
   if (!read) return false;
   const { fields, body, inBody, inFields, oneFormat } = read;
   const links = [...inBody, ...inFields].filter((link) => link.options.some((option) => option !== link.text));
@@ -428,11 +442,11 @@ const MAX_STEPS = 4096;
  */
 export function renamedInsertion(
   host: LinkHost, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>,
-  inserted: string, marker: string, formats?: readonly LinkFormat[]
+  inserted: string, marker: string, formats?: readonly LinkFormat[], renamedAgain?: readonly string[]
 ): string | null {
   const at = inserted.indexOf(marker);
   if (at < 0 || inserted.indexOf(marker, at + 1) >= 0) return null;
-  const read = readBack(host, content, notePath, renamedFrom, formats);
+  const read = readBack(host, content, notePath, renamedFrom, formats, renamedAgain);
   if (!read) return null;
   const { body, inBody, oneFormat } = read;
   // The marker, once in the note and in its text, and what followed it when inserted, still there.

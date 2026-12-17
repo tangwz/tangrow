@@ -178,6 +178,12 @@ export class EngineRuntime {
           if (format && (!record.renamedFrom || record.renameLinkFormats)) record.renameLinkFormats = [...new Set([...record.renameLinkFormats ?? [], format])];
           else delete record.renameLinkFormats;
         }
+        // A note renamed before is renamed again: how its links read in between is not kept.
+        const again = new Set((record.renamedAgain ?? []).map(move));
+        for (const path of new Set([...Object.keys(record.chain), ...Object.keys(record.sources)])) {
+          if (move(path) !== path && record.renamedFrom?.[path] !== undefined) again.add(move(path));
+        }
+        if (again.size) record.renamedAgain = [...again];
         if (Object.keys(renamedFrom).length) record.renamedFrom = renamedFrom;
         record.changes = record.changes.map((change) => ({ ...change, target: move(change.target) }));
         record.chain = moveKeys(record.chain);
