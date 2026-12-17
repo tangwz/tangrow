@@ -14,8 +14,7 @@ const host = {
 
 /** Whether undo would take `current` for the untouched `written` text of the note now at `notePath`. */
 function untouched(written: string, current: string, notePath: string, renamedFrom: Record<string, string>): boolean {
-  const want = revisionOf(host, written);
-  return onlyRenamedLinksDiffer(current, notePath, renamedFrom, (text) => revisionOf(host, text) === want);
+  return onlyRenamedLinksDiffer(host, current, notePath, renamedFrom, revisionOf(host, written)!);
 }
 
 const PLAN = 'Cards/Backoff plan.md';
@@ -43,6 +42,24 @@ test('links Obsidian rewrites after a rename are read back in every link shape i
   assert.ok(untouched('[[Resources/Topics/退避|退避]] [[重试策略]]\n', '[[退避|退避]] [[重试策略]]\n', 'Archive/Topics/重试策略.md', {
     'Archive/Topics/退避.md': 'Resources/Topics/退避.md', 'Archive/Topics/重试策略.md': 'Resources/Topics/重试策略.md'
   }));
+  // An explicit same-folder link.
+  assert.ok(untouched('[details](./Backoff%20plan.md)\n', '[details](Backoff%20rules.md)\n', 'Cards/Retry.md', renamed));
+  // A note renamed and renamed back: the full-path link now reads as its name.
+  assert.ok(untouched('See [[Cards/Backoff plan]].\n', 'See [[Backoff plan]].\n', 'Cards/Retry.md', { [PLAN]: PLAN }));
+});
+
+test('the same written shape for every link is tried first, so many rewritten links are still recognized', () => {
+  const names = ['甲', '乙', '丙', '丁', '戊', '己'];
+  const renamedFrom = Object.fromEntries(names.map((name) => [`Archive/Topics/${name}.md`, `Resources/Topics/${name}.md`]));
+  // Under the absolute-path setting a folder move rewrites every bare title to a full path.
+  const written = `${names.map((name) => `- [[${name}]]`).join('\n')}\n`;
+  const current = `${names.map((name) => `- [[Archive/Topics/${name}]]`).join('\n')}\n`;
+  assert.ok(untouched(written, current, 'Archive/Topics/甲.md', renamedFrom));
+});
+
+test('one current link written two ways is read back link by link', () => {
+  // Both spellings of the same note become one shortest link.
+  assert.ok(untouched('[[Cards/Backoff plan]] and [[Backoff plan]]\n', '[[Backoff rules]] and [[Backoff rules]]\n', 'Cards/Retry.md', { [RULES]: PLAN }));
 });
 
 test('a link in a property rewritten by a rename, with the properties written out again, is not an edit', () => {
@@ -64,6 +81,25 @@ test('anything besides links rewritten by a rename is still an edit', () => {
   assert.equal(untouched('See [[Other]].\n', 'See [[Backoff rules]].\n', 'Cards/Retry.md', renamed), false, 'a link the user pointed at the renamed note');
   assert.equal(untouched(written, 'See [[Backoff rules|Backoff rules]].\n', 'Cards/Retry.md', {}), false, 'no rename was recorded');
   assert.equal(untouched(written, 'See [[Backoff rules|Backoff rules]].\n', 'Cards/Retry.md', { 'Cards/Other.md': 'Cards/Older.md' }), false, 'a different note was renamed');
+  // Obsidian turned the alias into the new name; the user set it back to the old one by hand.
+  assert.equal(untouched(written, 'See [[Backoff rules|Backoff plan]].\n', 'Cards/Retry.md', renamed), false, 'an alias set back by hand');
+  assert.equal(untouched('[Backoff plan](Cards/Backoff%20plan.md)\n', '[Backoff plan](Backoff%20rules.md)\n', 'Cards/Retry.md', renamed), false, 'link text set back by hand');
+});
+
+test('links Obsidian does not index are never read back: code, comments, and properties that hold more than a link', () => {
+  const renamed = { [RULES]: PLAN };
+  // The user updated an example by hand: Obsidian never rewrites code.
+  for (const [written, current] of [
+    ['```md\n[[Backoff plan]]\n```\n', '```md\n[[Backoff rules]]\n```\n'],
+    ['Use `[[Backoff plan]]` here.\n', 'Use `[[Backoff rules]]` here.\n'],
+    ['<!-- [[Backoff plan]] -->\n', '<!-- [[Backoff rules]] -->\n'],
+    ['%% [[Backoff plan]] %%\n', '%% [[Backoff rules]] %%\n']
+  ]) assert.equal(untouched(written!, current!, 'Cards/Retry.md', renamed), false, written);
+  // A rewritten link next to an untouched code block is still recognized.
+  assert.ok(untouched('```\n[[Backoff plan]]\n```\n[[Backoff plan]]\n', '```\n[[Backoff plan]]\n```\n[[Backoff rules]]\n', 'Cards/Retry.md', renamed));
+  const property = (value: string) => `---\n${stringifyYaml({ note: value })}---\nBody\n`;
+  assert.equal(untouched(property('see [[Backoff plan]]'), property('see [[Backoff rules]]'), 'Cards/Retry.md', renamed), false, 'text around a link in a property');
+  assert.ok(untouched(property('[[Backoff plan]]'), property('[[Backoff rules]]'), 'Cards/Retry.md', renamed));
 });
 
 test('where renamed notes were is kept with the change set record and read back strictly', () => {

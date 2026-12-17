@@ -165,14 +165,14 @@ export class EngineRuntime {
         const paths = [...record.changes.map((change) => change.target), ...Object.keys(record.chain), ...Object.keys(record.sources), ...record.broken];
         if (!paths.some((path) => move(path) !== path)) continue;
         changed = true;
-        // Undo tells the links Obsidian rewrites after this rename from edits by where each note was.
+        // Undo tells the links Obsidian rewrites after this rename from edits by where each note was. A note renamed
+        // back keeps its entry: the links to it may have been rewritten on the way.
         const renamedFrom: Record<string, string> = {};
         for (const path of new Set([...Object.keys(record.chain), ...Object.keys(record.sources)])) {
-          const original = record.renamedFrom?.[path] ?? path;
-          if (move(path) !== original) renamedFrom[move(path)] = original;
+          const original = record.renamedFrom?.[path] ?? (move(path) === path ? undefined : path);
+          if (original !== undefined) renamedFrom[move(path)] = original;
         }
         if (Object.keys(renamedFrom).length) record.renamedFrom = renamedFrom;
-        else delete record.renamedFrom;
         record.changes = record.changes.map((change) => ({ ...change, target: move(change.target) }));
         record.chain = moveKeys(record.chain);
         record.sources = moveKeys(record.sources);

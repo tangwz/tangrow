@@ -2,14 +2,23 @@
 // were renamed. With "Automatically update internal links" on, Obsidian rewrites each link to a renamed note in the
 // link format the user chose, so the created note no longer reads as written although nobody edited it. The record
 // keeps only the digest of what was written, so the written text is rebuilt instead: each link to a renamed note is
-// turned back into a link to where that note was, in each shape the written link may have had, and a candidate
-// counts only when it matches the written digest exactly. Any other difference, a changed alias included, stays an edit.
+// turned back into a link to where that note was, in each shape the written link may have had, keeping only the
+// ones Obsidian's update would turn into the current link, and a candidate counts only when it matches the written
+// digest exactly. Any other difference, a changed alias or link text included, stays an edit.
+
+import { revisionOfParts } from './revision';
+import type { EngineHost } from './types';
 
 /** Most candidate texts tried for one note; past that the note is kept as edited, as before. */
 const MAX_CANDIDATES = 256;
 
 const WIKILINK = /!?\[\[[^[\]\r\n]+\]\]/gu;
 const MARKDOWN_LINK = /(!?)\[([^[\]\r\n]*)\]\((\s*)(<[^<>\r\n]*>|[^\s()<>]+)((?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?)(\s*)\)/gu;
+/** A property Obsidian updates holds one link and nothing else (and no embed). */
+const PROPERTY_WIKILINK = /^\[\[[^[\]\r\n]+\]\]$/u;
+const PROPERTY_MARKDOWN_LINK = new RegExp(`^${MARKDOWN_LINK.source}$`, 'u');
+/** Where links are not indexed, so Obsidian never updates them: inline code, HTML comments and Obsidian comments. */
+const HIDDEN = /(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)|<!--[\s\S]*?(?:-->|$)|%%[\s\S]*?(?:%%|$)/gu;
 
 // Path helpers with the same results as Obsidian's own, which shape the rewritten links.
 function basename(path: string): string { return path.slice(path.lastIndexOf('/') + 1); }
@@ -43,11 +52,11 @@ function splitSubpath(link: string): { path: string; subpath: string } {
   const hash = link.indexOf('#');
   return hash < 0 ? { path: link, subpath: '' } : { path: link.slice(0, hash), subpath: link.slice(hash) };
 }
-function unique(values: readonly string[]): string[] { return [...new Set(values)]; }
+function unique<T>(values: readonly T[]): T[] { return [...new Set(values)]; }
 
 /**
  * Where each renamed note was, for a link path in the note at `notePath` that Obsidian could have written for
- * it after the rename: by full path, by name, or relative, with or without `.md`.
+ * it after a rename: by full path, by name, or relative, with or without `.md`.
  */
 function originalsOf(path: string, notePath: string, renamedFrom: Readonly<Record<string, string>>): string[] {
   const found: string[] = [];
@@ -60,15 +69,37 @@ function originalsOf(path: string, notePath: string, renamedFrom: Readonly<Recor
 
 /**
  * Every link path the written link may have used for a note that was at `original`, likeliest first: without `.md`
- * in a wikilink (Tangrow writes full paths, models mostly bare titles), with it in a Markdown link.
+ * in a wikilink (Tangrow writes full paths, models mostly bare titles), with it in a Markdown link. The kind names
+ * the shape, so every link can be tried in the same one first.
  */
-function writtenShapes(original: string, writtenAt: string, markdown: boolean): string[] {
-  const bare = [withoutMd(original), withoutMd(basename(original)), relative(withoutMd(original), writtenAt)];
-  const full = [original, basename(original), relative(original, writtenAt)];
-  return unique(markdown ? [...full, ...bare] : [...bare, ...full]);
+function writtenShapes(original: string, writtenAt: string, markdown: boolean): Array<{ kind: string; shape: string }> {
+  const shapes = (extension: string, path: string) => {
+    const near = relative(path, writtenAt);
+    return [
+      { kind: `path${extension}`, shape: path }, { kind: `name${extension}`, shape: basename(path) },
+      { kind: `relative${extension}`, shape: near }, ...(near.startsWith('../') ? [] : [{ kind: `here${extension}`, shape: `./${near}` }])
+    ];
+  };
+  const bare = shapes('', withoutMd(original));
+  const full = shapes('.md', original);
+  return markdown ? [...full, ...bare] : [...bare, ...full];
 }
 
-function wikilinkCandidates(token: string, notePath: string, writtenAt: string, renamedFrom: Readonly<Record<string, string>>): string[] {
+interface Option { text: string; kind: string }
+
+/** Obsidian renames an alias that repeated the name of a full-path link (`written`, the text before `|`) along with the link. */
+function updatedAlias(alias: string, written: string, newPath: string): string {
+  return written.includes('/') && withoutExtension(basename(written)) === alias.trim() ? withoutExtension(basename(newPath)) : alias;
+}
+
+/** Obsidian renames link text that repeated the linked note's name, or its path when that has a folder. */
+function updatedText(text: string, writtenPath: string, newPath: string): string {
+  const shown = text.trim();
+  if (shown === shownName(writtenPath)) return shownName(newPath);
+  return shown.includes('/') && shown === shownPath(writtenPath) ? shownPath(newPath) : text;
+}
+
+function wikilinkOptions(token: string, notePath: string, writtenAt: string, renamedFrom: Readonly<Record<string, string>>): Option[] {
   const embed = token.startsWith('!');
   const inner = token.slice(embed ? 3 : 2, -2);
   const bar = inner.indexOf('|');
@@ -76,91 +107,89 @@ function wikilinkCandidates(token: string, notePath: string, writtenAt: string, 
   const link = bar < 0 ? inner : inner.slice(0, escaped ? bar - 1 : bar);
   const alias = bar < 0 ? null : inner.slice(bar + 1);
   const { path, subpath } = splitSubpath(link.trim());
-  const candidates: string[] = [];
+  const options: Option[] = [];
   for (const original of originalsOf(path, notePath, renamedFrom)) {
-    for (const shape of writtenShapes(original, writtenAt, false)) {
+    for (const { kind, shape } of writtenShapes(original, writtenAt, false)) {
       const written = `${shape}${subpath}`;
-      // Obsidian renames an alias that repeated the name of a full-path link along with the link.
-      const linkText = `${written}${escaped ? '\\' : ''}`;
+      // What Obsidian compares the alias with: the text before `|`, the escaping backslash of a table cell included.
+      const before = `${written}${escaped ? '\\' : ''}`;
       const aliases = alias === null ? [null]
-        : unique([...(alias === withoutExtension(basename(path)) && linkText.includes('/') ? [withoutExtension(basename(linkText))] : []), alias]);
+        : unique([withoutExtension(basename(before)), alias]).filter((name) => updatedAlias(name, before, path) === alias);
       for (const name of aliases) {
-        candidates.push(`${embed ? '!' : ''}[[${written}${name === null ? '' : `${escaped ? '\\|' : '|'}${name}`}]]`);
+        options.push({ kind, text: `${embed ? '!' : ''}[[${written}${name === null ? '' : `${escaped ? '\\|' : '|'}${name}`}]]` });
       }
     }
   }
-  return candidates;
+  return options;
 }
 
-function markdownCandidates(match: RegExpMatchArray, notePath: string, writtenAt: string, renamedFrom: Readonly<Record<string, string>>): string[] {
+function markdownOptions(match: RegExpMatchArray, notePath: string, writtenAt: string, renamedFrom: Readonly<Record<string, string>>): Option[] {
   const [, bang = '', shown = '', before = '', destination = '', title = '', after = ''] = match;
   const angle = destination.startsWith('<');
   const { path, subpath } = splitSubpath(decode(angle ? destination.slice(1, -1) : destination));
-  const candidates: string[] = [];
+  const options: Option[] = [];
   for (const original of originalsOf(path, notePath, renamedFrom)) {
-    for (const shape of writtenShapes(original, writtenAt, true)) {
+    for (const { kind, shape } of writtenShapes(original, writtenAt, true)) {
       const written = `${shape}${subpath}`;
       const destinations = angle ? [`<${written}>`] : unique([encodeDestination(written), encodeURI(written)]);
-      // Obsidian renames link text that repeated the linked note's name or path.
-      const texts = unique([
-        ...(shown === shownName(path) ? [shownName(shape)] : []),
-        ...(shown.includes('/') && shown === shownPath(path) && shownPath(shape).includes('/') ? [shownPath(shape)] : []), shown]);
-      for (const text of texts) for (const target of destinations) candidates.push(`${bang}[${text}](${before}${target}${title}${after})`);
+      const texts = unique([shownName(shape), shownPath(shape), shown]).filter((text) => updatedText(text, shape, path) === shown);
+      for (const text of texts) for (const target of destinations) options.push({ kind, text: `${bang}[${text}](${before}${target}${title}${after})` });
     }
   }
-  return candidates;
+  return options;
+}
+
+/** Spans of `body` where links are not indexed: fenced code blocks, inline code and comments. */
+function hiddenRanges(body: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let offset = 0;
+  let fence: { marker: string; start: number } | null = null;
+  for (const line of body.split(/(?<=\n)/u)) {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line.replace(/\r?\n$/u, ''));
+    if (fence) {
+      // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block.
+      if (match && match[1]![0] === fence.marker[0] && match[1]!.length >= fence.marker.length && !match[2]!.trim()) {
+        ranges.push([fence.start, offset + line.length]);
+        fence = null;
+      }
+    } else if (match && (match[1]![0] !== '`' || !match[2]!.includes('`'))) fence = { marker: match[1]!, start: offset };
+    offset += line.length;
+  }
+  if (fence) ranges.push([fence.start, body.length]);
+  const blocks = [...ranges];
+  for (const match of body.matchAll(HIDDEN)) {
+    if (!blocks.some(([start, end]) => match.index >= start && match.index < end)) ranges.push([match.index, match.index + match[0].length]);
+  }
+  return ranges;
+}
+
+interface Occurrence { text: string; options: string[]; kinds: Map<string, string>; start?: number; end?: number; field?: Array<string | number> }
+
+function occurrence(text: string, found: readonly Option[], place: Pick<Occurrence, 'start' | 'end' | 'field'>): Occurrence {
+  const kinds = new Map<string, string>();
+  for (const option of found) if (!kinds.has(option.kind)) kinds.set(option.kind, option.text);
+  // The link as it is now comes first: a link to a renamed note may still read as written (a name kept by a folder move).
+  return { text, options: unique([text, ...found.map((option) => option.text)]), kinds, ...place };
 }
 
 /**
- * True when `content` differs from what was written only in links Obsidian rewrote after notes were renamed:
- * some text that turns those links back into links to the notes' earlier paths satisfies `written`.
- * `renamedFrom` maps where renamed notes are now to where they were; `notePath` is where this note is now.
+ * Which text to put at each changeable link, in the order tried: the same written shape for every link (Tangrow
+ * and models write one way throughout); then one choice per distinct link text; then each link on its own, for the
+ * same current text written two ways. Combinations closer to the current text come first.
  */
-export function onlyRenamedLinksDiffer(
-  content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>, written: (candidate: string) => boolean
-): boolean {
-  if (!Object.keys(renamedFrom).length) return false;
-  const writtenAt = renamedFrom[notePath] ?? notePath;
-  const found: Array<{ start: number; end: number; options: string[] }> = [];
-  for (const match of content.matchAll(WIKILINK)) {
-    found.push({ start: match.index, end: match.index + match[0].length, options: wikilinkCandidates(match[0], notePath, writtenAt, renamedFrom) });
-  }
-  for (const match of content.matchAll(MARKDOWN_LINK)) {
-    found.push({ start: match.index, end: match.index + match[0].length, options: markdownCandidates(match, notePath, writtenAt, renamedFrom) });
-  }
-  found.sort((left, right) => left.start - right.start);
-  const links: typeof found = [];
-  for (const link of found) if (!links.length || link.start >= links[links.length - 1]!.end) links.push(link);
-  // One choice per distinct link text: every copy of a rewritten link came from the same written link.
-  const choices = new Map<string, string[]>();
-  for (const link of links) {
-    const text = content.slice(link.start, link.end);
-    const options = unique([text, ...link.options]);
-    if (options.length > 1) choices.set(text, options);
-  }
-  const texts = [...choices.keys()];
-  const groups = [...choices.values()];
-  let tried = 0;
+function* choices(links: readonly Occurrence[]): Generator<string[]> {
+  for (const kind of unique(links.flatMap((link) => [...link.kinds.keys()]))) yield links.map((link) => link.kinds.get(kind) ?? link.text);
+  const texts = unique(links.map((link) => link.text));
+  const groups = texts.map((text) => links.find((link) => link.text === text)!.options);
   for (const choice of combinations(groups.map((options) => options.length))) {
-    if (tried++ === MAX_CANDIDATES) return false;
     const pick = new Map(texts.map((text, index) => [text, groups[index]![choice[index]!]!]));
-    let candidate = '';
-    let at = 0;
-    for (const link of links) {
-      const text = content.slice(link.start, link.end);
-      candidate += content.slice(at, link.start) + (pick.get(text) ?? text);
-      at = link.end;
-    }
-    candidate += content.slice(at);
-    if (written(candidate)) return true;
+    yield links.map((link) => pick.get(link.text)!);
   }
-  return false;
+  if (texts.length === links.length) return;
+  for (const choice of combinations(links.map((link) => link.options.length))) yield links.map((link, index) => link.options[choice[index]!]!);
 }
 
-/**
- * Option indexes for each group, fewest steps away from the current text first (index 0 is a link as it is now,
- * and each group lists its likeliest options first), so a cap cuts off only the unlikely combinations.
- */
+/** Option indexes, fewest steps away from the current text (index 0 everywhere) first; the current text itself is left out. */
 function* combinations(sizes: readonly number[]): Generator<number[]> {
   const room = sizes.map((size) => size - 1);
   // Steps the groups from `index` on can still take.
@@ -172,4 +201,76 @@ function* combinations(sizes: readonly number[]): Generator<number[]> {
     }
   }
   for (let steps = 1; steps <= (left[0] ?? 0); steps++) yield* spread(0, steps, []);
+}
+
+function setAt(value: unknown, path: ReadonlyArray<string | number>, next: string): void {
+  let parent = value as Record<string | number, unknown>;
+  for (const key of path.slice(0, -1)) parent = parent[key] as Record<string | number, unknown>;
+  parent[path[path.length - 1]!] = next;
+}
+
+/**
+ * True when the note at `notePath`, now reading `content`, differs from what was written (registered revision
+ * `after`) only in links Obsidian updated after notes were renamed. `renamedFrom` maps where renamed notes are now
+ * to where they were.
+ */
+export function onlyRenamedLinksDiffer(
+  host: Pick<EngineHost, 'split'>, content: string, notePath: string, renamedFrom: Readonly<Record<string, string>>, after: string
+): boolean {
+  if (!Object.keys(renamedFrom).length) return false;
+  const writtenAt = renamedFrom[notePath] ?? notePath;
+  // The same parts the revision is computed from (revision.ts): properties and body, or else the raw text.
+  let fields: Record<string, unknown> | null = null;
+  let body = content;
+  try {
+    const parts = host.split(content);
+    if (parts.fields) ({ fields, body } = parts);
+  } catch { /* the revision covers the raw text */ }
+
+  const found: Occurrence[] = [];
+  const hidden = hiddenRanges(body);
+  const visible = (index: number): boolean => !hidden.some(([start, end]) => index >= start && index < end);
+  for (const match of body.matchAll(WIKILINK)) {
+    if (!visible(match.index)) continue;
+    found.push(occurrence(match[0], wikilinkOptions(match[0], notePath, writtenAt, renamedFrom), { start: match.index, end: match.index + match[0].length }));
+  }
+  for (const match of body.matchAll(MARKDOWN_LINK)) {
+    if (!visible(match.index)) continue;
+    found.push(occurrence(match[0], markdownOptions(match, notePath, writtenAt, renamedFrom), { start: match.index, end: match.index + match[0].length }));
+  }
+  found.sort((left, right) => left.start! - right.start!);
+  const inBody: Occurrence[] = [];
+  for (const link of found) if (!inBody.length || link.start! >= inBody[inBody.length - 1]!.end!) inBody.push(link);
+  const inFields: Occurrence[] = [];
+  const walk = (value: unknown, path: Array<string | number>): void => {
+    if (typeof value === 'string') {
+      const markdown = PROPERTY_MARKDOWN_LINK.exec(value);
+      if (PROPERTY_WIKILINK.test(value)) inFields.push(occurrence(value, wikilinkOptions(value, notePath, writtenAt, renamedFrom), { field: path }));
+      else if (markdown && !markdown[1]) inFields.push(occurrence(value, markdownOptions(markdown, notePath, writtenAt, renamedFrom), { field: path }));
+    } else if (Array.isArray(value)) value.forEach((item, index) => walk(item, [...path, index]));
+    else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) walk(item, [...path, key]);
+  };
+  walk(fields, []);
+
+  const links = [...inBody, ...inFields].filter((link) => link.options.length > 1);
+  if (!links.length) return false;
+  let tried = 0;
+  for (const choice of choices(links)) {
+    if (tried++ === MAX_CANDIDATES) return false;
+    const pick = new Map(links.map((link, index) => [link, choice[index]!]));
+    let text = '';
+    let at = 0;
+    for (const link of inBody) {
+      text += body.slice(at, link.start) + (pick.get(link) ?? link.text);
+      at = link.end!;
+    }
+    text += body.slice(at);
+    let nextFields = fields;
+    if (fields && inFields.some((link) => pick.has(link))) {
+      nextFields = structuredClone(fields);
+      for (const link of inFields) if (pick.has(link)) setAt(nextFields, link.field!, pick.get(link)!);
+    }
+    if (revisionOfParts(nextFields, text, text) === after) return true;
+  }
+  return false;
 }

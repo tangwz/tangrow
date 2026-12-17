@@ -398,7 +398,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       if (current === null) { if (resuming) await finish(); else await skip(); continue; }
       const after = item.after;
       if (after === undefined || (revisionOf(host, current) !== after
-        && !onlyRenamedLinksDiffer(current, change.target, record.renamedFrom ?? {}, (text) => revisionOf(host, text) === after))) { await skip(); continue; }
+        && !onlyRenamedLinksDiffer(host, current, change.target, record.renamedFrom ?? {}, after))) { await skip(); continue; }
       run = async () => { if (!await host.trash(change.target, current)) throw new WriteConflict(); };
     } else if (current === null) {
       await skip();

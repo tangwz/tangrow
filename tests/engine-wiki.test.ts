@@ -839,10 +839,10 @@ test('a note the user really edited is kept after a rename rewrote its link, and
   const changeSetId = await linkedPages(fixture);
   const renamed = `${WIKI}/指数退避.md`;
   await renameNote(fixture, BACKOFF, renamed, { [RETRY]: [`[[${WIKI}/退避|退避]]`, '[[指数退避|指数退避]]'] });
-  // A note renamed and renamed back is where it was.
+  // A note renamed and renamed back keeps its entry, as the links to it may have been rewritten on the way.
   await fixture.engine.renamed(A, 'Resources/改名中.md');
   await fixture.engine.renamed('Resources/改名中.md', A);
-  assert.deepEqual(fixture.engine.changeSet(changeSetId)!.record.renamedFrom, { [renamed]: BACKOFF });
+  assert.deepEqual(fixture.engine.changeSet(changeSetId)!.record.renamedFrom, { [renamed]: BACKOFF, [A]: A });
   const edited = `${fixture.vault.files.get(RETRY)!}我自己补了一句。\n`;
   fixture.vault.files.set(RETRY, edited);
   const undo = await fixture.engine.undo(changeSetId);
