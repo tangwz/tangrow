@@ -5,7 +5,7 @@
 import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment } from './markdown-edit';
 import { formatManagedBlock, managedContentRevision, readManagedBlock, validManagedContent } from './managed-block';
 import { CONNECTION_HEADINGS } from '../knowledge-index';
-import { onlyRenamedLinksDiffer, renamedInsertion } from './renamed-links';
+import { carriedIndex, onlyRenamedLinksDiffer, renamedInsertion } from './renamed-links';
 import { revisionOf, revisionOfParts } from './revision';
 import { closeSelection } from './risk';
 import { isSafeId } from './validate';
@@ -373,20 +373,6 @@ export function canUndo(record: ChangeSetRecord, now: number): boolean {
 
 export interface UndoSummary { undone: string[]; skipped: string[] }
 
-/** Undo's own cuts from a note, in order, and Obsidian's index of the note from just before the first. */
-interface Cuts { index: IndexedLinks | null; cuts: Array<{ at: number; length: number }> }
-
-/** The index of a note after `cuts`: links in a cut left out, links after it moved up. */
-function afterCuts({ index, cuts }: Cuts): IndexedLinks | null {
-  if (!index) return null;
-  let body = index.body;
-  for (const { at, length } of cuts) {
-    body = body.filter(({ start, end }) => end <= at || start >= at + length)
-      .map((link) => link.start >= at + length ? { ...link, start: link.start - length, end: link.end - length } : link);
-  }
-  return { body, properties: index.properties };
-}
-
 /** Reverts what this change set wrote, newest first, only where nothing changed since (step 5). */
 export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number): Promise<UndoSummary> {
   if (!canUndo(record, now)) throw new Error('This change set can no longer be undone.');
@@ -401,12 +387,12 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
   const resolved = new Map<string, string | null>();
   const resolveLink = host.resolveLink?.bind(host);
   const indexedLinks = host.indexedLinks?.bind(host);
-  // Obsidian indexes a note again only some time after a write: for a note undo cut inserted text out of, its index
-  // from just before the first cut stands in, kept in step with undo's own cuts (and still checked against the text).
-  const cut = new Map<string, Cuts>();
+  // Obsidian indexes a note again only some time after a write: for a note undo wrote to, its index from just before
+  // the first write stands in, carried over each of undo's writes (and still checked against the text).
+  const carried = new Map<string, IndexedLinks | null>();
   const links: Pick<EngineHost, 'split' | 'resolveLink' | 'indexedLinks'> = {
     split: (content) => host.split(content),
-    ...(indexedLinks ? { indexedLinks: (path: string) => { const own = cut.get(path); return own ? afterCuts(own) : indexedLinks(path); } } : {}),
+    ...(indexedLinks ? { indexedLinks: (path: string) => carried.has(path) ? carried.get(path)! : indexedLinks(path) } : {}),
     ...(resolveLink ? {
       resolveLink: (link: string, from: string) => {
         const key = `${from}\n${link}`;
@@ -437,7 +423,8 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     const finish = async (): Promise<void> => { item.undo = 'done'; await host.saveRecord(record); };
     const resuming = item.undo === 'writing';
     const property = propertyTarget(change);
-    let run: () => Promise<void>;
+    // Each write gives the note's new text when it knows it.
+    let run: () => Promise<string | null>;
 
     if (change.kind === 'create-note') {
       // A new note is trashed only when the whole file is exactly what this change set left there, or differs only
@@ -448,7 +435,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         await skip();
         continue;
       }
-      run = async () => { if (!await host.trash(change.target, current)) throw new WriteConflict(); };
+      run = async () => { if (!await host.trash(change.target, current)) throw new WriteConflict(); return null; };
     } else if (current === null) {
       await skip();
       continue;
@@ -460,7 +447,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       if (resuming && block.revision === previous.revision) { await finish(); continue; }
       if (block.revision !== (item.managedRevision ?? managedContentRevision(change.content))) { await skip(); continue; }
       const next = `${parts.prefix}${parts.body.slice(0, block.start)}${previous.raw}${parts.body.slice(block.end)}`;
-      run = async () => { if (!await host.replace(change.target, current, next)) throw new WriteConflict(); };
+      run = async () => { if (!await host.replace(change.target, current, next)) throw new WriteConflict(); return next; };
     } else if (property) {
       // Properties are checked by value, so unrelated edits elsewhere in the note do not block undo.
       const previous = item.previous;
@@ -501,7 +488,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       const remaining = Object.keys(fields).filter((key) => key !== property.key);
       if (item.bare && target.value === undefined && remaining.length === 0) {
         // The note had no properties before: drop the block entirely so the earlier text comes back.
-        run = async () => { if (!await host.replace(change.target, current, parts.body)) throw new WriteConflict(); };
+        run = async () => { if (!await host.replace(change.target, current, parts.body)) throw new WriteConflict(); return parts.body; };
       } else {
         // Undo checks only its own property, so edits elsewhere in the note do not block it.
         run = async () => {
@@ -512,6 +499,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
             else latest[property.key] = next.value;
           });
           if (!written) throw new WriteConflict();
+          return null;
         };
       }
     } else {
@@ -528,16 +516,19 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       }
       const at = current.indexOf(text);
       const next = `${current.slice(0, at)}${current.slice(at + text.length)}`;
-      run = async () => {
-        const before = cut.get(change.target) ?? { index: indexedLinks?.(change.target) ?? null, cuts: [] };
-        if (!await host.replace(change.target, current, next)) throw new WriteConflict();
-        cut.set(change.target, { index: before.index, cuts: [...before.cuts, { at, length: text.length }] });
-      };
+      run = async () => { if (!await host.replace(change.target, current, next)) throw new WriteConflict(); return next; };
     }
     item.undo = 'writing';
     await host.saveRecord(record);
-    try { await run(); }
+    // The index the checks still to come in this note go by, taken before the write Obsidian has yet to catch up with.
+    const index = record.renamedFrom && links.indexedLinks && change.kind !== 'create-note' ? links.indexedLinks(change.target) : undefined;
+    let written: string | null;
+    try { written = await run(); }
     catch { await skip(); continue; }
+    if (index !== undefined) {
+      const after = written ?? await host.read(change.target);
+      carried.set(change.target, after === null ? null : carriedIndex(host, index, current, after));
+    }
     item.undo = 'done';
     await host.saveRecord(record);
   }

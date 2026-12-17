@@ -308,6 +308,30 @@ function propertyValues(fields: Record<string, unknown> | null): Map<string, { p
   return values;
 }
 
+/**
+ * Obsidian's index of a note that read `before`, carried over to the note now reading `after`, until Obsidian indexes
+ * it again: links in the text before and after the change keep their place (moved by what the change added or took
+ * out), links in the changed text are left out, and so are links in properties whose value changed.
+ */
+export function carriedIndex(host: Pick<EngineHost, 'split'>, index: IndexedLinks | null, before: string, after: string): IndexedLinks | null {
+  if (!index) return null;
+  const shorter = Math.min(before.length, after.length);
+  let same = 0;
+  while (same < shorter && before[same] === after[same]) same++;
+  let tail = 0;
+  while (tail < shorter - same && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  const changedTo = before.length - tail;
+  const moved = after.length - before.length;
+  let fields: Record<string, unknown> | null = null;
+  try { fields = host.split(after).fields; } catch { /* no properties to keep */ }
+  const values = propertyValues(fields);
+  return {
+    body: index.body.filter(({ start, end }) => end <= same || start >= changedTo)
+      .map((link) => link.start >= changedTo ? { ...link, start: link.start + moved, end: link.end + moved } : link),
+    properties: index.properties.filter(({ key, original }) => values.get(key)?.value === original)
+  };
+}
+
 type LinkHost = Pick<EngineHost, 'split' | 'resolveLink' | 'indexedLinks'>;
 
 /** A note read back: its parts, and each link Obsidian indexed in it with the texts it may have been written as. */

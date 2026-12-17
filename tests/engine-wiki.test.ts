@@ -973,6 +973,34 @@ test('a new note is undone after undo took text out of it, though Obsidian has n
   assert.equal(fixture.vault.exists(RETRY), false, 'the new note goes to the trash once what was appended to it is gone');
 });
 
+test('inserted text is undone after undo restored a property of the same note, though Obsidian has not indexed it again yet', async () => {
+  const fixture = wikiFixture();
+  const material = fixture.vault.serialize({ tangrow_kind: 'literature' }, `Evidence in ${A}.\n`);
+  // Properties are written out again whole, as Obsidian's frontmatter update does.
+  Object.assign(fixture.vault, {
+    async processFrontMatter(path: string, update: (fields: Record<string, unknown>) => void, unchanged?: (content: string) => boolean) {
+      const content = fixture.vault.files.get(path)!;
+      if (unchanged && !unchanged(content)) return false;
+      const { fields, body } = fixture.vault.split(content);
+      const next = { ...(fields ?? {}) };
+      update(next);
+      fixture.vault.files.set(path, fixture.vault.serialize(next, body));
+      return true;
+    }
+  });
+  // The property, written last, is undone first and makes the properties shorter: the inserted text moves up.
+  const changeSetId = await linkedPages(fixture, undefined, [
+    INSERTIONS[0]!, INSERTIONS[2]!,
+    { id: 'status', kind: 'set-property', target: A, reason: 'r', sources: [A], confidence: 'high', key: 'tangrow_status', value: 'read-and-linked' }
+  ]);
+  await renameBackoff(fixture);
+  indexAsUndoFindsIt(fixture);
+  const undo = await fixture.engine.undo(changeSetId);
+  assert.deepEqual(undo.skipped, []);
+  assert.deepEqual(new Set(undo.undone), new Set(['retry', 'backoff', 'see-also', 'read-backoff', 'status']));
+  assert.equal(fixture.vault.files.get(A), material);
+});
+
 test('a chosen material the user leaves out of the preview takes the answer hint with it', async () => {
   const fixture = wikiFixture();
   for (const path of [A, B]) fixture.addMaterial(path);

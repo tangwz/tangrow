@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readChangeSetRecord } from '../src/engine/record';
-import { onlyRenamedLinksDiffer, renamedInsertion } from '../src/engine/renamed-links';
+import { carriedIndex, onlyRenamedLinksDiffer, renamedInsertion } from '../src/engine/renamed-links';
 import { revisionOf } from '../src/engine/revision';
 import type { IndexedLinks, LinkFormat } from '../src/engine/types';
 import { linkIndex } from './link-index';
@@ -298,6 +298,21 @@ test('inserted text that differs in anything but links a rename rewrote is not r
   const connection = `\n- [[Cards/Backoff plan]] — related ${MARK}`;
   assert.equal(insertedNow(connection, `# Retry\n- [[Backoff rules]] — related ${MARK} and mine\n`, 'Cards/Retry.md', renamed), null);
   assert.equal(insertedNow(inserted, `# Retry\n${rewritten}`, 'Cards/Retry.md', renamed, { formats: ['shortest'] }), rewritten);
+});
+
+test('an index carried over a write keeps the links around the change, moved, and leaves out the changed ones', () => {
+  const note = (status: string, middle: string) => `---\n${stringifyYaml({ status, related: '[[B]]' })}---\nBefore [[A]].\n${middle}After [[C]].\n`;
+  // A property restored, then text cut out: each time what Obsidian indexes once it catches up.
+  const before = note('read and linked', 'Cut [[B]] here.\n');
+  const restored = note('read', 'Cut [[B]] here.\n');
+  const cut = note('read', '');
+  const once = carriedIndex(host, linkIndex(host, before), before, restored);
+  assert.deepEqual(once, linkIndex(host, restored));
+  assert.deepEqual(carriedIndex(host, once, restored, cut), linkIndex(host, cut));
+  // A property whose value changed is left out; Obsidian indexes it again only later.
+  const relinked = restored.replace('related: "[[B]]"', 'related: "[[D]]"');
+  assert.deepEqual(carriedIndex(host, linkIndex(host, restored), restored, relinked)?.properties, []);
+  assert.equal(carriedIndex(host, null, before, restored), null);
 });
 
 test('where renamed notes were is kept with the change set record and read back strictly', () => {
