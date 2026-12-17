@@ -123,9 +123,9 @@ function formatsOf(path: string, target: string, markdown: boolean, { notePath, 
   const note = target.endsWith('.md');
   const full = note && !markdown ? withoutMd(target) : target;
   const name = note && !markdown ? withoutMd(basename(target)) : basename(target);
-  // Only where a name leads can be asked: a name that leads to this note, or nowhere, counts as its own.
-  const leads = resolve?.(withoutMd(basename(target))) ?? null;
-  const own = leads === null || leads === target;
+  // Only where the name it would write leads can be asked: a name that leads to this note counts as its own (any
+  // name does when the host cannot say).
+  const own = !resolve || resolve(name) === target;
   return formats & ((path === full ? ABSOLUTE : 0) | (path === relative(full, notePath) ? RELATIVE : 0) | (path === (own ? name : full) ? SHORTEST : 0));
 }
 
@@ -199,7 +199,9 @@ function markdownOptions(match: RegExpMatchArray, renames: Renames): Found {
       if (shape === path) found.kept = true;
       if (shape === path || !formats || !wasRewritten(shape, current, original, renames)) continue;
       const written = `${shape}${subpath}`;
-      const destinations = angle ? [`<${written}>`] : unique([encodeDestination(written), encodeURI(written)]);
+      // As Obsidian writes it, as a whole URI, or each folder and name on its own (`R%26D.md`).
+      const components = `${shape.split('/').map((part) => encodeURIComponent(part)).join('/')}${encodeDestination(subpath)}`;
+      const destinations = angle ? [`<${written}>`] : unique([encodeDestination(written), encodeURI(written), components]);
       const texts = unique([shownName(shape), shownPath(shape), shown]).filter((text) => updatedText(text, shape, path) === shown);
       for (const text of texts) {
         for (const target of destinations) {

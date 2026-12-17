@@ -55,6 +55,8 @@ test('links Obsidian rewrites after a rename are read back in every link shape i
   }));
   // A folder with parentheses, which Obsidian leaves unencoded.
   assert.ok(untouched('[details](Cards%20(Work)/Old.md)\n', '[details](Cards%20(Work)/New.md)\n', 'Cards (Work)/Retry.md', { 'Cards (Work)/New.md': 'Cards (Work)/Old.md' }));
+  // A destination written with each folder and name encoded on its own.
+  assert.ok(untouched('[notes](Sources/R%26D.md)\n', '[notes](Roadmap.md)\n', 'Sources/Retry.md', { 'Sources/Roadmap.md': 'Sources/R&D.md' }));
   // An explicit same-folder link.
   assert.ok(untouched('[details](./Backoff%20plan.md)\n', '[details](Backoff%20rules.md)\n', 'Cards/Retry.md', renamed));
   // A note renamed and renamed back: the full-path link now reads as its name.
@@ -168,6 +170,19 @@ test('only links a rename could have changed are read back, all written the same
   assert.ok(check('See [[Cards/Backoff rules]].\n', ['absolute']));
   assert.ok(check('See [[Cards/Backoff rules]].\n', ['shortest', 'absolute']));
   assert.ok(check('See [[Cards/Backoff rules]].\n'));
+  // The name asked about is the one Obsidian would write: with `.md` in a Markdown link. It leads to this note, so
+  // Obsidian wrote the name, and the full path was typed.
+  const markdownName = (link: string) => ({ 'Backoff rules.md': RULES, 'Cards/Backoff rules.md': RULES, 'Backoff rules': 'Notes/Backoff rules.md' })[link] ?? null;
+  const expanded = '[d](Cards/Backoff%20rules.md)\n';
+  assert.equal(onlyRenamedLinksDiffer(
+    hostFor(expanded, markdownName), expanded, 'Notes/Retry.md', renamed, revisionOf(host, '[d](Cards/Backoff%20plan.md)\n')!, ['shortest']
+  ), false);
+  // A name that leads nowhere is not its own either: Obsidian wrote the full path.
+  const nameNowhere = (link: string) => (link === 'Cards/Backoff rules' ? RULES : null);
+  assert.ok(onlyRenamedLinksDiffer(
+    hostFor('See [[Cards/Backoff rules]].\n', nameNowhere), 'See [[Cards/Backoff rules]].\n', 'Notes/Retry.md', renamed,
+    revisionOf(host, 'See [[Cards/Backoff plan]].\n')!, ['shortest']
+  ));
   // Renames made with different formats each wrote the links to their own note in theirs.
   const two = { 'Cards/A2.md': 'Cards/A.md', 'Cards/B2.md': 'Cards/B.md' };
   const own2 = (link: string) => ({ A2: 'Cards/A2.md', B2: 'Cards/B2.md', 'Cards/A2': 'Cards/A2.md', '../Cards/B2': 'Cards/B2.md' })[link] ?? null;
