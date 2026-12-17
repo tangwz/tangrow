@@ -117,6 +117,11 @@ test('a link that leads to another note now is the user\'s, even when it reads l
   assert.equal(untouched('See [[Backoff plan]].\n', 'See [[Backoff rules]].\n', 'Notes/Retry.md', renamed, nearby), false);
   // Obsidian writes a destination with only spaces encoded; spelled any other way, it was typed.
   assert.equal(untouched('[details](Cards/Backoff%20plan.md)\n', '[details](Backoff%20%72ules.md)\n', 'Cards/Retry.md', renamed), false);
+  // A note whose name would not read back as a link to it was never linked that way: `)` ends a Markdown link,
+  // `]` and `|` end a wikilink's target, `#` starts a heading.
+  assert.equal(untouched('[details](Cards/Plan).md)\n', '[details](Cards/Final.md)\n', 'Cards/Retry.md', { 'Cards/Final.md': 'Cards/Plan).md' }), false);
+  assert.equal(untouched('[[Cards/Plan#1]]\n', '[[Cards/Final]]\n', 'Cards/Retry.md', { 'Cards/Final.md': 'Cards/Plan#1.md' }), false);
+  assert.equal(untouched('[[Cards/A|B]]\n', '[[Cards/Final]]\n', 'Cards/Retry.md', { 'Cards/Final.md': 'Cards/A|B.md' }), false);
   // Nor does it put spaces around a wikilink.
   assert.equal(untouched('See [[Cards/Backoff plan]].\n', 'See [[ Backoff rules ]].\n', 'Cards/Retry.md', renamed), false);
 });

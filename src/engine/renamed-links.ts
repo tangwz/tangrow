@@ -141,13 +141,26 @@ function updatedText(text: string, writtenPath: string, newPath: string): string
   return shown.includes('/') && shown === shownPath(writtenPath) ? shownPath(newPath) : text;
 }
 
-function wikilinkOptions(token: string, renames: Renames): Found {
+/** A wikilink as Obsidian reads it: the link before `|` (a table cell's escaping backslash left out) and the alias. */
+function wikiParts(token: string): { embed: boolean; escaped: boolean; link: string; alias: string | null } {
   const embed = token.startsWith('!');
   const inner = token.slice(embed ? 3 : 2, -2);
   const bar = inner.indexOf('|');
   const escaped = bar > 0 && inner[bar - 1] === '\\';
-  const link = bar < 0 ? inner : inner.slice(0, escaped ? bar - 1 : bar);
-  const alias = bar < 0 ? null : inner.slice(bar + 1);
+  return { embed, escaped, link: bar < 0 ? inner : inner.slice(0, escaped ? bar - 1 : bar), alias: bar < 0 ? null : inner.slice(bar + 1) };
+}
+
+/** A rebuilt link reads back as a link to `path` with `subpath`: a name with `]`, `|`, `#` or `)` would not. */
+function readsAs(text: string, path: string, subpath: string, markdown: boolean): boolean {
+  if (!markdown) return WIKILINK.test(text) && `${path}${subpath}` === wikiParts(text).link && splitSubpath(wikiParts(text).link).path === path;
+  const destination = MARKDOWN_LINK.exec(text)?.[4];
+  if (destination === undefined) return false;
+  const parts = splitSubpath(decode(destination.startsWith('<') ? destination.slice(1, -1) : destination));
+  return parts.path === path && parts.subpath === subpath;
+}
+
+function wikilinkOptions(token: string, renames: Renames): Found {
+  const { embed, escaped, link, alias } = wikiParts(token);
   const { path, subpath } = splitSubpath(link);
   const found: Found = { options: [], kept: false };
   // Obsidian writes the link with no space around it: any other spelling is the user's.
@@ -163,7 +176,8 @@ function wikilinkOptions(token: string, renames: Renames): Found {
       const aliases = alias === null ? [null]
         : unique([withoutExtension(basename(before)), alias]).filter((name) => updatedAlias(name, before, path) === alias);
       for (const name of aliases) {
-        found.options.push({ kind, target: current, formats, text: `${embed ? '!' : ''}[[${written}${name === null ? '' : `${escaped ? '\\|' : '|'}${name}`}]]` });
+        const text = `${embed ? '!' : ''}[[${written}${name === null ? '' : `${escaped ? '\\|' : '|'}${name}`}]]`;
+        if (readsAs(text, shape, subpath, false) && wikiParts(text).alias === name) found.options.push({ kind, target: current, formats, text });
       }
     }
   }
@@ -187,7 +201,12 @@ function markdownOptions(match: RegExpMatchArray, renames: Renames): Found {
       const written = `${shape}${subpath}`;
       const destinations = angle ? [`<${written}>`] : unique([encodeDestination(written), encodeURI(written)]);
       const texts = unique([shownName(shape), shownPath(shape), shown]).filter((text) => updatedText(text, shape, path) === shown);
-      for (const text of texts) for (const target of destinations) found.options.push({ kind, target: current, formats, text: `${bang}[${text}](${before}${target}${title}${after})` });
+      for (const text of texts) {
+        for (const target of destinations) {
+          const link = `${bang}[${text}](${before}${target}${title}${after})`;
+          if (readsAs(link, shape, subpath, true) && MARKDOWN_LINK.exec(link)![2] === text) found.options.push({ kind, target: current, formats, text: link });
+        }
+      }
     }
   }
   return found;
