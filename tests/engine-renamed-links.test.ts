@@ -42,6 +42,8 @@ test('links Obsidian rewrites after a rename are read back in every link shape i
   assert.ok(untouched('[[Resources/Topics/退避|退避]] [[重试策略]]\n', '[[退避|退避]] [[重试策略]]\n', 'Archive/Topics/重试策略.md', {
     'Archive/Topics/退避.md': 'Resources/Topics/退避.md', 'Archive/Topics/重试策略.md': 'Resources/Topics/重试策略.md'
   }));
+  // A folder with parentheses, which Obsidian leaves unencoded.
+  assert.ok(untouched('[details](Cards%20(Work)/Old.md)\n', '[details](Cards%20(Work)/New.md)\n', 'Cards (Work)/Retry.md', { 'Cards (Work)/New.md': 'Cards (Work)/Old.md' }));
   // An explicit same-folder link.
   assert.ok(untouched('[details](./Backoff%20plan.md)\n', '[details](Backoff%20rules.md)\n', 'Cards/Retry.md', renamed));
   // A note renamed and renamed back: the full-path link now reads as its name.
@@ -103,6 +105,8 @@ test('a link that leads to another note now is the user\'s, even when it reads l
   assert.equal(untouched('See [[Backoff plan]].\n', 'See [[Backoff rules]].\n', 'Notes/Retry.md', renamed, nearby), false);
   // Obsidian writes a destination with only spaces encoded; spelled any other way, it was typed.
   assert.equal(untouched('[details](Cards/Backoff%20plan.md)\n', '[details](Backoff%20%72ules.md)\n', 'Cards/Retry.md', renamed), false);
+  // Nor does it put spaces around a wikilink.
+  assert.equal(untouched('See [[Cards/Backoff plan]].\n', 'See [[ Backoff rules ]].\n', 'Cards/Retry.md', renamed), false);
 });
 
 test('links Obsidian does not index are never read back: code, comments, and properties that hold more than a link', () => {
@@ -115,7 +119,9 @@ test('links Obsidian does not index are never read back: code, comments, and pro
     ['%% [[Backoff plan]] %%\n', '%% [[Backoff rules]] %%\n'],
     ['Example:\n\n    [[Backoff plan]]\n', 'Example:\n\n    [[Backoff rules]]\n'],
     ['> ~~~\n> [[Backoff plan]]\n> ~~~\n', '> ~~~\n> [[Backoff rules]]\n> ~~~\n'],
-    ['- ```\n  [[Backoff plan]]\n  ```\n', '- ```\n  [[Backoff rules]]\n  ```\n']
+    ['- ```\n  [[Backoff plan]]\n  ```\n', '- ```\n  [[Backoff rules]]\n  ```\n'],
+    // A lone backtick inside a fence does not hide the inline code after it.
+    ['~~~\n`\n~~~\n`[[Backoff plan]]`\n', '~~~\n`\n~~~\n`[[Backoff rules]]`\n']
   ]) assert.equal(untouched(written!, current!, 'Cards/Retry.md', renamed), false, written);
   // A rewritten link next to an untouched code block is still recognized.
   assert.ok(untouched('```\n[[Backoff plan]]\n```\n[[Backoff plan]]\n', '```\n[[Backoff plan]]\n```\n[[Backoff rules]]\n', 'Cards/Retry.md', renamed));

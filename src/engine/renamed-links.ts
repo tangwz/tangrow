@@ -13,7 +13,7 @@ import type { EngineHost } from './types';
 const MAX_CANDIDATES = 256;
 
 const WIKILINK = /!?\[\[[^[\]\r\n]+\]\]/gu;
-const MARKDOWN_LINK = /(!?)\[([^[\]\r\n]*)\]\((\s*)(<[^<>\r\n]*>|[^\s()<>]+)((?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?)(\s*)\)/gu;
+const MARKDOWN_LINK = /(!?)\[([^[\]\r\n]*)\]\((\s*)(<[^<>\r\n]*>|(?:[^\s()<>]|\([^\s()<>]*\))+)((?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?)(\s*)\)/gu;
 /** A property Obsidian updates holds one link and nothing else (and no embed). */
 const PROPERTY_WIKILINK = /^\[\[[^[\]\r\n]+\]\]$/u;
 const PROPERTY_MARKDOWN_LINK = new RegExp(`^${MARKDOWN_LINK.source}$`, 'u');
@@ -114,7 +114,9 @@ function wikilinkOptions(token: string, renames: Renames): Option[] {
   const escaped = bar > 0 && inner[bar - 1] === '\\';
   const link = bar < 0 ? inner : inner.slice(0, escaped ? bar - 1 : bar);
   const alias = bar < 0 ? null : inner.slice(bar + 1);
-  const { path, subpath } = splitSubpath(link.trim());
+  // Obsidian writes the link with no space around it: any other spelling is the user's.
+  if (link !== link.trim()) return [];
+  const { path, subpath } = splitSubpath(link);
   const options: Option[] = [];
   for (const { current, original } of renamedTargets(path, renames)) {
     for (const { kind, shape } of writtenShapes(original, renames.writtenAt, false)) {
@@ -185,10 +187,10 @@ function hiddenRanges(body: string): Array<[number, number]> {
     offset += line.length;
   }
   if (fence) ranges.push([fence.start, body.length]);
-  const blocks = [...ranges];
-  for (const match of body.matchAll(HIDDEN)) {
-    if (!blocks.some(([start, end]) => match.index >= start && match.index < end)) ranges.push([match.index, match.index + match[0].length]);
-  }
+  // Inline code and comments only in the text outside those blocks, so a backtick in a block never pairs with one after it.
+  let outside = body;
+  for (const [start, end] of ranges) outside = `${outside.slice(0, start)}${body.slice(start, end).replace(/[^\n]/gu, ' ')}${outside.slice(end)}`;
+  for (const match of outside.matchAll(HIDDEN)) ranges.push([match.index, match.index + match[0].length]);
   return ranges;
 }
 
