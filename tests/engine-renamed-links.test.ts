@@ -132,6 +132,8 @@ test('only links a rename could have changed are read back, all written the same
   // Unless the note came back where it was: the link may have been rewritten on the way.
   const back = (link: string) => (['Plan', 'Cards/Plan'].includes(link) ? 'Cards/Plan.md' : null);
   assert.ok(untouched('See [[Cards/Plan]].\n', 'See [[Plan]].\n', 'Cards/Retry.md', { 'Cards/Plan.md': 'Cards/Plan.md' }, back));
+  // A bare name kept leading to it if the note only moved away and back, so a full path there was typed.
+  assert.equal(untouched('See [[Plan]].\n', 'See [[Cards/Plan]].\n', 'Notes/Retry.md', { 'Cards/Plan.md': 'Cards/Plan.md' }, back), false);
   // One rename writes both copies of a link the same way: one of them spelled differently was changed by hand.
   const renamed = { [RULES]: PLAN };
   assert.ok(untouched('[[Backoff plan]] [[Backoff plan]]\n', '[[Backoff rules]] [[Backoff rules]]\n', 'Cards/Retry.md', renamed));

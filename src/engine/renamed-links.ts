@@ -63,12 +63,13 @@ function mayLeadTo(path: string, current: string, { resolve }: Renames): boolean
 /**
  * Obsidian rewrites a link only when it no longer leads where it did. A written spelling that leads to another note
  * never pointed at the renamed one, and one that still leads to it was left alone, unless the note was renamed
- * back (its links may have been rewritten on the way).
+ * back: then a spelling with a folder stopped leading to it while it was away and may have been rewritten on the
+ * way. A bare name did only if the name changed, which the record does not keep, so it counts as left alone.
  */
 function wasRewritten(shape: string, current: string, original: string, { resolve }: Renames): boolean {
   if (!resolve) return true;
   const leads = resolve(shape);
-  return leads === null || (leads === current && current === original);
+  return leads === null || (leads === current && current === original && shape.includes('/'));
 }
 
 /**
