@@ -202,7 +202,7 @@ function markdownOptions(match: RegExpMatchArray, renames: Renames): Found {
 function hiddenRanges(body: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   let offset = 0;
-  let fence: { marker: string; start: number; quotes: number; column: number } | null = null;
+  let fence: { marker: string; start: number; quotes: number; base: number } | null = null;
   let afterBlank = true;
   let indented = false;
   for (const line of body.split(/(?<=\n)/u)) {
@@ -213,18 +213,19 @@ function hiddenRanges(body: string): Array<[number, number]> {
     const item = /[-*+]|\d[.)]/u.test(containers);
     const rest = text.slice(containers.length);
     const match = /^(\s*)(`{3,}|~{3,})(.*)$/u.exec(rest);
-    const column = containers.length - containers.lastIndexOf('>') - 1 + (match?.[1]!.length ?? 0);
     if (fence) {
       // Only a fence of the same kind, at least as long, followed by nothing but spaces closes the block, in the same
-      // quote, in no new list item, and indented no more than three past where the block opened: anything else
-      // leaves it open.
-      if (match && !item && quotes === fence.quotes && column <= fence.column + 3
+      // quote, in no new list item, and indented no more than three past where its container starts (a tab as four):
+      // anything else leaves it open.
+      const indent = [...match?.[1] ?? ''].reduce((width, character) => width + (character === '\t' ? 4 : 1), 0);
+      if (match && !item && quotes === fence.quotes && indent <= fence.base + 3
         && match[2]![0] === fence.marker[0] && match[2]!.length >= fence.marker.length && !match[3]!.trim()) {
         ranges.push([fence.start, offset + line.length]);
         fence = null;
       }
     } else if (match && (match[2]![0] !== '`' || !match[3]!.includes('`'))) {
-      fence = { marker: match[2]!, start: offset, quotes, column };
+      // Where the container starts, not counting the space after a list marker: closing indents are measured from it.
+      fence = { marker: match[2]!, start: offset, quotes, base: containers.length - containers.lastIndexOf('>') - 1 };
       indented = false;
     } else if (text.trim() && /^(?: {4}|\t)/u.test(text) && (afterBlank || indented)
       // In a quote or list item, any line indented that far past its marker counts: taking too much for code only
@@ -240,7 +241,11 @@ function hiddenRanges(body: string): Array<[number, number]> {
   // Inline code and comments only in the text outside those blocks, so a backtick in a block never pairs with one after it.
   let outside = body;
   for (const [start, end] of ranges) outside = `${outside.slice(0, start)}${body.slice(start, end).replace(/[^\n]/gu, ' ')}${outside.slice(end)}`;
-  return [...ranges, ...inlineHidden(outside)];
+  // Comments read before code as well: whichever way Markdown pairs them, a link in either is left alone. An HTML
+  // comment hides the rest of the line it ends on, which an HTML block keeps out of Markdown.
+  const comments = [...outside.matchAll(/<!--[\s\S]*?(?:-->[^\n]*|$)|%%[\s\S]*?(?:%%|$)/gu)]
+    .map((match): [number, number] => [match.index, match.index + match[0].length]);
+  return [...ranges, ...inlineHidden(outside), ...comments];
 }
 
 /**

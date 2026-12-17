@@ -184,6 +184,11 @@ test('links Obsidian does not index are never read back: code, comments, and pro
     // A fence in a quote, or indented four, inside a block does not close it.
     ['```\n> ```\n[[Backoff plan]]\n```\n', '```\n> ```\n[[Backoff rules]]\n```\n'],
     ['```\n    ```\n[[Backoff plan]]\n```\n', '```\n    ```\n[[Backoff rules]]\n```\n'],
+    // A fence indented four at the root, or by a tab, is code, not the end of the block.
+    ['  ```\n    ```\n[[Backoff plan]]\n```\n', '  ```\n    ```\n[[Backoff rules]]\n```\n'],
+    ['```\n\t```\n[[Backoff plan]]\n```\n', '```\n\t```\n[[Backoff rules]]\n```\n'],
+    // An HTML comment block is a comment, even where a backtick before it could pair with one in it.
+    ['Text `\n<!-- `\n[[Backoff plan]]\n-->\n', 'Text `\n<!-- `\n[[Backoff rules]]\n-->\n'],
     // A backtick escaped opens no code, so the code after it is still code.
     ['See \\` and `[[Backoff plan]]`.\n', 'See \\` and `[[Backoff rules]]`.\n'],
     // A fence in a quote in a list item.
