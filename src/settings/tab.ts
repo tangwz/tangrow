@@ -14,7 +14,8 @@ export function focusSetting(container: HTMLElement, id: string): void {
   for (let parent = row.parentElement; parent && parent !== container; parent = parent.parentElement) {
     if (parent.tagName === 'DETAILS') (parent as HTMLDetailsElement).open = true;
   }
-  const control = row.querySelector<HTMLElement>('input:enabled, select:enabled, textarea:enabled, button:enabled:not([hidden]), a[href]');
+  const control = (id === 'aiProvider' && row.querySelector<HTMLElement>('select:enabled'))
+    || row.querySelector<HTMLElement>('input:enabled, select:enabled, textarea:enabled, button:enabled:not([hidden]), a[href]');
   const target = control ?? row;
   target.focus({ preventScroll: true });
   row.scrollIntoView({ block: 'nearest' });
@@ -140,7 +141,7 @@ export class TangrowSettings extends PluginSettingTab {
       } else {
         const section = this.section;
         const rendered = renderSection(page, section, this.host, () => {
-          if (this.visible && this.section === section) this.render();
+          if (this.visible && this.section === section) return this.render();
         });
         this.refreshAccess = rendered.refresh;
         this.disposeSection = rendered.dispose;

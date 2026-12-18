@@ -162,7 +162,32 @@ export interface ChangeSetRecord {
   broken: string[];
   /** Revisions of every source the changes are based on, fixed at context selection. */
   sources: Record<string, string | null>;
+  /**
+   * Where notes this change set wrote or read were when it ran, keyed by where they are now: only notes renamed
+   * since. Undo uses it to tell links Obsidian rewrote after those renames from edits (docs/AI-ENGINE.md 7, step 5).
+   */
+  renamedFrom?: Record<string, string>;
+  /**
+   * The vault's new link format at each of those renames, which decides how Obsidian wrote the links it updated.
+   * Missing: unknown, any format.
+   */
+  renameLinkFormats?: LinkFormat[];
+  /**
+   * The renamed notes renamed more than once (renamed back included), by where they are now. Whether Obsidian carried
+   * a link's alias or text along with a rename depends on how the link read just before it, which the record does not
+   * keep for the renames in between: only links to these notes with neither are read back.
+   */
+  renamedAgain?: string[];
+  /**
+   * Where the links undo reads back led (keyed by the note holding the link and the link, joined by a line break)
+   * before undo trashed anything: kept while undo runs, so that undo resumed after an interruption decides as it
+   * would have, though a note it has already trashed no longer leads anywhere.
+   */
+  undoLinks?: Record<string, string | null>;
 }
+
+/** Obsidian's "new link format" setting: how it writes a link, including the ones it updates after a rename. */
+export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
 export interface EngineHost {
@@ -187,4 +212,24 @@ export interface EngineHost {
   split(content: string): { fields: Record<string, unknown> | null; body: string };
   serialize(fields: Record<string, unknown>, body: string): string;
   saveRecord(record: ChangeSetRecord): Promise<void>;
+  /**
+   * The note a link from `from` leads to now, or null. Undo uses it, when the host offers it, to make sure a link
+   * it reads back after a rename still leads to the renamed note.
+   */
+  resolveLink?(linkpath: string, from: string): string | null;
+  /** The vault's new link format now, or undefined when unknown. Recorded with each rename for undo. */
+  linkFormat?(): LinkFormat | undefined;
+  /**
+   * The links Obsidian indexed in the note, which are the ones it updates after a rename, or null when it has not
+   * indexed the note. Undo reads back only these.
+   */
+  indexedLinks?(path: string): IndexedLinks | null;
+}
+
+/** Links Obsidian indexed in a note, each with its text as indexed. */
+export interface IndexedLinks {
+  /** Links and embeds in the text, by offset in the whole file. */
+  body: Array<{ start: number; end: number; original: string }>;
+  /** Properties whose value is one link, by key path joined with dots (`related.0`). */
+  properties: Array<{ key: string; original: string }>;
 }

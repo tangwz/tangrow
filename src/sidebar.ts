@@ -137,6 +137,13 @@ export class TangrowSidebar extends ItemView {
     }, () => this.showProjectTab('scratchpad'));
   }
 
+  /** Opens the AI panel with a new conversation about a note or passage; a locked sidebar only opens. */
+  askAi(source: import('./engine/chat').ChatSource): void {
+    if (this.gate?.locked) return;
+    this.aiPanel.startConversation([source]);
+    this.showSection('ai');
+  }
+
   /** Opens a workspace from a command or menu item. */
   showSection(entry: WorkbenchEntry): void {
     if (this.gate?.locked) {
@@ -613,10 +620,13 @@ export class TangrowSidebar extends ItemView {
             this.aiPanel.mount(this.pane);
             let signature = '';
             this.refreshSection = (snapshot) => {
-              // Proposals edited, applied or dismissed elsewhere, and captures that arrive or are filed, change the panel too.
+              // Proposals edited, applied or dismissed elsewhere, and captures that arrive or are filed, change the panel too;
+              // so do the connections of the model picker (a tool found or checked, a default or model changed in settings)
+              // and the context windows typed there, which the ring reads.
               const captures = snapshot.captures.filter((capture) => !capture.processed && !capture.processing).map((capture) => capture.path);
+              const connections = [this.host.chatConnections().map((entry) => [entry.id, entry.state ?? 'ready', !!entry.isDefault, entry.models]), this.host.settings.aiModelWindows];
               const next = JSON.stringify([snapshot.active?.path, this.host.aiReady(), this.host.agentStatus(), this.host.agentBusy(), this.host.agentRun(),
-                this.host.engine.revision, this.host.engine.pendingCount(), captures, this.host.engine.usage()]);
+                this.host.engine.revision, this.host.engine.pendingCount(), captures, this.host.engine.usage(), connections]);
               if (signature && next !== signature) this.preserveFocus(() => this.aiPanel.refresh());
               signature = next;
             };

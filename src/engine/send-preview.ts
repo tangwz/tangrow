@@ -21,14 +21,24 @@ export class SendPreviewModal extends Modal {
   private settle: (answer: PreviewAnswer) => void = () => undefined;
   private boxes: CheckBox[] = [];
 
-  constructor(app: App, private readonly preview: ContextPreview, private readonly service: string, private readonly language: Locale) {
+  /**
+   * `history` is set when earlier turns of a conversation go out with this one (docs/AI-WORKSPACE.md 4.1): it names
+   * the notes those answers drew on, so a new connection or scope discloses them too.
+   */
+  constructor(app: App, private readonly preview: ContextPreview, private readonly service: string, private readonly language: Locale, private readonly history?: readonly string[]) {
     super(app);
   }
 
-  /** Opens the preview; resolves with the notes to leave out when the user chooses to send. */
-  ask(): Promise<PreviewAnswer> {
+  /**
+   * Opens the preview; resolves with the notes to leave out when the user chooses to send. A stop through `signal`
+   * (the run was stopped, from this window or another) closes it without sending.
+   */
+  ask(signal?: AbortSignal): Promise<PreviewAnswer> {
+    if (signal?.aborted) return Promise.resolve({ send: false });
     return new Promise((resolve) => {
-      this.settle = resolve;
+      const stop = (): void => this.finish(false);
+      signal?.addEventListener('abort', stop, { once: true });
+      this.settle = (answer) => { signal?.removeEventListener('abort', stop); resolve(answer); };
       this.open();
     });
   }
@@ -42,7 +52,10 @@ export class SendPreviewModal extends Modal {
     contentEl.createEl('p', { text: t('Service: {service}', { service: this.service }) });
     contentEl.createEl('p', {
       cls: 'tangrow-muted',
-      text: t('About {tokens} input tokens of note data (limit {available}).', { tokens: preview.estimatedTokens, available: preview.available })
+      // A conversation has no budget of its own (docs/AI-WORKSPACE.md decision 5), so no limit is shown.
+      text: Number.isFinite(preview.available)
+        ? t('About {tokens} input tokens of note data (limit {available}).', { tokens: preview.estimatedTokens, available: preview.available })
+        : t('About {tokens} input tokens of note data.', { tokens: preview.estimatedTokens })
     });
 
     const section = (heading: string, rows: Array<{ text: string; note?: string; warn?: boolean; check?: { path: string; checked: boolean; required: boolean } }>): void => {
@@ -70,12 +83,17 @@ export class SendPreviewModal extends Modal {
     if (preview.notes.some((note) => !note.required) || preview.omitted.length || quoted.length) {
       contentEl.createEl('p', { cls: 'tangrow-muted', text: t('Uncheck notes you do not want to send. The context is selected again without them.') });
     }
+    if (this.history) contentEl.createEl('p', { cls: 'tangrow-muted', text: t('Earlier questions and answers in this conversation are sent too.') });
+    section(t('Earlier answers in this conversation, which draw on'), (this.history ?? []).map((title) => ({ text: title })));
     section(t('Notes sent'), preview.notes.map((note) => ({
       text: note.title,
       // Task-line notes send only some of their task lines (docs/AI-ENGINE.md 8.7–8.10), not a section.
       note: `${t(note.role === TASK_LINES_ROLE ? 'Task lines only' : SENT_LABEL[note.sent])} · ${t('{tokens} tokens', { tokens: note.tokens })}${note.required ? ` · ${t('Required')}` : ''}`,
       warn: note.suspicious, check: { path: note.path, checked: true, required: !!note.required }
     })));
+    // An answer sent along as a hint (docs/AI-WORKSPACE.md 4.5) is listed, so the preview names everything that goes.
+    const hint = preview.blocks.find((block) => block.id === 'focus-hint');
+    section(t('Also sent'), hint ? [{ text: t('The conversation answer, as a hint of what to focus on (not material)'), note: t('{tokens} tokens', { tokens: hint.tokens }) }] : []);
     section(t('Tasks taken from (only the task lines are sent)'), quoted.map((source) => ({ text: source.title, warn: !!source.suspicious, check: { path: source.path, checked: true, required: false } })));
     section(t('Left out by you'), preview.omitted.map((entry) => ({ text: entry.title, check: { path: entry.path, checked: false, required: false } })));
     section(t('Sent by title only'), [...preview.titleOnly.map((entry) => entry.title), ...preview.catalogueTitles ?? []].map((title) => ({ text: title })));

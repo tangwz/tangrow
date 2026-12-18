@@ -4,7 +4,7 @@
 
 import { MarkdownView, TFile, TFolder, getFrontMatterInfo, normalizePath, parseYaml, stringifyYaml, type App, type Editor } from 'obsidian';
 import { WriteConflict } from './apply';
-import type { ChangeSetRecord, EngineHost } from './types';
+import type { ChangeSetRecord, EngineHost, IndexedLinks, LinkFormat } from './types';
 import type { ValidationHost } from './validate';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -169,5 +169,19 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
   exists(path: string): boolean { return this.app.vault.getAbstractFileByPath(normalizePath(path)) !== null; }
   resolveLink(linkpath: string, from: string): string | null {
     return this.app.metadataCache.getFirstLinkpathDest(linkpath, from)?.path ?? null;
+  }
+  indexedLinks(path: string): IndexedLinks | null {
+    const file = this.file(path);
+    const cache = file ? this.app.metadataCache.getFileCache(file) : null;
+    if (!cache) return null;
+    return {
+      body: [...cache.links ?? [], ...cache.embeds ?? []]
+        .map(({ position, original }) => ({ start: position.start.offset, end: position.end.offset, original })),
+      properties: (cache.frontmatterLinks ?? []).map(({ key, original }) => ({ key, original }))
+    };
+  }
+  linkFormat(): LinkFormat | undefined {
+    const format = (this.app.vault as unknown as { getConfig?(key: string): unknown }).getConfig?.('newLinkFormat');
+    return format === 'shortest' || format === 'relative' || format === 'absolute' ? format : undefined;
   }
 }

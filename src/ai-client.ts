@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { AI_MODEL_PRESETS, type AiPrompt } from './ai';
+import type { EffortLevel } from './engine/providers/models';
 import type { ProviderUsage } from './engine/providers/types';
 import { anthropicUsage } from './engine/providers/usage';
 
@@ -28,7 +29,8 @@ interface RequestCapabilities {
   structuredOutputs?: boolean;
 }
 
-const presetCapabilities: RequestCapabilities = { adaptiveThinking: true, effort: ['low', 'medium'], structuredOutputs: true };
+// The listed Claude 5.5 models accept every level (src/engine/providers/presets.ts MODEL_LIMITS).
+const presetCapabilities: RequestCapabilities = { adaptiveThinking: true, effort: EFFORT_LEVELS, structuredOutputs: true };
 const unknownCapabilities: RequestCapabilities = { adaptiveThinking: false, effort: [] };
 const haikuAndSonnet45: RequestCapabilities = { adaptiveThinking: false, effort: [], structuredOutputs: true };
 const opus45: RequestCapabilities = { ...haikuAndSonnet45, effort: ['low', 'medium', 'high'] };
@@ -81,7 +83,8 @@ export interface ClaudeRequest {
   system: string;
   messages: readonly { role: 'user' | 'assistant'; content: string }[];
   maxTokens: number;
-  effort: 'low' | 'medium';
+  /** Omitted: the model's own default level. A level the model does not accept is not sent. */
+  effort?: EffortLevel;
   schema?: Record<string, unknown>;
 }
 export interface ClaudeReply { text: string; usage: ProviderUsage }
@@ -116,7 +119,7 @@ export async function sendClaudeRequest(config: AiConfig, request: ClaudeRequest
     throw new AiModelError(capabilities.structuredOutputs === false ? 'structuredOutputUnsupported' : 'structuredOutputUnverified');
   }
   const outputConfig = {
-    ...(capabilities.effort.includes(request.effort) ? { effort: request.effort } : {}),
+    ...(request.effort && (capabilities.effort as readonly string[]).includes(request.effort) ? { effort: request.effort as (typeof EFFORT_LEVELS)[number] } : {}),
     ...(request.schema ? { format: { type: 'json_schema' as const, schema: request.schema } } : {})
   };
   const stream = client.beta.messages.stream({

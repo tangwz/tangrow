@@ -9,15 +9,21 @@ test('sidebar status bar clearance outranks Obsidian workspace padding', () => {
   assert.match(rule?.[1] ?? '', /calc\(16px \+ var\(--status-bar-scroll-padding, var\(--tangrow-status-bar-height, 0px\)\)\)/);
 });
 
-test('AI sidebar usage uses the status bar font and moves to its own line in a narrow sidebar', () => {
+test('the AI top bar gives the title the room and keeps every icon in a narrow sidebar', () => {
   const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
-  const status = styles.match(/\.tangrow-ai-status\s*\{([^}]+)\}/)?.[1] ?? '';
-  assert.match(status, /font-family:\s*var\(--font-monospace\)/u);
-  const usageRules = [...styles.matchAll(/\.tangrow-ai-status > \.tangrow-ai-usage\s*\{([^}]+)\}/gu)];
-  assert.equal(usageRules.filter(([, declarations]) => /display:\s*none/u.test(declarations!)).length, 0, 'usage is never hidden');
-  const narrow = [...styles.matchAll(/@container\s*\(max-width:\s*260px\)\s*\{([\s\S]*?)\n\}/gu)]
-    .map((match) => match[1]!).find((block) => block.includes('.tangrow-ai-status')) ?? '';
-  assert.match(narrow, /\.tangrow-ai-status > \.tangrow-ai-usage\s*\{[^}]*flex:\s*1 0 100%/u);
+  const title = styles.match(/\.tangrow-ai-top > \.tangrow-ai-title\s*\{([^}]+)\}/u)?.[1] ?? '';
+  assert.match(title, /flex:\s*1 1 auto/u);
+  assert.match(title, /min-width:\s*0/u);
+  // Rows of the conversation list shorten their title and anchor instead of overflowing the sidebar.
+  for (const cls of ['tangrow-ai-session-name', 'tangrow-ai-session-anchor']) {
+    assert.match(styles.match(new RegExp(`\\.${cls}\\s*\\{([^}]+)\\}`, 'u'))?.[1] ?? '', /text-overflow:\s*ellipsis/u, cls);
+  }
+  const narrow = [...styles.matchAll(/@container\s*\(max-width:\s*260px\)\s*\{([\s\S]*?)\n\}/gu)].map((match) => match[1]!).join('\n');
   // Icon-only buttons in a narrow sidebar hide their label, never their icon (also a span).
   assert.doesNotMatch(narrow, /> span\s*\{\s*display:\s*none/u);
+  assert.doesNotMatch(styles, /\.tangrow-ai-status|\.tangrow-ai-usage/u, 'the status bar is gone');
+  // A long conversation scrolls under the top bar; its title, ＋ and ⋯ stay in reach.
+  const top = styles.match(/\.tangrow-ai-top\s*\{([^}]+)\}/u)?.[1] ?? '';
+  assert.match(top, /position:\s*sticky/u);
+  assert.match(top, /background:\s*var\(--background-secondary\)/u);
 });

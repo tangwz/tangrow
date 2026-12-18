@@ -27,15 +27,20 @@ export function canSkipPreview(preview: ContextPreview, trusted: boolean, previe
 /**
  * Whether a selection made after unchecking sends nothing the user has not already seen and approved:
  * every sent note was sent before and is still checked, and every note quoted in a block (due tasks) was quoted
- * before. Notes that only now fit the budget, or tasks that only now fit the block, need a new preview.
+ * before. Notes that only now fit the budget, or tasks that only now fit the block, need a new preview. So does a
+ * note or quoted task flagged as instruction-like only now (its text changed while the preview was open): the
+ * warning the user accepted must be the one the final selection carries (6.9).
  */
 export function withinApproved(approved: ContextPreview, omit: ReadonlySet<string>, next: ContextPreview): boolean {
   const allowed = new Set(approved.notes.map((note) => note.path).filter((path) => !omit.has(path)));
   const quotedBefore = (preview: ContextPreview): Map<string, Set<string>> =>
     new Map(preview.blocks.map((block) => [block.id, new Set((block.sources ?? []).map((source) => source.path))]));
   const quoted = quotedBefore(approved);
-  return next.notes.every((note) => allowed.has(note.path))
-    && next.blocks.every((block) => (block.sources ?? []).every((source) => !omit.has(source.path) && !!quoted.get(block.id)?.has(source.path)));
+  const flagged = new Set([...approved.notes.filter((note) => note.suspicious).map((note) => note.path),
+    ...approved.blocks.flatMap((block) => (block.sources ?? []).filter((source) => source.suspicious).map((source) => `${block.id}\n${source.path}`))]);
+  return next.notes.every((note) => allowed.has(note.path) && (!note.suspicious || flagged.has(note.path)))
+    && next.blocks.every((block) => (block.sources ?? []).every((source) => !omit.has(source.path) && !!quoted.get(block.id)?.has(source.path)
+      && (!source.suspicious || flagged.has(`${block.id}\n${source.path}`))));
 }
 
 /** Returns the context to send, or null when the user cancelled. Context errors propagate to the caller. */

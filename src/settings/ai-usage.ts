@@ -8,9 +8,13 @@ import type TangrowPlugin from '../main';
 
 const groups = [
   ['byProvider', 'Provider'],
+  ['byKind', 'Usage type'],
   ['byTask', 'Organizing task'],
   ['byDay', 'Day']
 ] as const;
+
+/** Conversations are shown on their own, apart from manually started organizing tasks (docs/AI-WORKSPACE.md 9). */
+const KIND_LABELS: Record<string, string> = { chat: 'Conversations', manual: 'Manual organizing' };
 
 class ClearUsageConfirmation extends Modal {
   constructor(private readonly host: TangrowPlugin, private readonly clear: () => Promise<void>, private readonly closed: () => void) {
@@ -71,8 +75,10 @@ export function renderAiUsage(container: HTMLElement, plugin: TangrowPlugin, add
       let label = row.key;
       if (group === 'byProvider') {
         if (isProviderPresetId(row.key)) label = t(PROVIDER_PRESETS[row.key].label);
-        else if (isAgentId(row.key)) label = plugin.agentKit?.presets[row.key].label ?? row.key;
+        else if (isAgentId(row.key)) label = t(plugin.agentKit?.presets[row.key].label ?? row.key);
         else label = t(row.key === 'openai-compatible' ? 'OpenAI-compatible service' : 'Unknown provider');
+      } else if (group === 'byKind') {
+        label = t(KIND_LABELS[row.key] ?? 'Unknown task');
       } else if (group === 'byTask') {
         if (Object.hasOwn(TASK_LABELS, row.key)) label = t(TASK_LABELS[row.key]!);
         else if (row.key === 'unknown') label = t('Unknown task');
