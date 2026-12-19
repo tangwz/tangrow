@@ -325,9 +325,9 @@ export class TangrowReport extends ItemView {
     }
   }
 
-  private renderRangeHeading(parent: HTMLElement): void {
+  private renderRangeHeading(parent: HTMLElement, id?: string): void {
     const heading = parent.createDiv({ cls: 'tangrow-report-panel-heading' });
-    heading.createEl('h2', { text: this.t(this.page === 'time' ? 'Editing activity' : 'Creation trends') });
+    heading.createEl('h2', { text: this.t(this.page === 'time' ? 'Editing activity' : 'Creation trends'), ...(id ? { attr: { id } } : {}) });
     this.renderRanges(heading);
   }
 
@@ -476,7 +476,8 @@ export class TangrowReport extends ItemView {
 
   private renderTrends(parent: HTMLElement, data: ReportData): void {
     const panel = parent.createEl('section', { cls: 'tangrow-report-panel' });
-    this.renderRangeHeading(panel);
+    const titleId = `${this.instanceId}-trend-title`;
+    this.renderRangeHeading(panel, titleId);
     const legend = panel.createDiv({ cls: 'tangrow-report-legend' });
     for (const series of SERIES) {
       const count = data.trends.reduce((sum, day) => sum + day[series.key], 0);
@@ -495,7 +496,9 @@ export class TangrowReport extends ItemView {
     svg.setAttribute('viewBox', '0 0 600 180');
     svg.setAttribute('preserveAspectRatio', 'none');
     svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', this.t('Creation trends'));
+    // Named by the panel's heading, not aria-label: Obsidian shows a tooltip for any element with aria-label, and its
+    // tooltip code calls an HTMLElement-only method, so hovering an SVG with aria-label throws (#112).
+    svg.setAttribute('aria-labelledby', titleId);
     const selected = SERIES.filter(({ key }) => this.visibleSeries.has(key));
     const maximum = Math.max(1, ...data.trends.flatMap((day) => selected.map(({ key }) => day[key])));
     const y = (value: number): number => 170 - value / maximum * 155;
