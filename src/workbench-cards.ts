@@ -123,7 +123,7 @@ export class WorkbenchCards {
     const { knowledge, materials, hubs } = this.data!;
     if (tab === 'review') {
       this.renderReview(parent);
-      this.ui.comingSoon(parent, 'AI drafts today’s review');
+      this.ui.aiHint(parent, 'AI drafts today’s review');
       return;
     }
     if (tab === 'materials') {
@@ -132,7 +132,7 @@ export class WorkbenchCards {
     }
     if (tab === 'cards' && !knowledge.rows.length) {
       this.renderFirstCard(parent);
-      this.ui.comingSoon(parent, 'AI drafts candidate cards');
+      this.ui.aiHint(parent, 'AI drafts candidate cards');
       return;
     }
     if (tab === 'hubs' && !hubs.length) {
@@ -142,7 +142,7 @@ export class WorkbenchCards {
         onClick: missing <= 0 ? () => this.host.openNewHub() : () => this.showKnowledge('cards'),
         level: 'primary'
       }]);
-      this.ui.comingSoon(parent, 'AI suggests which hub a card belongs to');
+      this.ui.aiHint(parent, 'AI suggests which hub a card belongs to');
       return;
     }
     const heading = parent.createDiv({ cls: 'tangrow-list-heading' });
@@ -160,7 +160,7 @@ export class WorkbenchCards {
     this.renderPage(parent, tab, rows, (visible) => {
       for (const { note, detail } of visible) this.note(parent, note, detail);
     });
-    if (tab === 'cards') this.ui.comingSoon(parent, 'AI finds connections for a card');
+    if (tab === 'cards') this.ui.aiHint(parent, 'AI finds connections for a card');
   }
 
   private renderPage<T>(parent: HTMLElement, tab: KnowledgeTab, rows: readonly T[], render: (visible: T[]) => void): void {
