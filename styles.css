@@ -2193,8 +2193,18 @@ button.tangrow-tag-tree-label {
 
 /* Nested tag completion. */
 .tangrow-composer, .tangrow-tasks-tag-input { position: relative; }
-/* The composer clips its corners; the open list must still show below it. */
+/* Allow the caret menu to extend beyond the composer's rounded corners. */
 .tangrow-composer:has(> .tangrow-tag-suggest) { overflow: visible; }
+.tangrow-tag-caret-mirror {
+  position: fixed;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
 .tangrow-tag-suggest {
   position: absolute;
   left: 0;
@@ -2210,6 +2220,15 @@ button.tangrow-tag-tree-label {
   border-radius: var(--radius-m);
   background: var(--background-primary);
   box-shadow: var(--shadow-s);
+}
+.tangrow-composer > .tangrow-tag-suggest {
+  right: auto;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: min(144px, 100%);
+  max-width: min(320px, 100%);
+  margin-top: 0;
+  overflow-wrap: anywhere;
 }
 .tangrow-tag-suggest-item {
   display: flex;
