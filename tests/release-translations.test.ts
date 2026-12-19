@@ -22,9 +22,9 @@ const bundle = result.outputFiles!.find((file) => file.path.endsWith('main.js'))
 const ascii = (text: string) => text.replace(/[^\x00-\x7f]/gu, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
 const inBundle = (key: string) => [JSON.stringify(key), `'${key.replace(/'/gu, "\\'")}'`].some((literal) => bundle.includes(literal) || bundle.includes(ascii(literal)));
 
-test('the release build leaves out the local agent word list (#119)', () => {
+test('the release build keeps the local agent word list, since it offers local agents (#119, #121)', () => {
   assert.ok(packs.length > 10, 'the release build keeps its word lists');
-  assert.equal(packs.includes(LOCAL_AGENTS), false);
+  assert.equal(packs.includes(LOCAL_AGENTS), true);
 });
 
 test('every connection state reads in Chinese in the release build (#119)', () => {
