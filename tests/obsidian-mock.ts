@@ -399,6 +399,7 @@ export const MarkdownRenderer = { render: async (): Promise<void> => {} };
 export class MockView {
   containerEl = { toggleClass: (): void => {}, removeClass: (): void => {} };
   getViewType(): string { return 'unknown'; }
+  async setState(_state: unknown, _result: unknown): Promise<void> {}
 }
 export class ItemView extends MockView {}
 export class FileView extends MockView {

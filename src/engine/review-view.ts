@@ -170,6 +170,12 @@ export class TangrowEngineReview extends ItemView {
   private proposalId: string | null = null;
   private editing: string | null = null;
   private outcome: Outcome | null = null;
+  /**
+   * The proposal on screen (or null for none) when the outcome was first drawn. The outcome box and its unnamed
+   * "Undo these changes" belong to that screen: once another proposal or result takes its place, the box goes, so
+   * undo is never offered next to a result it does not belong to (#115). Undefined until the outcome is first drawn.
+   */
+  private outcomeShownWith: string | null | undefined;
   private previews = new Map<string, InsertionPreview | null>();
   private stale = new Set<string>();
   private loaded: string | null = null;
@@ -195,7 +201,7 @@ export class TangrowEngineReview extends ItemView {
     const proposal = (state as { proposal?: unknown } | null)?.proposal;
     if (typeof proposal === 'string' && proposal !== this.proposalId) {
       this.proposalId = proposal;
-      this.outcome = null;
+      this.setOutcome(null);
       this.editing = null;
     }
     await super.setState(state, result);
@@ -328,6 +334,11 @@ export class TangrowEngineReview extends ItemView {
     const header = root.createDiv({ cls: 'tangrow-engine-header' });
     header.createEl('h2', { cls: 'tangrow-engine-title', text: this.ui.t('Proposals to confirm') });
     this.renderPicker(header);
+    if (this.outcome) {
+      const shown = stored?.proposal.id ?? null;
+      if (this.outcomeShownWith === undefined) this.outcomeShownWith = shown;
+      else if (this.outcomeShownWith !== shown) this.setOutcome(null);
+    }
     if (this.outcome) this.renderOutcome(root, this.outcome);
     if (!stored) {
       if (!this.outcome) this.ui.empty(root, 'Nothing to confirm', 'Proposals from organizing tasks wait here until you apply or dismiss them.', 'list-checks');
@@ -335,7 +346,7 @@ export class TangrowEngineReview extends ItemView {
     if (this.host.engine.changeSets().length) {
       const history = root.createDiv({ cls: 'tangrow-engine-section' });
       this.ui.sectionHeading(history, 'Recent changes', 'Undo is available for 7 days on the device that applied them, for changes nobody edited since.');
-      renderChangeSets(history, this.host, this.ui, 5, (outcome) => { this.outcome = outcome; this.render(); });
+      renderChangeSets(history, this.host, this.ui, 5, (outcome) => { this.setOutcome(outcome); this.render(); });
     }
   }
 
@@ -348,7 +359,7 @@ export class TangrowEngineReview extends ItemView {
       this.ui.userButton(nav, label, () => {
         this.proposalId = entry.proposal.id;
         this.editing = null;
-        this.outcome = null;
+        this.setOutcome(null);
         this.render();
       }, { cls: 'tangrow-chip', pressed: entry.proposal.id === this.proposalId });
     });
@@ -622,12 +633,18 @@ export class TangrowEngineReview extends ItemView {
     await this.host.engine.whenIdle();
     const result = await this.host.engine.apply(stored.proposal.id, selected);
     this.editing = null;
-    this.outcome = { kind: 'applied', changeSetId: result.changeSetId, summary: result.summary };
+    this.setOutcome({ kind: 'applied', changeSetId: result.changeSetId, summary: result.summary });
     this.proposalId = this.host.engine.proposal(stored.proposal.id) ? stored.proposal.id : null;
     this.render();
     new Notice(this.ui.t(result.summary.paused.length ? 'Applied {done}, paused {paused}.' : 'Applied {done}.', {
       done: this.ui.number(result.summary.done.length), paused: this.ui.number(result.summary.paused.length)
     }));
+  }
+
+  /** Sets the outcome box; it is tied to whatever is on screen the next time the view draws. */
+  private setOutcome(outcome: Outcome | null): void {
+    this.outcome = outcome;
+    this.outcomeShownWith = undefined;
   }
 
   private renderOutcome(root: HTMLElement, outcome: Outcome): void {
@@ -649,14 +666,14 @@ export class TangrowEngineReview extends ItemView {
       if (entry && this.host.engine.retryable(entry)) {
         this.ui.button(box, 'Retry failed writes', async () => {
           const summary = await this.host.engine.retry(outcome.changeSetId);
-          this.outcome = { kind: 'retried', changeSetId: outcome.changeSetId, summary };
+          this.setOutcome({ kind: 'retried', changeSetId: outcome.changeSetId, summary });
           this.render();
         }, { icon: 'rotate-ccw' });
       }
       if (entry && this.host.engine.undoable(entry)) {
         this.ui.button(box, 'Undo these changes', async () => {
           const summary = await this.host.engine.undo(outcome.changeSetId);
-          this.outcome = { kind: 'undone', changeSetId: outcome.changeSetId, summary };
+          this.setOutcome({ kind: 'undone', changeSetId: outcome.changeSetId, summary });
           this.render();
         }, { icon: 'undo-2' });
       }
@@ -669,7 +686,7 @@ export class TangrowEngineReview extends ItemView {
         for (const id of skipped) list.createEl('li', { text: describe(id) });
       }
     }
-    this.ui.button(box, 'Close', () => { this.outcome = null; this.render(); }, { icon: 'x', level: 'text' });
+    this.ui.button(box, 'Close', () => { this.setOutcome(null); this.render(); }, { icon: 'x', level: 'text' });
   }
 
   private onKey(event: KeyboardEvent): void {
