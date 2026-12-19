@@ -159,7 +159,9 @@ function setup(canUse = true, stored = proposal()) {
     monthly = month;
     notify();
   };
-  return { view, root, document, engine, applied, detached: () => detached, edits, notify, setUsage, setNote: (content: string) => { note = content; } };
+  // A new proposal or read-only result reaching the queue, as a task run elsewhere would add it.
+  const arrive = (next: StoredProposal) => { current = next; notify(); };
+  return { view, root, document, engine, applied, detached: () => detached, edits, notify, setUsage, arrive, setNote: (content: string) => { note = content; } };
 }
 
 function key(target: FakeElement, name: string, extra: Partial<KeyboardEvent> = {}): void {
@@ -381,6 +383,34 @@ test('applying shows done and paused items with "Undo these changes"', async () 
   undo.click();
   await settle();
   assert.match(root.text, /Undone · 2/u);
+});
+
+test('a new read-only result clears the last apply and its unnamed undo, while undo stays under recent changes (#115)', async () => {
+  const { view, root, notify, arrive } = setup();
+  await view.onOpen();
+  await settle();
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  const outcome = () => root.querySelector('.tangrow-engine-outcome');
+  const historyUndo = () => root.querySelectorAll('.tangrow-engine-section').flatMap((section) => section.querySelectorAll('.tangrow-engine-undo'));
+  // Right after applying, the queue is empty: the result and its undo stay, also across unrelated redraws.
+  notify();
+  await settle();
+  assert.match(outcome()?.text ?? '', /Applied 1, paused 1\./u);
+  assert.ok(outcome()!.querySelectorAll('button').some((button) => button.getAttribute('aria-label') === 'Undo these changes'));
+
+  // A read-only task finishes and its result is picked on its own, then opened again by the same id.
+  arrive({ proposal: { id: 'r', taskId: 'project-brief', taskVersion: 1, createdAt: new Date().toISOString(), revisions: {}, dropped: [], changes: [] },
+    sources: [], usage: { input: 10, output: 5 }, report: { sections: [{ id: 'status', items: [{ text: 'On track', notes: [] }] }] } } as unknown as StoredProposal);
+  await settle();
+  assert.match(root.text, /Read-only result/u);
+  assert.equal(outcome(), null);
+  assert.doesNotMatch(root.text, /Applied 1/u);
+  await view.setState({ proposal: 'r' }, {} as never);
+  await settle();
+  assert.equal(outcome(), null);
+  // The applied change set can still be undone where it is named, under recent changes.
+  assert.equal(historyUndo().length, 1);
 });
 
 test('without access the review stays readable but apply asks for activation', async () => {
