@@ -423,7 +423,8 @@
 .tangrow-task-meta > span { display: inline-flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
 .tangrow-task-meta > span > :not(.tangrow-icon) { min-width: 0; overflow-wrap: anywhere; }
 .tangrow-task-meta .tangrow-icon svg { width: 11px; height: 11px; }
-.tangrow-task-meta > .is-overdue { color: var(--text-error); }
+/* Plain --text-error is under 4.5:1 at this size on light backgrounds; a little body text darkens or lightens it (#116). */
+.tangrow-task-meta > .is-overdue { color: color-mix(in srgb, var(--text-error) 75%, var(--text-normal)); }
 .tangrow-task-meta > .is-highest { color: var(--text-normal); font-weight: 600; }
 .tangrow-composer { border: 1px solid var(--tangrow-line); border-radius: var(--tangrow-radius); overflow: hidden; background: var(--background-primary); }
 .tangrow-composer:focus-within { border-color: var(--interactive-accent); box-shadow: 0 0 0 2px var(--tangrow-tint); }
@@ -2052,7 +2053,7 @@ button.tangrow-tasks-nav-toggle {
   color: var(--text-muted);
   font-weight: 600;
 }
-.tangrow-tasks-group-title.is-overdue button { color: var(--text-error); }
+.tangrow-tasks-group-title.is-overdue button { color: color-mix(in srgb, var(--text-error) 75%, var(--text-normal)); }
 .tangrow-tasks-group-title .tangrow-icon svg { width: 12px; height: 12px; }
 .tangrow-tasks-row {
   display: flex;
@@ -2118,7 +2119,7 @@ button.tangrow-tasks-source {
 .tangrow-tasks-date { height: 26px; font-size: var(--font-ui-smaller); }
 .tangrow-tasks-tag-input { position: relative; }
 .tangrow-tasks-tag-input input { height: 26px; width: 160px; font-size: var(--font-ui-smaller); }
-.tangrow-tasks-keys { margin-top: 20px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+.tangrow-tasks-keys { margin-top: 20px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .tangrow-tasks .tangrow-button:disabled,
 .tangrow-tasks .tangrow-task-check:disabled { cursor: default; opacity: 0.5; }
 @container (max-width: 640px) {
@@ -2243,8 +2244,9 @@ button.tangrow-tag-tree-label {
 .tangrow-engine-kind { font-size: 12px; font-weight: 600; color: var(--text-normal); }
 .tangrow-engine-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .tangrow-engine-badge { padding: 0 6px; border-radius: 999px; font-size: 10px; line-height: 16px; white-space: nowrap; color: var(--text-muted); background: var(--background-modifier-hover); }
-.tangrow-engine-badge.is-high, .tangrow-engine-badge.is-warning { color: var(--text-warning); background: color-mix(in srgb, var(--text-warning) 12%, var(--background-primary)); }
-.tangrow-engine-badge.is-low { color: var(--text-success); background: color-mix(in srgb, var(--text-success) 12%, var(--background-primary)); }
+/* Risk is carried by the tint and ring; the words stay in body text so they read in light themes too (#116). */
+.tangrow-engine-badge.is-high, .tangrow-engine-badge.is-warning { color: var(--text-normal); background: color-mix(in srgb, var(--text-warning) 12%, var(--background-primary)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-warning) 45%, transparent); }
+.tangrow-engine-badge.is-low { color: var(--text-normal); background: color-mix(in srgb, var(--text-success) 12%, var(--background-primary)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-success) 45%, transparent); }
 .tangrow-engine-target, .tangrow-engine-sources { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; font-size: 11px; }
 .tangrow-engine-target > .tangrow-muted, .tangrow-engine-sources > .tangrow-muted { margin: 0; }
 .tangrow-engine-path { min-width: 0; overflow-wrap: anywhere; font-family: var(--font-monospace); font-size: 11px; }
@@ -2255,8 +2257,9 @@ button.tangrow-tag-tree-label {
 .tangrow-engine-needs, .tangrow-engine-where { font-size: 11px; color: var(--text-muted); }
 .tangrow-engine-count { align-self: center; font-size: 11px; color: var(--text-muted); }
 .tangrow-engine-diff { margin: 0; max-height: 220px; overflow: auto; padding: 6px 8px; border-radius: var(--radius-s); background: var(--background-secondary); font-family: var(--font-monospace); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.tangrow-engine-diff-context { color: var(--text-faint); }
-.tangrow-engine-diff-added { color: var(--text-success); }
+.tangrow-engine-diff-context { color: var(--text-muted); }
+/* Added text is what gets written, so it is read in body text on a green tint, not in green (#116). */
+.tangrow-engine-diff-added { color: var(--text-normal); background: color-mix(in srgb, var(--text-success) 15%, transparent); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .tangrow-engine-editor { display: grid; gap: 6px; }
 .tangrow-engine-editor > input, .tangrow-engine-editor > textarea { width: 100%; min-width: 0; font-size: 12px; }
 .tangrow-engine-editor > textarea { resize: vertical; font-family: var(--font-text); line-height: 1.5; }
