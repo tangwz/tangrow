@@ -211,5 +211,10 @@
   "API services with a saved key and local tools on this device. Organizing uses the default one. Expand a connection for its API key, models, context window and test.": "已保存密钥的 API 服务和本机工具。整理用「默认」连接。展开一个连接可设置 API 密钥、模型、上下文窗口并测试。",
   "Choose a default connection to start using AI: use a tool found on this device, or": "选一个默认连接即可开始使用 AI：点本机工具旁的「使用」，或",
   "Choose a default connection to start using AI:": "选一个默认连接即可开始使用 AI：",
-  "Use {connection}": "使用 {connection}"
+  "Use {connection}": "使用 {connection}",
+  "Command copied. Run it in a terminal outside your vault.": "已复制命令。请在笔记库外的目录打开终端运行。",
+  "Copy the command from the setup instructions.": "请手动复制设置说明中的命令。",
+  "Checking…": "正在检测…",
+  "Available": "可用",
+  "Local agents are only available in the desktop app.": "本机代理只能在桌面端使用。"
 }
