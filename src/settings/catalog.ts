@@ -70,7 +70,7 @@ export const ITEMS: readonly SettingItem[] = [
   { id: 'aiExcludedFolders', section: 'ai', name: 'Folders excluded from AI, one per line', description: 'Notes in these folders are never sent to the model; it sees their titles only, like notes with tangrow_ai: false.', group: AI_SCOPE },
   { id: 'engineTrustedRuns', section: 'ai', name: 'Run trusted tasks directly', description: 'Skip the send preview for organizing tasks you have already previewed once. Every task still shows its preview the first time, and a run with a source that looks like instructions always shows it.', group: AI_SCOPE },
   { id: 'prepareDailyReview', section: 'ai', name: 'Prepare the daily review', description: 'On the first start each day, AI drafts today\'s review for you to confirm. The send preview still shows unless you trust the task.', group: AI_ADVANCED },
-  { id: 'showComingSoon', section: 'ai', name: 'Show “Coming soon” hints', description: 'Show upcoming organizing features in the workbench.', group: AI_ADVANCED },
+  { id: 'showComingSoon', section: 'ai', name: 'Show AI task hints', description: 'Show which AI organizing tasks help in each part of the workbench.', group: AI_ADVANCED },
   { id: 'claudian', section: 'ai', name: 'Claudian status', description: 'Optional. Run Claudian workflows from the workbench.', group: AI_ADVANCED },
   { id: 'aiUsage', section: 'ai', name: 'AI usage history', description: 'Usage records for organizing tasks are stored locally in this vault.' },
   { id: 'flomoToken', section: 'flomo', name: 'flomo token', description: 'Requires flomo PRO or MAX. In flomo, open Settings → MCP / API → MCP → Add other apps → Token connection, create a token named Tangrow, and paste it here.' },

@@ -124,7 +124,7 @@
   <div class="wrap">
     <div class="sec-head">
       <h2>From one capture to a draft</h2>
-      <p>Here’s one capture about payment retries. You can do all six steps by hand today. Step two can also go to AI filing, which writes nothing until you approve. AI-drafted cards, links, and reviews are still in development.</p>
+      <p>Here’s one capture about payment retries. You can do all six steps by hand, or let AI draft them: filing, cards, links, and reviews. Nothing is written until you approve.</p>
     </div>
 
     <div class="loop" data-dwell="6000">
@@ -175,7 +175,7 @@
             <span class="vg-arrow" aria-hidden="true">→</span>
             <div class="vg"><div class="zid"><span>50-Zettel</span><span>1a</span></div><p class="t">Retries need idempotency keys</p><p style="color:var(--ink-3);font-size:13px;margin-top:4px">Source: Capture Dec 4, 9:41</p></div>
           </div>
-          <p class="panel-soon"><span class="chip soon">Coming soon: AI drafts cards and finds similar ones</span></p>
+          <p class="panel-soon"><span class="chip now">AI distilling: drafts cards and finds similar ones</span></p>
         </div>
         <div class="loop-panel" role="tabpanel" id="loop-4" aria-labelledby="loop-tab-4" tabindex="0" hidden>
           <div class="panel-cap"><h3>Link it to a topic</h3></div>
@@ -187,7 +187,7 @@
             <div class="vg"><div class="rel-k">1b · contrasts</div><p class="t">Three kinds of timeout</p></div>
             <div class="vg"><div class="rel-k">1b1 · extends</div><p class="t">Pass deadlines downstream</p></div>
           </div>
-          <p class="panel-soon"><span class="chip soon">Coming soon: AI link suggestions with reasons, topic wikis</span></p>
+          <p class="panel-soon"><span class="chip now">AI linking: suggests links with reasons and compiles topic wikis</span></p>
         </div>
         <div class="loop-panel" role="tabpanel" id="loop-5" aria-labelledby="loop-tab-5" tabindex="0" hidden>
           <div class="panel-cap"><h3>Reread old cards</h3></div>
@@ -198,7 +198,7 @@
             <div class="quote">This card has yet to be cited in a draft.</div>
             <div class="review-btns"><span>Reviewed</span><span>Add link</span><span>Rewrite</span></div>
           </div>
-          <p class="panel-soon"><span class="chip soon">Coming soon: AI drafts your daily review</span></p>
+          <p class="panel-soon"><span class="chip now">AI reviews: drafts your daily, weekly, and monthly reviews</span></p>
         </div>
         <div class="loop-panel" role="tabpanel" id="loop-6" aria-labelledby="loop-tab-6" tabindex="0" hidden>
           <div class="panel-cap"><h3>Write it into a project</h3></div>
@@ -339,7 +339,7 @@
         <h2>Your notes and data</h2>
         <p>What you probably want to know before installing a plugin.</p>
       </div>
-      <ul class="checks dark"><li>Your files stay where they are, in your folders</li><li>Notes are plain Markdown and properties, readable after you uninstall</li><li>Tangrow only adds properties that start with <code>tangrow_</code></li><li>Local features work offline; connect once every 30 days to renew</li><li>The licensing service never receives note contents, folders, or tags</li><li>AI filing only suggests. New notes, additions, and marks appear as a change list, and nothing is written until you approve each one</li><li>AI never moves or deletes notes or rewrites the body of an existing note</li><li>Before AI filing sends anything, you can preview which notes will be sent and leave some out</li></ul>
+      <ul class="checks dark"><li>Your files stay where they are, in your folders</li><li>Notes are plain Markdown and properties, readable after you uninstall</li><li>Tangrow only adds properties that start with <code>tangrow_</code></li><li>Local features work offline; connect once every 30 days to renew</li><li>The licensing service never receives note contents, folders, or tags</li><li>AI organizing only suggests. New notes, additions, marks, and topic wiki updates appear as a change list, and nothing is written until you approve each one</li><li>AI never moves or deletes notes or rewrites what you wrote; on topic wiki pages it only updates the sections Tangrow maintains</li><li>Before AI organizing sends anything, you can preview which notes will be sent and leave some out</li></ul>
     </div>
     <div>
       <div class="changes" role="img" aria-label="Illustration: a change list for organizing the inbox, with three changes accepted and one rejected">
@@ -367,7 +367,7 @@
       <div class="price-main">
         <div class="plan"><span>tangrow-local-lifetime</span><span class="chip seed" data-early hidden>Early-bird price</span></div>
         <div class="price"><b data-price>TBD</b><s data-list-price hidden></s><span>one-time payment</span></div>
-        <ul class="checks"><li>Future major versions included</li><li>One redemption code, 3 devices at a time</li><li>All vaults on a device count as one</li><li>Activate online, then work offline; renew once every 30 days</li><li>AI filing included</li><li class="x">AI uses your own API key; the provider bills usage separately</li></ul>
+        <ul class="checks"><li>Future major versions included</li><li>One redemption code, 3 devices at a time</li><li>All vaults on a device count as one</li><li>Activate online, then work offline; renew once every 30 days</li><li>All AI organizing included: filing, cards, links, topic wikis, reviews, and projects</li><li class="x">AI uses your own API key; the provider bills usage separately</li></ul>
         <div class="cta-row" style="justify-content:flex-start;margin-top:0">
           <a class="btn moss commerce-link" data-link="xiaohongshu" aria-disabled="true">Buy on Xiaohongshu</a>
           <a class="btn primary commerce-link" data-link="douyin" aria-disabled="true">Buy on Douyin</a>
@@ -423,8 +423,8 @@
     <div class="faq">
       <details id="privacy" open><summary>Where are my notes stored? Are they uploaded?</summary><p>Your notes stay in your vault as standard Markdown and properties. The licensing service receives your redemption code at activation. It also uses a device digest, platform, plugin version, and license lease. It receives no note contents, folders, tags, or usage statistics and stores no names, email addresses, or phone numbers. This site uses no analytics or tracking scripts.</p></details>
       <details><summary>Does it work offline?</summary><p>Yes, local features work offline. Connect to activate, renew, release a device, or use optional Instant suggestions. After purchase, connect at least once every 30 days to renew.</p></details>
-      <details><summary>Does AI cost extra?</summary><p>Tangrow doesn’t charge for AI. AI filing and Instant suggestions use your own API key from one of several supported providers, which bills usage separately. AI filing sends the captures you’re organizing and a list of your project, area, and resource folders to the provider; you can preview what will be sent first and leave notes out. Instant suggestions send their input as soon as you ask for one, with no preview. Organizing by hand works without a key.</p></details>
-      <details><summary>Can I use it on my phone?</summary><p>Yes, Tangrow runs on iOS and Android. Phones and computers share the three device slots on a redemption code. AI filing works on computers for now; mobile is still in testing.</p></details>
+      <details><summary>Does AI cost extra?</summary><p>Tangrow doesn’t charge for AI. AI organizing and Instant suggestions use your own API key from one of several supported providers, which bills usage separately. AI organizing sends only the notes a task needs, such as the captures you’re filing and a list of your project, area, and resource folders; you can preview what will be sent first and leave notes out. Instant suggestions send their input as soon as you ask for one, with no preview. Organizing by hand works without a key.</p></details>
+      <details><summary>Can I use it on my phone?</summary><p>Yes, Tangrow runs on iOS and Android. Phones and computers share the three device slots on a redemption code. AI organizing works on computers for now; mobile is still in testing.</p></details>
       <details><summary>What if I replace a computer or use all three slots?</summary><p>Select “Release this device” under “Activation and updates” on the old device to free the slot immediately. A slot also clears after 45 days without renewal. Reinstalling Obsidian or clearing its app data can require reactivation and use a new slot.</p></details>
       <details><summary>Why charge for open-source software?</summary><p>Tangrow is open source under GPL-3.0-or-later. You can read, modify, and build the source yourself. A purchase covers the convenience of the official release, ongoing maintenance, and support.</p></details>
       <details><summary>What if the licensing service shuts down?</summary><p>We’ll publish an official build without activation on GitHub Releases so you can keep using Tangrow. During temporary outages, activated devices work until their current lease expires.</p></details>

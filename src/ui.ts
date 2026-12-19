@@ -90,11 +90,15 @@ export class SidebarUI {
     return box;
   }
 
-  comingSoon(parent: HTMLElement, source: string): void {
+  /**
+   * A muted line saying which AI organizing task helps here and that it runs from the AI panel. The setting and CSS
+   * names still say "coming soon" from before 1.0.0, when these tasks were not available yet.
+   */
+  aiHint(parent: HTMLElement, source: string): void {
     if (!this.showComingSoon()) return;
     const row = parent.createDiv({ cls: 'tangrow-coming-soon' });
     icon(row, 'sparkles').setAttribute('aria-hidden', 'true');
     row.createSpan({ cls: 'tangrow-coming-soon-description', text: this.t(source) });
-    row.createSpan({ cls: 'tangrow-coming-soon-label', text: this.t('Coming soon') });
+    row.createSpan({ cls: 'tangrow-coming-soon-label', text: this.t('In the AI panel') });
   }
 }

@@ -188,7 +188,7 @@ export class ProjectWorkbench {
         this.typeEditor = undefined;
         this.renderList(view, projects, today);
       }
-      this.ui.comingSoon(view, 'AI writes a project brief and breaks down tasks');
+      this.ui.aiHint(view, 'AI writes a project brief and breaks down tasks');
     } else {
       const areas = this.host.workbenchAreas();
       const area = areas.find((item) => item.path === selected);
@@ -549,7 +549,7 @@ export class ProjectWorkbench {
         row.setAttribute('aria-label', `${area.name} · ${detail}`);
       }
     }
-    this.ui.comingSoon(parent, 'AI suggests which area inbox items belong to');
+    this.ui.aiHint(parent, 'AI suggests which area inbox items belong to');
   }
 
   private renderAreaDetail(parent: HTMLElement, area: WorkbenchArea, today: Date): HTMLInputElement | undefined {
