@@ -15,7 +15,6 @@ export function renderPeriodicSettings(container: HTMLElement, plugin: TangrowPl
 
   function textField(parent: HTMLElement, id: string, label: string): HTMLInputElement {
     parent.dataset.settingId = id;
-    parent.tabIndex = -1;
     return parent.createEl('input', { type: 'text', attr: { 'aria-label': t(label), autocomplete: 'off', spellcheck: 'false' } });
   }
 

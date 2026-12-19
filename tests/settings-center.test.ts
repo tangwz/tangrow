@@ -2277,6 +2277,76 @@ test('a running connection test survives redraws of the list and is not started 
   dispose();
 });
 
+test('a failed connection test shows in the title and stays in view without redrawing the list (#122)', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  let fail = true;
+  let finish!: () => void;
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => {
+    await new Promise<void>((resolve) => { finish = resolve; });
+    if (fail) throw new Error('The API key is not valid. Check it in Tangrow settings.');
+    return { json: { ok: true }, usage: { input: 1, output: 1 } };
+  } });
+  await plugin.setAiKey('sk-deepseek', 'deepseek');
+  navigate('AI');
+  const list = connections(root);
+  const block = root.descendants().find((el) => el.dataset.settingId === 'aiConnections')!;
+  assert.equal((block as unknown as { tabIndex?: number }).tabIndex, undefined, 'a tap on a button in the list does not focus (and scroll to) the whole list');
+  const dot = () => list.rowOf('deepseek')!.children[0]!.descendants().find((el) => el.classes.has('tangrow-ai-conn-state'))!.getAttribute('data-state');
+  await list.expand('deepseek');
+  assert.equal(list.state('deepseek'), 'Available');
+  const result = () => list.rowOf('deepseek')!.descendants().find((el) => el.classes.has('tangrow-ai-test'))!;
+  const revealed: unknown[] = [];
+  const proto = Object.getPrototypeOf(result()) as { scrollIntoView(options?: unknown): void };
+  const scroll = proto.scrollIntoView;
+  proto.scrollIntoView = function (this: unknown, options?: unknown) { if (this === shown) revealed.push(options); };
+  let shown = result();
+  const row = list.rowOf('deepseek');
+  void list.inRow('deepseek', 'Test connection')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(list.rowOf('deepseek'), row, 'starting a test does not draw the list again');
+  assert.equal(result().textContent, 'Testing…');
+  finish();
+  await settleOnboardingWrites();
+  assert.equal(list.rowOf('deepseek'), row, 'the result is shown in place');
+  assert.match(result().textContent, /^✕ /u);
+  assert.deepEqual(revealed.at(-1), { block: 'nearest' }, 'the failure is brought into view');
+  assert.equal(list.state('deepseek'), 'Test failed');
+  assert.equal(dot(), 'failed');
+  assert.equal(list.inRow('deepseek', 'Test connection')!.disabled, false, 'it can be tested again');
+  // Collapsed and expanded again, the title and the reason stay.
+  await list.expand('deepseek');
+  assert.equal(list.state('deepseek'), 'Test failed');
+  await list.expand('deepseek');
+  assert.match(result().textContent, /^✕ /u);
+  // A changed model has not been tested: the title shows "Available" again, and a passing test keeps it.
+  const fast = list.rowOf('deepseek')!.descendants().find((el) => el.tagName === 'SELECT')!;
+  fast.value = 'deepseek-v4-pro';
+  await fast.onchange?.();
+  assert.equal(list.state('deepseek'), 'Available');
+  assert.equal(result().textContent, '');
+  fail = false;
+  shown = result();
+  void list.inRow('deepseek', 'Test connection')!.onclick?.();
+  await settleOnboardingWrites();
+  finish(); await settleOnboardingWrites(); finish(); await settleOnboardingWrites();
+  assert.match(result().textContent, /^✓ Connected/u);
+  assert.equal(list.state('deepseek'), 'Available');
+  assert.equal(dot(), 'ready');
+  // A failure again, then a new key: the failure is dropped.
+  fail = true;
+  void list.inRow('deepseek', 'Test connection')!.onclick?.();
+  await settleOnboardingWrites();
+  finish(); await settleOnboardingWrites();
+  assert.equal(list.state('deepseek'), 'Test failed');
+  const key = list.rowOf('deepseek')!.descendants().find((el) => el.getAttribute('data-focus') === 'key:deepseek')!;
+  key.value = 'sk-other';
+  await list.inRow('deepseek', 'Save')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(list.state('deepseek'), 'Available');
+  proto.scrollIntoView = scroll;
+  dispose();
+});
+
 test('Doubao CLI returns suggestions in place and does not send excluded notes', async () => {
   const { plugin, dispose } = fixture();
   const state = configureDoubaoCli(plugin);
