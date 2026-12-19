@@ -16,15 +16,28 @@ export const CONNECTION_STATE_LABELS: Readonly<Record<ConnectionState, string>> 
   ready: 'Available', 'sign-in': 'Needs sign-in', update: 'Needs update', unknown: 'Not found'
 };
 
-/** Icon, name and state dot of a connection, as both the settings list and the model picker draw it. */
-export function connectionLabel(parent: HTMLElement, entry: ConnectionEntry, t: (source: string) => string, state = true): void {
+/**
+ * Icon, name and state dot of a connection, as both the settings list and the model picker draw it. Returns the state,
+ * which the settings list updates when a test of the connection ends.
+ */
+export function connectionLabel(parent: HTMLElement, entry: ConnectionEntry, t: (source: string) => string, state = true): HTMLElement | null {
   icon(parent, entry.agent ? 'terminal' : 'cloud');
   parent.createSpan({ cls: 'tangrow-ai-conn-name', text: entry.label });
-  if (!state) return;
-  const value = entry.state ?? 'ready';
-  const status = parent.createSpan({ cls: 'tangrow-ai-conn-state', attr: { 'data-state': value } });
+  if (!state) return null;
+  const status = parent.createSpan({ cls: 'tangrow-ai-conn-state' });
   status.createSpan({ cls: 'tangrow-ai-conn-dot', attr: { 'aria-hidden': 'true' } });
-  status.createSpan({ text: t(CONNECTION_STATE_LABELS[value]) });
+  status.createSpan();
+  showConnectionState(status, entry, t, false);
+  return status;
+}
+
+/** A connection whose latest test failed shows that instead of "Available", until it is tested again or changed. */
+function showConnectionState(status: HTMLElement, entry: ConnectionEntry, t: (source: string) => string, failed: boolean): void {
+  const value = entry.state ?? 'ready';
+  const shown = failed && value === 'ready' ? 'failed' : value;
+  status.setAttribute('data-state', shown);
+  const label = status.children[1];
+  if (label) label.textContent = t(shown === 'failed' ? 'Test failed' : CONNECTION_STATE_LABELS[value]);
 }
 
 /** Pieces of an expanded connection that local tool details reuse. */
@@ -84,6 +97,8 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   /** Test results stay visible across redraws until the connection changes; a running test is kept per connection. */
   const results = new Map<string, { state: string; text: string }>();
   const tests = new Map<string, AbortController>();
+  /** The parts of each row drawn now that show a test, updated in place so a test never redraws (and scrolls) the list. */
+  const live = new Map<string, { entry: ConnectionEntry; status: HTMLElement | null; result?: HTMLElement; run?: HTMLButtonElement; blocked?: boolean }>();
   /** Text typed but not saved yet (an address, a key), kept when the list is drawn again; dropped with the section. */
   const drafts = new Map<string, string>();
   const keepDraft = (input: HTMLInputElement, key: string) => input.addEventListener('input', () => drafts.set(key, input.value));
@@ -105,6 +120,19 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const block = parent.createDiv({ cls: 'tangrow-ai-conn-field' });
     block.createDiv({ cls: 'tangrow-ai-conn-label', text: t(label) });
     return block.createDiv({ cls: 'tangrow-ai-conn-control' });
+  };
+  /** Shows a connection's test in its row as drawn now: the result under its buttons and the state in its title. */
+  const showTest = (id: string, reveal: boolean) => {
+    const shown = live.get(id);
+    if (!shown) return;
+    const last = results.get(id);
+    if (shown.status) showConnectionState(shown.status, shown.entry, t, last?.state === 'error');
+    if (!shown.result) return;
+    if (last) { shown.result.dataset.state = last.state; shown.result.textContent = last.text; }
+    else { delete shown.result.dataset.state; shown.result.textContent = ''; }
+    if (shown.run) shown.run.disabled = !!shown.blocked || tests.has(id);
+    // On a phone the result can sit below the screen: bring it into view, without moving a list already showing it.
+    if (reveal && last) shown.result.scrollIntoView({ block: 'nearest' });
   };
   const presetOf = (id: ConnectionId) => isAgentId(id) ? plugin.agentKit!.presets[id] : PROVIDER_PRESETS[id];
 
@@ -188,14 +216,12 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const id = entry.id as ConnectionId;
     const row = parent.createDiv({ cls: 'tangrow-ai-conn-actions' });
     const result = row.createSpan({ cls: 'tangrow-ai-test', attr: { role: 'status', 'aria-live': 'polite' } });
-    const last = results.get(id);
-    if (last) { result.dataset.state = last.state; result.textContent = last.text; }
     const run = button(row, 'Test connection', async () => {
       if (tests.has(id)) return;
       const test = new AbortController();
       tests.set(id, test);
       results.set(id, { state: 'running', text: t('Testing…') });
-      draw();
+      showTest(id, true);
       try {
         const outcome = await plugin.testAiConnection(test.signal, id);
         // A test made stale by a change while it ran leaves nothing behind.
@@ -206,10 +232,14 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
         results.set(id, { state: 'error', text: `✕ ${plugin.error(failure)}` });
       } finally { if (tests.get(id) === test) tests.delete(id); }
       // The row may have been drawn again meanwhile; the result goes to the row shown now.
-      refresh(true);
+      showTest(id, true);
+      refresh();
     });
     row.insertBefore(run, result);
-    run.disabled = (entry.state ?? 'ready') !== 'ready' || tests.has(id);
+    const shown = live.get(id);
+    if (shown) Object.assign(shown, { result, run, blocked: (entry.state ?? 'ready') !== 'ready' });
+    else live.set(id, { entry, status: null, result, run, blocked: (entry.state ?? 'ready') !== 'ready' });
+    showTest(id, false);
     row.createSpan({ cls: 'tangrow-ai-conn-spacer' });
     if (!entry.isDefault) {
       const make = button(row, 'Set as default', async () => {
@@ -322,7 +352,8 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const open = expanded.has(entry.id);
     const item = list.createDiv({ cls: 'tangrow-ai-conn', attr: { 'data-id': entry.id } });
     const head = item.createEl('button', { cls: 'tangrow-ai-conn-head', attr: { type: 'button', 'aria-expanded': String(open), 'data-focus': `head:${entry.id}` } });
-    connectionLabel(head, entry, t, entry.id !== adding);
+    live.set(entry.id, { entry, status: connectionLabel(head, entry, t, entry.id !== adding) });
+    showTest(entry.id, false);
     if (entry.isDefault) head.createSpan({ cls: 'tangrow-ai-conn-badge', text: t('Default') });
     head.createSpan({ cls: 'tangrow-ai-conn-chevron', text: '›', attr: { 'aria-hidden': 'true' } });
     head.onclick = () => {
@@ -415,6 +446,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     shown = signature();
     dirty = false;
     root.empty();
+    live.clear();
     const entries = plugin.connectionList();
     const listed = entries.map((entry) => entry.id);
     if (adding && listed.includes(adding)) adding = null;
