@@ -80,6 +80,9 @@ export function contextResolver(plan: Pick<ContextPlan, 'sources' | 'targets'>, 
  * private context into an address. Remote image embeds become ordinary links (opened only on a click), any other
  * image embed and raw HTML show as text outside fenced code; external hyperlinks are kept.
  */
+/** What a line may start with before its block: spaces, quote markers, list markers, task boxes, footnote labels. */
+const BLOCK_PREFIX = String.raw`(?:[^\S\n]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[^\S\n]|$)(?:[^\S\n]+\[[^\]\n]\](?=[^\S\n]|$))?|\[\^[^\]\n]+\]:))*[^\S\n]*`;
+
 /**
  * Generated text that cannot load anything when the note renders: raw HTML starters (`<img`, `</div`, `<!--`, `<?`)
  * show as text, and an image embed (`![…](…)`, also with a reference) shows as a plain link. Code is treated like
@@ -95,7 +98,7 @@ function inert(text: string): string {
     // zero-width space, which trimming keeps, stops code starting with `=`: after backticks, or as the first visible
     // character of any line, for code blocks. A `===` heading underline becomes text too; models write `#` headings.
     .replace(/(`+\s*)=/gu, '$1\u200b=')
-    .replace(/^((?:[^\S\n]*(?:>|[-*+](?=[^\S\n])|\d{1,9}[.)](?=[^\S\n])))*[^\S\n]*)=/gmu, '$1\u200b=')
+    .replace(new RegExp(`^(${BLOCK_PREFIX})=`, 'gmu'), '$1\u200b=')
     .replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$)|\/[a-z]|[!?])/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`)
     .replace(/(\\*)!\[/gu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\![`);
 }
@@ -143,9 +146,10 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
   // What is left that validation would still read as a link destination (it reads generously): a `](` not
   // followed by an external address, and a line-start reference definition `[label]:` (footnotes `[^1]:` stay).
   return inert(inline)
-    // Any line that may open a fence, indented or inside a quote or list item: a plugin must not run its language.
-    .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)(`{3,}|~{3,})([^\n]*)$/gmu,
-      (match, prefix: string, fence: string, info: string) => fence[0] === '`' && info.includes('`') ? match : `${prefix}${fence}${inertInfo(info)}`)
+    // Anything that may open a fence, after whatever a line starts with (a quote, list item, task box, footnote…): a
+    // plugin must not run its language. A run of backticks with more backticks after it is inline code, not a fence.
+    .replace(/(`{3,})([^`\n]*)$|(~{3,})([^\n]*)$/gmu, (_match, ticks?: string, tickInfo?: string, tildes?: string, tildeInfo?: string) =>
+      ticks !== undefined ? ticks + inertInfo(tickInfo!) : tildes! + inertInfo(tildeInfo!))
     .replace(/\]\((?!\s*<?(?:[a-z][a-z\d+.-]*:|\/\/|#))/giu, '] (')
     .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)\[(?!\^)((?:\\.|[^[\]\\\n]){1,999})\]:/gmu, '$1$2:');
 }

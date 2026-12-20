@@ -674,6 +674,15 @@ test('a Dataview query cannot run from generated code, whatever space or line sh
     '\u3000\u200b= wide space', 'Title', '\u200b===', 'a = b stays'].join('\n'));
 });
 
+test('a fence or Dataview query after a task box or footnote label is neutralized too', () => {
+  const source = ['- [ ] ~~~dataviewjs', '  x', '  ~~~', '1. [x] ```mermaid', '   y', '   ```', '[^1]: ```dataviewjs', '- [ ]     = q',
+    '[^2]: = r', 'Inline ```js``` and ```a``` b stay as code spans.'].join('\n');
+  assert.equal(keepContextLinks(source, () => null), ['- [ ] ~~~text dataviewjs', '  x', '  ~~~', '1. [x] ```text mermaid', '   y', '   ```',
+    '[^1]: ```text dataviewjs', '- [ ]     \u200b= q', '[^2]: \u200b= r',
+    // Telling a mid-line run from a fence is left to the safe side: the last run gets `text` like a fence would.
+    'Inline ```js``` and ```a```text b stay as code spans.'].join('\n'));
+});
+
 test('bare carriage returns end lines, so a fence written with them is still checked', () => {
   assert.equal(keepContextLinks('Intro\r```dataviewjs\rdv.paragraph(1)\r```\r\nEnd <img src=x>', () => null),
     'Intro\n```text dataviewjs\ndv.paragraph(1)\n```\nEnd \\<img src=x>');
