@@ -16,6 +16,8 @@ export function focusSetting(container: HTMLElement, id: string): void {
   }
   const control = (id === 'aiProvider' && row.querySelector<HTMLElement>('select:enabled'))
     || row.querySelector<HTMLElement>('input:enabled, select:enabled, textarea:enabled, button:enabled:not([hidden]), a[href]');
+  // A row without a control takes the focus itself; rows are made focusable only here (see settingRows).
+  if (!control) row.tabIndex = -1;
   const target = control ?? row;
   target.focus({ preventScroll: true });
   row.scrollIntoView({ block: 'nearest' });

@@ -35,7 +35,6 @@
   "Low risk": "低风险",
   "Medium confidence": "置信度中",
   "Medium risk": "中风险",
-  "Needs new note · {names}": "依赖新建 · {names}",
   "New section “{heading}” at the end": "在文末新建「{heading}」小节",
   "No changes applied yet.": "还没有应用过变更。",
   "Note changed": "笔记已改动",
@@ -245,5 +244,9 @@
   "Where it stands": "进展",
   "Where the project of the open note stands, what is stuck, and the next steps. Changes nothing.": "当前笔记所属项目的进展、卡点和下一步。不改动任何内容。",
   "Write this month's review with AI": "用 AI 写本月回顾",
-  "Write this week's review with AI": "用 AI 写本周回顾"
+  "Write this week's review with AI": "用 AI 写本周回顾",
+  "Also writes: {names}": "会同时写入：{names}",
+  "Checking it also writes: {names}": "勾选它会同时写入：{names}",
+  "Unchecking it also unchecks {names}, which need it.": "取消勾选会同时取消 {names}，它们依赖这一项。",
+  "Writes {count} items": "将写入 {count} 项"
 }

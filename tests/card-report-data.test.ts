@@ -213,3 +213,28 @@ test('task overview links in accumulated capture results still need a live task'
   assert.equal(coverage.withResult, 1);
   assert.deepEqual(coverage.rows.filter(({ hasResult }) => hasResult).map(({ note }) => note.path), [first]);
 });
+
+test('AI-drafted filter lists only cards that still carry tangrow_origin: ai', () => {
+  const drafted = record('Cards/Drafted.md', { tangrow_kind: 'card', tangrow_stage: 'seed', tangrow_origin: 'ai' });
+  const records = [
+    drafted,
+    record('Cards/Own.md', { tangrow_kind: 'card', tangrow_stage: 'seed' }),
+    record('Cards/Other origin.md', { tangrow_kind: 'card', tangrow_origin: 'human' }),
+    record('Notes/Not a card.md', { tangrow_kind: 'note', tangrow_origin: 'ai' }),
+    record('Drafts/Manuscript.md', { tangrow_kind: 'draft', tangrow_origin: 'ai' }),
+    record('Loose.md', { tangrow_origin: 'ai' })
+  ];
+  for (const linksReady of [false, true]) {
+    const index = buildCardReport(records, records, linksReady, NOW);
+    assert.equal(index.counts.all, 3);
+    assert.equal(index.counts.aiDrafted, 1);
+    assert.deepEqual(filterCardReport(index, 'aiDrafted').map(({ note }) => note.path), ['Cards/Drafted.md']);
+  }
+
+  const { tangrow_origin: _removed, ...rewritten } = drafted.frontmatter!;
+  const after = records.map((note) => note === drafted ? { ...drafted, frontmatter: rewritten } : note);
+  const index = buildCardReport(after, after, true, NOW);
+  assert.equal(index.counts.aiDrafted, 0);
+  assert.deepEqual(filterCardReport(index, 'aiDrafted'), []);
+  assert.equal(index.counts.all, 3);
+});

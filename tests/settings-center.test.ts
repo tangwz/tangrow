@@ -99,6 +99,11 @@ class Element extends EventTarget {
   }
 
   descendants(): Element[] { return this.children.flatMap((child) => [child, ...child.descendants()]); }
+  contains(other: unknown): boolean { return other === this || this.descendants().includes(other as Element); }
+  querySelectorAll(selector: string): Element[] {
+    const attribute = /^\[([a-z-]+)\]$/.exec(selector)?.[1];
+    return this.descendants().filter((element) => attribute ? element.getAttribute(attribute) !== null : element.tagName.toLowerCase() === selector);
+  }
 
   querySelector(selector: string): Element | undefined {
     const id = /^\[data-setting-id="([^"]+)"\]$/.exec(selector)?.[1];
@@ -193,7 +198,7 @@ const repository = fileURLToPath(new URL('../', import.meta.url));
 const bundle = await build({
   absWorkingDir: repository,
   stdin: {
-    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { renderLocalAgents } from './src/settings/local-agents'; export { workBuddyRoute } from './src/settings/workbuddy';",
+    contents: "export { default as TangrowPlugin } from './src/main'; export { TangrowSettings } from './src/settings/tab'; export { AccessGate } from './src/access-gate'; export { renderAgentDetail } from './src/settings/local-agents'; export { workBuddyRoute } from './src/settings/workbuddy'; export { ScopeConsentModal } from './src/ai-organize-modals'; export { ChatSessions } from './src/chat-sessions'; export { memoryChatStore } from './src/chat-store';",
     resolveDir: repository
   },
   bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22', external: ['obsidian']
@@ -205,13 +210,16 @@ new Function('module', 'exports', 'require', bundle.outputFiles[0]!.text)(
 );
 const harness = moduleObject.exports as {
   workBuddyRoute: typeof import('../src/settings/workbuddy').workBuddyRoute;
-  renderLocalAgents: typeof import('../src/settings/local-agents').renderLocalAgents;
+  renderAgentDetail: typeof import("../src/settings/local-agents").renderAgentDetail;
   TangrowPlugin: new (app: mock.MockApp) => TangrowPlugin & { saveFailures: number; saveCalls: number; savedData: unknown };
   TangrowSettings: new (host: TangrowPlugin) => PluginSettingTab & { display(): void; hide(): void };
   AccessGate: new (host: TangrowPlugin, root: Element, flush: () => void, restore: () => void) => { mount(): void; dispose(): void };
+  ScopeConsentModal: typeof import('../src/ai-organize-modals').ScopeConsentModal;
+  ChatSessions: typeof import('../src/chat-sessions').ChatSessions;
+  memoryChatStore: typeof import('../src/chat-store').memoryChatStore;
 };
 
-const localAgentKit = { ...providers, renderLocalAgents: harness.renderLocalAgents, workBuddyRoute: harness.workBuddyRoute };
+const localAgentKit = { ...providers, renderAgentDetail: harness.renderAgentDetail, workBuddyRoute: harness.workBuddyRoute };
 
 function settingsApp() {
   const app = mock.createMockApp();
@@ -272,9 +280,10 @@ test('every existing preference and maintenance action renders once in its assig
     rendered.push(...ids);
     byText('Back to settings').click();
   }
-  // Per-service models and fallback keys are edited through the aiModel and aiApiKey rows of the selected service.
+  // The connection, its key, address, models and context windows are edited in the connection list (aiConnections).
   // enginePreviewedTasks is a record of shown previews, not a preference.
-  const expectedSettings = Object.keys(DEFAULT_SETTINGS).filter((key) => !['journalFormat', 'journalFormats', 'journalTemplates', 'habits', 'aiProviderModels', 'aiProviderKeys', 'aiConnection', 'aiAgentModels', 'enginePreviewedTasks'].includes(key));
+  const inConnections = ['aiProvider', 'aiModel', 'aiFastModels', 'aiCustomBaseUrl', 'aiApiKey', 'aiModelWindows', 'aiProviderModels', 'aiProviderKeys', 'aiConnection', 'aiAgentModels'];
+  const expectedSettings = [...Object.keys(DEFAULT_SETTINGS).filter((key) => !['journalFormat', 'journalFormats', 'journalTemplates', 'habits', 'enginePreviewedTasks', ...inConnections].includes(key)), 'aiConnections'];
   const periodic = ['daily', 'weekly', 'monthly', 'quarterly', 'yearly'].flatMap((period) => [`format-${period}`, `template-${period}`]);
   for (const id of [...expectedSettings, ...periodic, 'setup', 'migration', 'agentGuide']) {
     assert.equal(rendered.filter((entry) => entry === id).length, 1, id);
@@ -407,6 +416,168 @@ test('the panel\'s Wiki button runs the same compile through organize, reports i
   // A second press reopens the waiting proposal without asking the model again.
   assert.deepEqual(await plugin.organize('wiki-compile', null), outcome);
   assert.equal(calls, 2);
+  dispose();
+});
+
+test('an answer hint stops before sending once a note the answer drew on is excluded (distill and Wiki)', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  plugin.openEngineReview = async () => undefined;
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  const original = app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  const other = app.vault.seedFile('Private/Other.md', 'Secret numbers.');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === path.replace(/\.md$/u, '') ? original : null;
+  let calls = 0;
+  plugin.providerFactory = () => ({ id: 'anthropic', async generate() { calls++; throw new Error('not expected'); } });
+  const hint = { hint: 'Other said the numbers were 42.', hintPaths: () => [path, 'Private/Other.md'] };
+  const send = () => {
+    const control = Modal.current?.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === 'Send');
+    assert.ok(control, 'the send preview is open');
+    control.click();
+  };
+  // The note is excluded while the send preview is open: nothing goes out.
+  const distill = plugin.organize('distill-cards', path, hint);
+  await settleOnboardingWrites();
+  plugin.settings.aiExcludedFolders = ['Private'];
+  send();
+  await assert.rejects(distill, /drew on is now excluded from AI/u);
+  // Already excluded: refused before anything is read or previewed.
+  await assert.rejects(plugin.organize('wiki-compile', null, { ...hint, scope: [path] }), /drew on is now excluded from AI/u);
+  plugin.settings.aiExcludedFolders = [];
+  const wiki = plugin.organize('wiki-compile', null, { ...hint, scope: [path] });
+  await settleOnboardingWrites();
+  // Excluded by its own frontmatter (no settings change) while the Wiki send preview is open.
+  other.content = '---\ntangrow_ai: false\n---\nSecret numbers.';
+  send();
+  await assert.rejects(wiki, /drew on is now excluded from AI/u);
+  assert.equal(calls, 0);
+
+  // Trusted runs skip a preview already seen, but never for a run from an answer: the preview names the service.
+  other.content = 'Secret numbers.';
+  plugin.settings.engineTrustedRuns = true;
+  plugin.settings.enginePreviewedTasks = ['distill-cards'];
+  const trusted = assert.rejects(plugin.organize('distill-cards', path), /not expected/u);
+  await settleOnboardingWrites();
+  assert.equal(Modal.current, null, 'a trusted, previewed task goes without the preview');
+  await trusted;
+  assert.equal(calls, 1);
+  const fromAnswer = plugin.organize('distill-cards', path, hint);
+  await settleOnboardingWrites();
+  const shown = Modal.current as Modal | null;
+  assert.ok(shown, 'a run from an answer shows the preview anyway');
+  shown.close();
+  await fromAnswer.catch(() => null);
+  assert.equal(calls, 1, 'closing the preview sends nothing');
+  dispose();
+});
+
+test('stopping a run from another window closes the "send more" dialog: the run ends stopped, frees the slot and sends nothing', async () => {
+  const app = mock.createMockApp();
+  const organized: string[] = [];
+  const manager = new harness.ChatSessions({
+    store: () => harness.memoryChatStore(), askChat: async () => { throw new Error('not asked'); }, read: async () => null,
+    allowed: () => () => true, exists: () => true, kind: () => '', t: (source) => source, describeError: (error) => String(error),
+    organize: async (task) => { organized.push(task); return { state: 'proposal', proposalId: 'p1' }; },
+    now: () => Date.now(), id: (() => { let next = 0; return () => `s${++next}`; })()
+  });
+  const consent = (signal: AbortSignal) => new harness.ScopeConsentModal(app as never, [{ kind: 'wiki-topics' }], (source) => source).ask(signal);
+  const session = manager.create([]);
+  const pending = manager.runTask(session, { task: 'wiki-compile', path: null, name: 'A', title: 't', hint: 'answer', scope: ['A.md'], consent });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(Modal.current, 'the dialog is open');
+  assert.ok(manager.busy?.run, 'the run holds the one foreground slot');
+  // "Stop" in another window.
+  manager.stopRun(manager.busy!.run!);
+  const run = await Promise.race([pending, new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 200))]);
+  assert.notEqual(run, 'hung', 'the run does not wait for an answer to a dialog nobody needs any more');
+  assert.equal(Modal.current, null, 'the dialog closed');
+  assert.equal(run && run !== 'hung' ? run.state : null, 'stopped');
+  assert.equal(manager.busy, null, 'the slot is free');
+  assert.deepEqual(organized, [], 'nothing was sent');
+  // Stopped before the dialog would open: it never opens.
+  const stopped = new AbortController();
+  stopped.abort();
+  assert.equal(await consent(stopped.signal), false);
+  assert.equal(Modal.current, null);
+});
+
+test('Wiki topics that arrive while the user is typing wait behind a notice; a click opens the dialog and the choice applies as usual', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  plugin.openEngineReview = async () => undefined;
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  const original = app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === path.replace(/\.md$/u, '') ? original : null;
+  let calls = 0;
+  plugin.providerFactory = () => ({
+    id: 'anthropic', async generate() {
+      // While the model works, the user types in another note (what the plugin's editor-change handler records).
+      if (calls === 0) Object.assign(plugin, { lastEditorChange: Date.now() });
+      const json = calls++ === 0
+        ? { topics: [{ topicId: '', newTitle: 'Research methods', sources: [path], reason: 'Useful topic', confidence: 'high' }] }
+        : { summary: { text: 'A cited summary', sources: [path] }, points: [], disagreements: [], relatedTopics: [], reason: 'Evidence', confidence: 'high' };
+      return { json, usage: { input: 20, output: 5 } };
+    }
+  });
+  const button = (text: string) => {
+    const control = Modal.current?.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === text);
+    assert.ok(control, `Wiki modal shows ${text}`);
+    return control;
+  };
+  const run = plugin.organize('wiki-compile', null);
+  await settleOnboardingWrites();
+  button('Send').click();
+  await settleOnboardingWrites();
+  // The topics are ready, but no dialog took the keyboard: a notice says so instead.
+  assert.equal(Modal.current as Modal | null, null, 'no dialog opens while the user is typing');
+  const notice = mock.Notice.last!;
+  assert.equal(notice.text, 'Wiki topics are ready to confirm. Click here to review them.');
+  assert.equal(notice.duration, 0, 'the notice stays until clicked');
+  assert.equal(calls, 1);
+  notice.noticeEl.click();
+  await settleOnboardingWrites();
+  assert.equal(notice.hidden, true);
+  const source = (Modal.current as Modal | null)?.contentEl.querySelector('input');
+  assert.ok(source, 'the click opens the topic dialog');
+  source.checked = true;
+  source.dispatchEvent(new Event('change'));
+  button('Continue to send preview').click();
+  await settleOnboardingWrites();
+  button('Send').click();
+  assert.equal((await run).state, 'proposal');
+  assert.equal(calls, 2);
+  dispose();
+});
+
+test('stopping a Wiki compile while its topics wait behind the notice hides the notice and sends nothing more', async () => {
+  const { app, plugin, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
+  await plugin.setAiKey('fixture-only');
+  const path = `${plugin.settings.resourcesFolder}/Research.md`;
+  const original = app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+  app.metadataCache.getFirstLinkpathDest = (link) => link === path.replace(/\.md$/u, '') ? original : null;
+  let calls = 0;
+  plugin.providerFactory = () => ({
+    id: 'anthropic', async generate() {
+      calls++;
+      Object.assign(plugin, { lastEditorChange: Date.now() });
+      return { json: { topics: [{ topicId: '', newTitle: 'Research methods', sources: [path], reason: 'Useful topic', confidence: 'high' }] }, usage: { input: 20, output: 5 } };
+    }
+  });
+  const controller = new AbortController();
+  const run = plugin.organize('wiki-compile', null, { signal: controller.signal });
+  await settleOnboardingWrites();
+  Modal.current!.contentEl.descendants().find((el) => el.tagName === 'BUTTON' && el.textContent === 'Send')!.click();
+  await settleOnboardingWrites();
+  const notice = mock.Notice.last!;
+  assert.equal(notice.hidden, false);
+  controller.abort();
+  assert.equal((await run).state, 'cancelled');
+  assert.equal(notice.hidden, true);
+  assert.equal(Modal.current, null);
+  assert.equal(calls, 1);
   dispose();
 });
 
@@ -631,19 +802,23 @@ test('AI settings show usage by provider, task and day and require confirmation 
   const empty: UsageTotals = { runs: 0, input: null, output: null, costUsd: null, unknownRuns: 0 };
   const totals: UsageTotals = { runs: 1, input: null, output: 135, costUsd: 0.00125, unknownRuns: 1 };
   let usage: UsageSummary = {
-    total: totals, byProvider: [{ key: 'deepseek', ...totals }], byTask: [{ key: 'para-file', ...totals }],
+    total: totals, byProvider: [{ key: 'deepseek', ...totals }], byKind: [{ key: 'chat', ...totals }, { key: 'manual', ...totals }], byTask: [{ key: 'para-file', ...totals }],
     byDay: [{ key: '2026-12-09', ...totals }], legacy: { ...empty, input: 42, output: 8, month: '2026-11' }
   };
   let clears = 0;
   plugin.engine.usageSummary = () => usage;
   plugin.engine.clearUsage = async () => {
     clears++;
-    usage = { total: empty, byProvider: [], byTask: [], byDay: [], legacy: null };
+    usage = { total: empty, byProvider: [], byKind: [], byTask: [], byDay: [], legacy: null };
   };
   navigate('AI');
   byText('DeepSeek');
   byText('Earlier monthly total · 2026-11 · 42 in, 8 out tokens');
   const chooser = byText('Group usage by').parentElement!.querySelector('select')!;
+  chooser.value = 'byKind';
+  await chooser.onchange?.();
+  byText('Conversations');
+  byText('Manual organizing');
   chooser.value = 'byTask';
   await chooser.onchange?.();
   byText('PARA filing');
@@ -1500,6 +1675,51 @@ test('an unactivated user can skip setup and capture without creating vault cont
   dispose();
 });
 
+test('the welcome guide activates this device in place instead of behind itself on the settings page (#128)', async () => {
+  const { access, plugin, navigate, dispose } = fixture();
+  access.change('not_started');
+  const codes: string[] = [];
+  access.activate = async (code: string) => { codes.push(code); access.change('active'); return { ok: true }; };
+  let settingsOpened = 0;
+  Object.assign(plugin, { openActivationSettings: () => { settingsOpened++; } });
+  navigate('Welcome guide');
+  const guide = Modal.current!;
+  const find = (label: string) => guide.contentEl.descendants().find((element) => element.textContent === label || element.getAttribute('aria-label') === label);
+  await find('Get started')!.onclick?.();
+  assert.equal(find('Activation and updates'), undefined, 'no button that only opens settings under the guide');
+  const code = find('Redemption code')!;
+  assert.equal(code.hidden, false);
+  assert.equal(find('Renew now')!.hidden, true);
+  const folders = guide.contentEl.descendants().filter((element) => element.tagName === 'INPUT' && element.getAttribute('type') === 'text' && element !== code);
+  assert.ok(folders.length > 0);
+  assert.ok(folders.every((input) => input.disabled || input.readOnly), 'folders stay locked until access');
+  const typed = folders[0]!.value;
+  code.value = 'TGRW-AAAA-BBBB-CCCC-DDDD';
+  await find('Activate this device')!.onclick?.();
+  assert.deepEqual(codes, ['TGRW-AAAA-BBBB-CCCC-DDDD']);
+  assert.equal(settingsOpened, 0);
+  assert.equal(Modal.current, guide, 'the guide stays open on the same step');
+  assert.equal(code.value, '');
+  assert.ok(find('This device is activated.'));
+  assert.equal(folders[0]!.value, typed);
+  assert.ok(folders.some((input) => !input.disabled && !input.readOnly), 'the step can be edited now');
+  guide.close();
+  // A device whose lease needs renewal renews it here.
+  access.change('needs_network');
+  let renewed = 0;
+  access.renew = async () => { renewed++; access.change('active'); return { ok: true }; };
+  navigate('Welcome guide');
+  const again = Modal.current!;
+  const findAgain = (label: string) => again.contentEl.descendants().find((element) => element.textContent === label || element.getAttribute('aria-label') === label);
+  await findAgain('Get started')!.onclick?.();
+  assert.equal(findAgain('Redemption code')!.hidden, true);
+  await findAgain('Renew now')!.onclick?.();
+  assert.equal(renewed, 1);
+  assert.ok(findAgain('Access refreshed.'));
+  again.close();
+  dispose();
+});
+
 test('finishing a dismissed guide leaves a newly opened guide alone', async () => {
   const { app, navigate, dispose } = fixture();
   let enter!: () => void;
@@ -1533,107 +1753,6 @@ test('the settings [hidden] rule is not overridden by the status display rule', 
   assert.match(styles, /\.tangrow-settings\s+\.tangrow-settings-status:not\(\[hidden\]\)\s*\{[^}]*\bdisplay:\s*inline-flex\b/);
 });
 
-test('the model selector preserves custom IDs and rolls back a failed preset save', async () => {
-  const { plugin, navigate, row, dispose } = fixture();
-  await plugin.updateAiSettings({ aiModel: 'claude-custom-2026' });
-  navigate('AI');
-  const model = row('aiModel');
-  const select = model.querySelector('select')!;
-  const custom = model.querySelector('input')!;
-  const customControls = custom.parentElement!;
-  assert.deepEqual([select.value, custom.value], ['__custom__', 'claude-custom-2026']);
-  assert.equal(customControls.hidden, false);
-  select.value = 'claude-sonnet-5-5';
-  plugin.saveFailures = 1;
-  await select.onchange?.();
-  assert.deepEqual([select.value, custom.value, plugin.settings.aiModel], ['__custom__', 'claude-custom-2026', 'claude-custom-2026']);
-  select.value = 'claude-sonnet-5-5';
-  await select.onchange?.();
-  assert.equal(plugin.settings.aiModel, 'claude-sonnet-5-5');
-  assert.equal(customControls.hidden, true);
-  select.value = '__custom__';
-  await select.onchange?.();
-  assert.equal(plugin.settings.aiModel, 'claude-sonnet-5-5');
-  assert.equal(customControls.hidden, false);
-  custom.value = 'claude-another-model';
-  // Unrelated activity refreshes every row; the ID being typed stays until it is saved.
-  (plugin as unknown as { notify(): void }).notify();
-  assert.deepEqual([select.value, custom.value, customControls.hidden], ['__custom__', 'claude-another-model', false]);
-  await model.querySelector('button')!.onclick?.();
-  assert.deepEqual([select.value, custom.value, plugin.settings.aiModel], ['__custom__', 'claude-another-model', 'claude-another-model']);
-  dispose();
-});
-
-test('compact AI connections retain service hints, searchable names and the test warning', async () => {
-  const { navigate, row, dispose } = fixture();
-  navigate('AI');
-  const readerOnly = (el: Element) => el.classes.has('tangrow-settings-sr-only');
-  for (const [id, name] of [['aiProvider', 'Model service'], ['aiConnectionTest', 'Test connection']] as const) {
-    assert.ok(searchSettings(name, 'en').some((item) => item.id === id));
-    assert.ok(row(id).descendants().some((el) => el.textContent === name && readerOnly(el)));
-  }
-  const select = row('aiProvider').querySelector('select')!;
-  assert.equal(select.getAttribute('aria-label'), 'API service');
-  assert.deepEqual(select.children.map((option) => option.value), PROVIDER_PRESET_IDS);
-  for (const id of PROVIDER_PRESET_IDS) {
-    const option = select.children.find((el) => el.value === id)!;
-    assert.equal(option.textContent, PROVIDER_PRESETS[id].label);
-    assert.equal(option.getAttribute('aria-description'), PROVIDER_PRESETS[id].hint);
-  }
-  const testRow = row('aiConnectionTest');
-  assert.equal(testRow.querySelector('button')!.textContent, 'Test connection');
-  assert.ok(testRow.descendants().some((el) => !readerOnly(el) && el.textContent.includes('quota. No note content is sent.')));
-  select.value = 'gemini';
-  await select.onchange?.();
-  const link = row('aiApiKey').querySelector('a')!;
-  assert.equal(link.getAttribute('href'), PROVIDER_PRESETS.gemini.keyUrl);
-  assert.ok(link.textContent.includes('Google AI Studio'));
-  dispose();
-});
-
-test('searching for the API service focuses the selector and keyboard changes keep focus on the new choice', async () => {
-  const { plugin, root, row, byText, dispose } = fixture();
-  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
-  plugin.detectAgent = detectFrom({ 'doubao-cli': { state: 'signed-out', version: '2.40.2', outdated: false } });
-  const search = root.descendants().find((el) => el.attributes.type === 'search')!;
-  search.value = plugin.t('API service');
-  await search.oninput?.();
-  byText('Model service').parentElement!.click();
-  const picker = () => row('aiProvider').querySelector('select')!;
-  const agent = () => row('aiProvider').descendants().find((el) => el.getAttribute('data-agent') === 'doubao-cli')!;
-  assert.equal(root.ownerDocument.activeElement, picker());
-  picker().value = 'deepseek';
-  await picker().onchange?.();
-  assert.equal(root.ownerDocument.activeElement, picker());
-  agent().focus();
-  await agent().onclick?.();
-  assert.equal(root.ownerDocument.activeElement, agent());
-  assert.equal(agent().getAttribute('aria-pressed'), 'true');
-  dispose();
-});
-
-test('choosing a model service redraws the address, model and key rows for that service', async () => {
-  const { plugin, navigate, row, dispose } = fixture();
-  navigate('AI');
-  const select = () => row('aiProvider').querySelector('select')!;
-  assert.equal(select().value, 'anthropic');
-  assert.ok(!row('aiCustomBaseUrl').querySelector('input'));
-  select().value = 'deepseek';
-  await select().onchange?.();
-  assert.equal(plugin.settings.aiProvider, 'deepseek');
-  assert.equal(plugin.settings.aiModel, 'claude-opus-5-5');
-  assert.equal(select().value, 'deepseek');
-  assert.equal(row('aiModel').querySelector('select')!.value, 'deepseek-v4-pro');
-  assert.equal(row('aiFastModels').querySelector('select')!.value, 'deepseek-flash');
-  assert.ok(!row('aiCustomBaseUrl').querySelector('input'));
-  select().value = 'custom';
-  await select().onchange?.();
-  assert.equal(plugin.settings.aiProvider, 'custom');
-  assert.ok(row('aiCustomBaseUrl').querySelector('input'));
-  assert.equal(row('aiModel').querySelector('select')!.value, '__custom__');
-  dispose();
-});
-
 function detectFrom(statuses: Partial<Record<AgentId, LocalAgentStatus>>): TangrowPlugin['detectAgent'] {
   return async (id) => statuses[id];
 }
@@ -1654,14 +1773,20 @@ test('first-use discovery only locates supported tools once and never overwrites
     async workspace() { processes++; throw new Error('Unexpected workspace'); },
     async run() { processes++; throw new Error('Unexpected process'); }
   });
+  // As on the mobile app: nothing is looked up.
+  Object.assign(plugin, { localAgents: false });
   plugin.discoverLocalAgents();
   assert.deepEqual(lookups, []);
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  let redraws = 0;
+  const stop = plugin.subscribe(() => { redraws++; });
   plugin.discoverLocalAgents();
   plugin.discoverLocalAgents();
   await settleOnboardingWrites();
   assert.deepEqual(lookups, plugin.localAgentIds);
   assert.ok(plugin.hasLocalAgent('workbuddy'));
+  assert.ok(redraws > 0, 'the picker and toolbar are redrawn once a tool is found');
+  stop();
   assert.deepEqual(await plugin.detectAgent('doubao-cli'), { state: 'missing' });
   resolveLate({ command: '/test/removed' });
   await settleOnboardingWrites();
@@ -1670,283 +1795,6 @@ test('first-use discovery only locates supported tools once and never overwrites
   assert.equal(plugin.saveCalls, 0);
   assert.equal(plugin.settings.aiConnection, 'api');
   assert.equal(plugin.settings.aiEnabled, false);
-  dispose();
-});
-
-test('rechecking promotes installations in preset order and ignores stale results without replacing form inputs', async () => {
-  const { plugin, navigate, row, byText, dispose } = fixture();
-  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
-  let finish!: (status: LocalAgentStatus) => void;
-  plugin.detectAgent = async (id) => id === 'codex' ? new Promise((resolve) => { finish = resolve; }) : { state: 'missing' };
-  navigate('AI');
-  const provider = row('aiProvider');
-  const cards = provider.descendants().find((el) => el.classes.has('tangrow-ai-services'))!;
-  const other = provider.querySelector('details')!;
-  const key = row('aiApiKey').querySelector('input')!;
-  key.value = 'unsaved';
-  await settleOnboardingWrites();
-  assert.equal(cards.hidden, true);
-  assert.equal(other.querySelector('summary')!.textContent, 'Checking local agents…');
-  const names = () => cards.children.map((el) => el.getAttribute('data-agent'));
-  let first!: (status: LocalAgentStatus) => void;
-  plugin.detectAgent = async (id) => {
-    if (id === 'claude-code') return new Promise((resolve) => { first = resolve; });
-    if (id === 'workbuddy') return { state: 'installed', source: 'desktop', outdated: false, version: '2.181.0' };
-    if (id === 'doubao-cli') return { state: 'outdated', version: '2.40.0' };
-    return { state: 'signed-out', version: '1.0.0', outdated: false };
-  };
-  await byText('Check again').onclick?.();
-  await settleOnboardingWrites();
-  assert.deepEqual(names(), ['codex', 'workbuddy', 'doubao-cli']);
-  first({ state: 'ready', method: '', version: '2.1.335', outdated: false });
-  finish({ state: 'missing' });
-  await settleOnboardingWrites();
-  assert.deepEqual(names(), plugin.localAgentIds);
-  assert.equal(other.hidden, true);
-  assert.equal(cards.children[1]?.children[1]?.dataset.state, 'signed-out');
-  plugin.detectAgent = async () => ({ state: 'missing' });
-  await byText('Check again').onclick?.();
-  await settleOnboardingWrites();
-  assert.equal(cards.hidden, true);
-  assert.equal(other.hidden, false);
-  assert.equal(other.querySelector('div')!.children.length, 4);
-  assert.equal(row('aiApiKey').querySelector('input')?.value, 'unsaved');
-  assert.equal(plugin.settings.aiConnection, 'api');
-  assert.equal(plugin.saveCalls, 0);
-  dispose();
-});
-
-test('the API dropdown restores a failed selection and can return to the previous service from a local agent', async () => {
-  const { plugin, navigate, row, dispose } = fixture();
-  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit, detectAgent: detectFrom({}) });
-  navigate('AI');
-  const select = () => row('aiProvider').querySelector('select')!;
-  const choose = async (id: string) => {
-    select().value = id;
-    await select().onchange?.();
-  };
-  plugin.saveFailures = 1;
-  await choose('deepseek');
-  assert.equal(plugin.settings.aiProvider, 'anthropic');
-  assert.equal(select().value, 'anthropic');
-  assert.equal(select().disabled, false);
-  await choose('deepseek');
-  await row('aiProvider').descendants().find((el) => el.getAttribute('data-agent') === 'codex')!.onclick?.();
-  assert.equal(plugin.settings.aiConnection, 'codex');
-  assert.equal(select().value, '');
-  await choose('deepseek');
-  assert.equal(select().value, 'deepseek');
-  assert.equal(plugin.settings.aiConnection, 'api');
-  assert.equal(plugin.settings.aiEnabled, false);
-  dispose();
-});
-
-test('local agents appear only where available, show their status, and hide the key row when chosen', async () => {
-  const plain = fixture();
-  plain.navigate('AI');
-  assert.ok(!plain.row('aiProvider').descendants().some((element) => element.getAttribute('data-agent')));
-  plain.dispose();
-  const { plugin, navigate, row, dispose } = fixture();
-  Object.assign(plugin, {
-    localAgents: true,
-    agentKit: localAgentKit,
-    detectAgent: detectFrom({
-      'claude-code': { state: 'ready', version: '2.1.335', outdated: false, method: 'claude.ai' },
-      codex: { state: 'missing' }, workbuddy: { state: 'installed', source: 'desktop', version: '2.181.0', outdated: false }
-    })
-  });
-  navigate('AI');
-  const agent = (id: string) => row('aiProvider').descendants().find((element) => element.getAttribute('data-agent') === id)!;
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  const cards = row('aiProvider').descendants().find((el) => el.classes.has('tangrow-ai-services'))!;
-  const other = row('aiProvider').querySelector('details')!;
-  assert.equal(other.open, false);
-  assert.deepEqual(cards.children.map((el) => el.getAttribute('data-agent')), ['claude-code', 'workbuddy']);
-  assert.deepEqual(other.querySelector('div')!.children.map((el) => el.getAttribute('data-agent')), ['codex', 'doubao-cli']);
-  assert.equal(other.querySelector('summary')!.textContent, 'Other local agents (2)');
-  assert.equal(agent('claude-code').children[1]!.textContent, 'Available · Claude subscription · v2.1.335');
-  assert.equal(agent('codex').children[1]!.textContent, 'Not installed');
-  assert.equal(agent('workbuddy').children[1]!.textContent, 'Desktop app detected');
-  assert.equal(agent('doubao-cli').children[1]!.textContent, 'Could not check');
-  for (const id of ['claude-code', 'codex', 'workbuddy', 'doubao-cli']) {
-    assert.ok(!agent(id).children[1]!.classes.has('tangrow-settings-sr-only'));
-  }
-  assert.equal(row('aiApiKey').hidden, false);
-  await agent('claude-code').onclick?.();
-  assert.equal(plugin.settings.aiConnection, 'claude-code');
-  assert.equal(agent('claude-code').getAttribute('aria-pressed'), 'true');
-  assert.equal(row('aiApiKey').hidden, true);
-  assert.equal(row('aiModel').querySelector('select')!.value, 'sonnet');
-  await agent('workbuddy').onclick?.();
-  assert.equal(plugin.settings.aiConnection, 'workbuddy');
-  assert.equal(agent('workbuddy').getAttribute('aria-pressed'), 'true');
-  assert.equal(row('aiApiKey').hidden, true);
-  assert.equal(row('aiModel').querySelector('select')!.value, '');
-  assert.equal(row('aiFastModels').querySelector('select')!.value, '');
-  const service = row('aiProvider').querySelector('select')!;
-  assert.equal(service.value, '');
-  assert.equal(service.children[0]!.disabled, true);
-  assert.deepEqual(service.children.slice(1).map((option) => option.value), PROVIDER_PRESET_IDS);
-  plugin.detectAgent = detectFrom({ workbuddy: { state: 'missing' } });
-  service.value = 'deepseek';
-  await service.onchange?.();
-  assert.deepEqual([plugin.settings.aiConnection, plugin.settings.aiProvider], ['api', 'deepseek']);
-  assert.equal(agent('workbuddy').children[1]!.textContent, 'Not detected');
-  assert.equal(row('aiApiKey').hidden, false);
-  dispose();
-});
-
-test('a single WorkBuddy choice guides setup and copies commands only on request', async () => {
-  for (const state of ['missing', 'outdated', 'cli', 'desktop', 'both'] as const) {
-    const { plugin, root, navigate, row, dispose } = fixture();
-    const copied: string[] = [];
-    const view = root.ownerDocument.defaultView;
-    root.ownerDocument.defaultView = { navigator: { clipboard: { async writeText(text) { copied.push(text); } } } };
-    Object.assign(plugin, {
-      localAgents: true, agentKit: localAgentKit,
-      detectAgent: detectFrom({
-        workbuddy: state === 'missing' ? { state } : {
-          state: 'installed', source: state === 'outdated' ? 'cli' : state, version: state === 'outdated' ? '2.190.0' : '2.191.0', outdated: state === 'outdated'
-        }
-      })
-    });
-    navigate('AI');
-    const agent = () => row('aiProvider').descendants().find((element) => element.getAttribute('data-agent') === 'workbuddy')!;
-    assert.equal(agent().children[0]?.textContent, 'WorkBuddy');
-    assert.ok(!row('aiProvider').descendants().some((el) => el.getAttribute('data-agent') === 'codebuddy'));
-    await agent().onclick?.();
-    await new Promise((resolve) => setImmediate(resolve));
-    const provider = row('aiProvider');
-    assert.equal(plugin.settings.aiConnection, 'workbuddy');
-    assert.equal(agent().getAttribute('aria-pressed'), 'true');
-    const install = state === 'missing' || state === 'desktop';
-    const labels = {
-      missing: 'Not detected', outdated: 'Update the CLI', cli: 'CLI detected · v2.191.0',
-      desktop: 'Desktop app detected', both: 'CLI v2.191.0 + desktop'
-    };
-    assert.equal(agent().children[1]?.textContent, labels[state]);
-    assert.ok(localAgentKit.translations[labels[state].replace('2.191.0', '{version}')]);
-    assert.equal(row('aiApiKey').hidden, true);
-    assert.equal(plugin.settings.aiEnabled, false);
-    assert.ok(provider.descendants().some((el) => el.textContent.includes(state === 'outdated' ? '2.191.0 or later' : install ? 'npm install' : 'Chinese Site')));
-    assert.equal(provider.querySelector('a')?.getAttribute('rel'), 'noopener noreferrer');
-    assert.equal(copied.length, 0);
-    if (state !== 'outdated') {
-      const copy = provider.descendants().find((el) => el.textContent === (install ? 'Copy install command' : 'Copy sign-in command'))!;
-      await copy.onclick?.();
-      assert.deepEqual(copied, [install ? 'npm install -g @tencent-ai/codebuddy-code' : 'codebuddy']);
-    }
-    if (install || state === 'outdated') {
-      plugin.detectAgent = detectFrom({ workbuddy: { state: 'installed', source: 'cli', version: '2.191.0', outdated: false } });
-      await provider.descendants().find((el) => el.textContent === 'Check again')!.onclick?.();
-      await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(agent().children[1]?.textContent, 'CLI detected · v2.191.0');
-      assert.equal(plugin.settings.aiConnection, 'workbuddy');
-    }
-    assert.equal(harness.workBuddyRoute(plugin.app), 'desktop');
-    const enable = row('aiProvider').descendants().find((el) => el.textContent === 'Use CLI for automatic replies')!;
-    await enable.onclick?.();
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(harness.workBuddyRoute(plugin.app), 'cli');
-    assert.equal(plugin.settings.aiEnabled, false);
-    assert.equal(plugin.settings.aiConnection, 'workbuddy');
-    const stopLabel = state === 'both' ? 'Use desktop app' : 'Stop using the CLI';
-    await row('aiProvider').descendants().find((el) => el.textContent === stopLabel)!.onclick?.();
-    assert.equal(harness.workBuddyRoute(plugin.app), 'desktop');
-    root.ownerDocument.defaultView = view;
-    dispose();
-  }
-});
-
-test('a broken desktop runtime leaves the CLI available only by explicit choice', async () => {
-  const { plugin, navigate, row, dispose } = fixture();
-  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
-  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
-  plugin.detectAgent = detectFrom({
-    workbuddy: { state: 'installed', source: 'cli', unavailable: 'desktop', version: '2.191.0', outdated: false }
-  });
-  navigate('AI');
-  await new Promise((resolve) => setImmediate(resolve));
-  const labels = () => row('aiProvider').descendants();
-  assert.ok(labels().some((el) => el.textContent.includes('selected desktop app is unavailable')));
-  assert.ok(labels().some((el) => el.textContent === 'CLI v2.191.0 · Update desktop app'));
-  assert.equal(harness.workBuddyRoute(plugin.app), 'desktop');
-  await labels().find((el) => el.textContent === 'Use CLI for automatic replies')!.onclick?.();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(harness.workBuddyRoute(plugin.app), 'cli');
-  assert.ok(labels().some((el) => el.textContent === 'Check again'));
-  assert.ok(!labels().some((el) => el.textContent === 'Use desktop app'));
-  await labels().find((el) => el.textContent === 'Stop using the CLI')!.onclick?.();
-  assert.equal(harness.workBuddyRoute(plugin.app), 'desktop');
-  dispose();
-});
-
-test('WorkBuddy tests the CLI once and reports login without a handoff when the app is absent', async () => {
-  const { plugin, navigate, byText, dispose } = fixture();
-  const prompts: string[] = [];
-  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
-  plugin.agentHostFactory = () => ({
-    async locate(agent, route) {
-      if (agent !== 'workbuddy') return null;
-      assert.ok(route === undefined || route === 'cli');
-      return { command: '/test/codebuddy', workBuddy: 'cli' };
-    },
-    workspace: async () => ({ path: '/tmp/test', write: async (name) => name, dispose: async () => undefined }),
-    async run({ args, input }) {
-      if (args[0] === '--version') return { code: 0, stdout: '2.191.0', stderr: '' };
-      assert.ok(!args.includes('--model'));
-      prompts.push(JSON.parse(input).input);
-      if (prompts.length === 1) return { code: 0, stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, structured_output: { ok: true } }), stderr: '' };
-      return { code: 0, stdout: '', stderr: 'Authentication required. Use /login.' };
-    }
-  });
-  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
-  navigate('AI');
-  await new Promise((resolve) => setImmediate(resolve));
-  await byText('Use CLI for automatic replies').onclick?.();
-  assert.deepEqual((await plugin.testAiConnection()).models, ['']);
-  assert.deepEqual(prompts, ['Connection check.']);
-  assert.equal(plugin.settings.aiEnabled, false);
-  await plugin.updateAiSettings({ aiEnabled: true });
-  await assert.rejects(plugin.suggestCapture('Take a walk'), { code: 'auth', message: /codebuddy.*Chinese Site/ });
-  assert.equal(prompts.length, 2);
-  assert.equal(plugin.aiAgent(), 'workbuddy');
-  assert.equal(Modal.current, null);
-  dispose();
-});
-
-test('WorkBuddy detection is independent of other agents and the default connection check sends only a fixed prompt', async () => {
-  const { plugin, navigate, row, dispose } = fixture();
-  const prompts: string[] = [];
-  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
-  plugin.agentHostFactory = () => ({
-    async locate(agent) {
-      if (agent === 'claude-code') throw new Error('Cannot inspect this installation.');
-      return agent === 'workbuddy' ? { command: '/Applications/WorkBuddy.app/Contents/MacOS/Electron' } : null;
-    },
-    workspace: async () => ({ path: '/tmp/test', write: async (name) => name, dispose: async () => undefined }),
-    async run({ args, input, setEnv }) {
-      if (args[0] === '--version') return { code: 0, stdout: '2.181.0', stderr: '' };
-      assert.equal(args.includes('--model'), false);
-      assert.equal(setEnv?.CODEBUDDY_CODE_MAX_OUTPUT_TOKENS, '1024');
-      prompts.push(input);
-      return { code: 0, stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, structured_output: { ok: true } }), stderr: '' };
-    }
-  });
-  assert.equal(await plugin.detectAgent('claude-code'), undefined);
-  assert.deepEqual(await plugin.detectAgent('codex'), { state: 'missing' });
-  assert.deepEqual(await plugin.detectAgent('workbuddy'), { state: 'installed', source: 'desktop', version: '2.181.0', outdated: false });
-  assert.deepEqual(await plugin.detectAgent('doubao-cli'), { state: 'missing' });
-  navigate('AI');
-  const choice = row('aiProvider').descendants().find((element) => element.getAttribute('data-agent') === 'workbuddy')!;
-  await choice.onclick?.();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(prompts, []);
-  assert.ok(row('aiProvider').descendants().some((item) => item.textContent.includes('WorkBuddy (China edition)')));
-  await row('aiConnectionTest').querySelector('button')!.onclick?.();
-  assert.deepEqual(prompts.map((prompt) => JSON.parse(prompt)), [{ input: 'Connection check.' }]);
-  assert.equal(plugin.settings.aiEnabled, false);
-  assert.ok(row('aiConnectionTest').descendants().some((element) => element.textContent.includes('Connected · default model')));
   dispose();
 });
 
@@ -1986,107 +1834,563 @@ function configureDoubaoCli(plugin: TangrowPlugin) {
   return state;
 }
 
-test('Doubao CLI updates its status even if another check is still waiting', async () => {
-  const { plugin, navigate, row, dispose } = fixture();
-  const state = configureDoubaoCli(plugin);
-  const detect = plugin.detectAgent.bind(plugin);
-  let cancelled = false;
-  plugin.detectAgent = (id, signal) => id !== 'workbuddy' ? detect(id, signal) : new Promise((resolve) => {
-    signal?.addEventListener('abort', () => { cancelled = true; resolve(undefined); }, { once: true });
+/** The connection list of AI settings (docs/AI-WORKSPACE.md 4.7), read the way a user sees it. */
+function connections(root: Element) {
+  const all = () => root.descendants();
+  const rows = () => all().filter((el) => el.classes.has('tangrow-ai-conn'));
+  const rowOf = (id: string) => rows().find((el) => el.getAttribute('data-id') === id);
+  const head = (id: string) => rowOf(id)!.children[0]!;
+  return {
+    ids: () => rows().map((el) => el.getAttribute('data-id')),
+    rowOf,
+    state: (id: string) => head(id).descendants().find((el) => el.classes.has('tangrow-ai-conn-state'))?.children[1]?.textContent ?? null,
+    isDefault: (id: string) => head(id).descendants().some((el) => el.classes.has('tangrow-ai-conn-badge')),
+    headText: (id: string) => head(id).descendants().map((el) => el.textContent).join(' '),
+    async expand(id: string) { await head(id).onclick?.(); },
+    inRow: (id: string, text: string) => rowOf(id)!.descendants().find((el) => el.textContent === text),
+    find: (text: string) => all().find((el) => el.textContent === text)
+  };
+}
+
+test('the connection list shows saved services and found tools in four states, and first use sets a default in one click', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  Object.assign(plugin, {
+    localAgents: true, agentKit: localAgentKit,
+    detectAgent: detectFrom({
+      // A tool that works but recommends an update stays usable.
+      'claude-code': { state: 'ready', version: '2.1.335', outdated: true, method: 'claude.ai' },
+      codex: { state: 'missing' }, workbuddy: { state: 'installed', source: 'desktop', version: '5.13.1', outdated: false },
+      'doubao-cli': { state: 'signed-out', version: '2.40.2', outdated: false }
+    })
   });
+  // detectFrom stands in for the check; the list reads the result the plugin keeps.
+  const detect = plugin.detectAgent;
+  plugin.detectAgent = async (id, signal) => {
+    const status = await detect.call(plugin, id, signal);
+    if (status) (plugin as unknown as { agentStatuses: Map<AgentId, LocalAgentStatus> }).agentStatuses.set(id, status);
+    (plugin as unknown as { notify(): void }).notify();
+    return status;
+  };
+  await plugin.setAiKey('sk-deepseek', 'deepseek');
   navigate('AI');
   await settleOnboardingWrites();
-  const card = (id: AgentId) => row('aiProvider').descendants().find((el) => el.getAttribute('data-agent') === id);
-  assert.equal(card('workbuddy')?.children[1]?.textContent, 'Checking…');
-  assert.match(card('doubao-cli')!.children[1]!.textContent, /Available.*2\.40\.2/u);
-  assert.deepEqual(state.prompts, []);
-  dispose();
-  assert.equal(cancelled, true);
-});
-
-test('Doubao CLI stays selectable before installation and after removal without switching services', async () => {
-  const { plugin, navigate, row, dispose } = fixture();
-  const state = configureDoubaoCli(plugin);
-  state.installed = false;
-  plugin.app.saveLocalStorage('tangrow:workbuddy-route:v1', 'cli');
-  navigate('AI');
-  const service = () => {
-    const choices = row('aiProvider').descendants().filter((item) => item.getAttribute('data-agent') === 'doubao-cli');
-    assert.equal(choices.length, 1);
-    return choices[0]!;
-  };
-  const initial = service();
-  assert.equal(initial.children[0]?.textContent, 'Doubao CLI');
-  assert.equal(initial.children[1]?.textContent, 'Checking…');
-  await settleOnboardingWrites();
-  assert.ok(service() === initial);
-  assert.equal(initial.children[1]?.textContent, 'Not installed');
-  assert.equal(initial.getAttribute('aria-pressed'), 'false');
-  const other = row('aiProvider').querySelector('details')!;
-  assert.equal(other.open, false);
-  assert.equal(other.querySelector('summary')!.textContent, 'No local agents detected · 4 options');
-  assert.ok(other.descendants().includes(initial));
-  assert.ok(row('aiProvider').descendants().find((el) => el.classes.has('tangrow-ai-services'))!.hidden);
-  other.open = true;
-  assert.equal(initial.disabled, false);
-  assert.equal(plugin.settings.aiConnection, 'api');
-  await initial.onclick?.();
-  await settleOnboardingWrites();
-  assert.equal(plugin.settings.aiConnection, 'doubao-cli');
-  assert.equal(service().getAttribute('aria-pressed'), 'true');
-  assert.ok(service().parentElement!.classes.has('tangrow-ai-services'));
-  assert.equal(service().children[1]?.textContent, 'Not installed');
-  assert.equal(row('aiApiKey').hidden, true);
-  await assert.rejects(plugin.testAiConnection(), { code: 'agent-missing' });
-  const recheck = async () => {
-    await row('aiProvider').descendants().find((item) => item.textContent === 'Check again')!.onclick?.();
-    await settleOnboardingWrites();
-  };
-  state.installed = true;
-  state.signedIn = false;
-  await recheck();
-  assert.equal(service().children[1]?.textContent, 'Not signed in');
-  assert.ok(row('aiProvider').descendants().some((el) => el.textContent.includes('doubao login')));
-  await assert.rejects(plugin.testAiConnection(), { code: 'auth' });
-  state.signedIn = true;
-  await recheck();
-  assert.match(service().children[1]!.textContent, /Available.*2\.40\.2/u);
-  assert.ok(row('aiProvider').descendants().some((el) => el.textContent.includes('cannot enforce an output token limit')));
-  state.installed = false;
-  await recheck();
-  assert.equal(service().children[1]?.textContent, 'Not installed');
-  assert.equal(service().getAttribute('aria-pressed'), 'true');
-  assert.equal(plugin.settings.aiConnection, 'doubao-cli');
-  assert.ok(row('aiProvider').descendants().some((el) => el.textContent.includes('Doubao CLI is not installed')));
-  await assert.rejects(plugin.testAiConnection(), { code: 'agent-missing' });
-  assert.deepEqual(state.prompts, []);
+  const list = connections(root);
+  // No default yet: each tool ready to use carries "Use" in its own row; the list is not shown twice.
+  assert.ok(list.find('Choose a default connection to start using AI: use a tool found on this device, or'));
+  const use = root.descendants().filter((el) => el.getAttribute('data-focus')?.startsWith('use:')).map((el) => el.getAttribute('data-focus'));
+  assert.deepEqual(use, ['use:claude-code', 'use:workbuddy'], 'tools ready to use');
+  assert.ok(list.rowOf('claude-code')!.descendants().some((el) => el.getAttribute('data-focus') === 'use:claude-code'), '"Use" sits in the row');
+  assert.equal(root.descendants().filter((el) => el.getAttribute('data-id') === 'claude-code').length, 1, 'each connection appears once');
+  // Doubao needs sign-in: it can be opened for its step before anything is set as default.
+  assert.deepEqual(list.ids(), ['claude-code', 'workbuddy', 'doubao-cli', 'deepseek']);
+  // A ready tool can be set up and tested with AI still off.
+  await list.expand('claude-code');
+  assert.ok(list.inRow('claude-code', 'Test connection'));
   assert.equal(plugin.settings.aiEnabled, false);
-  assert.equal(Modal.current, null);
-  assert.equal(harness.workBuddyRoute(plugin.app), 'cli');
+  await list.expand('claude-code');
+  await list.expand('doubao-cli');
+  assert.ok(list.rowOf('doubao-cli')!.descendants().some((el) => el.textContent.includes('doubao login')));
+  await list.inRow('doubao-cli', 'Set as default')?.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(plugin.settings.aiConnection, 'api', 'a tool that needs sign-in is not made the default');
+  const aiToggle = () => root.descendants().find((el) => el.tagName === 'INPUT' && el.getAttribute('type') === 'checkbox' && el.getAttribute('aria-label') === 'AI features')!;
+  assert.equal(aiToggle().checked, false);
+  await root.descendants().find((el) => el.getAttribute('data-focus') === 'use:workbuddy')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(plugin.settings.aiConnection, 'workbuddy');
+  assert.equal(aiToggle().checked, true, 'the AI features switch shows that "Use" turned AI on');
+  await plugin.setDefaultConnection('doubao-cli');
+  assert.equal(plugin.settings.aiEnabled, true);
+  assert.deepEqual(list.ids(), ['claude-code', 'workbuddy', 'doubao-cli', 'deepseek'], 'Codex is not installed, so it is only in "Add connection"');
+  assert.deepEqual(['claude-code', 'workbuddy', 'doubao-cli', 'deepseek'].map(list.state), ['Available', 'Available', 'Needs sign-in', 'Available']);
+  assert.deepEqual(['claude-code', 'workbuddy', 'doubao-cli', 'deepseek'].map(list.isDefault), [false, false, true, false]);
+  // No version numbers, desktop or CLI wording in the list itself.
+  for (const id of list.ids()) assert.doesNotMatch(list.headText(id!), /\d+\.\d+|desktop|CLI v/iu);
+  // The model picker reads the same list.
+  assert.deepEqual(plugin.chatConnections().map((entry) => [entry.id, entry.state, entry.isDefault]),
+    [['claude-code', 'ready', false], ['workbuddy', 'ready', false], ['doubao-cli', 'sign-in', true], ['deepseek', 'ready', false]]);
+  // A new conversation keeps the default that needs sign-in (the picker marks it) instead of moving to another
+  // service, such as the paid API, unasked; the send path resolves a missing choice the same way.
+  assert.equal(plugin.resolveChatChoice(null, null)?.connection, 'doubao-cli');
+  assert.equal(plugin.chatServiceLabel(null), plugin.chatServiceLabel(plugin.resolveChatChoice(null, null)));
   dispose();
 });
 
-test('Doubao CLI tests only the fixed sample and uses configured models for each tier', async () => {
-  const { plugin, app, navigate, row, dispose } = fixture();
+test('an expanded API service saves its key, edits both organizing models, tests, becomes the default and can be removed', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  const tested: string[] = [];
+  plugin.providerFactory = (config) => ({ id: 'openai-compatible', generate: async () => {
+    tested.push('preset' in config ? `${config.preset}/${config.model}` : config.agent);
+    return { json: { ok: true }, usage: { input: 1, output: 1 } };
+  } });
+  navigate('AI');
+  const list = connections(root);
+  assert.deepEqual(list.ids(), []);
+  await list.find('Add an API service')!.onclick?.();
+  const sheet = root.descendants().find((el) => el.classes.has('tangrow-ai-conn-sheet'))!;
+  assert.deepEqual(sheet.descendants().filter((el) => el.getAttribute('data-focus')?.startsWith('add:')).map((el) => el.getAttribute('data-focus')!.slice(4)), PROVIDER_PRESET_IDS);
+  await sheet.descendants().find((el) => el.getAttribute('data-focus') === 'add:gemini')!.onclick?.();
+  assert.deepEqual(list.ids(), ['gemini'], 'a service being added is shown before its key is saved');
+  const key = list.rowOf('gemini')!.descendants().find((el) => el.getAttribute('data-focus') === 'key:gemini')!;
+  assert.equal(root.ownerDocument.activeElement, key);
+  const link = list.rowOf('gemini')!.querySelector('a')!;
+  assert.equal(link.getAttribute('href'), PROVIDER_PRESETS.gemini.keyUrl);
+  assert.ok(link.textContent.includes('Google AI Studio'));
+  key.value = 'sk-gemini';
+  await list.inRow('gemini', 'Save')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(plugin.hasAiKey('gemini'), true);
+  assert.equal(list.state('gemini'), 'Available');
+  assert.equal(list.isDefault('gemini'), false, 'saving a key does not change the default');
+  assert.equal(list.rowOf('gemini')!.children[0]!.getAttribute('aria-expanded'), 'true', 'it stays open to choose models');
+  const selects = list.rowOf('gemini')!.descendants().filter((el) => el.tagName === 'SELECT');
+  assert.deepEqual(selects.map((el) => el.getAttribute('aria-label')), ['Fast model for Google Gemini', 'Strong model for Google Gemini']);
+  // A failed save shows the saved model again.
+  plugin.saveFailures = 1;
+  selects[0]!.value = '__custom__';
+  await selects[0]!.onchange?.();
+  const fastCustom = list.rowOf('gemini')!.descendants().find((el) => el.getAttribute('data-focus') === 'model:gemini:fast')!;
+  fastCustom.value = 'gemini-fail';
+  fastCustom.dispatchEvent(new Event('input'));
+  await fastCustom.parentElement!.descendants().find((el) => el.textContent === 'Save model')!.onclick?.();
+  assert.equal(plugin.connectionModel('gemini', 'fast'), 'gemini-3.8-flash');
+  assert.deepEqual([selects[0]!.value, fastCustom.value], ['__custom__', 'gemini-fail'], 'the typed ID stays for a retry');
+  selects[0]!.value = 'gemini-3.8-flash';
+  await selects[0]!.onchange?.();
+  // A custom ID being typed survives an unrelated refresh.
+  selects[1]!.value = '__custom__';
+  await selects[1]!.onchange?.();
+  const custom = list.rowOf('gemini')!.descendants().filter((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === 'Custom model ID')[1]!;
+  custom.value = 'gemini-next';
+  custom.dispatchEvent(new Event('input'));
+  custom.focus();
+  (plugin as unknown as { notify(): void }).notify();
+  assert.equal(custom.value, 'gemini-next');
+  // A redraw for something else (another connection opened) keeps it too.
+  root.ownerDocument.activeElement = null;
+  await list.find('Add connection')!.parentElement!.onclick?.();
+  await root.descendants().find((el) => el.getAttribute('data-focus') === 'sheet-close')!.onclick?.();
+  assert.equal(list.rowOf('gemini')!.descendants().find((el) => el.getAttribute('data-focus') === 'model:gemini:strong')!.value, 'gemini-next');
+  await list.rowOf('gemini')!.descendants().find((el) => el.getAttribute('data-focus') === 'model:gemini:strong')!.parentElement!.descendants().find((el) => el.textContent === 'Save model')!.onclick?.();
+  assert.equal(plugin.connectionModel('gemini', 'strong'), 'gemini-next');
+  assert.equal(plugin.settings.aiProvider, 'anthropic', 'models of another connection change without switching the default');
+  root.ownerDocument.activeElement = null;
+  (plugin as unknown as { notify(): void }).notify();
+  await list.inRow('gemini', 'Test connection')!.onclick?.();
+  assert.deepEqual(tested, ['gemini/gemini-3.8-flash', 'gemini/gemini-next']);
+  assert.ok(list.rowOf('gemini')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));
+  await list.inRow('gemini', 'Set as default')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.deepEqual([plugin.settings.aiConnection, plugin.settings.aiProvider], ['api', 'gemini']);
+  assert.equal(list.isDefault('gemini'), true);
+  await list.inRow('gemini', 'Remove')!.onclick?.();
+  assert.equal(plugin.hasAiKey('gemini'), true, 'the first click asks again');
+  await list.inRow('gemini', 'Clear the key?')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(plugin.hasAiKey('gemini'), false);
+  assert.equal(mock.notices.at(-1), 'API key removed.', 'without a keychain the plaintext key is deleted from plugin data');
+  assert.deepEqual(list.ids(), []);
+  dispose();
+});
+
+test('Add connection lists the tools not found with install guides, and checking again moves a newly found tool into the list', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  let statuses: Partial<Record<AgentId, LocalAgentStatus>> = { codex: { state: 'missing' }, 'claude-code': { state: 'missing' }, workbuddy: { state: 'missing' }, 'doubao-cli': { state: 'missing' } };
+  const checks: AgentId[] = [];
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.detectAgent = async (id) => {
+    checks.push(id);
+    const status = statuses[id];
+    if (status) (plugin as unknown as { agentStatuses: Map<AgentId, LocalAgentStatus> }).agentStatuses.set(id, status);
+    (plugin as unknown as { notify(): void }).notify();
+    return status;
+  };
+  navigate('AI');
+  await settleOnboardingWrites();
+  assert.deepEqual(checks, plugin.localAgentIds, 'opening settings checks every tool once');
+  const list = connections(root);
+  await list.find('Add an API service')!.onclick?.();
+  const sheet = () => root.descendants().find((el) => el.classes.has('tangrow-ai-conn-sheet'))!;
+  const guides = sheet().descendants().filter((el) => el.tagName === 'A').map((el) => el.getAttribute('href'));
+  assert.deepEqual(guides, ['https://code.claude.com/docs/en/setup', 'https://github.com/openai/codex', 'https://www.workbuddy.cn/docs/cli/quickstart', 'https://www.npmjs.com/package/@bytedance/doubao-cli'],
+    'every tool not found has a way to install it, Doubao CLI included');
+  assert.equal(sheet().descendants().filter((el) => el.textContent === 'Not found').length, 4);
+  statuses = { ...statuses, codex: { state: 'signed-out', version: '0.177.1', outdated: false } };
+  await sheet().descendants().find((el) => el.textContent === 'Check local tools again')!.onclick?.();
+  await settleOnboardingWrites();
+  // Codex is found but needs sign-in: it joins the list, where its step is shown.
+  assert.ok(list.ids().includes('codex'));
+  assert.equal(list.state('codex'), 'Needs sign-in');
+  assert.ok(sheet().descendants().some((el) => el.textContent === 'In the list'));
+  assert.equal(plugin.saveCalls, 0, 'checking never changes settings');
+  dispose();
+});
+
+test('a local tool shows only the step to take, with its command to copy; WorkBuddy shows its run mode only when both are installed', async () => {
+  for (const source of ['desktop', 'cli', 'both'] as const) {
+    const { plugin, root, navigate, dispose } = fixture();
+    const copied: string[] = [];
+    const view = root.ownerDocument.defaultView;
+    root.ownerDocument.defaultView = { navigator: { clipboard: { async writeText(text) { copied.push(text); } } } };
+    Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+    const statuses: Partial<Record<AgentId, LocalAgentStatus>> = {
+      'doubao-cli': { state: 'signed-out', version: '2.40.2', outdated: false },
+      workbuddy: { state: 'installed', source, version: '2.191.0', outdated: false }
+    };
+    plugin.detectAgent = async (id) => {
+      const status = statuses[id] ?? { state: 'missing' };
+      (plugin as unknown as { agentStatuses: Map<AgentId, LocalAgentStatus> }).agentStatuses.set(id, status);
+      (plugin as unknown as { notify(): void }).notify();
+      return status;
+    };
+    await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+    navigate('AI');
+    await settleOnboardingWrites();
+    const list = connections(root);
+    await list.expand('doubao-cli');
+    const doubao = list.rowOf('doubao-cli')!;
+    assert.ok(doubao.descendants().some((el) => el.textContent.includes('doubao login')));
+    assert.equal(list.inRow('doubao-cli', 'Test connection')!.disabled, true, 'a tool that needs sign-in cannot be tested yet');
+    await list.inRow('doubao-cli', 'Copy command')!.onclick?.();
+    assert.deepEqual(copied, ['doubao login']);
+    // Details stay folded in one "Notes" line.
+    assert.equal(doubao.querySelector('details')!.open, false);
+    await list.expand('workbuddy');
+    const workbuddy = list.rowOf('workbuddy')!;
+    assert.equal(workbuddy.descendants().some((el) => el.classes.has('tangrow-ai-conn-callout')), source === 'cli', 'only the missing desktop app needs a step');
+    const mode = workbuddy.descendants().find((el) => el.getAttribute('aria-label') === 'Run mode');
+    // The switch shows when both are installed, or when the chosen one (the desktop app) is not there.
+    assert.equal(!!mode, source !== 'desktop');
+    assert.equal(list.state('workbuddy'), source === 'cli' ? 'Not found' : 'Available');
+    assert.equal(plugin.workBuddyRoute(), 'desktop', 'a check never moves WorkBuddy to the other sign-in');
+    if (mode) {
+      await mode.descendants().find((el) => el.textContent === 'Standalone CLI')!.onclick?.();
+      assert.equal(harness.workBuddyRoute(plugin.app), 'cli');
+      // With both installed the switch stays; with only the CLI it goes once the CLI is chosen.
+      const shown = connections(root).rowOf('workbuddy')!.descendants().find((el) => el.textContent === 'Standalone CLI');
+      assert.equal(shown?.getAttribute('aria-pressed') ?? null, source === 'both' ? 'true' : null);
+      assert.equal(connections(root).state('workbuddy'), 'Available');
+    }
+    root.ownerDocument.defaultView = view;
+    dispose();
+  }
+});
+
+test('before any default, a WorkBuddy with only the CLI installed can be opened and switched to the CLI', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.detectAgent = async (id) => {
+    const status: LocalAgentStatus = id === 'workbuddy' ? { state: 'installed', source: 'cli', version: '2.191.0', outdated: false } : { state: 'missing' };
+    (plugin as unknown as { agentStatuses: Map<AgentId, LocalAgentStatus> }).agentStatuses.set(id, status);
+    (plugin as unknown as { notify(): void }).notify();
+    return status;
+  };
+  navigate('AI');
+  await settleOnboardingWrites();
+  const list = connections(root);
+  assert.deepEqual(list.ids(), ['workbuddy']);
+  assert.equal(list.state('workbuddy'), 'Not found');
+  await list.expand('workbuddy');
+  const mode = list.rowOf('workbuddy')!.descendants().find((el) => el.getAttribute('aria-label') === 'Run mode')!;
+  await mode.descendants().find((el) => el.textContent === 'Standalone CLI')!.onclick?.();
+  assert.ok(root.descendants().some((el) => el.getAttribute('data-focus') === 'use:workbuddy'), 'now it can be used');
+  dispose();
+});
+
+test('saving the address of a custom service keeps a key typed but not saved, and the other way round', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  navigate('AI');
+  const list = connections(root);
+  await list.find('Add an API service')!.onclick?.();
+  await root.descendants().find((el) => el.getAttribute('data-focus') === 'add:custom')!.onclick?.();
+  const field = (focus: string) => list.rowOf('custom')!.descendants().find((el) => el.getAttribute('data-focus') === focus)!;
+  const type = (focus: string, value: string) => { const input = field(focus); input.value = value; input.dispatchEvent(new Event('input')); };
+  type('key:custom', 'sk-custom');
+  type('address', 'https://models.example.com/v1');
+  await list.inRow('custom', 'Save address')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(plugin.settings.aiCustomBaseUrl, 'https://models.example.com/v1');
+  assert.equal(field('key:custom').value, 'sk-custom');
+  type('address', 'https://other.example.com/v1');
+  await list.inRow('custom', 'Save')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(plugin.hasAiKey('custom'), true);
+  assert.equal(field('address').value, 'https://other.example.com/v1');
+  // With a key and an address but no model it is not usable yet.
+  assert.equal(list.state('custom'), 'Not found');
+  assert.equal(plugin.connectionList().find((entry) => entry.id === 'custom')?.state, 'unknown');
+  // A fast model is enough for conversations; organizing (the default) also needs the strong one.
+  await plugin.setConnectionModel('custom', 'fast', 'my-fast');
+  await settleOnboardingWrites();
+  assert.equal(plugin.connectionList().find((entry) => entry.id === 'custom')?.state, 'ready');
+  assert.equal(list.inRow('custom', 'Set as default')!.disabled, true);
+  const sent: string[] = [];
+  plugin.providerFactory = (config) => ({ id: 'openai-compatible', generate: async () => { sent.push('model' in config ? config.model : ''); return { json: { ok: true }, usage: { input: 1, output: 1 } }; } });
+  assert.deepEqual((await plugin.testAiConnection(undefined, 'custom')).models, ['my-fast'], 'only the model it has is tested');
+  assert.deepEqual(sent, ['my-fast']);
+  // Saved earlier as the default, it keeps working for a new conversation with the model it has.
+  const before = { ...plugin.settings };
+  Object.assign(plugin.settings, { aiProvider: 'custom', aiConnection: 'api', aiEnabled: true });
+  assert.deepEqual(plugin.resolveChatChoice(null, null), { connection: 'custom', model: 'my-fast', effort: null });
+  // As the default it also organizes, so its test does not pass without the strong model.
+  await assert.rejects(plugin.testAiConnection(undefined, 'custom'), /Choose a model/u);
+  Object.assign(plugin.settings, { aiProvider: before.aiProvider, aiConnection: before.aiConnection, aiEnabled: before.aiEnabled });
+  await plugin.setConnectionModel('custom', 'strong', 'my-model');
+  await settleOnboardingWrites();
+  assert.equal(list.inRow('custom', 'Set as default')!.disabled, false);
+  dispose();
+});
+
+test('without a default connection a new conversation is not given a service the user did not choose, even one with a key', async () => {
+  const { plugin, dispose } = fixture();
+  // The default API service (Anthropic) has no key; Kimi has one but was never chosen.
+  await plugin.setAiKey('sk-kimi', 'kimi');
+  Object.assign(plugin.settings, { aiConnection: 'api', aiProvider: 'anthropic', aiEnabled: true });
+  assert.equal(plugin.defaultConnection(), null);
+  assert.ok(plugin.chatConnections().some((entry) => entry.id === 'kimi' && (entry.state ?? 'ready') === 'ready'));
+  assert.equal(plugin.resolveChatChoice(null, null), null, 'nothing is picked: the toolbar points to AI settings');
+  assert.equal(plugin.chatServiceLabel(null), null, 'and nothing would be sent');
+  // A conversation that already uses Kimi keeps it.
+  const kimi = { connection: 'kimi', model: 'kimi-k3.1-pro', effort: null };
+  assert.deepEqual(plugin.resolveChatChoice(null, kimi), kimi);
+  assert.deepEqual(plugin.resolveChatChoice(kimi, null), kimi);
+  dispose();
+});
+
+test('a WorkBuddy run mode whose installation is gone can always be changed back, and its step says only that', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.detectAgent = async (id) => {
+    const status: LocalAgentStatus = id === 'workbuddy' ? { state: 'installed', source: 'desktop', version: '5.13.1', outdated: false } : { state: 'missing' };
+    (plugin as unknown as { agentStatuses: Map<AgentId, LocalAgentStatus> }).agentStatuses.set(id, status);
+    (plugin as unknown as { notify(): void }).notify();
+    return status;
+  };
+  plugin.app.saveLocalStorage('tangrow:workbuddy-route:v1', 'cli');
+  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  navigate('AI');
+  await settleOnboardingWrites();
+  const list = connections(root);
+  assert.equal(list.state('workbuddy'), 'Not found');
+  await list.expand('workbuddy');
+  const row = () => list.rowOf('workbuddy')!;
+  const step = row().descendants().find((el) => el.classes.has('tangrow-ai-conn-callout'))!;
+  assert.ok(step.descendants().some((el) => el.textContent.startsWith('The standalone CLI is not installed. Change the run mode to the desktop app')));
+  for (const el of root.descendants()) assert.doesNotMatch(el.textContent, /automatic repl|enable the CLI/iu);
+  const mode = row().descendants().find((el) => el.getAttribute('aria-label') === 'Run mode')!;
+  await mode.descendants().find((el) => el.textContent === 'Desktop app')!.onclick?.();
+  assert.equal(plugin.workBuddyRoute(), 'desktop');
+  assert.equal(list.state('workbuddy'), 'Available');
+  assert.equal(row().descendants().some((el) => el.classes.has('tangrow-ai-conn-callout')), false);
+  dispose();
+});
+
+test('a broken WorkBuddy desktop app keeps the chosen run mode until the user switches to the CLI', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.detectAgent = async (id) => {
+    const status: LocalAgentStatus = id === 'workbuddy' ? { state: 'installed', source: 'cli', unavailable: 'desktop', version: '2.191.0', outdated: false } : { state: 'missing' };
+    (plugin as unknown as { agentStatuses: Map<AgentId, LocalAgentStatus> }).agentStatuses.set(id, status);
+    (plugin as unknown as { notify(): void }).notify();
+    return status;
+  };
+  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  navigate('AI');
+  await settleOnboardingWrites();
+  assert.equal(plugin.workBuddyRoute(), 'desktop', 'the CLI signs in separately, so it is not used unasked');
+  const list = connections(root);
+  assert.equal(list.state('workbuddy'), 'Needs update', 'the chosen desktop app does not work');
+  await list.expand('workbuddy');
+  const mode = list.rowOf('workbuddy')!.descendants().find((el) => el.getAttribute('aria-label') === 'Run mode')!;
+  await mode.descendants().find((el) => el.textContent === 'Standalone CLI')!.onclick?.();
+  assert.equal(plugin.workBuddyRoute(), 'cli');
+  assert.equal(list.state('workbuddy'), 'Available');
+  dispose();
+});
+
+test('the WorkBuddy CLI route tests once and reports sign-in without a handoff', async () => {
+  const { plugin, dispose } = fixture();
+  const prompts: string[] = [];
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.agentHostFactory = () => ({
+    async locate(agent, route) {
+      if (agent !== 'workbuddy') return null;
+      assert.ok(route === undefined || route === 'cli');
+      return { command: '/test/codebuddy', workBuddy: 'cli' };
+    },
+    workspace: async () => ({ path: '/tmp/test', write: async (name) => name, dispose: async () => undefined }),
+    async run({ args, input }) {
+      if (args[0] === '--version') return { code: 0, stdout: '2.191.0', stderr: '' };
+      assert.ok(!args.includes('--model'));
+      prompts.push(JSON.parse(input).input);
+      if (prompts.length === 1) return { code: 0, stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, structured_output: { ok: true } }), stderr: '' };
+      return { code: 0, stdout: '', stderr: 'Authentication required. Use /login.' };
+    }
+  });
+  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  plugin.app.saveLocalStorage('tangrow:workbuddy-route:v1', 'cli');
+  assert.deepEqual((await plugin.testAiConnection(undefined, 'workbuddy')).models, ['']);
+  assert.deepEqual(prompts, ['Connection check.']);
+  assert.equal(plugin.settings.aiEnabled, false);
+  await plugin.updateAiSettings({ aiEnabled: true });
+  await assert.rejects(plugin.suggestCapture('Take a walk'), { code: 'auth', message: /codebuddy.*Chinese Site/ });
+  assert.equal(prompts.length, 2);
+  assert.equal(Modal.current, null);
+  dispose();
+});
+
+test('Doubao CLI tests only the fixed sample from its row and uses its own models for each tier', async () => {
+  const { plugin, app, root, navigate, dispose } = fixture();
   const state = configureDoubaoCli(plugin);
   app.vault.seedFile('Private.md', 'A private thought');
   await plugin.updateAiSettings({ aiConnection: 'doubao-cli' });
   state.reply = { ok: true };
   navigate('AI');
-  await row('aiConnectionTest').querySelector('button')!.onclick?.();
-  assert.ok(row('aiConnectionTest').descendants().some((item) => item.textContent.includes('Connected')));
+  await settleOnboardingWrites();
+  const list = connections(root);
+  assert.equal(list.state('doubao-cli'), 'Available');
+  await list.expand('doubao-cli');
+  await list.inRow('doubao-cli', 'Test connection')!.onclick?.();
+  assert.ok(list.rowOf('doubao-cli')!.descendants().some((item) => item.textContent.includes('Connected')));
   assert.equal(state.prompts.length, 1);
   assert.match(state.prompts[0]!, /Connection check\./);
   assert.match(state.prompts[0]!, /within 1024 tokens/u);
   assert.doesNotMatch(state.prompts[0]!, /Private|private thought/);
   assert.equal(plugin.settings.aiEnabled, false);
   assert.equal(plugin.engine.usageSummary().total.runs, 0);
-  await plugin.updateAiSettings({ aiFastModel: 'quick', aiProviderModel: 'large' });
-  assert.deepEqual((await plugin.testAiConnection()).models, ['quick', 'large']);
+  await plugin.setConnectionModel('doubao-cli', 'fast', 'quick');
+  await plugin.setConnectionModel('doubao-cli', 'strong', 'large');
+  assert.deepEqual((await plugin.testAiConnection(undefined, 'doubao-cli')).models, ['quick', 'large']);
   assert.deepEqual(state.models, ['quick', 'large']);
   state.reply = { ok: true, other: 1 };
   await assert.rejects(plugin.testAiConnection(), /expected format/);
+  // The default tool stays listed, as "Not found", after it is uninstalled.
+  state.installed = false;
+  await plugin.detectAgent('doubao-cli');
+  assert.equal(list.state('doubao-cli'), 'Not found');
+  assert.equal(list.isDefault('doubao-cli'), true);
+  assert.equal(state.prompts.length, 4);
   assert.equal(Modal.current, null);
+  dispose();
+});
+
+test('a running connection test survives redraws of the list and is not started twice', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  let finish!: () => void;
+  let runs = 0;
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => {
+    runs++;
+    await new Promise<void>((resolve) => { finish = resolve; });
+    return { json: { ok: true }, usage: { input: 1, output: 1 } };
+  } });
+  await plugin.setAiKey('sk-deepseek', 'deepseek');
+  navigate('AI');
+  const list = connections(root);
+  await list.expand('deepseek');
+  void list.inRow('deepseek', 'Test connection')!.onclick?.();
+  await settleOnboardingWrites();
+  await list.expand('deepseek');
+  await list.expand('deepseek');
+  assert.equal(list.inRow('deepseek', 'Test connection')!.disabled, true);
+  assert.ok(list.find('Testing…'));
+  await list.inRow('deepseek', 'Test connection')!.onclick?.();
+  assert.equal(runs, 1);
+  finish();
+  await settleOnboardingWrites();
+  finish();
+  await settleOnboardingWrites();
+  assert.ok(list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));
+  assert.equal(list.inRow('deepseek', 'Test connection')!.disabled, false);
+  // Neither has another model.
+  const fast = list.rowOf('deepseek')!.descendants().find((el) => el.tagName === 'SELECT')!;
+  plugin.saveFailures = 1;
+  fast.value = 'deepseek-v4-pro';
+  await fast.onchange?.();
+  assert.equal(fast.value, 'deepseek-flash', 'a failed save shows the saved model again');
+  assert.ok(list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')), 'nothing changed, so the result stays');
+  fast.value = 'deepseek-v4-pro';
+  await fast.onchange?.();
+  assert.ok(!list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));
+  void list.inRow('deepseek', 'Test connection')!.onclick?.();
+  await settleOnboardingWrites();
+  finish(); await settleOnboardingWrites(); finish(); await settleOnboardingWrites();
+  assert.ok(list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));
+  // A new key has not been tested: the earlier result goes.
+  const key = list.rowOf('deepseek')!.descendants().find((el) => el.getAttribute('data-focus') === 'key:deepseek')!;
+  key.value = 'sk-other';
+  await list.inRow('deepseek', 'Save')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.ok(!list.rowOf('deepseek')!.descendants().some((el) => el.textContent.startsWith('✓ Connected')));
+  dispose();
+});
+
+test('a failed connection test shows in the title and stays in view without redrawing the list (#122)', async () => {
+  const { plugin, root, navigate, dispose } = fixture();
+  let fail = true;
+  let finish!: () => void;
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async () => {
+    await new Promise<void>((resolve) => { finish = resolve; });
+    if (fail) throw new Error('The API key is not valid. Check it in Tangrow settings.');
+    return { json: { ok: true }, usage: { input: 1, output: 1 } };
+  } });
+  await plugin.setAiKey('sk-deepseek', 'deepseek');
+  navigate('AI');
+  const list = connections(root);
+  const block = root.descendants().find((el) => el.dataset.settingId === 'aiConnections')!;
+  assert.equal((block as unknown as { tabIndex?: number }).tabIndex, undefined, 'a tap on a button in the list does not focus (and scroll to) the whole list');
+  const dot = () => list.rowOf('deepseek')!.children[0]!.descendants().find((el) => el.classes.has('tangrow-ai-conn-state'))!.getAttribute('data-state');
+  await list.expand('deepseek');
+  assert.equal(list.state('deepseek'), 'Available');
+  const result = () => list.rowOf('deepseek')!.descendants().find((el) => el.classes.has('tangrow-ai-test'))!;
+  const revealed: unknown[] = [];
+  const proto = Object.getPrototypeOf(result()) as { scrollIntoView(options?: unknown): void };
+  const scroll = proto.scrollIntoView;
+  proto.scrollIntoView = function (this: unknown, options?: unknown) { if (this === shown) revealed.push(options); };
+  let shown = result();
+  const row = list.rowOf('deepseek');
+  void list.inRow('deepseek', 'Test connection')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(list.rowOf('deepseek'), row, 'starting a test does not draw the list again');
+  assert.equal(result().textContent, 'Testing…');
+  finish();
+  await settleOnboardingWrites();
+  assert.equal(list.rowOf('deepseek'), row, 'the result is shown in place');
+  assert.match(result().textContent, /^✕ /u);
+  assert.deepEqual(revealed.at(-1), { block: 'nearest' }, 'the failure is brought into view');
+  assert.equal(list.state('deepseek'), 'Test failed');
+  assert.equal(dot(), 'failed');
+  assert.equal(list.inRow('deepseek', 'Test connection')!.disabled, false, 'it can be tested again');
+  // Collapsed and expanded again, the title and the reason stay.
+  await list.expand('deepseek');
+  assert.equal(list.state('deepseek'), 'Test failed');
+  await list.expand('deepseek');
+  assert.match(result().textContent, /^✕ /u);
+  // A changed model has not been tested: the title shows "Available" again, and a passing test keeps it.
+  const fast = list.rowOf('deepseek')!.descendants().find((el) => el.tagName === 'SELECT')!;
+  fast.value = 'deepseek-v4-pro';
+  await fast.onchange?.();
+  assert.equal(list.state('deepseek'), 'Available');
+  assert.equal(result().textContent, '');
+  fail = false;
+  shown = result();
+  void list.inRow('deepseek', 'Test connection')!.onclick?.();
+  await settleOnboardingWrites();
+  finish(); await settleOnboardingWrites(); finish(); await settleOnboardingWrites();
+  assert.match(result().textContent, /^✓ Connected/u);
+  assert.equal(list.state('deepseek'), 'Available');
+  assert.equal(dot(), 'ready');
+  // A failure again, then a new key: the failure is dropped.
+  fail = true;
+  void list.inRow('deepseek', 'Test connection')!.onclick?.();
+  await settleOnboardingWrites();
+  finish(); await settleOnboardingWrites();
+  assert.equal(list.state('deepseek'), 'Test failed');
+  const key = list.rowOf('deepseek')!.descendants().find((el) => el.getAttribute('data-focus') === 'key:deepseek')!;
+  key.value = 'sk-other';
+  await list.inRow('deepseek', 'Save')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.equal(list.state('deepseek'), 'Available');
+  proto.scrollIntoView = scroll;
   dispose();
 });
 
@@ -2926,6 +3230,132 @@ test('a saved flomo token can be removed from settings while Tangrow is not acti
   await button.onclick?.();
   assert.equal(plugin.hasFlomoToken(), false);
   assert.equal(row('flomoTokenRemove').hidden, true);
+  dispose();
+});
+
+test('a token flomo refuses in a sync replaces an earlier "Connected" in the connection test (#124)', async (context) => {
+  const { plugin, navigate, row, dispose } = fixture();
+  Object.defineProperty(globalThis, 'document', { value: { activeElement: null }, configurable: true });
+  context.after(() => { delete (globalThis as { document?: unknown }).document; });
+  await plugin.setFlomoToken('flomo-test-token');
+  Object.assign(plugin, { externalLinksReady: true });
+  // flomo answers with this status; a held request waits for release().
+  let status = 200;
+  let hold: Promise<void> | null = null;
+  const post = async (_url: string, _headers: Record<string, string>, body: string) => {
+    const answer = status;
+    if (hold) await hold;
+    const message = JSON.parse(body) as { id?: number; method: string };
+    if (answer !== 200) return { status: answer, headers: {}, text: '' };
+    if (message.id === undefined) return { status: 202, headers: {}, text: '' };
+    const result = message.method === 'tools/list' ? { tools: [{ name: 'memo_search' }, { name: 'memo_batch_get' }] }
+      : message.method === 'tools/call' ? { structuredContent: { memos: [], truncated: false, omitted_ids: [] } } : { protocolVersion: '2025-03-26' };
+    return { status: 200, headers: {}, text: JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) };
+  };
+  Object.assign(plugin, { flomoPost: post });
+  navigate(SECTIONS.flomo.name);
+  const shown = () => {
+    const element = row('flomoConnectionTest').descendants().find((el) => el.classes.has('tangrow-ai-test'))!;
+    return { state: element.dataset.state ?? null, text: element.textContent };
+  };
+  const testButton = () => row('flomoConnectionTest').querySelector('button')!;
+  const sync = (mode: 'incremental' | 'full', manual = true) => plugin.syncFlomo(mode, manual);
+  assert.deepEqual(shown(), { state: null, text: '' }, 'nothing is claimed before anything was asked of flomo');
+  await testButton().onclick?.();
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  // Requests that overlap: the answer to the one sent last stands, whichever arrives first (#127).
+  const heldAt = (method: string) => {
+    let arrived!: () => void;
+    let resume!: () => void;
+    const ready = new Promise<void>((resolve) => { arrived = resolve; });
+    const gate = new Promise<void>((resolve) => { resume = resolve; });
+    let once = true;
+    Object.assign(plugin, {
+      flomoPost: async (...args: Parameters<typeof post>) => {
+        const response = await post(...args);
+        if (once && (JSON.parse(args[2]) as { method: string }).method === method) { once = false; arrived(); await gate; }
+        return response;
+      }
+    });
+    return { ready, release: () => resume() };
+  };
+  // An earlier test that succeeds after a later sync was refused.
+  status = 200;
+  let held = heldAt('tools/list');
+  const olderTest = testButton().onclick?.();
+  await held.ready;
+  status = 401;
+  await sync('incremental').catch(() => {});
+  assert.equal(shown().state, 'running', 'the test still running keeps "Testing…"');
+  assert.ok(plugin.flomoConnection()?.error, 'the refusal is recorded');
+  held.release();
+  await olderTest;
+  assert.equal(shown().state, 'error', 'the late success of the earlier test does not bring back "Connected"');
+  // An earlier sync that succeeds after a later test was refused.
+  status = 200;
+  held = heldAt('tools/call');
+  const olderSync = sync('incremental');
+  await held.ready;
+  status = 403;
+  await testButton().onclick?.();
+  assert.equal(shown().state, 'error');
+  held.release();
+  assert.ok(await olderSync);
+  (plugin as unknown as { notify(): void }).notify();
+  assert.equal(shown().state, 'error', 'the late success of the earlier sync does not bring back "Connected"');
+  Object.assign(plugin, { flomoPost: post });
+  status = 200;
+  await testButton().onclick?.();
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  // The token is revoked in flomo: a manual sync, a full check and a background sync each show it here.
+  for (const run of [() => sync('incremental'), () => sync('full'), () => sync('incremental', false)]) {
+    status = 200;
+    await testButton().onclick?.();
+    assert.equal(shown().state, 'ok');
+    status = 401;
+    await run().catch(() => {});
+    assert.equal(shown().state, 'error');
+    assert.match(shown().text, /^✕ flomo did not accept the token/u);
+  }
+  status = 403;
+  await sync('incremental').catch(() => {});
+  assert.match(shown().text, /^✕ flomo did not accept the token/u);
+  // A sync that works shows the connection works again.
+  status = 200;
+  assert.ok(await sync('incremental'));
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  // A failure that says nothing about the token leaves the result as it was.
+  status = 400;
+  await sync('incremental').catch(() => {});
+  assert.equal(await sync('full', false), null);
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  // A token replaced while a test of the old one runs: the old answer is not shown for the new token.
+  status = 401;
+  let release!: () => void;
+  hold = new Promise<void>((resolve) => { release = resolve; });
+  const pending = testButton().onclick?.();
+  assert.equal(shown().state, 'running');
+  await plugin.setFlomoToken('another-test-token');
+  release();
+  hold = null;
+  await pending;
+  assert.deepEqual(shown(), { state: null, text: '' });
+  status = 200;
+  await testButton().onclick?.();
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  // An answer for a replaced token that comes after the new one was tested leaves the new result alone.
+  status = 401;
+  hold = new Promise<void>((resolve) => { release = resolve; });
+  const old = plugin.testFlomoConnection().catch(() => {});
+  hold = null;
+  await plugin.setFlomoToken('third-test-token');
+  status = 200;
+  await testButton().onclick?.();
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  release();
+  await old;
+  (plugin as unknown as { notify(): void }).notify();
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
   dispose();
 });
 

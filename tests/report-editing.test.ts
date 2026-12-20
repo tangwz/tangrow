@@ -660,6 +660,28 @@ test('associating a capture shows its original path in the project report and wo
   assert.ok(detail.querySelectorAll('h3').some((heading) => heading.textContent === '关联速记'));
 });
 
+test('the creation trend chart is named by its heading, not by an aria-label on the SVG (#112)', async () => {
+  const { plugin } = setup();
+  const view = mountReport(plugin, await plugin.loadReport(30));
+  const check = (title: string) => {
+    const charts = view.contentEl.querySelectorAll('svg');
+    assert.equal(charts.length, 1);
+    const chart = charts[0]!;
+    assert.equal(chart.getAttribute('role'), 'img');
+    // Obsidian turns aria-label into a tooltip whose code only works on HTML elements.
+    assert.equal(chart.getAttribute('aria-label'), null);
+    const id = chart.getAttribute('aria-labelledby');
+    assert.ok(id);
+    const named = view.contentEl.querySelectorAll('h2').filter((heading) => heading.getAttribute('id') === id);
+    assert.equal(named.length, 1, 'the id belongs to exactly one heading');
+    assert.equal(named[0]!.textContent, title);
+  };
+  check('Creation trends');
+  plugin.settings.language = 'zh-CN';
+  view.render();
+  check('新增趋势');
+});
+
 test('overview daily and 90-day drill-downs use the dates and roles behind each count', async () => {
   const { app, plugin } = setup();
   const dates = recentDays(110);

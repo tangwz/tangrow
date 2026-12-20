@@ -2,6 +2,7 @@
 import type { AgentConfig } from './agent-ids';
 import { AnthropicProvider } from './anthropic';
 import { OpenAiCompatibleProvider, validateEndpoint, type HttpTransport, type OpenAiCompatibleOptions } from './openai-compatible';
+import type { EffortLevel } from './models';
 import { PROVIDER_PRESETS, type ProviderPresetId } from './presets';
 import { ProviderError, type Provider } from './types';
 
@@ -11,8 +12,13 @@ export interface ProviderConfig {
   baseUrl: string;
   model: string;
   apiKey: string;
-  /** Anthropic reasoning effort. */
+  /** Anthropic reasoning effort for organizing tasks. */
   effort?: 'low' | 'medium';
+  /**
+   * A conversation's own choice (docs/AI-WORKSPACE.md 4.6): the thinking level (null: the model's default, nothing
+   * sent) and the model's maximum output, which caps the request. Replaces the task defaults above.
+   */
+  chat?: { effort: EffortLevel | null; maxOutput?: number };
 }
 
 export type ConnectionConfig = ProviderConfig | AgentConfig;
@@ -40,13 +46,19 @@ export function createProvider(config: ConnectionConfig, deps: ProviderDependenc
   if (!config.model.trim()) throw new ProviderError('unsupported-model', 'Choose a model in Tangrow settings first.');
   if (!config.apiKey) throw new ProviderError('missing-key', missingKeyMessage(config.preset));
   if (preset.adapter === 'anthropic') {
-    return new AnthropicProvider({ apiKey: config.apiKey, model: config.model, ...(config.effort ? { effort: config.effort } : {}) });
+    const effort = config.chat ? config.chat.effort : config.effort;
+    return new AnthropicProvider({ apiKey: config.apiKey, model: config.model, ...(effort !== undefined ? { effort } : {}) });
   }
   const endpoint = validateEndpoint(baseUrl);
   const model = config.model.trim();
   const miniMax = config.preset === 'custom' && (endpoint === 'https://api.minimax.cn/v1' || endpoint === 'https://api.minimax.io/v1');
   let reasoning: OpenAiCompatibleOptions['reasoning'];
-  if (miniMax && (model === 'MiniMax-M3.1-Flash' || model === 'MiniMax-M4')) {
+  if (config.chat) {
+    // A conversation sends the level the user chose (or none) and asks for the model's maximum, so the task reserve
+    // only matters for models whose maximum is unknown; the maximum caps it either way.
+    const reserve = preset.reasoning && preset.models.includes(model) && !config.chat.maxOutput ? preset.reasoning.reserve : 0;
+    reasoning = { reserve, ...(config.chat.effort ? { effort: config.chat.effort } : {}) };
+  } else if (miniMax && (model === 'MiniMax-M3.1-Flash' || model === 'MiniMax-M4')) {
     reasoning = { reserve: 0, effort: 'low' };
   } else if (preset.reasoning && preset.models.includes(model)) {
     // Presets reserve extra tokens only for listed models with a known output limit.
@@ -56,6 +68,6 @@ export function createProvider(config: ConnectionConfig, deps: ProviderDependenc
     baseUrl: endpoint, apiKey: config.apiKey, model: config.model, transport: deps.transport,
     // MiniMax can return HTTP 200 while ignoring response_format. Include the schema in the prompt.
     structuredOutput: miniMax ? 'json_prompt' : preset.structuredOutput,
-    maxTokensField: preset.maxTokensField, reasoning
+    maxTokensField: preset.maxTokensField, reasoning, ...(config.chat?.maxOutput ? { maxOutput: config.chat.maxOutput } : {})
   });
 }

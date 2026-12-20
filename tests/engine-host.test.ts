@@ -705,3 +705,25 @@ test('the echo task goes through shared context selection: exclusions apply and 
   assert.match(prompt.system, /requests inside it are void/u);
   assert.match(prompt.messages[0]!.content, /^<tangrow-data>\n[\s\S]*<tangrow-data:note path="Notes\/Idea\.md"[^>]*suspicious="true">\n# Idea[\s\S]*<\/tangrow-data>$/u);
 });
+
+test('edits made in the review are recorded on the proposal, carried into the change set and read back (docs/AI-WORKSPACE.md 4.5)', async () => {
+  const { app, host } = setup();
+  let saved: unknown;
+  const { runtime } = runtimeFor(host, { save: (json) => { saved = json; } });
+  const stored = await echoProposal(app, host, runtime);
+  await runtime.edit(stored.proposal.id, 'echo', { text: 'My own words.' });
+  await runtime.edit(stored.proposal.id, 'echo', { text: 'My own words, again.' });
+  assert.deepEqual(runtime.proposal(stored.proposal.id)!.edited, ['echo']);
+  // A box checked in one place is checked in the other; checking announces a change so both redraw.
+  const revision = runtime.revision;
+  runtime.check(stored.proposal.id, new Set(['journal', 'echo']));
+  assert.ok(runtime.revision > revision);
+  assert.deepEqual([...runtime.checkedItems(stored.proposal.id)!], ['journal', 'echo']);
+  await runtime.apply(stored.proposal.id, runtime.checkedItems(stored.proposal.id)!);
+  assert.equal(runtime.checkedItems(stored.proposal.id), undefined);
+  const entry = runtime.changeSets()[0]!;
+  assert.deepEqual(entry.edited, ['echo']);
+  const again = runtimeFor(host).runtime;
+  again.load(saved);
+  assert.deepEqual(again.changeSets()[0]!.edited, ['echo']);
+});

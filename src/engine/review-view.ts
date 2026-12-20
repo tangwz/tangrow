@@ -6,7 +6,7 @@ import { describeError } from '../i18n';
 import type { Locale } from '../types';
 import { SidebarUI, icon } from '../ui';
 import type { ApplySummary, UndoSummary } from './apply';
-import { initialSelection, insertionPreview, reviewItems, selectionScale, toggleSelection, type InsertionPreview, type ReviewItem } from './review-model';
+import { initialSelection, insertionPreview, linkage, reviewItems, selectionScale, toggleSelection, type InsertionPreview, type ReviewItem } from './review-model';
 import { readManagedBlock } from './managed-block';
 import { readWikiReceipt } from './wiki-receipt';
 import type { EngineRuntime } from './runtime';
@@ -86,6 +86,19 @@ const CONFIDENCE_LABELS = { high: 'High confidence', medium: 'Medium confidence'
 function editable(change: Change): boolean {
   return (change.kind === 'create-note' && change.fields.tangrow_kind !== 'wiki') || change.kind === 'append-section' || change.kind === 'add-task';
 }
+/**
+ * The lines under a change saying what checking or unchecking it also does (docs/AI-ENGINE.md 6.3): a receipt or a
+ * "mark processed" is only written with the task or note it records, so the review says so before the user decides.
+ */
+export function linkageNotes(items: readonly ReviewItem[], item: ReviewItem, checked: boolean, t: (text: string, values?: Record<string, string | number>) => string): string[] {
+  const { brings, takes } = linkage(items, item.change.id);
+  const names = (list: readonly ReviewItem[]): string => list.map((other) => `${t(CHANGE_KIND_LABELS[other.change.kind])} · ${noteName(other.change.target)}`).join(t(', '));
+  const notes: string[] = [];
+  if (brings.length) notes.push(t(checked ? 'Also writes: {names}' : 'Checking it also writes: {names}', { names: names(brings) }));
+  if (takes.length && checked) notes.push(t('Unchecking it also unchecks {names}, which need it.', { names: names(takes) }));
+  return notes;
+}
+
 function noteName(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, '');
 }
@@ -155,9 +168,14 @@ function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: Engine
 export class TangrowEngineReview extends ItemView {
   private readonly ui: SidebarUI;
   private proposalId: string | null = null;
-  private readonly selections = new Map<string, Set<string>>();
   private editing: string | null = null;
   private outcome: Outcome | null = null;
+  /**
+   * The proposal on screen (or null for none) when the outcome was first drawn. The outcome box and its unnamed
+   * "Undo these changes" belong to that screen: once another proposal or result takes its place, the box goes, so
+   * undo is never offered next to a result it does not belong to (#115). Undefined until the outcome is first drawn.
+   */
+  private outcomeShownWith: string | null | undefined;
   private previews = new Map<string, InsertionPreview | null>();
   private stale = new Set<string>();
   private loaded: string | null = null;
@@ -183,7 +201,7 @@ export class TangrowEngineReview extends ItemView {
     const proposal = (state as { proposal?: unknown } | null)?.proposal;
     if (typeof proposal === 'string' && proposal !== this.proposalId) {
       this.proposalId = proposal;
-      this.outcome = null;
+      this.setOutcome(null);
       this.editing = null;
     }
     await super.setState(state, result);
@@ -227,13 +245,9 @@ export class TangrowEngineReview extends ItemView {
 
   private selection(stored: StoredProposal, items: readonly ReviewItem[]): Set<string> {
     const known = new Set(items.filter(({ change }) => !this.protectedBlock(change)).map((item) => item.change.id));
-    let selected = this.selections.get(stored.proposal.id);
-    if (!selected) {
-      selected = initialSelection(items);
-      this.selections.set(stored.proposal.id, selected);
-    }
-    for (const id of selected) if (!known.has(id)) selected.delete(id);
-    return selected;
+    // Shared with the conversation that holds this proposal: a box checked there is checked here.
+    const saved = this.host.engine.checkedItems(stored.proposal.id);
+    return new Set([...saved ?? initialSelection(items)].filter((id) => known.has(id)));
   }
 
   private protectedBlock(change: Change): boolean {
@@ -285,7 +299,10 @@ export class TangrowEngineReview extends ItemView {
 
   private signature(): string {
     const engine = this.host.engine;
-    return JSON.stringify([engine.proposals().map((entry) => [entry.proposal, entry.usage]), engine.changeSets().map((entry) => entry.record),
+    // Nothing checked is not the same as never checked (the defaults show): both must redraw when they change.
+    const checks = (id: string): string[] | null => { const saved = engine.checkedItems(id); return saved ? [...saved].sort() : null; };
+    // The checks are shared with the conversation and other windows: a change there redraws the boxes here.
+    return JSON.stringify([engine.proposals().map((entry) => [entry.proposal, entry.usage, checks(entry.proposal.id)]), engine.changeSets().map((entry) => entry.record),
       engine.usage(), engine.working, this.host.access.canUse(), this.host.settings.language]);
   }
 
@@ -317,6 +334,11 @@ export class TangrowEngineReview extends ItemView {
     const header = root.createDiv({ cls: 'tangrow-engine-header' });
     header.createEl('h2', { cls: 'tangrow-engine-title', text: this.ui.t('Proposals to confirm') });
     this.renderPicker(header);
+    if (this.outcome) {
+      const shown = stored?.proposal.id ?? null;
+      if (this.outcomeShownWith === undefined) this.outcomeShownWith = shown;
+      else if (this.outcomeShownWith !== shown) this.setOutcome(null);
+    }
     if (this.outcome) this.renderOutcome(root, this.outcome);
     if (!stored) {
       if (!this.outcome) this.ui.empty(root, 'Nothing to confirm', 'Proposals from organizing tasks wait here until you apply or dismiss them.', 'list-checks');
@@ -324,7 +346,7 @@ export class TangrowEngineReview extends ItemView {
     if (this.host.engine.changeSets().length) {
       const history = root.createDiv({ cls: 'tangrow-engine-section' });
       this.ui.sectionHeading(history, 'Recent changes', 'Undo is available for 7 days on the device that applied them, for changes nobody edited since.');
-      renderChangeSets(history, this.host, this.ui, 5, (outcome) => { this.outcome = outcome; this.render(); });
+      renderChangeSets(history, this.host, this.ui, 5, (outcome) => { this.setOutcome(outcome); this.render(); });
     }
   }
 
@@ -337,7 +359,7 @@ export class TangrowEngineReview extends ItemView {
       this.ui.userButton(nav, label, () => {
         this.proposalId = entry.proposal.id;
         this.editing = null;
-        this.outcome = null;
+        this.setOutcome(null);
         this.render();
       }, { cls: 'tangrow-chip', pressed: entry.proposal.id === this.proposalId });
     });
@@ -408,13 +430,14 @@ export class TangrowEngineReview extends ItemView {
       icon: 'check', level: 'primary', disabled: expired || selected.size === 0
     });
     apply.dataset.tangrowAction = 'engine-apply';
+    // Linked items are counted here, so the number matches what applying writes.
+    footer.createSpan({ cls: 'tangrow-muted tangrow-engine-count', text: this.ui.t('Writes {count} items', { count: this.ui.number(selected.size) }) });
     this.ui.button(footer, 'Dismiss proposal', () => this.dismiss(stored), { icon: 'x', level: 'text' });
     this.ui.paragraph(root, 'J/K to move · Space to check · E to edit · ⌘/Ctrl+Enter to apply · Esc to close and keep the proposal', 'tangrow-muted tangrow-engine-keys');
   }
 
   private async dismiss(stored: StoredProposal): Promise<void> {
     await this.host.engine.dismiss(stored.proposal.id);
-    this.selections.delete(stored.proposal.id);
     this.proposalId = null;
     this.editing = null;
     this.render();
@@ -496,10 +519,7 @@ export class TangrowEngineReview extends ItemView {
       similar.createSpan({ cls: 'tangrow-muted', text: this.ui.t('May duplicate') });
       for (const path of duplicates) this.ui.userButton(similar, noteName(path), () => this.host.openNote(path), { level: 'text', title: path });
     }
-    if (change.requires?.length) {
-      const needs = change.requires.map((id) => stored.proposal.changes.find((other) => other.id === id)?.target).filter((path): path is string => !!path).map(noteName);
-      if (needs.length) row.createDiv({ cls: 'tangrow-muted tangrow-engine-needs', text: this.ui.t('Needs new note · {names}', { names: needs.join(', ') }) });
-    }
+    for (const note of linkageNotes(items, item, selected.has(change.id), this.ui.t.bind(this.ui))) row.createDiv({ cls: 'tangrow-muted tangrow-engine-needs', text: note });
     if (change.sources.length) {
       const sources = row.createDiv({ cls: 'tangrow-engine-sources' });
       sources.createSpan({ cls: 'tangrow-muted', text: this.ui.t('Based on') });
@@ -589,7 +609,7 @@ export class TangrowEngineReview extends ItemView {
 
   private toggle(stored: StoredProposal, items: readonly ReviewItem[], id: string, on: boolean): void {
     const current = this.selection(stored, items);
-    this.selections.set(stored.proposal.id, toggleSelection(items, current, id, on));
+    this.host.engine.check(stored.proposal.id, toggleSelection(items, current, id, on));
     this.render();
     this.focusChange(id);
   }
@@ -612,14 +632,19 @@ export class TangrowEngineReview extends ItemView {
     // Edits are saved when a field is left; let that save land before the content is fixed.
     await this.host.engine.whenIdle();
     const result = await this.host.engine.apply(stored.proposal.id, selected);
-    this.selections.delete(stored.proposal.id);
     this.editing = null;
-    this.outcome = { kind: 'applied', changeSetId: result.changeSetId, summary: result.summary };
+    this.setOutcome({ kind: 'applied', changeSetId: result.changeSetId, summary: result.summary });
     this.proposalId = this.host.engine.proposal(stored.proposal.id) ? stored.proposal.id : null;
     this.render();
     new Notice(this.ui.t(result.summary.paused.length ? 'Applied {done}, paused {paused}.' : 'Applied {done}.', {
       done: this.ui.number(result.summary.done.length), paused: this.ui.number(result.summary.paused.length)
     }));
+  }
+
+  /** Sets the outcome box; it is tied to whatever is on screen the next time the view draws. */
+  private setOutcome(outcome: Outcome | null): void {
+    this.outcome = outcome;
+    this.outcomeShownWith = undefined;
   }
 
   private renderOutcome(root: HTMLElement, outcome: Outcome): void {
@@ -641,14 +666,14 @@ export class TangrowEngineReview extends ItemView {
       if (entry && this.host.engine.retryable(entry)) {
         this.ui.button(box, 'Retry failed writes', async () => {
           const summary = await this.host.engine.retry(outcome.changeSetId);
-          this.outcome = { kind: 'retried', changeSetId: outcome.changeSetId, summary };
+          this.setOutcome({ kind: 'retried', changeSetId: outcome.changeSetId, summary });
           this.render();
         }, { icon: 'rotate-ccw' });
       }
       if (entry && this.host.engine.undoable(entry)) {
         this.ui.button(box, 'Undo these changes', async () => {
           const summary = await this.host.engine.undo(outcome.changeSetId);
-          this.outcome = { kind: 'undone', changeSetId: outcome.changeSetId, summary };
+          this.setOutcome({ kind: 'undone', changeSetId: outcome.changeSetId, summary });
           this.render();
         }, { icon: 'undo-2' });
       }
@@ -661,7 +686,7 @@ export class TangrowEngineReview extends ItemView {
         for (const id of skipped) list.createEl('li', { text: describe(id) });
       }
     }
-    this.ui.button(box, 'Close', () => { this.outcome = null; this.render(); }, { icon: 'x', level: 'text' });
+    this.ui.button(box, 'Close', () => { this.setOutcome(null); this.render(); }, { icon: 'x', level: 'text' });
   }
 
   private onKey(event: KeyboardEvent): void {

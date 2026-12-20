@@ -3,6 +3,7 @@
 import { DoubaoTurn } from './doubao-acp';
 import type { AgentId, WorkBuddyRoute } from './agent-ids';
 import { parseJsonReply } from './json';
+import type { EffortLevel } from './models';
 import { ProviderError, type GenerateRequest, type GenerateResult, type JsonSchema, type Provider, type ProviderUsage } from './types';
 import { anthropicUsage, providerUsage, type AnthropicTokenCounts } from './usage';
 
@@ -178,6 +179,8 @@ export interface AgentOptions {
   host: AgentHost;
   /** Model ID or alias; '' uses the CLI's own default. */
   model: string;
+  /** Thinking level; only Claude Code passes it (`--effort`). */
+  effort?: EffortLevel;
 }
 
 /** Claude Code in print mode with structured output; the result is in `structured_output`. */
@@ -200,7 +203,8 @@ export class ClaudeCodeProvider implements Provider {
         '--no-session-persistence', '--system-prompt-file', systemFile,
         // The user's hooks run with full permissions and could read notes or add files to the context, so they are off.
         '--settings', JSON.stringify({ disableAllHooks: true }),
-        ...(model ? ['--model', model] : [])
+        ...(model ? ['--model', model] : []),
+        ...(this.options.effort ? ['--effort', this.options.effort] : [])
       ];
       // Without these variables Claude Code uses the user's own sign-in, never an API key the user did not choose.
       const result = await start(host, label, {

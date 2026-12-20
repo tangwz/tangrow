@@ -199,6 +199,8 @@ test('an empty project list gives New project as its sole primary action', async
   const { root, quickAdd } = fixture([]);
   assert.equal(primary(root).getAttribute('aria-label'), 'New project');
   assert.equal(root.all().filter((element) => element.classes.has('tangrow-coming-soon')).length, 1);
+  // Since 1.0.0 the hint points to the AI panel, where the task runs, instead of saying it is coming.
+  assert.deepEqual(root.all().filter((element) => element.classes.has('tangrow-coming-soon-label')).map((element) => element.textContent), ['In the AI panel']);
   await click(primary(root));
   assert.deepEqual(quickAdd, ['project']);
 });

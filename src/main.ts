@@ -11,7 +11,7 @@ import { ONBOARDING_FOLDER_KEYS, planOnboardingVault, suggestOnboardingVault } f
 import { vaultPathKind } from './settings/vault-structure';
 import { randomBytes } from './license/format';
 import { focusMinutes, pauseSession, remainingMs, resumeSession, startSession } from './focus';
-import { dayKey, inFolder, previousDayKey, readLaterTag, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
+import { dayKey, inFolder, MODEL_WINDOW_RANGE, previousDayKey, readLaterTag, readModelWindows, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
 import { closeNativeSettings, openActivationSettings, openGlobalSearch, openNativeSettings, revealInFileList, runNativeCommand } from './compat';
 import { TangrowSidebar, VIEW_TYPE } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
@@ -21,29 +21,36 @@ import { editTaskLine, type TaskEdit, type TaskEditResult, type TaskLineRef } fr
 import { buildTagTree, type TagNode } from './tag-index';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
 import { CapturePanel } from './capture-panel';
-import { FLOMO_AUTO_SYNC_MS, FLOMO_SECRET_ID, FlomoClient, flomoFingerprint, addDays as addFlomoDays, emptyFlomoState, flomoFileExtension, flomoFileName, isFlomoDay, readFlomoState, runFlomoSync, splitFrontmatter, type FlomoFile, type FlomoMemo, type FlomoReport, type FlomoState, type FlomoSyncHost, type FlomoVaultNote, type HttpPost } from './flomo';
+import { FLOMO_AUTO_SYNC_MS, FLOMO_SECRET_ID, FlomoClient, FlomoError, flomoFingerprint, addDays as addFlomoDays, emptyFlomoState, flomoFileExtension, flomoFileName, isFlomoDay, readFlomoState, runFlomoSync, splitFrontmatter, type FlomoFile, type FlomoMemo, type FlomoReport, type FlomoState, type FlomoSyncHost, type FlomoVaultNote, type HttpPost } from './flomo';
+import { ChatSessions, resolveExcerpt } from './chat-sessions';
+import { indexedDbChatStore } from './chat-store';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
 import { captureCanBeMarkedProcessed, captureFilingEntries, captureIsProcessed, captureProjectFiles, captureProjectNoteFolder, filedNoteNamesToAvoid, processCapturedNote } from './capture-processing';
 import { AI_SECRET_ID, agentGuide, buildSuggestionPrompt, parseSuggestionValue, readAiModel, type CaptureSuggestion, type QuickKind } from './ai';
 import { CLAUDIAN_OPEN_COMMAND, CLAUDIAN_TURN_ENDED, WORKFLOWS, claudianApi, skillFiles, workflowPrompt, type AgentStatus, type ClaudianAPI, type WorkflowId, type WorkflowRun } from './claudian';
-import type { AgentId } from './engine/providers/agent-ids';
+import { agentModelLimits, isAgentId, type AgentId, type WorkBuddyRoute } from './engine/providers/agent-ids';
+import { chatOutputTokens, effortToSend, inputLimit, type ModelChoice, type ModelLimits } from './engine/providers/models';
 import type { AgentHost, LocalAgentStatus } from './engine/providers/agents';
 import { createProvider, isAgentConfig, missingKeyMessage, type ConnectionConfig } from './engine/providers/factory';
 import { localAgentKit } from './engine/providers/local-agents';
-import { renderLocalAgents } from './settings/local-agents';
+import { renderAgentDetail } from './settings/local-agents';
 import { workBuddyRoute } from './settings/workbuddy';
 import { obsidianTransport } from './engine/providers/obsidian-transport';
 import { validateEndpoint } from './engine/providers/openai-compatible';
-import { isProviderPresetId, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ModelTier, type ProviderPresetId } from './engine/providers/presets';
+import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ModelTier, type ProviderPresetId } from './engine/providers/presets';
 import type { Provider } from './engine/providers/types';
 import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
 import { EngineRuntime } from './engine/runtime';
-import type { EngineRuns } from './engine/runs';
-import { ENGINE_REVIEW_VIEW_TYPE, TangrowEngineReview } from './engine/review-view';
+import { PROPOSAL_TTL_MS, proposalOpen, type EngineRuns } from './engine/runs';
+import { CHANGE_KIND_LABELS, ENGINE_REVIEW_VIEW_TYPE, TASK_LABELS, TangrowEngineReview } from './engine/review-view';
+import { REPORT_SECTION_LABELS } from './engine/run-report';
+import { changeSetSummary, editedLines, runResult } from './chat-runs';
+import { commandAction } from './ai-commands';
 import { createEchoTask, selectEchoContext } from './engine/tasks/dev-echo';
 import { createDistillCardsTask, DISTILL_CARDS_BUDGET, DISTILL_CARDS_VERSION } from './engine/tasks/distill-cards';
 import { createParaFileTask, PARA_FILE_BUDGET, PARA_FILE_VERSION } from './engine/tasks/para-file';
+import { focusHintBlock } from './engine/tasks/wiki-compile';
 import { dailyReviewContext, distillCardsContext, paraFileContext, periodicReviewContext, projectContext, taskReviewContext, TASK_REVIEW_NOTES, type DailyReviewInput, type ParaDestination, type ReviewPeriod, type ReviewTask } from './engine/context-rules';
 import { createPeriodicReviewTask, PERIODIC_REVIEW_BUDGETS, PERIODIC_REVIEW_VERSION } from './engine/tasks/periodic-review';
 import { createTaskReviewTask, TASK_REVIEW_BUDGET, TASK_REVIEW_VERSION } from './engine/tasks/task-review';
@@ -61,9 +68,10 @@ import { ContextLoader, type ContextDeps, type ContextExclusions, type ContextSe
 import { MAX_CREATED_PER_APPLY } from './engine/apply';
 import { confirmContext } from './engine/launch';
 import type { TaskSpec } from './engine/registry';
-import { ContextError, exclusionReason } from './engine/context';
+import { ContextError, estimateTokens, exclusionReason, selectContext, type ContextPreview } from './engine/context';
+import { buildChatPrompt, CHAT_TOO_LONG, chatContextRule, estimateChatTokens, locateQuoteIn, scopeKey, sentSources, validateChatAnswer, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
 import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
-import { SendPreviewModal } from './engine/send-preview';
+import { SendPreviewModal, type PreviewAnswer } from './engine/send-preview';
 import { checkWikiFolder, WikiWorkbench } from './engine/wiki-workbench';
 import { QuickAddModal } from './quick-add';
 import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
@@ -86,17 +94,18 @@ import { buildWorkbenchPara, hasProjectMetadataValue, projectMetadataOwner, read
   type WorkbenchProjectType } from './project-workbench-data';
 import { canonicalEntityNames, canonicalEntityNotes, reportStatusSource } from './report-metrics';
 import { writeReportStatus } from './report-editing';
-import { buildCardReport, buildWorkbenchCards, type CardFilter } from './card-report-data';
+import { buildCardReport, buildWorkbenchCards, materialReason, type CardFilter } from './card-report-data';
 import { readCardReviewQueue, type CardReviewQueue } from './card-review';
 import { readKnowledgeRecord, resolvePropertyLink } from './knowledge-index';
 import { newNotePropertyWikiLink, propertyWikiLink, rebaseMarkdownLinks } from './markdown-links';
 import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, ReportResource, ReportSnapshot, ReportStatusChange } from './report-contract';
 import { addTranslations, translate, describeError, type TranslationValues } from './i18n';
-import { DEFAULT_WIKI_SUBFOLDER } from './wiki-path';
-import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
+import { DEFAULT_WIKI_SUBFOLDER, wikiFolderPath } from './wiki-path';
+import type { NotMaterial } from './chat-organize';
+import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type ConnectionEntry, type ConnectionState, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
-export type OrganizeStep = { step: 'context'; notes: number; tokens: number } | { step: 'generating'; service: string } | { step: 'waiting' };
+export type OrganizeStep = { step: 'context'; notes: number; tokens: number; items?: number } | { step: 'generating'; service: string } | { step: 'waiting' };
 export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review' | 'connect-card' | 'wiki-compile'
   | 'weekly-review' | 'monthly-review' | 'task-review' | 'project-brief' | 'project-plan';
 /** The open note for a one-click task: its kind, and the selected passage with its section when there is one. */
@@ -106,14 +115,23 @@ export interface NoteFocus extends OrganizeFocus {
   project?: { path: string; name: string };
 }
 /** Narrows a distilling run to one section, or to a passage the user selected (with its section). */
-export interface OrganizeFocus { section?: string; focus?: string }
-export type OrganizeOutcome = { state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null };
+export interface OrganizeFocus {
+  section?: string;
+  focus?: string;
+  /** A conversation answer: a hint of what to focus on, sent as its own block, never as material (docs/AI-WORKSPACE.md 4.5). */
+  hint?: string;
+  /** Notes the hint may carry text of (all the conversation sent); one now excluded stops the run before it sends. */
+  hintPaths?: () => readonly string[];
+  /** Wiki only: compile just these materials, chosen from an answer's evidence; the rest of the queue waits. */
+  scope?: readonly string[];
+}
+export type OrganizeOutcome = ({ state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null }) & { deferred?: number };
 
-declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
-/** Checked here directly, not through build-flags, so release builds can drop the local agent module entirely. */
-const LOCAL_AGENT_KIT = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true
-  ? { ...localAgentKit, renderLocalAgents, workBuddyRoute } : null;
-if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
+/** How long after the last keystroke in a note the user still counts as typing. */
+const EDITING_QUIET_MS = 5_000;
+/** Local agents ship in every build; like API keys, they run only through access-checked features (docs/AI-ENGINE.md 16.6). */
+const LOCAL_AGENT_KIT = { ...localAgentKit, renderAgentDetail, workBuddyRoute };
+addTranslations(LOCAL_AGENT_KIT.translations);
 
 const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = {
   'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong', 'connect-card': 'strong', 'wiki-compile': 'strong',
@@ -131,6 +149,8 @@ interface PreparedRun {
   select(deps: Omit<ContextDeps, 'budget'>): Promise<ContextSelection>;
   task(common: { selection: ContextSelection; locale: Locale; now: string; id(): string; exists(path: string): boolean }): TaskSpec;
   todayJournal?: string;
+  /** The inbox notes the run would sort; those still in the confirmed selection name it "Sort the inbox · 12 items". */
+  items?: readonly string[];
 }
 
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
@@ -234,6 +254,53 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private alive = true;
   private dataLoaded = false;
   private onboardingCompleted = false;
+  /** A conversation turn is waiting for its reply; with organizing runs, at most one foreground request runs. */
+  private chatInFlight = false;
+  /**
+   * AI panel conversations (docs/AI-WORKSPACE.md 3.2, 4.4), shared by the panels of every window. Kept in this
+   * device's IndexedDB per vault, never in data.json.
+   */
+  readonly chatSessions: ChatSessions = new ChatSessions({
+    store: () => {
+      const factory = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+      return factory ? indexedDbChatStore(factory, this.vaultFingerprint(), { onRecreated: () => this.chatSessions.restore() }) : null;
+    },
+    askChat: (request) => this.askChat(request),
+    read: (path) => this.engineHost.read(path),
+    allowed: () => this.aiAllowed(),
+    exists: (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile,
+    kind: (path) => {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      return file instanceof TFile ? String(this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind ?? '') : '';
+    },
+    t: (source, values) => this.t(source, values),
+    describeError: (error) => this.error(error),
+    organize: (task, path, options) => this.organize(task as OrganizeTaskId, path, options),
+    runResult: (id) => {
+      const stored = this.engine.proposal(id);
+      return stored ? { result: runResult(stored), sent: [...new Set(stored.sources.map((source) => source.path))] } : null;
+    },
+    // Until the run records are loaded, nothing can be said about a proposal (it would read as dismissed).
+    runRecord: (id) => {
+      if (!this.dataLoaded) return null;
+      const stored = this.engine.proposal(id);
+      const entries = this.engine.changeSets().filter((entry) => entry.proposalId === id).reverse();
+      const sets = entries.map(changeSetSummary);
+      const created = stored ? Date.parse(stored.proposal.createdAt) : Number.NaN;
+      const edited = editedLines(stored, entries);
+      return {
+        open: !!stored && proposalOpen(stored), expired: !!stored && this.engine.expired(stored), pending: !!stored?.proposal.changes.length,
+        ...(Number.isFinite(created) ? { expiresAt: created + PROPOSAL_TTL_MS } : {}), sets, ...(edited.length ? { edited } : {})
+      };
+    },
+    takeFollowUp: (id, path) => this.engine.takeFollowUp(id, path),
+    runLabels: {
+      task: (task) => this.t(commandAction(task)?.label ?? TASK_LABELS[task] ?? task),
+      change: (kind) => this.t(CHANGE_KIND_LABELS[kind as keyof typeof CHANGE_KIND_LABELS] ?? kind),
+      section: (id) => this.t(REPORT_SECTION_LABELS[id as keyof typeof REPORT_SECTION_LABELS] ?? id),
+      t: (source, values) => this.t(source, values)
+    }
+  });
   private onboardingModal?: OnboardingModal;
   private commandsRegistered = false;
   private ribbon: HTMLElement | null = null;
@@ -258,9 +325,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private noteImmersion?: NoteImmersion;
   private noteImmersionAction?: HTMLElement;
   private noteImmersionActionView?: MarkdownView;
-  /** Local agents: desktop owner build only until their terms are confirmed (docs/AI-ENGINE.md 16.6). */
-  agentKit = LOCAL_AGENT_KIT;
-  localAgents = LOCAL_AGENT_KIT !== null && Platform.isDesktopApp;
+  /** Local agents: desktop app only, where Tangrow can start the user's own CLI (docs/AI-ENGINE.md 16.2). */
+  agentKit: typeof LOCAL_AGENT_KIT | null = LOCAL_AGENT_KIT;
+  localAgents = Platform.isDesktopApp;
   get localAgentIds(): readonly AgentId[] {
     return this.localAgents && this.agentKit ? this.agentKit.ids(Platform.isWin) : [];
   }
@@ -293,7 +360,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     now: () => Date.now(),
     id: () => crypto.randomUUID(),
     locale: () => this.settings.language,
-    notify: () => this.notify(),
+    // Run blocks in conversations follow their proposals (docs/AI-WORKSPACE.md 3.6).
+    notify: () => { this.chatSessions.syncRuns(); this.notify(); },
     externalChanged: () => this.scanExternalProposals(),
     externalScope: () => this.externalProposalScope()
   });
@@ -317,8 +385,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     settings: () => this.settings, exclusions: () => this.engineExclusions(), config: () => this.aiProviderConfig(TASK_TIERS['wiki-compile']),
     usageContext: (config) => ({ provider: isAgentConfig(config) ? config.agent : config.preset, tier: TASK_TIERS['wiki-compile'] }),
     service: (config) => this.serviceLabel(config), provider: (config) => this.providerFactory(config),
-    openReview: (id) => this.openEngineReview(id), refresh: () => this.notify()
+    busy: () => this.chatInFlight, editing: () => this.userEditing(), openReview: (id) => this.openEngineReview(id), refresh: () => this.notify()
   });
+  /** When a note last changed in an editor; a dialog that opens mid-run waits while the user is typing. */
+  private lastEditorChange = Number.NEGATIVE_INFINITY;
   private workflow: WorkflowRun | null = null;
   private workflowStarting = false;
   private workflowInterrupt?: Promise<void>;
@@ -399,6 +469,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (event.key === null || /^tangrow:(device|lease|trial):v1$/.test(event.key)) this.access.refresh(false, false);
     });
     this.registerDomEvent(window, 'online', () => this.access.onResume('online'));
+    void this.chatSessions.load();
     this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowSidebar(leaf, this));
     this.registerView(REPORT_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowReport(leaf, this));
     this.registerView(CAPTURE_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowCapture(leaf, this));
@@ -425,13 +496,20 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.lastActivityEvent = null;
       refresh();
     }));
-    this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => this.recordEditingActivity(info)));
+    this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => { this.lastEditorChange = Date.now(); this.recordEditingActivity(info); }));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu: Menu, editor, info) => {
       const selection = editor.getSelection().trim();
-      if (!selection) return;
       const add = (title: string, iconName: string, run: () => void): void => {
         menu.addItem((item) => item.setTitle(this.t(title)).setIcon(iconName).onClick(() => { if (this.requireAccess()) run(); }));
       };
+      // Asking about the selection, or the whole note without one (docs/AI-WORKSPACE.md 3.3).
+      if (info?.file?.extension === 'md' && this.aiReady()) {
+        const file = info.file;
+        const heading = selection ? this.headingAbove(file, editor.getCursor('from').line) : undefined;
+        const source: ChatSource = { path: file.path, name: file.basename, ...(selection ? { focus: selection } : {}), ...(heading ? { section: heading.heading } : {}) };
+        add('Tangrow: ask AI', 'message-circle', () => { void this.askAi(source).catch((error) => new Notice(this.error(error))); });
+      }
+      if (!selection) return;
       add('Tangrow: add selection as task', 'square-check-big', () => this.openQuickAdd('task', selection));
       add('Tangrow: capture selection', 'inbox', () => this.openQuickAdd('capture', selection));
       if (this.settings.knowledgeEnabled && info?.file?.extension === 'md') {
@@ -475,6 +553,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.invalidateNoteData(file instanceof TFolder ? undefined : file.path);
       if (file instanceof TFile && file.extension === 'md') this.reportSource.markLinksDirty();
       this.updateRecentOpened(removeRecentOpened(this.recentOpened, file.path));
+      this.chatSessions.deleted(file.path);
       refresh();
     }));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
@@ -484,6 +563,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (this.widePages.delete(oldPath)) this.widePages.add(file.path);
       this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
       this.scanExternalProposals(file.path);
+      this.chatSessions.renamed(oldPath, file.path);
+      void this.engine.renamed(oldPath, file.path).catch((error: unknown) => { if (this.alive) new Notice(this.error(error)); });
       refresh();
     }));
     this.registerMarkdownPostProcessor((element, context) => {
@@ -525,6 +606,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
 
   onunload(): void {
     this.agentShutdown.abort();
+    this.chatSessions.dispose();
     this.wiki.dispose();
     this.externalInbox.dispose();
     const onboarding = this.onboardingModal;
@@ -621,7 +703,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
 
   private registerCommands(): void {
     if (this.commandsRegistered) {
-      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-tasks', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'export-agent-contract', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan', 'engine-wiki-compile', 'engine-wiki-pause', 'engine-dev-echo', 'flomo-sync']) this.removeCommand(id);
+      for (const id of ['quick-add', 'new-note', 'new-task', 'new-project', 'new-card', 'open-assistant', 'open-companion', 'open-report', 'open-tasks', 'open-capture-window', 'open-immersive-capture', 'toggle-note-immersion', ...JOURNAL_PERIODS.map((period) => `open-${period}-note`), 'setup-bases', 'migrate-companion-folder', 'quick-capture', 'pin-note', 'open-engine-review', 'export-agent-contract', 'ai-ask', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan', 'engine-wiki-compile', 'engine-wiki-pause', 'engine-dev-echo', 'flomo-sync']) this.removeCommand(id);
     }
     this.registerAccessCommand({ id: 'open-companion', name: this.t('Open companion'), callback: () => { void this.openSidebar({ reveal: true }).catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'quick-add', name: this.t('Quick add'), callback: () => this.openQuickAdd() });
@@ -672,6 +754,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     };
     this.registerAccessCommand({ id: 'ai-daily-review', name: this.t('Start today\'s review with AI'), checkCallback: organizing('daily-review', () => null) });
     this.registerAccessCommand({ id: 'ai-sort-inbox', name: this.t('Sort the inbox with AI'), checkCallback: organizing('para-file', () => null) });
+    this.registerAccessCommand({ id: 'ai-ask', name: this.t('Ask AI about this note or selection'), checkCallback: (checking) => {
+      const source = this.chatSourceFromEditor();
+      if (!source || !this.aiReady()) return false;
+      if (!checking) void this.askAi(source).catch((error) => new Notice(this.error(error)));
+      return true;
+    } });
     this.registerAccessCommand({ id: 'ai-distill-note', name: this.t('Distill cards from this note with AI'), checkCallback: organizing('distill-cards', () => this.activeMarkdown()?.path) });
     this.registerAccessCommand({ id: 'ai-weekly-review', name: this.t('Write this week\'s review with AI'), checkCallback: organizing('weekly-review', () => null) });
     this.registerAccessCommand({ id: 'ai-monthly-review', name: this.t('Write this month\'s review with AI'), checkCallback: organizing('monthly-review', () => null) });
@@ -788,6 +876,20 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async openAssistant(): Promise<void> {
     const leaf = await this.app.workspace.ensureSideLeaf(VIEW_TYPE, 'right', { active: true });
     if (leaf.view instanceof TangrowSidebar) leaf.view.showSection('ai');
+  }
+  /** Opens the AI panel with a new conversation about a note or a selected passage (docs/AI-WORKSPACE.md 3.3). */
+  async askAi(source: ChatSource): Promise<void> {
+    const leaf = await this.app.workspace.ensureSideLeaf(VIEW_TYPE, 'right', { active: true });
+    if (leaf.view instanceof TangrowSidebar) leaf.view.askAi(source);
+  }
+  /** The open Markdown note, or the passage selected in it, as a conversation source. */
+  private chatSourceFromEditor(): ChatSource | null {
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const file = view?.file;
+    if (!view || !file || file.extension !== 'md') return null;
+    const selection = view.getMode() === 'source' ? view.editor.getSelection().trim() : '';
+    const heading = selection ? this.headingAbove(file, view.editor.getCursor('from').line) : undefined;
+    return { path: file.path, name: file.basename, ...(selection ? { focus: selection } : {}), ...(heading ? { section: heading.heading } : {}) };
   }
   openQuickAdd(kind: QuickKind = 'capture', text = '', source?: CardSource): void {
     const modal = new QuickAddModal(this, kind, text, source, () => this.quickAdds.delete(modal));
@@ -1154,11 +1256,23 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const cancelled: OrganizeOutcome = { state: 'cancelled', proposalId: null };
     if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    if (this.chatInFlight) throw new Error('Another AI request is still running. Try again when it finishes.');
+    // Text of an excluded note must not go out through an answer that drew on it (docs/AI-WORKSPACE.md 4.4).
+    // Read as written now, unsaved editor text included: an opt-out typed but not saved counts (section 9).
+    const focusCheck = async (): Promise<void> => {
+      if (!options.hint) return;
+      if (!(await this.allowedAsWritten(options.hintPaths?.() ?? []))) throw new Error('A note this answer drew on is now excluded from AI, so the answer cannot be sent as a hint.');
+    };
+    await focusCheck();
     if (taskId === 'wiki-compile') {
       // The Wiki runs its own batch (queue, topic confirmation, several requests); the panel follows its steps.
-      const outcome = await this.wiki.run({ ...(options.signal ? { signal: options.signal } : {}), ...(options.onStep ? { onStep: options.onStep } : {}), openReview: false });
+      const outcome = await this.wiki.run({
+        ...(options.signal ? { signal: options.signal } : {}), ...(options.onStep ? { onStep: options.onStep } : {}), openReview: false,
+        ...(options.scope ? { scope: options.scope } : {}), ...(options.hint ? { focus: options.hint, focusCheck } : {})
+      });
       if (outcome.state === 'nothing') throw new Error('No materials are waiting for the Wiki.');
-      return outcome.state === 'proposal' && outcome.proposalId ? { state: 'proposal', proposalId: outcome.proposalId } : { state: outcome.state === 'empty' ? 'empty' : 'cancelled', proposalId: null };
+      const deferred = outcome.deferred ? { deferred: outcome.deferred } : {};
+      return outcome.state === 'proposal' && outcome.proposalId ? { state: 'proposal', proposalId: outcome.proposalId, ...deferred } : { state: outcome.state === 'empty' ? 'empty' : 'cancelled', proposalId: null, ...deferred };
     }
     const tier = TASK_TIERS[taskId];
     const config = this.aiProviderConfig(tier);
@@ -1174,9 +1288,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     try {
       selection = await confirmContext({
         select: (omit) => run.select({ loader: new ContextLoader(this.engineHost), index: this.knowledge.ready(), exclusions: this.engineExclusions(), omit }),
-        preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(),
-        trusted: this.settings.engineTrustedRuns,
-        previewed: this.settings.enginePreviewedTasks.includes(taskId),
+        preview: (preview) => new SendPreviewModal(this.app, preview, service, this.settings.language).ask(options.signal),
+        // A run from a conversation answer always shows the full preview: the scope dialog names no service.
+        trusted: this.settings.engineTrustedRuns && !options.hint,
+        previewed: this.settings.enginePreviewedTasks.includes(taskId) && !options.hint,
         markPreviewed: () => this.markTaskPreviewed(taskId)
       });
     } catch (error) {
@@ -1199,9 +1314,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       throw error;
     }
     if (!selection || !this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
+    // Before the checks below, so nothing changes between this read and the send.
+    await focusCheck();
+    if (!this.alive || !this.requireAccess() || options.signal?.aborted) return cancelled;
     // The preview may have stayed open while AI features were turned off; exclusions are rechecked by the last select.
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
-    options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens });
+    // A conversation may have started in another window while the preview was open: one foreground request at a time.
+    if (this.chatInFlight) throw new Error('Another AI request is still running. Try again when it finishes.');
+    options.onStep?.({ step: 'context', notes: selection.notes.length, tokens: selection.preview.estimatedTokens, ...(run.items !== undefined ? { items: selection.notes.filter((note) => run.items!.includes(note.path)).length } : {}) });
     const task = run.task({ selection, locale: this.settings.language, now: new Date().toISOString(), id: uid, exists: (file: string) => this.engineHost.exists(file) });
     options.onStep?.({ step: 'generating', service });
     const stored = await this.engine.run({
@@ -1210,6 +1330,238 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       usageContext: { provider: isAgentConfig(config) ? config.agent : config.preset, tier }
     });
     return stored ? { state: 'proposal', proposalId: stored.proposal.id } : { state: 'empty', proposalId: null };
+  }
+  /**
+   * One conversation turn (docs/AI-WORKSPACE.md 4.1–4.3). Sources are read again from their current content and
+   * pass the same exclusions as organizing tasks. The send preview shows when the conversation first sends notes,
+   * when its sources or the connection change, or when a source newly looks like it contains instructions; a
+   * follow-up over the same sources and connection goes without it. Without sources it is a plain question and no
+   * note is read. Never writes notes.
+   */
+  async askChat(request: ChatTurnRequest): Promise<ChatTurnOutcome> {
+    if (!this.alive || !this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    // Text of an excluded note must not go out again through earlier answers that drew on it (section 4.4).
+    const allowed = this.aiAllowed();
+    if (request.earlierPaths.some((path) => !allowed(path))) return { state: 'locked' };
+    const { config, limits } = this.chatConfig(request.choice ?? null);
+    const service = this.serviceLabel(config);
+    const connection = JSON.stringify(isAgentConfig(config) ? [config.agent, config.model, config.workBuddyRoute ?? null] : [config.preset, config.baseUrl, config.model]);
+    const bodies = new Map<string, string>();
+    let selection: ContextSelection | null = null;
+    let approval = request.approval;
+    // Earlier turns may hold private text or repeat note text, so they are disclosed whenever a preview shows, and
+    // moving them to another connection needs one even when no note is attached now.
+    const history = request.history.length ? request.earlierPaths.map((path) => path.replace(/^.*\//u, '').replace(/\.md$/iu, '')) : undefined;
+    const ask = (preview: ContextPreview): Promise<PreviewAnswer> => new SendPreviewModal(this.app, preview, service, this.settings.language, history).ask();
+    if (request.sources.length) {
+      const rule = chatContextRule(request.sources, bodies);
+      const select = (omit: ReadonlySet<string>): Promise<ContextSelection> => {
+        bodies.clear();
+        // Nothing is trimmed (decision 5): a turn over the model's window is refused below with the estimate,
+        // or gets the provider's own error, instead of a silently shortened context.
+        return selectContext(rule, { loader: new ContextLoader(this.engineHost), index: this.knowledge.ready(), exclusions: this.engineExclusions(), budget: { limit: Number.POSITIVE_INFINITY }, omit });
+      };
+      const scope = scopeKey(request.sources);
+      try {
+        const first = await select(new Set());
+        const flagged = first.notes.filter((note) => note.suspicious).map((note) => note.path);
+        const same = approval?.scope === scope && approval.connection === connection && flagged.every((path) => approval!.suspicious.includes(path));
+        selection = same ? first : await confirmContext({
+          select, preview: ask,
+          trusted: false, previewed: false, markPreviewed: async () => undefined
+        });
+      } catch (error) {
+        if (!(error instanceof ContextError)) throw error;
+        // Only a note that already went out locks the conversation; one just added can simply be removed.
+        if (error.code === 'source-excluded') {
+          if (error.detail.path && request.earlierPaths.includes(error.detail.path)) return { state: 'locked' };
+          throw new Error('A source is excluded from AI features. Remove it and ask again.');
+        }
+        if (error.code === 'source-missing') throw new Error('A source no longer exists. Remove it and ask again.');
+        if (error.code === 'section-missing') throw new Error('The selected passage is no longer in this note. Remove it or add the whole note.');
+        if (error.code === 'index-not-ready') throw new Error('The note index is still loading. Try again in a moment.');
+        throw error;
+      }
+      if (!selection) return { state: 'cancelled' };
+      approval = { scope, connection, service, suspicious: selection.notes.filter((note) => note.suspicious).map((note) => note.path) };
+    } else if (history && approval?.connection !== connection) {
+      const tokens = estimateTokens(request.history.map((entry) => `${entry.question}\n${entry.answer}`).join('\n'));
+      const answer = await ask({ notes: [], blocks: [], titleOnly: [], trimmed: [], missing: [], omitted: [], targets: [], estimatedTokens: tokens, available: Number.POSITIVE_INFINITY });
+      if (!answer.send) return { state: 'cancelled' };
+      approval = { scope: scopeKey([]), connection, service, suspicious: [] };
+    }
+    // A plain question needs no preview, but its connection is remembered: the turn goes out again with follow-ups.
+    approval ??= { scope: scopeKey([]), connection, service, suspicious: [] };
+    if (!this.alive || !this.access.canUse() || request.signal.aborted) return { state: 'cancelled' };
+    if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
+    // An earlier source left the source list, so it is not read again this turn; its answers still go out with the
+    // history. Its opt-out is read from the text as it is now, unsaved edits included, as the context reader does.
+    if (!(await this.allowedAsWritten(request.currentEarlierPaths?.() ?? request.earlierPaths))) return { state: 'locked' };
+    if (!this.alive || request.signal.aborted) return { state: 'cancelled' };
+    // Exclusions may have changed while the preview was open: neither earlier answers nor the notes read for this
+    // turn may carry an excluded note out.
+    const current = this.aiAllowed();
+    if ((request.currentEarlierPaths?.() ?? request.earlierPaths).some((path) => !current(path))) return { state: 'locked' };
+    if (selection?.notes.some((note) => !current(note.path))) throw new Error('A source is excluded from AI features. Remove it and ask again.');
+    // A note read for this turn that moved while the preview was open may now be excluded, and another note may hold
+    // its old path; the turn is not sent, and the next one reads the sources where they are now.
+    const moved = (request.currentSources && scopeKey(request.currentSources()) !== scopeKey(request.sources))
+      || selection?.notes.some((note) => !(this.app.vault.getAbstractFileByPath(note.path) instanceof TFile));
+    if (moved) throw new Error('A source moved while the preview was open. Ask again.');
+    // One foreground request at a time across every panel and the command palette (docs/AI-WORKSPACE.md 4.3).
+    if (this.chatInFlight || this.engine.generating) throw new Error('Another AI request is still running. Try again when it finishes.');
+    const sent = selection ? sentSources(selection, request.sources, bodies) : [];
+    const built = buildChatPrompt({ question: request.question, history: request.history, selection, firstTurn: request.firstTurn, locale: this.settings.language });
+    // Over the window nothing is sent: the question goes back to the composer (docs/AI-WORKSPACE.md 4.6).
+    const input = estimateChatTokens(built);
+    const limit = inputLimit(limits);
+    if (limit !== null && input > limit) throw new Error(CHAT_TOO_LONG);
+    const prompt = { ...built, maxTokens: chatOutputTokens(limits, input) };
+    request.onGenerating?.(service);
+    this.chatInFlight = true;
+    let reply: { json: unknown; usage: { input: number; output: number } | null };
+    try {
+      reply = await this.engine.chat(prompt, this.providerFactory(config), request.signal,
+        { provider: isAgentConfig(config) ? config.agent : config.preset, tier: 'strong' });
+    } finally { this.chatInFlight = false; }
+    const answer = validateChatAnswer(reply.json, sent, request.firstTurn);
+    return {
+      state: 'answered', answer, approval, ...(reply.usage ? { usage: { input: reply.usage.input, output: reply.usage.output } } : {}),
+      sent: sent.map((source) => ({ letter: source.letter, path: source.path, title: source.title, passage: source.passage })),
+      sourceTokens: selection?.preview.estimatedTokens ?? 0
+    };
+  }
+  private readonly sourceTokenCache = new Map<string, Promise<number | null>>();
+  /**
+   * The conversation's sources as the send preview would read them now, in estimated tokens (the same estimate as
+   * the preview); for the composer's context ring (docs/AI-WORKSPACE.md 4.6). Null when they cannot be read now.
+   * Cached per sources and saved note versions for the ring. The notes are read as open in the editor, whose unsaved
+   * edits do not change the saved version, so the check before sending passes `fresh` to read them again.
+   */
+  chatSourceTokens(sources: readonly ChatSource[], fresh = false): Promise<number | null> {
+    if (!sources.length) return Promise.resolve(0);
+    const versions = sources.map((source) => {
+      const file = this.app.vault.getAbstractFileByPath(source.path);
+      return file instanceof TFile ? file.stat.mtime : -1;
+    });
+    const key = JSON.stringify([scopeKey(sources), sources.map((source) => source.excerpt?.digest ?? null), versions]);
+    const cached = fresh ? undefined : this.sourceTokenCache.get(key);
+    if (cached) return cached;
+    this.sourceTokenCache.delete(key);
+    const estimate = (async (): Promise<number | null> => {
+      // A saved long passage keeps only its ends; it is found in the note again, as before a turn.
+      const current: ChatSource[] = [];
+      for (const source of sources) {
+        if (!source.excerpt || source.focus !== undefined) { current.push(source); continue; }
+        const content = await this.engineHost.read(source.path);
+        const focus = content === null ? null : resolveExcerpt(content, source.excerpt, source.section);
+        if (focus === null) return null;
+        const { excerpt: _excerpt, ...rest } = source;
+        current.push({ ...rest, focus });
+      }
+      const selection = await selectContext(chatContextRule(current, new Map()), {
+        loader: new ContextLoader(this.engineHost), index: this.knowledge.ready(), exclusions: this.engineExclusions(),
+        budget: { limit: Number.POSITIVE_INFINITY }, omit: new Set()
+      });
+      return selection.preview.estimatedTokens;
+    })().catch(() => null).then((tokens) => {
+      // A failure (the index still loading, say) is tried again on the next look.
+      if (tokens === null) this.sourceTokenCache.delete(key);
+      return tokens;
+    });
+    if (this.sourceTokenCache.size >= 20) this.sourceTokenCache.delete(this.sourceTokenCache.keys().next().value!);
+    this.sourceTokenCache.set(key, estimate);
+    return estimate;
+  }
+  /** A `[[link]]` in an answer, resolved from the note it was sent with; null when it points nowhere. */
+  resolveChatLink(link: string, from: string): string | null {
+    return this.engineHost.resolveLink(link, from);
+  }
+  /**
+   * Opens a piece of evidence (docs/AI-WORKSPACE.md 4.2): the quote is looked up again in the note's current text,
+   * then scrolled to and selected. Nothing is written to the note. False when the note changed and the quote is
+   * gone; the note then opens at the section, or at the top.
+   */
+  async revealChatQuote(path: string, quote: string, section: string | null): Promise<boolean> {
+    const content = await this.engineHost.read(path);
+    if (content === null) throw new Error('This note no longer exists.');
+    const at = locateQuoteIn(content, quote, section);
+    if (!at) {
+      const anchor = section ? stripHeadingForLink(section) : '';
+      await this.openNote(path, undefined, anchor ? `#${anchor}` : undefined);
+      return false;
+    }
+    const line = content.slice(0, at.start).split('\n').length - 1;
+    await this.openNote(path, line);
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (view?.file?.path === path && view.getMode() === 'preview') {
+      // Reading view has no editor selection; the same match highlight Obsidian's search uses marks the quote there.
+      view.setEphemeralState({ match: { content, matches: [[at.start, at.end]] } });
+    } else if (view?.file?.path === path && view.getMode() === 'source') {
+      const editor = view.editor;
+      // Only if the editor holds the text the quote was found in; otherwise the offsets would point elsewhere.
+      if (editor.getValue() === content) {
+        const from = editor.offsetToPos(at.start);
+        const to = editor.offsetToPos(at.end);
+        editor.setSelection(from, to);
+        editor.scrollIntoView({ from, to }, true);
+      }
+    }
+    return true;
+  }
+  /** Markdown notes whose name or path contains the query, for adding conversation sources with @. */
+  searchNotes(query: string, limit = 8): Array<{ path: string; name: string }> {
+    const needle = query.trim().toLowerCase();
+    const allowed = this.aiAllowed();
+    return this.app.vault.getMarkdownFiles()
+      .filter((file) => (!needle || file.basename.toLowerCase().includes(needle) || file.path.toLowerCase().includes(needle)) && allowed(file.path))
+      .sort((a, b) => Number(b.basename.toLowerCase().startsWith(needle)) - Number(a.basename.toLowerCase().startsWith(needle)) || b.stat.mtime - a.stat.mtime)
+      .slice(0, limit)
+      .map((file) => ({ path: file.path, name: file.basename }));
+  }
+  searchTaskTargets(target: 'note' | 'card' | 'project', query: string, limit = 6): Array<{ path: string; name: string }> {
+    const needle = query.trim().toLowerCase();
+    if (target === 'note') return this.searchNotes(query, limit);
+    if (target === 'project') {
+      const allowed = this.aiAllowed();
+      return this.workbenchProjects().flatMap((project) => project.notePath && allowed(project.notePath) && (!needle || project.name.toLowerCase().includes(needle)) ? [{ path: project.notePath, name: project.name }] : [])
+        .slice(0, limit);
+    }
+    const allowed = this.aiAllowed();
+    return this.app.vault.getMarkdownFiles()
+      .filter((file) => this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind === 'card' && allowed(file.path)
+        && (!needle || file.basename.toLowerCase().includes(needle)))
+      .sort((a, b) => b.stat.mtime - a.stat.mtime).slice(0, limit)
+      .map((file) => ({ path: file.path, name: file.basename }));
+  }
+  /**
+   * Why a note is not Wiki material, or null when it is (docs/AI-WORKSPACE.md 4.5, 6.1): topic pages and other files
+   * in the Wiki folder, hubs and cards never are; neither are notes excluded from AI. Local only, no model.
+   */
+  wikiMaterialCheck(path: string): NotMaterial | null {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile) || file.extension !== 'md') return 'missing';
+    if (!this.aiAllowed()(path)) return 'excluded';
+    const fields = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    const kind = fields?.tangrow_kind;
+    if (kind === 'wiki' || inFolder(path, wikiFolderPath(safeFolder(this.settings.resourcesFolder), this.settings.wikiFolder))) return 'wiki';
+    if (kind === 'hub') return 'hub';
+    if (kind === 'card') return 'card';
+    const index = this.knowledge.ready();
+    const snapshot = index.get(path);
+    return materialReason({ path, frontmatter: snapshot?.fields ?? fields ?? undefined, tags: [...snapshot?.tags ?? []], knowledge: snapshot?.record }, this.settings, index.ready) ? null : 'other';
+  }
+  /** Wiki materials matching the query, for choosing what to compile when an answer rests on none. */
+  searchWikiMaterials(query: string, limit = 8): Array<{ path: string; name: string }> {
+    const needle = query.trim().toLowerCase();
+    const found: Array<{ path: string; name: string }> = [];
+    for (const file of [...this.app.vault.getMarkdownFiles()].sort((a, b) => b.stat.mtime - a.stat.mtime)) {
+      if (found.length >= limit) break;
+      if (needle && !file.path.toLowerCase().includes(needle)) continue;
+      if (this.wikiMaterialCheck(file.path) === null) found.push({ path: file.path, name: file.basename });
+    }
+    return found;
   }
   /** A capture that an organizing task may still work on, or an error naming why not. */
   private async readCaptureFields(path: string, filing: boolean): Promise<Record<string, unknown>> {
@@ -1267,6 +1619,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const { projectFolder, areaFolder } = this.settings;
     const avoidNames = (folder: string) => filedNoteNamesToAvoid({ projectFolder, areaFolder }, folder);
     return {
+      items: [...items],
       select: (deps) => paraFileContext({ taskVersion: PARA_FILE_VERSION, items, plainNotes, destinations, taskOverviewPath }, { ...deps, budget: PARA_FILE_BUDGET }),
       task: (common) => createParaFileTask({ ...common, items, destinations, taskOverviewPath, avoidNames }) as TaskSpec
     };
@@ -1281,7 +1634,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return {
       select: (deps) => distillCardsContext({
         taskVersion: DISTILL_CARDS_VERSION, path: file.path, cardFolder,
-        ...(focus.section ? { section: focus.section } : {}), ...(passage ? { focus: passage } : {})
+        ...(focus.section ? { section: focus.section } : {}), ...(passage ? { focus: passage } : {}),
+        // A note the answer drew on that the user left out of the preview takes the answer (the hint) with it.
+        ...(focus.hint ? { hint: focusHintBlock(focus.hint, this.settings.language), hintSources: focus.hintPaths?.() ?? [] } : {})
       }, { ...deps, budget: DISTILL_CARDS_BUDGET }),
       task: (common) => createDistillCardsTask({ ...common, source: file.path, cardFolder }) as TaskSpec
     };
@@ -1426,6 +1781,23 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return [...counts.keys()].sort((a, b) => Number(b === overview) - Number(a === overview) || counts.get(b)! - counts.get(a)! || a.localeCompare(b));
   }
   /** Whether a note may be sent to the model, by folder exclusions and its own `tangrow_ai` opt-out. */
+  /** Whether every note at `paths` is allowed, its opt-out read from the current text (an open editor's unsaved
+   * buffer first), not only from the metadata cache, which follows the saved file. */
+  private async allowedAsWritten(paths: readonly string[]): Promise<boolean> {
+    const exclusions = this.engineExclusions();
+    for (const path of paths) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      const cached = file instanceof TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter : null;
+      if (exclusionReason(path, cached, exclusions) !== null) return false;
+      const text = await this.engineHost.read(path);
+      if (text === null) continue;
+      const info = getFrontMatterInfo(text);
+      let fields: unknown = null;
+      try { fields = info.exists ? parseYaml(info.frontmatter) : null; } catch { fields = null; }
+      if (fields && typeof fields === 'object' && exclusionReason(path, fields as Record<string, unknown>, exclusions) !== null) return false;
+    }
+    return true;
+  }
   private aiAllowed(): (path: string) => boolean {
     const exclusions = this.engineExclusions();
     return (path) => {
@@ -1757,6 +2129,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (win.document.visibilityState === 'visible') this.access.onResume('foreground');
     });
   }
+  /** Typing now: a note changed in an editor within the last few seconds, or an editor or text field has focus. */
+  private userEditing(): boolean {
+    if (Date.now() - this.lastEditorChange < EDITING_QUIET_MS) return true;
+    const doc = typeof activeDocument === 'undefined' ? (typeof document === 'undefined' ? null : document) : activeDocument;
+    const focused = doc?.activeElement as HTMLElement | null | undefined;
+    return !!focused?.closest?.('.cm-editor, textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), [contenteditable="true"]');
+  }
+
   private recordEditingActivity(info: unknown): void {
     if (!this.alive || !this.settings.trackEditingActivity || !this.access.canUse() || !(info instanceof MarkdownView) || !info.file) { this.lastActivityEvent = null; return; }
     const doc = info.containerEl.ownerDocument;
@@ -2817,10 +3197,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * never syncs with it, replaces it or removes it.
    */
   private flomoSecretId(): string {
+    return `${FLOMO_SECRET_ID}-${this.vaultFingerprint()}`;
+  }
+  /** A short fingerprint of this vault (its app id, else its folder or name); never the path itself. */
+  private vaultFingerprint(): string {
     const app = this.app as unknown as { appId?: unknown; vault: { getName?(): string; adapter?: { basePath?: unknown } } };
     const base = app.vault.adapter?.basePath;
     const vault = typeof app.appId === 'string' && app.appId ? app.appId : typeof base === 'string' && base ? base : app.vault.getName?.() ?? '';
-    return `${FLOMO_SECRET_ID}-${flomoFingerprint(vault)}`;
+    return flomoFingerprint(vault);
   }
   private flomoToken(): string {
     try {
@@ -2927,7 +3311,33 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async testFlomoConnection(): Promise<void> {
     const token = this.flomoToken();
     if (!token) throw new Error('Save a flomo token first.');
-    await new FlomoClient(token, this.flomoPost).check();
+    const fingerprint = flomoFingerprint(token);
+    const ticket = ++this.flomoRequests;
+    try { await new FlomoClient(token, this.flomoPost).check(); }
+    catch (error) { this.flomoChecked(fingerprint, ticket, error); throw error; }
+    this.flomoChecked(fingerprint, ticket, null);
+  }
+  /**
+   * What flomo last said about the saved token, for the connection test in settings: a test, a sync that worked, or a
+   * sync flomo refused the token for (#124). Network trouble and rate limits in a sync say nothing about the token.
+   * Kept per token, so an answer for a token replaced meanwhile is never shown for the new one. Requests are ordered
+   * by when they were sent, so an older request that answers late never replaces a newer one's answer (#127).
+   */
+  flomoConnection(): { seq: number; error: unknown } | null {
+    const token = this.flomoToken();
+    const last = this.flomoLastCheck;
+    return token && last && last.token === flomoFingerprint(token) ? { seq: last.seq, error: last.error } : null;
+  }
+  private flomoLastCheck: { token: string; seq: number; error: unknown } | null = null;
+  /** Numbers flomo requests as they are sent. */
+  private flomoRequests = 0;
+  private flomoChecked(token: string, ticket: number, error: unknown): void {
+    // A request for a token replaced meanwhile never overwrites what is known about the saved one.
+    const saved = this.flomoToken();
+    if (!saved || flomoFingerprint(saved) !== token) return;
+    const last = this.flomoLastCheck;
+    if (last && last.token === token && last.seq > ticket) return;
+    this.flomoLastCheck = { token, seq: ticket, error };
   }
   /** One sync pass; manual runs report problems, automatic ones only record them for the settings page. */
   async syncFlomo(mode: 'incremental' | 'full' = 'incremental', manual = true): Promise<FlomoReport | null> {
@@ -2957,6 +3367,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (manual) this.requireAccess();
       return null;
     }
+    const ticket = ++this.flomoRequests;
     const run = runFlomoSync(new FlomoClient(token, this.flomoPost), this.flomoHost(), this.flomo, {
       mode, startDate: this.settings.flomoStartDate || dayKey(), endDate: addFlomoDays(dayKey(), 1), now: Date.now,
       labels: {
@@ -2964,7 +3375,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         missingAttachments: this.t('Some flomo attachments could not be downloaded.'),
         truncated: this.t('flomo returned only part of this memo because it is very long.')
       }
-    }).then((report) => report, (error: unknown) => {
+    }).then((report) => { this.flomoChecked(fingerprint, ticket, null); return report; }, (error: unknown) => {
+      if (error instanceof FlomoError && error.kind === 'auth') this.flomoChecked(fingerprint, ticket, error);
       if (manual) throw error;
       console.warn('Tangrow flomo sync failed', error);
       return null;
@@ -3154,9 +3566,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (this.agentPresence.has(id)) continue;
       this.agentPresence.set(id, undefined);
       void host.locate(id).then((launch) => {
-        // A full settings check takes precedence over an earlier file lookup.
+        // A full settings check takes precedence over an earlier file lookup. The picker and the toolbar read the
+        // result, so they are redrawn (a tool found now is no longer shown as needing attention).
         if (!this.agentShutdown.signal.aborted && this.agentPresence.get(id) === undefined) {
           this.agentPresence.set(id, !!launch);
+          this.notify();
         }
       }).catch(() => undefined);
     }
@@ -3172,13 +3586,192 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const status = await kit.detect(id, host, signal).catch(() => undefined);
     if (status && !signal?.aborted && !this.agentShutdown.signal.aborted) {
       this.agentPresence.set(id, status.state !== 'missing');
+      this.agentStatuses.set(id, status);
+      this.notify();
     }
     return status;
   }
-  /** "Service · strong model" of the current connection, or null when AI is off or not connected yet. */
-  aiConnectionLabel(): string | null {
-    if (!this.aiReady()) return null;
-    try { return this.serviceLabel(this.aiProviderConfig('strong')); } catch { return null; }
+  /** The last full check of each local tool in this session; the connection list reads its state from it. */
+  private readonly agentStatuses = new Map<AgentId, LocalAgentStatus>();
+  agentDetails(id: AgentId): LocalAgentStatus | undefined { return this.agentStatuses.get(id); }
+  /**
+   * A tool's state in the four words of the connection list (docs/AI-WORKSPACE.md 4.7). Without a full check (the AI
+   * panel only looks the program up, never starts it) an installed tool counts as ready.
+   */
+  agentState(id: AgentId): ConnectionState {
+    const status = this.agentStatuses.get(id);
+    if (!status) return this.hasLocalAgent(id) ? 'ready' : 'unknown';
+    switch (status.state) {
+      case 'missing': return 'unknown';
+      case 'outdated': return 'update';
+      case 'unavailable': case 'signed-out': return 'sign-in';
+      case 'installed': return status.outdated ? 'update' : id === 'workbuddy' ? this.workBuddyRouteProblem() ?? 'ready' : 'ready';
+      // Works now; the update it recommends is shown in its details.
+      case 'ready': return 'ready';
+    }
+  }
+  /**
+   * The WorkBuddy installation to run: always the run mode chosen in AI settings. The desktop app and the standalone
+   * CLI sign in separately, so a check never moves requests to the other one; the connection shows that the chosen
+   * one needs attention and settings offer the switch.
+   */
+  workBuddyRoute(): WorkBuddyRoute { return this.agentKit!.workBuddyRoute(this.app); }
+  /** Whether the chosen WorkBuddy installation is missing ('unknown') or present but not working ('update'). */
+  workBuddyRouteProblem(): 'unknown' | 'update' | null {
+    const status = this.agentStatuses.get('workbuddy');
+    if (status?.state !== 'installed') return null;
+    const route = this.workBuddyRoute();
+    if (status.unavailable === route) return 'update';
+    return status.source !== 'both' && status.source !== route ? 'unknown' : null;
+  }
+  /** The default connection (organizing, instant suggestions, filing); null until one is set up. */
+  defaultConnection(): string | null {
+    const agent = this.aiAgent();
+    if (agent) return agent;
+    return this.hasAiKey(this.settings.aiProvider) ? this.settings.aiProvider : null;
+  }
+  /**
+   * The connection list of AI settings and the model picker (docs/AI-WORKSPACE.md 4.7): installed local tools and
+   * API services with a saved key, plus the default connection even when its tool is gone. Each lists its preset
+   * models and the models chosen for organizing.
+   */
+  connectionList(): ConnectionEntry[] {
+    const unique = (models: readonly string[]): string[] => [...new Set(models)];
+    const current = this.defaultConnection();
+    const agents = this.agentKit ? this.localAgentIds
+      .filter((id) => id === current || this.hasLocalAgent(id) || (this.agentStatuses.get(id)?.state ?? 'missing') !== 'missing')
+      .map((id): ConnectionEntry => ({ id, label: this.t(this.agentKit!.presets[id].label), agent: true, state: this.agentState(id), isDefault: id === current,
+        models: unique([...this.agentKit!.presets[id].models, this.aiAgentModel(id, 'strong'), this.aiAgentModel(id, 'fast')]) })) : [];
+    const services = PROVIDER_PRESET_IDS.filter((id) => this.hasAiKey(id)).map((id): ConnectionEntry => {
+      const models = unique([...PROVIDER_PRESETS[id].models, this.aiProviderModel(id, 'strong'), this.aiProviderModel(id, 'fast')].filter(Boolean));
+      // A custom service is usable in conversations once it has an address and a model; organizing also needs its
+      // strong model, which "Set as default" checks.
+      const ready = id !== 'custom' || (!!this.aiProviderBaseUrl(id) && models.length > 0);
+      return { id, label: this.t(PROVIDER_PRESETS[id].label), agent: false, state: ready ? 'ready' : 'unknown', isDefault: id === current, models };
+    });
+    return [...agents, ...services];
+  }
+  /** The model a connection uses for organizing in one tier. */
+  connectionModel(id: AgentId | ProviderPresetId, tier: ModelTier): string {
+    return isAgentId(id) ? this.aiAgentModel(id, tier) : this.aiProviderModel(id, tier);
+  }
+  /** Sets the organizing model of one tier for any connection, not only the default one. */
+  async setConnectionModel(id: AgentId | ProviderPresetId, tier: ModelTier, value: string): Promise<void> {
+    await this.exclusive(async () => {
+      const previous = this.settings;
+      const model = value.trim();
+      const next = { ...previous, aiProviderModels: { ...previous.aiProviderModels }, aiFastModels: { ...previous.aiFastModels }, aiAgentModels: { ...previous.aiAgentModels } };
+      if (isAgentId(id)) {
+        if (model && readProviderModel(model) !== model) throw new Error('Enter a model ID without spaces, such as qwen3:8b.');
+        next.aiAgentModels[id] = { ...next.aiAgentModels[id], [tier]: model };
+      } else if (id === 'anthropic') {
+        if (readAiModel(model) !== model) throw new Error('Use a model name such as claude-opus-5-5.');
+        if (tier === 'strong') next.aiModel = model; else next.aiFastModels.anthropic = model;
+      } else {
+        if (readProviderModel(model) !== model) throw new Error('Enter a model ID without spaces, such as qwen3:8b.');
+        if (tier === 'strong') next.aiProviderModels[id] = model; else next.aiFastModels[id] = model;
+      }
+      if (JSON.stringify(next) === JSON.stringify(previous)) return;
+      this.settings = next;
+      try { await this.persist(); }
+      catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
+      this.notify();
+    });
+  }
+  /** Makes a connection the default for organizing; conversations keep their own models. */
+  async setDefaultConnection(id: AgentId | ProviderPresetId): Promise<void> {
+    if (isAgentId(id)) await this.updateAiSettings({ aiConnection: id });
+    else await this.updateAiSettings({ ...(this.agentKit ? { aiConnection: 'api' as const } : {}), aiProvider: id });
+  }
+  /**
+   * The connection list for the model picker (docs/AI-WORKSPACE.md 4.6, 4.7); empty while AI features are off.
+   */
+  chatConnections(): ConnectionEntry[] {
+    return this.settings.aiEnabled ? this.connectionList() : [];
+  }
+  /** Window, maximum output and thinking levels of a model: the documented ones, or the window typed in settings. */
+  chatModelLimits(connection: string, model: string): ModelLimits {
+    const documented = isAgentId(connection) ? agentModelLimits(connection, model, PROVIDER_PRESETS.anthropic.limits)
+      : isProviderPresetId(connection) ? PROVIDER_PRESETS[connection].limits[model] ?? {} : {};
+    const typed = this.settings.aiModelWindows[`${connection} ${model}`];
+    return documented.context || !typed ? documented : { ...documented, context: typed };
+  }
+  /**
+   * The model a conversation uses: its own choice while that connection is still set up, else the last choice made
+   * in any conversation, else the strong model of the default connection, even while that one needs attention (it
+   * is not swapped for another service the user did not choose; docs/AI-WORKSPACE.md 4.6). Null: AI is off, or
+   * there is neither an earlier choice nor a default connection; no service is picked for the user then, not even
+   * one with a saved key.
+   */
+  resolveChatChoice(saved: ModelChoice | null, last: ModelChoice | null): ModelChoice | null {
+    const connections = this.chatConnections();
+    const usable = (choice: ModelChoice | null): choice is ModelChoice => !!choice
+      && connections.some((connection) => connection.id === choice.connection && (connection.state ?? 'ready') === 'ready' && (connection.agent || choice.model !== ''));
+    if (usable(saved)) return saved;
+    if (usable(last)) return last;
+    if (this.defaultConnection() && connections.length) {
+      // A custom service with only a fast model is still the default: its configured model is used.
+      const fallback = this.defaultChoice();
+      const entry = connections.find((connection) => connection.id === fallback.connection);
+      return entry && !entry.agent && !fallback.model && entry.models[0] ? { ...fallback, model: entry.models[0] } : fallback;
+    }
+    return null;
+  }
+  /** "Service · model" of a conversation's model, as the send preview names it; null when it cannot be used. */
+  chatServiceLabel(choice: ModelChoice | null): string | null {
+    try { return this.serviceLabel(this.chatConfig(choice).config); } catch { return null; }
+  }
+  /** Saves the context window of a model without documented limits; null removes it. */
+  async setModelWindow(connection: string, model: string, tokens: number | null): Promise<void> {
+    await this.exclusive(async () => {
+      const previous = this.settings;
+      const windows = { ...previous.aiModelWindows };
+      const key = `${connection} ${model}`;
+      if (tokens === null) delete windows[key];
+      else {
+        if (!Number.isInteger(tokens) || tokens < MODEL_WINDOW_RANGE.min || tokens > MODEL_WINDOW_RANGE.max) throw new Error('Enter the context window as a whole number of tokens, such as 128000.');
+        windows[key] = tokens;
+      }
+      const next = { ...previous, aiModelWindows: readModelWindows(windows) };
+      if (JSON.stringify(next.aiModelWindows) === JSON.stringify(previous.aiModelWindows)) return;
+      this.settings = next;
+      try { await this.persist(); }
+      catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
+      this.notify();
+    });
+  }
+  /**
+   * The connection, model and limits a conversation turn uses. The thinking level goes out only if the model
+   * accepts it; the reply may use the model's whole maximum output (docs/AI-WORKSPACE.md 4.6).
+   */
+  /** The default connection with its strong model, as organizing uses it. */
+  private defaultChoice(): ModelChoice {
+    const agent = this.aiAgent();
+    return agent ? { connection: agent, model: this.aiAgentModel(agent, 'strong'), effort: null }
+      : { connection: this.settings.aiProvider, model: this.aiProviderModel(this.settings.aiProvider, 'strong'), effort: null };
+  }
+  private chatConfig(choice: ModelChoice | null): { config: ConnectionConfig; limits: ModelLimits } {
+    // Without a conversation's own choice the same rule as the picker applies: the default connection as set.
+    const resolved = choice ?? this.resolveChatChoice(null, null);
+    if (!resolved) {
+      this.aiProviderConfig('strong');
+      throw new Error('Choose a model in Tangrow settings first.');
+    }
+    const { connection, model } = resolved;
+    const limits = this.chatModelLimits(connection, model);
+    const effort = effortToSend(limits, resolved.effort);
+    if (isAgentId(connection)) {
+      if (!this.agentKit || !this.localAgentIds.includes(connection)) throw new Error('This connection is not available here. Choose another model.');
+      const base: ConnectionConfig = connection === 'workbuddy' ? { agent: connection, model, workBuddyRoute: this.workBuddyRoute() } : { agent: connection, model };
+      return { config: { ...base, ...(effort ? { effort } : {}) }, limits };
+    }
+    if (!isProviderPresetId(connection)) throw new Error('This connection is not available here. Choose another model.');
+    const baseUrl = this.aiProviderBaseUrl(connection);
+    if (connection === 'custom' && !baseUrl) throw new Error('Enter the address of the model service in Tangrow settings first.');
+    if (!model) throw new Error('Choose a model in Tangrow settings first.');
+    const apiKey = this.aiKey(connection);
+    if (!apiKey) throw new Error(missingKeyMessage(connection));
+    return { config: { preset: connection, baseUrl, model, apiKey, chat: { effort, ...(limits.maxOutput ? { maxOutput: limits.maxOutput } : {}) } }, limits };
   }
   /** "Service · model" for the send preview. */
   private serviceLabel(config: ConnectionConfig): string {
@@ -3293,14 +3886,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.settings.aiEnabled) return false;
     try { this.aiProviderConfig(); return true; } catch { return false; }
   }
-  private aiProviderConfig(tier: ModelTier = 'strong', effort?: 'low' | 'medium'): ConnectionConfig {
-    const agent = this.aiAgent();
+  private aiProviderConfig(tier: ModelTier = 'strong', effort?: 'low' | 'medium', connection?: AgentId | ProviderPresetId): ConnectionConfig {
+    const agent = connection === undefined ? this.aiAgent() : isAgentId(connection) ? this.aiAgent(connection) : null;
+    if (connection !== undefined && isAgentId(connection) && !agent) throw new Error('This connection is not available here. Choose another model.');
     if (agent) {
       const model = this.aiAgentModel(agent, tier);
       // Pin the sign-in before preview, even if the settings change while the user is reviewing a request.
-      return agent === 'workbuddy' ? { agent, model, workBuddyRoute: this.agentKit!.workBuddyRoute(this.app) } : { agent, model };
+      return agent === 'workbuddy' ? { agent, model, workBuddyRoute: this.workBuddyRoute() } : { agent, model };
     }
-    const preset = this.settings.aiProvider;
+    const preset = connection !== undefined && !isAgentId(connection) ? connection : this.settings.aiProvider;
     const baseUrl = this.aiProviderBaseUrl(preset);
     const model = this.aiProviderModel(preset, tier);
     if (preset === 'custom' && !baseUrl) throw new Error('Enter the address of the model service in Tangrow settings first.');
@@ -3314,11 +3908,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * 16.3), so a wrong key, model or address shows up in settings rather than on the first real run. No note content
    * is sent. Works while AI features are off, because the user asked for this one request.
    */
-  async testAiConnection(signal?: AbortSignal): Promise<{ models: string[]; ms: number }> {
+  async testAiConnection(signal?: AbortSignal, connection?: AgentId | ProviderPresetId): Promise<{ models: string[]; ms: number }> {
     const started = Date.now();
     const models: string[] = [];
-    for (const tier of ['fast', 'strong'] as const) {
-      const config = this.aiProviderConfig(tier, 'low');
+    // A custom service set up only for conversations (one model) is tested with the model it has. As the default it
+    // also organizes, which needs both models, so a missing one fails the test instead of being skipped.
+    const service = connection ?? (this.aiAgent() ? null : this.settings.aiProvider);
+    const organizes = service === 'custom' && this.defaultConnection() === 'custom';
+    const tiers = (['fast', 'strong'] as const).filter((tier) => service !== 'custom' || organizes || !!this.aiProviderModel('custom', tier));
+    for (const tier of tiers.length ? tiers : (['strong'] as const)) {
+      const config = this.aiProviderConfig(tier, 'low', connection);
       if (models.includes(config.model)) continue;
       const result = await this.providerFactory(config).generate({
         system: 'You check that a connection works. Reply with the JSON object {"ok": true} and nothing else.',

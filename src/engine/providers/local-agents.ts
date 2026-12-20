@@ -1,5 +1,4 @@
-// The owner-build bundle of local agent support (docs/AI-ENGINE.md 16.2, 16.6). main.ts references this module only
-// behind a direct __TANGROW_OWNER_BUILD__ check, so release builds drop it with its strings and process code.
+// Local agent support (docs/AI-ENGINE.md 16.2, 16.6), included in every build and used on the desktop app only.
 import translations from '../../locales/local-agents.zh-CN.json';
 import { AGENT_IDS, type AgentConfig, type AgentId } from './agent-ids';
 import { AGENT_PRESETS, ClaudeCodeProvider, CodexProvider, DoubaoCliProvider, WorkBuddyProvider, detectAgent, type AgentHost, type AgentPreset, type LocalAgentStatus } from './agents';
@@ -23,9 +22,9 @@ export const localAgentKit: LocalAgentKit = {
   translations,
   host: nodeAgentHost,
   detect: detectAgent,
-  provider({ agent, model, workBuddyRoute }, host) {
+  provider({ agent, model, workBuddyRoute, effort }, host) {
     if (agent === 'workbuddy') return new WorkBuddyProvider({ host, model, route: workBuddyRoute });
     const Adapter = { 'claude-code': ClaudeCodeProvider, codex: CodexProvider, 'doubao-cli': DoubaoCliProvider }[agent];
-    return new Adapter({ host, model });
+    return agent === 'claude-code' && effort ? new ClaudeCodeProvider({ host, model, effort }) : new Adapter({ host, model });
   }
 };

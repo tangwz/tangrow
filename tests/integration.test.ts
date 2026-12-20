@@ -3076,7 +3076,7 @@ test('task tooltip keeps the raw text separate from the accessible row name', ()
     ['Mark done in the note', tasks[0]?.text, 'Mark done in the note', tasks[1]?.text]);
 });
 
-test('clearing local usage refreshes the mounted AI sidebar and keeps the composer', async (t) => {
+test('clearing local usage refreshes the mounted AI sidebar and keeps the composer (usage itself is in AI settings)', async (t) => {
   const logError = t.mock.method(console, 'error', () => undefined);
   await withWindow(async () => {
     const { plugin } = createPlugin();
@@ -3095,10 +3095,9 @@ test('clearing local usage refreshes the mounted AI sidebar and keeps the compos
       const composer = root.querySelector('textarea');
       assert.ok(composer);
       composer.value = 'Unsent draft';
-      const usage = () => root.all().find((element) => element.classes.includes('tangrow-ai-usage'))?.textContent;
-      assert.equal(usage(), 'This month · 11 tokens');
+      // The panel no longer shows monthly usage (docs/AI-WORKSPACE.md 3.1); refreshing it keeps the draft.
+      assert.equal(root.all().some((element) => element.classes.includes('tangrow-ai-usage')), false);
       await plugin.engine.clearUsage();
-      assert.equal(usage(), 'This month · No runs');
       assert.equal(root.querySelector('textarea'), composer);
       assert.equal(composer.value, 'Unsent draft');
       assert.equal(logError.mock.callCount(), 0);
@@ -4648,7 +4647,7 @@ test('every registered command and editor menu item has a purchase-scope classif
     ];
     // The proposal review stays open while locked: it hosts undo and change set results, which are always allowed.
     // Organizing commands are restricted too, and listed only while AI features are on.
-    const organizing = ['ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan'];
+    const organizing = ['ai-ask', 'ai-daily-review', 'ai-sort-inbox', 'ai-distill-note', 'ai-weekly-review', 'ai-monthly-review', 'ai-task-review', 'ai-project-brief', 'ai-project-plan'];
     assert.deepEqual([...commands.keys()].sort(), [...restricted, ...organizing, 'open-companion', 'open-engine-review', 'engine-wiki-pause', 'export-agent-contract', 'open-tasks', 'toggle-note-immersion'].sort());
     for (const id of organizing) assert.equal(commands.get(id)!.checkCallback!(true), false, id);
     assert.equal(commands.get('engine-wiki-pause')!.checkCallback!(true), false);
@@ -5635,7 +5634,8 @@ test('an external capture writes the same note as a sidebar capture, plus an htt
 test('external capture rejects empty, oversized, disabled, repeated and too-frequent requests without writing', async () => {
   await withWindow(async () => {
     const { plugin, app } = externalCapturePlugin();
-    const now = Date.UTC(2026, 11, 9, 8);
+    // A restart prunes remembered ids against the real clock, so the test runs at the current time, not a fixed date.
+    const now = Date.now();
     plugin.settings.externalCapture = false;
     await plugin.captureFromUri({ text: 'Off by default' }, now);
     assert.match(harness.notices.at(-1)!, /^External capture is off\./);

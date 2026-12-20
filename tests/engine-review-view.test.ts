@@ -9,6 +9,7 @@ import type { StoredChangeSet, StoredProposal } from '../src/engine/runs';
 import type { ApplySummary } from '../src/engine/apply';
 import type { UsageTotals } from '../src/engine/usage';
 import { formatManagedBlock } from '../src/engine/managed-block';
+import { reviewItems, toggleSelection } from '../src/engine/review-model';
 
 interface Options { cls?: string; text?: string; attr?: Record<string, string> }
 
@@ -107,7 +108,11 @@ function setup(canUse = true, stored = proposal()) {
   let monthly: UsageTotals = { runs: 2, input: 5000, output: 1000, costUsd: null, unknownRuns: 0 };
   let detached = 0;
   let changeSet: StoredChangeSet | undefined;
+  // Checked items live in the runtime, shared with the conversation that holds the proposal (docs/AI-WORKSPACE.md 4.5).
+  const checked = new Map<string, Set<string>>();
   const engine = {
+    checkedItems: (id: string) => checked.get(id),
+    check: (id: string, selected: ReadonlySet<string>) => { checked.set(id, new Set(selected)); },
     working: false,
     proposals: () => current ? [structuredClone(current)] : [],
     proposal: (id: string) => current?.proposal.id === id ? structuredClone(current) : undefined,
@@ -121,10 +126,11 @@ function setup(canUse = true, stored = proposal()) {
     staleTargets: async () => new Set<string>(),
     whenIdle: async () => {},
     edit: async (_id: string, change: string, patch: unknown) => { edits.push([change, patch]); },
-    dismiss: async () => { current = undefined; },
+    dismiss: async (id: string) => { current = undefined; checked.delete(id); },
     undo: async () => { changeSet!.record.state = 'undone'; return { undone: ['echo', 'journal'], skipped: [] }; },
-    apply: async (_id: string, selected: Set<string>) => {
+    apply: async (id: string, selected: Set<string>) => {
       applied.push(new Set(selected));
+      checked.delete(id);
       const summary: ApplySummary = { done: ['journal'], paused: [{ id: 'echo', reason: 'conflict' }] };
       changeSet = { device: 'd', proposalId: 'p', record: { sources: {},
         version: 1, id: 'cs', taskId: 'dev-echo', taskVersion: 1, appliedAt: new Date().toISOString(), state: 'applied', broken: [], chain: {},
@@ -153,7 +159,9 @@ function setup(canUse = true, stored = proposal()) {
     monthly = month;
     notify();
   };
-  return { view, root, document, applied, detached: () => detached, edits, notify, setUsage, setNote: (content: string) => { note = content; } };
+  // A new proposal or read-only result reaching the queue, as a task run elsewhere would add it.
+  const arrive = (next: StoredProposal) => { current = next; notify(); };
+  return { view, root, document, engine, applied, detached: () => detached, edits, notify, setUsage, arrive, setNote: (content: string) => { note = content; } };
 }
 
 function key(target: FakeElement, name: string, extra: Partial<KeyboardEvent> = {}): void {
@@ -188,6 +196,86 @@ test('the review shows scale, usage and groups, and checks by risk with dependen
   echo.dispatchEvent(new Event('change'));
   assert.deepEqual(boxes().map((box) => box.checked), [true, true, false]);
   assert.match(root.text, /Create 1 · modify 0/u);
+});
+
+test('an open review redraws its boxes when the checks change in the conversation or another window, and applies what it shows', async () => {
+  const { view, root, engine, notify, applied } = setup();
+  await view.onOpen();
+  await settle();
+  const boxes = () => root.querySelectorAll('input.tangrow-engine-check');
+  assert.deepEqual(boxes().map((box) => box.checked), [true, true, false]);
+  // The conversation panel unchecks the append; the runtime tells every view.
+  engine.check(proposal().proposal.id, new Set(['journal']));
+  notify();
+  assert.deepEqual(boxes().map((box) => [box.dataset.changeId, box.checked]), [['journal', true], ['echo', false], ['prop', false]]);
+  const apply = root.querySelectorAll('button').find((button) => /Apply/u.test(button.text));
+  assert.ok(apply);
+  apply.click();
+  await settle();
+  assert.deepEqual([...applied[0] ?? []], ['journal'], 'what is applied is what the boxes show');
+});
+
+test('checking only "mark processed" shows the task and receipts it writes with it, and the count matches what is applied', async () => {
+  // PARA filing: the receipts and the processed marker need the task they record (src/engine/tasks/para-file.ts).
+  const stored = proposal();
+  stored.proposal.taskId = 'para-file';
+  const capture = 'Notes/A.md';
+  const common = { reason: '', sources: [capture] };
+  stored.proposal.changes = [
+    { ...common, id: 'task-1', kind: 'add-task', target: 'Tasks.md', text: 'Buy seeds', confidence: 'high' },
+    { ...common, id: 'result-1', kind: 'set-property', target: capture, key: 'tangrow_capture_results', value: ['[[Tasks]]'], merge: 'list', confidence: 'high' },
+    { ...common, id: 'processed-1', kind: 'mark-processed', target: capture, at: '2026-12-09T00:00:00Z', confidence: 'high' }
+  ] as StoredProposal['proposal']['changes'];
+  stored.hints = { 'result-1': { needs: ['task-1'] }, 'processed-1': { needs: ['task-1'] } };
+  const { view, root, applied } = setup(true, stored);
+  await view.onOpen();
+  await settle();
+  const box = (id: string) => root.querySelectorAll('input.tangrow-engine-check').find((input) => input.dataset.changeId === id)!;
+  const toggle = (id: string, on: boolean) => { const input = box(id); input.checked = on; input.dispatchEvent(new Event('change')); };
+  assert.match(root.text, /Unchecking it also unchecks Set property · A, Mark processed · A, which need it\./u);
+  toggle('task-1', false);
+  assert.deepEqual(['task-1', 'result-1', 'processed-1'].map((id) => box(id).checked), [false, false, false], 'unchecking the task unchecks what records it');
+  assert.match(root.text, /Writes 0 items/u);
+  toggle('processed-1', true);
+  assert.deepEqual(['task-1', 'result-1', 'processed-1'].map((id) => box(id).checked), [true, false, true], 'the task comes along and stays visible');
+  assert.match(root.text, /Also writes: Add task · Tasks/u);
+  assert.match(root.text, /Writes 2 items/u);
+  root.querySelectorAll('button').find((button) => button.dataset.tangrowAction === 'engine-apply')!.dispatchEvent(new Event('click'));
+  await settle();
+  assert.deepEqual([...applied[0]!].sort(), ['processed-1', 'task-1'], 'exactly the items counted are applied');
+});
+
+test('unchecking the task in the conversation redraws an open review: "mark processed" goes with it and the count follows', async () => {
+  const stored = proposal();
+  stored.proposal.taskId = 'para-file';
+  const capture = 'Notes/A.md';
+  const common = { reason: '', sources: [capture] };
+  stored.proposal.changes = [
+    { ...common, id: 'task-1', kind: 'add-task', target: 'Tasks.md', text: 'Buy seeds', confidence: 'high' },
+    { ...common, id: 'processed-1', kind: 'mark-processed', target: capture, at: '2026-12-09T00:00:00Z', confidence: 'high' }
+  ] as StoredProposal['proposal']['changes'];
+  stored.hints = { 'processed-1': { needs: ['task-1'] } };
+  const { view, root, engine, notify, applied } = setup(true, stored);
+  await view.onOpen();
+  await settle();
+  const box = (id: string) => root.querySelectorAll('input.tangrow-engine-check').find((input) => input.dataset.changeId === id)!;
+  assert.deepEqual(['task-1', 'processed-1'].map((id) => box(id).checked), [true, true]);
+  assert.match(root.text, /Writes 2 items/u);
+  // The conversation's run block unchecks the task, the way it does (src/ai-panel.ts): linked items go with it.
+  const items = reviewItems({ proposal: stored.proposal, sources: stored.sources, hints: stored.hints });
+  engine.check(stored.proposal.id, toggleSelection(items, new Set(['task-1', 'processed-1']), 'task-1', false));
+  notify();
+  assert.deepEqual(['task-1', 'processed-1'].map((id) => box(id).checked), [false, false], 'the open review shows the shared checks');
+  assert.match(root.text, /Writes 0 items/u);
+  // Checking the marker again there brings the task back; the review and what it applies agree.
+  engine.check(stored.proposal.id, toggleSelection(items, new Set(), 'processed-1', true));
+  notify();
+  assert.deepEqual(['task-1', 'processed-1'].map((id) => box(id).checked), [true, true]);
+  assert.match(root.text, /Also writes: Add task · Tasks/u);
+  assert.match(root.text, /Writes 2 items/u);
+  root.querySelectorAll('button').find((button) => button.dataset.tangrowAction === 'engine-apply')!.dispatchEvent(new Event('click'));
+  await settle();
+  assert.deepEqual([...applied[0]!].sort(), ['processed-1', 'task-1']);
 });
 
 test('wiki review refreshes the diff after a manual edit and protects the edited block', async () => {
@@ -295,6 +383,34 @@ test('applying shows done and paused items with "Undo these changes"', async () 
   undo.click();
   await settle();
   assert.match(root.text, /Undone · 2/u);
+});
+
+test('a new read-only result clears the last apply and its unnamed undo, while undo stays under recent changes (#115)', async () => {
+  const { view, root, notify, arrive } = setup();
+  await view.onOpen();
+  await settle();
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  const outcome = () => root.querySelector('.tangrow-engine-outcome');
+  const historyUndo = () => root.querySelectorAll('.tangrow-engine-section').flatMap((section) => section.querySelectorAll('.tangrow-engine-undo'));
+  // Right after applying, the queue is empty: the result and its undo stay, also across unrelated redraws.
+  notify();
+  await settle();
+  assert.match(outcome()?.text ?? '', /Applied 1, paused 1\./u);
+  assert.ok(outcome()!.querySelectorAll('button').some((button) => button.getAttribute('aria-label') === 'Undo these changes'));
+
+  // A read-only task finishes and its result is picked on its own, then opened again by the same id.
+  arrive({ proposal: { id: 'r', taskId: 'project-brief', taskVersion: 1, createdAt: new Date().toISOString(), revisions: {}, dropped: [], changes: [] },
+    sources: [], usage: { input: 10, output: 5 }, report: { sections: [{ id: 'status', items: [{ text: 'On track', notes: [] }] }] } } as unknown as StoredProposal);
+  await settle();
+  assert.match(root.text, /Read-only result/u);
+  assert.equal(outcome(), null);
+  assert.doesNotMatch(root.text, /Applied 1/u);
+  await view.setState({ proposal: 'r' }, {} as never);
+  await settle();
+  assert.equal(outcome(), null);
+  // The applied change set can still be undone where it is named, under recent changes.
+  assert.equal(historyUndo().length, 1);
 });
 
 test('without access the review stays readable but apply asks for activation', async () => {

@@ -13,7 +13,7 @@ import {
 import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
-import { monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTotals } from './usage';
+import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
 import type { ValidationHost } from './validate';
 import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState } from './wiki-state';
 
@@ -64,6 +64,8 @@ export class EngineRuntime {
   load(value: unknown): void { this.runs = readEngineRuns(value, this.deps.now()); }
   toJSON(): EngineRuns { return clone(pruneRuns(this.runs, this.deps.now())); }
 
+  /** True while a model request (an organizing run or a conversation turn) is waiting for its reply. */
+  get generating(): boolean { return this.running > 0; }
   /** True while a run, apply, undo or recovery is in progress. */
   get working(): boolean { return this.busy > 0 || this.running > 0; }
   /** Goes up with every change the runtime announces, so views can tell whether proposals or runs changed. */
@@ -72,6 +74,17 @@ export class EngineRuntime {
   private changed(): void { this.changes++; this.deps.notify(); }
 
   proposals(): StoredProposal[] { return this.runs.proposals.map(clone); }
+
+  /**
+   * Items checked in each proposal, shared by every place that shows it: the review and the conversation it was run
+   * in (docs/AI-WORKSPACE.md 4.5). In memory only; unset until the user changes a box, so the risk defaults apply.
+   */
+  private readonly checked = new Map<string, Set<string>>();
+  checkedItems(proposalId: string): ReadonlySet<string> | undefined { return this.checked.get(proposalId); }
+  check(proposalId: string, selected: ReadonlySet<string>): void {
+    this.checked.set(proposalId, new Set(selected));
+    this.changed();
+  }
   proposal(id: string): StoredProposal | undefined {
     const stored = this.runs.proposals.find((entry) => entry.proposal.id === id);
     return stored ? clone(stored) : undefined;
@@ -136,6 +149,51 @@ export class EngineRuntime {
     });
   }
 
+  /**
+   * A note or folder moved (an F2 rename, say): the change sets follow it, so undo and recovery find what they wrote
+   * where it is now, and remember where it was, so the links Obsidian rewrites in the change set's new notes are
+   * not taken for edits. A rename is not an edit; undo still checks the content itself. Queued behind any apply or
+   * undo in progress, which would otherwise save its own copy of the record over this one.
+   */
+  renamed(oldPath: string, newPath: string): Promise<void> {
+    return this.exclusive(async () => {
+      const move = (path: string): string => path === oldPath ? newPath : path.startsWith(`${oldPath}/`) ? `${newPath}${path.slice(oldPath.length)}` : path;
+      const moveKeys = <T>(map: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(map).map(([path, value]) => [move(path), value]));
+      let changed = false;
+      const format = this.deps.host.linkFormat?.();
+      for (const entry of this.runs.changeSets) {
+        const record = entry.record;
+        const paths = [...record.changes.map((change) => change.target), ...Object.keys(record.chain), ...Object.keys(record.sources), ...record.broken];
+        if (!paths.some((path) => move(path) !== path)) continue;
+        changed = true;
+        // Undo tells the links Obsidian rewrites after this rename from edits by where each note was. A note renamed
+        // back keeps its entry: the links to it may have been rewritten on the way.
+        const renamedFrom: Record<string, string> = {};
+        for (const path of new Set([...Object.keys(record.chain), ...Object.keys(record.sources)])) {
+          const original = record.renamedFrom?.[path] ?? (move(path) === path ? undefined : path);
+          if (original !== undefined) renamedFrom[move(path)] = original;
+        }
+        if ([...Object.keys(record.chain), ...Object.keys(record.sources)].some((path) => move(path) !== path)) {
+          // And the link format Obsidian rewrites them in; once one rename's format is unknown, any format may be.
+          if (format && (!record.renamedFrom || record.renameLinkFormats)) record.renameLinkFormats = [...new Set([...record.renameLinkFormats ?? [], format])];
+          else delete record.renameLinkFormats;
+        }
+        // A note renamed before is renamed again: how its links read in between is not kept.
+        const again = new Set((record.renamedAgain ?? []).map(move));
+        for (const path of new Set([...Object.keys(record.chain), ...Object.keys(record.sources)])) {
+          if (move(path) !== path && record.renamedFrom?.[path] !== undefined) again.add(move(path));
+        }
+        if (again.size) record.renamedAgain = [...again];
+        if (Object.keys(renamedFrom).length) record.renamedFrom = renamedFrom;
+        record.changes = record.changes.map((change) => ({ ...change, target: move(change.target) }));
+        record.chain = moveKeys(record.chain);
+        record.sources = moveKeys(record.sources);
+        record.broken = record.broken.map(move);
+      }
+      if (changed) await this.deps.persist();
+    });
+  }
+
   /** Called by the executor before and after every write. */
   async saveRecord(record: ChangeSetRecord): Promise<void> {
     const entry = this.runs.changeSets.find((item) => item.record.id === record.id);
@@ -152,6 +210,22 @@ export class EngineRuntime {
     const usageRecord = this.usageRecord(input.task.id, input.provider, input.usageContext);
     const result = await this.generate(input.task.buildPrompt(input.plan, this.deps.locale()), input.provider, input.signal, usageRecord);
     return this.storeProposal(input, result.json, result.usage, usageRecord(result.at, result.usage));
+  }
+
+  /**
+   * One conversation turn (docs/AI-WORKSPACE.md 4, 10): a model request outside the task registry. Usage goes into
+   * the history under "chat" with no question, path or text, also when the turn is stopped and the reply comes
+   * late or the request fails after reporting usage. Nothing is stored besides usage.
+   */
+  async chat(prompt: EnginePrompt, provider: Provider, signal: AbortSignal, usageContext?: RunInput['usageContext']): Promise<{ json: unknown; usage: ProviderUsage | null }> {
+    const usageRecord = this.usageRecord(CHAT_USAGE_ID, provider, usageContext);
+    const result = await this.generate(prompt, provider, signal, usageRecord);
+    // Saved in the background: a slow save or a queued apply never delays showing the answer.
+    void this.exclusive(async () => {
+      this.runs.usageLedger.push(usageRecord(result.at, result.usage));
+      await this.deps.persist();
+    }).catch((error: unknown) => { console.error('Tangrow could not save AI usage', error); });
+    return { json: result.json, usage: result.usage };
   }
 
   wikiState(): WikiState { return clone(this.runs.wiki ?? emptyWikiState()); }
@@ -201,7 +275,7 @@ export class EngineRuntime {
   }
 
   /** Builds the usage history entry for one request, with the connection and tier chosen before the preview. */
-  private usageRecord(taskId: TaskSpec['id'], provider: Provider, context?: RunInput['usageContext']): (at: number, usage: ProviderUsage | null) => UsageRecord {
+  private usageRecord(taskId: UsageTaskId, provider: Provider, context?: RunInput['usageContext']): (at: number, usage: ProviderUsage | null) => UsageRecord {
     const service = context?.provider ?? provider.id;
     const tier = context?.tier ?? null;
     return (at, usage) => ({ at, provider: service, tier, taskId, ...usageAmounts(usage) });
@@ -369,7 +443,8 @@ export class EngineRuntime {
       const record = prepareChangeSet(fixed, selected, { id: this.deps.id(), now: new Date(now).toISOString(), locale: this.deps.locale() });
       // Sources edited since the context was read make their suggestions outdated: those items pause, the rest go ahead.
       // Source revisions travel in the record: the executor pauses items whose source changed, now and on recovery.
-      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record) };
+      const edited = (stored.edited ?? []).filter((id) => record.changes.some((change) => change.id === id));
+      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record), ...(edited.length ? { edited } : {}) };
       // Step 1: the credential and the trimmed proposal are saved together, before any file is touched,
       // so a recovered change set is never left applicable again. A failed save writes nothing.
       const applied = new Set(record.changes.map((change) => change.id));
@@ -384,6 +459,8 @@ export class EngineRuntime {
         else this.runs.proposals.splice(index, 0, stored);
         throw error;
       }
+      // What stays of the proposal starts again from the risk defaults, wherever it is shown.
+      this.checked.delete(proposalId);
       const summary = await applyChangeSet(record, this.deps.host);
       await this.settle(proposalId, record);
       return { changeSetId: record.id, summary };
@@ -515,6 +592,7 @@ export class EngineRuntime {
       if (external && intake) this.runs.external = { ...external, submissions: external.submissions.map((entry) => entry === intake ? { ...entry, decision: 'dismissed' } : entry) };
       try { await this.deps.persist(); }
       catch (error) { this.runs.proposals.splice(index, 0, removed!); this.restoreExternal(external); throw error; }
+      this.checked.delete(proposalId);
       if (intake) this.deps.externalChanged?.();
     });
   }
@@ -541,6 +619,8 @@ export class EngineRuntime {
         if (leavesBlockOpen(text)) throw new Error('Close the code block or comment first.');
         change.text = text;
       } else throw new Error('This change cannot be edited.');
+      // Kept so the conversation that holds this proposal can say which items were edited (docs/AI-WORKSPACE.md 4.5).
+      if (!stored.edited?.includes(changeId)) stored.edited = [...stored.edited ?? [], changeId];
     } catch (error) { return Promise.reject(error); }
     this.changed();
     return this.exclusive(() => this.deps.persist());

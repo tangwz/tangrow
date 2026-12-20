@@ -3,314 +3,462 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tangrow — Turn your notes into real work</title>
-<meta name="description" content="A personal workbench for Obsidian. Grow ideas with Zettelkasten cards, file them with PARA, and bring your notes into your next project.">
+<title>Tangrow · Turn your notes into real work</title>
+<meta name="description" content="An Obsidian plugin. Capture ideas, file them with PARA, distill them into cards, review them daily, and turn them into finished work. Works in the vault you already have.">
+<meta name="theme-color" content="#f8f6f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12130f" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Tangrow">
 <meta property="og:locale" content="en_US">
 <meta property="og:locale:alternate" content="zh_CN">
-<meta property="og:title" content="Tangrow — Turn your notes into real work">
-<meta property="og:description" content="A personal workbench for Obsidian. Grow ideas with Zettelkasten cards, file them with PARA, and bring your notes into your next project.">
+<meta property="og:title" content="Tangrow · Turn your notes into real work">
+<meta property="og:description" content="An Obsidian plugin. Capture ideas, file them with PARA, distill them into cards, review them daily, and turn them into finished work. Works in the vault you already have.">
 <meta property="og:image" content="https://raw.githubusercontent.com/tangwz/tangrow/main/site/og-image-en.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Tangrow homepage and six-step workflow demo">
+<meta property="og:image:alt" content="The Tangrow homepage">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="alternate" hreflang="zh-CN" href="../">
 <link rel="alternate" hreflang="en" href="./">
 <link rel="alternate" hreflang="x-default" href="../">
 <link rel="stylesheet" href="../styles.css">
+<script>document.documentElement.classList.add("js")</script>
 <script type="module" src="../site.js"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
 
-<!-- ======================= HEADER ======================= -->
 <header class="top">
   <div class="wrap">
-    <span class="logo" aria-hidden="true"><i></i><i></i></span>
-    <span class="name">Tangrow</span>
-    <div class="r">
-      <span class="status">v0.4.0</span>
-      <a class="round" href="https://github.com/tangwz/tangrow" aria-label="GitHub source code">GH</a>
-      <a class="round" href="../" hreflang="zh-CN" lang="zh-CN" aria-label="切换到简体中文">简</a>
+    <a class="brand" href="./"><img src="../favicon.svg" alt="" width="28" height="28">Tangrow</a>
+    <nav class="nav" aria-label="Page sections">
+      <a href="#loop">Workflow</a><a href="#features">Features</a><a href="#trust">Data</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a>
+    </nav>
+    <div class="top-r">
+      <a class="icon-link" href="https://github.com/tangwz/tangrow" aria-label="GitHub source code"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg></a>
+      <a class="icon-link" href="../" hreflang="zh-CN" lang="zh-CN" aria-label="切换到简体中文">中</a>
+      <a class="btn primary sm" href="#install">Try free</a>
     </div>
   </div>
 </header>
 
-<main class="wrap" id="main" tabindex="-1">
-  <p class="tagline">The out-of-the-box, AI-native personal workbench for Obsidian. <u>Zettelkasten cards</u> let ideas grow, <u>PARA</u> keeps them in place, and you create. <span class="chip soon">AI organizing and review coming soon</span></p>
+<main id="main" tabindex="-1">
 
-  <div class="row">
-    <a class="pill y lift" href="#install"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10"/></svg>Free download <small>24h trial</small></a>
-    <a class="pill lift" href="#pricing"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="12" height="9" rx="2"/><path d="M5 4V3h6v1"/></svg>Buy once</a>
-    <a class="pill lift" href="#journey"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2v3h-3"/></svg>Explore the workflow</a>
-  </div>
-
-  <!-- ======================= HERO ======================= -->
-  <div class="box lg dots hero">
-    <div class="hero-copy">
-      <div class="lbl">Lots of notes. Little to show?</div>
-      <h1><span>Turn your notes</span><br><span class="hl">into real work</span></h1>
-      <p class="lede">Capture ideas, file them with PARA, distill them into cards, connect them by topic, and review them daily. Bring them together in projects for articles, videos, or code.</p>
-      <div class="meta">macOS · Windows · iOS · Android ｜ Keep your folders</div>
+<div class="hero">
+  <div class="wrap">
+    <h1 class="name">Tangrow</h1>
+    <p class="lede">An Obsidian plugin. Jot down captures, file them into projects, areas, and resources with PARA (AI can suggest where first), distill them into cards, review a few each day, and write them up in a project as an article, a video script, or code. It works in the vault you already have. No new vault, no moved files.</p>
+    <ul class="facts"><li>24-hour free trial</li><li>Buy once</li><li>3 devices</li><li>Obsidian 1.10+</li><li>Notes stay on your device</li><li>GPL-3.0</li><li><a href="https://github.com/tangwz/tangrow/releases">v1.0.0 changelog</a></li></ul>
+    <div class="cta-row">
+      <a class="btn primary" href="#install"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10"/></svg>Download <small>24-hour trial</small></a>
+      <a class="btn" href="#pricing">Buy once <small><span data-early hidden>Early bird </span><s data-list-price hidden></s> <span data-price>Price TBD</span></small></a>
     </div>
 
-    <a class="pill o lift sticker" href="#pricing"><span aria-hidden="true">🖐</span> Buy once <span data-price>TBD</span> <small>3 devices</small></a>
-
-    <div class="box mini" role="group" aria-label="Six-step workflow demo">
-      <div class="mini-controls" hidden>
-        <button class="mini-toggle" type="button" data-pause-label="Pause slideshow" data-play-label="Play slideshow" aria-label="Pause slideshow"></button>
-        <div class="mini-tabs" role="tablist" aria-label="Workflow steps">
-          <button type="button" role="tab" id="demo-tab-1" aria-controls="demo-1" aria-selected="true" aria-label="Capture">1</button>
-          <button type="button" role="tab" id="demo-tab-2" aria-controls="demo-2" aria-selected="false" aria-label="Organize" tabindex="-1">2</button>
-          <button type="button" role="tab" id="demo-tab-3" aria-controls="demo-3" aria-selected="false" aria-label="Distill" tabindex="-1">3</button>
-          <button type="button" role="tab" id="demo-tab-4" aria-controls="demo-4" aria-selected="false" aria-label="Connect" tabindex="-1">4</button>
-          <button type="button" role="tab" id="demo-tab-5" aria-controls="demo-5" aria-selected="false" aria-label="Review" tabindex="-1">5</button>
-          <button type="button" role="tab" id="demo-tab-6" aria-controls="demo-6" aria-selected="false" aria-label="Create" tabindex="-1">6</button>
-        </div>
-      </div>
-      <div class="mini-panels">
-        <div class="mini-panel" role="tabpanel" id="demo-1" aria-labelledby="demo-tab-1" tabindex="0">
-          <div class="zid"><span>00-Inbox</span><span>01 · Capture</span></div>
-          <b>Capture an idea</b>
-          Identify the original operation on each retry to avoid charging twice.
-        </div>
-        <div class="mini-panel" role="tabpanel" id="demo-2" aria-labelledby="demo-tab-2" tabindex="0" hidden>
-          <div class="zid"><span>40-Resources</span><span>02 · Organize</span></div>
-          <b>File a reference</b>
-          Save the reference in Resources and keep the capture to distill.
-        </div>
-        <div class="mini-panel" role="tabpanel" id="demo-3" aria-labelledby="demo-tab-3" tabindex="0" hidden>
-          <div class="zid"><span>50-Zettel</span><span>03 · Distill</span></div>
-          <b>Retries need idempotency keys</b>
-          Write a card in your own words and link to the original capture.
-        </div>
-        <div class="mini-panel" role="tabpanel" id="demo-4" aria-labelledby="demo-tab-4" tabindex="0" hidden>
-          <div class="zid"><span>50-Zettel</span><span>04 · Connect</span></div>
-          <b>Connect ideas in a topic hub</b>
-          Link the card and related ideas in the Distributed Systems hub.
-        </div>
-        <div class="mini-panel" role="tabpanel" id="demo-5" aria-labelledby="demo-tab-5" tabindex="0" hidden>
-          <div class="zid"><span>50-Zettel</span><span>05 · Review</span></div>
-          <b>Revisit a card in daily review</b>
-          The queue brings back cards you haven’t seen in a while.
-        </div>
-        <div class="mini-panel" role="tabpanel" id="demo-6" aria-labelledby="demo-tab-6" tabindex="0" hidden>
-          <div class="zid"><span>20-Project</span><span>06 · Create</span></div>
-          <b>Write in the Retries project</b>
-          Collect the card as candidate material and develop the idea in a draft.
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="stats">
-    <div class="box stat lift"><div class="k">Workflow steps</div><div class="v">6<small> steps</small></div></div>
-    <div class="box stat lift"><div class="k">Notes to migrate</div><div class="v">0<small> notes</small></div></div>
-    <div class="box stat lift"><div class="k">Per redemption code</div><div class="v">3<small> devices</small></div></div>
-  </div>
-
-  <!-- ======================= 1 · JOURNEY ======================= -->
-  <section id="journey">
-    <h2 class="sec">One capture, six steps <span class="chip">Workflow</span></h2>
-    <p class="sub">Capture → Organize → Distill → Connect → Review → Create. You can do all six by hand today.</p>
-    <div class="tl">
-      <div class="ev"><div class="av">1</div><div class="box bubble">
-        <div class="h"><span class="chip">Capture</span><span class="t">Dec 4, 9:41 · Sidebar capture</span><span class="chip now">Available</span></div>
-        <p>“Retrying the same operation shouldn’t charge the customer twice.”</p>
-        <span class="ln">Capture from the sidebar, a separate window, or the editor menu.</span></div></div>
-
-      <div class="ev"><div class="av">2</div><div class="box bubble">
-        <div class="h"><span class="chip">Organize</span><span class="t">00-Inbox → Ready to distill</span><span class="chip now">Available</span></div>
-        <p>Turn a capture into a note, append a task, link a project, or mark it processed. This time, file the reference link as a resource.</p>
-        <span class="chip soon upcoming">Coming soon · AI suggests where to file captures</span></div></div>
-
-      <div class="ev"><div class="av">3</div><div class="box bubble">
-        <div class="h"><span class="chip">Distill</span><span class="t">→ 50-Zettel</span><span class="chip now">Available</span></div>
-        <p>Write a card in your own words and keep the source link.</p>
-        <span class="zcard"><b>1a · Retries need idempotency keys</b></span><br>
-        <span class="chip soon upcoming">Coming soon · AI drafts cards and finds matches</span></div></div>
-
-      <div class="ev"><div class="av">4</div><div class="box bubble">
-        <div class="h"><span class="chip">Connect</span><span class="t">Topic · Distributed systems</span><span class="chip now">Available</span></div>
-        <p>Open a topic hub and link related ideas by hand. <span class="zcard">1a1 Extends → A timeout may hide success</span></p>
-        <span class="chip soon upcoming">Coming soon · AI link suggestions and topic wikis</span></div></div>
-
-      <div class="ev"><div class="av">5</div><div class="box bubble">
-        <div class="h"><span class="chip">Review</span><span class="t">Dec 5 · Daily review, card 3</span><span class="chip now">Available</span></div>
-        <p>Review unlinked cards and ones you haven’t seen in a while first. “This card has yet to be cited in a manuscript.”</p>
-        <span class="chip soon upcoming">Coming soon · AI drafts your daily review</span></div></div>
-
-      <div class="ev"><div class="av">6</div><div class="box bubble">
-        <div class="h"><span class="chip">Create</span><span class="t">20-Project/Retries and idempotency</span><span class="chip now">Available</span></div>
-        <p>See tasks, materials, cards, and manuscripts together in your project. Keep candidate materials close while you draft.</p>
-        <span class="ln">↺ A new idea from your draft becomes another capture.</span></div></div>
-
-    </div>
-  </section>
-
-  <!-- ======================= 2 · HEATMAP ======================= -->
-  <section id="grow">
-    <h2 class="sec">One card a day. Over 100 ideas in six months.
-      <span class="legend" aria-hidden="true"><span><i style="background:var(--yellow-2)"></i>Captures</span><span><i style="background:var(--peach)"></i>Cards</span><span><i style="background:var(--orange)"></i>Links</span><span><i style="background:var(--ink)"></i>Output</span></span></h2>
-    <p class="sub">See how an idea can grow from capture to finished work over six months.</p>
-    <div class="box heat">
-      <div class="months" aria-hidden="true"><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span><span>Dec</span></div>
-      <div class="grid" aria-hidden="true">
-        <i class="l3"></i><i></i><i></i><i class="l1"></i><i></i><i></i><i></i>
-        <i></i><i></i><i></i><i></i><i></i><i></i><i class="l1"></i>
-        <i></i><i></i><i></i><i class="l3"></i><i></i><i></i><i></i>
-        <i></i><i class="l2"></i><i></i><i></i><i></i><i></i><i></i>
-        <i></i><i></i><i></i><i class="l1"></i><i></i><i class="l1"></i><i class="l2"></i>
-        <i class="l1"></i><i></i><i class="l1"></i><i></i><i></i><i></i><i></i>
-        <i class="l3"></i><i class="l2"></i><i></i><i></i><i class="l1"></i><i class="l2"></i><i></i>
-        <i class="l3"></i><i class="l1"></i><i class="l1"></i><i></i><i></i><i></i><i class="l2"></i>
-        <i class="l1"></i><i class="l2"></i><i class="l1"></i><i class="l1"></i><i class="l2"></i><i></i><i></i>
-        <i class="l2"></i><i></i><i class="l1"></i><i></i><i></i><i></i><i class="l1"></i>
-        <i class="l1"></i><i></i><i></i><i class="l1"></i><i></i><i class="l2"></i><i></i>
-        <i class="l2"></i><i class="l2"></i><i class="l2"></i><i></i><i></i><i class="l3"></i><i></i>
-        <i class="l3"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i></i><i class="l2"></i><i class="l1"></i>
-        <i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l3"></i><i></i><i></i><i></i>
-        <i></i><i></i><i></i><i class="l2"></i><i class="l4"></i><i class="l2"></i><i class="l3"></i>
-        <i class="l4"></i><i class="l1"></i><i class="l3"></i><i class="l1"></i><i class="l2"></i><i class="l1"></i><i class="l2"></i>
-        <i></i><i class="l3"></i><i class="l2"></i><i></i><i class="l3"></i><i class="l2"></i><i class="l4"></i>
-        <i></i><i class="l1"></i><i></i><i class="l4"></i><i></i><i class="l3"></i><i></i>
-        <i class="l2"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l3"></i><i class="l2"></i><i class="l4"></i>
-        <i class="l1"></i><i class="l1"></i><i class="l1"></i><i class="l2"></i><i class="l4"></i><i class="l3"></i><i></i>
-        <i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l4"></i><i class="l1"></i><i class="l1"></i><i></i>
-        <i></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l1"></i><i class="l1"></i><i class="l2"></i>
-        <i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l2"></i><i class="l2"></i><i class="l1"></i><i class="l1"></i>
-        <i class="l2"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l2"></i><i></i><i></i>
-        <i class="l1"></i><i class="l1"></i><i></i><i class="l3"></i><i class="l1"></i><i class="l3"></i><i class="l2"></i>
-        <i class="l2"></i><i class="l1"></i><i></i><i class="l2"></i><i class="l3"></i><i class="l2"></i><i class="l3"></i>
-      </div>
-      <div class="heat-foot"><span>Illustrative data · 26 weeks</span><span>69 cards · 7 outputs</span></div>
-
-    </div>
-  </section>
-
-  <!-- ======================= 3 · PARA ======================= -->
-  <section id="para">
-    <h2 class="sec">PARA files your notes. Cards develop your ideas.</h2>
-    <p class="sub">Keep your existing folders. Tangrow creates only the missing ones you approve.</p>
-    <div class="para">
-      <button class="box drw lift" type="button" data-drawer="20-Project" aria-controls="tree" aria-pressed="false" disabled><span class="L">P</span><span class="n">Projects</span><span class="p">20-Project</span><span class="w">Work with a finish line: an article, a video, a release.</span></button>
-      <button class="box drw lift" type="button" data-drawer="30-Area" aria-controls="tree" aria-pressed="false" disabled><span class="L">A</span><span class="n">Areas</span><span class="p">30-Area</span><span class="w">Ongoing responsibilities such as health, writing, and career.</span></button>
-      <button class="box drw lift" type="button" data-drawer="40-Resources" aria-controls="tree" aria-pressed="false" disabled><span class="L">R</span><span class="n">Resources</span><span class="p">40-Resources</span><span class="w">Reference materials and clips for later.</span></button>
-      <button class="box drw lift" type="button" data-drawer="90-Archive" aria-controls="tree" aria-pressed="false" disabled><span class="L">A</span><span class="n">Archive</span><span class="p">90-Archive</span><span class="w">Completed projects you choose to file away.</span></button>
-    </div>
-    <div class="para-2">
-      <div class="box">
-        <div class="zid">Your vault</div>
-        <div class="tree" id="tree">00-Inbox/        <span class="dim">Captures start here</span>
-<span data-folder="20-Project">20-Project/</span>
-<span data-folder="30-Area">30-Area/</span>
-<span data-folder="40-Resources">40-Resources/</span>
-50-Zettel/       <span class="dim">Card box</span>
-<span data-folder="90-Archive">90-Archive/</span>
-<span class="dim">…your existing notes stay here</span></div>
-      </div>
-      <div class="box" style="background:var(--yellow-2)">
-        <div class="zid">50-Zettel · Card box</div>
-        <p style="margin:6px 0 8px;font:800 18px/1.5 var(--display)">One idea per card. Write it in your own words and link it to related ideas.</p>
-        <p style="margin:0;font-size:14px;color:var(--ink-2)">Your folder names can differ. Setup finds your current folders and creates only the missing ones you approve.</p>
-      </div>
-    </div>
-  </section>
-
-  <!-- ======================= 4 · PROMISES ======================= -->
-  <section id="promise">
-    <h2 class="sec">Why Tangrow fits your vault</h2>
-    <p class="sub">Three promises.</p>
-    <div class="prom">
-      <div class="box lift"><div class="ic" style="background:var(--yellow)">0</div><h3>Zero migration, no lock-in</h3><p>Start with your current vault. Your notes use standard Markdown and properties, so you can read and move them after uninstalling.</p></div>
-      <div class="box lift"><div class="ic" style="background:var(--pink)">✓</div><h3>AI drafts. You approve. <span class="chip soon">Coming soon</span></h3><p>Preview proposed writes and accept, edit, or reject each one. The plugin limits what the engine can write.</p></div>
-      <div class="box lift"><div class="ic" style="background:var(--blue)">↗</div><h3>Ready out of the box</h3><p>Keep your Obsidian workflow. A four-step setup gets your vault ready and helps you save your first capture.</p></div>
-    </div>
-  </section>
-
-  <!-- ======================= 5 · PRICING ======================= -->
-  <section id="pricing">
-    <h2 class="sec">Buy once, get future updates</h2>
-    <p class="sub">Try it free for 24 hours per device. Start the trial when you’re ready. No account or subscription required.</p>
-    <div class="box lg price-card">
-      <span class="chip seal">Lifetime updates</span>
-      <div class="price-grid">
-        <div>
-          <div class="zid">tangrow-local-lifetime</div>
-          <div class="price"><span class="hl" data-price>TBD</span><span>One-time payment</span></div>
-          <ul class="ul">
-            <li>All local features, including future major releases</li>
-            <li>One redemption code activates up to 3 devices at a time</li>
-            <li>All vaults on a device share one slot</li>
-            <li>Activate online, then use local features offline. Connect at least once every 30 days to renew</li>
-            <li class="x">Instant suggestions require your own Anthropic API key. API fees and third-party AI tools are excluded</li>
-          </ul>
-          <div class="row">
-            <a class="pill o lift commerce-link" data-link="xiaohongshu" aria-disabled="true">Buy on Xiaohongshu</a>
-            <a class="pill k lift commerce-link" data-link="douyin" aria-disabled="true">Buy on Douyin</a>
+    <div class="stage">
+      <div class="app" role="img" aria-label="Illustration: a vault with PARA folders on the left, a Zettelkasten card in the middle, and the Tangrow capture panel on the right">
+        <div aria-hidden="true">
+          <div class="app-bar">
+            <div class="dots"><i></i><i></i><i></i></div>
+            <div class="app-tabs"><span class="on">1a Retries need idempotency keys</span><span>Daily review</span><span>Retries</span></div>
           </div>
-          <p class="price-context" data-link-status="xiaohongshu douyin">Shop links coming soon.</p>
+          <div class="app-body">
+            <aside class="app-side">
+              <div class="vault"><span>My vault</span><span>⌄</span></div>
+              <ul class="tree-list">
+                <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg>00-Inbox<span class="n">3</span></li>
+                <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg>20-Project<span class="n">4</span></li>
+                <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg>30-Area<span class="n">6</span></li>
+                <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg>40-Resources<span class="n">28</span></li>
+                <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg>50-Zettel<span class="n">69</span></li>
+                <li class="sub"><span class="id">1</span>Distributed systems</li>
+                <li class="sub on"><span class="id">1a</span>Idempotency keys</li>
+                <li class="sub"><span class="id">1a1</span>Timeout ≠ failure</li>
+                <li class="sub"><span class="id">1b</span>Kinds of timeout</li>
+                <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg>90-Archive<span class="n">12</span></li>
+                <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg>Journal</li>
+              </ul>
+            </aside>
+            <div class="app-doc">
+              <div class="crumb">50-Zettel / 1a</div>
+              <h3>Retries need idempotency keys</h3>
+              <dl class="props">
+                <dt>tangrow_type</dt><dd>zettel</dd>
+                <dt>source</dt><dd><span class="wl">Capture Dec 4, 9:41</span></dd>
+                <dt>topic</dt><dd><span class="wl">Distributed systems</span></dd>
+              </dl>
+              <p>A retry answers “I don’t know whether the last attempt worked,” not “the last attempt failed.” Without an identity for the operation, the server can’t tell a retry from a new request, and “try again” becomes “charge again.”</p>
+              <p>So the client creates the key on the first attempt and sends the same key with every retry.</p>
+              <div class="rel">
+                <span><b>extends</b>1a1 Timeout ≠ failure</span>
+                <span><b>contrasts</b>1b Kinds of timeout</span>
+                <span><b>used in</b>Retries.md</span>
+              </div>
+            </div>
+            <aside class="app-panel">
+              <div class="panel-head"><img src="../favicon.svg" alt="" width="18" height="18">Captures</div>
+              <div class="seg"><span class="on">Capture</span><span>Tasks</span><span>Review</span></div>
+              <div class="capture-box">After a timeout, check status before retrying<span class="caret"></span>
+                <div class="tools"><span># tag · link project</span><span>⌘ ↵</span></div>
+              </div>
+              <div class="memo">
+                <time>Today 9:41</time>
+                <p>Identify the original operation on each retry to avoid charging twice.</p>
+                <div class="acts"><span class="hl">Distilled → 1a</span><span>To note</span><span>Add task</span></div>
+              </div>
+              <div class="memo">
+                <time>Yesterday 22:15</time>
+                <p>A good article on payment gateway retries. Save to Resources.</p>
+                <div class="acts"><span>To note</span><span>Link project</span><span>Done</span></div>
+              </div>
+              <div class="review-meter"><b>Daily review</b> · card 3 of 8<div class="bar"><i></i></div></div>
+            </aside>
+          </div>
         </div>
-        <div class="steps">
-          <div class="zid">From purchase to activation</div>
-          <div class="box step"><span class="no">1</span><div><b>Order from a shop</b><small>The shop sends your redemption code, download link, and activation steps.</small></div></div>
-          <div class="box step"><span class="no">2</span><div><b>Copy your redemption code</b><small><span class="code">TGRW-XXXX-XXXX-XXXX-XXXX</span><br>Spaces, full-width characters, and dashes are accepted.</small></div></div>
-          <div class="box step"><span class="no">3</span><div><b>Settings → Tangrow → Activation and updates</b><small>Paste the code and select “Activate this device.” Use the same code on up to two more devices.</small></div></div>
+      </div>
+      <span class="stage-cap" aria-hidden="true">Illustration</span>
+    </div>
+  </div>
+</div>
+
+<section id="loop">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>From one capture to a draft</h2>
+      <p>Here’s one capture about payment retries. You can do all six steps by hand, or let AI draft them: filing, cards, links, and reviews. Nothing is written until you approve.</p>
+    </div>
+
+    <div class="loop" data-dwell="6000">
+      <div>
+        <div class="loop-tabs" role="tablist" aria-label="Workflow steps">
+          <button class="loop-tab" type="button" role="tab" id="loop-tab-1" aria-controls="loop-1" aria-selected="true"><span class="no">01</span><b>Capture</b><small>Sidebar, window, menu, phone</small><span class="prog" aria-hidden="true"></span></button>
+          <button class="loop-tab" type="button" role="tab" id="loop-tab-2" aria-controls="loop-2" aria-selected="false" tabindex="-1"><span class="no">02</span><b>Organize</b><small>To note, task, or project</small><span class="prog" aria-hidden="true"></span></button>
+          <button class="loop-tab" type="button" role="tab" id="loop-tab-3" aria-controls="loop-3" aria-selected="false" tabindex="-1"><span class="no">03</span><b>Distill</b><small>A card that keeps its source</small><span class="prog" aria-hidden="true"></span></button>
+          <button class="loop-tab" type="button" role="tab" id="loop-tab-4" aria-controls="loop-4" aria-selected="false" tabindex="-1"><span class="no">04</span><b>Connect</b><small>Link cards in a topic</small><span class="prog" aria-hidden="true"></span></button>
+          <button class="loop-tab" type="button" role="tab" id="loop-tab-5" aria-controls="loop-5" aria-selected="false" tabindex="-1"><span class="no">05</span><b>Review</b><small>Reread a few old cards</small><span class="prog" aria-hidden="true"></span></button>
+          <button class="loop-tab" type="button" role="tab" id="loop-tab-6" aria-controls="loop-6" aria-selected="false" tabindex="-1"><span class="no">06</span><b>Create</b><small>Draft in a project</small><span class="prog" aria-hidden="true"></span></button>
+        </div>
+        <div class="loop-foot" hidden>
+          <button class="loop-toggle" type="button" data-pause-label="Pause autoplay" data-play-label="Resume autoplay" aria-label="Pause autoplay"><svg class="pause" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2" y="1.5" width="3" height="9" rx="1"/><rect x="7" y="1.5" width="3" height="9" rx="1"/></svg><svg class="play" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M3 1.5v9l7.5-4.5z"/></svg></button>
+          <span>Example: a capture about payment retries</span>
         </div>
       </div>
 
+      <div class="loop-stage">
+        <div class="loop-panel" role="tabpanel" id="loop-1" aria-labelledby="loop-tab-1" tabindex="0">
+          <div class="panel-cap"><h3>Save a capture</h3></div>
+          <p class="panel-text">Capture from the sidebar, a separate window, focus mode, or the editor menu, or send one from a phone shortcut or the share menu. Captures go to your inbox first.</p>
+          <div class="vg">
+            <div class="zid"><span>00-Inbox · Capture</span><span>Dec 4, 9:41</span></div>
+            <p class="t">Retrying the same operation shouldn’t charge the customer twice.</p>
+            <div class="pills"><span class="on">Sidebar</span><span>Separate window</span><span>Editor menu</span><span>Phone shortcut</span></div>
+          </div>
+        </div>
+        <div class="loop-panel" role="tabpanel" id="loop-2" aria-labelledby="loop-tab-2" tabindex="0" hidden>
+          <div class="panel-cap"><h3>Decide where each capture goes</h3></div>
+          <p class="panel-text">Turn a capture into a project, area, resource, or inbox note, append it as a task, link it to a project, or mark it processed. Here, the article link goes to Resources and the idea stays to distill. Or select “Organize inbox” and AI suggests a destination for up to 10 captures at once. Nothing is written until you approve each change.</p>
+          <div class="vg">
+            <div class="zid"><span>00-Inbox</span><span>2 to organize</span></div>
+            <p>An article on payment gateway retries. Save to Resources.</p>
+            <div class="pills"><span class="on">To note → 40-Resources</span><span>Add task</span><span>Link project</span><span>Done</span></div>
+          </div>
+          <div class="vg dim">
+            <div class="zid"><span>00-Inbox</span><span>Ready to distill</span></div>
+            <p>Identify the original operation on each retry to avoid charging twice.</p>
+          </div>
+          <p class="panel-soon"><span class="chip now">AI filing: suggests where each capture goes, written after you approve</span></p>
+        </div>
+        <div class="loop-panel" role="tabpanel" id="loop-3" aria-labelledby="loop-tab-3" tabindex="0" hidden>
+          <div class="panel-cap"><h3>Write a card</h3></div>
+          <p class="panel-text">Create a card from a capture or selected text, and the source link comes with it. Each card holds one idea, and its number shows which card it continues.</p>
+          <div class="vg-row">
+            <div class="vg dim"><div class="zid"><span>Capture</span><span>9:41</span></div><p>Identify the original operation on each retry to avoid charging twice.</p></div>
+            <span class="vg-arrow" aria-hidden="true">→</span>
+            <div class="vg"><div class="zid"><span>50-Zettel</span><span>1a</span></div><p class="t">Retries need idempotency keys</p><p style="color:var(--ink-3);font-size:13px;margin-top:4px">Source: Capture Dec 4, 9:41</p></div>
+          </div>
+          <p class="panel-soon"><span class="chip now">AI distilling: drafts cards and finds similar ones</span></p>
+        </div>
+        <div class="loop-panel" role="tabpanel" id="loop-4" aria-labelledby="loop-tab-4" tabindex="0" hidden>
+          <div class="panel-cap"><h3>Link it to a topic</h3></div>
+          <p class="panel-text">Open the topic’s structure note, link related cards, and note whether each one extends or contrasts.</p>
+          <div class="hub">
+            <span class="center">Topic · Distributed systems</span>
+            <div class="vg"><div class="rel-k">1a</div><p class="t">Retries need idempotency keys</p></div>
+            <div class="vg"><div class="rel-k">1a1 · extends</div><p class="t">A timeout isn’t a failure</p></div>
+            <div class="vg"><div class="rel-k">1b · contrasts</div><p class="t">Three kinds of timeout</p></div>
+            <div class="vg"><div class="rel-k">1b1 · extends</div><p class="t">Pass deadlines downstream</p></div>
+          </div>
+          <p class="panel-soon"><span class="chip now">AI linking: suggests links with reasons and compiles topic wikis</span></p>
+        </div>
+        <div class="loop-panel" role="tabpanel" id="loop-5" aria-labelledby="loop-tab-5" tabindex="0" hidden>
+          <div class="panel-cap"><h3>Reread old cards</h3></div>
+          <p class="panel-text">Daily review puts unlinked cards and ones you haven’t opened in a while first. Add a link or rewrite the card as you go.</p>
+          <div class="vg">
+            <div class="zid"><span>Daily review · Dec 5</span><span>Card 3 of 8</span></div>
+            <p class="t">1a · Retries need idempotency keys</p>
+            <div class="quote">This card has yet to be cited in a draft.</div>
+            <div class="review-btns"><span>Reviewed</span><span>Add link</span><span>Rewrite</span></div>
+          </div>
+          <p class="panel-soon"><span class="chip now">AI reviews: drafts your daily, weekly, and monthly reviews</span></p>
+        </div>
+        <div class="loop-panel" role="tabpanel" id="loop-6" aria-labelledby="loop-tab-6" tabindex="0" hidden>
+          <div class="panel-cap"><h3>Write it into a project</h3></div>
+          <p class="panel-text">A project page lists tasks, materials, cards, and drafts. Collect cards as candidate material while you write, and save new ideas as captures.</p>
+          <div class="vg">
+            <div class="zid"><span>20-Project</span><span>Writing</span></div>
+            <p class="t">Retries and idempotency</p>
+            <div class="proj"><div><small>Tasks</small><b>3 / 5</b></div><div><small>Candidates</small><b>4</b></div><div><small>Drafts</small><b>1</b></div></div>
+            <ul class="list">
+              <li><span class="id">1a</span>Retries need idempotency keys<span class="chip now tag">Cited</span></li>
+              <li><span class="id">1a1</span>A timeout isn’t a failure<span class="chip tag">Candidate</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
     </div>
-  </section>
+  </div>
+</section>
 
-  <!-- ======================= 6 · INSTALL ======================= -->
-  <section id="install">
-    <h2 class="sec">Install in three steps <span class="chip" style="background:var(--blue)">Obsidian 1.10+</span></h2>
-    <p class="sub">Available on desktop and mobile. Enable the Bases core plugin in Obsidian first.</p>
-    <div class="inst">
-      <div class="box lift"><span class="zid">STEP 1</span><h3>Download</h3><p>Get the official ZIP from GitHub Releases.</p>
-        <a class="pill y lift commerce-link" data-link="download" aria-disabled="true" style="margin-top:12px"><span aria-hidden="true">⬇</span> Download the official ZIP</a><p class="price-context" data-link-status="download">Download link coming soon.</p></div>
-      <div class="box lift"><span class="zid">STEP 2</span><h3>Extract</h3><p>Put the extracted tangrow folder in your vault’s plugin directory. The result is<br><code>.obsidian/plugins/tangrow/</code><br>To install on mobile, sync this folder to your phone.</p></div>
-      <div class="box lift"><span class="zid">STEP 3</span><h3>Enable</h3><p>Open Settings → Community plugins. Turn off Restricted mode if needed, reload plugins, and enable Tangrow. Select “Start 24-hour trial” or enter your redemption code.</p></div>
+<section id="grow">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>How cards grow</h2>
+      <p>Cards continue by number: <code>1</code> leads to <code>1a</code>, and <code>1a</code> leads to <code>1a1</code>. When you write, several lines meet in one draft.</p>
     </div>
-  </section>
+    <div class="grow-box">
+      <div class="grow-svg">
+        <svg viewBox="0 0 1000 300" role="img" aria-label="Illustration: topic card 1 branches into 1a and 1b, which grow 1a1, 1a2, 1b1 and 1a2a; three branches meet in the draft Retries.md">
+          <path class="edge" style="--d:.1s" d="M180 150 C200 150 195 82 215 82"/>
+          <path class="edge" style="--d:.1s" d="M180 150 C200 150 195 218 215 218"/>
+          <path class="edge" style="--d:.45s" d="M385 82 C405 82 400 32 420 32"/>
+          <path class="edge" style="--d:.45s" d="M385 82 C405 82 400 132 420 132"/>
+          <path class="edge" style="--d:.45s" d="M385 218 C405 218 400 232 420 232"/>
+          <path class="edge" style="--d:.8s" d="M590 132 L625 132"/>
+          <path class="edge out" style="--d:1.15s" d="M590 32 C720 32 700 150 830 150"/>
+          <path class="edge out" style="--d:1.15s" d="M795 132 C815 132 810 150 830 150"/>
+          <path class="edge out" style="--d:1.15s" d="M590 232 C720 232 700 150 830 150"/>
+          <g class="node root" style="--d:0s"><rect x="10" y="126" width="170" height="48" rx="10"/><text class="id" x="24" y="145">1</text><text class="tt" x="24" y="164">Distributed systems</text></g>
+          <g class="node" style="--d:.35s"><rect x="215" y="58" width="170" height="48" rx="10"/><text class="id" x="229" y="77">1a</text><text class="tt" x="229" y="96">Idempotency keys</text></g>
+          <g class="node" style="--d:.35s"><rect x="215" y="194" width="170" height="48" rx="10"/><text class="id" x="229" y="213">1b</text><text class="tt" x="229" y="232">Kinds of timeout</text></g>
+          <g class="node" style="--d:.7s"><rect x="420" y="8" width="170" height="48" rx="10"/><text class="id" x="434" y="27">1a1</text><text class="tt" x="434" y="46">Timeout ≠ failure</text></g>
+          <g class="node" style="--d:.7s"><rect x="420" y="108" width="170" height="48" rx="10"/><text class="id" x="434" y="127">1a2</text><text class="tt" x="434" y="146">Where keys live</text></g>
+          <g class="node" style="--d:.7s"><rect x="420" y="208" width="170" height="48" rx="10"/><text class="id" x="434" y="227">1b1</text><text class="tt" x="434" y="246">Pass deadlines on</text></g>
+          <g class="node" style="--d:1.05s"><rect x="625" y="108" width="170" height="48" rx="10"/><text class="id" x="639" y="127">1a2a</text><text class="tt" x="639" y="146">Client-made keys</text></g>
+          <g class="node final" style="--d:1.5s"><rect x="830" y="126" width="160" height="48" rx="10"/><text class="id" x="844" y="145">20-Project · draft</text><text class="tt" x="844" y="164">Retries.md</text></g>
+        </svg>
+      </div>
+      <div class="grow-side">
+        <div><small>Cards in six months</small><b>69</b></div>
+        <div><small>Links between them</small><b>142</b></div>
+        <div><small>Finished pieces</small><b>7</b></div>
+        <p class="note">Illustrative data · 26 weeks</p>
+      </div>
+    </div>
+  </div>
+</section>
 
-  <!-- ======================= 7 · FAQ ======================= -->
-  <section id="faq">
-    <h2 class="sec">Tangrow FAQ</h2>
-    <div class="faq" style="margin-top:12px">
+<section id="features">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Features</h2>
+      <p>On first run, Tangrow finds the folders you already have. You decide which missing ones to create.</p>
+    </div>
+    <div class="bento">
+      <div class="tile span2">
+        <h3>PARA folders</h3>
+        <p>Projects have a deadline, areas are ongoing, and resources are for later. You decide when a finished project goes to the archive.</p>
+        <div class="art para-ui">
+          <div class="drawers">
+            <button class="drw" type="button" data-drawer="20-Project" aria-controls="vault-tree" aria-pressed="false" disabled><span class="L">P</span><span class="n">Projects<code>20-Project</code></span><span class="w">An article, a video, a release</span></button>
+            <button class="drw" type="button" data-drawer="30-Area" aria-controls="vault-tree" aria-pressed="false" disabled><span class="L">A</span><span class="n">Areas<code>30-Area</code></span><span class="w">Health, writing, career</span></button>
+            <button class="drw" type="button" data-drawer="40-Resources" aria-controls="vault-tree" aria-pressed="false" disabled><span class="L">R</span><span class="n">Resources<code>40-Resources</code></span><span class="w">Reference and clips for later</span></button>
+            <button class="drw" type="button" data-drawer="90-Archive" aria-controls="vault-tree" aria-pressed="false" disabled><span class="L">A</span><span class="n">Archive<code>90-Archive</code></span><span class="w">Completed projects</span></button>
+          </div>
+<pre class="vault-tree" id="vault-tree"><span class="hd">your-vault/</span>
+├ 00-Inbox/      <span class="dim">captures start here</span>
+├ <span data-folder="20-Project">20-Project/</span>
+├ <span data-folder="30-Area">30-Area/</span>
+├ <span data-folder="40-Resources">40-Resources/</span>
+├ <span class="z">50-Zettel/</span>     <span class="dim">card box</span>
+├ <span data-folder="90-Archive">90-Archive/</span>
+└ <span class="dim">…your notes stay put</span></pre>
+        </div>
+      </div>
+
+      <div class="tile moss">
+        <h3>Card box</h3>
+        <p>One idea per card, in your own words, joined by links.</p>
+        <div class="art stack" aria-hidden="true">
+          <div class="c"><span class="id">1b</span><b>Three kinds of timeout</b></div>
+          <div class="c"><span class="id">1a1</span><b>A timeout isn’t a failure</b></div>
+          <div class="c"><span class="id">1a</span><b>Retries need idempotency keys</b>Source: Capture Dec 4</div>
+        </div>
+      </div>
+
+      <div class="tile seed">
+        <h3>Task views</h3>
+        <p>Open tasks across your vault, grouped by when to do them. Browse by area, project, or nested tag.</p>
+        <div class="art" aria-hidden="true">
+          <div class="when">
+            <div><b>Unscheduled</b><span>4</span></div>
+            <div class="on"><b>Today</b><span>3</span></div>
+            <div><b>Next</b><span>7</span></div>
+            <div><b>Anytime · Later</b><span>12</span></div>
+          </div>
+          <div class="tags"><span>#writing/article</span><span>#writing/video</span><span>#work/release</span></div>
+        </div>
+      </div>
+
+      <div class="tile">
+        <h3>Phone capture</h3>
+        <p>Send a capture from Shortcuts, the share menu, or a system link. Off by default; turn it on in settings. Mobile support is experimental.</p>
+        <div class="art" aria-hidden="true">
+          <div class="phone">
+            <div class="notch"></div>
+            <div class="sheet"><small>Share to Tangrow capture</small><p>After a timeout, check status before retrying</p><div class="send">Capture</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tile sky">
+        <h3>Daily review</h3>
+        <p>Unlinked cards and ones you haven’t opened in a while come first.</p>
+        <div class="art queue" aria-hidden="true">
+          <div><span class="id">1a</span>Idempotency keys<span class="why">not cited</span></div>
+          <div><span class="id">3c</span>Lead with the point<span class="why">42 days</span></div>
+          <div><span class="id">2b</span>Habits follow places<span class="why">unlinked</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="trust" id="trust">
+  <div class="wrap trust-grid">
+    <div>
+      <div class="sec-head">
+        <h2>Your notes and data</h2>
+        <p>What you probably want to know before installing a plugin.</p>
+      </div>
+      <ul class="checks dark"><li>Your files stay where they are, in your folders</li><li>Notes are plain Markdown and properties, readable after you uninstall</li><li>Tangrow only adds properties that start with <code>tangrow_</code></li><li>Local features work offline; connect once every 30 days to renew</li><li>The licensing service never receives note contents, folders, or tags</li><li>AI organizing only suggests. New notes, additions, marks, and topic wiki updates appear as a change list, and nothing is written until you approve each one</li><li>AI never moves or deletes notes or rewrites what you wrote; on topic wiki pages it only updates the sections Tangrow maintains</li><li>Before AI organizing sends anything, you can preview which notes will be sent and leave some out</li></ul>
+    </div>
+    <div>
+      <div class="changes" role="img" aria-label="Illustration: a change list for organizing the inbox, with three changes accepted and one rejected">
+        <div aria-hidden="true">
+          <div class="changes-hd"><b>Organize inbox</b><small>4 changes · awaiting you</small></div>
+          <div class="change ok"><span class="box">✓</span><div class="what">Create <code>40-Resources/Gateway retries.md</code><small>From yesterday’s 22:15 capture</small></div><span class="op">create</span></div>
+          <div class="change ok"><span class="box">✓</span><div class="what">Mark capture as processed<small>Original text and links stay</small></div><span class="op">property</span></div>
+          <div class="change ok"><span class="box">✓</span><div class="what">Add a task to <code>Task overview</code><small>“Add a section: check status after a timeout,” linked to Retries</small></div><span class="op">append</span></div>
+          <div class="change no"><span class="box"></span><div class="what">Link <code>00-Inbox/Reading notes.md</code> to a project<small>Changes an existing note’s property, so it starts unchecked</small></div><span class="op">property</span></div>
+          <div class="changes-ft"><span>Cancel</span><span class="go">Apply 3</span></div>
+        </div>
+      </div>
+      <p class="mock-note">Illustration · AI filing</p>
+    </div>
+  </div>
+</div>
+
+<section id="pricing">
+  <div class="wrap">
+    <div class="sec-head center">
+      <h2>Buy once</h2>
+      <p>Try it free for 24 hours on each device. No account, no subscription.</p>
+    </div>
+    <div class="price-wrap">
+      <div class="price-main">
+        <div class="plan"><span>tangrow-local-lifetime</span><span class="chip seed" data-early hidden>Early-bird price</span></div>
+        <div class="price"><b data-price>TBD</b><s data-list-price hidden></s><span>one-time payment</span></div>
+        <ul class="checks"><li>Future major versions included</li><li>One redemption code, 3 devices at a time</li><li>All vaults on a device count as one</li><li>Activate online, then work offline; renew once every 30 days</li><li>All AI organizing included: filing, cards, links, topic wikis, reviews, and projects</li><li class="x">AI uses your own API key; the provider bills usage separately</li></ul>
+        <div class="cta-row" style="justify-content:flex-start;margin-top:0">
+          <a class="btn moss commerce-link" data-link="xiaohongshu" aria-disabled="true">Buy on Xiaohongshu</a>
+          <a class="btn primary commerce-link" data-link="douyin" aria-disabled="true">Buy on Douyin</a>
+        </div>
+        <p class="price-context" data-link-status="xiaohongshu douyin">Shop links coming soon.</p>
+      </div>
+      <div class="price-steps">
+        <h3>From purchase to activation</h3>
+        <ol>
+          <li><div><b>Order from a shop</b><small>The shop sends your redemption code, download link, and activation steps.</small></div></li>
+          <li><div><b>Copy your redemption code</b><small><span class="code">TGRW-XXXX-XXXX-XXXX-XXXX</span><br>Spaces, full-width characters, and dashes are accepted.</small></div></li>
+          <li><div><b>Settings → Tangrow → Activation and updates</b><small>Paste the code and select “Activate this device.” Use the same code on up to two more devices.</small></div></li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Install</h2>
+      <p>Requires Obsidian 1.10 or later. It also installs on phones, but mobile support is experimental. Enable the Bases core plugin in Obsidian first.</p>
+    </div>
+    <div class="install">
+      <div>
+        <span class="k">STEP 1</span>
+        <h3>Download</h3>
+        <p>Get the official ZIP from GitHub Releases.</p>
+        <a class="btn primary commerce-link" data-link="download" aria-disabled="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10"/></svg>Download the official ZIP</a>
+        <p class="price-context" data-link-status="download">Download link coming soon.</p>
+      </div>
+      <div>
+        <span class="k">STEP 2</span>
+        <h3>Extract</h3>
+        <p>Put the extracted tangrow folder in your vault’s plugin directory: <code>.obsidian/plugins/tangrow/</code>. On a phone, sync this folder over (mobile support is experimental).</p>
+      </div>
+      <div>
+        <span class="k">STEP 3</span>
+        <h3>Enable</h3>
+        <p>Open Settings → Community plugins, turn off Restricted mode if needed, reload plugins, and enable Tangrow. Then select “Start 24-hour trial” or enter your redemption code.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap faq-grid">
+    <div class="sec-head">
+      <h2>FAQ</h2>
+      <p>Can’t find an answer? Ask on <a href="https://github.com/tangwz/tangrow/issues">GitHub Issues</a>.</p>
+    </div>
+    <div class="faq">
       <details id="privacy" open><summary>Where are my notes stored? Are they uploaded?</summary><p>Your notes stay in your vault as standard Markdown and properties. The licensing service receives your redemption code at activation. It also uses a device digest, platform, plugin version, and license lease. It receives no note contents, folders, tags, or usage statistics and stores no names, email addresses, or phone numbers. This site uses no analytics or tracking scripts.</p></details>
       <details><summary>Does it work offline?</summary><p>Yes, local features work offline. Connect to activate, renew, release a device, or use optional Instant suggestions. After purchase, connect at least once every 30 days to renew.</p></details>
-      <details><summary>Does AI cost extra?</summary><p>Instant suggestions use your own Anthropic API key. After you enable the feature, selecting the AI button sends the content you’re organizing and a list of project note paths to the model provider. The provider bills API usage separately. The manual workflow works without a key.</p></details>
-      <details><summary>Can I use it on my phone?</summary><p>Yes, Tangrow runs on iOS and Android. Phones and computers share the three device slots on a redemption code. Mobile AI is planned.</p></details>
+      <details><summary>Does AI cost extra?</summary><p>Tangrow doesn’t charge for AI. AI organizing and Instant suggestions use your own API key from one of several supported providers, which bills usage separately. AI organizing sends only the notes a task needs, such as the captures you’re filing and a list of your project, area, and resource folders; you can preview what will be sent first and leave notes out. Instant suggestions send their input as soon as you ask for one, with no preview. Organizing by hand works without a key.</p></details>
+      <details><summary>Can I use it on my phone?</summary><p>You can install it, but mobile support is experimental. Tangrow installs on iOS and Android, and phones share the three device slots on a redemption code with computers. Version 1.0.0 is fully tested only on Mac; mobile has had basic testing only, so you may run into problems. AI organizing works on computers for now.</p></details>
       <details><summary>What if I replace a computer or use all three slots?</summary><p>Select “Release this device” under “Activation and updates” on the old device to free the slot immediately. A slot also clears after 45 days without renewal. Reinstalling Obsidian or clearing its app data can require reactivation and use a new slot.</p></details>
       <details><summary>Why charge for open-source software?</summary><p>Tangrow is open source under GPL-3.0-or-later. You can read, modify, and build the source yourself. A purchase covers the convenience of the official release, ongoing maintenance, and support.</p></details>
       <details><summary>What if the licensing service shuts down?</summary><p>We’ll publish an official build without activation on GitHub Releases so you can keep using Tangrow. During temporary outages, activated devices work until their current lease expires.</p></details>
       <details><summary>What happens to my notes if I uninstall?</summary><p>Your notes stay in your vault and remain editable in Obsidian. You can keep or remove the <code>tangrow_</code> properties Tangrow added.</p></details>
     </div>
-  </section>
+  </div>
+</section>
 
-  <!-- ======================= FINAL ======================= -->
-  <div class="box lg final">
-    <h2>Today’s first capture could start<br>your next project.</h2>
-    <p>Free for 24 hours. No account required.</p>
-    <div class="row">
-      <a class="pill k lift" href="#install">Free download</a>
-      <a class="pill o lift" href="#pricing">Buy once <span data-price>TBD</span></a>
+<section id="contact">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Source and feedback</h2>
+      <p>All of Tangrow’s code is public, and questions and suggestions are handled on GitHub.</p>
+    </div>
+    <div class="links">
+      <a class="link-card" href="https://github.com/tangwz/tangrow"><b>Source on GitHub</b><span>GPL-3.0-or-later. Read, modify, and build it yourself</span></a>
+      <a class="link-card" href="https://github.com/tangwz/tangrow/releases"><b>Changelog</b><span>What changed in each version</span></a>
+      <a class="link-card" href="https://github.com/tangwz/tangrow/issues"><b>Feedback</b><span>Report bugs and request features in Issues</span></a>
     </div>
   </div>
+</section>
+
 </main>
 
 <footer>
-  <div class="wrap">
-    <nav class="langs" aria-label="Language"><a href="../" lang="zh-CN" hreflang="zh-CN">简体中文</a><a class="on" href="./" lang="en" hreflang="en" aria-current="page">English</a></nav>
-    <p>Tangrow is open source under GPL-3.0-or-later. <a href="https://github.com/tangwz/tangrow">Source on GitHub</a> · <a href="https://github.com/tangwz/tangrow/releases">Changelog</a> · <a href="#privacy">Privacy</a> · <a href="https://github.com/tangwz/tangrow/issues">Contact the author</a></p>
-    <p>Obsidian is a trademark of Dynalist Inc. Tangrow is unaffiliated with Dynalist.</p>
+  <div class="wrap foot">
+    <div>
+      <a class="brand" href="./"><img src="../favicon.svg" alt="" width="24" height="24">Tangrow</a>
+      <p>Turn your notes into real work</p>
+      <p><a href="https://github.com/tangwz/tangrow">Source</a> · <a href="https://github.com/tangwz/tangrow/releases">Changelog</a> · <a href="#privacy">Privacy</a> · <a href="https://github.com/tangwz/tangrow/issues">Contact the author</a></p>
+      <p>Obsidian is a trademark of Dynalist Inc. Tangrow is unaffiliated with Dynalist.</p>
+    </div>
+    <nav class="langs" aria-label="Language"><a href="../" hreflang="zh-CN" lang="zh-CN">简体中文</a><a href="./" hreflang="en" aria-current="page">English</a></nav>
   </div>
 </footer>
-
-<a class="float lift" href="#install" aria-label="Start 24-hour trial"><span class="plus" aria-hidden="true">+</span><span>Start 24-hour trial</span></a>
-
 </body>
 </html>

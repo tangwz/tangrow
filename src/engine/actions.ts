@@ -1,6 +1,6 @@
 // One-click organizing tasks (docs/AI-ENGINE.md 16.7): every AI capability gets a button that gathers its own
 // context, so nobody has to write a prompt. The AI panel draws one button per entry; an entry whose task the host
-// cannot run yet (a later stage) is shown as coming soon or left out. A new task joins the panel by adding an
+// cannot run is left out; since 1.0.0 the host runs every task. A new task joins the panel by adding an
 // entry here and its id to the host's runnable tasks.
 
 import type { WorkflowId } from '../claudian';

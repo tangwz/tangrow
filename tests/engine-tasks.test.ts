@@ -544,6 +544,17 @@ test('sending after unchecking uses the reselected context without a second prev
   assert.deepEqual(shown, [['A', 'B'], ['A', 'D']]);
   assert.equal(withinApproved(preview(['A', 'B']), new Set(['B']), preview(['A'])), true);
   assert.equal(withinApproved(preview(['A', 'B']), new Set(['B']), preview(['A', 'D'])), false);
+  // A note flagged as instruction-like only after the preview was shown needs another look with its warning.
+  assert.equal(withinApproved(preview(['A']), new Set(), preview(['A'], true)), false);
+  assert.equal(withinApproved(preview(['A'], true), new Set(), preview(['A'], true)), true);
+  const warned: boolean[] = [];
+  let reads = 0;
+  await confirmContext({
+    select: async () => selectionOf(['A'], reads++ > 0),
+    preview: async (seen) => { warned.push(seen.notes.some((note) => note.suspicious)); return { send: true, omit: new Set() }; },
+    trusted: false, previewed: false, markPreviewed: async () => undefined
+  });
+  assert.deepEqual(warned, [false, true], 'the warning is shown before anything is sent');
 
   // Cancelling sends nothing.
   assert.equal(await confirmContext({ select: async () => selectionOf(['A']), preview: async () => ({ send: false }), trusted: false, previewed: false, markPreviewed: async () => undefined }), null);

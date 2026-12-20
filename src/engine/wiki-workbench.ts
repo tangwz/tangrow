@@ -28,6 +28,13 @@ interface WikiWorkbenchDeps {
   provider(config: ConnectionConfig): Provider;
   /** The connection and tier the usage history records for each Wiki request. */
   usageContext?(config: ConnectionConfig): RunInput['usageContext'];
+  /** Another foreground request (a conversation turn) is generating; checked right before each Wiki request. */
+  busy?(): boolean;
+  /**
+   * The user is typing (an editor or field has focus, or a note changed a moment ago). A dialog that comes up mid-run,
+   * when the model's topics arrive, then waits behind a notice instead of taking the keyboard.
+   */
+  editing?(): boolean;
   openReview(id: string): Promise<void>;
   refresh(): void;
 }
@@ -64,13 +71,24 @@ export interface WikiRunOptions {
   onStep?: (step: WikiRunStep) => void;
   /** False leaves the review to the caller, which shows the proposal itself. */
   openReview?: boolean;
+  /** Only these materials, chosen from a conversation answer (docs/AI-WORKSPACE.md 4.5); the rest of the queue waits. */
+  scope?: readonly string[];
+  /** The answer, as a hint of what the compile requests should focus on. */
+  focus?: string;
+  /** Throws when the hint may no longer go out (a note it drew on is now excluded, unsaved text included); awaited before each send. */
+  focusCheck?: () => void | Promise<void>;
 }
 
 /**
  * `proposal`: a proposal is waiting (new or earlier); `nothing`: no material is waiting; `empty`: the model
  * suggested no changes; `cancelled`: nothing was sent, or the compile was paused.
  */
-export interface WikiRunOutcome { state: 'proposal' | 'nothing' | 'empty' | 'cancelled'; proposalId: string | null }
+export interface WikiRunOutcome {
+  state: 'proposal' | 'nothing' | 'empty' | 'cancelled';
+  proposalId: string | null;
+  /** Chosen materials left for the next run (a scope larger than one batch). */
+  deferred?: number;
+}
 
 /** Coordinates the vault queue and one explicitly started compile across all Tangrow views. */
 export class WikiWorkbench {
@@ -138,6 +156,23 @@ export class WikiWorkbench {
     this.countNotes = undefined;
   }
 
+  /**
+   * Holds a dialog that would open mid-run while the user is typing: a notice says it is ready, and a click on it
+   * opens the dialog. Stopping the compile hides the notice and ends the run as before; nothing is sent meanwhile.
+   */
+  private async whenFree(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (!this.deps.editing?.()) return;
+    const notice = new Notice(translate(this.deps.settings().language, 'Wiki topics are ready to confirm. Click here to review them.'), 0);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const stop = (): void => reject(signal.reason);
+        signal.addEventListener('abort', stop, { once: true });
+        notice.noticeEl.addEventListener('click', () => { signal.removeEventListener('abort', stop); resolve(); }, { once: true });
+      });
+    } finally { notice.hide(); }
+  }
+
   private async ask<T>(modal: Modal & { ask(): Promise<T> }, signal: AbortSignal): Promise<T> {
     signal.throwIfAborted();
     this.dialog = modal;
@@ -170,6 +205,8 @@ export class WikiWorkbench {
       await engine.whenIdle();
       signal.throwIfAborted();
       const proposal = engine.proposals().find((entry) => entry.proposal.taskId === 'wiki-compile' && !engine.expired(entry));
+      // A chosen scope is its own proposal; it never reopens or mixes with another waiting Wiki proposal.
+      if (proposal && options.scope) throw new Error('A Wiki proposal is still waiting for confirmation. Apply or dismiss it first.');
       if (proposal) {
         if (open) await this.deps.openReview(proposal.proposal.id);
         return { state: 'proposal', proposalId: proposal.proposal.id };
@@ -182,7 +219,8 @@ export class WikiWorkbench {
       const context = { loader: new ContextLoader(host), index: this.deps.index(), exclusions, budget: WIKI_COMPILE_BUDGET };
       const queue = await scanWikiQueue(this.paths(), settings, context, engine.wikiState());
       signal.throwIfAborted();
-      if (!queue.count) { notice('No materials are waiting for the Wiki.'); return { state: 'nothing', proposalId: null }; }
+      if (options.scope && !options.scope.some((path) => queue.materials.has(path))) throw new Error('None of the chosen notes can be compiled into the Wiki now.');
+      if (!options.scope && !queue.count) { notice('No materials are waiting for the Wiki.'); return { state: 'nothing', proposalId: null }; }
       const config = this.deps.config();
       const service = this.deps.service(config);
       const checkSettings = () => {
@@ -200,11 +238,14 @@ export class WikiWorkbench {
       const steps = followWikiSteps(service, options.onStep);
       const result = await runWikiBatch({
         engine, context, provider: this.deps.provider(config), usageContext: this.deps.usageContext?.(config), queue, locale: settings.language, signal,
+        ...(options.scope ? { scope: options.scope } : {}), ...(options.focus?.trim() ? { focus: options.focus } : {}),
         id: () => crypto.randomUUID(), now: () => new Date().toISOString(), exists: (path) => host.exists(path),
         preview: (preview) => steps.preview(preview, () => this.ask(new SendPreviewModal(app, preview, service, settings.language), signal)),
-        confirm: (assignments) => steps.confirm(() => this.ask(new WikiAssignmentModal(app, assignments, settings.language), signal)),
+        // The topics arrive while the user may be typing elsewhere: never take the keyboard for them.
+        confirm: (assignments) => steps.confirm(async () => { await this.whenFree(signal); return this.ask(new WikiAssignmentModal(app, assignments, settings.language), signal); }),
         check: async (plan: ContextPlan) => {
           checkSettings();
+          await options.focusCheck?.();
           const current = new ContextLoader(host);
           const notes = new Map([...plan.sources, ...plan.targets].map((note) => [note.path, note]));
           for (const { path, revision } of notes.values()) {
@@ -213,17 +254,19 @@ export class WikiWorkbench {
               throw new Error(translate(settings.language, 'The note “{path}” changed during the Wiki compilation. Start again.', { path }));
             }
           }
+          await options.focusCheck?.();
           checkSettings();
+          if (this.deps.busy?.()) throw new Error('Another AI request is still running. Try again when it finishes.');
         }
       });
       signal.throwIfAborted();
       if (result.skipped.length) notice('Could not prepare these Wiki materials or topics: {paths}', { paths: result.skipped.join(', ') });
       if (result.proposal) {
         if (open) await this.deps.openReview(result.proposal.proposal.id);
-        return { state: 'proposal', proposalId: result.proposal.proposal.id };
+        return { state: 'proposal', proposalId: result.proposal.proposal.id, ...(result.deferred ? { deferred: result.deferred } : {}) };
       }
       if (result.status === 'no-changes' && !result.skipped.length) notice('The model suggested no changes.');
-      return result.status === 'cancelled' ? cancelled : { state: 'empty', proposalId: null };
+      return result.status === 'cancelled' ? cancelled : { state: 'empty', proposalId: null, ...(result.deferred ? { deferred: result.deferred } : {}) };
     } catch (error) {
       if (signal.aborted) {
         notice('Wiki compilation paused.');

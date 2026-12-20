@@ -1,5 +1,6 @@
 // OpenAI-compatible adapter: one non-streaming POST to `<base>/chat/completions` through the host's request function.
 import { parseJsonReply } from './json';
+import type { EffortLevel } from './models';
 import { ProviderError, type GenerateRequest, type GenerateResult, type JsonSchema, type Provider } from './types';
 import { providerUsage } from './usage';
 
@@ -33,7 +34,9 @@ export interface OpenAiCompatibleOptions {
    * Thinking models count their reasoning against the output limit, so the request adds `reserve` tokens on top of
    * the task's own budget (a cap, not a charge). `effort` is sent as `reasoning_effort` where the service documents it.
    */
-  reasoning?: { reserve: number; effort?: 'low' };
+  reasoning?: { reserve: number; effort?: EffortLevel };
+  /** The model's documented maximum output: the request never asks for more, reserve included. */
+  maxOutput?: number;
 }
 
 const INVALID_ENDPOINT = 'Use the https:// address of a hosted model service. Models on this device or the local network are not supported.';
@@ -180,7 +183,7 @@ export class OpenAiCompatibleProvider implements Provider {
     const body = {
       model: this.options.model,
       messages: [{ role: 'system', content: system }, ...req.messages.map(({ role, content }) => ({ role, content }))],
-      [this.options.maxTokensField ?? 'max_tokens']: req.maxTokens + (this.options.reasoning?.reserve ?? 0),
+      [this.options.maxTokensField ?? 'max_tokens']: Math.min(req.maxTokens + (this.options.reasoning?.reserve ?? 0), this.options.maxOutput ?? Number.POSITIVE_INFINITY),
       ...(this.options.reasoning?.effort ? { reasoning_effort: this.options.reasoning.effort } : {}),
       stream: false,
       ...(mode === 'json_prompt' ? {} : { response_format: responseFormat })

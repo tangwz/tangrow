@@ -358,10 +358,20 @@ export class Plugin {
 }
 
 export class Notice {
-  constructor(text: string) { notices.push(text); }
+  /** The notice shown last, so tests can click it. */
+  static last: Notice | undefined;
+  /** Clicking the notice dispatches `click` here, as on Obsidian's notice element. */
+  readonly noticeEl = Object.assign(new EventTarget(), { click(this: EventTarget) { this.dispatchEvent(new Event('click')); } });
+  hidden = false;
+  constructor(readonly text: string, readonly duration?: number) { notices.push(text); Notice.last = this; }
+  hide(): void { this.hidden = true; }
 }
 export class Modal {}
+export class SuggestModal<T> { constructor(_app?: unknown) {} setPlaceholder(_text: string): void {} declare readonly item?: T; }
 export class Menu {
+  /** The menu opened last, so tests can pick its items. */
+  static last: Menu | undefined;
+  constructor() { Menu.last = this; }
   items: Array<{ title: string; click?: () => void }> = [];
   addItem(build: (item: { setTitle(title: string): unknown; setIcon(icon: string): unknown; onClick(click: () => void): unknown }) => void): this {
     const entry: { title: string; click?: () => void } = { title: '' };
@@ -389,6 +399,7 @@ export const MarkdownRenderer = { render: async (): Promise<void> => {} };
 export class MockView {
   containerEl = { toggleClass: (): void => {}, removeClass: (): void => {} };
   getViewType(): string { return 'unknown'; }
+  async setState(_state: unknown, _result: unknown): Promise<void> {}
 }
 export class ItemView extends MockView {}
 export class FileView extends MockView {

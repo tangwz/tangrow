@@ -1,4 +1,5 @@
 import { Modal } from 'obsidian';
+import type { AccessResult } from './access';
 import { accessErrorMessage } from './access-messages';
 import { DraftComposition, tracksComposition } from './draft-composition';
 import type { DraftSubmission } from './draft-submissions';
@@ -39,7 +40,9 @@ export class OnboardingModal extends Modal {
   private accessPanel?: HTMLElement;
   private accessHint?: HTMLElement;
   private trial?: HTMLButtonElement;
-  private activation?: HTMLButtonElement;
+  private code?: HTMLInputElement;
+  private activate?: HTMLButtonElement;
+  private renew?: HTMLButtonElement;
   private feedback?: HTMLElement;
   private next?: HTMLButtonElement;
   private back?: HTMLButtonElement;
@@ -94,7 +97,7 @@ export class OnboardingModal extends Modal {
     this.fields?.dispose();
     this.clearCapture();
     this.fields = this.bases = this.review = undefined;
-    this.accessPanel = this.accessHint = this.trial = this.activation = undefined;
+    this.accessPanel = this.accessHint = this.trial = this.code = this.activate = this.renew = undefined;
     this.languageButtons = [];
     this.setTitle(this.t('Welcome guide'));
     this.contentEl.empty();
@@ -283,16 +286,32 @@ export class OnboardingModal extends Modal {
     const panel = this.accessPanel = this.contentEl.createDiv({ cls: 'tangrow-onboarding-access' });
     this.accessHint = panel.createEl('p', { attr: { role: 'status' } });
     this.trial = panel.createEl('button', { type: 'button', text: this.t('Start 24-hour trial') });
-    this.activation = panel.createEl('button', { type: 'button', text: this.t('Activation and updates') });
-    this.trial.onclick = async () => {
+    // Activation happens here, not on the settings page: the guide can open above settings and would cover it (#128).
+    // The guide stays open, so what was entered in it is kept.
+    const code = this.code = panel.createEl('input', {
+      type: 'text', placeholder: 'TGRW-XXXX-XXXX-XXXX-XXXX',
+      attr: { 'aria-label': this.t('Redemption code'), autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' }
+    });
+    this.activate = panel.createEl('button', { type: 'button', cls: 'mod-cta', text: this.t('Activate this device') });
+    this.renew = panel.createEl('button', { type: 'button', text: this.t('Renew now') });
+    const unlock = async (operation: () => AccessResult | Promise<AccessResult>, success: string, after?: () => void) => {
       await this.run(async () => {
-        const result = this.host.access.startTrial();
+        const result = await operation();
         if (!result.ok) throw new Error(accessErrorMessage(result.error));
-        this.showStatus(this.t('Your 24-hour trial has started.'));
+        after?.();
+        this.showStatus(this.t(success));
       });
       if (!this.closed && !this.next?.disabled) this.next?.focus();
     };
-    this.activation.onclick = () => this.host.openActivationSettings();
+    this.trial.onclick = () => unlock(() => this.host.access.startTrial(), 'Your 24-hour trial has started.');
+    this.activate.onclick = () => {
+      const submitted = code.value;
+      return unlock(() => this.host.access.activate(submitted), 'This device is activated.', () => { if (code.value === submitted) code.value = ''; });
+    };
+    code.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); this.activate?.click(); }
+    });
+    this.renew.onclick = () => unlock(() => this.host.access.renew(), 'Access refreshed.');
   }
 
   private showStatus(text = '', error = false): void {
@@ -320,7 +339,11 @@ export class OnboardingModal extends Modal {
     if (this.accessHint && locked) this.accessHint.textContent = this.t(accessState === 'needs_network'
       ? 'Connect to the internet to renew access and edit local settings.' : 'Start a trial or activate this device to edit local settings.');
     if (this.trial) { this.trial.hidden = accessState !== 'not_started'; this.trial.disabled = this.busy; }
-    if (this.activation) this.activation.disabled = this.busy;
+    // A device with a lease renews it; activating again would only be refused (release_first).
+    const leased = this.host.access.hasLease();
+    if (this.code) { this.code.hidden = leased; this.code.disabled = this.busy; }
+    if (this.activate) { this.activate.hidden = leased; this.activate.disabled = this.busy; }
+    if (this.renew) { this.renew.hidden = !leased; this.renew.disabled = this.busy; }
     for (const button of this.languageButtons) button.disabled = this.busy;
     const readOnly = locked || this.busy;
     this.fields?.setReadOnly(readOnly);
