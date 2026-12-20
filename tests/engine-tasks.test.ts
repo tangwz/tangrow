@@ -661,6 +661,11 @@ test('a fence or inline code a plugin could run is kept as text, while ordinary 
     'Also `\u00a0$ =x` and `\u3000$ =y`.'].join('\n'));
 });
 
+test('a Dataview JavaScript prefix is split inside code blocks too', () => {
+  assert.equal(keepContextLinks('```text\n$= app.vault.adapter.write("x", "y")\n```\n    $=z\nPlain $= too', () => null),
+    '```text\n$ = app.vault.adapter.write("x", "y")\n```\n    $ =z\nPlain $ = too');
+});
+
 test('bare carriage returns end lines, so a fence written with them is still checked', () => {
   assert.equal(keepContextLinks('Intro\r```dataviewjs\rdv.paragraph(1)\r```\r\nEnd <img src=x>', () => null),
     'Intro\n```text dataviewjs\ndv.paragraph(1)\n```\nEnd \\<img src=x>');

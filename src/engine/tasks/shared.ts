@@ -88,8 +88,9 @@ export function contextResolver(plan: Pick<ContextPlan, 'sources' | 'targets'>, 
  */
 function inert(text: string): string {
   return text
-    // Dataview trims inline code (any Unicode space) and runs it as JavaScript if it then starts with `$=`.
-    .replace(/(`+\s*)\$=/gu, '$1$ =')
+    // Dataview runs code starting with `$=` as JavaScript, in inline code and code blocks alike and after trimming any
+    // Unicode space; splitting every `$=` stops that wherever the model put it.
+    .replace(/\$=/gu, '$ =')
     .replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$)|\/[a-z]|[!?])/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`)
     .replace(/(\\*)!\[/gu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\![`);
 }
