@@ -494,6 +494,8 @@ export class CapturePanel {
       const end = this.editor.selectionEnd;
       const direction = this.editor.selectionDirection;
       const scroll = this.editor.scrollTop;
+      // Options built for the replaced text would write into the new draft (#131).
+      this.tagSuggest?.hide();
       this.editor.value = this.syncedCapture = value;
       if (focused) this.editor.setSelectionRange(Math.min(start, value.length), Math.min(end, value.length), direction);
       this.editor.scrollTop = scroll;

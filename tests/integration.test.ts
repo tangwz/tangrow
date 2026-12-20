@@ -5892,3 +5892,41 @@ test('a flomo token saved under the shared id moves to this vault, and a token a
   await assert.rejects(sync('incremental'), /another token/);
   assert.equal(await sync('incremental', false), null);
 });
+
+for (const surface of ['sidebar', 'window'] as const) {
+  test(`a shortcut save closes tag options so they cannot change the next draft (${surface}, #131)`, async () => {
+    await withWindow(async () => {
+      const { app, plugin } = createPlugin();
+      const tag = { name: 'life/travel', segment: 'travel', count: 1, children: [] };
+      const tree = [{ name: 'life', segment: 'life', count: 1, children: [tag] }];
+      Object.assign(plugin, { tagTree: (scope: string) => scope === 'all' ? tree : [] });
+      const panel = new harness.CapturePanel(plugin, surface);
+      const root = new GateElement();
+      panel.mount(root);
+      try {
+        const editor = panel.editor as GateElement;
+        Object.assign(editor, { parentElement: editor.parent });
+        Object.assign(editor.ownerDocument, { activeElement: editor });
+        editor.value = 'Weekend #life/';
+        editor.setSelectionRange(editor.value.length, editor.value.length);
+        editor.dispatchEvent(new Event('input'));
+        const menu = () => root.all().find(el => el.classes.includes('tangrow-tag-suggest'));
+        const option = menu()?.children[0];
+        assert.ok(option);
+        const key = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', metaKey: true });
+        Object.defineProperty(key, 'target', { value: editor });
+        window.dispatchEvent(key);
+        assert.ok(key.defaultPrevented);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await plugin.writes;
+        assert.equal(captureFiles(app).length, 1);
+        assert.equal(editor.value, '');
+        assert.equal(plugin.loadComposer().capture, '');
+        assert.equal(menu(), undefined, 'the save closes the list');
+        option.dispatchEvent(new Event('mousedown', { cancelable: true }));
+        assert.equal(plugin.loadComposer().capture, '', 'an old option must not change the next draft');
+        assert.equal(editor.value, '');
+      } finally { panel.destroy(); }
+    });
+  });
+}

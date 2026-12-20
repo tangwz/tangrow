@@ -96,6 +96,8 @@ export class TagSuggest {
   /** Set while a pick reports its own edit, so that edit does not reopen the list it just closed. */
   private picking = false;
   private range: { start: number; end: number } | null = null;
+  /** The field's text when the options were built. A pick against any other text would write a stale tag. */
+  private basis: string | null = null;
   private readonly cleanups: Array<() => void> = [];
 
   /**
@@ -168,7 +170,9 @@ export class TagSuggest {
   }
 
   private update(): void {
-    if (this.composing || this.field.readOnly || this.field.disabled) { if (this.list) this.hide(); return; }
+    // A blur can land between compositionend and the updates that follow it; a field that lost focus stays closed (#130).
+    const unfocused = this.field.ownerDocument.activeElement !== this.field;
+    if (this.composing || unfocused || this.field.readOnly || this.field.disabled) { if (this.list) this.hide(); return; }
     const caret = this.field.selectionStart ?? this.field.value.length;
     let query: string;
     if (this.mode === 'inline') {
@@ -181,6 +185,7 @@ export class TagSuggest {
       this.range = { start: 0, end: this.field.value.length };
       query = this.field.value.trim().replace(/^#/, '');
     }
+    this.basis = this.field.value;
     this.items = suggestTags(this.source(), query);
     this.active = 0;
     if (!this.items.length && !query.endsWith('/')) return this.hide();
@@ -212,7 +217,10 @@ export class TagSuggest {
 
   private pick(node: TagNode): void {
     const range = this.range;
+    // The owner may have replaced the text without an input event, as a save that clears the composer does (#131).
+    const stale = this.field.value !== this.basis;
     this.hide();
+    if (stale) return;
     if (this.mode === 'value') {
       this.field.value = node.name;
       this.onPick?.(node.name);
@@ -238,6 +246,7 @@ export class TagSuggest {
     this.list?.remove();
     this.list = undefined;
     this.range = null;
+    this.basis = null;
     this.field.removeAttribute('aria-expanded');
     this.field.removeAttribute('aria-activedescendant');
     this.field.removeAttribute('aria-controls');
