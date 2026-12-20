@@ -197,7 +197,22 @@ export function upgradedBaseContent(definition: BaseDefinition, content: string,
   return matched === undefined || matched === definition.content ? undefined : definition.content;
 }
 
+/** The guide's privacy paragraph, current first. Earlier releases stay recognized as generated output. */
+const WORKING_LOCALLY = [
+  'Tangrow needs no account, collects no analytics, and bundles no third-party artwork. The official build contacts the license service only to activate, renew, or release this device. It sends only the redemption code (when activating), a device digest, platform, plugin version, and lease, never note content. Note content leaves this device only through AI features you turn on, which send it to the connection you choose: an API service or a local AI tool. flomo sync only brings your flomo memos into the vault. Obsidian Sync or your configured vault sync may still synchronize vault files.',
+  'Tangrow needs no account, collects no analytics, and bundles no third-party artwork. The official build contacts the license service only to activate, renew, or release this device, and never sends note content. Note text goes to the Claude API only when you turn on instant suggestions and click an AI button. Obsidian Sync or your configured vault sync may still synchronize vault files.'
+] as const;
+
 export function setupReadme(settings: Settings): string {
+  return readme(settings, WORKING_LOCALLY[0]);
+}
+
+/** Earlier released versions of the generated guide, newest first. */
+export function legacySetupReadmes(settings: Settings): string[] {
+  return WORKING_LOCALLY.slice(1).map((paragraph) => readme(settings, paragraph));
+}
+
+function readme(settings: Settings, workingLocally: string): string {
   const definitions = baseDefinitions(settings);
   const t = (source: string, values: Record<string, string> = {}): string => translate(settings.language, source, values);
   return [
@@ -227,7 +242,7 @@ export function setupReadme(settings: Settings): string {
     '',
     t('## Working locally'),
     '',
-    t('Tangrow needs no account, collects no analytics, and bundles no third-party artwork. The official build contacts the license service only to activate, renew, or release this device, and never sends note content. Note text goes to the Claude API only when you turn on instant suggestions and click an AI button. Obsidian Sync or your configured vault sync may still synchronize vault files.'),
+    t(workingLocally),
     ''
   ].join('\n');
 }
@@ -250,6 +265,6 @@ export function managedFileTranslations(settings: Settings, previousLanguage: Lo
       legacy: previousBases.get(definition.filename)!.legacyContents,
       next: definition.content
     })),
-    { filename: 'README.md', previous: setupReadme(previousSettings), legacy: [], next: setupReadme(settings) }
+    { filename: 'README.md', previous: setupReadme(previousSettings), legacy: legacySetupReadmes(previousSettings), next: setupReadme(settings) }
   ];
 }

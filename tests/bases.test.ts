@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { baseDefinitions, managedFileTranslations, matchingGeneratedVersion, setupReadme, upgradedBaseContent, type BaseDefinition } from '../src/bases';
+import { baseDefinitions, managedFileTranslations, matchingGeneratedVersion, legacySetupReadmes, setupReadme, upgradedBaseContent, type BaseDefinition } from '../src/bases';
 import chinese from '../src/locales/bases.zh-CN.json';
 import { DEFAULT_SETTINGS, type Settings } from '../src/types';
 import { parseBlockYaml } from './yaml-block';
@@ -79,7 +79,8 @@ const LEGACY_ENGLISH_HASHES: Record<string, string> = {
 // Released output changes only by adding a version: move the old output into the spec's `legacy` list and pin the new hash here.
 const CURRENT_ENGLISH_HASHES: Record<string, string> = {
   ...LEGACY_ENGLISH_HASHES,
-  'Tangrow Inbox.base': 'c85d17a97cdeb6e632e79ce261ea5cdcee9d3cd0026beeb4df5a13658747be8b'
+  'Tangrow Inbox.base': 'c85d17a97cdeb6e632e79ce261ea5cdcee9d3cd0026beeb4df5a13658747be8b',
+  'README.md': 'bf84c6d0371517e048aeb5545cf878d9cfca163f82bfead7ca0fd7f8abbd08bd'
 };
 
 function sha256(content: string): string {
@@ -89,7 +90,7 @@ function sha256(content: string): string {
 function knownVersions(settings: Settings): Map<string, string[]> {
   return new Map<string, string[]>([
     ...baseDefinitions(settings).map((base): [string, string[]] => [base.filename, [base.content, ...base.legacyContents]]),
-    ['README.md', [setupReadme(settings)]]
+    ['README.md', [setupReadme(settings), ...legacySetupReadmes(settings)]]
   ]);
 }
 

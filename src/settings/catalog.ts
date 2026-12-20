@@ -97,10 +97,12 @@ export const ITEMS: readonly SettingItem[] = [
   { id: 'devices', section: 'activation', name: 'Linked devices', description: 'View device slots or release this device.' },
   { id: 'version', section: 'activation', name: 'Check for updates', description: 'Open the latest releases on GitHub.' },
   { id: 'tutorial', section: 'guide', name: 'Read the Tangrow guide on GitHub', description: 'Find installation and usage instructions.' },
-  { id: 'lifetime', section: 'guide', name: 'Lifetime purchase', description: 'One purchase includes free updates to local features. Model service API fees and Claudian are separate.' },
-  { id: 'channels', section: 'guide', name: 'Purchase channels', description: 'Purchase from the Xiaohongshu or Douyin store. Contact the seller through your order for support.' },
+  { id: 'lifetime', section: 'guide', name: 'Lifetime purchase', description: 'One purchase covers all local features, including future versions. AI usage is billed by the provider you connect, through an API key or a local AI tool. Claudian is a separate plugin.' },
+  { id: 'channels', section: 'guide', name: 'Purchase channels', description: 'Buy from the Xiaohongshu or Douyin store. For a new code, a refund, or other help, contact the seller through your order.' },
   { id: 'requirements', section: 'guide', name: 'Device limit and internet access', description: 'A code covers up to 3 devices. Go online to activate and at least once every 30 days to renew.' },
-  { id: 'replacement', section: 'guide', name: 'Changing devices', description: 'Release an old device, wait 45 days after its last renewal, or contact the seller. Reinstalling or clearing local data may reset your trial and cause reactivation to use a new slot.' }
+  { id: 'replacement', section: 'guide', name: 'Changing devices', description: 'Release an old device, wait 45 days after its last renewal, or contact the seller. Reinstalling or clearing local data may reset your trial and cause reactivation to use a new slot.' },
+  { id: 'licensePrivacy', section: 'guide', name: 'What the license service receives', description: 'Only the redemption code (when activating), a device digest, platform, plugin version, and lease. Never note content, file names, folders, tags, or usage statistics.' },
+  { id: 'continuity', section: 'guide', name: 'If the license service stops', description: 'During an outage, activated devices keep working until their lease expires. If the service shuts down for good, an official build that needs no activation will be published on GitHub Releases.' }
 ];
 
 export function searchSettings(query: string, locale: Locale): SettingItem[] {

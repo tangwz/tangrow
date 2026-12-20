@@ -367,7 +367,7 @@
       <div class="price-main">
         <div class="plan"><span>tangrow-local-lifetime</span><span class="chip seed" data-early hidden>早鸟价</span></div>
         <div class="price"><b data-price>待定</b><s data-list-price hidden></s><span>一次付清</span></div>
-        <ul class="checks"><li>以后的大版本也能用</li><li>一个兑换码，3 台设备同时用</li><li>同一台设备上的多个笔记库只算一台</li><li>联网激活后离线可用，30 天内联网续期一次</li><li>包含全部 AI 整理：归档、提炼、连接、主题百科、回顾和项目</li><li class="x">AI 用你自己的 API 密钥，费用由服务商按用量另收</li></ul>
+        <ul class="checks"><li>以后的大版本也能用</li><li>一个兑换码，3 台设备同时用</li><li>同一台设备上的多个笔记库只算一台</li><li>联网激活后离线可用，30 天内联网续期一次</li><li>包含全部 AI 整理：归档、提炼、连接、主题百科、回顾和项目</li><li class="x">AI 用你自己的 API 密钥或本机 AI 工具，费用由服务商另收</li></ul>
         <div class="cta-row" style="justify-content:flex-start;margin-top:0">
           <a class="btn moss commerce-link" data-link="xiaohongshu" aria-disabled="true">小红书店铺购买</a>
           <a class="btn primary commerce-link" data-link="douyin" aria-disabled="true">抖音店铺购买</a>
@@ -422,10 +422,11 @@
     </div>
     <div class="faq">
       <details id="privacy" open><summary>我的笔记存在哪里？会被上传吗？</summary><p>笔记以原生 Markdown 和属性保存在你的笔记库。授权服务仅接收激活所需信息：兑换码（仅激活时）、设备摘要、平台、插件版本和租约；不会收到笔记内容、目录、标签或使用统计，也不会保存你的姓名、邮箱或手机号。官网不使用分析或追踪脚本。</p></details>
-      <details><summary>离线能用吗？</summary><p>本地功能可以离线使用。激活、续期、解除本机绑定和可选的即时建议需要联网。买断后每 30 天内至少联网续期一次。</p></details>
-      <details><summary>AI 要另外付费吗？</summary><p>Tangrow 不另收 AI 费用。AI 整理和即时建议使用你自己的 API 密钥，支持多家服务商，费用由服务商按用量收取。AI 整理运行时，只把这项任务需要的笔记发给服务商，比如归档时是要整理的速记和项目、领域、资源目录的列表；发送前可以预览，并去掉不想发的笔记；即时建议在你点击时直接发送输入内容，没有预览。不用 AI 也能手动整理，不需要密钥。</p></details>
+      <details><summary>离线能用吗？</summary><p>本地功能可以离线使用。激活、续期和解除本机绑定需要联网；AI 整理、即时建议和 flomo 同步只在你开启后联网。买断后每 30 天内至少联网续期一次。</p></details>
+      <details><summary>AI 要另外付费吗？</summary><p>Tangrow 不另收 AI 费用。AI 整理和即时建议使用你自己的 API 密钥（支持多家服务商），在电脑上也可以连接本机已登录的 AI 工具，如 Claude Code、Codex；费用由服务商按用量或你的账户额度收取。AI 整理运行时，只把这项任务需要的笔记发给服务商，比如归档时是要整理的速记和项目、领域、资源目录的列表；发送前可以预览，并去掉不想发的笔记；即时建议在你点击时直接发送输入内容，没有预览。不用 AI 也能手动整理，不需要密钥。</p></details>
       <details><summary>手机能用吗？</summary><p>可以装，但手机端是实验性功能。iOS 和 Android 都可以安装 Tangrow，和电脑共用一个兑换码的 3 台设备名额。1.0.0 只在 Mac 上完成验收，手机端只做过基本测试，可能遇到问题。AI 整理目前在电脑上使用。</p></details>
       <details><summary>换了电脑，或者 3 台都用满了？</summary><p>在旧设备的「激活与更新」里解除本机绑定，名额立即让出；旧设备连续 45 天未续期也会自动让出名额。重装 Obsidian 或清理应用数据后可能需要重新激活，并占用一个新名额。</p></details>
+      <details><summary>换码、退款找谁？</summary><p>在下单的小红书或抖音店铺联系卖家。退款后许可会被撤销，设备在下次联网续期时停用，已有笔记和草稿都会保留。</p></details>
       <details><summary>为什么开源还要付费？</summary><p>Tangrow 以 GPL-3.0-or-later 开源，你可以阅读、修改和自行编译源码。购买的是官方安装包的便利、持续维护和售后支持。</p></details>
       <details><summary>如果你们不做了怎么办？</summary><p>如果授权服务停止运营，会在 GitHub Releases 发布不需要激活的官方包，买断用户照常使用。授权服务临时故障时，已激活的设备可用到当前租约到期。</p></details>
       <details><summary>不想用了，笔记会怎样？</summary><p>卸载后，笔记仍留在原处，可以继续用 Obsidian 编辑。Tangrow 写入的 <code>tangrow_</code> 属性可以保留或删除。</p></details>
