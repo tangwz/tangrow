@@ -30,8 +30,9 @@ export class TangrowCapture extends ItemView {
 
   refreshLanguage(): void { this.panel?.refresh(); }
 
-  // A split or tab-group divider can resize this leaf without resizing its window.
-  onResize(): void { this.panel?.closeSuggestions(); }
+  // A split or tab-group divider can resize this leaf without resizing its window. Obsidian can also call this
+  // shortly after the window has settled, so it keeps an open list instead of closing it (#133).
+  onResize(): void { this.panel?.repositionSuggestions(); }
 }
 
 export function openCaptureWindow(app: App, _host: SidebarHost): Promise<void> {

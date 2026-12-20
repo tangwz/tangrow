@@ -284,13 +284,20 @@ test('inline suggestions follow the caret in their own window across wrapping, s
   field.dispatchEvent(new Event('click'));
   assert.equal(list.style.left, '36px', 'fit inside a narrow composer');
   assert.equal(list.style.top, '-58px');
-  // Resizing the window closes the list instead of tracking sizes; typing opens it again at the caret.
+  // A window resize, including one that arrives just after the list opened (#133), keeps it open at the new caret.
+  const before = measured;
+  parent.clientWidth = field.clientWidth = 250;
+  caret.left = 72;
   resize!();
-  assert.equal(suggest.open, false);
-  assert.equal(resize, undefined);
-  field.dispatchEvent(new Event('input'));
   assert.equal(suggest.open, true);
-  list = parent.children[0]!;
+  assert.equal(measured, before + 1, 'a resize measures the caret again');
+  assert.equal(list.style.left, '70px');
+  // So does a leaf resize from Obsidian, which sends no window event.
+  caret.left = 100;
+  suggest.reposition();
+  assert.equal(measured, before + 2);
+  assert.equal(list.style.left, '98px');
+  assert.equal(parent.children[0], list, 'the same list stays open');
 
   // An input event may reach the plugin before the browser scrolls a long paste into view.
   screenTop = 100;

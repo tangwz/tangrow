@@ -25,7 +25,7 @@ function measureCaret(field: Field, style: CSSStyleDeclaration): DOMRect {
   finally { mirror.remove(); }
 }
 
-function trackCaret(field: Field, list: HTMLElement, close: () => void) {
+function trackCaret(field: Field, list: HTMLElement) {
   const win = field.ownerDocument.defaultView;
   const parent = field.parentElement;
   if (!win || !parent) return;
@@ -67,15 +67,15 @@ function trackCaret(field: Field, list: HTMLElement, close: () => void) {
     caret = measureCaret(field, win.getComputedStyle(field));
     place();
   };
-  // Typing, clicks and caret keys measure again. A window resize closes the list instead of watching sizes:
-  // typing reopens it at the caret.
-  win.addEventListener('resize', close);
+  // Typing, clicks, caret keys and window resizes measure again. Closing on resize lost a list opened while the
+  // window was still settling after a zoom (#133).
+  win.addEventListener('resize', measure);
   field.addEventListener('scroll', place);
   pane?.addEventListener('scroll', place);
   return {
     measure,
     dispose() {
-      win.removeEventListener('resize', close);
+      win.removeEventListener('resize', measure);
       field.removeEventListener('scroll', place);
       pane?.removeEventListener('scroll', place);
     }
@@ -140,6 +140,9 @@ export class TagSuggest {
   }
 
   get open(): boolean { return Boolean(this.list && !this.list.hidden); }
+
+  /** Places an open list at the caret again after the field changed size. */
+  reposition(): void { this.anchor?.measure(); }
 
   private keydown(event: KeyboardEvent): void {
     if (!this.list || this.composing || event.isComposing || event.keyCode === 229) return;
@@ -207,7 +210,7 @@ export class TagSuggest {
       const parent = this.field.parentElement;
       if (!parent) return;
       this.list = parent.createDiv({ cls: 'tangrow-tag-suggest', attr: { id: this.id, role: 'listbox', 'aria-label': this.ui.t('Tag suggestions') } });
-      if (this.mode === 'inline') this.anchor = trackCaret(this.field, this.list, () => this.hide());
+      if (this.mode === 'inline') this.anchor = trackCaret(this.field, this.list);
       this.field.setAttribute('aria-controls', this.id);
       this.field.setAttribute('aria-expanded', 'true');
     }
