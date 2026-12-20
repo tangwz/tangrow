@@ -661,6 +661,11 @@ test('a fence or inline code a plugin could run is kept as text, while ordinary 
     'Also `\u00a0$ =x` and `\u3000$ =y`.'].join('\n'));
 });
 
+test('bare carriage returns end lines, so a fence written with them is still checked', () => {
+  assert.equal(keepContextLinks('Intro\r```dataviewjs\rdv.paragraph(1)\r```\r\nEnd <img src=x>', () => null),
+    'Intro\n```text dataviewjs\ndv.paragraph(1)\n```\nEnd \\<img src=x>');
+});
+
 test('a runnable fence language is neutralized however the fence is indented or nested', () => {
   const source = [' ```dataviewjs', 'a', ' ```', '   ~~~dataviewjs', 'b', '   ~~~', '> ```dataviewjs', '> c', '> ```',
     '- ```dataviewjs', '  d', '  ```', '1. > ```DataviewJS {x}', '   > e', '   > ```', '    ```dataviewjs', '    indented code'].join('\n');

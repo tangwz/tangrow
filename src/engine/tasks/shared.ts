@@ -111,6 +111,8 @@ function inertInfo(info: string): string {
 }
 
 export function keepContextLinks(markdown: string, resolve: (reference: string) => string | null): string {
+  // Markdown also ends a line at a bare `\r`; the line-based checks below see only `\n`.
+  markdown = markdown.replace(/\r\n?/gu, '\n');
   // Anchors are dropped: the model only saw note text, not stable heading or block ids.
   const wiki = markdown.replace(/(!?)\[\[([^\]|#^]*)(?:[#^][^\]|]*)?(?:\|([^\]]*))?\]\]/gu, (_match, embed: string, target: string, alias: string | undefined) => {
     const path = embed ? null : resolve(target);
