@@ -134,7 +134,8 @@ export class CapturePanel {
     const composer = this.root.createDiv({ cls: 'tangrow-composer' });
     const editor = this.editor = composer.createEl('textarea', { cls: 'tangrow-textarea', attr: { rows: compact ? '1' : '6' } });
     editor.value = this.syncedCapture = this.host.loadComposer().capture;
-    this.tagSuggest = new TagSuggest(editor, () => this.host.tagTree('all'), this.ui);
+    this.tagSuggest = new TagSuggest(editor, () => this.host.tagTree('all'), this.ui, 'inline', undefined,
+      () => this.composition?.control === editor);
     const canEdit = () => this.mounted && this.editor === editor && editor.isConnected && !editor.readOnly && !this.protecting;
     const suggestRecomposition = () => {
       if (canEdit() && this.host.access.canUse()) new Notice(this.t(recomposeHint));
@@ -199,6 +200,8 @@ export class CapturePanel {
           this.cancelled = composition;
         }
         this.syncComposer();
+        // Completion waited for the composition to settle. Kept text, such as a picked 照, can complete a tag now.
+        if (confirmed) this.tagSuggest?.refresh();
       };
       if (!canEdit()) finish(false);
       else if (!this.rescueIfAccessEnded()) composition.settle(finish);

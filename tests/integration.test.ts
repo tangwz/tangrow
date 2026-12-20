@@ -5932,6 +5932,68 @@ for (const surface of ['sidebar', 'window'] as const) {
 }
 
 for (const surface of ['sidebar', 'window'] as const) {
+  test(`tag options wait for an ended composition to be kept or cancelled (${surface}, #135)`, async t => {
+    t.mock.method(harness.compositionTiming, 'later', nativeCompositionTiming);
+    await withWindow(async timers => {
+      const { plugin } = createPlugin();
+      const photos = { name: 'life/photos', segment: 'photos', count: 1, children: [] };
+      const travel = { name: 'life/travel', segment: 'travel', count: 1, children: [] };
+      const tree = [{ name: 'life', segment: 'life', count: 2, children: [photos, travel] }];
+      Object.assign(plugin, { tagTree: (scope: string) => scope === 'all' ? tree : [] });
+      const panel = new harness.CapturePanel(plugin, surface);
+      const root = new GateElement();
+      panel.mount(root);
+      try {
+        const editor = panel.editor as GateElement;
+        Object.assign(editor, { parentElement: editor.parent });
+        Object.assign(editor.ownerDocument, { activeElement: editor });
+        const menu = () => root.all().find(el => el.classes.includes('tangrow-tag-suggest'));
+        const key = (fields: Record<string, unknown>) => {
+          const event = Object.assign(new Event('keydown', { cancelable: true }), { isComposing: false, keyCode: 0, ...fields });
+          editor.dispatchEvent(event);
+          return event;
+        };
+        const compose = () => {
+          editor.value = 'Weekend #life/';
+          editor.setSelectionRange(editor.value.length, editor.value.length);
+          editor.dispatchEvent(new Event('input'));
+          editor.dispatchEvent(new Event('compositionstart'));
+          editor.value = 'Weekend #life/p';
+          editor.setSelectionRange(editor.value.length, editor.value.length);
+          editor.dispatchEvent(Object.assign(new Event('input'), { isComposing: true }));
+        };
+
+        // Escape cancels the pinyin; an Enter that arrives before the cancel settles keeps its ordinary meaning.
+        compose();
+        key({ key: 'Escape', code: 'Escape', isComposing: true, keyCode: 229 });
+        editor.dispatchEvent(new Event('compositionend'));
+        await Promise.resolve();
+        assert.equal(menu(), undefined, 'no list while the composition may still revert');
+        for (const name of ['Enter', 'Tab']) {
+          assert.equal(key({ key: name }).defaultPrevented, false, `${name} is not taken by a tag option`);
+        }
+        timers.flush();
+        assert.equal(editor.value, 'Weekend #life/');
+        assert.equal(plugin.loadComposer().capture, 'Weekend #life/');
+        assert.equal(menu(), undefined);
+
+        // Kept text completes a tag as soon as the composition settles.
+        compose();
+        editor.dispatchEvent(new Event('compositionend'));
+        await Promise.resolve();
+        assert.equal(menu(), undefined);
+        timers.flush();
+        assert.equal(plugin.loadComposer().capture, 'Weekend #life/p');
+        assert.equal(menu()?.children.length, 1, 'options for the kept text');
+        assert.ok(key({ key: 'Enter' }).defaultPrevented);
+        assert.equal(editor.value, 'Weekend #life/photos ');
+        assert.equal(plugin.loadComposer().capture, 'Weekend #life/photos ');
+      } finally { panel.destroy(); }
+    });
+  });
+}
+
+for (const surface of ['sidebar', 'window'] as const) {
   test(`a cancelled composition closes tag options built from its text (${surface}, #135)`, async t => {
     t.mock.method(harness.compositionTiming, 'later', nativeCompositionTiming);
     await withWindow(async timers => {
@@ -5955,7 +6017,7 @@ for (const surface of ['sidebar', 'window'] as const) {
         editor.value = 'Weekend #life/p';
         editor.setSelectionRange(editor.value.length, editor.value.length);
         editor.dispatchEvent(Object.assign(new Event('input'), { isComposing: true }));
-        // Focus leaves and comes back quickly; a click then lists options for the preedit before the cancel settles.
+        // Focus leaves and comes back quickly. A click before the cancel settles must not list options for the preedit.
         Object.assign(editor.ownerDocument, { activeElement: null });
         editor.dispatchEvent(new Event('blur'));
         editor.dispatchEvent(new Event('compositionend'));
@@ -5963,7 +6025,7 @@ for (const surface of ['sidebar', 'window'] as const) {
         Object.assign(editor.ownerDocument, { activeElement: editor });
         editor.dispatchEvent(new Event('focus'));
         editor.dispatchEvent(new Event('click'));
-        assert.equal(menu()?.children.length, 1, 'options for the preedit');
+        assert.equal(menu(), undefined, 'no options for the preedit');
         timers.flush();
         assert.equal(editor.value, 'Weekend #life/');
         assert.equal(plugin.loadComposer().capture, 'Weekend #life/');

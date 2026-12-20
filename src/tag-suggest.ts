@@ -102,13 +102,15 @@ export class TagSuggest {
 
   /**
    * `inline` completes the `#tag` before the caret inside free text. `value` treats the whole field as one tag.
+   * `settling` reports an ended composition whose owner has not yet kept or cancelled it; call `refresh` once it has.
    */
   constructor(
     private readonly field: Field,
     private readonly source: () => TagNode[],
     private readonly ui: SidebarUI,
     private readonly mode: 'inline' | 'value' = 'inline',
-    private readonly onPick?: (tag: string) => void
+    private readonly onPick?: (tag: string) => void,
+    private readonly settling: () => boolean = () => false
   ) {
     field.setAttribute('aria-autocomplete', 'list');
     const on = <K extends keyof HTMLElementEventMap>(type: K, listener: (event: HTMLElementEventMap[K]) => void) => {
@@ -140,6 +142,9 @@ export class TagSuggest {
   }
 
   get open(): boolean { return Boolean(this.list && !this.list.hidden); }
+
+  /** Builds the list for the field as it is now, for example once a composition has settled. */
+  refresh(): void { this.update(); }
 
   /** Places an open list at the caret again after the field changed size. */
   reposition(): void { this.anchor?.measure(); }
@@ -185,7 +190,12 @@ export class TagSuggest {
     // When its whole window loses focus the field stays the document's active element (#135).
     const doc = this.field.ownerDocument;
     const unfocused = doc.activeElement !== this.field || doc.hasFocus?.() === false;
-    if (this.composing || unfocused || this.field.readOnly || this.field.disabled) { if (this.list) this.hide(); return; }
+    // Until an ended composition is kept or cancelled, the text may still revert. A list opened in that gap would take
+    // the next Enter or Tab for a tag the cancel then removes (#135).
+    if (this.composing || this.settling() || unfocused || this.field.readOnly || this.field.disabled) {
+      if (this.list) this.hide();
+      return;
+    }
     const caret = this.field.selectionStart ?? this.field.value.length;
     let query: string;
     if (this.mode === 'inline') {
