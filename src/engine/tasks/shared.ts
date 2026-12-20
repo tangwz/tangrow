@@ -108,7 +108,7 @@ function inertInfo(info: string): string {
 
 /**
  * Applies `transform` to everything except fenced code blocks, which render as written and load nothing once their
- * language is one Obsidian only displays (see `inertInfo`). Only a fence
+ * language is one Obsidian only displays (`inertInfo`, applied to every fence wherever it sits). Only a fence
  * opened at the start of a line counts: an indented one may belong to a list item, which a later unindented line ends
  * while this scan would still see code. A fence runs to its closing fence or the end of the text, as in CommonMark.
  */
@@ -127,7 +127,7 @@ function outsideFences(markdown: string, transform: (text: string) => string): s
     }
     const open = /^(`{3,}|~{3,})(.*)$/u.exec(bare);
     if (open && !(open[1]![0] === '`' && open[2]!.includes('`'))) {
-      out += transform(text) + open[1]! + inertInfo(open[2]!) + line.slice(bare.length);
+      out += transform(text) + line;
       text = '';
       fence = { char: open[1]![0]!, length: open[1]!.length };
       continue;
@@ -162,6 +162,9 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
   // What is left that validation would still read as a link destination (it reads generously): a `](` not
   // followed by an external address, and a line-start reference definition `[label]:` (footnotes `[^1]:` stay).
   return outsideFences(inline, inert)
+    // Any line that may open a fence, indented or inside a quote or list item: a plugin must not run its language.
+    .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)(`{3,}|~{3,})([^\n]*)$/gmu,
+      (match, prefix: string, fence: string, info: string) => fence[0] === '`' && info.includes('`') ? match : `${prefix}${fence}${inertInfo(info)}`)
     .replace(/\]\((?!\s*<?(?:[a-z][a-z\d+.-]*:|\/\/|#))/giu, '] (')
     .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)\[(?!\^)((?:\\.|[^[\]\\\n]){1,999})\]:/gmu, '$1$2:');
 }

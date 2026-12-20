@@ -669,6 +669,14 @@ test('a fence or inline code a plugin could run is kept as text, while ordinary 
     'Total: `$ = dv.pages().length` and `` $ =x `` stay as text.'].join('\n'));
 });
 
+test('a runnable fence language is neutralized however the fence is indented or nested', () => {
+  const source = [' ```dataviewjs', 'a', ' ```', '   ~~~dataviewjs', 'b', '   ~~~', '> ```dataviewjs', '> c', '> ```',
+    '- ```dataviewjs', '  d', '  ```', '1. > ```DataviewJS {x}', '   > e', '   > ```', '    ```dataviewjs', '    indented code'].join('\n');
+  assert.equal(keepContextLinks(source, () => null), [' ```text dataviewjs', 'a', ' ```', '   ~~~text dataviewjs', 'b', '   ~~~',
+    '> ```text dataviewjs', '> c', '> ```', '- ```text dataviewjs', '  d', '  ```', '1. > ```text DataviewJS {x}', '   > e', '   > ```',
+    '    ```text dataviewjs', '    indented code'].join('\n'));
+});
+
 test('reference-style definitions and stray link syntax never reach validation as links', async () => {
   const cleaned = keepContextLinks('Intro.\n[注]: 补充说明\n> - [Ref]: ../elsewhere.md "t"\n[a](b c) and [x](https://example.com)\n[^1]: Footnote.', () => null);
   assert.equal(cleaned, 'Intro.\n注: 补充说明\n> - Ref: ../elsewhere.md "t"\n[a] (b c) and [x](https://example.com)\n[^1]: Footnote.');
