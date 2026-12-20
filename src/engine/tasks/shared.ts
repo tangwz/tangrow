@@ -77,9 +77,50 @@ export function contextResolver(plan: Pick<ContextPlan, 'sources' | 'targets'>, 
  * and reference definitions (`[label]: target` at a line start) lose their brackets.
  * Validation would otherwise drop the whole note for one stray link (section 4 "结果校验").
  * Nothing written here may load from elsewhere when the note renders: a model steered by a source note could put
- * private context into an address. Remote image embeds become ordinary links (opened only on a click) and raw
- * HTML tags are escaped so they show as text; external hyperlinks are kept.
+ * private context into an address. Remote image embeds become ordinary links (opened only on a click), any other
+ * image embed and raw HTML show as text outside fenced code; external hyperlinks are kept.
  */
+/**
+ * Generated text that cannot load anything when the note renders: raw HTML starters (`<img`, `</div`, `<!--`, `<?`)
+ * show as text, and an image embed (`![…](…)`, also with a reference) shows as a plain link. Inline code is treated
+ * like the rest: telling a code span from text takes a full Markdown parse, and a wrong guess would let HTML load.
+ */
+function inert(text: string): string {
+  return text
+    .replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$)|\/[a-z]|[!?])/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`)
+    .replace(/(\\*)!\[/gu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\![`);
+}
+
+/**
+ * Applies `transform` to everything except fenced code blocks, which render as written and load nothing. Only a fence
+ * opened at the start of a line counts: an indented one may belong to a list item, which a later unindented line ends
+ * while this scan would still see code. A fence runs to its closing fence or the end of the text, as in CommonMark.
+ */
+function outsideFences(markdown: string, transform: (text: string) => string): string {
+  const lines = markdown.split(/(?<=\n)/u);
+  let out = '';
+  let text = '';
+  let fence: { char: string; length: number } | null = null;
+  for (const line of lines) {
+    const bare = line.replace(/\r?\n$/u, '');
+    if (fence) {
+      out += line;
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(bare);
+      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null;
+      continue;
+    }
+    const open = /^(`{3,}|~{3,})(.*)$/u.exec(bare);
+    if (open && !(open[1]![0] === '`' && open[2]!.includes('`'))) {
+      out += transform(text) + line;
+      text = '';
+      fence = { char: open[1]![0]!, length: open[1]!.length };
+      continue;
+    }
+    text += line;
+  }
+  return out + transform(text);
+}
+
 export function keepContextLinks(markdown: string, resolve: (reference: string) => string | null): string {
   // Anchors are dropped: the model only saw note text, not stable heading or block ids.
   const wiki = markdown.replace(/(!?)\[\[([^\]|#^]*)(?:[#^][^\]|]*)?(?:\|([^\]]*))?\]\]/gu, (_match, embed: string, target: string, alias: string | undefined) => {
@@ -89,7 +130,7 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
     // Without an alias the link shows the note's title, not the path (and `.md`) the model may have written.
     return noteLink(path, alias?.trim() || undefined);
   });
-  const inline = wiki.replace(/(!?)\[([^\]]*)\]\(\s*(?:<([^<>\r\n]+)>|([^)\s<>]+))(?:\s+"[^"]*")?\s*\)/gu, (match, embed: string, label: string, angled?: string, plain?: string) => {
+  const inline = wiki.replace(/(!?)\[([^\]]*)\]\(\s*(?:<([^<>\r\n]+)>|([^)\s<>]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/gu, (match, embed: string, label: string, angled?: string, plain?: string) => {
     const target = (angled ?? plain ?? '').trim();
     if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(target) && embed) {
       // `![x](https://…)` would be fetched as soon as the note renders; `[x](https://…)` waits for a click.
@@ -104,12 +145,7 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
   });
   // What is left that validation would still read as a link destination (it reads generously): a `](` not
   // followed by an external address, and a line-start reference definition `[label]:` (footnotes `[^1]:` stay).
-  return inline
-    // Raw HTML (`<img src>`, `<iframe>`, a `style` with `url()`…) could load remote content; `\<` shows it as text.
-    // Code is shown as written and never loads anything, so fenced blocks and inline code are left alone.
-    .split(/((?:^|\n)[ \t]*(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)|$)|(`+)[^`]*?[^`]\3(?!`)|``)/u)
-    .map((part, index) => index % 4 === 0 ? part.replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$))/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`) : index % 4 === 1 ? part : '')
-    .join('')
+  return outsideFences(inline, inert)
     .replace(/\]\((?!\s*<?(?:[a-z][a-z\d+.-]*:|\/\/|#))/giu, '] (')
     .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)\[(?!\^)((?:\\.|[^[\]\\\n]){1,999})\]:/gmu, '$1$2:');
 }

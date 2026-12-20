@@ -600,42 +600,62 @@ test('model-written links keep only context notes', () => {
 test('model-written remote images and HTML cannot load anything when the note renders', () => {
   const cleaned = keepContextLinks([
     'See ![chart](https://evil.example/c.png?d=secret "t") and ![](//evil.example/x.png?d=2) and ![ ](https://e.example/a]b.png).',
+    "Quoted ![q](https://evil.example/q.png 'q') and ![p](https://evil.example/p.png (p)) and ![a [b] c](https://evil.example/n.png).",
     'Keep [docs](https://example.com) and <https://example.com/auto> and ![local](#heading).',
     '<img src="https://evil.example/i.png?d=3"> <IFRAME src=x></iframe> <span style="background:url(https://evil.example/s)">x</span>',
-    'Already \\<b> stays, a \\\\<i> is escaped, and a < b or <3 or <!-- note --> is unchanged.'
+    'Already \\<b> stays, a \\\\<i> is escaped, and a < b or <3 is unchanged; <!-- c --> <?x?> </div> are escaped.'
   ].join('\n'), () => null);
   assert.equal(cleaned, [
     'See [chart](https://evil.example/c.png?d=secret "t") and [//evil.example/x.png?d=2](//evil.example/x.png?d=2) and [https://e.example/a\\]b.png](https://e.example/a]b.png).',
-    'Keep [docs](https://example.com) and <https://example.com/auto> and ![local](#heading).',
-    '\\<img src="https://evil.example/i.png?d=3"> \\<IFRAME src=x></iframe> \\<span style="background:url(https://evil.example/s)">x</span>',
-    'Already \\<b> stays, a \\\\\\<i> is escaped, and a < b or <3 or <!-- note --> is unchanged.'
+    "Quoted [q](https://evil.example/q.png 'q') and [p](https://evil.example/p.png (p)) and \\![a [b] c](https://evil.example/n.png).",
+    'Keep [docs](https://example.com) and <https://example.com/auto> and \\![local](#heading).',
+    '\\<img src="https://evil.example/i.png?d=3"> \\<IFRAME src=x>\\</iframe> \\<span style="background:url(https://evil.example/s)">x\\</span>',
+    'Already \\<b> stays, a \\\\\\<i> is escaped, and a < b or <3 is unchanged; \\<!-- c --> \\<?x?> \\</div> are escaped.'
   ].join('\n'));
-  assert.doesNotMatch(cleaned, /!\[[^\]]*\]\(\s*(?:[a-z][a-z\d+.-]*:|\/\/)/iu);
+  assert.doesNotMatch(cleaned, /(?<!\\)!\[/u);
   assert.deepEqual(linkPaths(cleaned), []);
 });
 
-test('HTML written as code keeps its text: only tags outside code are escaped', () => {
+test('only a fenced block opened at the line start keeps HTML as written; everything else is escaped', () => {
   const source = [
-    'Use `<div>` and ``a `<b>` b`` inline, then <i>x</i>.',
+    'Inline `<div>` is escaped too.',
     '```html',
     '<img src="a.png">',
-    '```',
-    '  ~~~',
+    '````',
+    'After a longer closing fence <img src="https://evil.example/1">',
+    '- item',
+    '  ```',
+    '<img src="https://evil.example/2"> ends the list item, so it is not code',
+    '  ```',
+    '```a`b',
+    '<img src="https://evil.example/3"> follows a line that is not a fence',
+    '~~~',
     '<p>tilde</p>',
-    '  ~~~',
-    'After <span>y</span> and an unclosed `<em> tick.',
+    '```',
+    '<b>still code</b>',
+    '~~~~',
+    '</div>',
     '```',
     '<tail> stays in an unclosed fence'
   ].join('\n');
   assert.equal(keepContextLinks(source, () => null), [
-    'Use `<div>` and ``a `<b>` b`` inline, then \\<i>x</i>.',
+    'Inline `\\<div>` is escaped too.',
     '```html',
     '<img src="a.png">',
-    '```',
-    '  ~~~',
+    '````',
+    'After a longer closing fence \\<img src="https://evil.example/1">',
+    '- item',
+    '  ```',
+    '\\<img src="https://evil.example/2"> ends the list item, so it is not code',
+    '  ```',
+    '```a`b',
+    '\\<img src="https://evil.example/3"> follows a line that is not a fence',
+    '~~~',
     '<p>tilde</p>',
-    '  ~~~',
-    'After \\<span>y</span> and an unclosed `\\<em> tick.',
+    '```',
+    '<b>still code</b>',
+    '~~~~',
+    '\\</div>',
     '```',
     '<tail> stays in an unclosed fence'
   ].join('\n'));

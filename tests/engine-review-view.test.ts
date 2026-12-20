@@ -455,6 +455,38 @@ test('a rejected edit stops "Apply checked" instead of writing the original cont
   assert.deepEqual(applied.map((set) => [...set]), [['journal']]);
 });
 
+test('a rejected edit still stops "Apply checked" after the editor closes, and reopens it to fix', async () => {
+  const stored = proposal();
+  stored.proposal.changes = stored.proposal.changes.slice(0, 1);
+  const { view, root, engine, applied, edits } = setup(true, stored);
+  engine.edit = async (_id: string, change: string, patch: unknown) => {
+    if ((patch as { title?: string }).title?.includes('/')) throw new Error('Use a title without / \\ : * ? " < > | # ^ [ ].');
+    edits.push([change, patch]);
+  };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const title = root.querySelector('input.tangrow-engine-title-input')!;
+  title.value = 'A/B';
+  title.dispatchEvent(new Event('change'));
+  await settle();
+  key(title, 'Escape');
+  await settle();
+  assert.equal(root.querySelector('input.tangrow-engine-title-input'), null, 'Escape closed the editor');
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, [], 'the original title is not written behind the rejected edit');
+  assert.equal(notices.at(-1), 'Use a title without / \\ : * ? " < > | # ^ [ ].');
+  const reopened = root.querySelector('input.tangrow-engine-title-input');
+  assert.ok(reopened, 'the change opens again so the title can be fixed');
+  reopened.value = 'Today';
+  reopened.dispatchEvent(new Event('change'));
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(edits, [['journal', { title: 'Today' }]]);
+  assert.deepEqual(applied.map((set) => [...set]), [['journal']]);
+});
+
 test('opening another proposal while a field has focus keeps what was typed', async () => {
   const { view, root, edits } = setup();
   await view.onOpen();
