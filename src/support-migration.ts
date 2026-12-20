@@ -1,5 +1,5 @@
 import { TFile, TFolder, parseYaml, type App } from 'obsidian';
-import { baseDefinitions, setupReadme } from './bases';
+import { baseDefinitions, legacySetupReadmes, setupReadme } from './bases';
 import { validateFolderSettings } from './folders';
 import { matchesGeneratedContent } from './managed-files';
 import { safeFolder } from './model';
@@ -10,11 +10,11 @@ export interface SupportMigrationResult {
   preservedFiles: string[];
 }
 
-/** Known generated versions of every managed file, current first; Bases also list earlier releases. */
+/** Known generated versions of every managed file, current first, then earlier releases. */
 function managedVersions(settings: Settings): Map<string, string[]> {
   return new Map<string, string[]>([
     ...baseDefinitions(settings).map((definition): [string, string[]] => [definition.filename, [definition.content, ...definition.legacyContents]]),
-    ['README.md', [setupReadme(settings)]]
+    ['README.md', [setupReadme(settings), ...legacySetupReadmes(settings)]]
   ]);
 }
 
