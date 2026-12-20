@@ -193,6 +193,8 @@ export class TangrowEngineReview extends ItemView {
    */
   private readonly editFailures = new Map<string, Map<string, unknown>>();
   private editNotice?: Notice;
+  /** A change "Apply checked" reopened because its edit was rejected: Done there keeps the saved content instead. */
+  private reopened?: string;
   private unsubscribe?: () => void;
   private root?: HTMLElement;
 
@@ -631,6 +633,10 @@ export class TangrowEngineReview extends ItemView {
   }
 
   private finishEdit(id: string): void {
+    // The rejection was shown and the change reopened; leaving it now gives up the rejected input. Fields still
+    // changed save as the editor closes below and record a new rejection if they fail again.
+    if (this.proposalId !== null && this.reopened === failureKey(this.proposalId, id)) this.editFailures.delete(this.reopened);
+    this.reopened = undefined;
     this.flushEdit = undefined;
     (this.contentEl.ownerDocument?.activeElement as HTMLElement | null)?.blur?.();
     this.editing = null;
@@ -668,6 +674,8 @@ export class TangrowEngineReview extends ItemView {
     const failed = [...selected].find((id) => this.editFailures.has(failureKey(stored.proposal.id, id)));
     if (failed !== undefined) {
       this.showEditError(this.editFailures.get(failureKey(stored.proposal.id, failed))!.values().next().value);
+      new Notice(this.ui.t('Fix this change, or choose Done to keep its saved content.'));
+      this.reopened = failureKey(stored.proposal.id, failed);
       if (this.editing !== failed) this.startEdit(failed);
       return;
     }
