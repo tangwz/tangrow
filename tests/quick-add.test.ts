@@ -358,6 +358,68 @@ test('undoing a project suggestion restores the exact original capture', async (
   assert.ok(files[0]!.content.endsWith(`${SOURCE}\n`));
 });
 
+test('undoing a suggestion restores the type and destination chosen before sorting', async () => {
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const undo = (dialog: Dialog) => {
+    dialog.contentEl.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === 'Undo')!.dispatchEvent(new Event('click'));
+    return flush();
+  };
+  const tasks = setup('Call Ann\nBuy milk', 'task');
+  const date = tasks.dialog.contentEl.querySelectorAll('input').find(el => el.getAttribute('aria-label') === 'Due date')!;
+  date.value = '2026-12-02';
+  date.dispatchEvent(new Event('change'));
+  tasks.plugin.suggestCapture = async () => ({ kind: 'task', title: 'Call Ann', due: '2026-12-09', project: null, reason: 'One task' });
+  await tasks.dialog.suggest();
+  assert.equal(tasks.dialog.text, 'Call Ann');
+  await undo(tasks.dialog);
+  assert.equal(tasks.dialog.kind, 'task');
+  assert.equal(tasks.dialog.text, 'Call Ann\nBuy milk');
+  const added: Array<[string, string | undefined]> = [];
+  Object.assign(tasks.plugin, { addTask: async (line: string, options: { due?: string }) => { added.push([line, options.due]); return line; } });
+  await tasks.dialog.save();
+  assert.deepEqual(added, [['Call Ann', '2026-12-02'], ['Buy milk', '2026-12-02']]);
+
+  const projects = setup('Kickoff notes', 'project');
+  projects.app.vault.seedFolder('20-Project/Existing');
+  projects.dialog.render();
+  const select = projects.dialog.contentEl.querySelector('select')!;
+  select.value = '20-Project/Existing';
+  select.dispatchEvent(new Event('change'));
+  await projects.dialog.suggest();
+  assert.equal(projects.dialog.kind, 'project');
+  await undo(projects.dialog);
+  assert.equal(projects.dialog.kind, 'project');
+  assert.equal(projects.dialog.contentEl.querySelector('select')!.value, '20-Project/Existing');
+  await projects.dialog.save();
+  const files = projects.app.vault.getMarkdownFiles();
+  assert.equal(files.length, 1);
+  assert.ok(files[0]!.path.startsWith('20-Project/Existing/'), files[0]!.path);
+});
+
+test('every task in one multiline save keeps the date chosen when Save was pressed', async () => {
+  const { plugin, dialog } = setup('First task\nSecond task', 'task');
+  const date = () => dialog.contentEl.querySelectorAll('input').find(el => el.getAttribute('aria-label') === 'Due date')!;
+  date().value = '2026-12-02';
+  date().dispatchEvent(new Event('change'));
+  const added: Array<[string, string | undefined]> = [];
+  let release!: () => void;
+  const first = new Promise<void>((resolve) => { release = resolve; });
+  Object.assign(plugin, { addTask: async (line: string, options: { due?: string }) => {
+    added.push([line, options.due]);
+    if (added.length === 1) await first;
+    return line;
+  } });
+  const saving = dialog.save();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const input = date();
+  assert.equal(input.disabled, true);
+  input.value = '2026-12-25';
+  input.dispatchEvent(new Event('change'));
+  release();
+  await saving;
+  assert.deepEqual(added, [['First task', '2026-12-02'], ['Second task', '2026-12-02']]);
+});
+
 test('manually entered project bodies are saved while title-only projects still work', async () => {
   for (const body of ['', '\n\nRequirements\n\n- Keep every line']) {
     const { app, dialog } = setup(`Manual${body}`, 'project');
