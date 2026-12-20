@@ -29,6 +29,9 @@ export class TangrowCapture extends ItemView {
   }
 
   refreshLanguage(): void { this.panel?.refresh(); }
+
+  // A split or tab-group divider can resize this leaf without resizing its window.
+  onResize(): void { this.panel?.closeSuggestions(); }
 }
 
 export function openCaptureWindow(app: App, _host: SidebarHost): Promise<void> {

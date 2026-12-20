@@ -100,6 +100,12 @@ test('quick plan days pick tomorrow, the coming weekend and next Monday', () => 
 
 class FakeElement extends EventTarget {
   readonly children: FakeElement[] = [];
+  readonly style: Record<string, string> = {};
+  readonly offsetWidth = 144;
+  readonly offsetHeight = 100;
+  readonly isConnected = true;
+  hidden = false;
+  querySelector() { return null; }
   readonly attributes = new Map<string, string>();
   parentElement: FakeElement | null = null;
   textContent = '';
@@ -137,13 +143,14 @@ function keydown(field: FakeField, key: string, extra: Record<string, unknown> =
   return event;
 }
 
+const tagUI = { t: (source: string) => source, number: (value: number) => String(value) } as unknown as SidebarUI;
+
 test('tag completion stays closed while an input method composes and inserts the chosen nested tag', async () => {
   const parent = new FakeElement();
   const field = new FakeField();
   field.parentElement = parent;
   const tree = buildTagTree([['#工作/会议'], ['#工作/会议'], ['#工作/周报'], ['#reading']], []);
-  const ui = { t: (source: string) => source, number: (value: number) => String(value) } as unknown as SidebarUI;
-  const suggest = new TagSuggest(field as unknown as HTMLTextAreaElement, () => tree, ui);
+  const suggest = new TagSuggest(field as unknown as HTMLTextAreaElement, () => tree, tagUI);
   const list = () => parent.children.find((child) => child.className === 'tangrow-tag-suggest');
   const type = (value: string) => {
     field.value = value;
@@ -211,4 +218,130 @@ test('tag completion stays closed while an input method composes and inserts the
   suggest.dispose();
   type('Note #read');
   assert.equal(list(), undefined, 'a disposed suggester no longer listens');
+});
+
+test('inline suggestions follow the caret in their own window across wrapping, scrolling and resizing', () => {
+  const parent = Object.assign(new FakeElement(), { clientWidth: 260 });
+  const pane = Object.assign(new EventTarget(), { getBoundingClientRect: () => ({ top: 50, bottom: 500 }) });
+  let screenTop = 100;
+  const field = Object.assign(new FakeField(), {
+    parentElement: parent, closest: () => pane, getBoundingClientRect: () => ({ top: screenTop }),
+    clientWidth: 250, clientHeight: 120, clientLeft: 1, clientTop: 1, offsetLeft: 2, offsetTop: 3,
+    scrollLeft: 0, scrollTop: 0
+  });
+  const caret = { left: 72, top: 42, height: 16 };
+  let resize: (() => void) | undefined;
+  let mirrors = 0;
+  let measured = 0;
+  Object.assign(field.ownerDocument, {
+    defaultView: {
+      innerHeight: 800,
+      getComputedStyle: () => ({ padding: '13px 44px 13px 13px', lineHeight: '22px' }),
+      addEventListener(type: string, listener: () => void) { if (type === 'resize') resize = listener; },
+      removeEventListener(type: string, listener: () => void) { if (type === 'resize' && resize === listener) resize = undefined; }
+    },
+    body: { appendChild(mirror: FakeElement) {
+      assert.equal(mirror.style.width, `${field.clientWidth}px`);
+      assert.equal(mirror.style.padding, '13px 44px 13px 13px');
+      mirrors++;
+    } },
+    createElement: () => Object.assign(new FakeElement(), { appendChild: (text: string) => text, remove: () => mirrors-- }),
+    createTextNode: (value: string) => value,
+    createRange: () => ({
+      setStart(text: string, offset: number) {
+        assert.equal(text, field.value, 'the tag suffix contributes to wrapping');
+        assert.equal(offset, field.selectionStart);
+      },
+      collapse() {},
+      getBoundingClientRect() { measured++; return { ...caret }; }
+    })
+  });
+  const tree = buildTagTree([['#生活/照片'], ['#生活/相册']]);
+  const suggest = new TagSuggest(field as unknown as HTMLTextAreaElement, () => tree, tagUI);
+  field.value = '第一行\n周末 #生活/旧标签';
+  field.selectionStart = field.value.indexOf('旧');
+  field.dispatchEvent(new Event('input'));
+  let list = parent.children[0]!;
+  assert.equal(list.style.left, '75px');
+  assert.equal(list.style.top, '66px');
+  assert.equal(mirrors, 0);
+  field.scrollLeft = 5;
+  field.scrollTop = 22;
+  field.dispatchEvent(new Event('scroll'));
+  assert.equal(list.style.left, '70px');
+  assert.equal(list.style.top, '44px');
+  assert.equal(measured, 1, 'scrolling reuses the measured text');
+
+  screenTop = 420;
+  pane.dispatchEvent(new Event('scroll'));
+  assert.equal(list.style.top, '-80px', 'flip above when the pane ends before the window');
+  parent.clientWidth = field.clientWidth = 180;
+  caret.left = 155;
+  caret.top += 22;
+  field.dispatchEvent(new Event('click'));
+  assert.equal(list.style.left, '36px', 'fit inside a narrow composer');
+  assert.equal(list.style.top, '-58px');
+  // Resizing the window closes the list instead of tracking sizes; typing opens it again at the caret.
+  resize!();
+  assert.equal(suggest.open, false);
+  assert.equal(resize, undefined);
+  field.dispatchEvent(new Event('input'));
+  assert.equal(suggest.open, true);
+  list = parent.children[0]!;
+
+  // An input event may reach the plugin before the browser scrolls a long paste into view.
+  screenTop = 100;
+  caret.top = 300;
+  field.dispatchEvent(new Event('input'));
+  assert.equal(suggest.open, false);
+  field.scrollTop = 210;
+  field.dispatchEvent(new Event('scroll'));
+  assert.equal(suggest.open, true);
+  assert.equal(list.style.top, '114px');
+  field.scrollTop = 0;
+  field.dispatchEvent(new Event('scroll'));
+  assert.equal(list.hidden, true);
+  assert.equal(keydown(field, 'Enter').defaultPrevented, false);
+  assert.equal(resize, undefined);
+  assert.equal(mirrors, 0);
+  suggest.dispose();
+});
+
+test('a new composition closes suggestions and disposal cancels a queued post-composition refresh', async () => {
+  const parent = new FakeElement();
+  const field = new FakeField();
+  field.parentElement = parent;
+  const tree = buildTagTree([['#生活/照片']]);
+  const suggest = new TagSuggest(field as unknown as HTMLTextAreaElement, () => tree, tagUI);
+  field.value = '#';
+  field.dispatchEvent(new Event('input'));
+  assert.equal(suggest.open, true);
+  assert.equal(keydown(field, 'Enter', { keyCode: 229 }).defaultPrevented, false);
+  assert.equal(keydown(field, 'Enter', { isComposing: true }).defaultPrevented, false);
+  field.dispatchEvent(new Event('compositionstart'));
+  assert.equal(suggest.open, false);
+  field.value = '#生活/';
+  field.dispatchEvent(new Event('compositionend'));
+  suggest.dispose();
+  await Promise.resolve();
+  assert.equal(parent.children.length, 0);
+});
+
+test('the single-line task tag picker keeps whole-value completion and mouse selection', () => {
+  const parent = new FakeElement();
+  const field = new FakeField();
+  field.parentElement = parent;
+  const picked: string[] = [];
+  const tree = buildTagTree([['#生活/照片']]);
+  const suggest = new TagSuggest(field as unknown as HTMLInputElement, () => tree, tagUI, 'value', (tag) => picked.push(tag));
+  field.value = '生活/';
+  field.dispatchEvent(new Event('input'));
+  const list = parent.children[0]!;
+  assert.deepEqual(list.style, {});
+  const click = new Event('mousedown', { cancelable: true });
+  list.children[0]!.dispatchEvent(click);
+  assert.equal(click.defaultPrevented, true);
+  assert.deepEqual(picked, ['生活/照片']);
+  assert.equal(suggest.open, false);
+  suggest.dispose();
 });

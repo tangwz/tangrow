@@ -228,3 +228,14 @@ test('More file tools group actions and retain file type guards', async () => {
   assert.equal(actionButton(content, 'page-width').getAttribute('aria-pressed'), 'true');
   assert.deepEqual(actions, ['file-location', 'file-location']);
 });
+
+test('resizing the sidebar leaf, as a dragged divider does, closes tag suggestions in the composer', () => {
+  const { view } = fixture();
+  let closed = 0;
+  Object.assign(view, { capturePanel: { closeSuggestions: () => { closed += 1; } } });
+  view.onResize();
+  assert.equal(closed, 1);
+  Object.assign(view, { capturePanel: undefined });
+  view.onResize();
+  assert.equal(closed, 1);
+});

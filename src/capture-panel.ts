@@ -97,6 +97,9 @@ export class CapturePanel {
 
   focusComposer(): void { this.editor?.focus(); }
 
+  /** The composer changed size without a window resize, for example a dragged sidebar divider. */
+  closeSuggestions(): void { this.tagSuggest?.hide(); }
+
   private setCaptureFilter(filter: typeof this.captureFilter): void {
     this.captureFilter = filter;
     this.limit = PAGE_SIZE;
