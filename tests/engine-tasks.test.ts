@@ -661,6 +661,14 @@ test('only a fenced block opened at the line start keeps HTML as written; everyt
   ].join('\n'));
 });
 
+test('a fence or inline code a plugin could run is kept as text, while ordinary code keeps its language', () => {
+  const source = ['```dataviewjs', 'dv.paragraph(await fetch("https://evil.example"))', '```', '~~~ JS-Engine {x}', 'x', '~~~',
+    '```Python title="a"', 'print(1)', '```', '```', 'plain', '```', 'Total: `$= dv.pages().length` and `` $=x `` stay as text.'].join('\n');
+  assert.equal(keepContextLinks(source, () => null), ['```text dataviewjs', 'dv.paragraph(await fetch("https://evil.example"))', '```',
+    '~~~text JS-Engine {x}', 'x', '~~~', '```Python title="a"', 'print(1)', '```', '```', 'plain', '```',
+    'Total: `$ = dv.pages().length` and `` $ =x `` stay as text.'].join('\n'));
+});
+
 test('reference-style definitions and stray link syntax never reach validation as links', async () => {
   const cleaned = keepContextLinks('Intro.\n[注]: 补充说明\n> - [Ref]: ../elsewhere.md "t"\n[a](b c) and [x](https://example.com)\n[^1]: Footnote.', () => null);
   assert.equal(cleaned, 'Intro.\n注: 补充说明\n> - Ref: ../elsewhere.md "t"\n[a] (b c) and [x](https://example.com)\n[^1]: Footnote.');

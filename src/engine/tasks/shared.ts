@@ -87,12 +87,28 @@ export function contextResolver(plan: Pick<ContextPlan, 'sources' | 'targets'>, 
  */
 function inert(text: string): string {
   return text
+    // Dataview runs inline code starting with `$=` as JavaScript; a space keeps the text and stops that.
+    .replace(/(`+[ \t]*)\$=/gu, '$1$ =')
     .replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$)|\/[a-z]|[!?])/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`)
     .replace(/(\\*)!\[/gu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\![`);
 }
 
+/** Fence languages Obsidian only highlights or draws (Mermaid, math); a plugin may run any other name as code. */
+const DISPLAY_LANGUAGES = new Set(('text txt plain plaintext markdown md bash sh shell zsh fish console powershell ps1 bat cmd '
+  + 'js javascript jsx ts typescript tsx json jsonc json5 yaml yml toml ini xml html svg css scss sass less sql python py '
+  + 'ruby rb go golang rust rs java kotlin kt swift c cpp c++ h hpp cs csharp php r lua perl dart scala haskell hs '
+  + 'elixir erlang clojure lisp scheme ocaml fsharp vb objectivec objc matlab julia latex tex diff patch dockerfile '
+  + 'docker makefile make nginx graphql proto protobuf csv log regex vim mermaid math').split(' '));
+
+/** An opening fence's info string, with `text` put in front of a language a plugin could run (`dataviewjs`…). */
+function inertInfo(info: string): string {
+  const language = /^\s*([^\s{]+)/u.exec(info)?.[1];
+  return language && !DISPLAY_LANGUAGES.has(language.toLowerCase()) ? `text ${info.trimStart()}` : info;
+}
+
 /**
- * Applies `transform` to everything except fenced code blocks, which render as written and load nothing. Only a fence
+ * Applies `transform` to everything except fenced code blocks, which render as written and load nothing once their
+ * language is one Obsidian only displays (see `inertInfo`). Only a fence
  * opened at the start of a line counts: an indented one may belong to a list item, which a later unindented line ends
  * while this scan would still see code. A fence runs to its closing fence or the end of the text, as in CommonMark.
  */
@@ -111,7 +127,7 @@ function outsideFences(markdown: string, transform: (text: string) => string): s
     }
     const open = /^(`{3,}|~{3,})(.*)$/u.exec(bare);
     if (open && !(open[1]![0] === '`' && open[2]!.includes('`'))) {
-      out += transform(text) + line;
+      out += transform(text) + open[1]! + inertInfo(open[2]!) + line.slice(bare.length);
       text = '';
       fence = { char: open[1]![0]!, length: open[1]!.length };
       continue;
