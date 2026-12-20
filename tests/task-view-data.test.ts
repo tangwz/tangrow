@@ -133,7 +133,8 @@ class FakeField extends FakeElement {
   selectionStart: number | null = null;
   readOnly = false;
   disabled = false;
-  ownerDocument = { defaultView: null };
+  // Focused unless a test moves focus away.
+  ownerDocument: { defaultView: null; activeElement: unknown } = { defaultView: null, activeElement: this };
   setSelectionRange(start: number): void { this.selectionStart = start; }
 }
 
@@ -344,4 +345,57 @@ test('the single-line task tag picker keeps whole-value completion and mouse sel
   assert.deepEqual(picked, ['生活/照片']);
   assert.equal(suggest.open, false);
   suggest.dispose();
+});
+
+for (const order of ['blur-end', 'end-blur', 'end-microtask-blur'] as const) {
+  test(`a field that lost focus does not reopen completions when a composition ends (${order}, #130)`, async () => {
+    const field = new FakeField();
+    field.parentElement = new FakeElement();
+    const tree = buildTagTree([['#life/travel']], []);
+    const suggest = new TagSuggest(field as unknown as HTMLTextAreaElement, () => tree, tagUI);
+    try {
+      field.value = '#life/';
+      field.selectionStart = field.value.length;
+      field.dispatchEvent(new Event('compositionstart'));
+      field.value += 't';
+      field.dispatchEvent(Object.assign(new Event('input'), { isComposing: true }));
+      assert.equal(suggest.open, false);
+      const blur = () => { field.ownerDocument.activeElement = null; field.dispatchEvent(new Event('blur')); };
+      if (order === 'blur-end') blur();
+      field.dispatchEvent(new Event('compositionend'));
+      if (order === 'end-microtask-blur') {
+        await Promise.resolve();
+        assert.equal(suggest.open, true, 'a focused field still opens once the composition ends');
+      }
+      if (order !== 'blur-end') blur();
+      await Promise.resolve();
+      assert.equal(suggest.open, false);
+      // Hosts that write the confirmed text after compositionend send an ordinary input event too.
+      field.dispatchEvent(new Event('input'));
+      assert.equal(suggest.open, false);
+    } finally { suggest.dispose(); }
+  });
+}
+
+test('an option built for text the owner has since replaced does not write into the new text (#131)', () => {
+  const parent = new FakeElement();
+  const field = new FakeField();
+  field.parentElement = parent;
+  const tree = buildTagTree([['#life/photos']], []);
+  const suggest = new TagSuggest(field as unknown as HTMLTextAreaElement, () => tree, tagUI);
+  try {
+    field.value = 'Weekend #life/';
+    field.selectionStart = field.value.length;
+    field.dispatchEvent(new Event('input'));
+    const option = parent.children[0]!.children.find((child) => child.className === 'tangrow-tag-suggest-item')!;
+    // A save clears the field by assigning its value, which sends no input event.
+    field.value = '';
+    field.selectionStart = 0;
+    const inputs: string[] = [];
+    field.addEventListener('input', () => inputs.push(field.value));
+    option.dispatchEvent(new Event('mousedown', { cancelable: true }));
+    assert.equal(field.value, '');
+    assert.deepEqual(inputs, []);
+    assert.equal(suggest.open, false);
+  } finally { suggest.dispose(); }
 });
