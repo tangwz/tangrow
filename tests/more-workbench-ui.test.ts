@@ -229,13 +229,13 @@ test('More file tools group actions and retain file type guards', async () => {
   assert.deepEqual(actions, ['file-location', 'file-location']);
 });
 
-test('resizing the sidebar leaf, as a dragged divider does, closes tag suggestions in the composer', () => {
+test('resizing the sidebar leaf, as a dragged divider does, places tag suggestions at the caret again', () => {
   const { view } = fixture();
-  let closed = 0;
-  Object.assign(view, { capturePanel: { closeSuggestions: () => { closed += 1; } } });
+  let placed = 0;
+  Object.assign(view, { capturePanel: { repositionSuggestions: () => { placed += 1; } } });
   view.onResize();
-  assert.equal(closed, 1);
+  assert.equal(placed, 1);
   Object.assign(view, { capturePanel: undefined });
   view.onResize();
-  assert.equal(closed, 1);
+  assert.equal(placed, 1);
 });

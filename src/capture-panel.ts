@@ -98,7 +98,7 @@ export class CapturePanel {
   focusComposer(): void { this.editor?.focus(); }
 
   /** The composer changed size without a window resize, for example a dragged sidebar divider. */
-  closeSuggestions(): void { this.tagSuggest?.hide(); }
+  repositionSuggestions(): void { this.tagSuggest?.reposition(); }
 
   private setCaptureFilter(filter: typeof this.captureFilter): void {
     this.captureFilter = filter;
@@ -157,7 +157,11 @@ export class CapturePanel {
         const cancelled = this.cancelled;
         if (cancelled?.control === editor) {
           // Drop the cancelled text before a rescue could snapshot it. Draft protection owns a read-only buffer.
-          if (canEdit()) { cancelled.revertLateEnd(this.host.loadComposer().capture); this.syncComposer(); }
+          if (canEdit()) {
+            cancelled.revertLateEnd(this.host.loadComposer().capture);
+            this.tagSuggest?.hide();
+            this.syncComposer();
+          }
           return;
         }
         if (!canEdit() || this.rescueIfAccessEnded()) return;
@@ -188,7 +192,12 @@ export class CapturePanel {
           return;
         }
         if (confirmed) this.host.saveComposer({ capture: editor.value });
-        else { composition.restore(suggestRecomposition); this.cancelled = composition; }
+        else {
+          composition.restore(suggestRecomposition);
+          // Options built from the cancelled text no longer match the field (#135).
+          this.tagSuggest?.hide();
+          this.cancelled = composition;
+        }
         this.syncComposer();
       };
       if (!canEdit()) finish(false);

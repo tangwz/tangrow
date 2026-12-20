@@ -214,7 +214,7 @@ export class TangrowSidebar extends ItemView {
   }
 
   // Obsidian calls this when the leaf changes size, including a dragged sidebar divider, which resizes no window.
-  onResize(): void { this.capturePanel?.closeSuggestions(); }
+  onResize(): void { this.capturePanel?.repositionSuggestions(); }
 
   refreshLanguage(): void {
     if (!this.isMounted) return;

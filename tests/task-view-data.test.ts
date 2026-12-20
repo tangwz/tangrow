@@ -119,7 +119,7 @@ class FakeElement extends EventTarget {
     return child;
   }
   createSpan(options: { cls?: string; text?: string } = {}): FakeElement { return this.createDiv(options); }
-  empty(): void { this.children.splice(0); }
+  empty(): void { for (const child of this.children.splice(0)) child.parentElement = null; }
   remove(): void {
     const siblings = this.parentElement?.children;
     if (siblings) siblings.splice(siblings.indexOf(this), 1);
@@ -131,10 +131,12 @@ class FakeElement extends EventTarget {
 class FakeField extends FakeElement {
   value = '';
   selectionStart: number | null = null;
+  // Null keeps the selection collapsed at selectionStart.
+  selectionEnd: number | null = null;
   readOnly = false;
   disabled = false;
   // Focused unless a test moves focus away.
-  ownerDocument: { defaultView: null; activeElement: unknown } = { defaultView: null, activeElement: this };
+  ownerDocument: { defaultView: null; activeElement: unknown; hasFocus?: () => boolean } = { defaultView: null, activeElement: this };
   setSelectionRange(start: number): void { this.selectionStart = start; }
 }
 
@@ -282,13 +284,20 @@ test('inline suggestions follow the caret in their own window across wrapping, s
   field.dispatchEvent(new Event('click'));
   assert.equal(list.style.left, '36px', 'fit inside a narrow composer');
   assert.equal(list.style.top, '-58px');
-  // Resizing the window closes the list instead of tracking sizes; typing opens it again at the caret.
+  // A window resize, including one that arrives just after the list opened (#133), keeps it open at the new caret.
+  const before = measured;
+  parent.clientWidth = field.clientWidth = 250;
+  caret.left = 72;
   resize!();
-  assert.equal(suggest.open, false);
-  assert.equal(resize, undefined);
-  field.dispatchEvent(new Event('input'));
   assert.equal(suggest.open, true);
-  list = parent.children[0]!;
+  assert.equal(measured, before + 1, 'a resize measures the caret again');
+  assert.equal(list.style.left, '70px');
+  // So does a leaf resize from Obsidian, which sends no window event.
+  caret.left = 100;
+  suggest.reposition();
+  assert.equal(measured, before + 2);
+  assert.equal(list.style.left, '98px');
+  assert.equal(parent.children[0], list, 'the same list stays open');
 
   // An input event may reach the plugin before the browser scrolls a long paste into view.
   screenTop = 100;
@@ -376,6 +385,104 @@ for (const order of ['blur-end', 'end-blur', 'end-microtask-blur'] as const) {
     } finally { suggest.dispose(); }
   });
 }
+
+test('a window that lost focus keeps completions closed although the field stays its active element (#135)', async () => {
+  const field = new FakeField();
+  field.parentElement = new FakeElement();
+  const tree = buildTagTree([['#life/photos']], []);
+  const suggest = new TagSuggest(field as unknown as HTMLTextAreaElement, () => tree, tagUI);
+  try {
+    field.value = 'Weekend #life/';
+    field.selectionStart = field.value.length;
+    field.dispatchEvent(new Event('compositionstart'));
+    field.value += 'p';
+    field.selectionStart = field.value.length;
+    field.dispatchEvent(Object.assign(new Event('input'), { isComposing: true }));
+    // Switching windows blurs the field but leaves it as the document's activeElement.
+    field.ownerDocument.hasFocus = () => false;
+    field.dispatchEvent(new Event('blur'));
+    field.dispatchEvent(new Event('compositionend'));
+    await Promise.resolve();
+    assert.equal(suggest.open, false);
+    field.dispatchEvent(new Event('input'));
+    assert.equal(suggest.open, false);
+    field.ownerDocument.hasFocus = () => true;
+    field.dispatchEvent(new Event('input'));
+    assert.equal(suggest.open, true, 'typing reopens the list once the window has focus again');
+  } finally { suggest.dispose(); }
+});
+
+test('selected text leaves no tag to complete, for the mouse as for Enter (#134)', () => {
+  const parent = new FakeElement();
+  const field = new FakeField();
+  field.parentElement = parent;
+  const tree = buildTagTree([['#life/photos'], ['#life/photos-sorting']], []);
+  const suggest = new TagSuggest(field as unknown as HTMLTextAreaElement, () => tree, tagUI);
+  const text = 'Weekend #life/ph';
+  const open = () => {
+    field.value = text;
+    field.selectionStart = text.length;
+    field.selectionEnd = null;
+    field.dispatchEvent(new Event('input'));
+    assert.equal(suggest.open, true);
+    return parent.children[0]!.children.find((child) => child.className === 'tangrow-tag-suggest-item')!;
+  };
+  const selectAll = () => { field.selectionStart = 0; field.selectionEnd = text.length; };
+  try {
+    open();
+    selectAll();
+    field.dispatchEvent(new Event('select'));
+    assert.equal(suggest.open, false, 'selecting text closes the list');
+
+    // Without a select event, a click on an old option and Enter agree: neither writes the tag.
+    const option = open();
+    selectAll();
+    option.dispatchEvent(new Event('mousedown', { cancelable: true }));
+    assert.equal(field.value, text);
+    assert.equal(suggest.open, false);
+    open();
+    selectAll();
+    assert.equal(keydown(field, 'Enter').defaultPrevented, false, 'Enter keeps its ordinary meaning');
+    assert.equal(field.value, text);
+    assert.equal(suggest.open, false);
+
+    // A click that leaves text selected does not open a list either.
+    field.dispatchEvent(new Event('click'));
+    assert.equal(suggest.open, false);
+  } finally { suggest.dispose(); }
+});
+
+test('an option from a list that was redrawn or replaced does nothing (#136)', () => {
+  const parent = new FakeElement();
+  const field = new FakeField();
+  field.parentElement = parent;
+  const tree = buildTagTree([['#life/travel'], ['#life/tea'], ['#work/ideas']], []);
+  const suggest = new TagSuggest(field as unknown as HTMLTextAreaElement, () => tree, tagUI);
+  const type = (value: string) => {
+    field.value = value;
+    field.selectionStart = value.length;
+    field.dispatchEvent(new Event('input'));
+  };
+  const options = () => parent.children[0]!.children.filter((child) => child.className === 'tangrow-tag-suggest-item');
+  try {
+    type('Weekend #life/');
+    const redrawn = options()[0]!;
+    keydown(field, 'ArrowDown');
+    redrawn.dispatchEvent(new Event('mousedown', { cancelable: true }));
+    assert.equal(field.value, 'Weekend #life/');
+    assert.equal(suggest.open, true, 'an option the list no longer holds leaves the list open');
+
+    const old = options()[0]!;
+    keydown(field, 'Escape');
+    type('Weekday #work/');
+    assert.equal(options()[0]!.children[0]!.textContent, '#work/ideas');
+    old.dispatchEvent(new Event('mousedown', { cancelable: true }));
+    assert.equal(field.value, 'Weekday #work/');
+    assert.equal(suggest.open, true, 'the current list stays open');
+    options()[0]!.dispatchEvent(new Event('mousedown', { cancelable: true }));
+    assert.equal(field.value, 'Weekday #work/ideas ');
+  } finally { suggest.dispose(); }
+});
 
 test('an option built for text the owner has since replaced does not write into the new text (#131)', () => {
   const parent = new FakeElement();
