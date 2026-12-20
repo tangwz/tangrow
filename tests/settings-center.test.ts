@@ -3188,6 +3188,88 @@ test('a saved flomo token can be removed from settings while Tangrow is not acti
   dispose();
 });
 
+test('a token flomo refuses in a sync replaces an earlier "Connected" in the connection test (#124)', async (context) => {
+  const { plugin, navigate, row, dispose } = fixture();
+  Object.defineProperty(globalThis, 'document', { value: { activeElement: null }, configurable: true });
+  context.after(() => { delete (globalThis as { document?: unknown }).document; });
+  await plugin.setFlomoToken('flomo-test-token');
+  Object.assign(plugin, { externalLinksReady: true });
+  // flomo answers with this status; a held request waits for release().
+  let status = 200;
+  let hold: Promise<void> | null = null;
+  const post = async (_url: string, _headers: Record<string, string>, body: string) => {
+    const answer = status;
+    if (hold) await hold;
+    const message = JSON.parse(body) as { id?: number; method: string };
+    if (answer !== 200) return { status: answer, headers: {}, text: '' };
+    if (message.id === undefined) return { status: 202, headers: {}, text: '' };
+    const result = message.method === 'tools/list' ? { tools: [{ name: 'memo_search' }, { name: 'memo_batch_get' }] }
+      : message.method === 'tools/call' ? { structuredContent: { memos: [], truncated: false, omitted_ids: [] } } : { protocolVersion: '2025-03-26' };
+    return { status: 200, headers: {}, text: JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) };
+  };
+  Object.assign(plugin, { flomoPost: post });
+  navigate(SECTIONS.flomo.name);
+  const shown = () => {
+    const element = row('flomoConnectionTest').descendants().find((el) => el.classes.has('tangrow-ai-test'))!;
+    return { state: element.dataset.state ?? null, text: element.textContent };
+  };
+  const testButton = () => row('flomoConnectionTest').querySelector('button')!;
+  const sync = (mode: 'incremental' | 'full', manual = true) => plugin.syncFlomo(mode, manual);
+  assert.deepEqual(shown(), { state: null, text: '' }, 'nothing is claimed before anything was asked of flomo');
+  await testButton().onclick?.();
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  // The token is revoked in flomo: a manual sync, a full check and a background sync each show it here.
+  for (const run of [() => sync('incremental'), () => sync('full'), () => sync('incremental', false)]) {
+    status = 200;
+    await testButton().onclick?.();
+    assert.equal(shown().state, 'ok');
+    status = 401;
+    await run().catch(() => {});
+    assert.equal(shown().state, 'error');
+    assert.match(shown().text, /^✕ flomo did not accept the token/u);
+  }
+  status = 403;
+  await sync('incremental').catch(() => {});
+  assert.match(shown().text, /^✕ flomo did not accept the token/u);
+  // A sync that works shows the connection works again.
+  status = 200;
+  assert.ok(await sync('incremental'));
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  // A failure that says nothing about the token leaves the result as it was.
+  status = 400;
+  await sync('incremental').catch(() => {});
+  assert.equal(await sync('full', false), null);
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  // A token replaced while a test of the old one runs: the old answer is not shown for the new token.
+  status = 401;
+  let release!: () => void;
+  hold = new Promise<void>((resolve) => { release = resolve; });
+  const pending = testButton().onclick?.();
+  assert.equal(shown().state, 'running');
+  await plugin.setFlomoToken('another-test-token');
+  release();
+  hold = null;
+  await pending;
+  assert.deepEqual(shown(), { state: null, text: '' });
+  status = 200;
+  await testButton().onclick?.();
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  // An answer for a replaced token that comes after the new one was tested leaves the new result alone.
+  status = 401;
+  hold = new Promise<void>((resolve) => { release = resolve; });
+  const old = plugin.testFlomoConnection().catch(() => {});
+  hold = null;
+  await plugin.setFlomoToken('third-test-token');
+  status = 200;
+  await testButton().onclick?.();
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  release();
+  await old;
+  (plugin as unknown as { notify(): void }).notify();
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  dispose();
+});
+
 test('flomo sync buttons become available again when a sync started elsewhere ends', async (context) => {
   const { plugin, navigate, row, dispose } = fixture();
   // Section updates read the focused element, which a host window always has.
