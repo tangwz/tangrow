@@ -129,11 +129,9 @@ export type OrganizeOutcome = ({ state: 'proposal'; proposalId: string } | { sta
 
 /** How long after the last keystroke in a note the user still counts as typing. */
 const EDITING_QUIET_MS = 5_000;
-declare const __TANGROW_OWNER_BUILD__: boolean | undefined;
-/** Checked here directly, not through build-flags, so release builds can drop the local agent module entirely. */
-const LOCAL_AGENT_KIT = typeof __TANGROW_OWNER_BUILD__ !== 'undefined' && __TANGROW_OWNER_BUILD__ === true
-  ? { ...localAgentKit, renderAgentDetail, workBuddyRoute } : null;
-if (LOCAL_AGENT_KIT) addTranslations(LOCAL_AGENT_KIT.translations);
+/** Local agents ship in every build; like API keys, they run only through access-checked features (docs/AI-ENGINE.md 16.6). */
+const LOCAL_AGENT_KIT = { ...localAgentKit, renderAgentDetail, workBuddyRoute };
+addTranslations(LOCAL_AGENT_KIT.translations);
 
 const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = {
   'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong', 'connect-card': 'strong', 'wiki-compile': 'strong',
@@ -327,9 +325,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private noteImmersion?: NoteImmersion;
   private noteImmersionAction?: HTMLElement;
   private noteImmersionActionView?: MarkdownView;
-  /** Local agents: desktop owner build only until their terms are confirmed (docs/AI-ENGINE.md 16.6). */
-  agentKit = LOCAL_AGENT_KIT;
-  localAgents = LOCAL_AGENT_KIT !== null && Platform.isDesktopApp;
+  /** Local agents: desktop app only, where Tangrow can start the user's own CLI (docs/AI-ENGINE.md 16.2). */
+  agentKit: typeof LOCAL_AGENT_KIT | null = LOCAL_AGENT_KIT;
+  localAgents = Platform.isDesktopApp;
   get localAgentIds(): readonly AgentId[] {
     return this.localAgents && this.agentKit ? this.agentKit.ids(Platform.isWin) : [];
   }

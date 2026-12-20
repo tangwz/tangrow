@@ -1728,6 +1728,8 @@ test('first-use discovery only locates supported tools once and never overwrites
     async workspace() { processes++; throw new Error('Unexpected workspace'); },
     async run() { processes++; throw new Error('Unexpected process'); }
   });
+  // As on the mobile app: nothing is looked up.
+  Object.assign(plugin, { localAgents: false });
   plugin.discoverLocalAgents();
   assert.deepEqual(lookups, []);
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
