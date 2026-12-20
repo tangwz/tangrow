@@ -3312,14 +3312,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const token = this.flomoToken();
     if (!token) throw new Error('Save a flomo token first.');
     const fingerprint = flomoFingerprint(token);
+    const ticket = ++this.flomoRequests;
     try { await new FlomoClient(token, this.flomoPost).check(); }
-    catch (error) { this.flomoChecked(fingerprint, error); throw error; }
-    this.flomoChecked(fingerprint, null);
+    catch (error) { this.flomoChecked(fingerprint, ticket, error); throw error; }
+    this.flomoChecked(fingerprint, ticket, null);
   }
   /**
    * What flomo last said about the saved token, for the connection test in settings: a test, a sync that worked, or a
    * sync flomo refused the token for (#124). Network trouble and rate limits in a sync say nothing about the token.
-   * Kept per token, so an answer for a token replaced meanwhile is never shown for the new one.
+   * Kept per token, so an answer for a token replaced meanwhile is never shown for the new one. Requests are ordered
+   * by when they were sent, so an older request that answers late never replaces a newer one's answer (#127).
    */
   flomoConnection(): { seq: number; error: unknown } | null {
     const token = this.flomoToken();
@@ -3327,12 +3329,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return token && last && last.token === flomoFingerprint(token) ? { seq: last.seq, error: last.error } : null;
   }
   private flomoLastCheck: { token: string; seq: number; error: unknown } | null = null;
-  private flomoChecks = 0;
-  private flomoChecked(token: string, error: unknown): void {
+  /** Numbers flomo requests as they are sent. */
+  private flomoRequests = 0;
+  private flomoChecked(token: string, ticket: number, error: unknown): void {
     // A request for a token replaced meanwhile never overwrites what is known about the saved one.
     const saved = this.flomoToken();
     if (!saved || flomoFingerprint(saved) !== token) return;
-    this.flomoLastCheck = { token, seq: ++this.flomoChecks, error };
+    const last = this.flomoLastCheck;
+    if (last && last.token === token && last.seq > ticket) return;
+    this.flomoLastCheck = { token, seq: ticket, error };
   }
   /** One sync pass; manual runs report problems, automatic ones only record them for the settings page. */
   async syncFlomo(mode: 'incremental' | 'full' = 'incremental', manual = true): Promise<FlomoReport | null> {
@@ -3362,6 +3367,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (manual) this.requireAccess();
       return null;
     }
+    const ticket = ++this.flomoRequests;
     const run = runFlomoSync(new FlomoClient(token, this.flomoPost), this.flomoHost(), this.flomo, {
       mode, startDate: this.settings.flomoStartDate || dayKey(), endDate: addFlomoDays(dayKey(), 1), now: Date.now,
       labels: {
@@ -3369,8 +3375,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         missingAttachments: this.t('Some flomo attachments could not be downloaded.'),
         truncated: this.t('flomo returned only part of this memo because it is very long.')
       }
-    }).then((report) => { this.flomoChecked(fingerprint, null); return report; }, (error: unknown) => {
-      if (error instanceof FlomoError && error.kind === 'auth') this.flomoChecked(fingerprint, error);
+    }).then((report) => { this.flomoChecked(fingerprint, ticket, null); return report; }, (error: unknown) => {
+      if (error instanceof FlomoError && error.kind === 'auth') this.flomoChecked(fingerprint, ticket, error);
       if (manual) throw error;
       console.warn('Tangrow flomo sync failed', error);
       return null;

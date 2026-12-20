@@ -1675,6 +1675,51 @@ test('an unactivated user can skip setup and capture without creating vault cont
   dispose();
 });
 
+test('the welcome guide activates this device in place instead of behind itself on the settings page (#128)', async () => {
+  const { access, plugin, navigate, dispose } = fixture();
+  access.change('not_started');
+  const codes: string[] = [];
+  access.activate = async (code: string) => { codes.push(code); access.change('active'); return { ok: true }; };
+  let settingsOpened = 0;
+  Object.assign(plugin, { openActivationSettings: () => { settingsOpened++; } });
+  navigate('Welcome guide');
+  const guide = Modal.current!;
+  const find = (label: string) => guide.contentEl.descendants().find((element) => element.textContent === label || element.getAttribute('aria-label') === label);
+  await find('Get started')!.onclick?.();
+  assert.equal(find('Activation and updates'), undefined, 'no button that only opens settings under the guide');
+  const code = find('Redemption code')!;
+  assert.equal(code.hidden, false);
+  assert.equal(find('Renew now')!.hidden, true);
+  const folders = guide.contentEl.descendants().filter((element) => element.tagName === 'INPUT' && element.getAttribute('type') === 'text' && element !== code);
+  assert.ok(folders.length > 0);
+  assert.ok(folders.every((input) => input.disabled || input.readOnly), 'folders stay locked until access');
+  const typed = folders[0]!.value;
+  code.value = 'TGRW-AAAA-BBBB-CCCC-DDDD';
+  await find('Activate this device')!.onclick?.();
+  assert.deepEqual(codes, ['TGRW-AAAA-BBBB-CCCC-DDDD']);
+  assert.equal(settingsOpened, 0);
+  assert.equal(Modal.current, guide, 'the guide stays open on the same step');
+  assert.equal(code.value, '');
+  assert.ok(find('This device is activated.'));
+  assert.equal(folders[0]!.value, typed);
+  assert.ok(folders.some((input) => !input.disabled && !input.readOnly), 'the step can be edited now');
+  guide.close();
+  // A device whose lease needs renewal renews it here.
+  access.change('needs_network');
+  let renewed = 0;
+  access.renew = async () => { renewed++; access.change('active'); return { ok: true }; };
+  navigate('Welcome guide');
+  const again = Modal.current!;
+  const findAgain = (label: string) => again.contentEl.descendants().find((element) => element.textContent === label || element.getAttribute('aria-label') === label);
+  await findAgain('Get started')!.onclick?.();
+  assert.equal(findAgain('Redemption code')!.hidden, true);
+  await findAgain('Renew now')!.onclick?.();
+  assert.equal(renewed, 1);
+  assert.ok(findAgain('Access refreshed.'));
+  again.close();
+  dispose();
+});
+
 test('finishing a dismissed guide leaves a newly opened guide alone', async () => {
   const { app, navigate, dispose } = fixture();
   let enter!: () => void;
@@ -3216,6 +3261,50 @@ test('a token flomo refuses in a sync replaces an earlier "Connected" in the con
   const testButton = () => row('flomoConnectionTest').querySelector('button')!;
   const sync = (mode: 'incremental' | 'full', manual = true) => plugin.syncFlomo(mode, manual);
   assert.deepEqual(shown(), { state: null, text: '' }, 'nothing is claimed before anything was asked of flomo');
+  await testButton().onclick?.();
+  assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
+  // Requests that overlap: the answer to the one sent last stands, whichever arrives first (#127).
+  const heldAt = (method: string) => {
+    let arrived!: () => void;
+    let resume!: () => void;
+    const ready = new Promise<void>((resolve) => { arrived = resolve; });
+    const gate = new Promise<void>((resolve) => { resume = resolve; });
+    let once = true;
+    Object.assign(plugin, {
+      flomoPost: async (...args: Parameters<typeof post>) => {
+        const response = await post(...args);
+        if (once && (JSON.parse(args[2]) as { method: string }).method === method) { once = false; arrived(); await gate; }
+        return response;
+      }
+    });
+    return { ready, release: () => resume() };
+  };
+  // An earlier test that succeeds after a later sync was refused.
+  status = 200;
+  let held = heldAt('tools/list');
+  const olderTest = testButton().onclick?.();
+  await held.ready;
+  status = 401;
+  await sync('incremental').catch(() => {});
+  assert.equal(shown().state, 'running', 'the test still running keeps "Testing…"');
+  assert.ok(plugin.flomoConnection()?.error, 'the refusal is recorded');
+  held.release();
+  await olderTest;
+  assert.equal(shown().state, 'error', 'the late success of the earlier test does not bring back "Connected"');
+  // An earlier sync that succeeds after a later test was refused.
+  status = 200;
+  held = heldAt('tools/call');
+  const olderSync = sync('incremental');
+  await held.ready;
+  status = 403;
+  await testButton().onclick?.();
+  assert.equal(shown().state, 'error');
+  held.release();
+  assert.ok(await olderSync);
+  (plugin as unknown as { notify(): void }).notify();
+  assert.equal(shown().state, 'error', 'the late success of the earlier sync does not bring back "Connected"');
+  Object.assign(plugin, { flomoPost: post });
+  status = 200;
   await testButton().onclick?.();
   assert.deepEqual(shown(), { state: 'ok', text: '✓ Connected to flomo' });
   // The token is revoked in flomo: a manual sync, a full check and a background sync each show it here.
