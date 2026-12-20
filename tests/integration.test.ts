@@ -5930,3 +5930,45 @@ for (const surface of ['sidebar', 'window'] as const) {
     });
   });
 }
+
+for (const surface of ['sidebar', 'window'] as const) {
+  test(`a cancelled composition closes tag options built from its text (${surface}, #135)`, async t => {
+    t.mock.method(harness.compositionTiming, 'later', nativeCompositionTiming);
+    await withWindow(async timers => {
+      const { plugin } = createPlugin();
+      const photos = { name: 'life/photos', segment: 'photos', count: 1, children: [] };
+      const travel = { name: 'life/travel', segment: 'travel', count: 1, children: [] };
+      const tree = [{ name: 'life', segment: 'life', count: 2, children: [photos, travel] }];
+      Object.assign(plugin, { tagTree: (scope: string) => scope === 'all' ? tree : [] });
+      const panel = new harness.CapturePanel(plugin, surface);
+      const root = new GateElement();
+      panel.mount(root);
+      try {
+        const editor = panel.editor as GateElement;
+        Object.assign(editor, { parentElement: editor.parent });
+        Object.assign(editor.ownerDocument, { activeElement: editor });
+        editor.value = 'Weekend #life/';
+        editor.setSelectionRange(editor.value.length, editor.value.length);
+        editor.dispatchEvent(new Event('input'));
+        const menu = () => root.all().find(el => el.classes.includes('tangrow-tag-suggest'));
+        editor.dispatchEvent(new Event('compositionstart'));
+        editor.value = 'Weekend #life/p';
+        editor.setSelectionRange(editor.value.length, editor.value.length);
+        editor.dispatchEvent(Object.assign(new Event('input'), { isComposing: true }));
+        // Focus leaves and comes back quickly; a click then lists options for the preedit before the cancel settles.
+        Object.assign(editor.ownerDocument, { activeElement: null });
+        editor.dispatchEvent(new Event('blur'));
+        editor.dispatchEvent(new Event('compositionend'));
+        await Promise.resolve();
+        Object.assign(editor.ownerDocument, { activeElement: editor });
+        editor.dispatchEvent(new Event('focus'));
+        editor.dispatchEvent(new Event('click'));
+        assert.equal(menu()?.children.length, 1, 'options for the preedit');
+        timers.flush();
+        assert.equal(editor.value, 'Weekend #life/');
+        assert.equal(plugin.loadComposer().capture, 'Weekend #life/');
+        assert.equal(menu(), undefined, 'options for the cancelled text are gone');
+      } finally { panel.destroy(); }
+    });
+  });
+}

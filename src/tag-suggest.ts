@@ -128,6 +128,8 @@ export class TagSuggest {
       if (this.list && !this.composing && CARET_KEYS.has(event.key)) this.update();
     });
     on('keydown', (event) => this.keydown(event));
+    // Selecting text, as Mod+A does, leaves no single tag to complete (#134).
+    on('select', () => { if (this.list && !this.collapsed()) this.hide(); });
     // Options take the pointer on mousedown without taking focus, so a blur always means the user left the field.
     on('blur', () => { if (this.list) this.hide(); });
   }
@@ -150,7 +152,7 @@ export class TagSuggest {
       if (count) this.active = (this.active + (event.key === 'ArrowDown' ? 1 : count - 1)) % count;
       this.render();
     } else if ((event.key === 'Enter' || event.key === 'Tab') && this.items[this.active]) {
-      // The caret may have moved since the list opened; then the key keeps its ordinary meaning.
+      // The caret may have moved or selected text since the list opened; then the key keeps its ordinary meaning.
       if (!this.caretInRange()) { this.hide(); return; }
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -162,8 +164,14 @@ export class TagSuggest {
     }
   }
 
+  private collapsed(): boolean {
+    const start = this.field.selectionStart;
+    return start === null || (this.field.selectionEnd ?? start) === start;
+  }
+
   private caretInRange(): boolean {
     if (this.mode === 'value') return true;
+    if (!this.collapsed()) return false;
     const caret = this.field.selectionStart ?? this.field.value.length;
     const found = tagQueryAt(this.field.value, caret);
     return Boolean(found && this.range && found.start === this.range.start && found.end === this.range.end);
@@ -171,12 +179,14 @@ export class TagSuggest {
 
   private update(): void {
     // A blur can land between compositionend and the updates that follow it; a field that lost focus stays closed (#130).
-    const unfocused = this.field.ownerDocument.activeElement !== this.field;
+    // When its whole window loses focus the field stays the document's active element (#135).
+    const doc = this.field.ownerDocument;
+    const unfocused = doc.activeElement !== this.field || doc.hasFocus?.() === false;
     if (this.composing || unfocused || this.field.readOnly || this.field.disabled) { if (this.list) this.hide(); return; }
     const caret = this.field.selectionStart ?? this.field.value.length;
     let query: string;
     if (this.mode === 'inline') {
-      const found = tagQueryAt(this.field.value, caret);
+      const found = this.collapsed() ? tagQueryAt(this.field.value, caret) : null;
       if (!found) return this.hide();
       // Picking inside an existing tag replaces all of it, not just the part before the caret.
       this.range = { start: found.start, end: found.end };
@@ -207,7 +217,11 @@ export class TagSuggest {
       option.createSpan({ text: `#${node.name}` });
       option.createSpan({ cls: 'tangrow-muted', text: this.ui.number(node.count) });
       // Keep focus in the field so the caret and any composition stay where they are.
-      option.addEventListener('mousedown', (event) => { event.preventDefault(); this.pick(node); });
+      option.addEventListener('mousedown', (event) => {
+        event.preventDefault();
+        // An option from a list that has since been redrawn or replaced belongs to other text (#136).
+        if (option.parentElement === this.list) this.pick(node);
+      });
     });
     if (continuing || this.items.length === 0) this.list.createDiv({ cls: 'tangrow-tag-suggest-hint', text: this.ui.t('Keep typing to add a new level…') });
     if (this.items[this.active]) this.field.setAttribute('aria-activedescendant', `${this.id}-${this.active}`);
@@ -218,7 +232,8 @@ export class TagSuggest {
   private pick(node: TagNode): void {
     const range = this.range;
     // The owner may have replaced the text without an input event, as a save that clears the composer does (#131).
-    const stale = this.field.value !== this.basis;
+    // A click gets the same caret check as Enter and Tab, so a selection made after the list opened is not overwritten (#134).
+    const stale = this.field.value !== this.basis || !this.caretInRange();
     this.hide();
     if (stale) return;
     if (this.mode === 'value') {
