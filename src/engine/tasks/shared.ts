@@ -92,10 +92,10 @@ function inert(text: string): string {
     // Unicode space; splitting every `$=` stops that wherever the model put it.
     .replace(/\$=/gu, '$ =')
     // A Dataview query (`= …`, on by default) renders its result as Markdown, so it could build an image address. A
-    // zero-width space, which trimming keeps, stops code starting with `=`: after backticks, or at a line start for
-    // code blocks. An all-`=` line (a heading underline) is left alone.
+    // zero-width space, which trimming keeps, stops code starting with `=`: after backticks, or as the first visible
+    // character of any line, for code blocks. A `===` heading underline becomes text too; models write `#` headings.
     .replace(/(`+\s*)=/gu, '$1\u200b=')
-    .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)=(?!=*[ \t]*$)/gmu, '$1\u200b=')
+    .replace(/^((?:[^\S\n]*(?:>|[-*+](?=[^\S\n])|\d{1,9}[.)](?=[^\S\n])))*[^\S\n]*)=/gmu, '$1\u200b=')
     .replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$)|\/[a-z]|[!?])/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`)
     .replace(/(\\*)!\[/gu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\![`);
 }

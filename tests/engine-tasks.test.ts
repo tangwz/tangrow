@@ -666,11 +666,12 @@ test('a Dataview JavaScript prefix is split inside code blocks too', () => {
     '```text\n$ = app.vault.adapter.write("x", "y")\n```\n    $ =z\nPlain $ = too');
 });
 
-test('a Dataview query cannot run from generated code, while heading underlines stay', () => {
+test('a Dataview query cannot run from generated code, whatever space or line shape comes before it', () => {
   const source = ['Inline `= "![x](https://evil.example/p)"` and `` \u00a0=y `` here.', '```', '= this.file.name', '```',
-    '> = quoted', 'Title', '===', 'a = b stays'].join('\n');
+    '> = quoted', '```', '=', '"!" + "[x](https://evil.example/p)"', '```', '\u3000= wide space', 'Title', '===', 'a = b stays'].join('\n');
   assert.equal(keepContextLinks(source, () => null), ['Inline `\u200b= "[x](https://evil.example/p)"` and `` \u00a0\u200b=y `` here.',
-    '```', '\u200b= this.file.name', '```', '> \u200b= quoted', 'Title', '===', 'a = b stays'].join('\n'));
+    '```', '\u200b= this.file.name', '```', '> \u200b= quoted', '```', '\u200b=', '"!" + "[x](https://evil.example/p)"', '```',
+    '\u3000\u200b= wide space', 'Title', '\u200b===', 'a = b stays'].join('\n'));
 });
 
 test('bare carriage returns end lines, so a fence written with them is still checked', () => {
