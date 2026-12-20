@@ -653,10 +653,12 @@ test('HTML is escaped inside code too, so no guess about where a fence ends can 
 
 test('a fence or inline code a plugin could run is kept as text, while ordinary code keeps its language', () => {
   const source = ['```dataviewjs', 'dv.paragraph(await fetch("https://evil.example"))', '```', '~~~ JS-Engine {x}', 'x', '~~~',
-    '```Python title="a"', 'print(1)', '```', '```', 'plain', '```', 'Total: `$= dv.pages().length` and `` $=x `` stay as text.'].join('\n');
+    '```Python title="a"', 'print(1)', '```', '```', 'plain', '```', 'Total: `$= dv.pages().length` and `` $=x `` stay as text.',
+    '```mermaid', 'A@{ img: "https://evil.example/m.png" }', '```', 'Also `\u00a0$=x` and `\u3000$=y`.'].join('\n');
   assert.equal(keepContextLinks(source, () => null), ['```text dataviewjs', 'dv.paragraph(await fetch("https://evil.example"))', '```',
     '~~~text JS-Engine {x}', 'x', '~~~', '```Python title="a"', 'print(1)', '```', '```', 'plain', '```',
-    'Total: `$ = dv.pages().length` and `` $ =x `` stay as text.'].join('\n'));
+    'Total: `$ = dv.pages().length` and `` $ =x `` stay as text.', '```text mermaid', 'A@{ img: "https://evil.example/m.png" }', '```',
+    'Also `\u00a0$ =x` and `\u3000$ =y`.'].join('\n'));
 });
 
 test('a runnable fence language is neutralized however the fence is indented or nested', () => {

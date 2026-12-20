@@ -88,18 +88,21 @@ export function contextResolver(plan: Pick<ContextPlan, 'sources' | 'targets'>, 
  */
 function inert(text: string): string {
   return text
-    // Dataview runs inline code starting with `$=` as JavaScript; a space keeps the text and stops that.
-    .replace(/(`+[ \t]*)\$=/gu, '$1$ =')
+    // Dataview trims inline code (any Unicode space) and runs it as JavaScript if it then starts with `$=`.
+    .replace(/(`+\s*)\$=/gu, '$1$ =')
     .replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$)|\/[a-z]|[!?])/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`)
     .replace(/(\\*)!\[/gu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\![`);
 }
 
-/** Fence languages Obsidian only highlights or draws (Mermaid, math); a plugin may run any other name as code. */
+/**
+ * Fence languages Obsidian only highlights or typesets; a plugin may run any other name as code. Mermaid is left
+ * out: its image nodes fetch remote addresses as the diagram renders.
+ */
 const DISPLAY_LANGUAGES = new Set(('text txt plain plaintext markdown md bash sh shell zsh fish console powershell ps1 bat cmd '
   + 'js javascript jsx ts typescript tsx json jsonc json5 yaml yml toml ini xml html svg css scss sass less sql python py '
   + 'ruby rb go golang rust rs java kotlin kt swift c cpp c++ h hpp cs csharp php r lua perl dart scala haskell hs '
   + 'elixir erlang clojure lisp scheme ocaml fsharp vb objectivec objc matlab julia latex tex diff patch dockerfile '
-  + 'docker makefile make nginx graphql proto protobuf csv log regex vim mermaid math').split(' '));
+  + 'docker makefile make nginx graphql proto protobuf csv log regex vim math').split(' '));
 
 /** An opening fence's info string, with `text` put in front of a language a plugin could run (`dataviewjs`…). */
 function inertInfo(info: string): string {
