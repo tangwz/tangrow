@@ -297,14 +297,28 @@ export function renderSection(container: HTMLElement, id: Exclude<SectionId, 'ac
       });
       const test = addRow('flomoConnectionTest');
       const testStatus = test.infoEl.createDiv({ cls: 'tangrow-ai-test', attr: { role: 'status', 'aria-live': 'polite' } });
+      // The latest answer flomo gave for the saved token since this page opened: a test, or a sync that worked or that
+      // flomo refused the token for, so a refused sync never leaves an earlier "Connected" in place (#124).
+      const since = plugin.flomoConnection()?.seq ?? 0;
+      let testing = false;
+      const showTest = (): void => {
+        if (testing) return;
+        const outcome = plugin.flomoConnection();
+        if (!outcome || outcome.seq <= since) { delete testStatus.dataset.state; testStatus.textContent = ''; return; }
+        testStatus.dataset.state = outcome.error === null ? 'ok' : 'error';
+        testStatus.textContent = outcome.error === null ? t('✓ Connected to flomo') : `✕ ${plugin.error(outcome.error)}`;
+      };
+      syncs.push(showTest);
       button(test, 'Test connection', async () => {
+        testing = true;
         testStatus.dataset.state = 'running';
         testStatus.textContent = t('Testing…');
-        try {
-          await plugin.testFlomoConnection();
-          testStatus.dataset.state = 'ok';
-          testStatus.textContent = t('✓ Connected to flomo');
-        } catch (failure) {
+        let failure: unknown = null;
+        try { await plugin.testFlomoConnection(); } catch (error) { failure = error; }
+        finally { testing = false; }
+        showTest();
+        // Nothing was asked of flomo (no token saved): the reason shows here instead.
+        if (failure !== null && !plugin.hasFlomoToken()) {
           testStatus.dataset.state = 'error';
           testStatus.textContent = `✕ ${plugin.error(failure)}`;
         }

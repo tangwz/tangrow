@@ -21,7 +21,7 @@ import { editTaskLine, type TaskEdit, type TaskEditResult, type TaskLineRef } fr
 import { buildTagTree, type TagNode } from './tag-index';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
 import { CapturePanel } from './capture-panel';
-import { FLOMO_AUTO_SYNC_MS, FLOMO_SECRET_ID, FlomoClient, flomoFingerprint, addDays as addFlomoDays, emptyFlomoState, flomoFileExtension, flomoFileName, isFlomoDay, readFlomoState, runFlomoSync, splitFrontmatter, type FlomoFile, type FlomoMemo, type FlomoReport, type FlomoState, type FlomoSyncHost, type FlomoVaultNote, type HttpPost } from './flomo';
+import { FLOMO_AUTO_SYNC_MS, FLOMO_SECRET_ID, FlomoClient, FlomoError, flomoFingerprint, addDays as addFlomoDays, emptyFlomoState, flomoFileExtension, flomoFileName, isFlomoDay, readFlomoState, runFlomoSync, splitFrontmatter, type FlomoFile, type FlomoMemo, type FlomoReport, type FlomoState, type FlomoSyncHost, type FlomoVaultNote, type HttpPost } from './flomo';
 import { ChatSessions, resolveExcerpt } from './chat-sessions';
 import { indexedDbChatStore } from './chat-store';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
@@ -3313,7 +3313,28 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async testFlomoConnection(): Promise<void> {
     const token = this.flomoToken();
     if (!token) throw new Error('Save a flomo token first.');
-    await new FlomoClient(token, this.flomoPost).check();
+    const fingerprint = flomoFingerprint(token);
+    try { await new FlomoClient(token, this.flomoPost).check(); }
+    catch (error) { this.flomoChecked(fingerprint, error); throw error; }
+    this.flomoChecked(fingerprint, null);
+  }
+  /**
+   * What flomo last said about the saved token, for the connection test in settings: a test, a sync that worked, or a
+   * sync flomo refused the token for (#124). Network trouble and rate limits in a sync say nothing about the token.
+   * Kept per token, so an answer for a token replaced meanwhile is never shown for the new one.
+   */
+  flomoConnection(): { seq: number; error: unknown } | null {
+    const token = this.flomoToken();
+    const last = this.flomoLastCheck;
+    return token && last && last.token === flomoFingerprint(token) ? { seq: last.seq, error: last.error } : null;
+  }
+  private flomoLastCheck: { token: string; seq: number; error: unknown } | null = null;
+  private flomoChecks = 0;
+  private flomoChecked(token: string, error: unknown): void {
+    // A request for a token replaced meanwhile never overwrites what is known about the saved one.
+    const saved = this.flomoToken();
+    if (!saved || flomoFingerprint(saved) !== token) return;
+    this.flomoLastCheck = { token, seq: ++this.flomoChecks, error };
   }
   /** One sync pass; manual runs report problems, automatic ones only record them for the settings page. */
   async syncFlomo(mode: 'incremental' | 'full' = 'incremental', manual = true): Promise<FlomoReport | null> {
@@ -3350,7 +3371,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         missingAttachments: this.t('Some flomo attachments could not be downloaded.'),
         truncated: this.t('flomo returned only part of this memo because it is very long.')
       }
-    }).then((report) => report, (error: unknown) => {
+    }).then((report) => { this.flomoChecked(fingerprint, null); return report; }, (error: unknown) => {
+      if (error instanceof FlomoError && error.kind === 'auth') this.flomoChecked(fingerprint, error);
       if (manual) throw error;
       console.warn('Tangrow flomo sync failed', error);
       return null;
