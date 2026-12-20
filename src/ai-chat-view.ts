@@ -49,7 +49,9 @@ function sentResolver(sent: readonly SentSummary[], resolve: ChatViewDeps['resol
   };
 }
 
-function renderInlines(parent: HTMLElement, inlines: readonly Inline[], deps: ChatViewDeps): void {
+type LinkDeps = Pick<ChatViewDeps, 'openNote'>;
+
+function renderInlines(parent: HTMLElement, inlines: readonly Inline[], deps: LinkDeps): void {
   for (const node of inlines) {
     if (node.kind === 'text') parent.appendText ? parent.appendText(node.text) : parent.createSpan({ text: node.text });
     else if (node.kind === 'code') parent.createEl('code', { text: node.text });
@@ -61,7 +63,7 @@ function renderInlines(parent: HTMLElement, inlines: readonly Inline[], deps: Ch
   }
 }
 
-function renderBlocks(parent: HTMLElement, blocks: readonly SafeBlock[], deps: ChatViewDeps): void {
+function renderBlocks(parent: HTMLElement, blocks: readonly SafeBlock[], deps: LinkDeps): void {
   for (const block of blocks) {
     if (block.kind === 'paragraph') renderInlines(parent.createEl('p'), block.inlines, deps);
     else if (block.kind === 'code') parent.createEl('pre').createEl('code', { text: block.text });
@@ -79,6 +81,15 @@ function renderBlocks(parent: HTMLElement, blocks: readonly SafeBlock[], deps: C
       }
     }
   }
+}
+
+/**
+ * Text from an agent this panel did not prompt itself (a Claudian workflow reply), in the same safe subset. No note
+ * was sent with it, so every [[wikilink]] stays plain text; code blocks never reach Obsidian's Markdown processors,
+ * so a `dataviewjs` block or a remote image in the reply is shown, not run or loaded.
+ */
+export function renderSafeReply(parent: HTMLElement, text: string): void {
+  renderBlocks(parent, parseSafeMarkdown(text, () => null), { openNote: () => undefined });
 }
 
 function renderEvidence(parent: HTMLElement, turn: ChatTurn, index: number, block: AnswerBlock, deps: ChatViewDeps): void {
