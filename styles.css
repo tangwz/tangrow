@@ -1920,6 +1920,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
   border-top: 1px solid var(--background-modifier-border);
 }
 .tangrow-onboarding .tangrow-onboarding-access > p { flex: 1 0 100%; margin: 0; font-size: var(--font-ui-small); }
+.tangrow-onboarding .tangrow-onboarding-access > input { flex: 1 1 14em; min-inline-size: 0; }
 .tangrow-onboarding [hidden] { display: none; }
 .tangrow-onboarding .tangrow-onboarding-option {
   display: flex;
