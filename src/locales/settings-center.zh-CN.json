@@ -216,5 +216,6 @@
   "Copy the command from the setup instructions.": "请手动复制设置说明中的命令。",
   "Checking…": "正在检测…",
   "Available": "可用",
+  "Test failed": "测试失败",
   "Local agents are only available in the desktop app.": "本机代理只能在桌面端使用。"
 }
