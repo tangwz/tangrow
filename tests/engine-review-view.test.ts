@@ -455,7 +455,7 @@ test('a rejected edit stops "Apply checked" instead of writing the original cont
   assert.deepEqual(applied.map((set) => [...set]), [['journal']]);
 });
 
-test('a rejected edit still stops "Apply checked" after the editor closes, and reopens it to fix', async () => {
+test('a rejected edit still stops "Apply checked" after the editor closes or another proposal opens, and reopens it to fix', async () => {
   const stored = proposal();
   stored.proposal.changes = stored.proposal.changes.slice(0, 1);
   const { view, root, engine, applied, edits } = setup(true, stored);
@@ -473,6 +473,10 @@ test('a rejected edit still stops "Apply checked" after the editor closes, and r
   key(title, 'Escape');
   await settle();
   assert.equal(root.querySelector('input.tangrow-engine-title-input'), null, 'Escape closed the editor');
+  // Another proposal opening in this pane (a background task finishing) and coming back keeps the rejection.
+  await view.setState({ proposal: 'other' }, {} as never);
+  await view.setState({ proposal: stored.proposal.id }, {} as never);
+  await settle();
   root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
   await settle();
   assert.deepEqual(applied, [], 'the original title is not written behind the rejected edit');

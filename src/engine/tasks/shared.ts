@@ -82,8 +82,9 @@ export function contextResolver(plan: Pick<ContextPlan, 'sources' | 'targets'>, 
  */
 /**
  * Generated text that cannot load anything when the note renders: raw HTML starters (`<img`, `</div`, `<!--`, `<?`)
- * show as text, and an image embed (`![…](…)`, also with a reference) shows as a plain link. Inline code is treated
- * like the rest: telling a code span from text takes a full Markdown parse, and a wrong guess would let HTML load.
+ * show as text, and an image embed (`![…](…)`, also with a reference) shows as a plain link. Code is treated like
+ * the rest, so HTML in a code sample shows a backslash: where a code block or span really ends depends on list and
+ * quote containers, and any guess a model could steer would let HTML load or script run.
  */
 function inert(text: string): string {
   return text
@@ -104,37 +105,6 @@ const DISPLAY_LANGUAGES = new Set(('text txt plain plaintext markdown md bash sh
 function inertInfo(info: string): string {
   const language = /^\s*([^\s{]+)/u.exec(info)?.[1];
   return language && !DISPLAY_LANGUAGES.has(language.toLowerCase()) ? `text ${info.trimStart()}` : info;
-}
-
-/**
- * Applies `transform` to everything except fenced code blocks, which render as written and load nothing once their
- * language is one Obsidian only displays (`inertInfo`, applied to every fence wherever it sits). Only a fence
- * opened at the start of a line counts: an indented one may belong to a list item, which a later unindented line ends
- * while this scan would still see code. A fence runs to its closing fence or the end of the text, as in CommonMark.
- */
-function outsideFences(markdown: string, transform: (text: string) => string): string {
-  const lines = markdown.split(/(?<=\n)/u);
-  let out = '';
-  let text = '';
-  let fence: { char: string; length: number } | null = null;
-  for (const line of lines) {
-    const bare = line.replace(/\r?\n$/u, '');
-    if (fence) {
-      out += line;
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(bare);
-      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null;
-      continue;
-    }
-    const open = /^(`{3,}|~{3,})(.*)$/u.exec(bare);
-    if (open && !(open[1]![0] === '`' && open[2]!.includes('`'))) {
-      out += transform(text) + line;
-      text = '';
-      fence = { char: open[1]![0]!, length: open[1]!.length };
-      continue;
-    }
-    text += line;
-  }
-  return out + transform(text);
 }
 
 export function keepContextLinks(markdown: string, resolve: (reference: string) => string | null): string {
@@ -161,7 +131,7 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
   });
   // What is left that validation would still read as a link destination (it reads generously): a `](` not
   // followed by an external address, and a line-start reference definition `[label]:` (footnotes `[^1]:` stay).
-  return outsideFences(inline, inert)
+  return inert(inline)
     // Any line that may open a fence, indented or inside a quote or list item: a plugin must not run its language.
     .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)(`{3,}|~{3,})([^\n]*)$/gmu,
       (match, prefix: string, fence: string, info: string) => fence[0] === '`' && info.includes('`') ? match : `${prefix}${fence}${inertInfo(info)}`)

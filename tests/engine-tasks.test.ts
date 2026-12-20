@@ -616,48 +616,38 @@ test('model-written remote images and HTML cannot load anything when the note re
   assert.deepEqual(linkPaths(cleaned), []);
 });
 
-test('only a fenced block opened at the line start keeps HTML as written; everything else is escaped', () => {
+test('HTML is escaped inside code too, so no guess about where a fence ends can let it load', () => {
   const source = [
     'Inline `<div>` is escaped too.',
     '```html',
     '<img src="a.png">',
     '````',
-    'After a longer closing fence <img src="https://evil.example/1">',
-    '- item',
-    '  ```',
-    '<img src="https://evil.example/2"> ends the list item, so it is not code',
-    '  ```',
-    '```a`b',
-    '<img src="https://evil.example/3"> follows a line that is not a fence',
-    '~~~',
-    '<p>tilde</p>',
+    ' ```',
     '```',
-    '<b>still code</b>',
-    '~~~~',
-    '</div>',
+    '<img src="https://evil.example/1"> after an indented fence closed at the margin',
+    '- a',
+    '  ```',
+    'x',
     '```',
-    '<tail> stays in an unclosed fence'
+    '```',
+    '<img src="https://evil.example/2"> after a list-item fence',
+    '<tail> in an unclosed fence'
   ].join('\n');
   assert.equal(keepContextLinks(source, () => null), [
     'Inline `\\<div>` is escaped too.',
     '```html',
-    '<img src="a.png">',
+    '\\<img src="a.png">',
     '````',
-    'After a longer closing fence \\<img src="https://evil.example/1">',
-    '- item',
-    '  ```',
-    '\\<img src="https://evil.example/2"> ends the list item, so it is not code',
-    '  ```',
-    '```a`b',
-    '\\<img src="https://evil.example/3"> follows a line that is not a fence',
-    '~~~',
-    '<p>tilde</p>',
+    ' ```',
     '```',
-    '<b>still code</b>',
-    '~~~~',
-    '\\</div>',
+    '\\<img src="https://evil.example/1"> after an indented fence closed at the margin',
+    '- a',
+    '  ```',
+    'x',
     '```',
-    '<tail> stays in an unclosed fence'
+    '```',
+    '\\<img src="https://evil.example/2"> after a list-item fence',
+    '\\<tail> in an unclosed fence'
   ].join('\n'));
 });
 
