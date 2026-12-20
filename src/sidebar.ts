@@ -213,6 +213,9 @@ export class TangrowSidebar extends ItemView {
     this.registerInterval(window.setInterval(() => { if (!this.gate?.locked) this.updateClock(); }, 1000));
   }
 
+  // Obsidian calls this when the leaf changes size, including a dragged sidebar divider, which resizes no window.
+  onResize(): void { this.capturePanel?.closeSuggestions(); }
+
   refreshLanguage(): void {
     if (!this.isMounted) return;
     if (this.gate?.locked) { this.gate.refresh(); return; }
