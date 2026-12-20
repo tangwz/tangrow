@@ -25,7 +25,7 @@ function measureCaret(field: Field, style: CSSStyleDeclaration): DOMRect {
   finally { mirror.remove(); }
 }
 
-function trackCaret(field: Field, list: HTMLElement) {
+function trackCaret(field: Field, list: HTMLElement, close: () => void) {
   const win = field.ownerDocument.defaultView;
   const parent = field.parentElement;
   if (!win || !parent) return;
@@ -67,15 +67,15 @@ function trackCaret(field: Field, list: HTMLElement) {
     caret = measureCaret(field, win.getComputedStyle(field));
     place();
   };
-  const observer = new win.ResizeObserver(measure);
-  observer.observe(field);
-  if (pane) observer.observe(pane);
+  // Typing, clicks and caret keys measure again. A window resize closes the list instead of watching sizes:
+  // typing reopens it at the caret.
+  win.addEventListener('resize', close);
   field.addEventListener('scroll', place);
   pane?.addEventListener('scroll', place);
   return {
     measure,
     dispose() {
-      observer.disconnect();
+      win.removeEventListener('resize', close);
       field.removeEventListener('scroll', place);
       pane?.removeEventListener('scroll', place);
     }
@@ -192,7 +192,7 @@ export class TagSuggest {
       const parent = this.field.parentElement;
       if (!parent) return;
       this.list = parent.createDiv({ cls: 'tangrow-tag-suggest', attr: { id: this.id, role: 'listbox', 'aria-label': this.ui.t('Tag suggestions') } });
-      if (this.mode === 'inline') this.anchor = trackCaret(this.field, this.list);
+      if (this.mode === 'inline') this.anchor = trackCaret(this.field, this.list, () => this.hide());
       this.field.setAttribute('aria-controls', this.id);
       this.field.setAttribute('aria-expanded', 'true');
     }

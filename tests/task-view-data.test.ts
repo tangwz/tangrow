@@ -237,11 +237,8 @@ test('inline suggestions follow the caret in their own window across wrapping, s
     defaultView: {
       innerHeight: 800,
       getComputedStyle: () => ({ padding: '13px 44px 13px 13px', lineHeight: '22px' }),
-      ResizeObserver: class {
-        constructor(callback: () => void) { resize = callback; }
-        observe() {}
-        disconnect() { resize = undefined; }
-      }
+      addEventListener(type: string, listener: () => void) { if (type === 'resize') resize = listener; },
+      removeEventListener(type: string, listener: () => void) { if (type === 'resize' && resize === listener) resize = undefined; }
     },
     body: { appendChild(mirror: FakeElement) {
       assert.equal(mirror.style.width, `${field.clientWidth}px`);
@@ -264,7 +261,7 @@ test('inline suggestions follow the caret in their own window across wrapping, s
   field.value = '第一行\n周末 #生活/旧标签';
   field.selectionStart = field.value.indexOf('旧');
   field.dispatchEvent(new Event('input'));
-  const list = parent.children[0]!;
+  let list = parent.children[0]!;
   assert.equal(list.style.left, '75px');
   assert.equal(list.style.top, '66px');
   assert.equal(mirrors, 0);
@@ -281,9 +278,16 @@ test('inline suggestions follow the caret in their own window across wrapping, s
   parent.clientWidth = field.clientWidth = 180;
   caret.left = 155;
   caret.top += 22;
-  resize!();
+  field.dispatchEvent(new Event('click'));
   assert.equal(list.style.left, '36px', 'fit inside a narrow composer');
   assert.equal(list.style.top, '-58px');
+  // Resizing the window closes the list instead of tracking sizes; typing opens it again at the caret.
+  resize!();
+  assert.equal(suggest.open, false);
+  assert.equal(resize, undefined);
+  field.dispatchEvent(new Event('input'));
+  assert.equal(suggest.open, true);
+  list = parent.children[0]!;
 
   // An input event may reach the plugin before the browser scrolls a long paste into view.
   screenTop = 100;
