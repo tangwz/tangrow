@@ -76,6 +76,9 @@ export function contextResolver(plan: Pick<ContextPlan, 'sources' | 'targets'>, 
  * rewritten to full-path links, unknown wikilinks, embeds and relative Markdown links become their plain text,
  * and reference definitions (`[label]: target` at a line start) lose their brackets.
  * Validation would otherwise drop the whole note for one stray link (section 4 "结果校验").
+ * Nothing written here may load from elsewhere when the note renders: a model steered by a source note could put
+ * private context into an address. Remote image embeds become ordinary links (opened only on a click) and raw
+ * HTML tags are escaped so they show as text; external hyperlinks are kept.
  */
 export function keepContextLinks(markdown: string, resolve: (reference: string) => string | null): string {
   // Anchors are dropped: the model only saw note text, not stable heading or block ids.
@@ -88,6 +91,10 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
   });
   const inline = wiki.replace(/(!?)\[([^\]]*)\]\(\s*(?:<([^<>\r\n]+)>|([^)\s<>]+))(?:\s+"[^"]*")?\s*\)/gu, (match, embed: string, label: string, angled?: string, plain?: string) => {
     const target = (angled ?? plain ?? '').trim();
+    if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(target) && embed) {
+      // `![x](https://…)` would be fetched as soon as the note renders; `[x](https://…)` waits for a click.
+      return label.trim() ? match.slice(1) : `[${target.replace(/[[\]\\]/gu, '\\$&')}]${match.slice(3 + label.length)}`;
+    }
     if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(target)) return match;
     let decoded = target;
     try { decoded = decodeURIComponent(target); } catch { /* keep raw */ }
@@ -98,6 +105,8 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
   // What is left that validation would still read as a link destination (it reads generously): a `](` not
   // followed by an external address, and a line-start reference definition `[label]:` (footnotes `[^1]:` stay).
   return inline
+    // Raw HTML (`<img src>`, `<iframe>`, a `style` with `url()`…) could load remote content; `\<` shows it as text.
+    .replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$))/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`)
     .replace(/\]\((?!\s*<?(?:[a-z][a-z\d+.-]*:|\/\/|#))/giu, '] (')
     .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)\[(?!\^)((?:\\.|[^[\]\\\n]){1,999})\]:/gmu, '$1$2:');
 }

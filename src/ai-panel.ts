@@ -1,4 +1,4 @@
-import { MarkdownRenderer, Menu, Notice, Scope, type ItemView, type KeymapEventHandler } from 'obsidian';
+import { Menu, Notice, Scope, type ItemView, type KeymapEventHandler } from 'obsidian';
 import { CLAUDIAN_ID, WORKFLOWS, type Workflow } from './claudian';
 import { READ_ONLY_TASKS, remainingWorkflows } from './engine/actions';
 import { describeError } from './i18n';
@@ -14,7 +14,7 @@ import { matchesSearch, noteName as sessionNoteName, orderSessions, type ChatSes
 import type { ChatAnchor } from './chat-store';
 import { changeDetail, type ChatRun, type RunChangeLine, type RunChangeSet, type RunResult } from './chat-runs';
 import { commandAction, filterCommands, findCommand, suggestCommand, suggestedActions, TEXT_TASKS, type PanelCommand } from './ai-commands';
-import { renderChatTurn, turnElapsed } from './ai-chat-view';
+import { renderChatTurn, renderSafeReply, turnElapsed } from './ai-chat-view';
 import { estimateTokens } from './engine/context';
 import { ModelBar } from './ai-model-bar';
 import { CHAT_TOO_LONG, type ChatSource, type Evidence } from './engine/chat';
@@ -1750,9 +1750,8 @@ export class AiPanel {
     }
     const text = run.reply;
     if (text) {
-      body.addClass('markdown-rendered');
-      try { void MarkdownRenderer.render(this.host.app, text, body, this.host.snapshot(this.view.leaf).active?.path ?? '', this.view); }
-      catch { body.textContent = text; }
+      // The reply can be steered by note text the agent read; render the safe subset, never Obsidian's processors.
+      renderSafeReply(body, text);
       this.ui.button(footer, 'Copy', async () => { await navigator.clipboard.writeText(text); new Notice(this.t('Copied.')); }, { icon: 'copy' });
     } else body.textContent = this.t('The turn ended without a reply that could be read. Check the chat in Claudian.');
     this.ui.button(footer, 'Continue in Claudian', () => this.host.openAgent(), { icon: 'bot' });
