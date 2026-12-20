@@ -40,6 +40,8 @@ interface TestPlugin extends MockPlugin {
   aiProviderModel(id?: ProviderPresetId, tier?: 'fast' | 'strong'): string;
   testAiConnection(signal?: AbortSignal): Promise<{ models: string[]; ms: number }>;
   localAgents: boolean;
+  agentKit: unknown;
+  localAgentIds: readonly string[];
   agentHostFactory: () => import('../src/engine/providers/agents').AgentHost | null;
   aiAgent(): string | null;
   aiTierModel(tier: 'fast' | 'strong'): string;
@@ -1027,11 +1029,19 @@ test('test connection checks both tiers without note content and works while AI 
   await assert.rejects(plugin.testAiConnection(), /expected format/);
 });
 
-test('local agents stay off outside the desktop owner build, and a saved agent falls back to the API key service', async () => {
+test('every desktop build offers local agents, not only the owner build', async () => {
   const { plugin } = await loaded();
-  assert.equal(plugin.localAgents, false);
+  assert.equal(plugin.localAgents, true);
+  assert.ok(plugin.agentKit);
+  assert.ok(plugin.localAgentIds.includes('claude-code'));
+});
+
+test('local agents stay off on mobile, and a saved agent falls back to the API key service', async () => {
+  const { plugin } = await loaded();
+  // What the plugin sets on the mobile app, where it cannot start a CLI.
+  plugin.localAgents = false;
   await assert.rejects(plugin.updateAiSettings({ aiConnection: 'claude-code' }), /not available/);
-  // data.json written by an owner build keeps its choice, but this build ignores it.
+  // data.json synced from a desktop keeps its choice, but the mobile app ignores it.
   for (const aiConnection of ['workbuddy', 'doubao-cli'] as const) {
     await assert.rejects(plugin.updateAiSettings({ aiConnection }), /not available/);
     plugin.settings = readSettings({ ...plugin.settings, aiConnection });

@@ -1387,6 +1387,8 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-conn-state { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--text-faint); font-size: var(--font-ui-smaller); }
 .tangrow-ai-conn-dot { inline-size: 6px; block-size: 6px; border-radius: 50%; background: var(--text-faint); }
 .tangrow-ai-conn-state[data-state="ready"] .tangrow-ai-conn-dot { background: var(--color-green); }
+.tangrow-ai-conn-state[data-state="failed"] { color: var(--text-error); }
+.tangrow-ai-conn-state[data-state="failed"] .tangrow-ai-conn-dot { background: var(--text-error); }
 .tangrow-ai-conn-state[data-state="sign-in"] .tangrow-ai-conn-dot,
 .tangrow-ai-conn-state[data-state="update"] .tangrow-ai-conn-dot { background: var(--color-orange); }
 .tangrow-settings .tangrow-ai-connections { display: flex; flex-direction: column; gap: var(--size-4-2); min-inline-size: 0; }

@@ -20,10 +20,9 @@ export function settingRows(plugin: TangrowPlugin, section: SectionId): SettingR
     if (!item) throw new Error(`Unknown setting in ${section}: ${id}`);
     return item;
   };
-  const mark = (element: HTMLElement, id: string) => {
-    element.dataset.settingId = id;
-    element.tabIndex = -1;
-  };
+  // Not focusable until search lands on it (focusSetting): a focusable block makes a tap on a button inside it focus
+  // the block, and iOS then scrolls the block's top into view (#122).
+  const mark = (element: HTMLElement, id: string) => { element.dataset.settingId = id; };
   return {
     row(container, id) {
       const item = itemFor(id);

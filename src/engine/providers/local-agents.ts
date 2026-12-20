@@ -1,5 +1,4 @@
-// The owner-build bundle of local agent support (docs/AI-ENGINE.md 16.2, 16.6). main.ts references this module only
-// behind a direct __TANGROW_OWNER_BUILD__ check, so release builds drop it with its strings and process code.
+// Local agent support (docs/AI-ENGINE.md 16.2, 16.6), included in every build and used on the desktop app only.
 import translations from '../../locales/local-agents.zh-CN.json';
 import { AGENT_IDS, type AgentConfig, type AgentId } from './agent-ids';
 import { AGENT_PRESETS, ClaudeCodeProvider, CodexProvider, DoubaoCliProvider, WorkBuddyProvider, detectAgent, type AgentHost, type AgentPreset, type LocalAgentStatus } from './agents';
