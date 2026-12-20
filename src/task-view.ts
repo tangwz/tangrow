@@ -44,6 +44,15 @@ export class TangrowTasks extends ItemView {
   private readonly lastKnown = new Map<string, TaskItem>();
   private placements = new Map<string, Placement>();
   private readonly writes = new Map<string, Promise<void>>();
+  /**
+   * Per row, the states (status and label) this view's own writes moved its task through, the version the last one
+   * left, and the write count when it finished. Only these advance an edit issued from an older row: a different
+   * task read at the same line never does.
+   */
+  private readonly written = new Map<string, { states: Set<string>; item: TaskItem; at: number }>();
+  /** The write count when each row object was first rendered, so a row read after a write is taken as it is. */
+  private readonly seen = new WeakMap<TaskItem, number>();
+  private writeCount = 0;
   /** Bumped on every list change, so a write that finishes later never restores a row into another list. */
   private generation = 0;
   private focusKey: string | null = null;
@@ -138,8 +147,10 @@ export class TangrowTasks extends ItemView {
   /** Stable rows: a note being read again keeps showing its last known text instead of flickering. */
   private items(data: TaskViewData): TaskItem[] {
     return data.items.map((item) => {
-      if (!item.pending) { this.lastKnown.set(item.key, item); return item; }
-      return this.lastKnown.get(item.key) ?? item;
+      const row = item.pending ? this.lastKnown.get(item.key) ?? item : item;
+      if (!item.pending) this.lastKnown.set(item.key, item);
+      if (!this.seen.has(row)) this.seen.set(row, this.writeCount);
+      return row;
     });
   }
 
@@ -517,9 +528,13 @@ export class TangrowTasks extends ItemView {
   private async writeNow(shown: TaskItem, edit: TaskEdit): Promise<void> {
     if (!this.mounted) return;
     if (!this.canWrite()) { this.host.requireAccess(); return; }
-    // Controls kept on screen while an input has focus still hold the row as first rendered; verify against the
-    // version this view last wrote or read instead, so consecutive edits in one detail panel each pass the check.
-    const item = this.lastKnown.get(shown.key) ?? shown;
+    // Controls kept on screen while an input has focus, and edits queued behind another, still hold the row as
+    // rendered before the last write; verify against the version this view's own writes left from it, so consecutive
+    // edits each pass the check. A version merely read at the same line may be another task moved there, so it never
+    // stands in: the edit then checks the shown task and is refused if that task changed or moved.
+    const lineage = this.written.get(shown.key);
+    const advance = lineage && (this.seen.get(shown) ?? 0) < lineage.at && lineage.states.has(taskState(shown));
+    const item = advance ? lineage.item : shown;
     if (item.pending) return;
     const generation = this.generation;
     const placement = this.placements.get(item.key) ?? this.touched.get(item.key);
@@ -528,10 +543,15 @@ export class TangrowTasks extends ItemView {
     try {
       const result = await this.host.editTask(item.path, { line: item.line, status: item.status, label: item.label }, edit);
       const updated: TaskItem = { ...item, status: result.status, label: result.label, display: parseTaskDisplay(result.label) };
+      const states = item === lineage?.item ? lineage.states : new Set([taskState(item)]);
+      states.add(taskState(updated));
+      this.written.set(item.key, { states, item: updated, at: ++this.writeCount });
       this.lastKnown.set(item.key, updated);
       if (placement && generation === this.generation) this.touched.set(item.key, { ...placement, item: updated });
       if (edit.kind === 'status' && edit.done && updated.display.recurrence) new Notice(this.t('Done. Add the next occurrence in the note.'));
     } catch (error) {
+      // The task this lineage followed is no longer where it was; later edits start from what is shown again.
+      if (this.written.get(item.key)?.item === item) this.written.delete(item.key);
       new Notice(describeError(this.host.settings.language, error));
     }
     this.render();
@@ -577,6 +597,11 @@ export class TangrowTasks extends ItemView {
       if (laterTag) void this.write(item, { kind: 'tag', tag: laterTag, present: !isLater(item, laterTag) });
     }
   }
+}
+
+/** What a write guard checks on a task line, besides its position. */
+function taskState(item: Pick<TaskItem, 'status' | 'label'>): string {
+  return `${item.status}\u0000${item.label}`;
 }
 
 /** How a detail control is recognised across a re-render: its accessible label, else its text. */
