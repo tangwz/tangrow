@@ -52,6 +52,8 @@ export class QuickAddModal extends Modal {
   private pendingSave?: Promise<void>;
   private suggesting?: AbortController;
   private original: string | null = null;
+  /** The type and destination options before the pending suggestion, restored by Undo. */
+  private originalOptions: { kind: QuickKind; due: string; projectFolder: string } = { kind: 'capture', due: '', projectFolder: '' };
   private reason = '';
   private includeSource = true;
   private markCaptureProcessed = false;
@@ -315,7 +317,7 @@ export class QuickAddModal extends Modal {
           this.text = this.original ?? this.text;
           this.original = null;
           this.reason = '';
-          this.kind = 'capture';
+          ({ kind: this.kind, due: this.due, projectFolder: this.projectFolder } = this.originalOptions);
           this.render();
         }, { cls: 'tangrow-text-button' });
       }
@@ -343,6 +345,7 @@ export class QuickAddModal extends Modal {
       if (!result || controller.signal.aborted || this.saving || !this.editable() || this.text !== source || this.editor?.value !== source) return;
       this.suggesting = undefined;
       this.original = source;
+      this.originalOptions = { kind: this.kind, due: this.due, projectFolder: this.projectFolder };
       this.reason = result.reason || this.ui.t('Suggestion ready. Review it before saving.');
       this.kind = result.kind;
       if (result.kind === 'task') { this.text = result.title || source; this.due = result.due ?? ''; }
@@ -383,7 +386,7 @@ export class QuickAddModal extends Modal {
       this.noteSubmission = { text: this.text, receipt: { id: crypto.randomUUID(), path: null } };
     }
     const recovery = this.syncRecovery();
-    this.contentEl.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button, textarea').forEach((control) => { control.disabled = true; });
+    this.contentEl.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement | HTMLInputElement | HTMLSelectElement>('button, textarea, input, select').forEach((control) => { control.disabled = true; });
     if (this.projectTypeInput) this.projectTypeInput.disabled = true;
     try {
       if (receipt) {
@@ -391,9 +394,11 @@ export class QuickAddModal extends Modal {
         await this.host.capture(this.text, receipt);
       } else if (this.kind === 'task') {
         // Remove each saved line so a failure part-way leaves only the unsaved tasks.
+        // Every line of one submission gets the date and destination chosen when Save was pressed.
+        const options = { due: this.due || undefined, target: this.target };
         for (const line of lines) {
           if (this.unloading) return;
-          await this.host.addTask(line, { due: this.due || undefined, target: this.target });
+          await this.host.addTask(line, options);
           this.text = this.text.split(/\r?\n/).filter((entry, index, all) => entry.trim() !== line || all.findIndex((other) => other.trim() === line) !== index).join('\n');
           if (this.editor) this.editor.value = this.text;
           await this.syncRecovery();

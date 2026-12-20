@@ -84,6 +84,21 @@ test('project and area lists keep detail rules and add served projects after the
   assert.deepEqual(groupAreaTasks(area, tasks, [project]).map((group) => [group.id, group.items.length]), [['area:30-Area/Health', 1], ['project:20-Project/Fog', 2]]);
 });
 
+test('an area list shows each task once, matching its count, so every row has its own key', () => {
+  const second = { path: '20-Project/Atlas', name: 'Atlas' };
+  const both = item('Plan route', { areas: [area], projects: [project] });
+  const twoProjects = item('Shared step', { projects: [project, second] });
+  const served = item('Pack', { projects: [project] });
+  const groups = groupAreaTasks(area, [both, twoProjects, served], [project, second]);
+  // Own tasks stay under the area; a task of two serving projects goes under the first by name.
+  assert.deepEqual(groups.map((group) => [group.id, group.items.map((entry) => entry.label)]),
+    [['area:30-Area/Health', ['Plan route']], ['project:20-Project/Atlas', ['Shared step']], ['project:20-Project/Fog', ['Pack']]]);
+  const keys = groups.flatMap((group) => group.items.map((entry) => entry.key));
+  assert.equal(new Set(keys).size, keys.length);
+  const counts = taskNavCounts([both, twoProjects, served], [{ ...area, projects: [project, second] }], today, '以后');
+  assert.equal(counts.get(`area:${area.path}`), keys.length);
+});
+
 test('tag facets aggregate one level at a time and never count the later tag itself', () => {
   const tasks = [item('A #写作/初稿 #写作/选题/AI'), item('B #写作'), item('C #读书'), item('D #以后')];
   assert.deepEqual(taskTagFacets(tasks, null, '以后').map((facet) => [facet.tag, facet.count, facet.hasChildren]), [['写作', 2, true], ['读书', 1, false]]);

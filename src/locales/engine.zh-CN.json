@@ -248,5 +248,6 @@
   "Also writes: {names}": "会同时写入：{names}",
   "Checking it also writes: {names}": "勾选它会同时写入：{names}",
   "Unchecking it also unchecks {names}, which need it.": "取消勾选会同时取消 {names}，它们依赖这一项。",
-  "Writes {count} items": "将写入 {count} 项"
+  "Writes {count} items": "将写入 {count} 项",
+  "Fix this change, or choose Done to keep its saved content.": "请修改这一项，或点「完成」保留已保存的内容。"
 }

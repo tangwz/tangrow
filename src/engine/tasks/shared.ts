@@ -76,8 +76,52 @@ export function contextResolver(plan: Pick<ContextPlan, 'sources' | 'targets'>, 
  * rewritten to full-path links, unknown wikilinks, embeds and relative Markdown links become their plain text,
  * and reference definitions (`[label]: target` at a line start) lose their brackets.
  * Validation would otherwise drop the whole note for one stray link (section 4 "结果校验").
+ * Nothing written here may load from elsewhere when the note renders: a model steered by a source note could put
+ * private context into an address. Remote image embeds become ordinary links (opened only on a click), any other
+ * image embed and raw HTML show as text outside fenced code; external hyperlinks are kept.
  */
+/** What a line may start with before its block: spaces, quote markers, list markers, task boxes, footnote labels. */
+const BLOCK_PREFIX = String.raw`(?:[^\S\n]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[^\S\n]|$)(?:[^\S\n]+\[[^\]\n]\](?=[^\S\n]|$))?|\[\^[^\]\n]+\]:))*[^\S\n]*`;
+
+/**
+ * Generated text that cannot load anything when the note renders: raw HTML starters (`<img`, `</div`, `<!--`, `<?`)
+ * show as text, and an image embed (`![…](…)`, also with a reference) shows as a plain link. Code is treated like
+ * the rest, so HTML in a code sample shows a backslash: where a code block or span really ends depends on list and
+ * quote containers, and any guess a model could steer would let HTML load or script run.
+ */
+function inert(text: string): string {
+  return text
+    // Dataview runs code starting with `$=` as JavaScript, in inline code and code blocks alike and after trimming any
+    // Unicode space; splitting every `$=` stops that wherever the model put it.
+    .replace(/\$=/gu, '$ =')
+    // A Dataview query (`= …`, on by default) renders its result as Markdown, so it could build an image address. A
+    // zero-width space, which trimming keeps, stops code starting with `=`: after backticks, or as the first visible
+    // character of any line, for code blocks. A `===` heading underline becomes text too; models write `#` headings.
+    .replace(/(`+\s*)=/gu, '$1\u200b=')
+    .replace(new RegExp(`^(${BLOCK_PREFIX})=`, 'gmu'), '$1\u200b=')
+    .replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$)|\/[a-z]|[!?])/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`)
+    .replace(/(\\*)!\[/gu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\![`);
+}
+
+/**
+ * Fence languages Obsidian only highlights or typesets; a plugin may run any other name as code. Mermaid is left
+ * out: its image nodes fetch remote addresses as the diagram renders.
+ */
+const DISPLAY_LANGUAGES = new Set(('text txt plain plaintext markdown md bash sh shell zsh fish console powershell ps1 bat cmd '
+  + 'js javascript jsx ts typescript tsx json jsonc json5 yaml yml toml ini xml html svg css scss sass less sql python py '
+  + 'ruby rb go golang rust rs java kotlin kt swift c cpp c++ h hpp cs csharp php r lua perl dart scala haskell hs '
+  + 'elixir erlang clojure lisp scheme ocaml fsharp vb objectivec objc matlab julia latex tex diff patch dockerfile '
+  + 'docker makefile make nginx graphql proto protobuf csv log regex vim math').split(' '));
+
+/** An opening fence's info string, with `text` put in front of a language a plugin could run (`dataviewjs`…). */
+function inertInfo(info: string): string {
+  const language = /^\s*([^\s{]+)/u.exec(info)?.[1];
+  return language && !DISPLAY_LANGUAGES.has(language.toLowerCase()) ? `text ${info.trimStart()}` : info;
+}
+
 export function keepContextLinks(markdown: string, resolve: (reference: string) => string | null): string {
+  // Markdown also ends a line at a bare `\r`; the line-based checks below see only `\n`.
+  markdown = markdown.replace(/\r\n?/gu, '\n');
   // Anchors are dropped: the model only saw note text, not stable heading or block ids.
   const wiki = markdown.replace(/(!?)\[\[([^\]|#^]*)(?:[#^][^\]|]*)?(?:\|([^\]]*))?\]\]/gu, (_match, embed: string, target: string, alias: string | undefined) => {
     const path = embed ? null : resolve(target);
@@ -86,8 +130,12 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
     // Without an alias the link shows the note's title, not the path (and `.md`) the model may have written.
     return noteLink(path, alias?.trim() || undefined);
   });
-  const inline = wiki.replace(/(!?)\[([^\]]*)\]\(\s*(?:<([^<>\r\n]+)>|([^)\s<>]+))(?:\s+"[^"]*")?\s*\)/gu, (match, embed: string, label: string, angled?: string, plain?: string) => {
+  const inline = wiki.replace(/(!?)\[([^\]]*)\]\(\s*(?:<([^<>\r\n]+)>|([^)\s<>]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/gu, (match, embed: string, label: string, angled?: string, plain?: string) => {
     const target = (angled ?? plain ?? '').trim();
+    if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(target) && embed) {
+      // `![x](https://…)` would be fetched as soon as the note renders; `[x](https://…)` waits for a click.
+      return label.trim() ? match.slice(1) : `[${target.replace(/[[\]\\]/gu, '\\$&')}]${match.slice(3 + label.length)}`;
+    }
     if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(target)) return match;
     let decoded = target;
     try { decoded = decodeURIComponent(target); } catch { /* keep raw */ }
@@ -97,7 +145,11 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
   });
   // What is left that validation would still read as a link destination (it reads generously): a `](` not
   // followed by an external address, and a line-start reference definition `[label]:` (footnotes `[^1]:` stay).
-  return inline
+  return inert(inline)
+    // Anything that may open a fence, after whatever a line starts with (a quote, list item, task box, footnote…): a
+    // plugin must not run its language. A run of backticks with more backticks after it is inline code, not a fence.
+    .replace(/(`{3,})([^`\n]*)$|(~{3,})([^\n]*)$/gmu, (_match, ticks?: string, tickInfo?: string, tildes?: string, tildeInfo?: string) =>
+      ticks !== undefined ? ticks + inertInfo(tickInfo!) : tildes! + inertInfo(tildeInfo!))
     .replace(/\]\((?!\s*<?(?:[a-z][a-z\d+.-]*:|\/\/|#))/giu, '] (')
     .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)\[(?!\^)((?:\\.|[^[\]\\\n]){1,999})\]:/gmu, '$1$2:');
 }

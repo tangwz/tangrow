@@ -184,6 +184,17 @@ export class TangrowEngineReview extends ItemView {
   private rendered = '';
   /** Saves what the open edit fields hold; set while a change is being edited. */
   private flushEdit?: () => void;
+  /** Edit saves still settling; applying waits for them. They never reject. */
+  private readonly pendingSaves = new Set<Promise<void>>();
+  /**
+   * Per proposal and change, the fields whose last save was rejected (such as an invalid title). Kept after the editor
+   * closes or another proposal opens: applying that change waits until the field saves, so the model's original
+   * content is never written instead.
+   */
+  private readonly editFailures = new Map<string, Map<string, unknown>>();
+  private editNotice?: Notice;
+  /** A change "Apply checked" reopened because its edit was rejected: Done there keeps the saved content instead. */
+  private reopened?: string;
   private unsubscribe?: () => void;
   private root?: HTMLElement;
 
@@ -200,6 +211,9 @@ export class TangrowEngineReview extends ItemView {
   async setState(state: unknown, result: ViewStateResult): Promise<void> {
     const proposal = (state as { proposal?: unknown } | null)?.proposal;
     if (typeof proposal === 'string' && proposal !== this.proposalId) {
+      // Another proposal opened programmatically removes a focused field without blur or change events: keep what was typed.
+      this.flushEdit?.();
+      this.flushEdit = undefined;
       this.proposalId = proposal;
       this.setOutcome(null);
       this.editing = null;
@@ -570,7 +584,20 @@ export class TangrowEngineReview extends ItemView {
     const fields: Array<() => void> = [];
     this.flushEdit = () => fields.forEach((flush) => flush());
     const save = (patch: { title?: string; body?: string; text?: string }): void => {
-      void this.host.engine.edit(stored.proposal.id, change.id, patch).catch((error) => new Notice(describeError(this.host.settings.language, error)));
+      const field = Object.keys(patch).join();
+      const pending = this.host.engine.edit(stored.proposal.id, change.id, patch).then(
+        () => {
+          const failures = this.editFailures.get(failureKey(stored.proposal.id, change.id));
+          failures?.delete(field);
+          if (failures?.size === 0) this.editFailures.delete(failureKey(stored.proposal.id, change.id));
+        },
+        (error: unknown) => {
+          const failures = this.editFailures.get(failureKey(stored.proposal.id, change.id)) ?? new Map<string, unknown>();
+          this.editFailures.set(failureKey(stored.proposal.id, change.id), failures.set(field, error));
+          this.showEditError(error);
+        });
+      this.pendingSaves.add(pending);
+      void pending.finally(() => this.pendingSaves.delete(pending));
     };
     if (change.kind === 'create-note') {
       const dependents = stored.proposal.changes.some((other) => other.id !== change.id && (other.requires ?? []).includes(change.id));
@@ -594,12 +621,22 @@ export class TangrowEngineReview extends ItemView {
     setTimeout(() => form.querySelector<HTMLElement>('input:not([disabled]), textarea')?.focus(), 0);
   }
 
+  private showEditError(error: unknown): void {
+    // One notice per failure: a rejected save followed by "Apply checked" replaces it rather than stacking a copy.
+    this.editNotice?.hide();
+    this.editNotice = new Notice(describeError(this.host.settings.language, error));
+  }
+
   private startEdit(id: string): void {
     this.editing = id;
     this.render();
   }
 
   private finishEdit(id: string): void {
+    // The rejection was shown and the change reopened; leaving it now gives up the rejected input. Fields still
+    // changed save as the editor closes below and record a new rejection if they fail again.
+    if (this.proposalId !== null && this.reopened === failureKey(this.proposalId, id)) this.editFailures.delete(this.reopened);
+    this.reopened = undefined;
     this.flushEdit = undefined;
     (this.contentEl.ownerDocument?.activeElement as HTMLElement | null)?.blur?.();
     this.editing = null;
@@ -630,7 +667,18 @@ export class TangrowEngineReview extends ItemView {
     const selected = this.selection(stored, items);
     if (!selected.size) return;
     // Edits are saved when a field is left; let that save land before the content is fixed.
+    await Promise.all([...this.pendingSaves]);
     await this.host.engine.whenIdle();
+    // A rejected edit (such as an invalid title) must not let the model's original content be written instead.
+    // The change opens in the editor again, even after Done, so the field can be fixed.
+    const failed = [...selected].find((id) => this.editFailures.has(failureKey(stored.proposal.id, id)));
+    if (failed !== undefined) {
+      this.showEditError(this.editFailures.get(failureKey(stored.proposal.id, failed))!.values().next().value);
+      new Notice(this.ui.t('Fix this change, or choose Done to keep its saved content.'));
+      this.reopened = failureKey(stored.proposal.id, failed);
+      if (this.editing !== failed) this.startEdit(failed);
+      return;
+    }
     const result = await this.host.engine.apply(stored.proposal.id, selected);
     this.editing = null;
     this.setOutcome({ kind: 'applied', changeSetId: result.changeSetId, summary: result.summary });
@@ -731,4 +779,8 @@ export class TangrowEngineReview extends ItemView {
       this.leaf.detach();
     }
   }
+}
+
+function failureKey(proposal: string, change: string): string {
+  return `${proposal}\u0000${change}`;
 }

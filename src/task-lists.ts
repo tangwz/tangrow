@@ -139,12 +139,18 @@ export function groupProjectTasks(items: readonly TaskItem[]): TaskGroup[] {
   return [...groups.values()];
 }
 
-/** An area's own tasks first, then the tasks of each project that serves it. Area details are unchanged. */
+/**
+ * An area's own tasks first, then the tasks of each project that serves it. Area details are unchanged. Each task
+ * appears once, as the area's count counts it: under the area itself if it is the area's own task, else under the
+ * first serving project by name; its other owners show as markers on the row.
+ */
 export function groupAreaTasks(area: TaskOwner, items: readonly TaskItem[], projects: readonly TaskOwner[]): TaskGroup[] {
   const own = items.filter((item) => item.areas.some((entry) => entry.path === area.path));
   const groups: TaskGroup[] = own.length ? [{ id: `area:${area.path}`, title: { name: area.name }, items: [...own].sort(compareWork) }] : [];
+  const placed = new Set(own.map((item) => item.key));
   for (const project of [...projects].sort(byName)) {
-    const tasks = items.filter((item) => item.projects.some((entry) => entry.path === project.path));
+    const tasks = items.filter((item) => !placed.has(item.key) && item.projects.some((entry) => entry.path === project.path));
+    for (const item of tasks) placed.add(item.key);
     if (tasks.length) groups.push({ id: `project:${project.path}`, title: { name: project.name }, items: [...tasks].sort(compareWork) });
   }
   return groups;

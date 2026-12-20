@@ -1044,6 +1044,8 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-output-body > :last-child { margin-bottom: 0; }
 .tangrow-ai-output-body :is(h1, h2, h3, h4) { font-size: 12px; margin: 12px 0 4px; }
 .tangrow-ai-output-body :is(ul, ol) { padding-inline-start: 18px; }
+.tangrow-ai-output-body > p { white-space: pre-wrap; }
+.tangrow-ai-output-body pre { max-width: 100%; overflow-x: auto; padding: 6px 8px; border-radius: var(--radius-s); background: var(--code-background); font-size: var(--font-ui-smaller); }
 .tangrow-ai-output-actions { display: flex; flex-wrap: wrap; gap: 5px; padding: 9px; border-top: 1px solid var(--tangrow-line); background: var(--background-primary); }
 .tangrow-ai-output-actions > .tangrow-button { min-height: 28px; padding: 5px 8px; font-size: 10px; gap: 5px; }
 .tangrow-ai-output-actions .tangrow-icon svg { width: 13px; height: 13px; }
