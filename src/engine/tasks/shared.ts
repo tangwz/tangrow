@@ -106,7 +106,10 @@ export function keepContextLinks(markdown: string, resolve: (reference: string) 
   // followed by an external address, and a line-start reference definition `[label]:` (footnotes `[^1]:` stay).
   return inline
     // Raw HTML (`<img src>`, `<iframe>`, a `style` with `url()`…) could load remote content; `\<` shows it as text.
-    .replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$))/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`)
+    // Code is shown as written and never loads anything, so fenced blocks and inline code are left alone.
+    .split(/((?:^|\n)[ \t]*(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)|$)|(`+)[^`]*?[^`]\3(?!`)|``)/u)
+    .map((part, index) => index % 4 === 0 ? part.replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$))/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`) : index % 4 === 1 ? part : '')
+    .join('')
     .replace(/\]\((?!\s*<?(?:[a-z][a-z\d+.-]*:|\/\/|#))/giu, '] (')
     .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)\[(?!\^)((?:\\.|[^[\]\\\n]){1,999})\]:/gmu, '$1$2:');
 }

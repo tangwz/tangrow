@@ -614,6 +614,33 @@ test('model-written remote images and HTML cannot load anything when the note re
   assert.deepEqual(linkPaths(cleaned), []);
 });
 
+test('HTML written as code keeps its text: only tags outside code are escaped', () => {
+  const source = [
+    'Use `<div>` and ``a `<b>` b`` inline, then <i>x</i>.',
+    '```html',
+    '<img src="a.png">',
+    '```',
+    '  ~~~',
+    '<p>tilde</p>',
+    '  ~~~',
+    'After <span>y</span> and an unclosed `<em> tick.',
+    '```',
+    '<tail> stays in an unclosed fence'
+  ].join('\n');
+  assert.equal(keepContextLinks(source, () => null), [
+    'Use `<div>` and ``a `<b>` b`` inline, then \\<i>x</i>.',
+    '```html',
+    '<img src="a.png">',
+    '```',
+    '  ~~~',
+    '<p>tilde</p>',
+    '  ~~~',
+    'After \\<span>y</span> and an unclosed `\\<em> tick.',
+    '```',
+    '<tail> stays in an unclosed fence'
+  ].join('\n'));
+});
+
 test('reference-style definitions and stray link syntax never reach validation as links', async () => {
   const cleaned = keepContextLinks('Intro.\n[注]: 补充说明\n> - [Ref]: ../elsewhere.md "t"\n[a](b c) and [x](https://example.com)\n[^1]: Footnote.', () => null);
   assert.equal(cleaned, 'Intro.\n注: 补充说明\n> - Ref: ../elsewhere.md "t"\n[a] (b c) and [x](https://example.com)\n[^1]: Footnote.');
