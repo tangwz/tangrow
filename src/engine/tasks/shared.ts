@@ -91,6 +91,11 @@ function inert(text: string): string {
     // Dataview runs code starting with `$=` as JavaScript, in inline code and code blocks alike and after trimming any
     // Unicode space; splitting every `$=` stops that wherever the model put it.
     .replace(/\$=/gu, '$ =')
+    // A Dataview query (`= …`, on by default) renders its result as Markdown, so it could build an image address. A
+    // zero-width space, which trimming keeps, stops code starting with `=`: after backticks, or at a line start for
+    // code blocks. An all-`=` line (a heading underline) is left alone.
+    .replace(/(`+\s*)=/gu, '$1\u200b=')
+    .replace(/^((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)=(?!=*[ \t]*$)/gmu, '$1\u200b=')
     .replace(/(\\*)<(?=[a-z][a-z\d-]*(?:[\s/>]|$)|\/[a-z]|[!?])/giu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\<`)
     .replace(/(\\*)!\[/gu, (match, slashes: string) => slashes.length % 2 ? match : `${slashes}\\![`);
 }
