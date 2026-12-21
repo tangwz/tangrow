@@ -55,6 +55,17 @@ const UNSAFE_TITLE = /[\\/:*?"<>|#^[\]]/u;
 
 function editKey(proposal: string, change: string): string { return `${proposal}\u0000${change}`; }
 
+function noteTitle(path: string): string { return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, ''); }
+
+/** Replaces a first-line `# old` heading with `# next`; any other first line is the user's and is left alone. */
+function retitled(body: string, old: string, next: string): string {
+  const end = body.indexOf('\n');
+  const first = end < 0 ? body : body.slice(0, end);
+  // A title made unique on disk ("Idea (2)") keeps the heading the task wrote ("Idea").
+  const heading = first.trimEnd();
+  return heading === `# ${old}` || heading === `# ${old.replace(/ \(\d+\)$/u, '')}` ? `# ${next}${end < 0 ? '' : body.slice(end)}` : body;
+}
+
 export class EngineRuntime {
   private runs: EngineRuns = emptyRuns();
   private queue: Promise<unknown> = Promise.resolve();
@@ -82,8 +93,11 @@ export class EngineRuntime {
    * in (docs/AI-WORKSPACE.md 4.5). In memory only; unset until the user changes a box, so the risk defaults apply.
    */
   private readonly checked = new Map<string, Set<string>>();
-  /** Per proposal and change, the fields whose last edit was turned down, by error. In memory only, like the checks. */
-  private readonly rejectedEdits = new Map<string, Map<string, unknown>>();
+  /**
+   * Per proposal and change, the fields whose last edit was turned down, by error, and whether applying has since been
+   * refused because of them (the user was told to fix the change or keep its saved content). In memory only, like the checks.
+   */
+  private readonly rejectedEdits = new Map<string, { fields: Map<string, unknown>; refused: boolean }>();
   checkedItems(proposalId: string): ReadonlySet<string> | undefined { return this.checked.get(proposalId); }
   check(proposalId: string, selected: ReadonlySet<string>): void {
     this.checked.set(proposalId, new Set(selected));
@@ -118,12 +132,29 @@ export class EngineRuntime {
    * to keep the saved content, applying refuses rather than writing the model's original content instead.
    */
   editRejection(proposalId: string, changeId: string): unknown {
-    return this.rejectedEdits.get(editKey(proposalId, changeId))?.values().next().value;
+    return this.rejectedEdits.get(editKey(proposalId, changeId))?.fields.values().next().value;
   }
 
-  /** The user chose to keep the saved content of a change whose edit was turned down: it can be applied again. */
-  keepSaved(proposalId: string, changeId: string): void {
-    if (this.rejectedEdits.delete(editKey(proposalId, changeId))) this.changed();
+  /**
+   * The selected changes that still have a rejected edit, which stop an apply. They are marked as refused: from now
+   * on the review's Done may keep their saved content, wherever the apply was tried (#144).
+   */
+  refusedEdits(proposalId: string, selected: Iterable<string>): string[] {
+    const refused = [...selected].filter((id) => this.rejectedEdits.has(editKey(proposalId, id)));
+    for (const id of refused) this.rejectedEdits.get(editKey(proposalId, id))!.refused = true;
+    return refused;
+  }
+
+  /**
+   * The user chose Done for a change whose rejected edit already stopped an apply: its saved content can be applied.
+   * A rejection that has not stopped an apply yet is kept, so Done right after a typo does not slip the original through.
+   */
+  keepSaved(proposalId: string, changeId: string): boolean {
+    const key = editKey(proposalId, changeId);
+    if (!this.rejectedEdits.get(key)?.refused) return false;
+    this.rejectedEdits.delete(key);
+    this.changed();
+    return true;
   }
 
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
@@ -450,7 +481,7 @@ export class EngineRuntime {
       const stored = this.runs.proposals[index];
       if (!stored) throw new Error('This proposal is no longer available.');
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
-      if ([...selected].some((id) => this.rejectedEdits.has(editKey(proposalId, id)))) {
+      if (this.refusedEdits(proposalId, selected).length) {
         throw new Error('A checked change has an edit that was not saved. Open the review to fix it, or choose Done there to keep its saved content.');
       }
       if (stored.proposal.source === 'external') {
@@ -634,6 +665,8 @@ export class EngineRuntime {
       if (change.kind === 'create-note' && stored.proposal.taskId !== 'wiki-compile') {
         const target = patch.title !== undefined ? this.renamedTarget(stored, change.id, change.target, patch.title) : change.target;
         if (patch.body !== undefined) change.body = patch.body;
+        // A heading the task wrote from the old title follows the new one; a heading the user changed stays (#146).
+        else if (target !== change.target) change.body = retitled(change.body, noteTitle(change.target), noteTitle(target));
         change.target = target;
       } else if ((change.kind === 'append-section' || change.kind === 'add-task') && patch.text !== undefined) {
         const text = change.kind === 'add-task' ? patch.text.replace(/\s+/gu, ' ').trim() : patch.text;
@@ -646,11 +679,12 @@ export class EngineRuntime {
       if (!stored.edited?.includes(changeId)) stored.edited = [...stored.edited ?? [], changeId];
     } catch (error) {
       // The input was not taken: remembered until the field saves or the user keeps the saved content.
-      this.rejectedEdits.set(key, (this.rejectedEdits.get(key) ?? new Map<string, unknown>()).set(field, error));
+      // A new rejection has not stopped an apply yet, so Done does not give it up until one does.
+      this.rejectedEdits.set(key, { fields: (this.rejectedEdits.get(key)?.fields ?? new Map<string, unknown>()).set(field, error), refused: false });
       this.changed();
       return Promise.reject(error);
     }
-    const fields = this.rejectedEdits.get(key);
+    const fields = this.rejectedEdits.get(key)?.fields;
     fields?.delete(field);
     if (fields?.size === 0) this.rejectedEdits.delete(key);
     this.changed();
