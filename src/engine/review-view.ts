@@ -607,6 +607,10 @@ export class TangrowEngineReview extends ItemView {
         change.body = saved.body;
         change.target = saved.target;
       }
+      // Text handed over once is not typed again: flushing the editor later must not put it back over a newer edit
+      // made in another window (#152).
+      if (patch.body !== undefined && change.kind === 'create-note') change.body = patch.body;
+      if (patch.text !== undefined && (change.kind === 'append-section' || change.kind === 'add-task')) change.text = patch.text;
       this.pendingSaves.add(pending);
       void pending.finally(() => this.pendingSaves.delete(pending));
     };
@@ -687,6 +691,8 @@ export class TangrowEngineReview extends ItemView {
   private async apply(drawn: StoredProposal): Promise<void> {
     if (!this.host.requireAccess()) return;
     (this.contentEl.ownerDocument?.activeElement as HTMLElement | null)?.blur?.();
+    // What the user confirmed is what the page showed at the click: it may be redrawn while a save is awaited (#151).
+    const shown = this.shown;
     // Edits are saved when a field is left; let that save land before the content is fixed.
     await Promise.all([...this.pendingSaves]);
     await this.host.engine.whenIdle();
@@ -697,7 +703,7 @@ export class TangrowEngineReview extends ItemView {
     if (stored?.proposal.taskId === 'wiki-compile') await this.loadTargets(stored);
     const items = stored ? reviewItems(stored) : [];
     const selected = stored ? this.selection(stored, items) : new Set<string>();
-    if (!stored || this.shown?.proposal !== stored.proposal.id || this.shown.view !== this.shownView(stored, selected)) {
+    if (!stored || shown?.proposal !== stored.proposal.id || shown.view !== this.shownView(stored, selected)) {
       new Notice(this.ui.t('This proposal changed elsewhere. Check the items again, then apply.'));
       this.flushEdit?.();
       this.flushEdit = undefined;
