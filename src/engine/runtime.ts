@@ -55,6 +55,9 @@ const UNSAFE_TITLE = /[\\/:*?"<>|#^[\]]/u;
 
 function editKey(proposal: string, change: string): string { return `${proposal}\u0000${change}`; }
 
+/** A field whose last edit failed: turned down (no `unsaved`), or taken but not saved by the numbered save. */
+interface RejectedField { error: unknown; unsaved?: number }
+
 function noteTitle(path: string): string { return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, ''); }
 
 /**
@@ -101,7 +104,10 @@ export class EngineRuntime {
    * Per proposal and change, the fields whose last edit was turned down, by error, and whether applying has since been
    * refused because of them (the user was told to fix the change or keep its saved content). In memory only, like the checks.
    */
-  private readonly rejectedEdits = new Map<string, { fields: Map<string, unknown>; refused: boolean }>();
+  private readonly rejectedEdits = new Map<string, { fields: Map<string, RejectedField>; refused: boolean }>();
+  /** Edit saves queued so far, and the latest one that succeeded: a later successful save also writes an earlier failed edit (#148). */
+  private editSaves = 0;
+  private savedEdits = 0;
   checkedItems(proposalId: string): ReadonlySet<string> | undefined { return this.checked.get(proposalId); }
   check(proposalId: string, selected: ReadonlySet<string>): void {
     this.checked.set(proposalId, new Set(selected));
@@ -136,7 +142,16 @@ export class EngineRuntime {
    * to keep the saved content, applying refuses rather than writing the model's original content instead.
    */
   editRejection(proposalId: string, changeId: string): unknown {
-    return this.rejectedEdits.get(editKey(proposalId, changeId))?.fields.values().next().value;
+    return this.rejectedEdits.get(editKey(proposalId, changeId))?.fields.values().next().value?.error;
+  }
+
+  /**
+   * Whether the change's edit was taken but could not be saved, rather than turned down (#149): it stays applied in
+   * memory, so Done keeps it as edited instead of the content saved before.
+   */
+  editUnsaved(proposalId: string, changeId: string): boolean {
+    const fields = this.rejectedEdits.get(editKey(proposalId, changeId))?.fields;
+    return !!fields?.size && [...fields.values()].every((field) => field.unsaved !== undefined);
   }
 
   /**
@@ -485,8 +500,11 @@ export class EngineRuntime {
       const stored = this.runs.proposals[index];
       if (!stored) throw new Error('This proposal is no longer available.');
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
-      if (this.refusedEdits(proposalId, selected).length) {
-        throw new Error('A checked change has an edit that was not saved. Open the review to fix it, or choose Done there to keep its saved content.');
+      const refused = this.refusedEdits(proposalId, selected);
+      if (refused.length) {
+        throw new Error(refused.every((id) => this.editUnsaved(proposalId, id))
+          ? 'A checked change could not be saved. Open the review and choose Done there to apply it as edited, or edit it again.'
+          : 'A checked change has an edit that was not saved. Open the review to fix it, or choose Done there to keep its saved content.');
       }
       if (stored.proposal.source === 'external') {
         const intake = this.runs.external?.submissions.find((entry) => entry.proposalId === proposalId);
@@ -683,24 +701,43 @@ export class EngineRuntime {
       if (!stored.edited?.includes(changeId)) stored.edited = [...stored.edited ?? [], changeId];
     } catch (error) {
       // The input was not taken: remembered until the field saves or the user keeps the saved content.
-      this.rejectEdit(key, field, error);
+      this.rejectEdit(key, field, { error });
       return Promise.reject(error);
     }
     const fields = this.rejectedEdits.get(key)?.fields;
     fields?.delete(field);
     if (fields?.size === 0) this.rejectedEdits.delete(key);
     this.changed();
-    // An edit that could not be saved was reported as failed: applying waits for it like for a rejected one.
-    return this.exclusive(() => this.deps.persist()).catch((error: unknown) => {
-      this.rejectEdit(key, field, error);
+    // An edit that could not be saved was reported as failed: applying waits for it like for a rejected one. Saves run
+    // in order and each writes everything in memory, so one that succeeds settles every earlier failed edit (#148).
+    const save = ++this.editSaves;
+    return this.exclusive(() => this.deps.persist()).then(() => {
+      this.savedEdits = Math.max(this.savedEdits, save);
+      this.settleUnsaved();
+    }, (error: unknown) => {
+      // A newer edit turned down on this field stays the reason: the older save failing does not replace it.
+      const current = this.rejectedEdits.get(key)?.fields.get(field);
+      if (save > this.savedEdits && !(current && current.unsaved === undefined)) this.rejectEdit(key, field, { error, unsaved: save });
       throw error;
     });
   }
 
   /** Remembers a field whose edit failed. A new rejection has not stopped an apply yet, so Done does not give it up until one does. */
-  private rejectEdit(key: string, field: string, error: unknown): void {
-    this.rejectedEdits.set(key, { fields: (this.rejectedEdits.get(key)?.fields ?? new Map<string, unknown>()).set(field, error), refused: false });
+  private rejectEdit(key: string, field: string, rejected: RejectedField): void {
+    this.rejectedEdits.set(key, { fields: (this.rejectedEdits.get(key)?.fields ?? new Map<string, RejectedField>()).set(field, rejected), refused: false });
     this.changed();
+  }
+
+  /** Clears save failures written since by a later successful save. */
+  private settleUnsaved(): void {
+    let cleared = false;
+    for (const [key, entry] of this.rejectedEdits) {
+      for (const [field, rejected] of entry.fields) {
+        if (rejected.unsaved !== undefined && rejected.unsaved <= this.savedEdits) { entry.fields.delete(field); cleared = true; }
+      }
+      if (!entry.fields.size) this.rejectedEdits.delete(key);
+    }
+    if (cleared) this.changed();
   }
 
   private renamedTarget(stored: StoredProposal, id: string, target: string, title: string): string {
