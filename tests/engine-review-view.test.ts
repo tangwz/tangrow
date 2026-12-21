@@ -759,6 +759,63 @@ test('part of the proposal applied in the conversation while a change is edited 
   assert.equal(skip().checked, true, 'the page now shows what applying would write');
 });
 
+test('content changed elsewhere while a change is edited stops applying, while edits made here do not (#147)', async () => {
+  const { view, root, engine, applied, arrive } = setup();
+  const live = proposal();
+  // The runtime takes an edit at once; here it updates the shared proposal the same way.
+  engine.edit = async (_id: string, change: string, patch: unknown) => {
+    const edited = structuredClone(live);
+    const target = edited.proposal.changes.find((item) => item.id === change)!;
+    if ((patch as { body?: string }).body !== undefined && target.kind === 'create-note') target.body = (patch as { body: string }).body;
+    Object.assign(live, edited);
+    arrive(edited);
+  };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const body = root.querySelector('textarea')!;
+  body.value = '# Mine\n';
+  body.dispatchEvent(new Event('change'));
+  await settle();
+  // Another window changes the text of a checked item meanwhile.
+  const other = structuredClone(live);
+  const echo = other.proposal.changes.find((item) => item.id === 'echo')!;
+  if (echo.kind === 'append-section') echo.text = 'Changed in another window.';
+  Object.assign(live, other);
+  arrive(other);
+  await settle();
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, [], 'what the page did not show is not written');
+  assert.equal(notices.at(-1), 'This proposal changed elsewhere. Check the items again, then apply.');
+  // Drawn again, applying goes ahead.
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.equal(applied.length, 1);
+});
+
+test('an edit made on this page does not count as a change elsewhere (#147)', async () => {
+  const { view, root, engine, applied, arrive } = setup();
+  const live = proposal();
+  engine.edit = async (_id: string, change: string, patch: unknown) => {
+    const edited = structuredClone(live);
+    const target = edited.proposal.changes.find((item) => item.id === change)!;
+    if ((patch as { body?: string }).body !== undefined && target.kind === 'create-note') target.body = (patch as { body: string }).body;
+    Object.assign(live, edited);
+    arrive(edited);
+  };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const body = root.querySelector('textarea')!;
+  body.value = '# Mine\n';
+  body.dispatchEvent(new Event('change'));
+  await settle();
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.equal(applied.length, 1);
+});
+
 test('a change that could not be saved says Done applies it as edited (#149)', async () => {
   const stored = proposal();
   stored.proposal.changes = stored.proposal.changes.slice(0, 1);

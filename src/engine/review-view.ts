@@ -590,11 +590,15 @@ export class TangrowEngineReview extends ItemView {
     this.flushEdit = () => fields.forEach((flush) => flush());
     let bodyField: HTMLTextAreaElement | undefined;
     const save = (patch: { title?: string; body?: string; text?: string }): void => {
+      // An edit made here is shown here: the snapshot follows it, unless something else changed the proposal first,
+      // which applying must still notice (#147).
+      const shown = this.shown?.proposal === stored.proposal.id && this.shown.view === this.currentView(stored.proposal.id);
       // The engine remembers a rejected edit until the field saves, so the model's original content is never written instead.
       const pending = this.host.engine.edit(stored.proposal.id, change.id, patch).then(() => undefined, (error: unknown) => this.showEditError(error));
       // The engine takes the edit in memory at once. A new title also renames the heading the task wrote (#146): show it
       // in the field now, before a body save flushed right after this one could write the old heading back, keeping
       // any other edits typed there, unless the heading line itself was changed.
+      if (shown) this.shown = { proposal: stored.proposal.id, view: this.currentView(stored.proposal.id) ?? '' };
       const saved = this.host.engine.proposal(stored.proposal.id)?.proposal.changes.find((item) => item.id === change.id);
       if (patch.title !== undefined && saved?.kind === 'create-note' && change.kind === 'create-note' && saved.target !== change.target) {
         const before = firstLine(change.body);
@@ -669,9 +673,15 @@ export class TangrowEngineReview extends ItemView {
     this.checkboxes().find((box) => box.dataset.changeId === id)?.focus();
   }
 
-  /** The items of a proposal and the checked ones, as drawn. */
+  /** The items of a proposal, with their content, and the checked ones, as drawn. */
   private shownView(stored: StoredProposal, selected: ReadonlySet<string>): string {
-    return JSON.stringify([stored.proposal.changes.map((change) => change.id), [...selected].sort()]);
+    return JSON.stringify([stored.proposal.changes, [...selected].sort()]);
+  }
+
+  /** The current state of a proposal as `shownView` puts it, or null once it is gone. */
+  private currentView(id: string): string | null {
+    const stored = this.host.engine.proposal(id);
+    return stored ? this.shownView(stored, this.selection(stored, reviewItems(stored))) : null;
   }
 
   private async apply(drawn: StoredProposal): Promise<void> {
