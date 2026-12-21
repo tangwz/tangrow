@@ -250,5 +250,8 @@
   "Unchecking it also unchecks {names}, which need it.": "取消勾选会同时取消 {names}，它们依赖这一项。",
   "Writes {count} items": "将写入 {count} 项",
   "Fix this change, or choose Done to keep its saved content.": "请修改这一项，或点「完成」保留已保存的内容。",
-  "A checked change has an edit that was not saved. Open the review to fix it, or choose Done there to keep its saved content.": "已勾选的一项有未保存的修改。请打开完整审阅修改它，或在那里点「完成」保留已保存的内容。"
+  "A checked change has an edit that was not saved. Open the review to fix it, or choose Done there to keep its saved content.": "已勾选的一项有未保存的修改。请打开完整审阅修改它，或在那里点「完成」保留已保存的内容。",
+  "This proposal changed elsewhere. Check the items again, then apply.": "这条提案已在别处改动。请重新核对勾选后再应用。",
+  "This change could not be saved. Choose Done to apply it as edited, or edit it again.": "这一项的修改没能保存。点「完成」按修改后的内容应用，或再改一次。",
+  "A checked change could not be saved. Open the review and choose Done there to apply it as edited, or edit it again.": "已勾选的一项修改没能保存。请打开完整审阅，点「完成」按修改后的内容应用，或再改一次。"
 }

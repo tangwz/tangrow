@@ -613,11 +613,46 @@ test('an edit that could not be saved stops applying like a rejected one, until 
   deps.persist = async () => { throw new Error('Simulated settings write failure'); };
   await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: 'Typed.' }), /Simulated/u);
   deps.persist = failing;
-  await assert.rejects(runtime.apply(stored.proposal.id, new Set(['journal', 'echo'])), /edit that was not saved/u);
+  assert.equal(runtime.editUnsaved(stored.proposal.id, 'echo'), true);
+  await assert.rejects(runtime.apply(stored.proposal.id, new Set(['journal', 'echo'])), /could not be saved\. Open the review and choose Done there to apply it as edited/u);
   assert.equal(app.vault.getAbstractFileByPath(JOURNAL), null);
   await runtime.edit(stored.proposal.id, 'echo', { text: 'Typed.' });
   const result = await runtime.apply(stored.proposal.id, new Set(['journal', 'echo']));
   assert.deepEqual(result.summary.done, ['journal', 'echo']);
+});
+
+test('an earlier save failing after a later edit saves does not stop applying the saved version (#148)', async () => {
+  const { app, host } = setup();
+  const { runtime, deps } = runtimeFor(host);
+  const stored = await echoProposal(app, host, runtime);
+  const working = deps.persist;
+  let calls = 0;
+  // The first edit's save fails late; the second edit's save, queued after it, succeeds and writes everything.
+  deps.persist = async () => {
+    calls++;
+    if (calls === 1) { await new Promise((resolve) => setTimeout(resolve, 20)); throw new Error('Simulated settings write failure'); }
+    return working();
+  };
+  const first = runtime.edit(stored.proposal.id, 'echo', { text: 'First.' });
+  const second = runtime.edit(stored.proposal.id, 'echo', { text: 'Latest.' });
+  await assert.rejects(first, /Simulated/u);
+  await second;
+  assert.equal(runtime.editRejection(stored.proposal.id, 'echo'), undefined, 'the later save settled the earlier failure');
+  const result = await runtime.apply(stored.proposal.id, new Set(['journal', 'echo']));
+  assert.deepEqual(result.summary.done, ['journal', 'echo']);
+  assert.match((app.vault.getAbstractFileByPath(JOURNAL) as MockFile).content, /Latest\./u);
+});
+
+test('an earlier save failing late does not replace a newer edit that was turned down (#148)', async () => {
+  const { app, host } = setup();
+  const { runtime, deps } = runtimeFor(host);
+  const stored = await echoProposal(app, host, runtime);
+  deps.persist = async () => { await new Promise((resolve) => setTimeout(resolve, 20)); throw new Error('Simulated settings write failure'); };
+  const first = runtime.edit(stored.proposal.id, 'echo', { text: 'First.' });
+  await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: '   ' }), /Enter some text/u);
+  await assert.rejects(first, /Simulated/u);
+  assert.match(String(runtime.editRejection(stored.proposal.id, 'echo')), /Enter some text/u);
+  assert.equal(runtime.editUnsaved(stored.proposal.id, 'echo'), false);
 });
 
 test('renaming a new note renames the heading the task wrote, not one the user changed (#146)', async () => {

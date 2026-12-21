@@ -187,6 +187,11 @@ export class TangrowEngineReview extends ItemView {
   /** Edit saves still settling; applying waits for them. They never reject. */
   private readonly pendingSaves = new Set<Promise<void>>();
   private editNotice?: Notice;
+  /**
+   * What the drawn proposal showed: its items and which were checked. Applying compares it with the shared state, so a
+   * page left undrawn while a change is edited never writes what it does not show (#147).
+   */
+  private shown?: { proposal: string; view: string };
   private unsubscribe?: () => void;
   private root?: HTMLElement;
 
@@ -381,6 +386,7 @@ export class TangrowEngineReview extends ItemView {
   private renderProposal(root: HTMLElement, stored: StoredProposal): void {
     const items = reviewItems(stored);
     const selected = this.selection(stored, items);
+    this.shown = { proposal: stored.proposal.id, view: this.shownView(stored, selected) };
     const expired = this.host.engine.expired(stored);
     const locked = !this.host.access.canUse();
     const scale = selectionScale(stored.proposal.changes, selected);
@@ -584,11 +590,15 @@ export class TangrowEngineReview extends ItemView {
     this.flushEdit = () => fields.forEach((flush) => flush());
     let bodyField: HTMLTextAreaElement | undefined;
     const save = (patch: { title?: string; body?: string; text?: string }): void => {
+      // An edit made here is shown here: the snapshot follows it, unless something else changed the proposal first,
+      // which applying must still notice (#147).
+      const shown = this.shown?.proposal === stored.proposal.id && this.shown.view === this.currentView(stored.proposal.id);
       // The engine remembers a rejected edit until the field saves, so the model's original content is never written instead.
       const pending = this.host.engine.edit(stored.proposal.id, change.id, patch).then(() => undefined, (error: unknown) => this.showEditError(error));
       // The engine takes the edit in memory at once. A new title also renames the heading the task wrote (#146): show it
       // in the field now, before a body save flushed right after this one could write the old heading back, keeping
       // any other edits typed there, unless the heading line itself was changed.
+      if (shown) this.shown = { proposal: stored.proposal.id, view: this.currentView(stored.proposal.id) ?? '' };
       const saved = this.host.engine.proposal(stored.proposal.id)?.proposal.changes.find((item) => item.id === change.id);
       if (patch.title !== undefined && saved?.kind === 'create-note' && change.kind === 'create-note' && saved.target !== change.target) {
         const before = firstLine(change.body);
@@ -663,22 +673,48 @@ export class TangrowEngineReview extends ItemView {
     this.checkboxes().find((box) => box.dataset.changeId === id)?.focus();
   }
 
-  private async apply(stored: StoredProposal): Promise<void> {
+  /** The items of a proposal, with their content, and the checked ones, as drawn. */
+  private shownView(stored: StoredProposal, selected: ReadonlySet<string>): string {
+    return JSON.stringify([stored.proposal.changes, [...selected].sort()]);
+  }
+
+  /** The current state of a proposal as `shownView` puts it, or null once it is gone. */
+  private currentView(id: string): string | null {
+    const stored = this.host.engine.proposal(id);
+    return stored ? this.shownView(stored, this.selection(stored, reviewItems(stored))) : null;
+  }
+
+  private async apply(drawn: StoredProposal): Promise<void> {
     if (!this.host.requireAccess()) return;
     (this.contentEl.ownerDocument?.activeElement as HTMLElement | null)?.blur?.();
-    if (stored.proposal.taskId === 'wiki-compile') await this.loadTargets(stored);
-    const items = reviewItems(stored);
-    const selected = this.selection(stored, items);
-    if (!selected.size) return;
     // Edits are saved when a field is left; let that save land before the content is fixed.
     await Promise.all([...this.pendingSaves]);
     await this.host.engine.whenIdle();
+    // What is applied is the proposal as it is now. The conversation or another window may have applied part of it or
+    // changed its checks while this page was not redrawn (it waits while a change is edited): then nothing is written,
+    // the page shows the current state and the user checks it again (#147).
+    const stored = this.host.engine.proposal(drawn.proposal.id);
+    if (stored?.proposal.taskId === 'wiki-compile') await this.loadTargets(stored);
+    const items = stored ? reviewItems(stored) : [];
+    const selected = stored ? this.selection(stored, items) : new Set<string>();
+    if (!stored || this.shown?.proposal !== stored.proposal.id || this.shown.view !== this.shownView(stored, selected)) {
+      new Notice(this.ui.t('This proposal changed elsewhere. Check the items again, then apply.'));
+      this.flushEdit?.();
+      this.flushEdit = undefined;
+      if (!stored?.proposal.changes.some((change) => change.id === this.editing)) this.editing = null;
+      this.render();
+      return;
+    }
+    if (!selected.size) return;
     // A rejected edit (such as an invalid title) must not let the model's original content be written instead.
     // The change opens in the editor again, even after Done, so the field can be fixed.
     const failed = this.host.engine.refusedEdits(stored.proposal.id, selected)[0];
     if (failed !== undefined) {
       this.showEditError(this.host.engine.editRejection(stored.proposal.id, failed));
-      new Notice(this.ui.t('Fix this change, or choose Done to keep its saved content.'));
+      // A save failure leaves the edit in place: Done applies it as edited, not the content saved before (#149).
+      new Notice(this.ui.t(this.host.engine.editUnsaved(stored.proposal.id, failed)
+        ? 'This change could not be saved. Choose Done to apply it as edited, or edit it again.'
+        : 'Fix this change, or choose Done to keep its saved content.'));
       if (this.editing !== failed) this.startEdit(failed);
       return;
     }

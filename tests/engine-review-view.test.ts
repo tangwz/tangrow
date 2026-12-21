@@ -115,6 +115,7 @@ function setup(canUse = true, stored = proposal()) {
   let editImpl = async (_id: string, change: string, patch: unknown): Promise<void> => { edits.push([change, patch]); };
   const engine = {
     editRejection: (id: string, change: string) => rejected.get(`${id}/${change}`)?.error,
+    editUnsaved: () => false,
     refusedEdits: (id: string, selected: Iterable<string>) => {
       const refused = [...selected].filter((change) => rejected.has(`${id}/${change}`));
       for (const change of refused) rejected.get(`${id}/${change}`)!.refused = true;
@@ -704,6 +705,134 @@ test('a CRLF body still shows the renamed heading in the field, which reports LF
   title.dispatchEvent(new Event('change'));
   await settle();
   assert.equal(body.value, '# Better\nText.\n');
+});
+
+test('checks changed in the conversation while a change is edited stop this page from applying what it does not show (#147)', async () => {
+  const { view, root, engine, applied, notify } = setup();
+  await view.onOpen();
+  await settle();
+  const shown = () => root.querySelectorAll('input.tangrow-engine-check').filter((box) => box.checked).map((box) => box.dataset.changeId).sort();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const before = shown();
+  // The conversation checks something else; the page waits to redraw while the change is edited.
+  engine.check('p', new Set(['prop']));
+  notify();
+  await settle();
+  assert.deepEqual(shown(), before, 'the page was not redrawn meanwhile');
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, [], 'nothing the page did not show is written');
+  assert.equal(notices.at(-1), 'This proposal changed elsewhere. Check the items again, then apply.');
+  assert.deepEqual(shown(), ['prop'], 'the page now shows the shared checks');
+  // Checked again as shown, applying goes ahead.
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied.map((set) => [...set]), [['prop']]);
+});
+
+test('part of the proposal applied in the conversation while a change is edited stops this page from applying (#147)', async () => {
+  const stored = proposal();
+  const take = { ...structuredClone(stored.proposal.changes[0]!), id: 'take', target: 'Cards/C12 Take.md', objectId: 't' };
+  stored.proposal.changes = [{ ...stored.proposal.changes[0]!, id: 'skip', target: 'Cards/C12 Skip.md' }, take];
+  const { view, root, engine, applied, arrive } = setup(true, stored);
+  await view.onOpen();
+  await settle();
+  // Unchecks "skip" and edits it, as in the report.
+  const skip = () => root.querySelectorAll('input.tangrow-engine-check').find((box) => box.dataset.changeId === 'skip')!;
+  skip().checked = false;
+  skip().dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(skip().checked, false);
+  key(skip(), 'e');
+  assert.ok(root.querySelector('input.tangrow-engine-title-input'));
+  // The conversation applies "take"; what is left starts again from the defaults, so "skip" is checked there.
+  const rest = structuredClone(stored);
+  rest.proposal.changes = [stored.proposal.changes[0]!];
+  engine.check('p', new Set(['skip']));
+  arrive(rest);
+  await settle();
+  assert.ok(root.querySelector('input.tangrow-engine-title-input'), 'the edited change is still there, so the editor stays');
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, [], 'the card the page showed unchecked is not written');
+  assert.equal(notices.at(-1), 'This proposal changed elsewhere. Check the items again, then apply.');
+  assert.equal(skip().checked, true, 'the page now shows what applying would write');
+});
+
+test('content changed elsewhere while a change is edited stops applying, while edits made here do not (#147)', async () => {
+  const { view, root, engine, applied, arrive } = setup();
+  const live = proposal();
+  // The runtime takes an edit at once; here it updates the shared proposal the same way.
+  engine.edit = async (_id: string, change: string, patch: unknown) => {
+    const edited = structuredClone(live);
+    const target = edited.proposal.changes.find((item) => item.id === change)!;
+    if ((patch as { body?: string }).body !== undefined && target.kind === 'create-note') target.body = (patch as { body: string }).body;
+    Object.assign(live, edited);
+    arrive(edited);
+  };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const body = root.querySelector('textarea')!;
+  body.value = '# Mine\n';
+  body.dispatchEvent(new Event('change'));
+  await settle();
+  // Another window changes the text of a checked item meanwhile.
+  const other = structuredClone(live);
+  const echo = other.proposal.changes.find((item) => item.id === 'echo')!;
+  if (echo.kind === 'append-section') echo.text = 'Changed in another window.';
+  Object.assign(live, other);
+  arrive(other);
+  await settle();
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, [], 'what the page did not show is not written');
+  assert.equal(notices.at(-1), 'This proposal changed elsewhere. Check the items again, then apply.');
+  // Drawn again, applying goes ahead.
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.equal(applied.length, 1);
+});
+
+test('an edit made on this page does not count as a change elsewhere (#147)', async () => {
+  const { view, root, engine, applied, arrive } = setup();
+  const live = proposal();
+  engine.edit = async (_id: string, change: string, patch: unknown) => {
+    const edited = structuredClone(live);
+    const target = edited.proposal.changes.find((item) => item.id === change)!;
+    if ((patch as { body?: string }).body !== undefined && target.kind === 'create-note') target.body = (patch as { body: string }).body;
+    Object.assign(live, edited);
+    arrive(edited);
+  };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const body = root.querySelector('textarea')!;
+  body.value = '# Mine\n';
+  body.dispatchEvent(new Event('change'));
+  await settle();
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.equal(applied.length, 1);
+});
+
+test('a change that could not be saved says Done applies it as edited (#149)', async () => {
+  const stored = proposal();
+  stored.proposal.changes = stored.proposal.changes.slice(0, 1);
+  const { view, root, engine, applied } = setup(true, stored);
+  engine.edit = async () => { throw new Error('Simulated settings write failure'); };
+  engine.editUnsaved = () => true;
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const title = root.querySelector('input.tangrow-engine-title-input')!;
+  title.value = 'C12 Failed';
+  title.dispatchEvent(new Event('change'));
+  await settle();
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, []);
+  assert.equal(notices.at(-1), 'This change could not be saved. Choose Done to apply it as edited, or edit it again.');
 });
 
 test('opening another proposal while a field has focus keeps what was typed', async () => {
