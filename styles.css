@@ -1320,6 +1320,9 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
   padding: var(--size-4-4);
 }
 
+/* Same mix as #116: plain --text-error is under 4.5:1 on light backgrounds. */
+.tangrow-access-message[data-error="true"] { color: color-mix(in srgb, var(--text-error) 75%, var(--text-normal)); }
+
 .tangrow-access-gate textarea {
   display: block;
   width: 100%;

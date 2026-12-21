@@ -1,6 +1,6 @@
 import { Modal, Notice } from 'obsidian';
 import type { AccessResult } from '../access';
-import { accessErrorMessage } from '../access-messages';
+import { ACTIVATING_MESSAGE, accessErrorMessage, renewAccess } from '../access-messages';
 import type TangrowPlugin from '../main';
 import { settingRows } from './sections';
 
@@ -59,7 +59,7 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
   const activate = redemption.controlEl.createEl('button', { cls: 'mod-cta', text: t('Activate this device') });
   const trialRow = rows.row(container, 'trial');
   const trial = trialRow.controlEl.createEl('button', { text: t('Start 24-hour trial') });
-  const message = container.createEl('p', { attr: { role: 'status' } });
+  const message = container.createEl('p', { cls: 'tangrow-access-message', attr: { role: 'status' } });
   const entitlement = rows.row(container, 'entitlement');
   const entitlementValue = entitlement.controlEl.createSpan();
   const devices = rows.row(container, 'devices');
@@ -116,10 +116,15 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
     }
   }
 
-  async function run(operation: () => AccessResult | Promise<AccessResult>, success: string): Promise<void> {
+  function showMessage(text: string, error = false): void {
+    message.textContent = text;
+    message.dataset.error = String(error);
+  }
+
+  async function run(operation: () => AccessResult | Promise<AccessResult>, success: string, progress = ''): Promise<void> {
     if (busy || disposed) return;
     busy = true;
-    message.textContent = '';
+    showMessage(progress && t(progress));
     refresh();
     try {
       const result = await operation();
@@ -127,9 +132,9 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
         if (!result.ok && result.error !== 'stale') new Notice(t(accessErrorMessage(result.error)));
         return;
       }
-      message.textContent = t(result.ok ? success : accessErrorMessage(result.error));
+      showMessage(t(result.ok ? success : accessErrorMessage(result.error)), !result.ok);
     } catch (error) {
-      if (!disposed) message.textContent = plugin.error(error);
+      if (!disposed) showMessage(plugin.error(error), true);
     } finally {
       busy = false;
       if (!disposed) refresh();
@@ -142,13 +147,13 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
       const result = await access.activate(submitted);
       if (result.ok && code.value === submitted) code.value = '';
       return result;
-    }, 'This device is activated.');
+    }, 'This device is activated.', ACTIVATING_MESSAGE);
   };
   code.onkeydown = (event) => {
     if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); activate.click(); }
   };
   trial.onclick = () => { void run(() => access.startTrial(), 'Your 24-hour trial has started.'); };
-  renew.onclick = () => { void run(() => access.renew(), 'Access refreshed.'); };
+  renew.onclick = () => { void run(() => renewAccess(access), 'Access refreshed.'); };
   release.onclick = () => {
     confirmation = new ReleaseConfirmation(plugin, () => {
       confirmation = undefined;

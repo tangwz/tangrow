@@ -1,7 +1,7 @@
 import { Notice } from 'obsidian';
 import { translate } from './i18n';
 import type { AccessResult } from './access';
-import { accessErrorMessage } from './access-messages';
+import { ACTIVATING_MESSAGE, accessErrorMessage, renewAccess } from './access-messages';
 import { SidebarUI } from './ui';
 import type { SidebarHost } from './types';
 
@@ -27,6 +27,9 @@ export function showRecoveryDrafts(area: HTMLElement, ui: SidebarUI, host: Sideb
   }
 }
 
+const errorText = (error: string) => error === 'device_limit'
+  ? 'Device limit reached. Review your devices in Activation and updates.' : accessErrorMessage(error);
+
 const guardedEvents = ['click', 'keydown', 'beforeinput', 'change', 'submit'] as const;
 
 /** Keep the ordinary view mounted so locking never replaces a composing control. */
@@ -39,6 +42,9 @@ export class AccessGate {
   private language = '';
   private state = '';
   private disposed = false;
+  private activating = false;
+  private activationError: string | null = null;
+  private activation?: { input: HTMLInputElement; status: HTMLElement };
   private subscriptions: (() => void)[] = [];
   private readonly ui: SidebarUI;
 
@@ -71,8 +77,9 @@ export class AccessGate {
     if (!locked) {
       if (this.locked) {
         this.locked = false;
+        this.activationError = null;
         this.page?.remove();
-        this.page = this.draftArea = this.jobsArea = undefined;
+        this.page = this.draftArea = this.jobsArea = this.activation = undefined;
         this.root.removeClass('tangrow-access-locked');
         this.restore();
       }
@@ -88,15 +95,20 @@ export class AccessGate {
     this.language = this.host.settings.language;
     const code = this.page?.querySelector('input')?.value ?? '';
     this.page?.remove();
+    this.activation = undefined;
     const page = this.page = this.root.createDiv({ cls: 'tangrow-access-gate' });
     const heading = state === 'expired' ? 'Your trial has ended' : state === 'needs_network' ? 'Connect to renew access' : 'Activate Tangrow';
     page.createEl('h3', { text: this.ui.t(heading) });
+    const ended = this.host.access.ended;
+    if (ended) this.ui.paragraph(page, accessErrorMessage(ended));
     if (state === 'needs_network') {
-      this.ui.button(page, 'Renew now', async () => this.result(await this.host.access.renew()));
+      this.ui.button(page, 'Renew now', () => this.renew());
       this.ui.paragraph(page, accessErrorMessage('release_first'));
     } else {
       const input = page.createEl('input', { type: 'text', value: code, attr: { placeholder: 'TGRW-XXXX-XXXX-XXXX-XXXX', 'aria-label': this.ui.t('Redemption code') } });
-      this.ui.button(page, 'Activate this device', async () => this.result(await this.host.access.activate(input.value)));
+      this.ui.button(page, 'Activate this device', () => this.activate(input.value));
+      this.activation = { input, status: page.createEl('p', { cls: 'tangrow-access-message', attr: { role: 'status' } }) };
+      this.showActivation();
     }
     if (state === 'not_started') this.ui.button(page, 'Start 24-hour trial', () => this.result(this.host.access.startTrial()));
     this.ui.button(page, 'Activation and updates', () => this.host.openActivationSettings());
@@ -126,9 +138,38 @@ export class AccessGate {
     }
   }
 
+  private async renew(): Promise<void> {
+    const result = await renewAccess(this.host.access);
+    // The locked page already says why access ended; without a page, a notice does.
+    if (!this.page || !this.host.access.ended) this.result(result);
+  }
+
+  private async activate(code: string): Promise<void> {
+    if (this.activating) return;
+    this.activating = true;
+    this.activationError = null;
+    this.showActivation();
+    try {
+      const result = await this.host.access.activate(code);
+      // The reason stays on the page; a notice covers a view closed or replaced while the request ran.
+      if (this.activation && !result.ok) this.activationError = errorText(result.error);
+      else this.result(result);
+    } finally { this.activating = false; this.showActivation(); }
+  }
+
+  /** The page can be rebuilt while the request runs, so this reads the elements of the current page. */
+  private showActivation(): void {
+    if (!this.activation) return;
+    const { input, status } = this.activation;
+    input.readOnly = this.activating;
+    const text = this.activating ? ACTIVATING_MESSAGE : this.activationError;
+    status.textContent = text ? this.ui.t(text) : '';
+    status.dataset.error = String(!this.activating && text !== null);
+    status.hidden = !text;
+  }
+
   private result(result: AccessResult): void {
-    if (!result.ok) new Notice(this.ui.t(result.error === 'device_limit'
-      ? 'Device limit reached. Review your devices in Activation and updates.' : accessErrorMessage(result.error)));
+    if (!result.ok) new Notice(this.ui.t(errorText(result.error)));
   }
 
   private renderDrafts(): void {
@@ -145,7 +186,7 @@ export class AccessGate {
     this.disposed = true;
     this.locked = false;
     this.page?.remove();
-    this.page = this.draftArea = this.jobsArea = undefined;
+    this.page = this.draftArea = this.jobsArea = this.activation = undefined;
     for (const stop of this.subscriptions) stop();
     for (const type of guardedEvents) this.root.removeEventListener(type, this.guard, true);
     this.root.removeClass('tangrow-access-locked');
