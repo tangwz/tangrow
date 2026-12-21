@@ -684,6 +684,28 @@ test('a body edited before the title changes keeps the renamed heading when both
   assert.equal(applied.length, 0);
 });
 
+test('a CRLF body still shows the renamed heading in the field, which reports LF (#146)', async () => {
+  const stored = proposal();
+  stored.proposal.changes = stored.proposal.changes.slice(0, 1);
+  Object.assign(stored.proposal.changes[0]!, { body: '# Today\r\nText.\r\n' });
+  const { view, root, engine } = setup(true, stored);
+  const renamed = structuredClone(stored);
+  Object.assign(renamed.proposal.changes[0]!, { target: 'Journal/Better.md', body: '# Better\r\nText.\r\n' });
+  let titled = false;
+  engine.proposal = () => structuredClone(titled ? renamed : stored);
+  engine.edit = async (_id: string, _change: string, patch: unknown) => { if ((patch as { title?: string }).title) titled = true; };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const title = root.querySelector('input.tangrow-engine-title-input')!;
+  const body = root.querySelector('textarea')!;
+  body.value = '# Today\nText.\n';
+  title.value = 'Better';
+  title.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(body.value, '# Better\nText.\n');
+});
+
 test('opening another proposal while a field has focus keeps what was typed', async () => {
   const { view, root, edits } = setup();
   await view.onOpen();

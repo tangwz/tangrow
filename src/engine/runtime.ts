@@ -57,13 +57,17 @@ function editKey(proposal: string, change: string): string { return `${proposal}
 
 function noteTitle(path: string): string { return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, ''); }
 
-/** Replaces a first-line `# old` heading with `# next`; any other first line is the user's and is left alone. */
-function retitled(body: string, old: string, next: string): string {
+/**
+ * Replaces a first-line `# old` heading with `# next`; any other first line is the user's and is left alone. `generated`
+ * says the change was never edited: then a title made unique on disk ("Idea (2)") also matches the heading the task
+ * wrote ("Idea"). Once edited, only the exact old title counts, so a heading the user shortened stays.
+ */
+function retitled(body: string, old: string, next: string, generated: boolean): string {
   const end = body.indexOf('\n');
   const first = end < 0 ? body : body.slice(0, end);
-  // A title made unique on disk ("Idea (2)") keeps the heading the task wrote ("Idea").
   const heading = first.trimEnd();
-  return heading === `# ${old}` || heading === `# ${old.replace(/ \(\d+\)$/u, '')}` ? `# ${next}${end < 0 ? '' : body.slice(end)}` : body;
+  const unique = generated && heading === `# ${old.replace(/ \(\d+\)$/u, '')}`;
+  return heading === `# ${old}` || unique ? `# ${next}${first.slice(heading.length)}${end < 0 ? '' : body.slice(end)}` : body;
 }
 
 export class EngineRuntime {
@@ -666,7 +670,7 @@ export class EngineRuntime {
         const target = patch.title !== undefined ? this.renamedTarget(stored, change.id, change.target, patch.title) : change.target;
         if (patch.body !== undefined) change.body = patch.body;
         // A heading the task wrote from the old title follows the new one; a heading the user changed stays (#146).
-        else if (target !== change.target) change.body = retitled(change.body, noteTitle(change.target), noteTitle(target));
+        else if (target !== change.target) change.body = retitled(change.body, noteTitle(change.target), noteTitle(target), !stored.edited?.includes(changeId));
         change.target = target;
       } else if ((change.kind === 'append-section' || change.kind === 'add-task') && patch.text !== undefined) {
         const text = change.kind === 'add-task' ? patch.text.replace(/\s+/gu, ' ').trim() : patch.text;

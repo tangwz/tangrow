@@ -593,7 +593,7 @@ export class TangrowEngineReview extends ItemView {
       if (patch.title !== undefined && saved?.kind === 'create-note' && change.kind === 'create-note' && saved.target !== change.target) {
         const before = firstLine(change.body);
         const after = firstLine(saved.body);
-        if (bodyField && before !== after && firstLine(bodyField.value) === before) bodyField.value = after + bodyField.value.slice(before.length);
+        if (bodyField && before !== after && firstLine(bodyField.value) === before) bodyField.value = after + bodyField.value.slice(bodyField.value.search(/\r?\n|$/u));
         change.body = saved.body;
         change.target = saved.target;
       }
@@ -784,7 +784,8 @@ export class TangrowEngineReview extends ItemView {
   }
 }
 
+/** The first line, without its line break: a textarea reports CRLF text with LF, so `\r` never counts. */
 function firstLine(text: string): string {
-  const end = text.indexOf('\n');
-  return end < 0 ? text : text.slice(0, end);
+  const end = text.search(/\r?\n|$/u);
+  return text.slice(0, end);
 }

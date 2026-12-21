@@ -629,7 +629,9 @@ test('renaming a new note renames the heading the task wrote, not one the user c
     changes: [
       { ...base, id: 'a', kind: 'create-note', target: '50-Zettel/C11 Replace.md', objectId: 'a', body: '# C11 Replace\n\nText.\n' },
       { ...base, id: 'b', kind: 'create-note', target: '50-Zettel/Idea (2).md', objectId: 'b', body: '# Idea\n\nText.\n' },
-      { ...base, id: 'c', kind: 'create-note', target: '50-Zettel/Kept.md', objectId: 'c', body: '# Kept\n\nText.\n' }
+      { ...base, id: 'c', kind: 'create-note', target: '50-Zettel/Kept.md', objectId: 'c', body: '# Kept\n\nText.\n' },
+      { ...base, id: 'd', kind: 'create-note', target: '50-Zettel/Review (2026).md', objectId: 'd', body: '# Review (2026)\r\n\r\nText.\r\n' },
+      { ...base, id: 'e', kind: 'create-note', target: '50-Zettel/Plan (2027).md', objectId: 'e', body: '# Plan (2027)\n\nText.\n' }
     ]
   } }] });
   await runtime.edit('cards', 'a', { title: 'C11 Adjusted' });
@@ -637,11 +639,18 @@ test('renaming a new note renames the heading the task wrote, not one the user c
   // The user wrote their own heading first: renaming the file leaves it.
   await runtime.edit('cards', 'c', { body: '# My own heading\n\nText.\n' });
   await runtime.edit('cards', 'c', { title: 'Renamed' });
+  // CRLF text keeps its line endings.
+  await runtime.edit('cards', 'd', { title: 'Review' });
+  // A user-shortened heading is not taken for a disk suffix once the change was edited.
+  await runtime.edit('cards', 'e', { body: '# Plan\n\nText.\n' });
+  await runtime.edit('cards', 'e', { title: 'Plan B' });
   const changes = runtime.proposal('cards')!.proposal.changes as Array<{ id: string; target: string; body: string }>;
   assert.deepEqual(changes.map((change) => [change.target, change.body.split('\n')[0]]), [
     ['50-Zettel/C11 Adjusted.md', '# C11 Adjusted'],
     ['50-Zettel/Better idea.md', '# Better idea'],
-    ['50-Zettel/Renamed.md', '# My own heading']
+    ['50-Zettel/Renamed.md', '# My own heading'],
+    ['50-Zettel/Review.md', '# Review\r'],
+    ['50-Zettel/Plan B.md', '# Plan']
   ]);
   void app;
 });
