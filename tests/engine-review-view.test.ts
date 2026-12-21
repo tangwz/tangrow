@@ -643,7 +643,7 @@ test('a saved title shows the renamed heading in the open body field, unless the
   await settle();
   assert.equal(body.value, '# Better\n', 'the heading the engine renamed shows in the field');
   // Paragraphs typed while the title saves stay; only the heading line follows.
-  Object.assign(renamed.proposal.changes[0]!, { body: '# Best\n' });
+  Object.assign(renamed.proposal.changes[0]!, { target: 'Journal/Best.md', body: '# Best\n' });
   body.value = '# Better\nMy paragraph.\n';
   title.value = 'Best';
   title.dispatchEvent(new Event('change'));
@@ -655,6 +655,33 @@ test('a saved title shows the renamed heading in the open body field, unless the
   title.dispatchEvent(new Event('change'));
   await settle();
   assert.equal(body.value, '# Mine\n');
+});
+
+test('a body edited before the title changes keeps the renamed heading when both are saved together (#146)', async () => {
+  const stored = proposal();
+  stored.proposal.changes = stored.proposal.changes.slice(0, 1);
+  const { view, root, engine, edits, applied } = setup(true, stored);
+  const renamed = structuredClone(stored);
+  Object.assign(renamed.proposal.changes[0]!, { target: 'Journal/Better.md', body: '# Better\n' });
+  let titled = false;
+  engine.proposal = () => structuredClone(titled ? renamed : stored);
+  engine.edit = async (_id: string, change: string, patch: unknown) => {
+    // The runtime takes a title at once and renames the generated heading.
+    if ((patch as { title?: string }).title) titled = true;
+    edits.push([change, patch]);
+  };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const title = root.querySelector('input.tangrow-engine-title-input')!;
+  const body = root.querySelector('textarea')!;
+  // Neither field has been left yet: another proposal opening in the pane saves both, title first.
+  body.value = '# Today\nMy paragraph.\n';
+  title.value = 'Better';
+  await view.setState({ proposal: 'other' }, {} as never);
+  await settle();
+  assert.deepEqual(edits, [['journal', { title: 'Better' }], ['journal', { body: '# Better\nMy paragraph.\n' }]]);
+  assert.equal(applied.length, 0);
 });
 
 test('opening another proposal while a field has focus keeps what was typed', async () => {

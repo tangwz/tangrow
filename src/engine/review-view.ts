@@ -585,17 +585,18 @@ export class TangrowEngineReview extends ItemView {
     let bodyField: HTMLTextAreaElement | undefined;
     const save = (patch: { title?: string; body?: string; text?: string }): void => {
       // The engine remembers a rejected edit until the field saves, so the model's original content is never written instead.
-      const pending = this.host.engine.edit(stored.proposal.id, change.id, patch).then(() => {
-        // A new title also renames the heading the task wrote (#146): show it in the field, keeping any other edits
-        // typed there meanwhile, unless the heading line itself was changed.
-        const saved = this.host.engine.proposal(stored.proposal.id)?.proposal.changes.find((item) => item.id === change.id);
-        if (patch.title === undefined || saved?.kind !== 'create-note' || change.kind !== 'create-note') return;
+      const pending = this.host.engine.edit(stored.proposal.id, change.id, patch).then(() => undefined, (error: unknown) => this.showEditError(error));
+      // The engine takes the edit in memory at once. A new title also renames the heading the task wrote (#146): show it
+      // in the field now, before a body save flushed right after this one could write the old heading back, keeping
+      // any other edits typed there, unless the heading line itself was changed.
+      const saved = this.host.engine.proposal(stored.proposal.id)?.proposal.changes.find((item) => item.id === change.id);
+      if (patch.title !== undefined && saved?.kind === 'create-note' && change.kind === 'create-note' && saved.target !== change.target) {
         const before = firstLine(change.body);
         const after = firstLine(saved.body);
         if (bodyField && before !== after && firstLine(bodyField.value) === before) bodyField.value = after + bodyField.value.slice(before.length);
         change.body = saved.body;
         change.target = saved.target;
-      }, (error: unknown) => this.showEditError(error));
+      }
       this.pendingSaves.add(pending);
       void pending.finally(() => this.pendingSaves.delete(pending));
     };
