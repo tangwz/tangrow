@@ -1,3 +1,4 @@
+import { accessErrorMessage } from '../src/access-messages';
 import assert from 'node:assert/strict';
 import { localAgentKit as providers } from '../src/engine/providers/local-agents';
 import { readFileSync } from 'node:fs';
@@ -248,6 +249,7 @@ function fixture(language: 'en' | 'zh-CN' = 'en') {
     deviceList: null as Access['deviceList'],
     deviceLimitReached: false,
     ownerBuild: false,
+    ended: null as Access['ended'],
     async activate(_code: string): Promise<AccessResult> { return { ok: true }; },
     async renew(): Promise<AccessResult> { return { ok: true }; },
     async release(): Promise<AccessResult> { return { ok: true }; }
@@ -3125,6 +3127,128 @@ test('a fourth device can open its rejected activation from the gate and review 
   assert.equal(byText('Release this device').hidden, true);
 });
 
+test('every place to activate says it is working until the service answers', async (context) => {
+  const progress = 'Activating this device. This usually takes a few seconds…';
+  const notFound = 'This redemption code does not exist. Check it for typos. If the seller sent you a replacement code, use the new one.';
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const { access, plugin, root, row, navigate, dispose } = fixture();
+  context.after(dispose);
+  access.change('not_started');
+  let answer!: (result: { ok: true } | { ok: false; error: string }) => void;
+  let requests = 0;
+  access.activate = () => { requests++; return new Promise((resolve) => { answer = resolve; }); };
+  const find = (area: InstanceType<typeof Element>, label: string) => area.descendants().find((item) => item.textContent === label && !item.hidden);
+
+  navigate('Welcome guide');
+  const guide = Modal.current!;
+  await find(guide.contentEl, 'Get started')!.onclick?.();
+  find(guide.contentEl, 'Activate this device')!.click();
+  await settle();
+  assert.ok(find(guide.contentEl, progress), 'welcome guide');
+  answer({ ok: false, error: 'invalid_code' });
+  await settle();
+  assert.equal(find(guide.contentEl, progress), undefined);
+  assert.equal(find(guide.contentEl, notFound)?.dataset.error, 'true');
+  guide.close();
+
+  navigate('Activation and updates');
+  row('redemption').querySelector('input')!.value = vector.code;
+  find(root, 'Activate this device')!.click();
+  await settle();
+  assert.ok(find(root, progress), 'settings');
+  answer({ ok: false, error: 'invalid_code' });
+  await settle();
+  assert.equal(find(root, progress), undefined);
+  assert.equal(find(root, notFound)?.dataset.error, 'true');
+
+  const locked = new Element();
+  const gate = new harness.AccessGate(plugin, locked, () => {}, () => {});
+  gate.mount();
+  context.after(() => gate.dispose());
+  const activate = () => locked.descendants().find((item) => item.attributes['aria-label'] === 'Activate this device')!.click();
+  assert.equal(find(locked, progress), undefined);
+  activate();
+  await settle();
+  assert.ok(find(locked, progress), 'locked view');
+  assert.equal(locked.querySelector('input')!.readOnly, true);
+  // The trial ends meanwhile and the page is rebuilt: it still says so, and a second click sends nothing.
+  access.change('expired');
+  assert.ok(find(locked, progress), 'rebuilt page');
+  const sent = requests;
+  activate();
+  await settle();
+  assert.equal(requests, sent);
+  const notices = mock.notices.length;
+  answer({ ok: false, error: 'invalid_code' });
+  await settle();
+  assert.equal(find(locked, progress), undefined);
+  assert.equal(locked.querySelector('input')!.readOnly, false);
+  assert.equal(find(locked, notFound)?.dataset.error, 'true', 'the reason stays on the page');
+  assert.equal(mock.notices.length, notices);
+  // It survives a rebuild and goes away with the next attempt.
+  access.change('not_started');
+  assert.ok(find(locked, notFound));
+  activate();
+  await settle();
+  assert.equal(find(locked, notFound), undefined);
+  assert.equal(find(locked, progress)?.dataset.error, 'false');
+  // Activated elsewhere, then released: the failure from before belongs to the past.
+  answer({ ok: false, error: 'invalid_code' });
+  await settle();
+  assert.ok(find(locked, notFound));
+  access.change('active');
+  access.change('not_started');
+  assert.equal(find(locked, notFound), undefined);
+  activate();
+  await settle();
+  // A view that closed meanwhile has no page left, so the reason comes as a notice.
+  gate.dispose();
+  answer({ ok: false, error: 'revoked' });
+  await settle();
+  assert.match(mock.notices.at(-1)!, /has been revoked/);
+});
+
+test('each reason a code cannot activate has its own Chinese text, and a revoked renewal never reads as success', async (context) => {
+  const { access, plugin, root, navigate, byText, dispose } = fixture('zh-CN');
+  context.after(dispose);
+  const texts = ['malformed_code', 'invalid_code', 'revoked', 'released', 'device_limit', 'rate_limited', 'timeout', 'request_failed', 'upstream_unavailable']
+    .map((error) => plugin.t(accessErrorMessage(error)));
+  assert.equal(new Set(texts).size, texts.length);
+  for (const text of texts) assert.match(text, /[\u4e00-\u9fff]/u);
+  access.change('needs_network');
+  navigate(plugin.t('Activation and updates'));
+  access.renew = async () => { access.ended = 'revoked'; access.change('not_started'); return { ok: true }; };
+  byText(plugin.t('Renew online')).click();
+  await new Promise(resolve => setImmediate(resolve));
+  const reason = plugin.t(accessErrorMessage('revoked'));
+  assert.equal(byText(reason).dataset.error, 'true');
+  assert.ok(!root.descendants().some((item) => item.textContent === plugin.t('Access refreshed.')));
+
+  const locked = new Element();
+  const gate = new harness.AccessGate(plugin, locked, () => {}, () => {});
+  gate.mount();
+  context.after(() => gate.dispose());
+  assert.ok(locked.descendants().some((item) => item.textContent === reason), 'the locked view says why it is locked');
+
+  // Renewing from the locked view: the page shows the reason, and a view closed meanwhile leaves it to a notice.
+  let end!: () => void;
+  access.renew = () => new Promise((resolve) => { end = () => { access.ended = 'revoked'; access.change('not_started'); resolve({ ok: true }); }; });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const renew = () => locked.descendants().find((item) => item.attributes['aria-label'] === plugin.t('Renew now'))!.click();
+  for (const closed of [false, true]) {
+    access.ended = null;
+    access.change('needs_network');
+    const before = mock.notices.length;
+    renew();
+    await settle();
+    if (closed) gate.dispose();
+    end();
+    await settle();
+    assert.deepEqual(mock.notices.slice(before), closed ? [reason] : []);
+    assert.equal(locked.descendants().some((item) => item.textContent === reason), !closed);
+  }
+});
+
 test('an owner build explains that access is never restricted instead of offering activation', () => {
   const { access, root, row, tab, navigate, byText, dispose } = fixture();
   access.ownerBuild = true;
@@ -3196,7 +3320,7 @@ test('a failed renewal explains the error and keeps the existing lease controls 
     assert.equal(byText(plugin.t('Activate this device')).disabled, true);
     access.renew = async () => ({ ok: false, error: 'upstream_unavailable' });
     byText(plugin.t('Renew online')).click();
-    await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
     const instruction = 'The activation service is temporarily unavailable. Try again later.';
     if (language === 'zh-CN') assert.notEqual(plugin.t(instruction), instruction);
     assert.equal(byText(plugin.t(instruction)).hidden, false);

@@ -1,7 +1,11 @@
+import type { Access, AccessResult } from './access';
+
 const errors: Record<string, string> = {
-  invalid_code: 'Check your redemption code and try again.',
+  malformed_code: 'This redemption code is incomplete or mistyped. It should look like TGRW-XXXX-XXXX-XXXX-XXXX.',
+  invalid_code: 'This redemption code does not exist. Check it for typos. If the seller sent you a replacement code, use the new one.',
   device_limit: 'Device limit reached.',
-  revoked: 'This redemption code has been revoked.',
+  revoked: 'This redemption code has been revoked, for example after a refund, and can no longer be used. Contact the seller if you have questions.',
+  released: 'This device is no longer linked to your redemption code. Enter the code to activate it again.',
   rate_limited: 'Too many requests. Try again later.',
   storage: 'Tangrow could not save access on this device.',
   unavailable: 'The trial is unavailable on this device.',
@@ -16,6 +20,15 @@ const errors: Record<string, string> = {
   stale: 'Access changed during the request. Try again.',
   owner_build: 'This owner build does not use activation.'
 };
+
+/** Shown from the click until the service answers: one activation needs several slow lookups on the server. */
+export const ACTIVATING_MESSAGE = 'Activating this device. This usually takes a few seconds…';
+
+/** A renewal that the service answers by ending access succeeded as a request, but the user must not read it as success. */
+export async function renewAccess(access: Pick<Access, 'renew' | 'ended'>): Promise<AccessResult> {
+  const result = await access.renew();
+  return result.ok && access.ended ? { ok: false, error: access.ended } : result;
+}
 
 export function accessErrorMessage(error: string): string {
   return errors[error] ?? 'Access could not be updated.';

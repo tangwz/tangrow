@@ -1,6 +1,6 @@
 import { Modal } from 'obsidian';
 import type { AccessResult } from './access';
-import { accessErrorMessage } from './access-messages';
+import { ACTIVATING_MESSAGE, accessErrorMessage, renewAccess } from './access-messages';
 import { DraftComposition, tracksComposition } from './draft-composition';
 import type { DraftSubmission } from './draft-submissions';
 import { translate, type TranslationValues } from './i18n';
@@ -306,12 +306,15 @@ export class OnboardingModal extends Modal {
     this.trial.onclick = () => unlock(() => this.host.access.startTrial(), 'Your 24-hour trial has started.');
     this.activate.onclick = () => {
       const submitted = code.value;
-      return unlock(() => this.host.access.activate(submitted), 'This device is activated.', () => { if (code.value === submitted) code.value = ''; });
+      return unlock(() => {
+        this.showStatus(this.t(ACTIVATING_MESSAGE));
+        return this.host.access.activate(submitted);
+      }, 'This device is activated.', () => { if (code.value === submitted) code.value = ''; });
     };
     code.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); this.activate?.click(); }
     });
-    this.renew.onclick = () => unlock(() => this.host.access.renew(), 'Access refreshed.');
+    this.renew.onclick = () => unlock(() => renewAccess(this.host.access), 'Access refreshed.');
   }
 
   private showStatus(text = '', error = false): void {

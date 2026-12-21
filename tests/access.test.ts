@@ -351,6 +351,46 @@ test('a newer shared lease makes an outstanding renewal timeout or network failu
   }
 });
 
+test('a malformed code is refused locally with its own reason', async () => {
+  let requests = 0;
+  const { access } = fixture(undefined, { request: async () => { requests++; return response(); } });
+  for (const code of ['', 'TGRW-1234', vector.code + '0']) assert.deepEqual(await access.activate(code), { ok: false, error: 'malformed_code' });
+  assert.equal(requests, 0);
+});
+
+test('access remembers why the service ended an activation until the next one, but not a release by the user', async () => {
+  for (const status of ['released', 'revoked'] as const) {
+    const { access, state } = fixture(); await access.activate(vector.code);
+    assert.equal(access.ended, null);
+    state.request = async () => response(terminal(status));
+    let seen: unknown;
+    access.subscribe(event => { if (event === 'change') seen = access.ended; });
+    assert.ok((await access.renew()).ok);
+    assert.equal(seen, status, 'views already know the reason when they redraw');
+    state.request = async () => response();
+    assert.ok((await access.activate(vector.code)).ok);
+    assert.equal(access.ended, null);
+    state.request = async () => response(terminal('released'));
+    assert.ok((await access.release()).ok);
+    assert.equal(access.ended, null);
+  }
+});
+
+test('an old reason does not return after another vault activated and released this device', async () => {
+  const records = new Map<string, string>();
+  const { access, state } = fixture(records); await access.activate(vector.code);
+  state.request = async () => response(terminal('revoked'));
+  await access.renew();
+  assert.equal(access.ended, 'revoked');
+  const other = fixture(records);
+  assert.ok((await other.access.activate(vector.code)).ok);
+  assert.equal(access.ended, null);
+  other.state.request = async () => response(terminal('released'));
+  assert.ok((await other.access.release()).ok);
+  assert.equal(access.hasLease(), false);
+  assert.equal(access.ended, null);
+});
+
 for (const status of ['released', 'revoked'] as const) test(`${status} notifies before deletion and preserves trial`, async () => {
   const { access, state, records } = fixture(); access.startTrial(); await access.activate(vector.code);
   const seen: string[] = [];

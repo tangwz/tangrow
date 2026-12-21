@@ -66,11 +66,18 @@ export class Access {
   private previous?: string;
   private readonly warned = new Set<string>();
   private readonly listeners = new Set<(event: AccessEvent) => void>();
+  private endedBy?: { reason: 'revoked' | 'released'; binding: string | null };
   private deviceResponse?: { list: DeviceList; limited: boolean; token: string | null };
 
   get deviceList(): DeviceList | null { return this.deviceResponse?.list ?? null; }
   get deviceLimitReached(): boolean { return this.deviceResponse?.limited ?? false; }
   get ownerBuild(): boolean { return this.deps.ownerBuild === true; }
+
+  /** Why the service ended this device's activation in this session; null when the user released it or has a lease. */
+  get ended(): 'revoked' | 'released' | null {
+    // Another vault may have activated since, which leaves a new tag even after that activation is released too.
+    return this.endedBy && !this.hasLease() && this.binding() === this.endedBy.binding ? this.endedBy.reason : null;
+  }
 
   constructor(private readonly deps: AccessDependencies) {}
 
@@ -246,7 +253,7 @@ export class Access {
     if (!this.alive) return fail('stale');
     if (this.ownerBuild) return fail('owner_build');
     if (this.hasLease()) return fail('release_first');
-    try { code = normalizeCode(code); } catch { return fail('invalid_code'); }
+    try { code = normalizeCode(code); } catch { return fail('malformed_code'); }
     if (!this.device()) await this.initializeDevice();
     if (!this.alive) return fail('stale');
     if (!this.device()) return fail('storage');
@@ -344,6 +351,7 @@ export class Access {
         // Another vault may already have cleared the binding; leave unreadable records from other versions alone.
         if (stored && !this.write('lease', null)) return fail('storage');
       }
+      this.endedBy = payload.st === 'active' || action === 'release' ? undefined : { reason: payload.st, binding };
       this.deviceResponse = { list, limited: false, token: payload.st === 'active' ? parsed.lease : null };
       success = true; this.refresh(true); return ok;
     } catch (error) {
