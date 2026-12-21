@@ -816,6 +816,74 @@ test('an edit made on this page does not count as a change elsewhere (#147)', as
   assert.equal(applied.length, 1);
 });
 
+for (const what of ['checks', 'content'] as const) {
+  test(`${what} changed while Apply waits for a save are not applied without asking again (#151)`, async () => {
+    const { view, root, engine, applied, arrive, notify } = setup();
+    await view.onOpen();
+    await settle();
+    engine.check('p', new Set(['journal']));
+    notify();
+    await settle();
+    let release = (): void => {};
+    engine.whenIdle = () => new Promise<void>((resolve) => { release = resolve; });
+    root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+    await settle();
+    // No editor is open, so the page redraws with the new state while the click is still waiting.
+    if (what === 'checks') { engine.check('p', new Set(['prop'])); notify(); }
+    else {
+      const other = proposal();
+      const journal = other.proposal.changes.find((item) => item.id === 'journal')!;
+      if (journal.kind === 'create-note') journal.body = '# Changed in another window\n';
+      arrive(other);
+    }
+    await settle();
+    release();
+    await settle();
+    assert.deepEqual(applied, [], 'the click confirmed something else');
+    assert.equal(notices.at(-1), 'This proposal changed elsewhere. Check the items again, then apply.');
+    engine.whenIdle = async () => {};
+    root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+    await settle();
+    assert.deepEqual(applied.map((set) => [...set]), [[what === 'checks' ? 'prop' : 'journal']]);
+  });
+}
+
+for (const leave of ['apply', 'close'] as const) {
+  for (const kind of ['body', 'text'] as const) {
+    test(`an older window does not put its saved ${kind} back over a newer edit on ${leave} (#152)`, async () => {
+      const id = kind === 'body' ? 'journal' : 'echo';
+      const { view, root, engine, applied, arrive } = setup();
+      const live = proposal();
+      const write = (value: string): void => {
+        const target = live.proposal.changes.find((item) => item.id === id)!;
+        if (target.kind === 'create-note') target.body = value;
+        else if (target.kind === 'append-section') target.text = value;
+        arrive(structuredClone(live));
+      };
+      const saved: string[] = [];
+      engine.edit = async (_id: string, _change: string, patch: unknown) => {
+        const value = (patch as Record<string, string>)[kind]!;
+        saved.push(value);
+        write(value);
+      };
+      await view.onOpen();
+      await settle();
+      key(root.querySelectorAll('input.tangrow-engine-check').find((box) => box.dataset.changeId === id)!, 'e');
+      const field = root.querySelector('textarea')!;
+      field.value = 'Earlier.';
+      field.dispatchEvent(new Event('change'));
+      await settle();
+      write('Later.');
+      await settle();
+      if (leave === 'apply') root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+      else await view.onClose();
+      await settle();
+      assert.deepEqual(saved, ['Earlier.'], 'nothing new was typed here, so nothing is saved again');
+      assert.deepEqual(applied, []);
+    });
+  }
+}
+
 test('a change that could not be saved says Done applies it as edited (#149)', async () => {
   const stored = proposal();
   stored.proposal.changes = stored.proposal.changes.slice(0, 1);
