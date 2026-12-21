@@ -1427,6 +1427,29 @@ test('a suggested run shows its steps and the proposal inline, applies the check
   panel.destroy();
 });
 
+test('the conversation\'s "Apply checked" is refused while the review holds a rejected edit, and says where to fix it (#142)', async () => {
+  const { host, calls } = panelHost();
+  const message = 'A checked change has an edit that was not saved. Open the review to fix it, or choose Done there to keep its saved content.';
+  const engine = (host as unknown as { engine: { apply: (id: string, selected: Set<string>) => Promise<unknown> } }).engine;
+  const original = engine.apply;
+  // The runtime refuses the apply (tests/engine-host.test.ts covers the refusal itself).
+  engine.apply = async () => { throw new Error(message); };
+  const { root, panel } = mountPanel(host);
+  byLabel(root, 'File this capture · Idea')!.dispatchEvent(new Event('click'));
+  await flush();
+  byLabel(root, 'Apply checked')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.equal(harness.notices.at(-1), message);
+  assert.ok(!texts(root).includes('Applied 1'), 'nothing is reported as applied');
+  assert.ok(byLabel(root, 'Apply checked'), 'the items stay to apply once the edit is resolved');
+  engine.apply = original;
+  byLabel(root, 'Apply checked')!.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['task']]);
+  assert.equal(translate('zh-CN', message), '已勾选的一项有未保存的修改。请打开完整审阅修改它，或在那里点「完成」保留已保存的内容。');
+  panel.destroy();
+});
+
 test('an inline undo that leaves edited items alone says so instead of claiming a full restore', async () => {
   const { host, setUndoSkipped } = panelHost();
   setUndoSkipped(['task']);

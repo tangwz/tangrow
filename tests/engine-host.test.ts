@@ -561,11 +561,49 @@ test('edited new notes are applied as edited; renames are refused when other cha
   // A saved proposal is read back with the same block check, so an unfinished fence would lose the change on reload.
   await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: 'Draft\n```js\nconst a = 1;' }), /Close the code block/u);
   await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: 'Draft <!-- note' }), /Close the code block/u);
+  // Rejected edits stop applying until the user keeps the saved content (the review's Done).
+  await assert.rejects(runtime.apply(stored.proposal.id, new Set(['journal', 'echo'])), /edit that was not saved/u);
+  runtime.keepSaved(stored.proposal.id, 'journal');
+  runtime.keepSaved(stored.proposal.id, 'echo');
   const result = await runtime.apply(stored.proposal.id, new Set(['journal', 'echo']));
   assert.deepEqual(result.summary.done, ['journal', 'echo']);
   const journal = app.vault.getAbstractFileByPath(JOURNAL) as MockFile;
   assert.match(journal.content, /^---\njournal: "Daily"\ntangrow_id: .*\ntangrow_derivation_id: .*\n---\n# My day\n\n## Echo\n\nThe main point/u);
   assert.equal(runtime.pendingCount(), 0);
+});
+
+test('a rejected edit stops every apply of that change until it saves or the saved content is kept (#142)', async () => {
+  const { app, host } = setup();
+  const { runtime } = runtimeFor(host);
+  const stored = await echoProposal(app, host, runtime);
+  await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: '   ' }), /Enter some text/u);
+  assert.match(String(runtime.editRejection(stored.proposal.id, 'echo')), /Enter some text/u);
+  assert.equal(runtime.editRejection(stored.proposal.id, 'journal'), undefined);
+  // Any caller (the conversation's own "Apply checked" included) is refused and nothing is written.
+  await assert.rejects(runtime.apply(stored.proposal.id, new Set(['journal', 'echo'])), /edit that was not saved/u);
+  assert.equal(app.vault.getAbstractFileByPath(JOURNAL), null);
+  assert.equal(runtime.changeSets().length, 0);
+  // A field that saves clears its rejection; a different field saving does not.
+  await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: 'Draft <!-- note' }), /Close the code block/u);
+  await runtime.edit(stored.proposal.id, 'echo', { text: 'Fixed words.' });
+  assert.equal(runtime.editRejection(stored.proposal.id, 'echo'), undefined);
+  // Keeping the saved content also clears it.
+  await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: '   ' }), /Enter some text/u);
+  runtime.keepSaved(stored.proposal.id, 'echo');
+  assert.equal(runtime.editRejection(stored.proposal.id, 'echo'), undefined);
+  const result = await runtime.apply(stored.proposal.id, new Set(['journal', 'echo']));
+  assert.deepEqual(result.summary.done, ['journal', 'echo']);
+  assert.match((app.vault.getAbstractFileByPath(JOURNAL) as MockFile).content, /Fixed words\./u);
+});
+
+test('a rejected edit on an unchecked change does not hold back the checked ones (#142)', async () => {
+  const { app, host } = setup();
+  const { runtime } = runtimeFor(host);
+  const stored = await echoProposal(app, host, runtime);
+  await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: '   ' }), /Enter some text/u);
+  const result = await runtime.apply(stored.proposal.id, new Set(['journal']));
+  assert.deepEqual(result.summary.done, ['journal']);
+  await assert.rejects(runtime.apply(stored.proposal.id, new Set(['echo'])), /edit that was not saved/u);
 });
 
 test('a source edited after the context was read pauses the suggestions based on it', async () => {

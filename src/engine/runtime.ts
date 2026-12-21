@@ -53,6 +53,8 @@ function clone<T>(value: T): T { return structuredClone(value); }
 
 const UNSAFE_TITLE = /[\\/:*?"<>|#^[\]]/u;
 
+function editKey(proposal: string, change: string): string { return `${proposal}\u0000${change}`; }
+
 export class EngineRuntime {
   private runs: EngineRuns = emptyRuns();
   private queue: Promise<unknown> = Promise.resolve();
@@ -80,6 +82,8 @@ export class EngineRuntime {
    * in (docs/AI-WORKSPACE.md 4.5). In memory only; unset until the user changes a box, so the risk defaults apply.
    */
   private readonly checked = new Map<string, Set<string>>();
+  /** Per proposal and change, the fields whose last edit was turned down, by error. In memory only, like the checks. */
+  private readonly rejectedEdits = new Map<string, Map<string, unknown>>();
   checkedItems(proposalId: string): ReadonlySet<string> | undefined { return this.checked.get(proposalId); }
   check(proposalId: string, selected: ReadonlySet<string>): void {
     this.checked.set(proposalId, new Set(selected));
@@ -107,6 +111,20 @@ export class EngineRuntime {
 
   /** Resolves once every queued operation (such as a pending edit save) has settled. */
   whenIdle(): Promise<void> { return this.queue.then(() => undefined); }
+
+  /**
+   * Why the last edit to this change was turned down (such as an invalid title), while it is still unresolved.
+   * Every place that applies the proposal sees the same answer (#142): until the field saves or the user chooses
+   * to keep the saved content, applying refuses rather than writing the model's original content instead.
+   */
+  editRejection(proposalId: string, changeId: string): unknown {
+    return this.rejectedEdits.get(editKey(proposalId, changeId))?.values().next().value;
+  }
+
+  /** The user chose to keep the saved content of a change whose edit was turned down: it can be applied again. */
+  keepSaved(proposalId: string, changeId: string): void {
+    if (this.rejectedEdits.delete(editKey(proposalId, changeId))) this.changed();
+  }
 
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.queue.then(async () => {
@@ -432,6 +450,9 @@ export class EngineRuntime {
       const stored = this.runs.proposals[index];
       if (!stored) throw new Error('This proposal is no longer available.');
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
+      if ([...selected].some((id) => this.rejectedEdits.has(editKey(proposalId, id)))) {
+        throw new Error('A checked change has an edit that was not saved. Open the review to fix it, or choose Done there to keep its saved content.');
+      }
       if (stored.proposal.source === 'external') {
         const intake = this.runs.external?.submissions.find((entry) => entry.proposalId === proposalId);
         if (!intake || intake.decision || intake.scope !== this.deps.externalScope?.()) throw new Error('The collaboration contract changed. Submit a new proposal.');
@@ -604,6 +625,8 @@ export class EngineRuntime {
    * keeps the text rather than discarding what the user typed.
    */
   edit(proposalId: string, changeId: string, patch: ProposalEdit): Promise<void> {
+    const key = editKey(proposalId, changeId);
+    const field = Object.keys(patch).join();
     try {
       const stored = this.runs.proposals.find((entry) => entry.proposal.id === proposalId);
       const change = stored?.proposal.changes.find((item) => item.id === changeId);
@@ -621,7 +644,15 @@ export class EngineRuntime {
       } else throw new Error('This change cannot be edited.');
       // Kept so the conversation that holds this proposal can say which items were edited (docs/AI-WORKSPACE.md 4.5).
       if (!stored.edited?.includes(changeId)) stored.edited = [...stored.edited ?? [], changeId];
-    } catch (error) { return Promise.reject(error); }
+    } catch (error) {
+      // The input was not taken: remembered until the field saves or the user keeps the saved content.
+      this.rejectedEdits.set(key, (this.rejectedEdits.get(key) ?? new Map<string, unknown>()).set(field, error));
+      this.changed();
+      return Promise.reject(error);
+    }
+    const fields = this.rejectedEdits.get(key);
+    fields?.delete(field);
+    if (fields?.size === 0) this.rejectedEdits.delete(key);
     this.changed();
     return this.exclusive(() => this.deps.persist());
   }

@@ -110,7 +110,18 @@ function setup(canUse = true, stored = proposal()) {
   let changeSet: StoredChangeSet | undefined;
   // Checked items live in the runtime, shared with the conversation that holds the proposal (docs/AI-WORKSPACE.md 4.5).
   const checked = new Map<string, Set<string>>();
+  // Rejected edits live in the runtime too, so every place that applies the proposal refuses them (#142).
+  const rejected = new Map<string, unknown>();
+  let editImpl = async (_id: string, change: string, patch: unknown): Promise<void> => { edits.push([change, patch]); };
   const engine = {
+    editRejection: (id: string, change: string) => rejected.get(`${id}/${change}`),
+    keepSaved: (id: string, change: string) => { rejected.delete(`${id}/${change}`); },
+    get edit() {
+      return (id: string, change: string, patch: unknown) => editImpl(id, change, patch).then(
+        () => { rejected.delete(`${id}/${change}`); },
+        (error: unknown) => { rejected.set(`${id}/${change}`, error); throw error; });
+    },
+    set edit(next: (id: string, change: string, patch: unknown) => Promise<void>) { editImpl = next; },
     checkedItems: (id: string) => checked.get(id),
     check: (id: string, selected: ReadonlySet<string>) => { checked.set(id, new Set(selected)); },
     working: false,
@@ -125,7 +136,6 @@ function setup(canUse = true, stored = proposal()) {
     retryable: () => false,
     staleTargets: async () => new Set<string>(),
     whenIdle: async () => {},
-    edit: async (_id: string, change: string, patch: unknown) => { edits.push([change, patch]); },
     dismiss: async (id: string) => { current = undefined; checked.delete(id); },
     undo: async () => { changeSet!.record.state = 'undone'; return { undone: ['echo', 'journal'], skipped: [] }; },
     apply: async (id: string, selected: Set<string>) => {
@@ -491,7 +501,7 @@ test('a rejected edit still stops "Apply checked" after the editor closes or ano
   assert.deepEqual(applied.map((set) => [...set]), [['journal']]);
 });
 
-test('after Apply reopens a rejected edit, Done gives it up and applies the saved content', async () => {
+test('after Apply reopens a rejected edit, Escape keeps it rejected and only Done gives it up (#141)', async () => {
   const stored = proposal();
   stored.proposal.changes = stored.proposal.changes.slice(0, 1);
   const { view, root, engine, applied, edits } = setup(true, stored);
@@ -512,12 +522,47 @@ test('after Apply reopens a rejected edit, Done gives it up and applies the save
   await settle();
   assert.deepEqual(applied, []);
   assert.equal(notices.at(-1), 'Fix this change, or choose Done to keep its saved content.');
+  // Escape only closes the editor: applying again is still refused and the change reopens.
   key(root.querySelector('input.tangrow-engine-title-input')!, 'Escape');
+  await settle();
+  assert.equal(root.querySelector('input.tangrow-engine-title-input'), null, 'Escape closed the editor');
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, [], 'Escape does not give up the rejected edit');
+  assert.ok(root.querySelector('input.tangrow-engine-title-input'), 'the change opens again');
+  // Done is the explicit choice to keep the saved content.
+  root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === 'Done')!.click();
   await settle();
   root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
   await settle();
   assert.deepEqual(edits, [], 'the rejected title was never saved');
   assert.deepEqual(applied.map((set) => [...set]), [['journal']]);
+});
+
+test('when Apply is refused with the editor still open, Escape there does not give the rejection up either (#141)', async () => {
+  const stored = proposal();
+  stored.proposal.changes = stored.proposal.changes.slice(0, 1);
+  const { view, root, engine, applied } = setup(true, stored);
+  engine.edit = async (_id: string, _change: string, patch: unknown) => {
+    if ((patch as { title?: string }).title?.includes('/')) throw new Error('bad title');
+  };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const title = root.querySelector('input.tangrow-engine-title-input')!;
+  title.value = 'C10/A';
+  title.dispatchEvent(new Event('change'));
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, []);
+  const field = root.querySelector('input.tangrow-engine-title-input')!;
+  field.focus();
+  key(field, 'Escape');
+  await settle();
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, [], 'the original title is not written after Escape');
+  assert.ok(root.querySelector('input.tangrow-engine-title-input'), 'the change opens again to fix');
 });
 
 test('opening another proposal while a field has focus keeps what was typed', async () => {
