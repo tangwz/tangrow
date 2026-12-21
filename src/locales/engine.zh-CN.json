@@ -249,5 +249,6 @@
   "Checking it also writes: {names}": "勾选它会同时写入：{names}",
   "Unchecking it also unchecks {names}, which need it.": "取消勾选会同时取消 {names}，它们依赖这一项。",
   "Writes {count} items": "将写入 {count} 项",
-  "Fix this change, or choose Done to keep its saved content.": "请修改这一项，或点「完成」保留已保存的内容。"
+  "Fix this change, or choose Done to keep its saved content.": "请修改这一项，或点「完成」保留已保存的内容。",
+  "A checked change has an edit that was not saved. Open the review to fix it, or choose Done there to keep its saved content.": "已勾选的一项有未保存的修改。请打开完整审阅修改它，或在那里点「完成」保留已保存的内容。"
 }

@@ -110,7 +110,23 @@ function setup(canUse = true, stored = proposal()) {
   let changeSet: StoredChangeSet | undefined;
   // Checked items live in the runtime, shared with the conversation that holds the proposal (docs/AI-WORKSPACE.md 4.5).
   const checked = new Map<string, Set<string>>();
+  // Rejected edits live in the runtime too, so every place that applies the proposal refuses them (#142).
+  const rejected = new Map<string, { error: unknown; refused: boolean }>();
+  let editImpl = async (_id: string, change: string, patch: unknown): Promise<void> => { edits.push([change, patch]); };
   const engine = {
+    editRejection: (id: string, change: string) => rejected.get(`${id}/${change}`)?.error,
+    refusedEdits: (id: string, selected: Iterable<string>) => {
+      const refused = [...selected].filter((change) => rejected.has(`${id}/${change}`));
+      for (const change of refused) rejected.get(`${id}/${change}`)!.refused = true;
+      return refused;
+    },
+    keepSaved: (id: string, change: string) => rejected.get(`${id}/${change}`)?.refused ? rejected.delete(`${id}/${change}`) : false,
+    get edit() {
+      return (id: string, change: string, patch: unknown) => editImpl(id, change, patch).then(
+        () => { rejected.delete(`${id}/${change}`); },
+        (error: unknown) => { rejected.set(`${id}/${change}`, { error, refused: false }); throw error; });
+    },
+    set edit(next: (id: string, change: string, patch: unknown) => Promise<void>) { editImpl = next; },
     checkedItems: (id: string) => checked.get(id),
     check: (id: string, selected: ReadonlySet<string>) => { checked.set(id, new Set(selected)); },
     working: false,
@@ -125,7 +141,6 @@ function setup(canUse = true, stored = proposal()) {
     retryable: () => false,
     staleTargets: async () => new Set<string>(),
     whenIdle: async () => {},
-    edit: async (_id: string, change: string, patch: unknown) => { edits.push([change, patch]); },
     dismiss: async (id: string) => { current = undefined; checked.delete(id); },
     undo: async () => { changeSet!.record.state = 'undone'; return { undone: ['echo', 'journal'], skipped: [] }; },
     apply: async (id: string, selected: Set<string>) => {
@@ -161,7 +176,9 @@ function setup(canUse = true, stored = proposal()) {
   };
   // A new proposal or read-only result reaching the queue, as a task run elsewhere would add it.
   const arrive = (next: StoredProposal) => { current = next; notify(); };
-  return { view, root, document, engine, applied, detached: () => detached, edits, notify, setUsage, arrive, setNote: (content: string) => { note = content; } };
+  // The proposal applied or dismissed elsewhere, as the conversation's "Apply checked" does.
+  const vanish = () => { current = undefined; notify(); };
+  return { view, root, document, engine, applied, detached: () => detached, edits, notify, setUsage, arrive, vanish, setNote: (content: string) => { note = content; } };
 }
 
 function key(target: FakeElement, name: string, extra: Partial<KeyboardEvent> = {}): void {
@@ -491,7 +508,7 @@ test('a rejected edit still stops "Apply checked" after the editor closes or ano
   assert.deepEqual(applied.map((set) => [...set]), [['journal']]);
 });
 
-test('after Apply reopens a rejected edit, Done gives it up and applies the saved content', async () => {
+test('after Apply reopens a rejected edit, Escape keeps it rejected and only Done gives it up (#141)', async () => {
   const stored = proposal();
   stored.proposal.changes = stored.proposal.changes.slice(0, 1);
   const { view, root, engine, applied, edits } = setup(true, stored);
@@ -512,12 +529,181 @@ test('after Apply reopens a rejected edit, Done gives it up and applies the save
   await settle();
   assert.deepEqual(applied, []);
   assert.equal(notices.at(-1), 'Fix this change, or choose Done to keep its saved content.');
+  // Escape only closes the editor: applying again is still refused and the change reopens.
   key(root.querySelector('input.tangrow-engine-title-input')!, 'Escape');
+  await settle();
+  assert.equal(root.querySelector('input.tangrow-engine-title-input'), null, 'Escape closed the editor');
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, [], 'Escape does not give up the rejected edit');
+  assert.ok(root.querySelector('input.tangrow-engine-title-input'), 'the change opens again');
+  // Done is the explicit choice to keep the saved content.
+  root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === 'Done')!.click();
   await settle();
   root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
   await settle();
   assert.deepEqual(edits, [], 'the rejected title was never saved');
   assert.deepEqual(applied.map((set) => [...set]), [['journal']]);
+});
+
+test('when Apply is refused with the editor still open, Escape there does not give the rejection up either (#141)', async () => {
+  const stored = proposal();
+  stored.proposal.changes = stored.proposal.changes.slice(0, 1);
+  const { view, root, engine, applied } = setup(true, stored);
+  engine.edit = async (_id: string, _change: string, patch: unknown) => {
+    if ((patch as { title?: string }).title?.includes('/')) throw new Error('bad title');
+  };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const title = root.querySelector('input.tangrow-engine-title-input')!;
+  title.value = 'C10/A';
+  title.dispatchEvent(new Event('change'));
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, []);
+  const field = root.querySelector('input.tangrow-engine-title-input')!;
+  field.focus();
+  key(field, 'Escape');
+  await settle();
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied, [], 'the original title is not written after Escape');
+  assert.ok(root.querySelector('input.tangrow-engine-title-input'), 'the change opens again to fix');
+});
+
+test('after the conversation refused to apply a rejected edit, Done in the review keeps the saved content (#144)', async () => {
+  const stored = proposal();
+  stored.proposal.changes = stored.proposal.changes.slice(0, 1);
+  const { view, root, engine, applied } = setup(true, stored);
+  engine.edit = async (_id: string, _change: string, patch: unknown) => {
+    if ((patch as { title?: string }).title?.includes('/')) throw new Error('bad title');
+  };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const title = root.querySelector('input.tangrow-engine-title-input')!;
+  title.value = 'C11/G';
+  title.dispatchEvent(new Event('change'));
+  await settle();
+  // Done before any apply was refused keeps the rejection: a typo is not slipped through.
+  root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === 'Done')!.click();
+  await settle();
+  assert.equal(engine.editRejection('p', 'journal') !== undefined, true, 'Done right after the rejection keeps it');
+  // The conversation's "Apply checked" is refused by the runtime, which marks the rejection as refused.
+  assert.deepEqual(engine.refusedEdits('p', ['journal']), ['journal']);
+  // Back in the review, Done (with the editor reopened by the user) keeps the saved content.
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  root.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === 'Done')!.click();
+  await settle();
+  assert.equal(engine.editRejection('p', 'journal'), undefined);
+  root.querySelector('[data-tangrow-action="engine-apply"]')!.click();
+  await settle();
+  assert.deepEqual(applied.map((set) => [...set]), [['journal']]);
+});
+
+test('a proposal applied in the conversation while its change is being edited leaves the review at once (#145)', async () => {
+  const { view, root, vanish } = setup();
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  assert.ok(root.querySelector('input.tangrow-engine-title-input'));
+  vanish();
+  await settle();
+  assert.equal(root.querySelector('input.tangrow-engine-title-input'), null, 'the editor of the gone proposal closed');
+  assert.equal(root.querySelector('[data-tangrow-action="engine-apply"]'), null, 'nothing is left to apply');
+});
+
+test('an edit saving into a proposal that is still there keeps the editor open', async () => {
+  const { view, root, notify } = setup();
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const title = root.querySelector('input.tangrow-engine-title-input')!;
+  notify();
+  await settle();
+  assert.equal(root.querySelector('input.tangrow-engine-title-input'), title);
+});
+
+test('a saved title shows the renamed heading in the open body field, unless the body was already edited (#146)', async () => {
+  const stored = proposal();
+  stored.proposal.changes = stored.proposal.changes.slice(0, 1);
+  const { view, root, engine } = setup(true, stored);
+  const renamed = structuredClone(stored);
+  Object.assign(renamed.proposal.changes[0]!, { target: 'Journal/Better.md', body: '# Better\n' });
+  engine.proposal = () => structuredClone(renamed);
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const title = root.querySelector('input.tangrow-engine-title-input')!;
+  const body = root.querySelector('textarea')!;
+  assert.equal(body.value, '# Today\n');
+  title.value = 'Better';
+  title.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(body.value, '# Better\n', 'the heading the engine renamed shows in the field');
+  // Paragraphs typed while the title saves stay; only the heading line follows.
+  Object.assign(renamed.proposal.changes[0]!, { target: 'Journal/Best.md', body: '# Best\n' });
+  body.value = '# Better\nMy paragraph.\n';
+  title.value = 'Best';
+  title.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(body.value, '# Best\nMy paragraph.\n');
+  // A heading line the user changed stays.
+  body.value = '# Mine\n';
+  title.value = 'Better again';
+  title.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(body.value, '# Mine\n');
+});
+
+test('a body edited before the title changes keeps the renamed heading when both are saved together (#146)', async () => {
+  const stored = proposal();
+  stored.proposal.changes = stored.proposal.changes.slice(0, 1);
+  const { view, root, engine, edits, applied } = setup(true, stored);
+  const renamed = structuredClone(stored);
+  Object.assign(renamed.proposal.changes[0]!, { target: 'Journal/Better.md', body: '# Better\n' });
+  let titled = false;
+  engine.proposal = () => structuredClone(titled ? renamed : stored);
+  engine.edit = async (_id: string, change: string, patch: unknown) => {
+    // The runtime takes a title at once and renames the generated heading.
+    if ((patch as { title?: string }).title) titled = true;
+    edits.push([change, patch]);
+  };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const title = root.querySelector('input.tangrow-engine-title-input')!;
+  const body = root.querySelector('textarea')!;
+  // Neither field has been left yet: another proposal opening in the pane saves both, title first.
+  body.value = '# Today\nMy paragraph.\n';
+  title.value = 'Better';
+  await view.setState({ proposal: 'other' }, {} as never);
+  await settle();
+  assert.deepEqual(edits, [['journal', { title: 'Better' }], ['journal', { body: '# Better\nMy paragraph.\n' }]]);
+  assert.equal(applied.length, 0);
+});
+
+test('a CRLF body still shows the renamed heading in the field, which reports LF (#146)', async () => {
+  const stored = proposal();
+  stored.proposal.changes = stored.proposal.changes.slice(0, 1);
+  Object.assign(stored.proposal.changes[0]!, { body: '# Today\r\nText.\r\n' });
+  const { view, root, engine } = setup(true, stored);
+  const renamed = structuredClone(stored);
+  Object.assign(renamed.proposal.changes[0]!, { target: 'Journal/Better.md', body: '# Better\r\nText.\r\n' });
+  let titled = false;
+  engine.proposal = () => structuredClone(titled ? renamed : stored);
+  engine.edit = async (_id: string, _change: string, patch: unknown) => { if ((patch as { title?: string }).title) titled = true; };
+  await view.onOpen();
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const title = root.querySelector('input.tangrow-engine-title-input')!;
+  const body = root.querySelector('textarea')!;
+  body.value = '# Today\nText.\n';
+  title.value = 'Better';
+  title.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(body.value, '# Better\nText.\n');
 });
 
 test('opening another proposal while a field has focus keeps what was typed', async () => {
