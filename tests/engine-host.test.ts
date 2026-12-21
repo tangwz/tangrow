@@ -605,6 +605,21 @@ test('a rejected edit stops every apply of that change until it saves or the sav
   assert.match((app.vault.getAbstractFileByPath(JOURNAL) as MockFile).content, /Fixed words\./u);
 });
 
+test('an edit that could not be saved stops applying like a rejected one, until it saves', async () => {
+  const { app, host } = setup();
+  const { runtime, deps } = runtimeFor(host);
+  const stored = await echoProposal(app, host, runtime);
+  const failing = deps.persist;
+  deps.persist = async () => { throw new Error('Simulated settings write failure'); };
+  await assert.rejects(runtime.edit(stored.proposal.id, 'echo', { text: 'Typed.' }), /Simulated/u);
+  deps.persist = failing;
+  await assert.rejects(runtime.apply(stored.proposal.id, new Set(['journal', 'echo'])), /edit that was not saved/u);
+  assert.equal(app.vault.getAbstractFileByPath(JOURNAL), null);
+  await runtime.edit(stored.proposal.id, 'echo', { text: 'Typed.' });
+  const result = await runtime.apply(stored.proposal.id, new Set(['journal', 'echo']));
+  assert.deepEqual(result.summary.done, ['journal', 'echo']);
+});
+
 test('renaming a new note renames the heading the task wrote, not one the user changed (#146)', async () => {
   const { app, host } = setup();
   const { runtime } = runtimeFor(host);

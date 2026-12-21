@@ -679,16 +679,24 @@ export class EngineRuntime {
       if (!stored.edited?.includes(changeId)) stored.edited = [...stored.edited ?? [], changeId];
     } catch (error) {
       // The input was not taken: remembered until the field saves or the user keeps the saved content.
-      // A new rejection has not stopped an apply yet, so Done does not give it up until one does.
-      this.rejectedEdits.set(key, { fields: (this.rejectedEdits.get(key)?.fields ?? new Map<string, unknown>()).set(field, error), refused: false });
-      this.changed();
+      this.rejectEdit(key, field, error);
       return Promise.reject(error);
     }
     const fields = this.rejectedEdits.get(key)?.fields;
     fields?.delete(field);
     if (fields?.size === 0) this.rejectedEdits.delete(key);
     this.changed();
-    return this.exclusive(() => this.deps.persist());
+    // An edit that could not be saved was reported as failed: applying waits for it like for a rejected one.
+    return this.exclusive(() => this.deps.persist()).catch((error: unknown) => {
+      this.rejectEdit(key, field, error);
+      throw error;
+    });
+  }
+
+  /** Remembers a field whose edit failed. A new rejection has not stopped an apply yet, so Done does not give it up until one does. */
+  private rejectEdit(key: string, field: string, error: unknown): void {
+    this.rejectedEdits.set(key, { fields: (this.rejectedEdits.get(key)?.fields ?? new Map<string, unknown>()).set(field, error), refused: false });
+    this.changed();
   }
 
   private renamedTarget(stored: StoredProposal, id: string, target: string, title: string): string {

@@ -586,10 +586,13 @@ export class TangrowEngineReview extends ItemView {
     const save = (patch: { title?: string; body?: string; text?: string }): void => {
       // The engine remembers a rejected edit until the field saves, so the model's original content is never written instead.
       const pending = this.host.engine.edit(stored.proposal.id, change.id, patch).then(() => {
-        // A new title also renames the heading the task wrote (#146): show it, unless the body was edited meanwhile.
+        // A new title also renames the heading the task wrote (#146): show it in the field, keeping any other edits
+        // typed there meanwhile, unless the heading line itself was changed.
         const saved = this.host.engine.proposal(stored.proposal.id)?.proposal.changes.find((item) => item.id === change.id);
         if (patch.title === undefined || saved?.kind !== 'create-note' || change.kind !== 'create-note') return;
-        if (bodyField && bodyField.value === change.body) bodyField.value = saved.body;
+        const before = firstLine(change.body);
+        const after = firstLine(saved.body);
+        if (bodyField && before !== after && firstLine(bodyField.value) === before) bodyField.value = after + bodyField.value.slice(before.length);
         change.body = saved.body;
         change.target = saved.target;
       }, (error: unknown) => this.showEditError(error));
@@ -780,3 +783,7 @@ export class TangrowEngineReview extends ItemView {
   }
 }
 
+function firstLine(text: string): string {
+  const end = text.indexOf('\n');
+  return end < 0 ? text : text.slice(0, end);
+}

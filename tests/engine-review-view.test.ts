@@ -642,7 +642,14 @@ test('a saved title shows the renamed heading in the open body field, unless the
   title.dispatchEvent(new Event('change'));
   await settle();
   assert.equal(body.value, '# Better\n', 'the heading the engine renamed shows in the field');
-  // Typed into the body before the title saved: what was typed stays.
+  // Paragraphs typed while the title saves stay; only the heading line follows.
+  Object.assign(renamed.proposal.changes[0]!, { body: '# Best\n' });
+  body.value = '# Better\nMy paragraph.\n';
+  title.value = 'Best';
+  title.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(body.value, '# Best\nMy paragraph.\n');
+  // A heading line the user changed stays.
   body.value = '# Mine\n';
   title.value = 'Better again';
   title.dispatchEvent(new Event('change'));
