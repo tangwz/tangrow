@@ -71,8 +71,10 @@
 *::before,
 *::after { box-sizing: border-box; }
 
-html { scroll-behavior: smooth; scroll-padding-top: 65px; }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+html { scroll-padding-top: 65px; }
+/* Set by site.js once loaded, so arriving from another page lands on the section without scrolling past the rest. */
+html[data-loaded] { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html[data-loaded] { scroll-behavior: auto; } }
 
 body {
   margin: 0;
@@ -228,7 +230,7 @@ code {
   font-size: 14px;
   text-decoration: none;
 }
-.nav a:hover { background: var(--bg-2); color: var(--ink); }
+.nav a:hover, .nav a[aria-current="page"] { background: var(--bg-2); color: var(--ink); }
 .top-r {
   display: flex;
   align-items: center;
@@ -1238,16 +1240,34 @@ footer {
 .btn small s { opacity: .8; }
 
 /* ---------- Buyer activation page (/start/) ---------- */
-.start-tag { color: var(--ink-3); font-size: 14px; }
-.start .top .wrap, .start .foot, .start-main { max-width: 800px; }
-.start-main { padding: 56px 0 0; }
-.start-hero h1 { margin: 0; font: 700 clamp(34px, 6vw, 52px)/1.15 var(--serif); letter-spacing: -.02em; }
-.start-hero > p { margin: 16px 0 0; color: var(--ink-2); font-size: 17px; }
-.start-hero .cta-row { justify-content: flex-start; margin-top: 28px; }
+.start .hero { padding: 24px 0 8px; }
+.start .hero::before { height: 100%; }
+.start .lede { text-wrap: balance; }
+.start .hero h1 { margin-top: 32px; font-size: clamp(36px, 5.4vw, 60px); }
+.back {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  min-height: 36px;
+  margin-left: -12px;
+  padding: 0 12px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 14px;
+  text-decoration: none;
+}
+.back:hover { background: var(--bg-2); color: var(--ink); }
+.toc { display: grid; gap: 2px; margin: 20px 0 0 -12px; padding: 0; list-style: none; counter-reset: toc; }
+.toc a { display: flex; gap: 10px; padding: 7px 12px; border-radius: 8px; color: var(--ink-2); font-size: 15px; text-decoration: none; }
+.toc a::before { counter-increment: toc; content: counter(toc); color: var(--moss); font: 600 13px/1.85 var(--mono); }
+.toc a:hover { background: var(--bg-2); color: var(--ink); }
 .on-phone {
   display: none;
-  margin-top: 24px;
+  max-width: 480px;
+  margin: 24px auto 0;
   padding: 18px 20px;
+  text-align: left;
   border-radius: var(--r);
   background: var(--seed-soft);
 }
@@ -1256,12 +1276,13 @@ footer {
 .on-phone code { padding: 6px 10px; user-select: all; }
 @media (hover: none) and (pointer: coarse), (max-width: 640px) { .on-phone { display: block; } }
 
-.start-steps { margin: 64px 0 0; padding: 0; list-style: none; counter-reset: step; }
+.start-steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .start-steps > li {
   position: relative;
   padding: 0 0 64px 60px;
   counter-increment: step;
 }
+.start-steps > li:last-child { padding-bottom: 0; }
 .start-steps > li::before {
   content: counter(step);
   position: absolute;
@@ -1285,7 +1306,7 @@ footer {
   width: 1px;
   background: var(--line-2);
 }
-.start-steps h2, .start-more h2 { margin: 0; font: 700 26px/40px var(--serif); }
+.start-steps h3 { margin: 0; font: 700 26px/40px var(--serif); }
 .start-steps p, .start-steps ul { margin: 14px 0 0; color: var(--ink-2); }
 .start-steps ul { padding-left: 1.2em; }
 .start-steps li li + li { margin-top: 6px; }
@@ -1306,13 +1327,11 @@ footer {
 .pick .no b::before { content: "✗ "; color: var(--seed); }
 .pick pre { margin: 10px 0 0; color: var(--ink-2); font: 14px/1.7 var(--mono); }
 .pick small { display: block; margin-top: 8px; color: var(--ink-3); font-size: 13px; }
-.start-more { padding: 0 0 56px; }
-.start-more .faq { margin-top: 16px; }
 .sha { font-size: 12px; user-select: all; }
+@media (max-width: 1040px) { .toc { display: none; } }
 @media (max-width: 640px) {
-  .start-main { padding-top: 36px; }
   .start-steps > li { padding-left: 0; }
   .start-steps > li::after { display: none; }
-  .start-steps h2 { padding-left: 52px; font-size: 23px; }
+  .start-steps h3 { padding-left: 52px; font-size: 23px; }
   .pick { grid-template-columns: 1fr; }
 }

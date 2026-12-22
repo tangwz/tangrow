@@ -209,9 +209,13 @@ function setupDrawers() {
 
 applyCommerceConfig();
 setupHeader();
-setupLoop();
-setupGrowth();
-setupDrawers();
+window.addEventListener("load", () => setTimeout(() => document.documentElement.toggleAttribute("data-loaded", true)));
+// /start/ shares this file for the header but has none of the homepage demos.
+if (document.querySelector(".loop")) {
+  setupLoop();
+  setupGrowth();
+  setupDrawers();
+}
 
 for (const link of document.querySelectorAll('a[href="#privacy"]')) {
   link.addEventListener("click", () => {

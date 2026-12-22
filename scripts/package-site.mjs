@@ -21,7 +21,9 @@ if (!name) throw new Error('site/config.js must point the download at ./download
 const zip = await readFile(path.resolve(source));
 const digest = createHash('sha256').update(zip).digest('hex');
 const start = await readFile(path.join(site, 'start/index.html'), 'utf8');
-if (!start.includes(`href="../download/${name}"`)) throw new Error(`site/start/index.html does not link to ${name}.`);
+if (!start.includes(`href="../download/${name}"`) || start.match(/tangrow-\d+\.\d+\.\d+\.zip/g).some(other => other !== name)) {
+  throw new Error(`site/start/index.html must use ${name} everywhere it names the ZIP.`);
+}
 if (!start.includes(digest)) throw new Error(`SHA-256 ${digest} is not the checksum shown in site/start/index.html.`);
 
 const temporary = await mkdtemp(path.join(tmpdir(), 'tangrow-site-'));
