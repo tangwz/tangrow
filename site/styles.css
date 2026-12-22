@@ -71,7 +71,7 @@
 *::before,
 *::after { box-sizing: border-box; }
 
-html { scroll-behavior: smooth; scroll-padding-top: 80px; }
+html { scroll-behavior: smooth; scroll-padding-top: 65px; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 
 body {
@@ -1236,3 +1236,83 @@ footer {
 /* ---------- Early-bird price ---------- */
 .price s { color: var(--ink-3); font: 500 24px/1 var(--serif); text-decoration-thickness: 1.5px; }
 .btn small s { opacity: .8; }
+
+/* ---------- Buyer activation page (/start/) ---------- */
+.start-tag { color: var(--ink-3); font-size: 14px; }
+.start .top .wrap, .start .foot, .start-main { max-width: 800px; }
+.start-main { padding: 56px 0 0; }
+.start-hero h1 { margin: 0; font: 700 clamp(34px, 6vw, 52px)/1.15 var(--serif); letter-spacing: -.02em; }
+.start-hero > p { margin: 16px 0 0; color: var(--ink-2); font-size: 17px; }
+.start-hero .cta-row { justify-content: flex-start; margin-top: 28px; }
+.on-phone {
+  display: none;
+  margin-top: 24px;
+  padding: 18px 20px;
+  border-radius: var(--r);
+  background: var(--seed-soft);
+}
+.on-phone p { margin: 4px 0 0; color: var(--ink-2); font-size: 15px; }
+.on-phone div { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.on-phone code { padding: 6px 10px; user-select: all; }
+@media (hover: none) and (pointer: coarse), (max-width: 640px) { .on-phone { display: block; } }
+
+.start-steps { margin: 64px 0 0; padding: 0; list-style: none; counter-reset: step; }
+.start-steps > li {
+  position: relative;
+  padding: 0 0 64px 60px;
+  counter-increment: step;
+}
+.start-steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--moss-soft);
+  color: var(--moss);
+  font: 700 17px var(--mono);
+}
+.start-steps > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 19.5px;
+  top: 52px;
+  bottom: 12px;
+  width: 1px;
+  background: var(--line-2);
+}
+.start-steps h2, .start-more h2 { margin: 0; font: 700 26px/40px var(--serif); }
+.start-steps p, .start-steps ul { margin: 14px 0 0; color: var(--ink-2); }
+.start-steps ul { padding-left: 1.2em; }
+.start-steps li li + li { margin-top: 6px; }
+.start-steps .aside { padding: 12px 16px; border-radius: 10px; background: var(--bg-2); font-size: 15px; }
+.start-steps figure { margin: 16px 0 0; }
+.start-steps figure img {
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+}
+.start-steps figcaption { margin-top: 8px; color: var(--ink-3); font-size: 14px; }
+.pair { display: flex; flex-wrap: wrap; gap: 0 20px; }
+.pick { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+.pick > div { padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.pick .yes { border-color: var(--moss-2); }
+.pick .yes b::before { content: "✓ "; color: var(--moss); }
+.pick .no b::before { content: "✗ "; color: var(--seed); }
+.pick pre { margin: 10px 0 0; color: var(--ink-2); font: 14px/1.7 var(--mono); }
+.pick small { display: block; margin-top: 8px; color: var(--ink-3); font-size: 13px; }
+.start-more { padding: 0 0 56px; }
+.start-more .faq { margin-top: 16px; }
+.sha { font-size: 12px; user-select: all; }
+@media (max-width: 640px) {
+  .start-main { padding-top: 36px; }
+  .start-steps > li { padding-left: 0; }
+  .start-steps > li::after { display: none; }
+  .start-steps h2 { padding-left: 52px; font-size: 23px; }
+  .pick { grid-template-columns: 1fr; }
+}

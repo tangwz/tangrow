@@ -7,6 +7,7 @@ export const siteConfig = {
   links: {
     xiaohongshu: "",
     douyin: "",
-    download: "https://github.com/tangwz/tangrow/releases/latest",
+    // Served from this site: GitHub is slow or unreachable for many buyers. `npm run package:site` adds the ZIP.
+    download: "./download/tangrow-1.0.0.zip",
   },
 };

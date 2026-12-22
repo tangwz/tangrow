@@ -27,17 +27,19 @@ function applyCommerceConfig() {
 
     let url;
     try {
-      url = new URL(value);
+      // Relative addresses are files served next to config.js.
+      url = new URL(value, import.meta.url);
     } catch {
       continue;
     }
-    if (url.protocol !== "https:") continue;
+    if (url.protocol !== "https:" && url.origin !== location.origin) continue;
     link.href = url.href;
     link.removeAttribute("aria-disabled");
+    link.hidden = false;
     availableLinks.add(key);
   }
   for (const status of document.querySelectorAll("[data-link-status]")) {
-    status.hidden = status.dataset.linkStatus.split(" ").every((key) => availableLinks.has(key));
+    status.hidden = status.dataset.linkStatus.split(" ").some((key) => availableLinks.has(key));
   }
 }
 
