@@ -8,19 +8,21 @@
 <meta name="theme-color" content="#f8f6f1" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#12130f" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
+<meta property="og:url" content="https://tangrow.tangwz.com/en/">
 <meta property="og:site_name" content="Tangrow">
 <meta property="og:locale" content="en_US">
 <meta property="og:locale:alternate" content="zh_CN">
 <meta property="og:title" content="Tangrow · Turn your notes into real work">
 <meta property="og:description" content="An Obsidian plugin. Capture ideas, file them with PARA, distill them into cards, review them daily, and turn them into finished work. Works in the vault you already have.">
-<meta property="og:image" content="https://raw.githubusercontent.com/tangwz/tangrow/main/site/og-image-en.png">
+<meta property="og:image" content="https://tangrow.tangwz.com/og-image-en.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="The Tangrow homepage">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
-<link rel="alternate" hreflang="zh-CN" href="../">
-<link rel="alternate" hreflang="en" href="./">
-<link rel="alternate" hreflang="x-default" href="../">
+<link rel="canonical" href="https://tangrow.tangwz.com/en/">
+<link rel="alternate" hreflang="zh-CN" href="https://tangrow.tangwz.com/">
+<link rel="alternate" hreflang="en" href="https://tangrow.tangwz.com/en/">
+<link rel="alternate" hreflang="x-default" href="https://tangrow.tangwz.com/">
 <link rel="stylesheet" href="../styles.css">
 <script>document.documentElement.classList.add("js")</script>
 <script type="module" src="../site.js"></script>
@@ -369,17 +371,17 @@
         <div class="price"><b data-price>TBD</b><s data-list-price hidden></s><span>one-time payment</span></div>
         <ul class="checks"><li>Future major versions included</li><li>One redemption code, 3 devices at a time</li><li>All vaults on a device count as one</li><li>Activate online, then work offline; renew once every 30 days</li><li>All AI organizing included: filing, cards, links, topic wikis, reviews, and projects</li><li class="x">AI uses your own API key or local AI tool; the provider bills usage separately</li></ul>
         <div class="cta-row" style="justify-content:flex-start;margin-top:0">
-          <a class="btn moss commerce-link" data-link="xiaohongshu" aria-disabled="true">Buy on Xiaohongshu</a>
-          <a class="btn primary commerce-link" data-link="douyin" aria-disabled="true">Buy on Douyin</a>
+          <a class="btn moss commerce-link" data-link="xiaohongshu" hidden>Buy on Xiaohongshu</a>
+          <a class="btn primary commerce-link" data-link="douyin" hidden>Buy on Douyin</a>
         </div>
         <p class="price-context" data-link-status="xiaohongshu douyin">Shop links coming soon.</p>
       </div>
       <div class="price-steps">
         <h3>From purchase to activation</h3>
         <ol>
-          <li><div><b>Order from a shop</b><small>The shop sends your redemption code, download link, and activation steps.</small></div></li>
-          <li><div><b>Copy your redemption code</b><small><span class="code">TGRW-XXXX-XXXX-XXXX-XXXX</span><br>Spaces, full-width characters, and dashes are accepted.</small></div></li>
-          <li><div><b>Settings → Tangrow → Activation and updates</b><small>Paste the code and select “Activate this device.” Use the same code on up to two more devices.</small></div></li>
+          <li><div><b>Order from a shop</b><small>Enter your email address with the order.</small></div></li>
+          <li><div><b>Check your email</b><small>Your redemption code and setup steps arrive there.<br><span class="code">TGRW-XXXX-XXXX-XXXX-XXXX</span></small></div></li>
+          <li><div><b>Activate in Obsidian</b><small>Install the plugin, paste the code, and select “Activate this device.” Use the same code on up to two more devices.</small></div></li>
         </ol>
       </div>
     </div>
@@ -390,25 +392,25 @@
   <div class="wrap">
     <div class="sec-head">
       <h2>Install</h2>
-      <p>Requires Obsidian 1.10 or later. It also installs on phones, but mobile support is experimental. Enable the Bases core plugin in Obsidian first.</p>
+      <p>Requires Obsidian 1.10 or later with the Bases core plugin enabled. Mobile support is experimental: install on a computer first, sync <code>.obsidian/plugins/tangrow/</code> to your phone, then enable Tangrow there.</p>
     </div>
     <div class="install">
       <div>
         <span class="k">STEP 1</span>
         <h3>Download</h3>
-        <p>Get the official ZIP from GitHub Releases.</p>
+        <p>Get the official ZIP and extract it. It is also on <a href="https://github.com/tangwz/tangrow/releases/latest">GitHub Releases</a>.</p>
         <a class="btn primary commerce-link" data-link="download" aria-disabled="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10"/></svg>Download the official ZIP</a>
         <p class="price-context" data-link-status="download">Download link coming soon.</p>
       </div>
       <div>
         <span class="k">STEP 2</span>
-        <h3>Extract</h3>
-        <p>Put the extracted tangrow folder in your vault’s plugin directory: <code>.obsidian/plugins/tangrow/</code>. On a phone, sync this folder over (mobile support is experimental).</p>
+        <h3>Add to your vault</h3>
+        <p>Open Settings → Community plugins and turn off Restricted mode if needed. Select the folder icon next to “Installed plugins”, then drop the extracted <code>tangrow</code> folder in.</p>
       </div>
       <div>
         <span class="k">STEP 3</span>
         <h3>Enable</h3>
-        <p>Open Settings → Community plugins, turn off Restricted mode if needed, reload plugins, and enable Tangrow. Then select “Start 24-hour trial” or enter your redemption code.</p>
+        <p>Back in settings, select the refresh icon and turn on Tangrow. Then select “Start 24-hour trial” in the right sidebar, or enter your redemption code.</p>
       </div>
     </div>
   </div>
@@ -421,7 +423,7 @@
       <p>Can’t find an answer? Ask on <a href="https://github.com/tangwz/tangrow/issues">GitHub Issues</a>.</p>
     </div>
     <div class="faq">
-      <details id="privacy" open><summary>Where are my notes stored? Are they uploaded?</summary><p>Your notes stay in your vault as standard Markdown and properties. The licensing service receives your redemption code at activation. It also uses a device digest, platform, plugin version, and license lease. It receives no note contents, folders, tags, or usage statistics and stores no names, email addresses, or phone numbers. This site uses no analytics or tracking scripts.</p></details>
+      <details id="privacy" open><summary>Where are my notes stored? Are they uploaded?</summary><p>Your notes stay in your vault as standard Markdown and properties. The licensing service receives your redemption code at activation. It also uses a device digest, platform, plugin version, and license lease. It receives no note contents, folders, tags, or usage statistics and stores no names, email addresses, or phone numbers. The seller uses the email address on your order to send the code and does not pass it to the licensing service. This site uses no analytics or tracking scripts.</p></details>
       <details><summary>Does it work offline?</summary><p>Yes, local features work offline. Activating, renewing, and releasing a device need a connection; AI organizing, Instant suggestions, and flomo sync connect only after you turn them on. After purchase, connect at least once every 30 days to renew.</p></details>
       <details><summary>Does AI cost extra?</summary><p>Tangrow doesn’t charge for AI. AI organizing and Instant suggestions use your own API key from one of several supported providers, or on a computer a local AI tool you’re signed in to, such as Claude Code or Codex. The provider bills usage or counts it against your plan. AI organizing sends only the notes a task needs, such as the captures you’re filing and a list of your project, area, and resource folders; you can preview what will be sent first and leave notes out. Instant suggestions send their input as soon as you ask for one, with no preview. Organizing by hand works without a key.</p></details>
       <details><summary>Can I use it on my phone?</summary><p>You can install it, but mobile support is experimental. Tangrow installs on iOS and Android, and phones share the three device slots on a redemption code with computers. Version 1.0.0 is fully tested only on Mac; mobile has had basic testing only, so you may run into problems. AI organizing works on computers for now.</p></details>
