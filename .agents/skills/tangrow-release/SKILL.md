@@ -1,6 +1,6 @@
 ---
 name: tangrow-release
-description: Prepare, verify, package, and publish Tangrow Obsidian plugin releases. Use when cutting a release ZIP, checking version/GPL/public-key prerequisites, running npm run package, testing temp-vault installation, or publishing a GitHub Release.
+description: Prepare, verify, package, and publish Tangrow Obsidian plugin releases. Use when cutting a release ZIP, checking version/GPL/public-key prerequisites, running npm run package, testing temp-vault installation, publishing a GitHub Release, or moving the official site to a new release.
 ---
 
 # Tangrow Release
@@ -24,6 +24,9 @@ release action.
 - Keep `GPL-3.0-or-later` metadata and every legal notice file in the `files`
   array of `scripts/package.mjs` intact in the release ZIP (`LICENSE`, `NOTICE`,
   `THIRD_PARTY_NOTICES.md`, and any other notice that list names).
+- Never put official-site changes in the release commit, and never deploy the site
+  without the user's go-ahead for that deployment. Server addresses, accounts, and
+  commands belong in the private license-server repository, not here.
 - Do not treat green unit tests alone as release sign-off. Record exact SHA,
   verification commands, archive checksum, and real-host acceptance status.
 
@@ -110,3 +113,34 @@ Run from the Tangrow repository root:
      already checked that `main.js` matches a rebuild of that clean commit.
    - Report: version, exact SHA, release URL, ZIP SHA-256, checks executed, and
      any remaining real-host acceptance notes.
+7. **Update the official site (after the GitHub Release is public)**
+   - Branch from the latest `origin/main`, then write the new version, file name,
+     size, SHA-256, and release link into the pages:
+     ```bash
+     npm run site:update -- "dist/tangrow-<version>.zip"
+     ```
+     The command compares the ZIP with the asset in the GitHub Release and refuses
+     a draft release, an owner build, or a candidate that only shares the version
+     number. Never edit the checksum by hand to get past it.
+   - Work through what it prints, because a script cannot judge these:
+     - `Check by hand` lines state facts about an older version, such as what was
+       tested on phones. Update them only if they are no longer true.
+     - `Retake by hand` images show the version. `og-image.png` and
+       `og-image-en.png` are 1200×630 captures of each homepage's first screen.
+     - Compare 「即将推出」 copy with `docs/POSITIONING.md` section 4, and the steps
+       and error messages on `site/start/` with the released plugin.
+   - Run `npm run build && npm test` and open a separate PR to `main`.
+   - After it is merged, build the upload from that `main`:
+     ```bash
+     npm run package:site -- "dist/tangrow-<version>.zip"
+     ```
+   - Deploy `output/tangrow-site.tar.gz` only on explicit user request. Unless the
+     private repository documents a deployment command, hand the file to the user.
+   - After deployment, check the public site. The checksum must match the release,
+     and `/healthz` shows that the license service on the same host still answers:
+     ```bash
+     site=https://tangrow.tangwz.com
+     for page in / /en/ /start/; do curl -fsS -o /dev/null -w "%{http_code} $page\n" "$site$page"; done
+     curl -fsS "$site/download/tangrow-<version>.zip" | shasum -a 256
+     curl -fsS "$site/healthz"
+     ```

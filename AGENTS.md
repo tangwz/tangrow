@@ -33,6 +33,7 @@ Read the relevant contracts before modifying a subsystem:
 - Targeted test file: `npx tsx --test tests/<name>.test.ts`
 - Owner local build (never release): `npm run build:owner`
 - Release archive check (requires production `src/license/client.json` + clean build): `npm run package`
+- Official site after a published release: `npm run site:update -- <zip>`, then `npm run package:site -- <zip>`
 
 ## Coding & Safety Conventions
 
@@ -73,7 +74,7 @@ Use the matching skill under `.agents/skills/` when working on these areas:
 | Skill | Use for |
 | --- | --- |
 | `.agents/skills/autoreview/SKILL.md` | Independent diff code review via the shared `autoreview` helper (`--prompt-file .agents/skills/autoreview/review-checklist.md`) |
-| `.agents/skills/tangrow-release/SKILL.md` | Manual release packaging (`npm run package`), production license config checks, temp-vault smoke install, and GitHub Release publishing |
+| `.agents/skills/tangrow-release/SKILL.md` | Manual release packaging (`npm run package`), production license config checks, temp-vault smoke install, GitHub Release publishing, and moving the official site to the new release |
 | `.agents/skills/tangrow-ui-audit/SKILL.md` | `styles.css` selector scoping, Obsidian CSS token compliance, light/dark & narrow-sidebar UI audit, accessibility, and i18n checks |
 | `.agents/skills/tangrow-pr-evidence/SKILL.md` | PR review evidence bar, real-Obsidian proof capture & before/after attachments, and live `gh pr` verification |
 | `.agents/skills/technical-documentation/SKILL.md` | Authoring and drift-auditing `README.md`, `CONTEXT.md`, `docs/*.md`, `AGENTS.md`, and `.agents/skills/` |
