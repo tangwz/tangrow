@@ -1335,3 +1335,33 @@ footer {
   .start-steps h3 { padding-left: 52px; font-size: 23px; }
   .pick { grid-template-columns: 1fr; }
 }
+/* Alipay checkout */
+#nowpay {
+  margin-top: 18px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+#nowpay summary { cursor: pointer; font-weight: 650; color: var(--moss); font-size: 16px; }
+#nowpay p { margin: 12px 0; color: var(--ink-2); }
+#nowpay button { cursor: pointer; margin: 4px 0; }
+#nowpay button:not(.btn) { color: var(--moss); text-decoration: underline; font: inherit; border: 0; background: none; }
+#nowpay form { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+#nowpay label { flex: 1 1 190px; min-width: 0; }
+#nowpay input {
+  width: 100%;
+  display: block;
+  font-size: 16px;
+  margin: 4px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+}
+#nowpay [data-payment] img { display: block; max-width: 100%; margin-bottom: 12px; background: white; }
+#nowpay :disabled { cursor: wait; opacity: .65; }
+#nowpay [data-message] { color: var(--ink); font-weight: 550; }

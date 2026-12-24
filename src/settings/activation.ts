@@ -1,6 +1,6 @@
 import { Modal, Notice } from 'obsidian';
 import type { AccessResult } from '../access';
-import { ACTIVATING_MESSAGE, accessErrorMessage, renewAccess } from '../access-messages';
+import { ACTIVATING_MESSAGE, accessErrorMessage, openPurchase, renewAccess } from '../access-messages';
 import type TangrowPlugin from '../main';
 import { settingRows } from './sections';
 
@@ -57,6 +57,8 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
     attr: { 'aria-label': t('Redemption code'), autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' }
   });
   const activate = redemption.controlEl.createEl('button', { cls: 'mod-cta', text: t('Activate this device') });
+  const purchaseRow = rows.row(container, 'purchase');
+  purchaseRow.controlEl.createEl('button', { text: t('Buy with Alipay ↗') }).onclick = () => openPurchase(plugin.settings.language);
   const trialRow = rows.row(container, 'trial');
   const trial = trialRow.controlEl.createEl('button', { text: t('Start 24-hour trial') });
   const message = container.createEl('p', { cls: 'tangrow-access-message', attr: { role: 'status' } });
@@ -91,6 +93,7 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
     redemption.descEl.textContent = hasLease ? t(accessErrorMessage('release_first')) : redemptionHelp;
     code.disabled = hasLease;
     activate.disabled = busy || hasLease;
+    purchaseRow.settingEl.hidden = hasLease;
     trialRow.settingEl.hidden = state !== 'not_started';
     trial.disabled = busy;
     release.hidden = !hasLease;

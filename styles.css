@@ -83,7 +83,8 @@
 .tangrow-capture-panel,
 .tangrow-capture-window,
 .tangrow-tasks,
-.tangrow-engine-review {
+.tangrow-engine-review,
+.tangrow-access-gate {
   --tangrow-tint: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-primary));
   --tangrow-line: var(--background-modifier-border);
   --tangrow-radius: var(--radius-m);
@@ -269,7 +270,7 @@
   white-space: normal;
   cursor: pointer;
 }
-:is(.tangrow-sidebar, .tangrow-capture-panel) .tangrow-button:where(:not(.mod-cta)) { background: transparent; box-shadow: none; }
+:is(.tangrow-sidebar, .tangrow-capture-panel, .tangrow-access-gate) .tangrow-button:where(:not(.mod-cta)) { background: transparent; box-shadow: none; }
 .tangrow-button > span:not(.tangrow-icon) { overflow-wrap: anywhere; }
 .tangrow-button:hover:not(:disabled) { background: var(--background-modifier-hover); border-color: var(--background-modifier-border-hover); }
 .tangrow-button[aria-pressed="true"] { background: var(--tangrow-tint); border-color: var(--interactive-accent); }

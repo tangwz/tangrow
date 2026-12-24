@@ -1,4 +1,5 @@
 import type { Access, AccessResult } from './access';
+import type { Locale } from './types';
 
 const errors: Record<string, string> = {
   malformed_code: 'This redemption code is incomplete or mistyped. It should look like TGRW-XXXX-XXXX-XXXX-XXXX.',
@@ -23,6 +24,10 @@ const errors: Record<string, string> = {
 
 /** Shown from the click until the service answers: one activation needs several slow lookups on the server. */
 export const ACTIVATING_MESSAGE = 'Activating this device. This usually takes a few seconds…';
+
+export function openPurchase(language: Locale): void {
+  window.open(`https://tangrow.tangwz.com/${language === 'en' ? 'en/' : ''}?nowpay=buy#pricing`);
+}
 
 /** A renewal that the service answers by ending access succeeded as a request, but the user must not read it as success. */
 export async function renewAccess(access: Pick<Access, 'renew' | 'ended'>): Promise<AccessResult> {

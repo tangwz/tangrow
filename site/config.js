@@ -4,6 +4,7 @@ export const siteConfig = {
   // Optional early-bird price. While set, pages show it with the regular price struck through.
   // Clear it to end the early-bird offer.
   earlyBirdPrice: "¥99",
+  nowpay: false,
   links: {
     xiaohongshu: "",
     douyin: "",

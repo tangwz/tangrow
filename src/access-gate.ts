@@ -1,7 +1,7 @@
 import { Notice } from 'obsidian';
 import { translate } from './i18n';
 import type { AccessResult } from './access';
-import { ACTIVATING_MESSAGE, accessErrorMessage, renewAccess } from './access-messages';
+import { ACTIVATING_MESSAGE, accessErrorMessage, openPurchase, renewAccess } from './access-messages';
 import { SidebarUI } from './ui';
 import type { SidebarHost } from './types';
 
@@ -111,6 +111,8 @@ export class AccessGate {
       this.showActivation();
     }
     if (state === 'not_started') this.ui.button(page, 'Start 24-hour trial', () => this.result(this.host.access.startTrial()));
+    const alreadyBought = state === 'needs_network';
+    if (!alreadyBought) this.ui.button(page, 'Buy with Alipay ↗', () => openPurchase(this.host.settings.language));
     this.ui.button(page, 'Activation and updates', () => this.host.openActivationSettings());
     const next = this.language === 'en' ? 'zh-CN' : 'en';
     this.ui.userButton(page, next === 'en' ? 'English' : translate('zh-CN', 'Simplified Chinese'), async () => {
