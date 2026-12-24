@@ -20,6 +20,11 @@ function applyCommerceConfig() {
   }
 
   const availableLinks = new Set();
+  const checkout = document.querySelector("#nowpay");
+  if (siteConfig.nowpay && checkout) {
+    availableLinks.add("nowpay");
+    import("./nowpay.js").then(({ setupCheckout }) => setupCheckout(checkout, shownPrice));
+  }
   for (const link of document.querySelectorAll("[data-link]")) {
     const key = link.dataset.link;
     const value = siteConfig.links[key].trim();

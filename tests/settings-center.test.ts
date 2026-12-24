@@ -3249,6 +3249,45 @@ test('each reason a code cannot activate has its own Chinese text, and a revoked
   }
 });
 
+test('a device without an activation can buy a code on the site in its own language', async (context) => {
+  const opened: string[] = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { ...globalThis.window, open: (url: string) => { opened.push(url); } } });
+  context.after(() => previous ? Object.defineProperty(globalThis, 'window', previous) : delete (globalThis as { window?: unknown }).window);
+  for (const [language, url] of [
+    ['en', 'https://tangrow.tangwz.com/en/?nowpay=buy#pricing'],
+    ['zh-CN', 'https://tangrow.tangwz.com/?nowpay=buy#pricing']
+  ] as const) {
+    const { access, plugin, row, navigate, dispose } = fixture(language);
+    const label = plugin.t('Buy with Alipay ↗');
+    if (language === 'zh-CN') assert.notEqual(label, 'Buy with Alipay ↗');
+    access.change('not_started');
+    navigate(plugin.t('Activation and updates'));
+    const locked = new Element();
+    const gate = new harness.AccessGate(plugin, locked, () => {}, () => {});
+    gate.mount();
+    const gateButton = () => locked.descendants().find((item) => item.tagName === 'BUTTON' && item.getAttribute('aria-label') === label);
+    opened.length = 0;
+    for (const state of ['not_started', 'expired'] as const) {
+      access.change(state);
+      gateButton()!.click();
+      row('purchase').descendants().find((item) => item.tagName === 'BUTTON')!.click();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.deepEqual(opened, [url, url, url, url]);
+    // During a trial the settings still offer it. A device that was activated has already been paid for.
+    access.change('trial');
+    assert.equal(row('purchase').hidden, false);
+    access.change('needs_network');
+    assert.equal(gateButton(), undefined);
+    assert.equal(row('purchase').hidden, true);
+    access.change('active');
+    assert.equal(row('purchase').hidden, true);
+    gate.dispose();
+    dispose();
+  }
+});
+
 test('an owner build explains that access is never restricted instead of offering activation', () => {
   const { access, root, row, tab, navigate, byText, dispose } = fixture();
   access.ownerBuild = true;

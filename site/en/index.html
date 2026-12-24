@@ -374,12 +374,54 @@
           <a class="btn moss commerce-link" data-link="xiaohongshu" hidden>Buy on Xiaohongshu</a>
           <a class="btn primary commerce-link" data-link="douyin" hidden>Buy on Douyin</a>
         </div>
-        <p class="price-context" data-link-status="xiaohongshu douyin">Shop links coming soon.</p>
+        <p class="price-context" data-link-status="xiaohongshu douyin nowpay">Shop links coming soon.</p>
+        <details id="nowpay" hidden>
+          <summary data-sale-label="Alipay checkout and order status" data-lookup-label="Alipay order lookup">Alipay order lookup</summary>
+          <p>Payment is by Alipay for now. Verify your email first. Once payment is confirmed, your redemption code and setup instructions are emailed to you automatically.</p>
+          <form data-email method="post" action="/nowpay/code" hidden>
+            <label>Delivery email<input type="email" name="email" required autocomplete="email" maxlength="254"></label>
+            <button class="btn moss">Email me a code</button>
+          </form>
+          <form data-code method="post" action="/nowpay/verify" hidden>
+            <label>Email code<input name="code" inputmode="numeric" autocomplete="one-time-code" required pattern="[0-9]{6}" maxlength="6"></label>
+            <button class="btn moss">Verify and check</button>
+            <button type="button" data-reset>Start over</button>
+          </form>
+          <p data-account hidden><span></span> <button data-logout>Sign out</button></p>
+          <p role="status" data-message></p>
+          <p class="price-context" data-order></p>
+          <div data-payment hidden>
+            <img width="192" height="192" alt="Scan in Alipay to pay" referrerpolicy="no-referrer">
+            <a class="btn moss" rel="noreferrer">Open Alipay</a>
+          </div>
+          <button class="btn moss" data-buy hidden>Buy once · <span data-quote></span></button>
+          <button class="btn" data-check hidden>Refresh status</button>
+          <div hidden data-text>
+            <span data-key="loading">Checking…</span>
+            <span data-key="login">Enter the email that should receive your code. To look up an order, use the same email.</span>
+            <span data-key="code">Your code expires in 10 minutes. Never share it.</span>
+            <span data-key="available">Check your email address and price before you pay.</span>
+            <span data-key="pending">Scan in Alipay or open Alipay on your phone. Return here after paying.</span>
+            <span data-key="expired">The link expired. Refresh to check before buying again.</span>
+            <span data-key="retry">The link is unavailable. Buy again to resume the same order.</span>
+            <span data-key="denied">Access is unavailable. Please contact the seller.</span>
+            <span data-key="closed">New purchases are paused. If you paid, check again later.</span>
+            <span data-key="confirming">Still confirming payment and access. Refresh shortly. Do not pay again.</span>
+            <span data-key="review">You already have access. Contact the seller to locate your order. Do not pay again.</span>
+            <span data-key="ready">Payment confirmed. Your code is on its way by email. You can close this page.</span>
+            <span data-key="assigned">Your code is being emailed. This can take a few minutes. You can close this page.</span>
+            <span data-key="sent">Code sent. Check your inbox and spam folder.</span>
+            <span data-key="invalid">Check your email or code. Request another if it expired.</span>
+            <span data-key="limit">Too many attempts. Try again later.</span>
+            <span data-key="error">Unable to confirm. Try again later. If you paid, do not pay again.</span>
+            <span data-key="order">Order</span>
+          </div>
+        </details>
       </div>
       <div class="price-steps">
         <h3>From purchase to activation</h3>
         <ol>
-          <li><div><b>Order from a shop</b><small>Enter your email address with the order.</small></div></li>
+          <li><div><b>Place your order</b><small>Enter your email address with the order.</small></div></li>
           <li><div><b>Check your email</b><small>Your redemption code and setup steps arrive there.<br><span class="code">TGRW-XXXX-XXXX-XXXX-XXXX</span></small></div></li>
           <li><div><b>Activate in Obsidian</b><small>Install the plugin, paste the code, and select “Activate this device.” Use the same code on up to two more devices.</small></div></li>
         </ol>
@@ -423,12 +465,12 @@
       <p>Can’t find an answer? Ask on <a href="https://github.com/tangwz/tangrow/issues">GitHub Issues</a>.</p>
     </div>
     <div class="faq">
-      <details id="privacy" open><summary>Where are my notes stored? Are they uploaded?</summary><p>Your notes stay in your vault as standard Markdown and properties. The licensing service receives your redemption code at activation. It also uses a device digest, platform, plugin version, and license lease. It receives no note contents, folders, tags, or usage statistics and stores no names, email addresses, or phone numbers. The seller uses the email address on your order to send the code and does not pass it to the licensing service. This site uses no analytics or tracking scripts.</p></details>
+      <details id="privacy" open><summary>Where are my notes stored? Are they uploaded?</summary><p>Your notes stay in your vault as standard Markdown and properties. The licensing service receives your redemption code at activation. It also uses a device digest, platform, plugin version, and license lease. It receives no note contents, folders, tags, or usage statistics and stores no names, email addresses, or phone numbers. The seller uses your email for verification, delivery, and support. Order lookup uses a one-hour session cookie. Your email is kept separate from the licensing service. This site uses no analytics or tracking scripts.</p></details>
       <details><summary>Does it work offline?</summary><p>Yes, local features work offline. Activating, renewing, and releasing a device need a connection; AI organizing, Instant suggestions, and flomo sync connect only after you turn them on. After purchase, connect at least once every 30 days to renew.</p></details>
       <details><summary>Does AI cost extra?</summary><p>Tangrow doesn’t charge for AI. AI organizing and Instant suggestions use your own API key from one of several supported providers, or on a computer a local AI tool you’re signed in to, such as Claude Code or Codex. The provider bills usage or counts it against your plan. AI organizing sends only the notes a task needs, such as the captures you’re filing and a list of your project, area, and resource folders; you can preview what will be sent first and leave notes out. Instant suggestions send their input as soon as you ask for one, with no preview. Organizing by hand works without a key.</p></details>
       <details><summary>Can I use it on my phone?</summary><p>You can install it, but mobile support is experimental. Tangrow installs on iOS and Android, and phones share the three device slots on a redemption code with computers. Version 1.0.0 is fully tested only on Mac; mobile has had basic testing only, so you may run into problems. AI organizing works on computers for now.</p></details>
       <details><summary>What if I replace a computer or use all three slots?</summary><p>Select “Release this device” under “Activation and updates” on the old device to free the slot immediately. A slot also clears after 45 days without renewal. Reinstalling Obsidian or clearing its app data can require reactivation and use a new slot.</p></details>
-      <details><summary>Who handles a new code or a refund?</summary><p>Contact the seller in the Xiaohongshu or Douyin store where you ordered. After a refund the license is revoked, and devices stop at their next online renewal. Your notes and drafts stay.</p></details>
+      <details><summary>Who handles a new code or a refund?</summary><p>For Alipay orders here, reply to the verification email. For store orders, contact the seller in the store. After a refund the license is revoked, and devices stop at their next online renewal. Your notes and drafts stay.</p></details>
       <details><summary>Why charge for open-source software?</summary><p>Tangrow is open source under GPL-3.0-or-later. You can read, modify, and build the source yourself. A purchase covers the convenience of the official release, ongoing maintenance, and support.</p></details>
       <details><summary>What if the licensing service shuts down?</summary><p>We’ll publish an official build without activation on GitHub Releases so you can keep using Tangrow. During temporary outages, activated devices work until their current lease expires.</p></details>
       <details><summary>What happens to my notes if I uninstall?</summary><p>Your notes stay in your vault and remain editable in Obsidian. You can keep or remove the <code>tangrow_</code> properties Tangrow added.</p></details>
