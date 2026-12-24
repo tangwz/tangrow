@@ -8,8 +8,9 @@ export function setupCheckout(panel, shownPrice) {
   const payment = get("payment");
   const account = get("account").querySelector("span");
   const summary = panel.querySelector("summary");
-  // Alipay sends buyers back with "return". The plugin's buy button links here with "buy".
   const entry = new URLSearchParams(location.search).get("nowpay");
+  const returnedFromAlipay = entry === "return";
+  const openedByPlugin = entry === "buy";
   let challenge;
   let busy = false;
   let timer;
@@ -71,7 +72,6 @@ export function setupCheckout(panel, shownPrice) {
         show("expired");
       }, expiresIn);
     }
-    // The code is mailed in the background once payment is confirmed.
     if (["pending", "confirming", "ready", "assigned"].includes(view.state)) poll();
   }
 
@@ -116,7 +116,6 @@ export function setupCheckout(panel, shownPrice) {
       }
     } catch (error) {
       if (error === 401 || error === 409) reset();
-      // The link on screen is still valid when a background check fails.
       else if (automatic) poll();
       else {
         clearPayment();
@@ -125,7 +124,11 @@ export function setupCheckout(panel, shownPrice) {
       }
     } finally {
       controls.forEach((control) => { control.disabled = false; });
-      if (path === "code" && !codeForm.hidden) codeForm.elements.code.focus();
+      if (path === "code" || path === "verify") {
+        const field = codeForm.hidden ? emailForm.elements.email : codeForm.elements.code;
+        field.focus();
+        field.select();
+      }
       busy = false;
     }
   }
@@ -152,12 +155,12 @@ export function setupCheckout(panel, shownPrice) {
     run("status", {}, true);
   });
   panel.hidden = false;
-  if (entry !== "return") {
+  if (!returnedFromAlipay) {
     post("product", {}).then(({ price }) => {
       if (get("account").hidden) showOffer(price);
     }).catch(() => showOffer(null));
   }
-  if (entry === "return" || entry === "buy") {
+  if (returnedFromAlipay || openedByPlugin) {
     panel.open = true;
     panel.scrollIntoView({ block: "center" });
   }

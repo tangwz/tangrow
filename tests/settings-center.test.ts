@@ -3275,7 +3275,6 @@ test('a device without an activation can buy a code on the site in its own langu
       await new Promise(resolve => setImmediate(resolve));
     }
     assert.deepEqual(opened, [url, url, url, url]);
-    // During a trial the settings still offer it. A device that was activated has already been paid for.
     access.change('trial');
     assert.equal(row('purchase').hidden, false);
     access.change('needs_network');

@@ -5,11 +5,11 @@ const { setupCheckout } = await import(new URL('../site/nowpay.js', import.meta.
 const link = { qr: 'https://mobilecodec.alipay.com/show.htm?code=test', url: 'alipays://platformapi/startapp?test', expiresIn: 1_800_000 };
 const pending = { state: 'pending', id: 'order', email: 'buyer@example.com', price: 99, link };
 
-/** Stands in for the parts of the page that the payment panel touches. */
-function fixture(context: TestContext, clock = Date.now(), search = '') {
+function fakePage(context: TestContext, clock = Date.now(), search = '') {
+  const selected: string[] = [];
   const node = () => ({
     hidden: true, textContent: '', disabled: false, dataset: {} as Record<string, string>, children: {} as Record<string, any>,
-    elements: { code: { value: '', focus() {} }, email: { value: '' } },
+    elements: { code: { value: '', focus() {}, select() { selected.push('code'); } }, email: { value: '', focus() {}, select() { selected.push('email'); } } },
     reset() {},
     removeAttribute(name: string) { delete (this as any)[name]; },
     querySelector(selector: string): any { return this.children[selector] ??= node(); },
@@ -45,7 +45,7 @@ function fixture(context: TestContext, clock = Date.now(), search = '') {
   const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
   const part = (name: string) => panel.querySelector(`[data-${name}]`);
   return {
-    replies, requests, page, panel, part, settle,
+    replies, requests, page, panel, part, settle, selected,
     payment: part('payment'),
     message: () => part('message').textContent,
     async open() { panel.open = true; panel.ontoggle(); await settle(); },
@@ -54,7 +54,7 @@ function fixture(context: TestContext, clock = Date.now(), search = '') {
 }
 
 test('a failed background check keeps the payment code on screen and tries again', async context => {
-  const view = fixture(context);
+  const view = fakePage(context);
   view.replies.push(pending, 503, 429, { state: 'ready', id: 'order', email: pending.email });
   await view.open();
   assert.equal(view.payment.hidden, false);
@@ -72,7 +72,7 @@ test('a failed background check keeps the payment code on screen and tries again
 });
 
 test('the page keeps checking after payment until the code has been sent', async context => {
-  const view = fixture(context);
+  const view = fakePage(context);
   const order = { id: 'order', email: pending.email };
   view.replies.push(pending, { state: 'ready', ...order }, { state: 'assigned', ...order }, { state: 'sent', ...order });
   await view.open();
@@ -86,7 +86,7 @@ test('the page keeps checking after payment until the code has been sent', async
 });
 
 test('returning to the page checks again without removing a valid payment code on failure', async context => {
-  const view = fixture(context);
+  const view = fakePage(context);
   view.replies.push(pending, 503);
   await view.open();
   view.page.visibilitychange!();
@@ -96,7 +96,7 @@ test('returning to the page checks again without removing a valid payment code o
 });
 
 test('a check the buyer asked for reports its failure, and an ended session returns to login', async context => {
-  const view = fixture(context);
+  const view = fakePage(context);
   view.replies.push(pending, 503, pending, 401);
   await view.open();
   view.part('check').onclick();
@@ -112,7 +112,7 @@ test('a check the buyer asked for reports its failure, and an ended session retu
 });
 
 test('the payment code follows the time left, whatever the device clock says', async context => {
-  const view = fixture(context, Date.now() + 40 * 60_000);
+  const view = fakePage(context, Date.now() + 40 * 60_000);
   view.replies.push({ ...pending, link: { ...link, expiresIn: 5000 } });
   await view.open();
   assert.equal(view.message(), 'pending');
@@ -123,7 +123,7 @@ test('the payment code follows the time left, whatever the device clock says', a
 });
 
 test('the link from the plugin opens the checkout, ready to buy', async context => {
-  const view = fixture(context, Date.now(), '?nowpay=buy');
+  const view = fakePage(context, Date.now(), '?nowpay=buy');
   const summary = view.panel.querySelector('summary');
   summary.dataset = { saleLabel: 'buy', lookupLabel: 'lookup' };
   view.replies.push({ state: 'login' });
@@ -132,4 +132,19 @@ test('the link from the plugin opens the checkout, ready to buy', async context 
   assert.equal(summary.textContent, 'buy');
   assert.equal(view.message(), 'login');
   assert.equal(view.part('email').hidden, false);
+});
+
+test('a rejected email or code stays selected, ready to be typed again', async context => {
+  const view = fakePage(context);
+  const submit = async (form: string) => { view.part(form).onsubmit({ preventDefault() {} }); await view.settle(); };
+  view.replies.push({ state: 'login' }, 400, { challenge: 'challenge' }, 400);
+  await view.open();
+  view.part('code').hidden = true;
+  await submit('email');
+  assert.equal(view.message(), 'invalid');
+  await submit('email');
+  assert.equal(view.message(), 'code');
+  await submit('code');
+  assert.equal(view.message(), 'invalid');
+  assert.deepEqual(view.selected, ['email', 'code', 'code']);
 });

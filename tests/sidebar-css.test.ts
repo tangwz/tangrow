@@ -27,3 +27,10 @@ test('the AI top bar gives the title the room and keeps every icon in a narrow s
   assert.match(top, /position:\s*sticky/u);
   assert.match(top, /background:\s*var\(--background-secondary\)/u);
 });
+
+test('the activation page draws its own outlined buttons, with or without the sidebar around it', () => {
+  const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  const line = styles.match(/([^{}]+)\{[^{}]*--tangrow-line:/u)?.[1] ?? '';
+  assert.match(line, /\.tangrow-access-gate/u);
+  assert.match(styles, /:is\([^)]*\.tangrow-access-gate[^)]*\) \.tangrow-button:where\(:not\(\.mod-cta\)\) \{ background: transparent;/u);
+});

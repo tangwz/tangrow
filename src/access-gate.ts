@@ -111,8 +111,8 @@ export class AccessGate {
       this.showActivation();
     }
     if (state === 'not_started') this.ui.button(page, 'Start 24-hour trial', () => this.result(this.host.access.startTrial()));
-    // Someone who only needs to renew has already bought it.
-    if (state !== 'needs_network') this.ui.button(page, 'Buy with Alipay ↗', () => openPurchase(this.host.settings.language));
+    const alreadyBought = state === 'needs_network';
+    if (!alreadyBought) this.ui.button(page, 'Buy with Alipay ↗', () => openPurchase(this.host.settings.language));
     this.ui.button(page, 'Activation and updates', () => this.host.openActivationSettings());
     const next = this.language === 'en' ? 'zh-CN' : 'en';
     this.ui.userButton(page, next === 'en' ? 'English' : translate('zh-CN', 'Simplified Chinese'), async () => {

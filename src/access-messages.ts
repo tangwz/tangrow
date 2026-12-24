@@ -25,7 +25,6 @@ const errors: Record<string, string> = {
 /** Shown from the click until the service answers: one activation needs several slow lookups on the server. */
 export const ACTIVATING_MESSAGE = 'Activating this device. This usually takes a few seconds…';
 
-/** Opens the checkout on the official site in the browser. While Alipay sales are off, the page shows its pricing section. */
 export function openPurchase(language: Locale): void {
   window.open(`https://tangrow.tangwz.com/${language === 'en' ? 'en/' : ''}?nowpay=buy#pricing`);
 }
