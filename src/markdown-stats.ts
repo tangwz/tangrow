@@ -1,3 +1,5 @@
+import { closesFence, openingFence, type Fence } from './markdown-blocks';
+
 export interface MarkdownStats {
   wordCount: number;
   characterCount: number;
@@ -10,20 +12,16 @@ function withoutCodeBlocks(content: string): string {
     const closing = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)[ \t]*$/.test(line));
     if (closing > 0) first = closing + 1;
   }
-  let fence: { marker: string; length: number } | null = null;
+  let fence: Fence | null = null;
   const result: string[] = [];
   for (const line of lines.slice(first)) {
     const unquoted = line.replace(/^(?: {0,3}>[ \t]?)+/, '');
     if (fence) {
-      const closing = unquoted.match(/^ {0,3}(`+|~+)[ \t]*$/);
-      if (closing && closing[1]?.[0] === fence.marker && closing[1].length >= fence.length) fence = null;
+      if (closesFence(unquoted, fence)) fence = null;
       continue;
     }
-    const opening = unquoted.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-    if (opening?.[1] && (opening[1][0] !== '`' || !opening[2]?.includes('`'))) {
-      fence = { marker: opening[1][0]!, length: opening[1].length };
-      result.push('');
-    } else result.push(line);
+    fence = openingFence(unquoted);
+    result.push(fence ? '' : line);
   }
   return result.join('\n');
 }

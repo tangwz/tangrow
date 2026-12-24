@@ -1,3 +1,5 @@
+import { closesFence, openingFence, type Fence } from './markdown-blocks';
+
 interface InlineState {
   closing: string | null;
   codeEnd?: { line: number; column: number };
@@ -79,21 +81,21 @@ export function stampHeadingDate(content: string, title: string, date: string): 
     if (end === -1) throw new Error('Close the frontmatter block before adding a heading date.');
     bodyStart = end + 1;
   }
-  let fence: { character: string; length: number; quoteDepth: number } | null = null;
+  let fence: (Fence & { quoteDepth: number }) | null = null;
   const inline: InlineState = { closing: null };
   let previousText = -1;
   let previousVisible = '';
   for (let index = bodyStart; index < lines.length; index++) {
     const line = lines[index] ?? '';
     const { depth, text: block } = quoteBlock(line);
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(block);
     if (fence && depth < fence.quoteDepth) fence = null;
     if (fence) {
-      if (depth === fence.quoteDepth && marker && marker[1]![0] === fence.character && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = null;
+      if (depth === fence.quoteDepth && closesFence(block, fence)) fence = null;
       continue;
     }
-    if (marker && !inline.closing && !inline.codeEnd && (marker[1]![0] !== '`' || !marker[2]!.includes('`'))) {
-      fence = { character: marker[1]![0]!, length: marker[1]!.length, quoteDepth: depth };
+    const opened = inline.closing || inline.codeEnd ? null : openingFence(block);
+    if (opened) {
+      fence = { ...opened, quoteDepth: depth };
       previousText = -1;
       continue;
     }

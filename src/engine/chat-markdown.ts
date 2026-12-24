@@ -1,3 +1,4 @@
+import { closesFence, openingFence } from '../markdown-blocks';
 // The safe Markdown subset for answers (docs/AI-WORKSPACE.md 4.2): paragraphs, lists, bold, inline code, code
 // blocks and tables. Nothing else is interpreted: HTML stays literal text, images and embeds are never loaded,
 // external links are plain text the user can copy, and a [[wikilink]] is a link only when it points at a note
@@ -21,7 +22,6 @@ export type SafeBlock =
 /** Resolves a wikilink target to a note path that was sent this turn, or null. */
 export type SentLinkResolver = (target: string) => string | null;
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/u;
 const BULLET = /^ {0,3}([-*+])[ \t]+(.*)$/u;
 const ORDERED = /^ {0,3}(\d{1,9})[.)][ \t]+(.*)$/u;
 const TABLE_RULE = /^ {0,3}\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/u;
@@ -53,12 +53,11 @@ export function parseSafeMarkdown(source: string, resolve: SentLinkResolver): Sa
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    const fence = FENCE.exec(line);
+    const fence = openingFence(line);
     if (fence) {
       flush();
-      const marker = fence[1]!;
       const body: string[] = [];
-      for (i++; i < lines.length && !lines[i]!.trimStart().startsWith(marker); i++) body.push(lines[i]!);
+      for (i++; i < lines.length && !closesFence(lines[i]!.trimStart(), fence); i++) body.push(lines[i]!);
       blocks.push({ kind: 'code', text: body.join('\n') });
       continue;
     }
