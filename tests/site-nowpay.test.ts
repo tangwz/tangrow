@@ -148,3 +148,41 @@ test('a rejected email or code stays selected, ready to be typed again', async c
   assert.equal(view.message(), 'invalid');
   assert.deepEqual(view.selected, ['email', 'code', 'code']);
 });
+
+test('an existing order keeps its own price and status polling when the page shows a different offer', async context => {
+  const view = fakePage(context);
+  view.replies.push({ ...pending, price: 129 }, { state: 'sent', id: pending.id, email: pending.email });
+  await view.open();
+  assert.equal(view.message(), 'pending');
+  assert.equal(view.part('order').textContent, 'order order · ¥129');
+  assert.equal(view.payment.hidden, false);
+  assert.equal(view.part('buy').hidden, true);
+  await view.wait(6000);
+  assert.equal(view.message(), 'sent');
+  assert.equal(view.payment.hidden, true);
+});
+
+test('a stale page cannot offer a new purchase or retry at an unexpected price', async context => {
+  const view = fakePage(context);
+  for (const state of ['available', 'retry']) {
+    view.replies.push({ state, price: 129, email: pending.email });
+    await view.open();
+    assert.equal(view.message(), 'closed');
+    assert.equal(view.part('buy').hidden, true);
+    assert.equal(view.payment.hidden, true);
+  }
+});
+
+test('a session established in another tab replaces the login form when checkout reopens', async context => {
+  const view = fakePage(context);
+  view.replies.push({ state: 'login' }, pending);
+  await view.open();
+  assert.equal(view.part('email').hidden, false);
+  view.panel.open = false;
+  view.panel.ontoggle();
+  await view.open();
+  assert.equal(view.part('email').hidden, true);
+  assert.equal(view.part('code').hidden, true);
+  assert.equal(view.part('account').hidden, false);
+  assert.equal(view.payment.hidden, false);
+});
