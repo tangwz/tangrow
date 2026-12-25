@@ -9,6 +9,6 @@ export const siteConfig = {
     xiaohongshu: "",
     douyin: "",
     // Served from this site: GitHub is slow or unreachable for many buyers. `npm run package:site` adds the ZIP.
-    download: "./download/tangrow-1.0.0.zip",
+    download: "./download/tangrow-1.0.1.zip",
   },
 };
