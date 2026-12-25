@@ -2,7 +2,7 @@
 
 本文记录首版设计，插件端已在 [#8](https://github.com/tangwz/tangrow/pull/8) 实现；授权服务在私有仓库。生产配置和真机验收进度见 [#26](https://github.com/tangwz/tangrow/issues/26)、[#28](https://github.com/tangwz/tangrow/issues/28)。官方安装包公开放在 GitHub Releases，用户可以免激活试用 **24 小时**。买家购买后收到一个兑换码，**一个兑换码最多同时激活 3 台设备**，例如一台 macOS、一台 Windows 和一部手机。一次买断覆盖当前及以后所有本地功能，包括跨大版本更新，产品标识固定为 `tangrow-local-lifetime`。
 
-除小红书和抖音店铺外，官网可开启支付宝购买，付款后自动发码，入口默认关闭。所有渠道共用单一官方 ZIP。源码、自行编译和再分发继续遵循[项目许可](LICENSING.md)（`GPL-3.0-or-later`）。
+除小红书和抖音店铺外，官网支持支付宝购买，付款确认后自动发码。暂停销售时仍可查单。所有渠道共用单一官方 ZIP。源码、自行编译和再分发继续遵循[项目许可](LICENSING.md)（`GPL-3.0-or-later`）。
 
 ## 总体结构
 

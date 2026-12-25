@@ -52,17 +52,19 @@ export function setupCheckout(panel, shownPrice) {
   function display(view) {
     clearPayment();
     if (view.state === "login") return reset();
+    emailForm.hidden = codeForm.hidden = true;
     account.textContent = view.email;
     get("account").hidden = get("check").hidden = false;
     get("order").textContent = view.id ? text("order") + " " + view.id : "";
     showOffer(view.price);
-    if (view.price && "¥" + view.price !== shownPrice) return show("closed");
     show(view.state);
     if (view.state === "available" || view.state === "retry") {
+      if (!view.price || "¥" + view.price !== shownPrice) return show("closed");
       get("quote").textContent = shownPrice;
       get("buy").hidden = false;
     }
     if (view.state === "pending") {
+      get("order").textContent += " · ¥" + view.price;
       const { qr, url, expiresIn } = view.link;
       payment.querySelector("img").src = qr;
       payment.querySelector("a").href = url;
