@@ -11,12 +11,12 @@ Read the relevant contracts before modifying a subsystem:
 - Product positioning & core loop: `docs/POSITIONING.md`
 - Architecture & additive boundaries: `docs/DESIGN.md`, `docs/ZETTELKASTEN.md`
 - PARA folders, filing destinations & archive decision: `docs/PARA.md`
-- AI organizing engine (proposal): `docs/AI-ENGINE.md`
-- AI panel conversations & auto-organize (proposal): `docs/AI-WORKSPACE.md`
-- flomo sync (proposal): `docs/FLOMO.md`
-- Task views & nested tags (proposal): `docs/TASKS-TAGS.md`
-- External capture URI (proposal): `docs/CAPTURE-URI.md`
-- External assistant contract (proposal, after engine E2): `docs/AGENT-CONTRACT.md`
+- AI organizing engine: `docs/AI-ENGINE.md`
+- AI panel conversations (M1–M2 implemented) & auto-organize (M3–M4 planned): `docs/AI-WORKSPACE.md`
+- flomo sync (MCP implemented; export import planned): `docs/FLOMO.md`
+- Task views & nested tags (v2 additive scope implemented): `docs/TASKS-TAGS.md`
+- External capture URI: `docs/CAPTURE-URI.md`
+- External assistant contract (sections 2.1–2.2 implemented): `docs/AGENT-CONTRACT.md`
 - Agent skill for OpenClaw / Hermes (proposal, S1 in `integrations/agent-skill/`): `docs/AGENT-SKILL.md`
 - Licensing & cross-vault access contract: `docs/ACCESS-CONTRACT.md`, `docs/PURCHASE-ACTIVATION.md`
 - Reporting metrics & semantics: `docs/REPORTING.md`
