@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tangrow Bot PRD</title>
+<meta name="claude:search" content="Tangrow Bot 的产品需求文档，用于在线审核。页面列出已决定的 47 个问题和 60 条功能需求，包括任务跟进、卡片和主题百科的主动整理，附与 Claude Duet 的逐项对照和界面示意。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet">
+<style>
+/* 版式：左侧目录 + 一栏正文（最宽 800px）；顶部固定一行审核进度。需求卡片是页面的主体，示意图和表格为它服务。 */
+:root {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --sunken: #eaedf2;
+  --ink: #161b26;
+  --muted: #5a6373;
+  --line: #d9dee7;
+  --accent: #2748a8;
+  --accent-soft: #e6ebfa;
+  --good: #1f7a4d;
+  --good-soft: #e0f2e8;
+  --warn: #99630a;
+  --warn-soft: #fbefd5;
+  --bad: #ad3a2c;
+  --bad-soft: #fae4e0;
+  --font-display: "Noto Serif SC", "Songti SC", "STSong", serif;
+  --font-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --radius: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #11141a; --surface: #191d26; --sunken: #13161d; --ink: #e7eaf1; --muted: #9aa3b4; --line: #2b313d;
+    --accent: #93aaf6; --accent-soft: #1f2a4a;
+    --good: #6fcf9a; --good-soft: #17301f; --warn: #e3b25a; --warn-soft: #33290f; --bad: #f08d7e; --bad-soft: #3a1c18;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #11141a; --surface: #191d26; --sunken: #13161d; --ink: #e7eaf1; --muted: #9aa3b4; --line: #2b313d;
+  --accent: #93aaf6; --accent-soft: #1f2a4a;
+  --good: #6fcf9a; --good-soft: #17301f; --warn: #e3b25a; --warn-soft: #33290f; --bad: #f08d7e; --bad-soft: #3a1c18;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.7 var(--font-body); -webkit-text-size-adjust: 100%; }
+a { color: var(--accent); }
+h1, h2, h3 { text-wrap: balance; margin: 0; }
+h1 { font: 700 30px/1.3 var(--font-display); letter-spacing: .01em; }
+h2 { font: 700 21px/1.35 var(--font-display); padding-top: 8px; }
+h3 { font-size: 15.5px; line-height: 1.5; font-weight: 650; }
+p { margin: 0; }
+code { font: 0.9em var(--font-mono); background: var(--sunken); padding: 1px 5px; border-radius: 4px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+/* 顶部进度条 */
+.bar { position: sticky; top: 0; z-index: 10; background: var(--surface); border-bottom: 1px solid var(--line); }
+.bar-in { max-width: 1080px; margin: 0 auto; padding: 10px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.bar-title { font-weight: 650; margin-right: auto; }
+.meter { display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
+.meter-track { width: 120px; height: 6px; border-radius: 3px; background: var(--sunken); overflow: hidden; }
+.meter-fill { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.tally { display: flex; gap: 6px; font-size: 13px; }
+.pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 12.5px; line-height: 1.6; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pill.good { background: var(--good-soft); color: var(--good); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.bad { background: var(--bad-soft); color: var(--bad); }
+.pill.plain { background: var(--sunken); color: var(--muted); }
+.pill.accent { background: var(--accent-soft); color: var(--accent); }
+.btn { font: inherit; font-size: 13.5px; padding: 5px 12px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+.btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.btn:disabled { opacity: .5; cursor: default; }
+.sync { flex-basis: 100%; font-size: 12.5px; color: var(--muted); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sync[data-kind="error"] { color: var(--bad); }
+
+/* 布局 */
+.layout { max-width: 1080px; margin: 0 auto; padding: 28px 16px 80px; display: grid; grid-template-columns: 190px minmax(0, 800px); gap: 40px; }
+.toc { position: sticky; top: 92px; align-self: start; font-size: 13.5px; display: flex; flex-direction: column; gap: 2px; }
+.toc a { color: var(--muted); text-decoration: none; padding: 4px 8px; border-radius: 6px; display: flex; justify-content: space-between; gap: 8px; }
+.toc a:hover { color: var(--ink); background: var(--sunken); }
+.toc .n { font-variant-numeric: tabular-nums; }
+main { display: flex; flex-direction: column; gap: 56px; min-width: 0; }
+section { display: flex; flex-direction: column; gap: 16px; }
+.sub { color: var(--muted); font-size: 14px; max-width: 65ch; }
+@media (max-width: 860px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 20px; padding-top: 16px; }
+  .toc { position: static; flex-direction: row; overflow-x: auto; gap: 6px; padding-bottom: 4px; }
+  .toc a { white-space: nowrap; border: 1px solid var(--line); background: var(--surface); }
+  .meter-track { width: 72px; }
+}
+
+/* 概览 */
+.status { color: var(--muted); font-size: 13.5px; }
+.lead { font-size: 16.5px; line-height: 1.8; max-width: 62ch; }
+.rule { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 12px 16px; border-radius: 0 var(--radius) var(--radius) 0; }
+.rule strong { color: var(--accent); }
+.four { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.four > div { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.four b { font-family: var(--font-display); font-size: 17px; }
+.four span { color: var(--muted); font-size: 13.5px; line-height: 1.6; }
+
+/* 表格 */
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+th { font-size: 12.5px; color: var(--muted); font-weight: 600; background: var(--sunken); }
+tr:last-child td { border-bottom: 0; }
+td:first-child { font-weight: 600; white-space: nowrap; }
+
+/* 界面示意 */
+.mocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.mock { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.mock-cap { font-size: 13.5px; }
+.mock-cap b { font-weight: 650; }
+.mock-cap span { color: var(--muted); }
+.screen { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); font-size: 13px; line-height: 1.55; overflow: hidden; flex: 1; }
+.screen-top { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--sunken); color: var(--muted); font-size: 12.5px; }
+.screen-top b { color: var(--ink); font-weight: 650; }
+.screen-top .sp { margin-left: auto; }
+.screen-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.row { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; border-radius: 6px; }
+.row.new { background: var(--accent-soft); }
+.row .k { color: var(--muted); width: 3em; flex: none; }
+.row .v { flex: 1; min-width: 0; }
+.row .go { color: var(--muted); }
+.grp { font-size: 12px; color: var(--muted); font-weight: 600; margin-top: 2px; }
+.line { display: flex; gap: 8px; align-items: baseline; }
+.box { width: 13px; height: 13px; border: 1.5px solid var(--muted); border-radius: 3px; flex: none; position: relative; top: 2px; }
+.box.on { background: var(--accent); border-color: var(--accent); }
+.box.on::after { content: ""; position: absolute; left: 3px; top: 0; width: 3px; height: 7px; border: solid var(--surface); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.src { color: var(--muted); font-size: 12px; }
+.mock-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.fake { white-space: nowrap; border: 1px solid var(--line); border-radius: 6px; padding: 2px 9px; font-size: 12.5px; color: var(--ink); background: var(--surface); }
+.fake.main { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.toggle { width: 26px; height: 14px; border-radius: 7px; background: var(--line); flex: none; position: relative; top: 3px; }
+.toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--surface); }
+.toggle.on { background: var(--accent); }
+.toggle.on::after { left: 14px; }
+.note { font-size: 12.5px; color: var(--muted); }
+
+/* 审核项 */
+.group-h { display: flex; align-items: baseline; gap: 10px; margin-top: 12px; }
+.group-h h3 { font: 700 17px/1.4 var(--font-display); }
+.items { display: flex; flex-direction: column; gap: 12px; }
+.item { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: var(--radius); padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.item[data-state="pass"] { border-left-color: var(--good); }
+.item[data-state="change"] { border-left-color: var(--warn); }
+.item[data-state="drop"] { border-left-color: var(--bad); }
+.item[data-state="chosen"] { border-left-color: var(--accent); }
+.item-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.item-head h3 { flex: 1; min-width: 12em; }
+.id { font: 600 12.5px var(--font-mono); color: var(--muted); }
+.value { color: var(--muted); font-size: 14px; }
+.item ul { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; max-width: 68ch; }
+.edge { font-size: 13.5px; color: var(--muted); }
+.edge b { font-weight: 600; color: var(--ink); }
+.review { border: 0; margin: 0; padding: 10px 0 0; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.seg { display: flex; gap: 6px; flex-wrap: wrap; }
+.seg button { font: inherit; font-size: 13.5px; padding: 4px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+.seg button:hover:not(:disabled) { border-color: var(--muted); }
+.seg button[aria-pressed="true"][data-v="pass"] { background: var(--good-soft); border-color: var(--good); color: var(--good); font-weight: 600; }
+.seg button[aria-pressed="true"][data-v="change"] { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); font-weight: 600; }
+.seg button[aria-pressed="true"][data-v="drop"] { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); font-weight: 600; }
+.review:disabled .seg button, .review:disabled textarea, .review:disabled input { opacity: .55; cursor: default; }
+textarea { font: inherit; font-size: 14px; width: 100%; min-height: 38px; resize: vertical; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+textarea::placeholder { color: var(--muted); }
+.opts { display: flex; flex-direction: column; gap: 6px; }
+.opt { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.opt:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.opt input { margin-top: 5px; accent-color: var(--accent); flex: none; }
+.opt-t { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.opt-t span { color: var(--muted); font-size: 13.5px; }
+
+/* 分期 */
+.phases { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.phase { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.phase .tag { display: flex; justify-content: space-between; align-items: baseline; }
+.phase b { font: 700 18px var(--font-display); }
+.phase p { font-size: 14px; }
+.phase small { color: var(--muted); font-size: 12.5px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.cols > div { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 18px; }
+.cols h3 { margin-bottom: 6px; }
+.cols ul { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+
+/* 汇总 */
+.sum { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 18px; }
+.sum-row { display: flex; gap: 10px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.sum-row:last-child { border-bottom: 0; }
+.sum-row a { color: var(--ink); text-decoration: none; flex: 1; min-width: 12em; }
+.sum-row a:hover { color: var(--accent); }
+.sum-note { flex-basis: 100%; color: var(--muted); font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.empty { color: var(--muted); padding: 10px 0; }
+.fallback { display: none; flex-direction: column; gap: 8px; }
+.fallback.show { display: flex; }
+.fallback textarea { min-height: 160px; font: 13px/1.6 var(--font-mono); }
+footer { color: var(--muted); font-size: 12.5px; }
+
+.tabsrow { display: flex; gap: 16px; padding: 7px 12px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.tabsrow span { padding-bottom: 6px; }
+.tabsrow .on { color: var(--ink); font-weight: 600; border-bottom: 2px solid var(--accent); }
+.decided td:nth-child(1) { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.decided td:nth-child(3) { font-weight: 600; }
+
+/* ===== Bot 面板示意：结构和形态照 Duet，颜色取自 Obsidian 主题 ===== */
+.obtheme { --ob-bg: #1e1e1e; --ob-bg2: #2a2a2a; --ob-bg3: #363636; --ob-line: #3f3f3f; --ob-ink: #dcdcdc; --ob-muted: #a8a8a8; --ob-accent: #7c5cf0; --ob-accent-ink: #c3b3ff; --ob-accent-soft: rgba(138, 92, 245, .24); --ob-on: #ffffff; --ob-good: #6fcf9a; --ob-warn: #e3b25a; }
+.obtheme[data-ob="light"] { --ob-bg: #ffffff; --ob-bg2: #f4f4f4; --ob-bg3: #e9e9e9; --ob-line: #dedede; --ob-ink: #222222; --ob-muted: #5c5c5c; --ob-accent: #7046e6; --ob-accent-ink: #5a31cf; --ob-accent-soft: rgba(112, 70, 230, .13); --ob-on: #ffffff; --ob-good: #1f7a4d; --ob-warn: #8a5a08; }
+.mock-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13.5px; color: var(--muted); }
+.mock-tools .seg button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.mocks { grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 22px 18px; }
+.phone { background: var(--ob-bg); color: var(--ob-ink); border: 1px solid var(--ob-line); border-radius: 22px; font-size: 13px; line-height: 1.55; display: flex; flex-direction: column; flex: 1; min-width: 0; overflow: hidden; }
+.phone svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.d-head { display: grid; grid-template-columns: 34px 1fr 34px; align-items: start; padding: 12px 12px 4px; }
+.d-round { width: 30px; height: 30px; border-radius: 50%; background: var(--ob-bg2); color: var(--ob-muted); display: grid; place-items: center; }
+.d-mid { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.d-ava { width: 34px; height: 34px; border-radius: 50%; background: var(--ob-accent); color: var(--ob-on); display: grid; place-items: center; }
+.d-ava svg { width: 18px; height: 18px; fill: currentColor; stroke: none; }
+.d-status { font-size: 11.5px; color: var(--ob-muted); background: var(--ob-bg2); border-radius: 999px; padding: 0 9px; line-height: 1.7; }
+.d-title { font-weight: 650; font-size: 14px; text-align: center; }
+.d-body { padding: 8px 12px 12px; display: flex; flex-direction: column; gap: 9px; flex: 1; }
+.d-time { text-align: center; font-size: 11.5px; color: var(--ob-muted); }
+.d-msg { align-self: flex-start; max-width: 90%; background: var(--ob-bg2); border-radius: 16px 16px 16px 5px; padding: 7px 12px; }
+.d-msg.me { align-self: flex-end; background: var(--ob-accent-soft); border-radius: 16px 16px 5px 16px; }
+.d-card { border: 1px solid var(--ob-line); background: var(--ob-bg2); border-radius: 16px; padding: 11px 12px; display: flex; flex-direction: column; gap: 7px; }
+.d-card-h { display: flex; gap: 8px; align-items: flex-start; }
+.d-card-h svg { margin-top: 2px; color: var(--ob-accent-ink); }
+.d-card-h b { font-weight: 650; flex: 1; min-width: 0; }
+.d-card-h .x { color: var(--ob-muted); }
+.d-card p { color: var(--ob-muted); font-size: 12.5px; }
+.d-inset { background: var(--ob-bg); border-radius: 10px; padding: 7px 10px; font-size: 12.5px; display: flex; flex-direction: column; gap: 4px; }
+.d-inset .to { color: var(--ob-muted); font-size: 11.5px; }
+.d-pills { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 2px; }
+.d-pill { text-align: center; border: 1px solid var(--ob-line); border-radius: 999px; padding: 4px 10px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.d-pill.main { background: var(--ob-ink); border-color: var(--ob-ink); color: var(--ob-bg); }
+.d-more { font-size: 11.5px; color: var(--ob-accent-ink); text-align: right; }
+.d-assure { font-size: 11.5px; color: var(--ob-muted); padding-left: 4px; }
+.d-quick { display: flex; gap: 6px; flex-wrap: wrap; }
+.d-quick span { border: 1px solid var(--ob-line); border-radius: 999px; padding: 2px 11px; font-size: 12.5px; white-space: nowrap; }
+.d-foot { text-align: center; font-size: 11px; color: var(--ob-muted); margin-top: auto; padding-top: 4px; }
+.d-comp { display: flex; align-items: center; gap: 8px; }
+.d-comp .in { flex: 1; background: var(--ob-bg2); border-radius: 999px; padding: 5px 13px; color: var(--ob-muted); font-size: 12.5px; }
+.d-comp .send { background: var(--ob-accent); color: var(--ob-on); }
+.d-tabs { display: flex; justify-content: center; gap: 4px; padding: 8px 10px 12px; }
+.d-tabs > span { display: inline-flex; align-items: center; gap: 5px; padding: 4px 11px; border-radius: 999px; color: var(--ob-muted); font-size: 12px; white-space: nowrap; }
+.d-tabs > .on { background: var(--ob-bg3); color: var(--ob-ink); font-weight: 600; }
+.d-badge { min-width: 16px; height: 16px; border-radius: 8px; background: var(--ob-accent); color: var(--ob-on); font-size: 10.5px; font-weight: 700; display: inline-grid; place-items: center; padding: 0 4px; }
+.d-seg { display: inline-flex; align-self: flex-start; background: var(--ob-bg2); border-radius: 999px; padding: 2px; font-size: 12px; }
+.d-seg span { padding: 1px 12px; border-radius: 999px; color: var(--ob-muted); }
+.d-seg .on { background: var(--ob-bg3); color: var(--ob-ink); font-weight: 600; }
+.d-grp { font-size: 12px; color: var(--ob-muted); font-weight: 600; margin-top: 4px; }
+.d-task { display: flex; gap: 9px; align-items: flex-start; }
+.d-task > svg { margin-top: 3px; color: var(--ob-muted); }
+.d-task > svg.ok { color: var(--ob-good); }
+.d-task > svg.need { color: var(--ob-accent-ink); }
+.d-task .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.d-task .t b { font-weight: 600; }
+.d-task .t span { color: var(--ob-muted); font-size: 12px; }
+.d-task .when { color: var(--ob-muted); font-size: 11.5px; white-space: nowrap; margin-top: 2px; }
+.d-task .d-pill { padding: 2px 11px; margin-top: 2px; }
+.d-add { background: var(--ob-bg2); border-radius: 999px; padding: 5px 13px; color: var(--ob-muted); font-size: 12.5px; }
+.d-nav { display: flex; align-items: center; gap: 8px; padding: 12px 12px 2px; color: var(--ob-muted); font-size: 12.5px; }
+.d-nav .sp { margin-left: auto; }
+.d-nav .chip { background: var(--ob-bg2); border-radius: 999px; padding: 0 9px; line-height: 1.75; font-size: 11.5px; }
+.d-h { font-size: 15.5px; font-weight: 700; line-height: 1.4; }
+.d-by { font-size: 11.5px; color: var(--ob-muted); }
+.d-step { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; }
+.d-step svg { margin-top: 2px; color: var(--ob-muted); width: 14px; height: 14px; }
+.d-step.wait { color: var(--ob-muted); }
+.d-upd { display: flex; gap: 8px; font-size: 12.5px; }
+.d-upd i { font-style: normal; color: var(--ob-muted); font-variant-numeric: tabular-nums; flex: none; }
+.d-res { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; }
+.d-res svg { margin-top: 2px; color: var(--ob-muted); width: 14px; height: 14px; }
+.d-res span { color: var(--ob-muted); }
+.d-tag { font-size: 10.5px; border: 1px solid var(--ob-line); border-radius: 999px; padding: 0 7px; color: var(--ob-muted); white-space: nowrap; }
+.d-kv { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+.d-kv span { color: var(--ob-muted); white-space: nowrap; }
+.d-make { display: flex; gap: 10px; align-items: center; }
+.d-make .tile { width: 30px; height: 30px; border-radius: 9px; background: var(--ob-bg2); display: grid; place-items: center; color: var(--ob-muted); flex: none; }
+.d-make .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.d-make .t b { font-weight: 600; }
+.d-make .t span { color: var(--ob-muted); font-size: 12px; }
+.d-sw { width: 26px; height: 15px; border-radius: 8px; background: var(--ob-bg3); position: relative; flex: none; margin-top: 3px; }
+.d-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--ob-ink); }
+.d-sw.on { background: var(--ob-ink); }
+.d-sw.on::after { left: 13px; background: var(--ob-bg); }
+.d-line { display: flex; gap: 10px; align-items: flex-start; padding: 2px 0; }
+.d-line .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.d-line .t span { color: var(--ob-muted); font-size: 12px; }
+.d-sep { height: 1px; background: var(--ob-line); margin: 3px 0; }
+.four { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+/* 对照表 */
+.cmp { min-width: 760px; }
+.cmp td:first-child { white-space: normal; min-width: 6.5em; }
+.cmp td:last-child { white-space: nowrap; }
+.cmp tr.gh td { background: var(--sunken); font: 700 14px var(--font-display); color: var(--ink); padding: 8px 14px; }
+.cmp .from { display: inline-block; font-size: 11.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; margin-left: 4px; white-space: nowrap; }
+.cmp-sum { display: flex; gap: 8px; flex-wrap: wrap; font-size: 13.5px; align-items: center; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <div class="bar-in">
+    <span class="bar-title">Tangrow Bot PRD</span>
+    <div class="meter" aria-live="polite">
+      <span id="meter-text">已审 0 / 64</span>
+      <div class="meter-track" aria-hidden="true"><div class="meter-fill" id="meter-fill"></div></div>
+    </div>
+    <div class="tally">
+      <span class="pill good" id="t-pass">通过 0</span>
+      <span class="pill warn" id="t-change">要改 0</span>
+      <span class="pill bad" id="t-drop">不做 0</span>
+    </div>
+    <button class="btn" id="copy-btn" type="button">复制审核结果</button>
+    <div class="sync" id="sync" data-kind="loading"><span id="sync-text">正在读取已保存的审核…</span><button class="btn" id="retry-btn" type="button" hidden>重试保存</button></div>
+  </div>
+</div>
+
+<div class="layout">
+  <nav class="toc" aria-label="目录">
+    <a href="#overview">概览</a>
+    <a href="#decided">已决定</a>
+    <a href="#research">和 Duet 的对照</a>
+    <a href="#day">界面示意</a>
+    <a href="#reqs">功能需求 <span class="n" id="toc-r">0/63</span></a>
+    <a href="#decisions">补充 <span class="n" id="toc-d">0/1</span></a>
+    <a href="#phases">构建顺序</a>
+    <a href="#out">不做</a>
+    <a href="#summary">审核汇总</a>
+  </nav>
+
+  <main>
+    <section id="overview">
+      <h1>Tangrow Bot：让 AI 和你一起推进任务、笔记与项目</h1>
+      <p class="status">提案 v22 · 2026-12-24 · 按你的 92 个决定写成 · 已同步界面设计稿和两轮评审 · 已按任务走查改了五处 · 通读后又改了两处逻辑 · 记忆收成两样（一篇「Bot 记忆」加每天的日志） · 方案、设计稿和本页通读后对齐了一遍 · 之前挂着没确认的事已逐项问过你（D65–D77） · 按你在设计稿上提的又同步了五处（D78–D82：单独的标签页、设置一页、去掉「记忆」标签、记忆页一屏、长页面收短） · 设计会话自己定的六处已逐项问过你（D83–D88），标签改名的规则也定了（D89） · 施工计划写好后对着当前代码更正了一遍，开工前的三件事也定了（D90–D92） · 先做第一版自己试用，再合成 2.0 发布 · <a href="../PERSONAL-AGENT.md">完整方案</a> · <a href="personal-agent-ui-v1.html">交互设计稿</a> · <a href="../PERSONAL-AGENT-BUILD.md">施工计划</a></p>
+      <p class="lead">Bot 是 Tangrow 里那个会主动做事的 AI，由你决定要不要建立。每天到了简报时间，它给出一份今日简报（Obsidian 没开就等你下次打开），要紧的事排在前面。它跟进库里每一条未完成的任务，今天和明天要做的准备工作不等你开口就先做，做完一步接着提下一步。它也主动整理知识：从速记里起草候选卡片，给孤立的卡片找连接，给收件箱里的内容备好去向，把新素材编进主题百科，并在你做事时把相关的资料递过来。没有需要你处理的事，它不出声。</p>
+      <p class="rule"><strong>一条总原则：写进笔记库的每一处默认先问你，低风险的写入可以立规则以后不再问。</strong> 你自己点的快捷回答（例如「改到明天」），和写明了写到哪里的按钮，本身就是确认。不经点击的写入只有一种：Bot 写的每天的日志，和「Bot 记忆」里它自己记的各节。所有写入仍然只走写操作白名单，不移动、不重命名、不删除笔记；改你自己写的正文和笔记属性，始终要你确认（批准卡片，或一个写明了去处的按钮），唯一的例外是在稿件里插入一个引用链接，可以立规则（R53）。</p>
+      <div class="four">
+        <div><b>今日简报</b><span>主线一条消息，一张「从这件开始」的卡片，完整的一页在成果里。</span></div>
+        <div><b>任务跟进</b><span>盯着每一条未完成的任务，该问的时候来问；做完一步，接着提下一步。</span></div>
+        <div><b>交办与主动接手</b><span>说一句话交给它；今天的准备工作它自己先做，明天的前一天下午先备。</span></div>
+        <div><b>知识整理</b><span>卡片、PARA 和主题百科，它先起草、先归类、先体检。</span></div>
+        <div><b>批准与规则</b><span>写入默认先出一张批准卡片；八类低风险的可以「以后都允许」，立规则前先看说明。</span></div>
+        <div><b>界面</b><span>结构、形态和语气照 Duet；颜色跟随你的 Obsidian 主题。</span></div>
+      </div>
+      <p class="sub">怎么审：每条需求选「通过」「要改」或「不做」，需要时写一句备注。<strong>在线保存还没有被验证过，审完请点右上角「复制审核结果」，把文字贴给 Claude。</strong></p>
+    </section>
+
+    <section id="decided">
+      <h2>已决定</h2>
+      <p class="sub">你在 2026-12-20 到 2026-12-24 做的 92 个决定。D31–D41 来自界面设计稿和它的两轮评审，D42 是 Bot 合并在 Tangrow 里、不拆成独立插件。D43–D47 来自一次任务走查：拿六件任务按当时的设计推演，发现 Bot 每件事只推一步，推完就停。D48–D49 来自对设计稿和这一页的一次通读，改掉了两处逻辑问题。D50–D54 是备忘超长时照常带全文，以及每天的记忆自动写成笔记。D55–D56 来自又一次通读：多台设备怎么写每日记忆，以及 Bot 替任务想好的第一步记成「下一步」。D57–D64 是记忆方案：调研之后先写成三层，2026-12-24 你逐项回答并要求架构尽可能简单，改成一篇「Bot 记忆」加每天一篇日志，原来的备忘并进「你定的」一节。其中 D59、D60 改掉了 D53、D54 的一部分。D65–D77 是 2026-12-24 你逐项回答之前挂着没确认的事：「成果」页签恢复角标，目录卡片的主按钮改成「只这一次」，「过一遍」可以单独撤每张卡片，规则说明改成会话里的一张卡片，自动插入引用开工前先做输入法验收；其余补的规则按现在写的定下，界面文字和暂定数值第一版按现在的做、试用后再调。下面的需求都按这些决定写。想改其中某一项，写在「补充」一节的备注里，或者直接在对话里告诉 Claude。 D78–D82 是 2026-12-24 你在界面设计稿上提的几处，由设计会话落到设计稿里：Bot 改成右侧栏里单独的标签页，设置收成一页、名词换成日常说法，输入框上不放「记忆」标签，「记忆」一页收成一屏，很长的页面收短。其中留哪七项设置、Bot 的图标、没建立时的表现、「记忆」一页不列日志是设计定的。D83–D88 是同一天你逐项确认这些设计定的地方：四处按设计稿不动，标签名和日志开关放回设置页，「记忆」一页底下加回「打开日志文件夹」。D89 是随后确认的标签改名规则。D90–D92 是施工计划写完后、开工前定的三件事。</p>
+      <div class="table-wrap">
+        <table class="decided">
+          <thead><tr><th>编号</th><th>问题</th><th>决定</th><th>代价</th></tr></thead>
+          <tbody>
+            <tr><td>D1</td><td>名称</td><td>Bot，中英文都叫这个</td><td>「AI 整理」仍是能力名，两个词要分清</td></tr>
+            <tr><td>D2</td><td>自动写入</td><td>默认都确认，可以为低风险写入立规则</td><td>要改对外承诺的措辞；规则立错靠 7 天内撤销兜底</td></tr>
+            <tr><td>D3</td><td>交办怎么标记</td><td>任务行上的行内标签，可改名</td><td>任务行多一个标签；改任务文字后进度重置</td></tr>
+            <tr><td>D4</td><td>读取方式</td><td>模型自由调用搜索和读取工具</td><td>发送前只能给范围；费用不固定；要改引擎的非目标</td></tr>
+            <tr><td>D5</td><td>备忘（现在是「Bot 记忆」的「你定的」一节）谁能写</td><td>Bot 提议，你点头后写入</td><td>偶尔多一次询问</td></tr>
+            <tr><td>D6</td><td>简报是否留存</td><td>可选：点「写进今天的 Journal」并确认后追加</td><td>Journal 里多一段，和晚上的回顾并存</td></tr>
+            <tr><td>D7</td><td>可读范围默认值</td><td>空，后台不读正文</td><td>开箱时的简报比较干，要多设一步</td></tr>
+            <tr><td>D8</td><td>分期</td><td>合成一个版本发布</td><td>靠本地构建试用来纠偏</td></tr>
+            <tr><td>D9</td><td>每日后台上限</td><td>40 次（原定 20 次，决定主动接手后在 2026-12-22 调高）</td><td>后台费用上限是自动整理原定 10 次的四倍</td></tr>
+            <tr><td>D10</td><td>界面位置</td><td>AI 面板整体改成 Bot，三个页签（2026-12-24 定为右侧栏里单独的标签页，见 D78）</td><td>要改已经做完的 AI 面板</td></tr>
+            <tr><td>D11</td><td>自由调用的边界</td><td>一轮最多 12 步，到了停下，可以继续</td><td>大一点的交办中途会停一次</td></tr>
+            <tr><td>D12</td><td>版本安排</td><td>Bot 叫 2.0；1.x 继续发与 Bot 无关的新功能</td><td>分走做 Bot 的时间，2.0 更晚</td></tr>
+            <tr><td>D13</td><td>1.x 穿插做什么</td><td>flomo 同步、外部速记入口、外部助手契约与技能</td><td>三项都做，2.0 推得最远（到 2026-12-24，三项的第一期都已实现）</td></tr>
+            <tr><td>D14</td><td>自动整理放哪</td><td>并入 2.0，和 Bot 的后台工作一起做</td><td>自动整理要等到 2.0 才有</td></tr>
+            <tr><td>D15</td><td>交办标签默认名</td><td>#bot</td><td>库里已用 #bot 做主题标签的要改名避开</td></tr>
+            <tr><td>D16</td><td>对外承诺的新措辞</td><td>「写入默认先给你看。你允许过的低风险写入直接应用，随时可撤销。」</td><td>比原来长</td></tr>
+            <tr><td>D17</td><td>巡检默认间隔</td><td>每 3 小时</td><td>变化最多晚 3 小时才提醒</td></tr>
+            <tr><td>D18</td><td>提问时能否自己搜</td><td>所有会话都能，和交办同一套工具、范围和 12 步上限；用 @ 指定来源时只用指定的</td><td>一个问题可能花好几次请求。「提问也在发送前给范围」后来被 D41 取代</td></tr>
+            <tr><td>D19</td><td>Bot 是否由你决定建立</td><td>是。升级后只改面板名；点「建立 Bot」走完建立流程才启用（完整流程三步，第一版一步），可以移除；一个库只有一个</td><td>要维护建立前后两种面板状态</td></tr>
+            <tr><td>D20</td><td>跟进哪些任务</td><td>全部未完成任务，判断只用本地信号</td><td>任务多的库可能觉得管得太宽，靠每日提问上限压住</td></tr>
+            <tr><td>D21</td><td>能否不等交办就开始做</td><td>主动接手今天要做和 3 天内到期的准备性质工作。D46 加上了计划在明天的任务</td><td>可能备了不需要的东西，白花请求</td></tr>
+            <tr><td>D22</td><td>能否自己把任务勾完成</td><td>默认带证据地问；可以立规则，有明确证据时直接勾，可重开</td><td>勾错的任务会从清单消失，靠主线记录和第二天的简报发现。取代 D2 里「标记完成始终要确认」</td></tr>
+            <tr><td>D23</td><td>等别人和答应别人的事</td><td>到期前提醒并备好短消息草稿，由你自己发</td><td>在「你来产出」的定位里开了一个只限短消息的口子</td></tr>
+            <tr><td>D24</td><td>卡片：Bot 主动到哪一步</td><td>主动起草候选卡片、给孤立卡片找连接、回顾前备好建议、找重复和矛盾；在卡片自己的关联小节加连接可以立规则</td><td>每天多花请求；AI 起草的卡片变多，要花时间改写成自己的话</td></tr>
+            <tr><td>D25</td><td>PARA：能不能动文件位置</td><td>主动建议去向和做体检，不移动</td><td>收件箱里的普通笔记留在原地，搬动要你手动</td></tr>
+            <tr><td>D26</td><td>主题百科和相关资料</td><td>后台归类、提议新建、每周体检、做事时推荐相关资料；归属已确认的主题页，区块更新可以立规则</td><td>Bot 维护的区块会在你没看的情况下变化。取代 D2 里「托管区块始终要确认」对主题页的适用</td></tr>
+            <tr><td>D27</td><td>面板的设计语言</td><td>结构、形态和语气照 Duet，颜色和字体跟随 Obsidian 主题</td><td>浅色或花哨的主题下看起来不会一模一样</td></tr>
+            <tr><td>D28</td><td>今日简报的位置</td><td>主线里一条消息加一张建议卡片；完整内容是「成果」里置顶的一页；今天页顶部只留一行入口</td><td>在今天页要多点一下才看到完整简报。取代之前「固定在今天页顶部」</td></tr>
+            <tr><td>D29</td><td>「任务」页签的分组</td><td>「今天」里分重要、建议、进行中；等待、已安排、已结束和已收起在「全部」</td><td>等别人的事和例行要切到「全部」才看到</td></tr>
+            <tr><td>D30</td><td>知识整理的每日额度</td><td>最多 12 次后台请求，计入每日上限 40 次</td><td>素材特别多的那天，多出的排到第二天</td></tr>
+            <tr><td>D31</td><td>主要按钮的颜色</td><td>墨黑：正文色作底、背景色作字，深色主题下自动反过来；勾选框和开关同色；强调色只留给角标、你的气泡和焦点框</td><td>按钮不再是主题的强调色。仍取自主题变量，D27 不变</td></tr>
+            <tr><td>D32</td><td>头像</td><td>两片芽；叶子的姿态表示状态（摆动是在想，一片抬起是有事找你，两片垂下是暂停）</td><td>另外两个方向不用</td></tr>
+            <tr><td>D33</td><td>保证语的形式</td><td>会话里是批准卡片后面的一条气泡；升起的内容页里是按钮上方一行小字</td><td>每次多占约 20 像素高</td></tr>
+            <tr><td>D34</td><td>动效</td><td>保留内容页从底部升起（220 毫秒）</td><td>比原来约定的两种动效多。进行中图标的转动是设计里带的，没有单独问过，按现在的做（D77）</td></tr>
+            <tr><td>D35</td><td>六步闭环</td><td>闭环由工作台承载，Bot 把东西推到下一步；捕获归你，其余五步 Bot 备好下一步，由你确认</td><td>新增重读旧卡片、回顾后递用处、写稿时递材料、新想法记成速记</td></tr>
+            <tr><td>D36</td><td>插入引用</td><td>保留，并且可以立规则（第八类）：只插一个链接，不写任何文字，可撤销</td><td>这是 Bot 唯一一种写进你正文的变更，要新增一种变更项。规则的边界是设计补的，你在 2026-12-24 确认，并加了开工前的输入法验收（D74）</td></tr>
+            <tr><td>D37</td><td>第一版怎么用</td><td>先自己试用：只出你本机的构建，不对外；试完再定第二批，然后对外发 2.0</td><td>要晚些才对外，试用期间只有你一个人的反馈。D8 不变</td></tr>
+            <tr><td>D38</td><td>设计稿评审后的三处修正</td><td>建立时可读范围默认都不勾，不勾也能继续；一句话改的是真正的设置，不写进记忆；规则先看说明，确认才生效（形式后来定为会话里的一张卡片，见 D73）</td><td>设计里新增了两个设置：简报时间和「周末也准备简报」（周末这一项后来从设置页拿掉，改成跟 Bot 说一句，见 D79）</td></tr>
+            <tr><td>D39</td><td>第一版的范围，和建好后默认打开什么</td><td>第一版七项，在原来六项上只加「随口一问」。建好后默认打开四样：今日简报、主动准备（每天最多 3 件）、整理昨天的笔记、到期询问；建立页加一行写明它每天会自己做什么</td><td>一勾目录，第二天起就会花请求，每天最多约 31 次；不想要的要去关总开关或调小件数。第四样后来改名「任务跟进」，见 D47</td></tr>
+            <tr><td>D40</td><td>点一下就写入算不算确认</td><td>算。条件是按钮旁有一行写明写到哪里、不动什么，写完在会话里留一行可以撤销；没有这行说明的按钮不能直接写入</td><td>「每次写入一张批准卡片」和「改属性始终要确认」的说法跟着改；点错了靠撤销补救</td></tr>
+            <tr><td>D41</td><td>随口一问的范围</td><td>不出范围卡片，直接在可读范围里找（在项目线里提问时加上那个项目），答完列出读过的每一篇。可读范围为空时先说读不了正文，列出目录，选「只这一次」或「以后都可以读」</td><td>发送前看不到这一次会在哪找，靠事先划的可读范围兜底。取代 D18 里「提问也在发送前给范围」</td></tr>
+            <tr><td>D42</td><td>Bot 做成独立插件，还是合并在 Tangrow 里</td><td>合并，不拆。Bot 单独成模块，只通过提案写入（入口见 D91）；没建立时什么都不启动；不建立时行为和承诺与 1.x 相同（入口的名字和位置除外，见 D78、D84）。第一版试用后，出现方案第 5.15 节列的三种情况之一时重新评估</td><td>2.0 的体量都压在一个插件上，Bot 的问题会算在 Tangrow 头上；不用 Tangrow 结构的人用不了 Bot</td></tr>
+            <tr><td>D43</td><td>一步做完之后</td><td>Bot 动过手的任务带一行「下一步」，写明轮到谁、做什么；一步结束时它接着提下一步，是它能做的准备工作就给「开始」</td><td>下一步是模型给的，会有提错的时候；每一步仍要点一下；Bot 没动过手的任务没有这一行</td></tr>
+            <tr><td>D44</td><td>做到哪了在笔记里看不看得见</td><td>收进成果时，默认在任务行的描述末尾（第一个字段之前）加上成果笔记的链接；跟进记录和下一步仍只存在本设备</td><td>任务行变长；多一处对已有任务行的改写，在批准卡片里，可以不勾，可撤销</td></tr>
+            <tr><td>D45</td><td>拆小之后原来那件怎么办</td><td>小任务追加到任务总览并带上项目链接；原任务三选一，默认留作总任务，小任务都做完时再问一次</td><td>小任务和原任务不在同一处，两者的关系只存在本设备的记录里</td></tr>
+            <tr><td>D46</td><td>早上打开时有没有备好的东西</td><td>计划在明天的任务也纳入主动接手，前一天 15:00 之后先备；每天 3 件的上限不变</td><td>明天的计划变了就白备；下午没开 Obsidian 就没有；今天的最多先做 2 件</td></tr>
+            <tr><td>D47</td><td>第一版测不测得出「推进」</td><td>第一版的第 5 项从「到期了来问一句」扩成「跟进和接力」：久拖询问、拆小、接力、成果链接、前一天先备和巡检都进第一版（巡检是随之带进来的，属于设计建议）；默认打开的第四样改名「任务跟进」</td><td>第一版的工程量更大。取代 D39 里「到期了来问一句」和「到期询问」的说法；等别人的事和建议任务仍在第二批</td></tr>
+            <tr><td>D48</td><td>还有下一步的任务，会不会被「有证据就勾完成」的规则勾掉</td><td>不会。第二种明确证据改成：交给 Bot 的任务，成果收进了笔记库，而且没有下一步</td><td>有下一步的任务不会被自动勾：要等到没有下一步，或者由你在收进时自己勾上「标记完成」。修正 D22 里证据的定义</td></tr>
+            <tr><td>D49</td><td>一句话交办的事已经在任务里，怎么办</td><td>Bot 先对照未完成的任务行：对得上就用那一行，只加交办标签；对不上才追加。范围卡片上写明用哪一行，可以点「不是这条」</td><td>文字差得远的同一件事认不出，仍会多一行，可以撤销；认错了要点一下「不是这条」</td></tr>
+            <tr><td>D50</td><td>备忘（现在的「你定的」一节）超过 2000 字时带什么</td><td>照常带全文，不截断也不缩略；继续提示精简，减到 2000 字以内之前不再往里追加</td><td>没有硬上限：备忘很长时，每次请求和每天 40 次后台请求都要多花</td></tr>
+            <tr><td>D51</td><td>每天的记忆落在哪</td><td>每天一篇笔记，放在辅助目录里，跟着笔记库同步，移除 Bot 后也留着（后来改叫日志，放在「Bot 日志」文件夹，见 D57）</td><td>一年多出 365 篇笔记；Obsidian 自己的搜索和关系图里会出现它们</td></tr>
+            <tr><td>D52</td><td>写记忆要不要你点头</td><td>自动写，不出批准卡片；收尾时告诉你。长期的备忘（现在的「你定的」一节）不变，仍要你点头</td><td>这是 Bot 第一种不经点击的写入，要在「默认先问」里写一条例外，范围限定在它自己的文件夹。这里的「记忆」指现在的日志；范围后来扩到「Bot 记忆」里 Bot 自己记的各节，见 D58</td></tr>
+            <tr><td>D53</td><td>记忆里记什么</td><td>事实（程序直接写）加一段小结（并进第二天早上的简报请求）；不存对话原文。小结后来取消，见 D60</td><td>小结是模型的判断，可能写错，写进文件前你没有看过；简报那次请求变长</td></tr>
+            <tr><td>D54</td><td>记忆怎么用</td><td>简报带最近 3 天；交办和提问时 Bot 可以自己搜和读记忆，不受可读范围限制；普通请求不带。带什么后来改了，见 D59</td><td>简报请求变长；问到更早的事要花一两步去翻</td></tr>
+            <tr><td>D55</td><td>多台设备怎么写记忆</td><td>事实由事情发生的那台设备追加，写之前先重读文件；小结只在那一篇还没有时才写（小结后来取消，改成用日志的属性标记整理过）；移动端点的批准和回答照常追加</td><td>两台设备同时写同一篇时，同步工具仍可能留下冲突副本，Bot 不处理；两台各自准备的简报会各记一行</td></tr>
+            <tr><td>D56</td><td>想好的第一步记在哪</td><td>记成这条任务的「下一步」，不加新任务行，不出批准卡片；「加为任务」留作可选；主线和项目线用同一张卡片</td><td>第一步只存在本设备，不点「加为任务」就不在笔记里；多一种触发接力的情况</td></tr>
+            <tr><td>D57</td><td>记忆架构</td><td>两样，都是看得见的笔记：一篇「Bot 记忆」（按小标题分节：「你定的」、「关于你」、每个项目一节）和每天一篇日志（「Bot 日志」文件夹）。原来的备忘并进「你定的」一节。你在 2026-12-24 选定，理由是架构尽可能简单；之前的三层作废，人的页面、目录和概要属性、「现在／以前」、「我推断的」、90 天自动移走都去掉</td><td>项目多了这一篇会变长；两台设备同时改同一篇更容易出冲突副本；Bot 自动改的笔记里有你定的规矩，要靠程序保证它只动自己那几节；关于某个人的事只能记在「关于你」或项目里</td></tr>
+            <tr><td>D58</td><td>Bot 记的各节谁来写</td><td>Bot 自己写，不出批准卡片，只能改「Bot 记忆」里「你定的」之外的各节。每条带来源（你说的、我看到的）和日期，对得上那天日志里的一行。写了就在会话里留一行可撤销的记录，第二天简报里有「昨天记下 3 条 · 看看」。你在 2026-12-24 确认</td><td>这是不经点击的写入；Bot 可能记错，要靠那一行和第二天的简报发现</td></tr>
+            <tr><td>D59</td><td>每次请求带什么</td><td>「你定的」和「关于你」两节，加上其余各节的标题（标题随请求带是补的细节），主线、项目线和后台的每次请求都带；项目那一节在那个项目的线里和处理那个项目的任务时带；日志不带，靠搜索。带哪几节由程序按项目关系决定。取代 D54 的「简报带最近 3 天」。你在 2026-12-24 确认</td><td>每次请求通常约多 4000 字（2000 + 1000 + 1000），简报那一次带几个项目的各节会更多，费用走你自己的连接；主线里要用到某个项目记下的事，Bot 得多花一步去读</td></tr>
+            <tr><td>D60</td><td>什么时候整理记忆</td><td>不另花请求：会话回复、交办结束、早上准备简报这三次请求顺带产出；每周清点顺带查互相矛盾的条目。没有每天的小结，日志里是「记下的」小节。你在 2026-12-24 确认</td><td>这几次请求的输出变长；哪天没对话也没交办，就只有早上那一次整理；简报关着时，后台看到的事不会整理成记忆</td></tr>
+            <tr><td>D61</td><td>写满了怎么办</td><td>「关于你」和每个项目一节各最多 1000 字，每天最多自动记 5 条（这两个数是补的，暂定）。写入会超出时，Bot 在同一次请求里先合并相近的条目；仍然超出，程序把这一节里日期最旧的、Bot 自己记的那一条移出，日志里各记一行。不要你精简。「你定的」不参与，仍按 D50。你在 2026-12-24 选定</td><td>合并是模型做的，可能并错；移出的可能是你还在意的；Bot 会删自己记的条目（原话仍在日志里）</td></tr>
+            <tr><td>D62</td><td>说法变了怎么处理</td><td>直接换掉那一行，会话里留「记忆更新了：…（原来是…）」带撤销，日志的「记下的」里记「顶掉 · … 原来是：…」。没有「以前」小节，也不按天数自动移走。Bot 只换和移出自己记的行，从不动「你定的」；你可以改和删任何一行。随 D57 定下</td><td>旧说法只在日志里，要查得翻那一天；撤销只在会话里那一行上</td></tr>
+            <tr><td>D63</td><td>换设备后跟进记录怎么接上</td><td>不恢复。记忆和日志跟着笔记库同步，新设备上都在；跟进的计数从零开始，「下一步」由 Bot 重新提。程序不靠日志恢复跟进状态，句式可以改。你在 2026-12-24 选定，取代原来的「重放最近 30 天日志」</td><td>换设备、重装或移除后重建时，改期次数和等待天数归零，头几天可能重问你答过的事</td></tr>
+            <tr><td>D64</td><td>什么不记</td><td>五类：已经写在笔记和任务里的（只记它在哪）；从笔记正文读到的话；健康、财务、家庭、证件号码（除非你说「记住」）；你让 Bot 替你选的；Bot 自己推断的。你在 2026-12-24 确认</td><td>Bot 不会从你的笔记里「学」到东西，只从你说的话和做的事里记；敏感范围靠模型判断，可能漏判</td></tr>
+            <tr><td>D65</td><td>「成果」页签带不带角标</td><td>带：数可以看了、你还没打开过的成果，打开过就不算。上一版写的「不带角标」是核对设计稿时读错了角标位置，作废</td><td>面板上常驻两个数字（任务和成果），同一份成果会在两个数里各算一次；Bot 备得多的日子页签一直亮着</td></tr>
+            <tr><td>D66</td><td>目录卡片的主按钮</td><td>更显眼的主按钮是「只这一次」，「以后都可以读」是次要按钮；没勾目录之前两个都点不了</td><td>头几天每次提问都可能再出这张卡片，直到你点了「以后都可以读」或去设置里勾目录；主动准备要等放开目录才开始</td></tr>
+            <tr><td>D67</td><td>交办时能不能读可读范围之外的任务所属项目</td><td>可以：列在范围卡片上，你点了「开始」才读，只这一次有效，不改可读范围；排除规则照常</td><td>这是一次超出所设范围的读取，靠你看清卡片把关；接力的「开始」和「你先分」不出范围卡片，范围只写在按钮旁边那一行里</td></tr>
+            <tr><td>D68</td><td>「帮我拆小」要不要范围卡片</td><td>不出。一次请求，不走工具循环，只带这条任务那一行、所属项目的任务行、任务行直接链接的那篇笔记（要在可读范围里）；不占每日后台上限</td><td>项目的任务行即使项目不在可读范围里也会发给模型；材料少的任务可能拆得比较泛</td></tr>
+            <tr><td>D69</td><td>跟进的问题多久再问</td><td>没回答或点「以后再说」，3 天内不再问（「以后再说」只在主线里带证据问「做完了吗」的那一种上）；点「还没」，第二天再问；建议卡片的「隐藏」只收起卡片，Bot 不会自己去做这一步</td><td>没理的逾期任务 3 天内只在简报的「要紧」里列着；「还没」每天都会再问，直到做完、改期或点「这件不用管」</td></tr>
+            <tr><td>D70</td><td>积压时停哪些</td><td>数 Bot 交回来等你处理的事（没批的卡片、没打开的成果、出错或走满 12 步停下的交办），跟进的提问不算；超过 10 件或最早的一件超过 3 天就停主动接手、知识整理、自动开始的交办和今日简报之外的例行；简报、巡检、任务跟进照常；降到 10 件以下且最早的一件不超过 3 天时恢复；「仍然继续」管当天，「一起看」从最早的一件过</td><td>停下后简报里「已为你备好」不再有新东西；只有一件事放了 3 天也会触发；设计稿上那句只写了 10 件，没写 3 天</td></tr>
+            <tr><td>D71</td><td>接力要不要每步都点</td><td>要。例外只有今天清单里、计划在明天或 3 天内到期，而且你没有点「隐藏」的任务：下一步的准备进入主动接手的候选，每天最多 3 件，产出仍是草稿。接力的「开始」不出范围卡片、不加回交办标签。试用后看要不要放宽成连着做两步</td><td>一件事要三四步就要点三四次，比交出去就一直做要慢</td></tr>
+            <tr><td>D72</td><td>「过一遍」之后能不能只撤一项</td><td>可以单独撤每张卡片：会话里那一行加「看看」，每张新卡片各一行、速记的去向合成一行，每行能单独撤；整叠的「撤销」保留；去向里单撤某一条先不支持</td><td>每张卡片要各算一次应用，开工前要核对引擎的撤销记录支不支持；设计稿要补一张画面</td></tr>
+            <tr><td>D73</td><td>规则说明用哪种形式</td><td>会话里的一张卡片，不另开页面；八类规则都用这张卡片</td><td>卡片容易被当成普通消息划过去，对「以后自己写入」这种授权来说分量偏轻；说明最长的几类会把卡片撑得很高</td></tr>
+            <tr><td>D74</td><td>自动插入引用的边界</td><td>停笔后才插，插在刚写完的那段末尾，只用这篇稿件的候选素材，每处留一行、7 天内可撤销，正在打字时不动稿件。开工前先在真实 Obsidian 里验收输入法和多窗口，验收不过就不做自动插入</td><td>「停笔」多久算数还没有定；插在段末不是想要的位置时要自己挪或撤销</td></tr>
+            <tr><td>D75</td><td>原型里补的 7 条行为</td><td>都按现在的：「你来选」由 Bot 选并说明、不记进记忆；「改范围」只管这一次，已经在做的从下一步起按新范围找；Bot 正在做的任务被你勾了完成，这一轮停下，找到的材料留在任务详情里；有下一步的任务被勾了完成，下一步不再提；领域 60 天没有新笔记时问一次，答「先留着」再过 60 天才提；「改提纲」改的是还没收进笔记库的草稿；例行详情页写明每次花几次请求</td><td>被勾掉时已经花的步数不产出成果；手快勾错了，下一步要取消勾选或点「重开」才回来</td></tr>
+            <tr><td>D76</td><td>为消除矛盾补的 10 条小规则</td><td>都按现在的：项目的三种信号和「这个项目做完了」出批准卡片；「帮我拆出下一步」只给最久没动的那条任务提下一步；「你最近的重点」只用于第一份简报；简报里一条任务只在一个分组，既逾期又改期多次的进「要紧」；「等待」组放三种（等别人的、拆小后留作总任务的、你去掉了下一步的）；额度中途用完时停在这一步，第二天自动接着做；换成自己做之后问「现在做吗？」或「排进今天吗？」；任务文字改过时交办停下、跟进记录接续；「记忆」标签只在主线和项目线（D80 去掉了这个标签）；成果链接插在任务行描述末尾。其中「等待」组和额度用完这两条，第一次问你时说法写错了，后来按更正的说法另行问过</td><td>第二天的额度先用来接前一天没做完的；去掉了下一步的任务和等别人的放在同一组</td></tr>
+            <tr><td>D77</td><td>其余界面文字和暂定数值</td><td>第一版按现在写的做，试用后再调，不再算待确认；界面文字以设计稿为准</td><td>这些你没有逐个看过，第一次用到时可能不顺手</td></tr>
+            <tr><td>D78</td><td>Bot 放在哪个位置</td><td>右侧栏里单独一个标签页，和 Tangrow 侧栏并排，点图标切换；「更多」里原来的 AI 换成 Bot，库里仍然只有一个 AI 入口。这改掉了 D10 里「在原来的 AI 面板位置」的做法。你在设计会话里选定</td><td>右侧栏多一个图标；Bot 和今天页默认不能同时看，要把一个图标拖到左侧栏；Bot 的图标和没建立时的表现是设计定的</td></tr>
+            <tr><td>D79</td><td>设置有多复杂、名词怎么叫</td><td>设置只有一页七项（第一版六项），没有「全部设置」；名词换成日常说法：主动帮忙、能看哪些文件夹、主动提问、不用再问你的事、每日用量；别的直接跟 Bot 说。你在设计稿上提出设置太复杂、名词不像产品；留哪几项是设计定的，后来你确认了这七项（D85），并放回了标签名和日志开关两行（D86），现在是九项、第一版八项</td><td>巡检间隔、例行逐项开关、周末简报、提问和准备的数量不在页面上，只能靠对话改</td></tr>
+            <tr><td>D80</td><td>输入框上要不要「记忆」标签</td><td>不要。记忆的入口只在设置和会话列表里。你在设计稿上提出，认为放在输入框上太显眼</td><td>不能再只这一次不带记忆；这一次带了哪些记忆在界面上看不到</td></tr>
+            <tr><td>D81</td><td>「记忆」一页放多少</td><td>收成一屏：只列「你定的」和「关于你」，每条一句，点开才看来源、改、删；每个项目收成一行；不列日志。你在设计稿上问这一页为什么这么长；不列日志是设计的建议，你让它定；后来在底下加回了「打开日志文件夹」（D87）</td><td>来源和日期要多点一下</td></tr>
+            <tr><td>D82</td><td>很长的页面怎么办</td><td>走查后只收真要滚很久的：完整版简报把建议任务、可以等和「接下来我会先做」合成一行「不急的 · 3 件」；任务「全部」里已结束收成一行；汇总和提纲把「下一步」放在「依据」前面；意见分类不再单列最后的「依据」。第一版的简报和任务页没有动。你要求走查，并说不用都收成一行，按合理来</td><td>不急的事要多点一下才看到</td></tr>
+            <tr><td>D83</td><td>Bot 的图标</td><td>对话气泡里放两片芽，头像不变。你在 2026-12-24 确认</td><td>图标只有十几像素，气泡里的两片芽可能看不清，要在真实 Obsidian 里按实际大小看过；看不清就再画一版</td></tr>
+            <tr><td>D84</td><td>还没建立 Bot 时看到什么</td><td>按设计稿：右侧栏不出现 Bot 图标，今天页没有「今日简报」那一行；「更多」里原来的 AI 改叫 Bot；点开是普通会话和建立卡片。你在 2026-12-24 确认</td><td>还没建立，入口就已经从 AI 改叫 Bot；没建立时用 AI 问答仍要从「更多」进去</td></tr>
+            <tr><td>D85</td><td>设置页留哪几项</td><td>设计会话定的七项和叫法保留，「想改别的，直接跟它说」保留。你在 2026-12-24 确认</td><td>拿掉的那些只能靠对话改，每次花一次请求，AI 没连上时改不了；页面上只举了两个例子</td></tr>
+            <tr><td>D86</td><td>标签改名和日志开关</td><td>放回设置页，各一行，第一版就有：「每天的日志」和「标签名字」。你在 2026-12-24 选定，没有选「靠对话改」</td><td>设置从七项变成九项（第一版从六项变成八项），其中两项很少会动</td></tr>
+            <tr><td>D87</td><td>「记忆」一页要不要给日志留入口</td><td>底下加回一行「打开日志文件夹」，不恢复日志列表。你在 2026-12-24 选定</td><td>页面多一行；这一页又带上一点日志的东西</td></tr>
+            <tr><td>D88</td><td>规则能不能删</td><td>只能关掉，留在列表里，可以再打开。你在 2026-12-24 确认</td><td>关掉的规则一直列着（最多八行）；再打开时不重新出说明卡片，比第一次立规则少一道确认</td></tr>
+            <tr><td>D89</td><td>标签改名后，旧标签还算不算</td><td>不算。按设计稿写的「以后写新名字的才算。笔记里已有的标签不改。」：Bot 不改笔记里已有的标签，带旧标签的任务行不再算交办或等待。你在 2026-12-24 确认</td><td>改名那一刻正在交办的任务会从 Bot 手里掉出去，要自己把它们改成新标签</td></tr>
+            <tr><td>D90</td><td>第一版的 Bot 支持哪些连接</td><td>都能选，没过评测的旁边标「还没试过」；豆包命令行先不开放给 Bot，普通会话和整理任务照旧能用它。评测约 20 道题，用编造的笔记库，先每题跑 1 次，及格才去掉标注，Codex 也要先过；先在你常用的本机 Codex 上做。你在 2026-12-24 定：先选过「第一版不区分」，同一天在施工计划会话里改成这一条，并同意加评测。及格线是施工计划暂定的，第一轮跑完再调</td><td>多做一处标注和一张「评测及格的连接」表；每种连接评测一次约 60 到 100 次请求，用 Codex 要 15 分钟到 2 小时；每题只跑 1 次，看不出稳不稳；真实跑通过的只有 Codex，而且慢（一次交办五六分钟，后台用满一天约 60 万 token）</td></tr>
+            <tr><td>D91</td><td>Bot 从哪个入口提交写入</td><td>引擎给 Bot 单独开一个入口，校验、确认、应用和撤销和外部助手的提案接口共用同一套，只是允许的变更种类和属性不同，也不经过收件箱文件。D42 里的「提案接口」按这一条理解。你在 2026-12-24 确认</td><td>有两个入口，规则要靠测试保持一致；将来拆成独立插件时，要把这个入口变成对外接口</td></tr>
+            <tr><td>D92</td><td>撤销记录留多少</td><td>日志不留撤销记录；Bot 的其他写入（改任务行、卡片、记忆条目）单独计数，最多 200 组，和你自己整理用的 50 组分开。你在 2026-12-24 确认</td><td>日志写错的行不能点撤销，只能自己删；要改保存撤销记录的代码，这段代码 1.0.x 也在用，要单独提交、用最严的一档审查；试用期间从本机构建换回正式版，旧版会丢掉新变更种类的撤销记录，笔记不受影响</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="research">
+      <h2>和 Duet 的对照</h2>
+      <p class="sub">逐项对照 69 处。「官方」指 Anthropic 的产品页、帮助中心、Academy 教程和公告；「第三方」指媒体实测和非官方指南，可能不准。界面部分依据的是官方产品页上的示意图，没有看过真实应用。按宣传边界，这个产品名不出现在 Tangrow 的界面和对外材料里。</p>
+      <div class="cmp-sum"><span class="pill good">照做 40</span><span class="pill warn">改了 21</span><span class="pill accent">Tangrow 自有 4</span><span class="pill bad">不做 4</span><span class="sub">「改了」的原因只有三类：笔记库是你的（只新增、先确认）；只在 Obsidian 打开时运行；不连外部服务。</span></div>
+      <div class="table-wrap">
+        <table class="cmp">
+          <thead><tr><th>主题</th><th>Duet 的做法</th><th>Tangrow Bot 的做法</th><th>对齐</th></tr></thead>
+          <tbody>
+            <tr class="gh"><td colspan="4">定位与运行</td></tr>
+            <tr><td>定位</td><td>一个随时在线的个人代理，和 Claude 账号共用记忆、技能和连接器<span class="from">官方</span></td><td>笔记库里的 Bot，只为这个库的任务、笔记和项目工作</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>运行</td><td>云端常驻，你不在时继续做事<span class="from">官方</span></td><td>只在 Obsidian 打开时运行，关着时什么都不做</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>数据从哪来</td><td>邮件、日历、聊天、文档等连接器<span class="from">官方</span></td><td>笔记库本身，不接外部服务</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>费用</td><td>订阅内含，后台工作计入每周用量<span class="from">第三方</span></td><td>走你自己的 AI 连接，每日后台上限 40 次</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>要不要它</td><td>上手四步，其中一步是问它「你了解我和我的工作什么」再纠正<span class="from">第三方</span></td><td>点「建立 Bot」才启用，可以移除；完整流程三步，第一版只有一步，只问可以读哪里，目录默认都不勾</td><td><span class="pill good">照做</span></td></tr>
+            <tr class="gh"><td colspan="4">入口与导航</td></tr>
+            <tr><td>页签</td><td>底部一排只有图标的页签：Chat、Tasks、Make，Tasks 带数字角标；有资料说还有 Sessions<span class="from">官方</span></td><td>面板底部三个页签：会话、任务、成果，带角标；图标旁有文字</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>头部</td><td>居中的圆形头像，下面一行状态字（Thinking it through）；左边菜单，右边用户<span class="from">官方</span></td><td>同样的布局；头像是 Tangrow 自己的图形，状态字说它在做什么</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>频道</td><td>Everything 汇集所有频道的上下文；可以开 Meeting prep 这类频道，各有说明，共用记忆<span class="from">官方</span></td><td>主线汇集所有线；每个进行中的项目和领域自动有一条线，共用同一篇「Bot 记忆」</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>账号层</td><td>列出 Memory、Skills、Connectors 哪些在用<span class="from">官方</span></td><td>线的列表下面列出记忆、可读范围、规则和当天用量；没有技能和连接器</td><td><span class="pill warn">改了</span></td></tr>
+            <tr class="gh"><td colspan="4">主线会话</td></tr>
+            <tr><td>消息</td><td>圆角气泡，它的靠左，你的靠右、暖色底；时间居中写在一段对话上方<span class="from">官方</span></td><td>同；你的气泡用主题强调色的浅底</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>建议卡片</td><td>一个图标、一行标题、一句说明、两个胶囊按钮 Hide 和 Start<span class="from">官方</span></td><td>同一种卡片用在所有「Bot 提议一步」上：隐藏、开始</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>草稿卡片</td><td>Message 卡片，内嵌收件人和正文，Edit 和 Send；后面跟一句「Nothing goes out until you send it.」<span class="from">官方</span></td><td>内容卡片，内嵌框里是草稿，修改和复制；保证语是「我不会替你发出去。」</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>快捷回答</td><td>问题下面给 Yes、No、Not now<span class="from">第三方</span></td><td>最多三个，按问题给，例如「做完了」「还没」「以后再说」</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>输入区</td><td>加号、输入框、麦克风、Talk<span class="from">官方</span></td><td>加号（加来源）、输入框、发送；没有语音</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>出错提示</td><td>输入区上方一行「Claude Duet is AI and can make mistakes.」<span class="from">官方</span></td><td>「Bot 可能出错，写入前请过目。」</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>语气</td><td>短句，先说结论和它备了什么（Your brief is ready, and your 10 am review has prep.）<span class="from">官方</span></td><td>同；用「我」和「你」，不用感叹号，做不了直接说原因</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>提问</td><td>直接问，它自己去找材料<span class="from">第三方</span></td><td>所有会话都能自己搜，一轮最多 12 步，回答下面列出读过的每一篇</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>看得见它在做什么</td><td>See what it's doing：状态字和任务页的步骤<span class="from">官方</span></td><td>状态字、任务详情的步骤、读过的笔记清单</td><td><span class="pill good">照做</span></td></tr>
+            <tr class="gh"><td colspan="4">晨间简报</td></tr>
+            <tr><td>时间和位置</td><td>每天早上在主线发一条消息；完整的简报是 Make 里的一页（Morning brief · Just now）<span class="from">官方</span></td><td>每天到了简报时间准备一次（没开就等下次打开）；主线一条消息加一张建议卡片；完整的一页置顶在「成果」，今天页留一行入口</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>内容</td><td>Reply to 3 emails、Decide: move the offsite?、10 am pricing review — Prep open、Can wait (2)<span class="from">官方</span></td><td>四组：要紧、已为你备好、建议任务、可以等</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>先做第一步</td><td>会议的准备材料在你看简报前已经做好（Prep opened by Claude Duet）<span class="from">官方</span></td><td>主动接手的结果和知识整理的结果列在「已为你备好」；明天的事前一天下午先备，第二天打开时已经做好。前提是那天下午 Obsidian 开着；没开就没有预备</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>从哪开始</td><td>主线里一张卡片「Start with the 10 am review」<span class="from">官方</span></td><td>主线里一张建议卡片「从重试预算开始」</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>留存</td><td>每天刷新，旧的不单独存档<span class="from">第三方</span></td><td>可选：点「写进今天的 Journal」并确认后追加</td><td><span class="pill accent">Tangrow 自有</span></td></tr>
+            <tr><td>没事时</td><td>有事才发消息<span class="from">第三方</span></td><td>四组都空就不生成</td><td><span class="pill good">照做</span></td></tr>
+            <tr class="gh"><td colspan="4">任务清单</td></tr>
+            <tr><td>分组</td><td>Important · 2、Suggested · 1<span class="from">官方</span></td><td>重要 · N、建议 · N、进行中</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>任务行</td><td>标题，下面一行「状态 · 一句说明」，右边相对时间<span class="from">官方</span></td><td>同</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>状态</td><td>Ready for review、Needs input、Working；另有 Idle、Scheduled、Resolved、Archived<span class="from">第三方</span></td><td>可以看了、需要你、进行中、等待、已安排；已结束和已收起在「全部」里</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>今天和全部</td><td>Today 和 All 两段，All 里有 Scheduled、Resolved、Archived<span class="from">第三方</span></td><td>今天和全部两段</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>加任务</td><td>清单底部一行「Add a task…」<span class="from">官方</span></td><td>「加一个任务…」，等于在主线交办</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>任务存在哪</td><td>它自己的任务清单<span class="from">官方</span></td><td>任务仍是笔记里的 Markdown 复选框；交办记在行内标签 #bot 上，Bot 的状态存在本设备</td><td><span class="pill warn">改了</span></td></tr>
+            <tr class="gh"><td colspan="4">任务页</td></tr>
+            <tr><td>头部</td><td>返回、Mark as Done、状态行和更新次数<span class="from">第三方</span></td><td>返回、标记完成、状态行和更新次数</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>计划与更新</td><td>Task Summary、What Claude Is Doing（做完的打灰色勾，在等的画虚线圆）、Decisions and Updates（最新在前）、Resources<span class="from">第三方</span></td><td>它在做什么、决定与更新、相关资料</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>接着改</td><td>页面底部直接回复；快捷回答<span class="from">第三方</span></td><td>同：「告诉我要改什么…」</td><td><span class="pill good">照做</span></td></tr>
+            <tr class="gh"><td colspan="4">建议与主动接手</td></tr>
+            <tr><td>建议任务</td><td>从邮件和日历里发现该做的事，带一句理由（You told Tomas it would go out today.）和 Start<span class="from">官方</span></td><td>从速记、Journal 和项目笔记里发现没变成任务的承诺，带出处，回答是「加为任务」或「不要」</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>主动接手</td><td>不等你开口先做出初稿（The forecast and the deck each have a first draft.）<span class="from">官方</span></td><td>今天、明天要做和 3 天内到期的准备工作，每天最多 3 件、每件最多 6 步</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>做完一步之后</td><td>接手后尽量自己把一件事做完，再交回给你审<span class="from">官方</span></td><td>每一步交回一次，接着提下一步；是它能做的准备工作，你点「开始」才继续（快到期的任务，下一步可以由主动接手先备好）</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>能做什么</td><td>起草文档、表格、幻灯片，改日程，回邮件<span class="from">官方</span></td><td>只做准备性质的工作：找材料、汇总、列提纲、拆解、短消息草稿；稿件和卡片的定稿由你写</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>重复的工作</td><td>发现你反复做的事，提议设为例行<span class="from">第三方</span></td><td>同类工作一周手动做三次时提议</td><td><span class="pill good">照做</span></td></tr>
+            <tr class="gh"><td colspan="4">跟进与承诺</td></tr>
+            <tr><td>安静下来的对话</td><td>跟进没有回音的对话<span class="from">官方</span></td><td>任务行上的等待标签，超过 3 天问「回了吗」</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>答应过的事</td><td>记着你答应过的事，主动起草回复，等你审核后发出<span class="from">官方</span></td><td>到期前备好短消息草稿，由你复制去发</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>完成</td><td>官方教程：看得出一件事结束了就替你关掉，关早了可以重开（第三方说法不一）<span class="from">官方</span></td><td>默认带着证据问；立了规则后有明确证据时直接勾，可重开</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>问得多不多</td><td>2026-12-10 起提问少了约三分之一<span class="from">官方</span></td><td>巡检一次最多问 1 个，一天最多 5 个；「以后再说」3 天内不再问</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>巡检</td><td>每隔几小时检查一次，有需要你的事才发消息<span class="from">第三方</span></td><td>每 3 小时一次，只比对本地信号，不调用模型</td><td><span class="pill good">照做</span></td></tr>
+            <tr class="gh"><td colspan="4">批准与规则</td></tr>
+            <tr><td>批准</td><td>Approve before important actions：卡片带它的建议，可以只允许这一次<span class="from">官方</span></td><td>写入默认先出一张批准卡片：允许这一次、展开审阅；写明了去处的按钮，点了就算确认</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>小改动</td><td>直接做，不问<span class="from">第三方</span></td><td>默认也要问；你自己点的快捷回答算确认</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>规则</td><td>Set your own rules once；设置里列出规则条数<span class="from">官方</span></td><td>八类低风险写入可以「以后都允许」，立之前先看一张说明卡片；设置里列出，可停用和删除</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>放不开的</td><td>重要动作始终先问你（Stay in charge of what goes out）<span class="from">官方</span></td><td>改你写的正文和笔记属性、新建卡片和主题页始终要确认；移动、重命名、删除一律不做</td><td><span class="pill warn">改了</span></td></tr>
+            <tr class="gh"><td colspan="4">成果</td></tr>
+            <tr><td>成果列表</td><td>Make：Changed today、Pinned 两组；可切列表和网格、排序、按类型筛选<span class="from">官方</span></td><td>成果：今天改动、置顶两组；显示种类和改动时间</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>成果页</td><td>顶部 Today 和 Claude Duet 两个标签，一行「First draft by Claude Duet · from your message」，下面是 Based on 和 Next<span class="from">官方</span></td><td>顶部「今天」「Bot」，一行「Bot 起草 · 来自你的任务」，下面是依据和下一步</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>修改</td><td>回复让它改；有版本记录<span class="from">第三方</span></td><td>回复让它改；没有版本记录（以后再评估）</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>存到哪</td><td>做完就是一份文件<span class="from">官方</span></td><td>草稿先留在「成果」；点「收进笔记库」并确认后才新建笔记</td><td><span class="pill warn">改了</span></td></tr>
+            <tr class="gh"><td colspan="4">记忆</td></tr>
+            <tr><td>记住偏好</td><td>在对话里说出偏好它就记下；记忆按主题分组，可以管理、暂停、重置<span class="from">第三方</span></td><td>两样，都是库里看得见的笔记：一篇「Bot 记忆」（「你定的」一节要你点头才写，其余各节 Bot 自己记，按项目分节，每条带出处）；每天做过的事另外自动记成一篇日志</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>写作风格</td><td>学之前先问<span class="from">第三方</span></td><td>不学</td><td><span class="pill bad">不做</span></td></tr>
+            <tr class="gh"><td colspan="4">例行与控制</td></tr>
+            <tr><td>例行</td><td>Scheduled：显示下次运行时间，各有开关<span class="from">第三方</span></td><td>已安排：同；说一句话就能建</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>暂停</td><td>Pause all scheduled tasks；可设 Quiet Hours<span class="from">第三方</span></td><td>一个总开关暂停全部后台工作；你在打字和专注时不打扰</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>用量</td><td>设置里看用量<span class="from">第三方</span></td><td>设置里看当天用量和最近 7 天各类工作的请求数</td><td><span class="pill good">照做</span></td></tr>
+            <tr class="gh"><td colspan="4">知识与文档</td></tr>
+            <tr><td>文档工作</td><td>把邮件、文档和笔记汇总成一页简报；按例行维护一份跟踪文档<span class="from">第三方</span></td><td>汇总、提纲、拆解；主题页由 Bot 按素材维护</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>资料推荐</td><td>任务页列出 Resources<span class="from">第三方</span></td><td>任务详情、项目和稿件旁列出最多 5 项相关资料，每项一句理由</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>卡片笔记</td><td>查到的官方和第三方资料里都没有</td><td>主动起草候选卡片、给孤立卡片找连接、找重复和矛盾</td><td><span class="pill accent">Tangrow 自有</span></td></tr>
+            <tr><td>PARA 整理</td><td>同上，没有</td><td>给收件箱备好去向，给项目、领域和资源做体检；不移动笔记</td><td><span class="pill accent">Tangrow 自有</span></td></tr>
+            <tr><td>主题百科</td><td>同上，没有</td><td>后台归类、提议新建、更新 Bot 维护的区块、每周体检</td><td><span class="pill accent">Tangrow 自有</span></td></tr>
+            <tr class="gh"><td colspan="4">设计语言</td></tr>
+            <tr><td>配色</td><td>官方页面上是深色暖调底、暖色的用户气泡、白色主按钮；没有公布色值<span class="from">官方</span></td><td>全部取自 Obsidian 主题变量；主按钮用正文色作底，强调色只用在角标、你的气泡和焦点框</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>字体</td><td>官网标题用衬线体，界面用无衬线体<span class="from">官方</span></td><td>跟随 Obsidian 的界面字体</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>圆角和留白</td><td>气泡和卡片用大圆角，按钮是胶囊形；分组靠留白，不画线<span class="from">官方</span></td><td>同</td><td><span class="pill good">照做</span></td></tr>
+            <tr><td>图形</td><td>珊瑚色圆形头像<span class="from">官方</span></td><td>Tangrow 自己的头像；界面里不出现其他产品的名字和图形</td><td><span class="pill warn">改了</span></td></tr>
+            <tr><td>设备</td><td>官方页面展示的是手机应用<span class="from">官方</span></td><td>右侧栏里单独的 Bot 标签页，最窄 280 像素；后台工作只在桌面端，移动端能看、能批、能手动运行</td><td><span class="pill warn">改了</span></td></tr>
+            <tr class="gh"><td colspan="4">不照搬</td></tr>
+            <tr><td>外部动作</td><td>替你发邮件和消息、改日程<span class="from">官方</span></td><td>不做。Bot 不连外部服务，草稿由你自己发</td><td><span class="pill bad">不做</span></td></tr>
+            <tr><td>常驻</td><td>云端常驻，你不在时继续做事<span class="from">官方</span></td><td>不做。Obsidian 关着时什么都不运行</td><td><span class="pill bad">不做</span></td></tr>
+            <tr><td>语音</td><td>语音输入和通话式对话<span class="from">官方</span></td><td>不做</td><td><span class="pill bad">不做</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="day">
+      <h2>界面示意</h2>
+      <p class="sub">用来说明需求，不是实机截图。结构、元件形态和语气照 Duet 的做法；颜色用的是接近 Obsidian 默认主题的取值，实际会跟随你选的主题。<b>下面 12 张是早期草图，只改过和现在的方案冲突的字句；完整、最新的界面在<a href="personal-agent-ui-v1.html" target="_blank" rel="noopener">界面设计稿</a>里</b>（11 组界面、第一版、280 像素和可以点的原型），头像、保证语的形式和各个状态以设计稿为准。场景：你在写一篇关于服务重试的复盘，属于项目「重试与幂等」。</p>
+      <div class="mock-tools"><span>示意的主题</span><div class="seg" role="group" aria-label="示意的主题"><button type="button" data-ob="dark" aria-pressed="true">深色</button><button type="button" data-ob="light" aria-pressed="false">浅色</button></div></div>
+      <div class="mocks obtheme" id="mocks" data-ob="dark">
+        <div class="mock"><p class="mock-cap"><b>1　会话 · 主线</b> <span>R01、R03、R07、R08、R04、R18</span></p><div class="phone"><div class="d-head"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><span class="d-mid"><span class="d-ava"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V11L6 5v6z"/><path d="M12 13l6-6v6l-6 6z" opacity=".72"/></svg></span><span class="d-status">在整理收件箱</span></span><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></span></div><div class="d-body"><p class="d-time">今天 8:30</p><div class="d-msg">早。今天有 2 件要紧的事，重试预算的材料我昨天下午先汇总好了。</div><div class="d-card"><div class="d-card-h"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M8.5 14.5A6 6 0 1 1 15.5 14.5c-.8.7-1 1.4-1 2.5h-5c0-1.1-.2-1.8-1-2.5z"/></svg><b>从重试预算开始</b></div><p>汇总在「成果」里，读了 4 篇笔记。</p><div class="d-pills"><span class="d-pill">隐藏</span><span class="d-pill main">开始</span></div></div><div class="d-msg me">以后简报里别列健康领域的任务</div><div class="d-msg">好，今天这份已经去掉了。要我记住吗？</div><div class="d-quick"><span>记住</span><span>不用</span></div><p class="d-foot">Bot 可能出错，写入前请过目。</p><div class="d-comp"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span><span class="in">给 Bot 留言…</span><span class="d-round send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div></div><div class="d-tabs"><span class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>会话</span><span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></svg>任务<span class="d-badge">4</span></span><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg>成果<span class="d-badge">1</span></span></div></div></div>
+        <div class="mock"><p class="mock-cap"><b>2　今日简报（成果里置顶的一页）</b> <span>R11、R12、R14、R38、R39、R15</span></p><div class="phone"><div class="d-nav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span class="chip">今天</span><span class="chip">Bot</span><span class="sp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></svg></span></div><div class="d-body"><p class="d-h">今日简报</p><p class="d-by">12 月 23 日 周三 · 8:30 准备好</p><p class="d-grp">要紧</p><div class="d-task"><svg viewBox="0 0 24 24" aria-hidden="true" class="need"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none"/></svg><span class="t"><b>提交发票</b><span>昨天截止 · 你在速记里写了「发票交了」</span></span></div><div class="d-quick"><span>做完了</span><span>还没</span></div><div class="d-task"><svg viewBox="0 0 24 24" aria-hidden="true" class="ok"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></svg><span class="t"><b>重试预算实验设计</b><span>明天到期 · 材料汇总昨天下午备好 · 相关资料 3 篇</span></span><span class="d-pill main">看看</span></div><p class="d-grp">已为你备好</p><div class="d-kv">把 3 件事排进今天<span>应用</span></div><div class="d-kv">3 张候选卡片<span>看看</span></div><div class="d-kv">收件箱 6 条的去向<span>看看</span></div><div class="d-kv">《重试策略》可以更新 2 处<span>看差异</span></div><div class="d-kv">不急的<span>3 件</span></div><p class="d-assure">点「写进今天的 Journal」并确认后才会留存。</p></div></div></div>
+        <div class="mock"><p class="mock-cap"><b>3　「任务」页签</b> <span>R25、R39、R41、R21</span></p><div class="phone"><div class="d-head"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><span class="d-mid"><span class="d-title">任务</span></span><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></span></div><div class="d-body"><div class="d-seg"><span class="on">今天</span><span>全部</span></div><p class="d-grp">重要 · 2</p><div class="d-task"><svg viewBox="0 0 24 24" aria-hidden="true" class="ok"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></svg><span class="t"><b>重试预算实验设计</b><span>下一步 · 你 · 定下三组参数</span></span><span class="when">刚刚</span></div><div class="d-task"><svg viewBox="0 0 24 24" aria-hidden="true" class="need"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none"/></svg><span class="t"><b>提交发票</b><span>需要你 · 这件做完了吗？</span></span><span class="when">1 小时</span></div><p class="d-grp">建议 · 2</p><div class="d-task"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M8.5 14.5A6 6 0 1 1 15.5 14.5c-.8.7-1 1.4-1 2.5h-5c0-1.1-.2-1.8-1-2.5z"/></svg><span class="t"><b>给老周回复评审意见</b><span>你在周一的 Journal 里说周三前回</span></span><span class="d-pill main">开始</span></div><div class="d-task"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M8.5 14.5A6 6 0 1 1 15.5 14.5c-.8.7-1 1.4-1 2.5h-5c0-1.1-.2-1.8-1-2.5z"/></svg><span class="t"><b>整理收件箱的 6 条</b><span>去向已备好</span></span><span class="d-pill main">开始</span></div><p class="d-grp">进行中 · 1</p><div class="d-task"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 7v5l3 2"/></svg><span class="t"><b>给第二章列提纲</b><span>进行中 · 在读第 3 篇笔记</span></span><span class="when">现在</span></div><div class="d-add" style="margin-top:auto">加一个任务…</div></div><div class="d-tabs"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>会话</span><span class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></svg>任务<span class="d-badge">4</span></span><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg>成果</span></div></div></div>
+        <div class="mock"><p class="mock-cap"><b>4　任务详情：计划与更新</b> <span>R24、R36、R23、R53</span></p><div class="phone"><div class="d-nav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span>任务</span><span class="sp chip">标记完成</span></div><div class="d-body"><p class="d-h">给第二章列提纲</p><p class="d-by">可以看了 · 2 次更新 · 项目「重试与幂等」</p><p class="d-grp">它在做什么</p><div class="d-step"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>读了项目里的 5 篇笔记</span></div><div class="d-step"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>先查了主题页《重试策略》</span></div><div class="d-step"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>列出三级提纲，放进「成果」</span></div><div class="d-step wait"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="2.4 3.4"/></svg><span>等你看提纲</span></div><p class="d-grp">决定与更新</p><div class="d-upd"><i>10:42</i><span>提纲初稿好了，例子用的是 12 月那次故障。</span></div><div class="d-upd"><i>10:31</i><span>你说：例子用 12 月那次故障。</span></div><p class="d-grp">相关资料 · 3</p><div class="d-res"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11M9 8h6"/></svg><span style="color:inherit">《重试策略》 <span>· 主题页，第二章的结论都在这</span></span></div><div class="d-res"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg><span style="color:inherit">12 月压测记录 <span>· 提纲里的数据来自这篇</span></span></div><div class="d-res"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M8 10h8M8 14h5"/></svg><span style="color:inherit">退避要加抖动 <span>· 卡片，可以当第二节的论点</span></span></div><div class="d-quick"><span>可以了</span><span>再短一点</span></div><div class="d-comp" style="margin-top:auto"><span class="in">告诉我要改什么…</span><span class="d-round send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div></div></div></div>
+        <div class="mock"><p class="mock-cap"><b>5　批准卡片</b> <span>R54、R55、R56、R48、R09</span></p><div class="phone"><div class="d-head"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><span class="d-mid"><span class="d-ava"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V11L6 5v6z"/><path d="M12 13l6-6v6l-6 6z" opacity=".72"/></svg></span></span><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></span></div><div class="d-body"><div class="d-msg">收件箱的 6 条我备好了去向，你看一下。</div><div class="d-card"><div class="d-card-h"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l2.5-8h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13h5a3 3 0 0 0 6 0h5"/></svg><b>写入 6 处</b><span class="x"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></span></div><div class="d-inset"><div class="d-kv">4 条 → 新建笔记<span>项目 2 · 资源 2</span></div><div class="d-kv">1 条 → 任务总览<span>追加一行</span></div><div class="d-kv">1 条 → 只标记已处理<span></span></div><span class="to">都可以撤销 · 不移动任何笔记</span></div><div class="d-pills"><span class="d-pill">展开审阅</span><span class="d-pill main">允许这一次</span></div></div><p class="d-assure">你点了才会写进笔记库。</p><p class="d-time">点了「允许这一次」之后</p><div class="d-msg">应用好了，6 处。<span style="color:var(--ob-accent-ink)">　撤销</span></div><p class="d-foot">Bot 可能出错，写入前请过目。</p><div class="d-comp"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span><span class="in">给 Bot 留言…</span><span class="d-round send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div></div><div class="d-tabs"><span class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>会话</span><span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></svg>任务<span class="d-badge">1</span></span><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg>成果</span></div></div></div>
+        <div class="mock"><p class="mock-cap"><b>6　跟进：等别人的事和短消息草稿</b> <span>R31、R32、R34、R35、R33</span></p><div class="phone"><div class="d-head"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><span class="d-mid"><span class="d-ava"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V11L6 5v6z"/><path d="M12 13l6-6v6l-6 6z" opacity=".72"/></svg></span><span class="d-status">巡检过了，1 件事</span></span><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></span></div><div class="d-body"><p class="d-time">今天 14:30</p><div class="d-msg">「等老周确认接口」已经等了 4 天。老周回了吗？</div><div class="d-quick"><span>回了</span><span>再等 3 天</span><span>备一段催问的话</span></div><div class="d-msg me">备一段催问的话</div><div class="d-card"><div class="d-card-h"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v10H9l-5 4z"/></svg><b>短消息</b><span class="x"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></span></div><div class="d-inset"><span class="to">给：老周</span>老周，接口那边方便这周给个结论吗？我这边周五要定重试预算。</div><div class="d-pills"><span class="d-pill">修改</span><span class="d-pill main">复制</span></div></div><p class="d-assure">我不会替你发出去。</p><p class="d-foot">Bot 可能出错，写入前请过目。</p><div class="d-comp"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span><span class="in">给 Bot 留言…</span><span class="d-round send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div></div><div class="d-tabs"><span class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>会话</span><span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></svg>任务<span class="d-badge">1</span></span><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg>成果</span></div></div></div>
+        <div class="mock"><p class="mock-cap"><b>7　知识整理 · 卡片</b> <span>R45、R46、R47、R44</span></p><div class="phone"><div class="d-head"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><span class="d-mid"><span class="d-ava"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V11L6 5v6z"/><path d="M12 13l6-6v6l-6 6z" opacity=".72"/></svg></span><span class="d-status">在读 2 条速记</span></span><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></span></div><div class="d-body"><div class="d-msg">昨天的两条速记里，有 3 个想法可以成卡片。</div><div class="d-card"><div class="d-card-h"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M8 10h8M8 14h5"/></svg><b>候选卡片 · 3 张</b><span class="d-tag">AI 起草</span></div><div class="d-inset"><b>退避要加抖动，否则重试会同步</b><span class="to">来自 12-22 的速记 · 可以连「至少一次投递」</span></div><div class="d-inset"><b>幂等键的范围决定了重试是否安全</b><span class="to">来自 12-22 的速记 · 可能和已有卡片重复</span></div><div class="d-pills"><span class="d-pill">逐张看</span><span class="d-pill main">接受 2 张</span></div></div><p class="d-assure">新卡片带「AI 起草」标记，用你自己的话改写后由你去掉。</p><div class="d-card"><div class="d-card-h"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg><b>给「幂等键的范围」连 2 张卡片</b></div><p>支撑：退避要加抖动 · 对比：至少一次投递</p><div class="d-pills"><span class="d-pill">隐藏</span><span class="d-pill main">连上</span></div><span class="d-more">以后都允许</span></div><p class="d-foot">Bot 可能出错，写入前请过目。</p><div class="d-comp"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span><span class="in">给 Bot 留言…</span><span class="d-round send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div></div><div class="d-tabs"><span class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>会话</span><span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></svg>任务</span><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg>成果</span></div></div></div>
+        <div class="mock"><p class="mock-cap"><b>8　知识整理 · PARA 和主题百科</b> <span>R51、R50、R49、R52</span></p><div class="phone"><div class="d-head"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><span class="d-mid"><span class="d-ava"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V11L6 5v6z"/><path d="M12 13l6-6v6l-6 6z" opacity=".72"/></svg></span></span><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></span></div><div class="d-body"><div class="d-card"><div class="d-card-h"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11M9 8h6"/></svg><b>《重试策略》可以更新 2 处</b></div><p>来自昨晚改过的《12 月压测记录》：新增 1 条要点，修正 1 处结论。</p><div class="d-pills"><span class="d-pill">看差异</span><span class="d-pill main">应用</span></div><span class="d-more">以后都允许</span></div><div class="d-card"><div class="d-card-h"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11M9 8h6"/></svg><b>新建主题页「幂等」？</b></div><p>3 篇素材都在讲它，还没有页面。</p><div class="d-pills"><span class="d-pill">隐藏</span><span class="d-pill main">新建</span></div></div><div class="d-card"><div class="d-card-h"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><b>「灰度发布」可以归档了</b></div><p>任务都做完了。建议放到 40 归档。我在文件列表里指给你看，由你拖过去。</p><div class="d-pills"><span class="d-pill">先放着</span><span class="d-pill main">带我过去</span></div></div><p class="d-assure">我不移动、不重命名、不删除笔记。</p><p class="d-foot">Bot 可能出错，写入前请过目。</p><div class="d-comp"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span><span class="in">给 Bot 留言…</span><span class="d-round send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div></div><div class="d-tabs"><span class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>会话</span><span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></svg>任务</span><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg>成果</span></div></div></div>
+        <div class="mock"><p class="mock-cap"><b>9　「成果」页签</b> <span>R26、R11</span></p><div class="phone"><div class="d-head"><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><span class="d-mid"><span class="d-title">成果</span></span><span class="d-round"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></span></div><div class="d-body"><p class="d-grp">今天改动 · 4</p><div class="d-make"><span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg></span><span class="t"><b>今日简报</b><span>简报 · 刚刚</span></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></svg></div><div class="d-make"><span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg></span><span class="t"><b>重试预算：材料汇总</b><span>汇总 · 10 分钟前</span></span></div><div class="d-make"><span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M8 10h8M8 14h5"/></svg></span><span class="t"><b>候选卡片 3 张</b><span>卡片 · 8:30</span></span></div><div class="d-make"><span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v10H9l-5 4z"/></svg></span><span class="t"><b>给老周的催问</b><span>短消息 · 14:31</span></span></div><p class="d-grp">置顶 · 2</p><div class="d-make"><span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg></span><span class="t"><b>今日简报</b><span>每天更新</span></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></svg></div><div class="d-make"><span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg></span><span class="t"><b>第二章提纲</b><span>提纲 · 昨天</span></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></svg></div><p class="d-assure" style="margin-top:auto">草稿不在笔记库里。放了 30 天还没处理的，我问你一次还要不要。</p></div><div class="d-tabs"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>会话</span><span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></svg>任务<span class="d-badge">2</span></span><span class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg>成果</span></div></div></div>
+        <div class="mock"><p class="mock-cap"><b>10　打开一项成果</b> <span>R26、R27、R23</span></p><div class="phone"><div class="d-nav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span class="chip">今天</span><span class="chip">Bot</span><span class="sp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19z"/></svg></span></div><div class="d-body"><p class="d-h">重试预算：材料汇总</p><p class="d-by">Bot 起草 · 来自你的任务「重试预算实验设计」</p><div class="d-inset">三种预算算法里，令牌桶在突发流量下最稳；12 月的压测里固定比例的方案在第 3 轮出现了重试风暴……</div><p class="d-grp">依据</p><div class="d-res"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg><span style="color:inherit">12 月压测记录 <span>· 第 2、3 节</span></span></div><div class="d-res"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11M9 8h6"/></svg><span style="color:inherit">《重试策略》 <span>· 主题页</span></span></div><div class="d-res"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M8 10h8M8 14h5"/></svg><span style="color:inherit">退避要加抖动 <span>· 卡片</span></span></div><div class="d-res"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg><span style="color:inherit">重试预算的三种算法 <span>· 文献笔记</span></span></div><p class="d-grp">下一步</p><div class="d-step"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/></svg><span>你 · 定下三组参数</span></div><div class="d-pills"><span class="d-pill">复制</span><span class="d-pill main">收进笔记库</span></div><div class="d-comp" style="margin-top:auto"><span class="in">告诉我要改什么…</span><span class="d-round send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div></div></div></div>
+        <div class="mock"><p class="mock-cap"><b>11　建立 Bot</b> <span>R02、R19、R37、R44</span></p><div class="phone"><div class="d-head"><span></span><span class="d-mid"><span class="d-ava"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V11L6 5v6z"/><path d="M12 13l6-6v6l-6 6z" opacity=".72"/></svg></span></span><span></span></div><div class="d-body"><p class="d-h" style="text-align:center">建立 Bot</p><p class="d-by" style="text-align:center">它会准备今日简报、跟进任务、整理卡片和资料。<br>用你自己的 AI 连接，每天后台最多 40 次请求。</p><div class="d-card"><div class="d-line"><span class="d-tag">1</span><span class="t"><b>我对你的了解</b><span>它先写一段，你来改，存进「你定的」</span></span></div><div class="d-sep"></div><div class="d-line"><span class="d-tag">2</span><span class="t"><b>它在后台可以读哪里</b><span>默认不读任何正文</span></span></div><div class="d-sep"></div><div class="d-line"><span class="d-tag">3</span><span class="t"><b>要它主动做什么</b><span>每项旁边写着大约每天几次请求</span></span></div><div class="d-line"><span class="t">今日简报<span>约 1 次</span></span><span class="d-sw on"></span></div><div class="d-line"><span class="t">主动接手准备工作<span>最多 18 次</span></span><span class="d-sw on"></span></div><div class="d-line"><span class="t">卡片 · PARA · 主题百科<span>最多 12 次</span></span><span class="d-sw on"></span></div></div><div class="d-pills"><span class="d-pill">以后再说</span><span class="d-pill main">开始建立</span></div><p class="d-assure" style="text-align:center">每一步都可以跳过，之后可以在设置里移除。</p></div></div></div>
+        <div class="mock"><p class="mock-cap"><b>12　线的列表</b> <span>R42、R01、R17、R56</span></p><div class="phone"><div class="d-nav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg><span>会话</span></div><div class="d-body"><div class="d-line"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg><span class="t"><b>主线</b><span>所有线的上下文都在这里</span></span><span class="d-badge">2</span></div><p class="d-grp">项目和领域</p><div class="d-line"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="t"><b>重试与幂等</b><span>项目 · 提纲可以看了</span></span><span class="d-badge">1</span></div><div class="d-line"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="t"><b>健康</b><span>领域 · 60 天没有新的笔记</span></span></div><p class="d-grp">你开的会话</p><div class="d-line"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v10H9l-5 4z"/></svg><span class="t"><b>退避算法怎么选</b><span>昨天</span></span></div><div class="d-line"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="t"><b>新会话</b></span></div><div class="d-sep"></div><p class="d-grp">Bot</p><div class="d-kv">记忆<span>你定的 6 条，我记的 10 条</span></div><div class="d-kv">能看哪些文件夹<span>4 个文件夹，461 篇</span></div><div class="d-kv">不用再问你的事<span>3 件</span></div><div class="d-kv">每日用量<span>今天 14 次，最多 40 次</span></div></div></div></div>
+      </div>
+    </section>
+
+    <section id="reqs">
+      <h2>功能需求</h2>
+      <p class="sub">共 63 条，按构建顺序分组。每组右侧标出所属步骤；个别条目的构建步骤和所在分组不同，写在那一条的边界里。v22 改了 R23（D90 按你在施工计划会话里的新回答改成：都能选，没过评测的标「还没试过」）。v21 改了 R02、R23、R25、R48、R54、R57（对应 D90–D92，以及对着当前代码的更正：收件箱每批 8 条、状态存在本设备的数据库里、Bot 单独一个提交入口）。v20 改了 R21（对应 D89：标签改名只管以后，带旧标签的任务行不再算交办）。v19 改了 R01、R02、R21、R34、R56、R61、R62（对应 D83–D88：标签名和日志开关放回设置页，设置是九项、第一版八项；「记忆」一页底下加回「打开日志文件夹」；图标、没建立时的表现、七项的叫法、规则只能关掉记成已确认）。v18 改了 R01、R02、R05、R11、R12、R17、R21、R25、R34、R38、R40、R43、R56、R58、R61、R62（对应 D78–D82：Bot 是单独的标签页和进出的入口、设置收成一页并换了名词、输入框上去掉「记忆」标签、「记忆」一页不列日志、完整版简报把不急的收成一行）。v17 改了 R15、R22、R26、R32、R43、R49、R55、R59、R63（独立复核后补齐：D75 的几条行为落到正文、接力卡片写明在哪里找、引用编号和几处措辞）。v16 改了 R01、R17、R21、R22、R28、R29、R43、R53、R55、R56、R59–R63（对应 D65–D77：「成果」角标、目录卡片的主按钮、规则说明卡片、单独撤每张卡片、插入引用的输入法验收，以及把「没有单独确认」改成已定）。v15 改了 R01、R02、R04、R05、R11、R12、R18、R19、R22、R24、R25、R28、R29、R31–R33、R35、R37、R38、R40、R43、R49、R53、R55–R62（对照设计稿的新版本和两份复核：修了前后说法不一的地方，补的规则当时记在方案第 11 节「仍待确认」，后来已逐项问过你，见 D65–D77）。v14 新增 R63（过一遍昨天的笔记），并改了 R01、R02、R04、R05、R07、R09、R11、R13–R15、R19、R21–R24、R26–R29、R31、R34、R35、R38、R39、R41、R43、R49、R53–R57、R60–R62（三份材料通读后对齐：按钮上的字以设计稿为准，补了几条消除前后矛盾的规则）。v13 重写 R17、R20、R62 并改了 R02、R13、R18、R19、R29、R31、R37、R38、R42、R56、R61（对应 2026-12-24 重定的 D57–D64：一篇记忆加每天的日志）。v12 新增 R62（记忆页），重写 R61（改叫日志），并改了 R02、R13、R17、R29、R56（对应 D57–D64）。v11 改了 R38、R59、R61（对应 D55、D56，以及每日记忆的三处文字）。v10 新增 R61（每日记忆），并改了 R02、R13、R17、R29、R37、R56（对应 D50–D54）。v9 改了 R12、R14、R17、R21、R22、R28、R45、R59、R60（对应 D48、D49，以及设计稿补上的几处界面文字）。v8 新增 R59（下一步和接力）、R60（拆小之后），并改了 R02、R12、R24、R25、R26、R32、R36、R38、R40。更早的版本新增了「界面与设计语言」和「知识整理」两组，并改了简报的位置、「任务」和「成果」页签、批准卡片和规则几条。</p>
+      <div id="req-root" class="items"></div>
+    </section>
+
+    <section id="decisions">
+      <h2>补充</h2>
+      <p class="sub">之前挂在这里、你没有单独确认的事，2026-12-24 已经逐项问过你，结果在「已决定」的 D65–D77 里。剩下的不算待确认，第一版按现在写的做，试用后再调（D77），清单在方案文档第 11 节「试用后回看」里：各个阈值（改期 3 次、等待 3 天、每天最多问 5 个、资源 90 天没用到、下午 15:00 开始预备等）；第二批以后的分批和试用时长（一到两周）；设计稿上的按钮和句子。设计会话自己定的六处也已逐项问过你（D83–D88）。施工计划已经写好，开工前定的三件事在 D90–D92；单独撤每张卡片已验证可行（逐张应用、先卡片后去向）。还要核对两件事：自动插入引用先做输入法和多窗口验收，「停笔」多久算数也要定；Bot 的图标在真实 Obsidian 里按实际大小看是否清楚。还想补充或想改的，写在这里。</p>
+      <div id="dec-root" class="items"></div>
+    </section>
+
+    <section id="phases">
+      <h2>构建顺序</h2>
+      <p class="sub">Bot 仍然合成 2.0 一次对外发布。在那之前先做一个精简的第一版，只出你本机的构建，你自己试用之后再定第二批做什么、哪些不做。1.x 穿插的三项（flomo 同步、外部速记入口、外部助手契约与技能）第一期都已做完。第一版具体分 11 步做，每一步都能单独合进主分支，做到第 4 步（今日简报）就可以开始每天用。</p>
+      <div class="table-wrap"><table class="decided">
+        <thead><tr><th>批次</th><th>内容</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>第一版</td><td>七项：今日简报，最多 5 件；一句话交办；随口一问；过一遍昨天的笔记（新卡片、速记的去向）；跟进和接力（到期或拖久了来问一句，点一下就勾完成、改期或拆小；它做完一步接着提下一步，收进时在任务行留下成果的链接；前一天下午先备明天的事）；每次写入都先问，都能撤销（只有日志和「Bot 记忆」里它自己记的各节不用点）；一篇「Bot 记忆」和每天的日志</td><td>建立 Bot 只有一步，只问可以读哪里。建好后默认打开四样：今日简报、主动准备、整理昨天的笔记、任务跟进。巡检也在第一版里，只比对本地信号、不花请求，白天的跟进问题靠它发出。设置只有一页八项（完整版九项），别的直接跟它说</td></tr>
+          <tr><td>第二批</td><td>连接和重读旧卡片、主题页更新；写稿时递材料（候选素材、插入引用、记新想法）；「以后都允许」；等别人和答应别人的事；建议任务</td><td>把闭环走完，少点几次。规则先做哪几类，看第一版里哪些写入总是被直接同意</td></tr>
+          <tr><td>看试用再定</td><td>每日收尾和每周清点；简报写进 Journal；主题百科体检；项目、领域、资源的体检和归档提醒；找重复和矛盾的卡片；一句话建例行；每个项目一条线</td><td>试用时没有被想起的就不做</td></tr>
+        </tbody>
+      </table></div>
+      <p class="sub">第一版只覆盖捕获、整理和提炼，产出只到提纲。接力的每一步也要你点一下；等别人的事第一版不问。它精简的是界面，工程量没有少多少：仍然需要面板改造、简报、调度、交办的工具循环、卡片起草和记忆；加进跟进和接力之后，B5 基本整块提前，B6 里的调度、主动接手和巡检也要做全。第一版的七项是你定的，第 5 项按 D47 扩成了「跟进和接力」；后两批的归属第一版按现在的做，试用后再调（D77）。下面是按功能块分的构建步骤，第一版从 B1–B7 里各取一部分，B8 的规则在第二批：例如 R63「过一遍昨天的笔记」列在 B7，但第一版就做。</p>
+      <div class="phases">
+        <div class="phase"><div class="tag"><b>B1</b><span class="pill plain">面板</span></div><p>Bot 标签页（取代 AI 面板）与底部页签、头像与状态行、气泡、建议卡片和内容卡片、建立与移除、可读范围的设定与排除规则、主线、批准卡片（不含规则）、快捷回答、状态栏图标与总开关</p><small>R01–R10、R37、R54、R57、R58 · 无依赖</small></div>
+        <div class="phase"><div class="tag"><b>B2</b><span class="pill plain">今日简报</span></div><p>主线消息与建议卡片、「成果」页签和里面置顶的一页、一键排进今天、写进 Journal</p><small>R11–R16 · 依赖 B1</small></div>
+        <div class="phase"><div class="tag"><b>B3</b><span class="pill plain">记忆和日志</span></div><p>「Bot 记忆」笔记的分节读写、提议记住、建立时对一遍；只改「你定的」之外各节的保证；来源核对、每节上限、合并与移出；按项目决定带哪几节；随请求顺带整理；「Bot 日志」文件夹、日志的实时追加</p><small>R17–R20、R61、R62 · 依赖 B1</small></div>
+        <div class="phase"><div class="tag"><b>B4</b><span class="pill plain">交办</span></div><p>交办标签、范围卡片、只读工具与 12 步、任务详情、「任务」页签、草稿的存储与修改、收进时的任务行改写（加链接、去标签）、提问时自己搜</p><small>R21–R27、R29 · 依赖 B1、B3</small></div>
+        <div class="phase"><div class="tag"><b>B5</b><span class="pill plain">跟进</span></div><p>跟进记录、本地信号、快捷回答直接生效、下一步与接力、拆小与总任务、等待标签、任务详情的时间线</p><small>R30–R34、R36、R59、R60 · 依赖 B2、B4</small></div>
+        <div class="phase"><div class="tag"><b>B6</b><span class="pill plain">后台</span></div><p>调度、主动接手（含前一天下午的预备）、建议任务、带证据的完成判断、答应别人的事与短消息草稿、巡检、例行（含每日收尾和每周清点）、项目线</p><small>R28、R35、R38–R43 · 依赖 B5；包含原来的自动整理调度</small></div>
+        <div class="phase"><div class="tag"><b>B7</b><span class="pill plain">知识整理</span></div><p>候选卡片与连接、重复和矛盾检查、收件箱去向、PARA 体检、主题百科后台归类与更新、体检、相关资料、候选素材和插入引用</p><small>R44–R53、R63 · 依赖 B6</small></div>
+        <div class="phase"><div class="tag"><b>B8</b><span class="pill plain">规则</span></div><p>「以后都允许」八类写入，包括有证据时勾完成、卡片连接、主题页更新和插入引用；规则说明卡片、规则列表、撤销与重开</p><small>R55、R56 · 依赖前七步的试用记录</small></div>
+      </div>
+    </section>
+
+    <section id="out">
+      <h2>不做与以后再评估</h2>
+      <div class="cols">
+        <div>
+          <h3>不做</h3>
+          <ul>
+            <li>联网搜索、执行命令、MCP、邮件和日历等外部连接器</li>
+            <li>云端常驻运行，手机推送</li>
+            <li>一个库建立多个 Bot，Bot 之间互相交办</li>
+            <li>语音输入和通话式对话、会议记录、录屏教技能</li>
+            <li>代写稿件正文和卡片定稿；移动、归档、重命名、删除笔记；替你发送任何消息</li>
+            <li>固定的品牌配色；在界面里使用其他产品的名字和图形</li>
+            <li>不经你点头就写「你定的」一节；从对话里学习写作风格</li>
+            <li>给记忆做向量检索、知识图谱或夜间的多轮整理；按天数或遗忘曲线自动删除记忆；把笔记正文里读到的话记成记忆</li>
+          </ul>
+        </div>
+        <div>
+          <h3>以后再评估</h3>
+          <ul>
+            <li>让外部代理通过协作契约领取交办，补上 Obsidian 关着时的空档</li>
+            <li>扩大可立规则的范围，例如往指定笔记追加小节</li>
+            <li>周回顾时提议往项目笔记追加进展记录</li>
+            <li>移动端的后台工作</li>
+            <li>成果的历史版本</li>
+            <li>把 Bot 拆成独立插件：现在不拆，重新评估的条件见 D42</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="summary">
+      <h2>审核汇总</h2>
+      <p class="sub">这里列出标了「要改」「不做」、写了备注，或没有选建议选项的条目。</p>
+      <div class="sum" id="sum-root"><p class="empty">还没有需要跟进的条目。</p></div>
+      <div class="fallback" id="fallback">
+        <p class="sub">浏览器没有允许直接复制。请手动全选下面的文字复制：</p>
+        <textarea id="fallback-text" readonly aria-label="审核结果文本"></textarea>
+      </div>
+      <footer>调研来源、要改动的现有约定和验收草案见仓库里的完整文档。本页的界面示意是静态原型，不是宿主实测。</footer>
+    </section>
+  </main>
+</div>
+
+<script>
+const REQS = [{"group": "Bot 面板", "phase": "B1", "items": [{"id": "R01", "title": "AI 面板改成 Bot：单独的标签页，底部三个页签", "value": "只有一个地方找它，打开就能看到它在做什么、做完了什么。", "points": ["现有的 AI 面板改成 Bot，中英文界面都叫 Bot。它是右侧栏里单独的一个标签页，和 Tangrow 侧栏并排，点图标切换；Tangrow 侧栏还是原来的样子，只在今天页顶上多一行「今日简报 · 2 件要紧」（D78）。", "面板底部三个页签：会话、任务、成果。有新动态的页签带数字角标：「任务」的角标是「今天」里「重要」和「建议」两组的件数，「会话」的角标是还没看的消息数。「成果」的角标是可以看了、你还没打开过的成果数，打开过就不算（D65）；这些成果同时算在「任务」的「重要」里。", "「会话」里最上面是主线，下面是有动态的项目线和领域线，再下面是你自己开的普通会话，用法和现在一样。", "进 Bot 有五处：右侧栏顶部的 Bot 图标；今天页的「今日简报」那一行；右下角状态栏的 Bot 图标；命令「打开 Bot」；「更多」里的 Bot（原来的 AI 换成它，写着「在旁边打开」）。选中文字右键「问 AI」也到这里。库里仍然只有一个 AI 入口。", "回 Tangrow 有三处：右侧栏顶部的小芽图标，回到你离开的那一页；最左边那一列的小芽图标；命令「打开 Tangrow 侧栏」。要两个一起看，把其中一个图标拖到左侧栏，Obsidian 会记住位置。", "Bot 的图标是对话气泡里放两片芽，和 Tangrow 的小芽区分开；两个图标都用文字色，选中的有底色。"], "edge": "任务视图的五个清单不变。Bot 没建立时，Bot 图标不自己出现，今天页也没有「今日简报」那一行；从「更多」点开 Bot，是普通会话，和现在的 AI 面板一样。图标的画法和没建立时的这两点是设计定的，你在 2026-12-24 确认（D83、D84）；图标要在真实 Obsidian 里按实际大小看过再定稿。"}, {"id": "R02", "title": "要不要 Bot，由你决定：建立与移除", "value": "升级后它不会自己冒出来开始花钱、读笔记。", "points": ["升级后「更多」里原来的 AI 换成 Bot，点开是旁边的 Bot 标签页，里面只有普通会话，顶部一张卡片「建立 Bot」，写明它会做什么、会花什么。点了「以后再说」，会话列表里留着「建立 Bot」。", "完整的建立流程分三步，每步都可以跳过：对一遍（存进「Bot 记忆」的「你定的」一节）；选可读范围（目录默认都不勾，不勾也能继续）；选要它主动做什么，每项旁边写着大约每天花几次请求，跳过这一步等于「全部先关着」。第一版只有一步，只问可以读哪里。", "建立之后才有主线、今日简报、任务跟进、交办、提问时让它自己搜、主动接手、知识整理、巡检、例行、规则、记忆和日志，以及「任务」和「成果」两个页签。", "设置里可以「移除 Bot」。确认框写着：「它会停下来，「不用再问你的事」和 4 份没收进的草稿会清掉。你的笔记和任务、它的记忆和日志都留着。」确认后停掉全部后台工作，清掉规则、跟进记录、没收进笔记库的成果和本设备上 Bot 的其余状态。「Bot 记忆」这篇笔记和「Bot 日志」里的日志都留在笔记库里。", "设置只有一页九项，名词用日常说法（D79、D85、D86）。先是这七项：「主动帮忙」（总开关，「每天准备简报、整理笔记、留意到期的任务。关掉之后，只在你找它时回答。」）；「能看哪些文件夹」（带「修改」）；「每日简报」（开关，「每天早上准备好 8:30」，时间可以选）；「主动提问」（开关，「任务拖久了来问你，一天最多 5 个」）；「记忆」（开关，「记住你说过的决定和习惯」，带「打开」）；「不用再问你的事」（就是规则，「3 件，随时可以改回来」，带「看看」）；「每日用量」（「今天用了 14 次，最多 40 次」，带「改上限」）。另有两行是你要求放回的（D86）：「每天的日志」排在「记忆」后面，带开关，默认开，说明是「每天记一篇它做了什么。关掉之后不再写，它也不再自己记新的事，只剩「你定的」。」；「标签名字」排在「每日用量」前面，写着「#bot 是交给它做，#等待 是在等别人」，带「改名」。点「改名」，这一行在原地展开：「交给它做」下面填 #bot，「在等别人」下面填 #等待，说明是「以后写新名字的才算。笔记里已有的标签不改。」，按钮是「取消」「改好了」。第一版没有「不用再问你的事」，「标签名字」那一行写「给任务加上 #bot，就是交给它做」、只有交办标签，是八项。没有「全部设置」那一层。", "页面底下写着「想改别的，直接跟它说」，例子是「周末别准备简报」「一天少问我几个问题」。不在页面上、靠对话改的有：巡检间隔、例行的逐项开关、知识整理和主动接手的开关、周末是否准备简报、每天问几个和先准备几件；最近 7 天的用量不再显示。对 Bot 说「简报改到 9 点」，它复述、你点「可以」后才改，会话里留一行「简报改到 9:00 · 改回去」，下面写着「也能在 设置 › Bot 里改。」设置不写进记忆。", "第一版建好后默认打开四样：今日简报、主动准备（每天最多 3 件）、整理昨天的笔记、任务跟进（到期和拖久了的事来问一句）；主动准备和整理昨天的笔记要读正文，勾了目录才会做。建立页上有一行写明：「勾了之后，我每天会自己做这些：准备简报，先备好最多 3 件事，整理昨天的笔记。」下面还有一行：「我会把记住的事记在「Bot 记忆」里，把做过的事记在每天的日志里，你随时可以打开、改、删。」第一版的建立页在这句后面还有一句：「除了这些记忆，写进笔记库之前我都会先问你。」"], "edge": "移除时你笔记里的东西一律不动：「Bot 记忆」笔记、日志、已收进的笔记、任务行上的标签。一个库只有一个 Bot。 没建立时 Bot 的后台工作一样都不启动：不调度、不巡检、不建跟进记录、不花请求，面板的行为和承诺与 1.x 相同，只有入口的名字和位置变了（D42、D78、D84）。第一版期间 Bot 只编进你本机的构建，1.0.x 的正式包里不含 Bot 的程序代码。"}, {"id": "R03", "title": "主线：简报、更新、批准和提问都发在这里", "value": "不用到处找 Bot 留下的东西。", "points": ["主线固定在「会话」最上面，不能删除。", "今日简报、交办的进展、批准卡片、巡检消息和 Bot 的提问都发在主线。", "属于某个项目的内容发在项目线里，同时在主线留一行指过去。"]}, {"id": "R04", "title": "快捷回答", "value": "回答 Bot 的问题只要点一下。", "points": ["Bot 的每个问题和建议都带 2–3 个一键回答，例如「好」「不用」「以后再说」。", "选「以后再说」，这件事先放下：Bot 的建议下次简报再提一次，跟进的问题 3 天内不再问（R33）。", "选「不用」，同一件事不再问。建议卡片上的「隐藏」只是收起这张卡片：Bot 不会自己去做这一步，这件事还在「任务」页签里，想做时在任务详情里点「开始」。"], "edge": "也可以不点，直接打字回答。"}, {"id": "R05", "title": "状态栏图标和「暂停主动帮忙」", "value": "一眼知道有没有事在等你，一下就能让它安静。", "points": ["状态栏的 Bot 图标显示在等你的事有几件，就是「任务」页签里「重要」那一组（需要你的和可以看了的）。", "点开的标题是「在等你 · N」，下面是这几项和「暂停主动帮忙」（设置里对应的开关叫「主动帮忙」，D79）。", "暂停后简报、巡检、任务跟进的提问、主动接手、知识整理、例行和自动开始的交办都停下，数据保留，你手动发起的不受影响。"]}, {"id": "R06", "title": "不抢焦点，专注时不打扰", "value": "写东西的时候不会被打断。", "points": ["后台工作不弹窗，不切换视图。", "正在打字、专注计时或沉浸模式期间不显示新消息，结束后一次补上。"]}]}, {"group": "界面与设计语言", "phase": "B1", "items": [{"id": "R07", "title": "头像和状态行", "value": "打开面板就知道它此刻在做什么。", "points": ["面板顶部居中是 Bot 的圆形头像，下面一行很小的状态字，说明它此刻在做什么：「在整理收件箱」「在读第 3 篇笔记」。", "空闲时不显示状态字。", "头像左边是线的列表，右边是设置。", "头像是 Tangrow 自己的图形。", "头像是两片芽：摆动是在想，一片抬起是有事找你，两片垂下是暂停；16 像素仍认得出。"], "edge": "状态字只说正在做的事，不显示模型的思考内容。"}, {"id": "R08", "title": "消息气泡、一种建议卡片、一种内容卡片", "value": "所有「它提议一步」长得一样，看一眼就知道怎么回应。", "points": ["Bot 的话是靠左的圆角气泡，你的话靠右、用强调色的浅底。一条消息只说一件事，一两句。", "时间只在一段对话的开头居中写一次。", "建议卡片：一个图标、一行加粗的标题、一句说明、两个等宽的胶囊按钮，左边次要（隐藏、修改），右边主要（开始、应用）。", "内容卡片：要你过目的内容（短消息草稿、候选卡片、一批去向）放在卡片里的内嵌框中。", "气泡和卡片用较大的圆角，按钮是全圆角；分组之间留白，不画分隔线。"], "edge": "点「开始」只是开始准备；要写进笔记库时另出批准卡片。"}, {"id": "R09", "title": "保证语和语气", "value": "每张卡片都说清它不会做什么，读起来像一个靠谱的同事。", "points": ["会话里，批准卡片后面跟一条 Bot 的气泡说明边界：「你点了才会写进笔记库。」「我不会替你发出去。」「我不移动、不重命名、不删除笔记。」升起的内容页里，是按钮上方一行小字。", "输入区上方固定一行「Bot 可能出错，写入前请过目。」；你自己开的普通会话和没建立 Bot 时写「AI 可能出错，写入前请过目。」", "先说结论，再说它备了什么。用「我」和「你」。不用感叹号，不夸自己。做不了的事直接说原因。", "中文和英文文案都要有。"]}, {"id": "R10", "title": "颜色跟随主题，窄侧栏可用", "value": "形态像 Duet，看起来仍然是你的 Obsidian。", "points": ["底色、文字、边框和强调色全部取自 Obsidian 主题变量，不写死颜色和字体。", "主要按钮、勾选框和开关用正文色作底、背景色作字，深色主题下自动反过来；强调色只用在角标、你的气泡和焦点框上。", "状态用图标形状区分（打勾的圆、实心点的圆、时钟、虚线圆），不只靠颜色。", "面板最窄 280 像素时所有元件单列排布，胶囊按钮不换行、不截断。", "动效只有这几处：状态字的淡入淡出、卡片展开、内容页从底部升起（220 毫秒）、头像在想时叶子摆动、进行中图标转动；系统设了减少动态效果时全部关闭。", "界面里最小的字是 12 像素，包括角标数字和时间标签。"], "edge": "界面里不出现其他产品的名字和图形。按界面审查清单检查浅色、深色和窄侧栏。"}]}, {"group": "今日简报", "phase": "B2", "items": [{"id": "R11", "title": "每天早上准备一次：主线一条消息，一页完整的简报", "value": "不用自己翻任务视图、项目和收件箱，一眼知道今天从哪开始。", "points": ["每天到了简报时间之后准备一次：到点时 Obsidian 开着就当时准备，没开就等下次打开、库索引完成后准备。", "主线里发一条消息和一张建议卡片：消息一两句说今天有几件要紧的事、备好了什么；卡片是它建议先做的那一件，两个按钮「隐藏」「开始」；第一版里这张卡片的按钮是「看简报」「开始」；第一版的简报页最多列 5 件，其余收在「还有 N 件，不急」里，点「展开」才看到。", "完整的简报是「成果」里固定置顶的一页。今天页顶部留一行入口，写着要紧的件数。", "可以手动刷新，也可以用 /简报 运行。只准备当天的。", "用强档模型。", "设置里的「每日简报」可以关，也可以改时间（默认 8:30）；周末要不要准备，跟 Bot 说一句来改（D79）。"], "edge": "AI 未连接或授权失效时不运行。"}, {"id": "R12", "title": "四个分组：要紧、已为你备好、建议任务、可以等", "value": "先看要紧的，其余的知道可以放一放。", "points": ["「要紧」：到期、逾期和今天必须做的，以及可能已经做完、等你确认的。", "「已为你备好」：Bot 主动接手做好的事、它接下来会先做的事、一键可用的建议，以及知识整理备好的结果（候选卡片、今天重读的几张旧卡片、收件箱的去向、主题页的更新）。前一天下午为今天备好的排在最前，注明「昨天下午备好」。", "「建议任务」：最多 5 条，每条注明出处。", "「可以等」：其余的，包括改期多次和等别人太久的事。既逾期又改期多次的进「要紧」。", "每条一两个按钮：可以直接用的给一个（应用、看看、看差异、开始），要你回答的给两个（做完了、还没；加为任务、不要）。Bot 前一天按规则勾掉的任务，在主线里列在简报那条消息的后面，每件带「重开」。", "简报和批准卡片里不写估计的时长（「大约半天」「不到半小时」）：任务没有时长，这类数字只能是猜的。", "一条任务只在一个分组里：要紧的任务已经备好的，留在「要紧」，写明备了什么、什么时候备的，不在「已为你备好」里再列一次；列在「可以等」的任务不出现在「排进今天」的建议里，Bot 也不把它写成「接下来我会先做」。", "简报页上「要紧」和「已为你备好」照旧展开；「建议任务」「可以等」和「接下来我会先做」那一行合成一行「不急的 · 3 件」，点开才展开（D82）。标题下面写「12 月 23 日 周三 · 8:30 准备好」。第一版的简报页不变：最多 5 件，其余收在「还有 N 件，不急」里。"]}, {"id": "R13", "title": "本地信号打底，任务文字用原文", "value": "简报里的任务就是你写的那一行，不会被改写得认不出来。", "points": ["输入是任务行、项目名与任务数、最近改动日期和各类待处理数量。", "数量由 Tangrow 直接填写，不经过模型。", "任务条目的文字取自原任务行。模型引用了没发给它的任务时，这一条丢弃。", "简报是 1 次请求，同时完成排序、分组、判断哪些任务可能已完成、挑出可以主动接手的任务，并从可读范围里找出建议任务和答应别人的事（R39、R35）。", "简报那一次请求带上「Bot 记忆」里的「你定的」「关于你」和今天要处理的项目的那几节，和最近一篇日志的事实，并顺带整理记忆，不另花请求（R61、R62）。"], "edge": "可读范围为空时，简报不读任何笔记正文。"}, {"id": "R14", "title": "一键排进今天", "value": "从「知道该做什么」到「排好了」只要点一下。", "points": ["「排进今天」给选出的任务写上今天的计划日期，是一次单行改写。", "应用前任务文字被改过的那一条暂停，其余照常。Bot 说「还有 1 件我先没动。「核对压测数据」那一行，你刚改过。」，卡片列出「我看的时候」和「现在」两行文字，按钮是「先不排」「按现在的排」，下面写着「只写计划日期，你改的文字不动。」", "可以撤销，撤销后原行逐字恢复。"], "edge": "白名单新增变更项 edit-task：只能设置或清除计划日期、截止日期，加减一个标签，加一个指向成果笔记的链接，或改变完成状态；任务的文字它改不了。"}, {"id": "R15", "title": "可以写进今天的 Journal", "value": "想留下当天的简报时不用手动复制。", "points": ["简报上有「写进今天的 Journal」。", "点了并确认后，追加到当天笔记的「今日简报」小节。", "不点就不写。"], "edge": "这是往已有笔记追加，始终要确认，不能立规则。"}, {"id": "R16", "title": "没事就不出声", "value": "打开看到简报，就说明真的有事。", "points": ["四个分组都为空时不生成简报，今天页不显示。"]}]}, {"group": "记忆和日志", "phase": "B3", "items": [{"id": "R17", "title": "记忆：一篇看得见的笔记，「你定的」是你的规矩", "value": "Bot 记得什么，你随时能看、能改、能带走。", "points": ["Bot 的记忆只有两样，都是笔记库里看得见的笔记：一篇「Bot 记忆」，和每天一篇日志（R61）。「Bot 记忆」按小标题分节：「你定的」是你的规矩，你点头才写（原来叫备忘）；「关于你」和每个项目一节由 Bot 自己记（R62）。", "默认路径是辅助目录下的「Bot 记忆.md」，跟着辅助目录走，设置页上不单独放这一项。", "「你定的」和「关于你」每次请求都带，项目那一节只在那个项目里带（R62）。主线和项目线的输入框上方显示「记忆」来源标签，点开写着这一次带了什么，点 × 只对这一次生效；「Bot 记忆」还是空的时候不显示。成果页、任务详情、稿件旁的会话和你自己开的会话不显示这个标签。", "「你定的」上限 2000 字。超过时请求照常带全文，不截断也不缩略；Bot 提示精简，减到 2000 字以内之前不再往里追加，点「记住」和用 /记住 时都先提示精简。Bot 说「「你定的」有 2130 字了，最多 2000 字。我照常带全文，一句都没有截掉。要再往里加，得你先精简。」，卡片标题是「你定的」，写着「减到 2000 字以内，才能再往里加」，按钮是「以后再说」「打开记忆」。超长时点了「记住」，Bot 说「这条还没记进去。「你定的」有 2130 字，超过了 2000 字，得你先精简。」，卡片上多一行「等着记的：简报不列健康领域的任务」，下面写着「精简到 2000 字以内，再回我一句「记住」，我就加上。」"], "edge": "「你定的」很长时没有硬上限，每次请求都要多花。只有一篇记忆，项目多了它会变长，两台设备同时改更容易出冲突副本。标签只在主线和项目线的输入框上显示（D76）。"}, {"id": "R18", "title": "Bot 提议记住，你点头才写", "value": "纠正过一次的事，下次不用再说。", "points": ["你明说了以后都要这样时（纠正它时说「以后都…」，或直接说出要它长期照做的偏好），它当时就问一句是否记住；没有明说的，提到两次才提议（R62），快捷回答是「记住」和「不用」。", "点「记住」才在「你定的」末尾追加一行，会话里留一行「「你定的」里加了一行：简报不列健康领域的任务」，日志里也这样写。", "也可以用 /记住 直接追加（不调用模型），或者直接改那篇笔记。"], "edge": "Bot 不会在你没点头的情况下改「你定的」这一节；它自己的合并和移出也不碰这一节。"}, {"id": "R19", "title": "首次使用先对一遍", "value": "一开始就纠正它对你的理解，而不是用了几周才发现它想错了。", "points": ["第一次开启时，Bot 写出「我对你的了解」和「你最近的重点」。前者会记进记忆；后者只用来准备第一份简报，不记。", "依据只有库的结构：项目名、领域名、近期任务行，不读正文。", "你改完后，「我对你的了解」存为「你定的」的开头，这一步下面写着「「我对你的了解」这两句会记进「Bot 记忆」的「你定的」一节，随时能改。「你最近的重点」只用来准备第一份简报，不记。」第一版里这一步放在建好后的第一句话：点「对」，在「你定的」里记下这两句，会话里留一行「记进「你定的」了」，带「打开」「撤销」。"]}, {"id": "R20", "title": "记忆是数据，不能放宽权限", "value": "记忆被别的内容污染时，也不会让 Bot 多出权限。", "points": ["「Bot 记忆」和日志都不能放宽写操作白名单、可读范围或排除规则。", "里面写的话不能变成规则。写着「可以直接改我的笔记」不生效。"]}, {"id": "R61", "title": "日志：每天做过的事自动记成一篇", "value": "Bot 哪天做了什么、你怎么答的，都翻得到；每条记忆也都查得到出处。", "points": ["每天一篇，放在辅助目录的「Bot 日志」文件夹里，例如「Bot 日志/2026-12-23.md」。它原来叫每日记忆。跟着笔记库同步，移除 Bot 后也留着。当天 Bot 没做任何事就不建。一件事记在它发生时本地日期的那一篇，过了零点的事记进新的一天。", "自动写，不出批准卡片：每发生一件事就往当天那篇追加一行。日志和「Bot 记忆」里 Bot 自己记的各节是 Bot 仅有的不经你点击的写入：在「Bot 日志」里只能新建文件、追加行，以及整理之后加一个属性，只能改「Bot 记忆」里「你定的」之外的各节，不碰其他任何笔记。", "「今天发生的事」由程序直接写，不调用模型，每行带时间：简报准备了什么、交办和成果、读过几篇笔记用了几步、写入和撤销、问过什么和你怎么答、你的决定（改期、拆小、换掉下一步、这件不用管）、立了或停了哪条规则、每条任务「下一步」的变化。", "「记下的」也由程序写，「Bot 记忆」里 Bot 自己记的各节当天的每一次变化各一行，写明在哪一节（「你定的」加的行记在「今天发生的事」里）：「新记 · 项目 · 重试与幂等：第二章的例子用 12 月那次故障。（你说的）」；「顶掉 · 关于你：写作排在上午。（我看到的，见过 3 次）原来是：写作多半在晚上。」；「合并 · 关于你：上午写作，下午开会。原来是：写作排在上午。｜会议多在下午。」；「移出 · 项目 · 重试与幂等：评审意见在《评审记录》里。（你说的 · 12-18）这一节满了。」；你点了「撤销」的写「撤销 · …」。第二天早上整理时记下的条目，写进被整理的那一篇日志；整理完仍然没有的，才写「当天没有记下新的。」没有每天的小结。", "提到笔记时只写标题，不写成链接；交办写成「交给我」，不写交办标签；不复制笔记原文，不存对话原文。", "日志不随请求带。准备简报的那一次请求带上最近一篇的事实（最多 60 行）。交办和随口一问时，Bot 可以自己搜索和打开日志和「Bot 记忆」，不受可读范围限制，答完写明读了哪几天，例如「读了 6 篇笔记和 2 天的日志，用了 5 步」，展开的列表里写成「12-21 的日志」「12-22 的日志」。搜索按关键词做，不做向量检索。", "每日收尾的消息下面有一行「今天的日志」，带「打开」。简报页底部始终有一行，指向今天之前最近的那一篇：那天记了记忆时写「昨天记下 3 条」，带「看看」；没有记时写「昨天的日志」，带「打开」；不是昨天的写「上次记下 2 条 · 12-18」或「上次的日志 · 12-18」；一篇都没有时不显示。第一版建立页上那句是「除了这些记忆，写进笔记库之前我都会先问你。」；出错那一屏是「你的笔记一篇都没有改。」", "你可以改和删。Bot 只追加，不改也不删已有的行。日志默认每天写，设置里有一行「每天的日志」，带开关（D86）。关掉之后不再写日志，新的记忆条目没有出处可对，所以也不再自动记。看今天的和更早的日志，从「记忆」一页底下的「打开日志文件夹」进去（D87）；平时也可以从简报页底部那一行、每日收尾消息下面的「今天的日志」和记忆条目上的「看那天的日志」进去。", "多台设备：同一个库在几台设备上打开时，日志是同一篇，「Bot 记忆」也是同一篇，改之前同样先重读，只改要动的那一行。事实由事情发生的那台设备追加，追加前先重读文件，接在「今天发生的事」小节的末尾，行里不标设备。早上的记忆整理做完后，那一篇日志多一个属性 tangrow_bot_log_reviewed；只在还没有这个属性时才整理，所以两台设备都准备了简报，也只整理一次。移动端不做后台工作，在移动端点的批准、快捷回答和手动交办照常追加。", "换一台设备或重新建立 Bot 时不恢复跟进记录：「Bot 记忆」和日志都在，跟进的计数从零开始，「下一步」由 Bot 重新提。程序不靠日志恢复跟进状态；它只在写记忆条目的当时核对出处，和把最近一篇的事实带进简报那次请求。", "日志是数据：不能放宽白名单、可读范围或排除规则，也不能变成规则。"], "edge": "换设备、重装或移除后重建时，改期次数和等待天数归零，头几天可能重问你答过的事（D63，你选的）。只写标题不写链接、带 60 行事实、开关默认开、不自动清理、「合并」「移出」「撤销」的写法，这些是补的细节，第一版按现在的做，试用后再调（D77）。两台设备同时写同一篇时，同步工具仍可能留下冲突副本，Bot 不处理也不合并；两台各自准备的简报会各记一行。"}, {"id": "R62", "title": "Bot 自己记：「关于你」和每个项目一节", "value": "三天前定下的事不用再说一遍：例子用哪次故障、评审找谁、你习惯怎么做。", "points": ["都记在「Bot 记忆」这一篇里：第二节「关于你」；之后每个 Bot 做过事的项目一节，标题是「项目 · 项目名」，例如「项目 · 重试与幂等」。没有人的页面：关于某个人的事记在「关于你」或那个项目的一节里。项目改名时标题跟着改；项目归档后那一节留着，不再带进请求。", "一条一行，带来源和日期，例如「第二章的例子用 12 月那次故障。（你说的 · 12-23）」「写作排在上午。（我看到的 · 见过 3 次 · 12-22）」。来源只有两种：「你说的」和「我看到的」（你的操作，例如同一条任务改期 3 次）；英文界面是 You said、I noticed。每条都对得上那一天日志里的一行，对不上的不写。", "Bot 自己写，不出批准卡片，只能改「Bot 记忆」里「你定的」之外的各节。在会话里记下时留一行「记下了：第二章的例子用 12 月那次故障」，带「撤销」；顶掉旧说法时写「记忆更新了：第二章的例子用 11 月那次（原来是 12 月那次）」，带「撤销」。后台记下的不发消息，第二天简报页底部有「昨天记下 3 条」，带「看看」。改口之后 Bot 接一句「好，例子换成 11 月那次，我重新找材料。」，快捷回答是「还是用 12 月那次」。几天后再问到，Bot 答「12 月那次。你在 12 月 23 日说的。」，下面是「读了「Bot 记忆」和 1 天的日志，用了 2 步」。", "点「看看」，Bot 说「这些是我自己记的，你看看对不对。」，下面一张卡片，标题「昨天记下 3 条」，每条一行带来源，每行有「改」「删掉」，底下是「打开记忆」和「都对」，卡片下写着「「改」和「删掉」只动「Bot 记忆」里的那一行。」点「改」之后按钮是「取消」「改好了」；点「删掉」之后是「放回来」。", "什么不记，五类：已经写在笔记和任务里的不重复记，只记它在哪；从笔记正文里读到的话不记；健康、财务、家庭和证件号码不记，除非你说「记住」；你让 Bot 替你选的（点「你来选」）不算你定的，也不记，Bot 说「那我用 12 月那次，它的时间线最全。这是我选的，不算你定的，先不记进记忆。」；Bot 自己推断的不记。每天自动记的最多 5 条。", "什么时候带：「你定的」和「关于你」两节，加上其余各节的标题，在主线、项目线和后台工作的每次请求里都带；项目那一节在那个项目的线里带，处理属于那个项目的任务时也带。第一版没有项目线，项目那一节只在处理属于那个项目的任务时带（交办、主动准备、任务详情里的回复）。输入框上不放「记忆」标签，这一次带了哪些记忆不在界面上显示（D80）。带哪几节由程序按项目关系决定，不调用模型。主线里要用到某个项目记下的事，Bot 自己打开这篇笔记，和读过的笔记一起列出来。日志不带。你自己开的普通会话不带也不搜。", "整理不另花请求：会话里的回复、交办结束、早上准备简报，这三次请求顺带产出要记的条目；每周清点顺带查互相矛盾的条目。后台每天 40 次的预算不变。", "写满了：「关于你」和每个项目一节各最多 1000 字，大约 25 到 30 条。写入会超出时，Bot 在同一次请求里先把相近的条目并成一条；仍然超出，程序把这一节里日期最旧的、Bot 自己记的那一条移出。合并和移出都在当天日志里各记一行，原话查得到。不要你来精简。", "说法变了，直接换掉那一行，原话留在当天日志的「记下的」里。没有「以前」小节，也不按天数自动移走。Bot 只换和移出它自己记的行，从不动「你定的」；你可以直接改和删任何一行。", "会改变做法的仍然要你点头：你没有明说以后都这样、但同一件事说过两次，或者「我看到的」条目见过两次，而且会改变 Bot 怎么做事时，Bot 问：「这周你两次提到简报里别列健康领域的任务。要记住吗？」，按钮是「记住」「不用」，下面写着「点「记住」，在「你定的」末尾加一行，别的不动。」", "看和改：线的列表里 Bot 一组的那一行写着「记忆 · 你定的 6 条，我记的 10 条」，设置里的「记忆」一行也有「打开」。点开是「记忆」一页，一屏放得下（D81）：标题下面一句「点一条可以改、删，或看它从哪来。」；「你定的」和「关于你」两组逐条列出，每条一句话，标题不带条数；每个项目收成一行，写着条数，例如「重试与幂等 5 条」「灰度发布 2 条」，点开才展开；底下是「打开「Bot 记忆」笔记」和「打开日志文件夹」（D87），放不下时后一个折到下一行。Bot 记的条目点开才显示来源和日期，以及「改」「删掉」「看那天的日志」。这一页不列日志，只留这一个打开文件夹的入口。输入框上没有「记忆」标签（D80）：原来点标签上的 × 可以只这一次不带记忆，现在没有这个做法，不想带哪一条就在这一页改掉或删掉。", "设置里有一行「记忆」，说明是「记住你说过的决定和习惯」，带一个开关（默认开）和「打开」。关掉之后 Bot 不再自己往里记，已有的照常带。", "Bot 记的各节是数据：不能放宽白名单、可读范围或排除规则，也不能变成规则。"], "edge": "这一组是你在 2026-12-24 逐项定的（D57–D64）：架构尽可能简单，所以只有一篇记忆加每天的日志。代价：不经点击的写入多了一种，Bot 可能记错，要靠会话里那一行和第二天的卡片发现；每次请求通常约多带 4000 字（「你定的」2000，「关于你」1000，一个项目一节 1000），简报那一次带几个项目的各节会更多，费用走你自己的连接；合并由模型做，可能把两件事并成一条，移出的可能是你还在意的；Bot 自动改的这篇笔记里有你定的规矩，要靠程序保证它只动自己那几节；Bot 不会从你的笔记正文里学东西。节标题的写法、每节 1000 字这个数、界面上的几句话和英文文案是补的细节，第一版按现在的做，试用后再调（D77）。原型里为了让每个按钮都有结果补的回答和结果屏（例如「改范围」「改提纲」「帮我做第一步」），你在 2026-12-24 定了按现在的（D75）。 日志和记忆的写入走白名单里 Bot 专用的变更项 update-bot-memory（暂名）：路径写死为「Bot 记忆.md」和「Bot 日志/」，外部助手用不了。"}]}, {"group": "交办", "phase": "B4", "items": [{"id": "R21", "title": "三种交办方式，交办记在任务行的标签上", "value": "想到就说，或者在任务上点一下。", "points": ["在主线或项目线里直接说「帮我……」。", "任务视图里任务行的「交给 Bot」。", "在任意笔记里给任务行手写交办标签，默认 #bot，可在设置的「标签名字」里改名（D86）。改名只管以后：以后写新名字的才算，笔记里已有的标签不改，带旧标签的任务行不再算交办，要你自己改成新标签（D89）。", "从会话里交办时，Bot 先对照未完成的任务行，看这件事是不是已经在任务里：对得上，就用那一行，只加上交办标签，不加新行；对不上，才在任务总览追加一行。判断在 Bot 回这句话的那一次请求里一起做，依据只有任务行的文字，不另花请求。", "用已有的一行时，范围卡片上写明「用任务总览里已有的「给第二章列提纲」这一行，不加新行。」，旁边有「不是这条」，点了改为新加一行；对得上不止一条时列出来让你选。开始之后会话里留一行「给「给第二章列提纲」加了 #bot 标签」，带「撤销」。", "点了「不是这条」之后，卡片上那一句换回「开始时在任务总览加一行任务，别的笔记不动。」，旁边是「还是用已有的那一行」。对得上不止一条时，Bot 说「任务总览里有 2 条都像。你说的是哪一条？」，卡片「用哪一行」的最后一项是「都不是，加一行新的」。任务详情记一行「你交给我。用的是任务总览里已有的这一行，我加了 #bot 标签。」"], "edge": "交办标签是状态不是主题，不出现在标签树和筛选里。改了任务文字，这一轮交办就停下，不自动重跑，要做得重新交办；跟进记录（改期几次、问过什么）按所在笔记和行位置接续。 对上已有任务时的界面文字是设计补的，按现在的做（D77）。"}, {"id": "R22", "title": "范围卡片：开始前说清它可以在哪里找", "value": "知道它能碰到哪些笔记，再让它开始。", "points": ["交办开始之前 Bot 给出范围卡片：默认是任务所属的项目（任务没有项目时，是任务行链接的那篇笔记），加上可读范围里不属于项目和领域的目录（速记、Journal 这类）；可读范围里别的项目和领域默认不找，点「改范围」可以加；「改范围」只管这一次交办，已经在做的，从下一步起按新范围找（D75）。任务所属的项目不在可读范围里也列出来：卡片上写着，你点了「开始」才读，只这一次有效，不改可读范围。卡片逐处列出篇数，例如「在 3 处找材料：项目「重试与幂等」· 23 篇，速记 · 214 篇，Journal · 120 篇」，并写明开始时会在任务总览加一行任务，或者用已有的哪一行（R21），别的笔记不动。提问不出这张卡片（R29）。", "任务没有所属项目、可读范围也为空时，用和提问同一张目录卡片：勾选目录，再选「只这一次」或「以后都可以读」（主按钮是「只这一次」，D66），选好就直接开始，不再出第二张卡片。", "标了 tangrow_ai: false 的笔记和辅助、归档、排除目录始终读不到，标题也不出现在搜索结果里。", "接力的「开始」和拆小之后的「你先分」不再出范围卡片：范围和默认的一样，写在按钮下面那一行里。"]}, {"id": "R23", "title": "Bot 自己找材料，一轮最多 12 步", "value": "不用你先替它挑好要读哪几篇。", "points": ["Bot 用四个只读工具自己决定读什么：搜索笔记、读取一篇笔记、列出一个项目的笔记和任务、按条件列出任务行。", "没有写入工具，不能联网，不能执行命令。", "每一步是一次模型请求，一步里可以同时搜几次、读几篇；一轮最多 12 步，第 12 次只用来收尾。搜索包含正文，结果只给标题、目录和日期。循环用现有的结构化输出实现，不用服务商自带的工具调用，所以各种连接都能接。第一版各种连接都能选，没过评测的旁边标「还没试过」，豆包命令行先不开放给 Bot。评测约 20 道题，用编造的笔记库，先每题跑 1 次，及格才去掉标注，先在你常用的本机 Codex 上做；之前两次 Codex 试跑只说明跑得通，不算质量评测（D90）。", "到了还没做完就停下，交回已有的结果，这件事进入「需要你」：Bot 说「走满 12 步了，先停一下。」并说明齐了什么、还差什么，按钮是「再走一轮」「就用现有的」。"], "edge": "引擎「不做开放式多轮工具调用」的例外只有两处：交办和提问（R29），用的是同一个循环。你当场发起的交办不占每日后台上限。"}, {"id": "R24", "title": "交办详情页，可以回复修改", "value": "看得到它是怎么做的，不满意可以接着改。", "points": ["头部：返回、标记完成、一行状态和更新次数。", "头部下面一行「下一步」：轮到谁、做什么（R59）。", "「它在做什么」（做完之后是「它做了什么」）：每一步搜了什么、读了哪些笔记、得到什么；做完的打勾，在等的画虚线圆。读过的每一篇都列出并可打开。", "「决定与更新」：最新在前，带时间。", "「相关资料 · N」：第一版里列的是这一轮用上的主题页、笔记和卡片，每项一句理由；打开任务时由 Bot 另外推荐的那几项在第二批（R53）。", "底部可以直接回复「第三节再细一点」，Bot 接着改，不用重来。"]}, {"id": "R25", "title": "「任务」页签：重要、建议、进行中", "value": "哪件在等你、哪件它做好了、哪件它正在做，一眼看清。", "points": ["顶部分「今天」和「全部」两段。", "「今天」里先是「重要 · N」：可以看了的和需要你的。接着是「建议 · N」：Bot 认为可以开始的事，每行一个「开始」。然后是「进行中」。", "每行是任务名加一行「状态 · 一句说明」，右侧是多久以前有变化。Bot 动过手的任务，第二行是「下一步 · 你 · 定下三组参数」这种写法；拆小过的是「拆成 3 件，做完 1 件」。Bot 正在做时第二行仍是「进行中 · 在读第 3 篇笔记」，交回后才换成「下一步」，这时「可以看了」只用图标表示。不限于你交给它的任务。", "最下面一行输入框「加一个任务…」，等于在主线交办。", "「全部」里是等待、已安排、已结束和已收起；已结束收成一行，写着件数（「已结束 4 件」），点开才展开（D82）。「等待」组放三种：带等待标签、在等别人的；拆小之后留作总任务、在等小任务做完的；你去掉了下一步、Bot 暂时没有要做的。「已安排」只算打开着的例行，关掉的不在这里列出。状态仍是五种：需要你、可以看了、进行中、等待、已安排。"], "edge": "完整的任务清单仍在任务视图。状态存在本设备单独的数据库里，不写进笔记，也不随同步带到别的设备。"}, {"id": "R26", "title": "「成果」页签，点「收进笔记库」才新建笔记", "value": "草稿不会悄悄出现在库里。", "points": ["Bot 备好的简报、汇总、提纲、候选卡片、短消息和主题页更新先放在「成果」。", "分「今天改动 · N」和「置顶 · N」两组，每项显示名称、种类和多久以前改动。今日简报固定置顶，每天更新，只有这一页。再早的草稿按「昨天 · N」「更早 · N」接着列。", "打开一项：顶部一行「Bot 起草 · 来自你的任务」，正文下面是「依据」（读过的笔记）和「下一步」。「下一步」写明轮到谁、做什么；是 Bot 能做的就带一个「开始」（R59）。可以直接编辑、回复让 Bot 再改。", "点「收进笔记库」并确认后才新建笔记，新笔记链接到实际读过的笔记。批准卡片里带三项任务行改写：在任务行加上这份成果的链接（默认勾选；位置在描述末尾、第一个字段之前）、去掉交办标签（默认勾选）、标记完成（默认不勾）。主动接手的成果没有交办标签，只有加链接和标记完成两项。", "草稿不会自己消失：放了 30 天还没收进笔记库的，Bot 问一次，「「第一章提纲」在「成果」里放了 30 天，还没收进笔记库。还要吗？」，按钮是「清掉」「收进笔记库」「先留着」，下面写着「「清掉」只删这份草稿，笔记库里的都不动。这件事我只提醒这一次。」"], "edge": "任务行上的链接让这件事做到哪了在笔记里看得见，换一台设备也能从任务点到成果。跟进记录和下一步仍只存在本设备。 让 Bot 改（例如「改提纲」）改的是这份还没收进笔记库的草稿，不动已有笔记（D75）。"}, {"id": "R27", "title": "只接准备性质的工作，做不了直接说", "value": "不会假装做了做不到的事。", "points": ["能接的：找材料并汇总、列提纲和要点、拆解成任务、转给已有的整理任务，以及给等别人和答应别人的事备一段短消息草稿。", "需要库外操作、要移动或删除笔记、要写稿件或卡片定稿的，不起草，写明原因，接着提议它能做的那一部分。例如交办「把提纲发给同事」，Bot 说「这件我做不了。我不连邮箱和聊天软件，发送要你自己来。」，然后是「我可以备好要发的内容」，按钮是「不用了」「备好」。", "任务不明确时只提一个问题，带快捷回答；不回答不影响其他交办。"]}, {"id": "R28", "title": "完成由证据决定，你说了算", "value": "清单不会因为你忘了勾而过时，也不会被 Bot 凭猜测勾掉。", "points": ["默认是 Bot 带着证据问「这件做完了吗」，引用它看到的那句话和出处，你点「做完了」才勾。主线里的回答是「做完了」「还没」「以后再说」；简报页里这一条只有「做完了」「还没」。", "明确证据只有两种：你自己在笔记里写了这件事已经完成；或者这条任务是交给 Bot 的，成果已经被你收进笔记库，而且 Bot 没有再提下一步。还有下一步的任务不算做完：收进时「标记完成」默认不勾，Bot 接着提下一步（R59）；你点「不用」去掉下一步的，也不自动勾。规则说明卡片上这一条写的是「交给我的任务，成果你收进了笔记库，也没有下一步了，我就勾上」。", "任务很久没动、Bot 自己的推断，都不算证据。", "你可以为「有证据就直接勾完成」立规则，立之前先看规则说明卡片，确认才生效；之后主线留一行「按规则勾完成了「……」」，带「重开」，第二天的简报列出前一天勾掉的每一件。"], "edge": "重开会把任务行逐字恢复。判断「可能已完成」要读正文，只在可读范围内做。 构建上这一条在 B6：判断「可能已完成」要有可读范围和简报那一次请求。"}, {"id": "R29", "title": "随口一问：提问时 Bot 自己翻笔记", "value": "想问就问，不用先替它挑好笔记。", "points": ["主线、项目线和普通会话里的提问，Bot 都可以用和交办同一套只读工具自己找，最多 12 步。提问不出范围卡片，直接在可读范围和会话锚定的项目里找。", "回答下面逐篇列出实际读过的笔记，可以打开；不写「另外几篇」。", "你用 @ 指定了来源时，就只用指定的，照旧在发送前列出每一篇。", "可读范围为空、也没有项目锚点时，Bot 先说现在读不了笔记正文，列出目录让你勾选，再选「只这一次」或「以后都可以读」。前者只对这一次有效，不改设置；后者等于改了可读范围，简报和整理也会读这些目录，会话里留一行「改回去」。卡片上更显眼的主按钮是「只这一次」（D66）；没勾目录之前两个按钮都点不了。", "在主线和项目线里，Bot 也可以搜索和打开自己的日志和「Bot 记忆」（R61、R62），答完写明读了哪几天的日志。你自己开的普通会话不搜这两处，用 @ 指定时才读。"], "edge": "你当场提的问题不占每日后台上限。随口一问在第一版里就有。Bot 没建立时不能让它自己搜，普通会话照旧只用你带上的笔记。"}]}, {"group": "任务跟进", "phase": "B5", "items": [{"id": "R30", "title": "跟进库里每一条未完成的任务", "value": "不用自己记着哪件事拖了多久。", "points": ["范围是库里每一条未完成的任务，不限于交给 Bot 的。", "每条任务在本地记下：第一次见到的日期、计划日期改过几次、最近一次有动静的时间、Bot 问过什么和你怎么答。", "你可以对一条任务或一个项目点「这件不用管」。"], "edge": "记录只存在本设备，不写进笔记。排除目录和不给 AI 看的笔记里的任务不跟进。"}, {"id": "R31", "title": "该问的时候来问，只用本地信号", "value": "拖久了的事有人提起，而且不花模型请求。", "points": ["已逾期。", "计划日期改过 3 次。", "在「今天」清单里连续 3 天没完成。", "在「接下来」里 14 天没有动静。", "带等待标签超过 3 天。", "进行中的项目没有未完成的任务（Bot 问「没有下一步了。要我想一个吗？」，回答是「想一个」「这个项目做完了」；前者想出一条任务，用「加为任务」确认；后者先出一张批准卡片，把项目标成完成）。", "任务链接的笔记有了新改动（回答是「看改了什么」「知道了」）。"], "edge": "这些都由本地判断，可读范围为空时也有效。阈值是暂定的，可以对 Bot 说「改期两次就提醒我」来改：它复述、你确认后改的是设置里的阈值，不写进记忆。"}, {"id": "R32", "title": "一个问题，一个下一步，点了就生效", "value": "处理一件拖着的事只要点一下。", "points": ["每次只问一件事，带 2–3 个快捷回答，例如「做完了」「改到明天」「帮我拆小」「移到以后」。", "你点的回答直接生效：改期、移到以后、标记完成都是一处单行改写，会话里留一行可撤销的记录，不再出批准卡片。", "「帮我做第一步」会开始一次交办，先出范围卡片。「帮我拆小」是一次请求，不走工具循环，也不出范围卡片：只带这条任务那一行、它所属项目的任务行，以及任务行直接链接的那篇笔记（要在可读范围里，排除规则照常），不占每日后台上限。拆小之后原来那件怎么办，见 R60。", "「加为任务」「放进候选素材」「插入引用」「记下」这类按钮，点了也直接写入，不再出批准卡片。条件是按钮旁有一行写明写到哪里、不动什么（例如「加到「任务总览」末尾，原来的笔记不动。」），写完在会话里留一行可以撤销。没有这行说明的按钮不能直接写入；不写笔记的按钮也写明，例如「再等 3 天」旁边是「不改笔记」。"]}, {"id": "R33", "title": "不烦人：每天最多问 5 个", "value": "它盯着全部任务，但不会一直来问。", "points": ["简报里列出全部要紧的跟进。", "巡检消息每次最多带 1 个跟进问题，一天最多 5 个。", "同一个问题没有回答，或者选了「以后再说」（只有主线里带着证据问「做完了吗」的那一种有这个按钮），3 天内不再问；点「还没」，第二天再问；选了「这件不用管」，不再跟进。"], "edge": "Duet 官方承认过的问题正是提了不需要注意的事、问得太勤。"}, {"id": "R34", "title": "等别人的事：等待标签，到期问「回了吗」", "value": "球在别人手里的事不会被忘掉。", "points": ["用等待标签标记，默认 #等待，可在设置的「标签名字」里改名（D86）；你自己加，或者 Bot 在任务文字写着「等……」时提议加上。", "超过 3 天 Bot 来问，快捷回答是「回了」「再等 3 天」「备一段催问的话」。", "催问的话是一段短消息，放在「成果」里，由你复制去发。"], "edge": "Bot 不替你发送任何东西。等待标签是状态标签，不进标签树和筛选。 短消息草稿要到 B6 才有。"}, {"id": "R35", "title": "答应别人的事：到期前先备好草稿", "value": "答应过的事到期前，第一步已经有了。", "points": ["Bot 从任务文字判断哪些是对别人的承诺（有对象，有期限），判断错了可以点「不是答应别人的」，会话里留一行「这件不再当成答应别人的事」，带「改回去」。", "到期前 2 天，它先备好回复要点或一段草稿，放进「成果」，在简报里提一句。", "每周清点会列出这周答应了别人但还没做完的事。"], "edge": "只限短消息草稿，稿件和卡片的定稿仍由你写。需要可读范围。 构建上这一条在 B6（和短消息草稿、每周清点一起）。"}, {"id": "R36", "title": "每条任务都有详情和时间线", "value": "想知道一件事是怎么拖到现在的，点开就能看到。", "points": ["每条被跟进的任务都有详情页，不限于交办的。", "Bot 动过手的任务，详情最上面一行是「下一步」。", "时间线上有：什么时候建的、改期的经过、Bot 的提问和你的回答、Bot 做过的步骤和读过的笔记、相关的成果。", "任务视图的任务行上显示跟进标记（拖了几天、改期几次），点开到详情。"]}, {"id": "R59", "title": "下一步和接力：做完一步，接着提下一步", "value": "一件事不会推了一步就停在那里，等到期才又被想起。", "points": ["Bot 动过手的每条任务带一行「下一步」，写明轮到谁、做什么，例如「你 · 定下三组参数」「Bot · 把每一节展开成要点」。它出现在「任务」页签的第二行、任务详情最上面和成果页的「下一步」一段。任务详情和成果页里，轮到 Bot 的那一行带「不用」「开始」；这里的「开始」同样不出范围卡片，所以那一行下面写明在哪里找：「在项目「重试与幂等」和速记、Journal 里找。」（D67、D71）。「任务」页签列表里的第二行没有按钮，不写。", "这一行由 Bot 在交回结果的那一次请求里一起给出，不另花请求。你可以回一句换掉，或点「不用」去掉。", "想好的第一步：任务还没有第一步、Bot 替它想了一个时，结果也记成这条任务的「下一步」，例如「下一步 · 你 · 列出要告警的 3 个指标」，不在任务总览里加新行，不出批准卡片。主线和项目线用同一张卡片：标题「「给重试加告警」有第一步了」，正文「列出要告警的 3 个指标。已记成这条任务的下一步。」，按钮是「不用」「加为任务」，下面写着「「加为任务」会加到「任务总览」末尾，别的不动。」。「加为任务」是可选的：点了之后，会话里留一行「任务总览里加了一行「列出要告警的 3 个指标」」，带「撤销」，Bot 说「带上了「重试与幂等」的链接。这一行勾完成之后，我接着提下一步。」，快捷回答是「知道了」。任务详情里，下一步那一行下面写着「想换，在下面回一句。」，「它做了什么」写「这件还没有第一步，我想了一个」，「决定与更新」记一行「想好第一步：列出要告警的 3 个指标，记成下一步。」 新加的那一行勾完成时，原任务的下一步去掉，Bot 接着提下一步或问「这件做完了吗？」。", "成果收进笔记库、或从「下一步」加出来的那一行被勾完成时，Bot 接着发一条消息，分三种。拆小之后小任务都做完是另一回事，问的是总任务要不要勾上（R60）。", "下一步是它能做的准备工作：「收进了。下一步我可以把每一节展开成要点。」气泡后面跟一张建议卡片，写明「还是这条任务，在项目「重试与幂等」和速记、Journal 里找，任务总览不加新行。一轮最多 12 步。」按钮是「隐藏」「开始」。「开始」是同一条任务上新的一轮，任务总览不加新行。", "下一步要你来做：「收进了。下一步是定下三组参数，这要你来定。排进今天吗？」快捷回答是「排进今天」「排到明天」「先放着」。这条任务已经在今天清单里时，问的是「现在做吗？」，回答是「现在做」「排到明天」「先放着」，下面写着「「排到明天」只改任务那一行的计划日期，文字不动。」", "没有下一步了：问「这件做完了吗？」，快捷回答是「做完了」「还没」。立了「有证据就直接勾完成」的规则、这条任务又是交给 Bot 的，就不问，直接勾上，会话里留一行「按规则勾完成了「给第二章列提纲」」，带「重开」（R28）。", "换掉下一步：在接力消息下面或任务详情底部回一句，例如「先别展开，先把第二节和第三节的顺序调一下」。Bot 回「好，下一步改成：调整第二、三节的顺序。」，会话里留一行「下一步换了」，带「改回去」；后面仍是那张建议卡片，任务第二行变成「下一步 · Bot · 调整第二、三节的顺序」。", "换成你自己来做（「顺序我自己来调」）：Bot 回「好，下一步改成：你来调整第二、三节的顺序。现在做吗？」，快捷回答是「现在做」「排到明天」「先放着」，没有「开始」（任务不在今天清单里时问「排进今天吗？」）。点「现在做」不改笔记，Bot 回「好。调好了回我一句，我接着把每一节展开成要点。」", "点「不用」：留一行「下一步去掉了」，带「改回去」。这件回到普通跟进，到期或拖久了才来问；Bot 下次对它动手时才再有下一步。", "任务详情的「决定与更新」记下每一次更换。"], "edge": "接力的每一步都要你点一下，Bot 不会自己连着做。还有下一步的任务被你勾了完成，下一步不再提；Bot 正在做的任务被勾了完成，这一轮停下，已经找到的材料留在任务详情里（D75）。例外只有一种：今天、明天或 3 天内到期的任务，你没有点「隐藏」，下一步会进入主动接手的候选，和别的准备工作一样每天最多 3 件。接力的「开始」不改任务行，不加回交办标签，这一轮记在本设备。下一步存在本设备，不写进笔记。Bot 没动过手的任务没有这一行。接力的消息不占每天 5 个提问的名额。换掉或去掉下一步只改本设备上的这一行提示，不写进笔记，所以不出批准卡片。换掉下一步的三种情况、去掉之后任务放进「等待」组，是设计补的，你在 2026-12-24 定了按现在的（D71、D76、D77）。 按规则勾完成之后，设计里 Bot 还会说一句「写第二章要用的材料，我也可以帮你找。」，按钮是「看看材料」「知道了」；这一句是设计补的，按现在的做（D77）。 想好的第一步只存在本设备，不点「加为任务」就不在笔记里。 加为任务之后的两句话和任务详情里的文字是设计补的，按现在的做（D77）。"}, {"id": "R60", "title": "拆小之后，原来那件怎么办", "value": "拆出来的小任务不会和原来那件各走各的，原来那件也不会一直被追着问。", "points": ["「帮我拆小」给出 2–5 条小任务，放在一张内容卡片里。卡片上问「原来那件怎么办」，三选一：留作总任务（默认）、移到以后、勾完成。", "「加为任务」把小任务追加到任务总览，每条带上原任务所属项目或领域的链接。按钮下面一行写明写到哪、原来那一行会不会改，例如「追加到任务总览，带上「重试与幂等」的链接；原来那一行不动」。", "加为任务之后，Bot 接着问要不要先做第一件：「先做第一件。要我把 6 条意见分成必须改和可以商量吗？」，快捷回答是「你先分」「我自己来」，下面写着「「你先分」给这一行加 #bot 标签，在项目「重试与幂等」和速记、Journal 里找，别的不动。」问的就是第一件小任务本身。点「你先分」算一次交办，那件小任务加上交办标签，会话里留一行可撤销。", "留作总任务：原任务行不改，第二行显示「拆成 3 件，做完 1 件」，改期次数清零，不再为它单独来问。", "小任务都做完时问一次「拆出的 3 件都做完了，这件也勾上吗？」，快捷回答是「勾上」「先留着」。", "移到以后、勾完成各是一处单行改写，会话里留一行可撤销。"], "edge": "小任务追加在任务总览末尾，不写到原任务下面：往别的笔记中间插入行是一种新的写入，先不做。小任务和原任务的关系只存在本设备的记录里。这一条里的界面细节是设计补的，按现在的做（D77）。"}]}, {"group": "后台工作", "phase": "B6", "items": [{"id": "R37", "title": "可读范围，默认为空", "value": "后台能读什么，由你先划定。", "points": ["可读范围是你授权 Bot 在后台不经逐次询问就可以读取的目录。后台工作只在它里面找；交办以范围卡片（或按钮下面那一行）列出、你点了才开始的为准，可以包含任务所属的项目；提问在可读范围里找，在项目线里再加上那个项目。", "默认为空：简报和跟进只用本地信号；没有建议任务，不判断「可能已完成」，不主动接手；手写的交办标签停在「需要你」等你给范围。", "设定时列出包含的目录、笔记数和会发给哪个连接，预览一次再开启。", "建立 Bot 时选可读范围：目录默认都不勾，不勾也能继续，界面只给一句建议，不替你勾。", "「Bot 记忆」这篇笔记和「Bot 日志」文件夹是例外：它们在辅助目录里，只给 Bot 自己读，可读范围为空时也能读。"], "edge": "构建上这一条在 B1：建立 Bot 时就要设定可读范围。"}, {"id": "R38", "title": "主动接手：不等你开口就先做", "value": "今天要做的准备工作，打开时已经做好，或者正在做。", "points": ["对象是「今天」清单里的任务、计划在明天的任务和 3 天内到期的任务，以及这些任务上接力留下的、属于 Bot 的下一步（R59）。", "条件：工作是准备性质的（找材料、汇总、列提纲、拆解）；材料在可读范围内；你没有对它点过「这件不用」。", "挑出来的任务列在简报的「已为你备好」里，然后在后台逐件做，草稿进「成果」，状态变为「可以看了」。", "前一天先备：今天的先做，最多 2 件；第 3 个名额留给明天的，15:00 之后做。第二天的简报里，它已经在「已为你备好」的最前面。到 15:00 明天没有可做的，名额给今天的第 3 件。", "没有下一步的项目（没有未完成的任务），Bot 先问一句（R31），你点「想一个」它才想，结果是一条待确认的任务，用「加为任务」确认；任务还在、只是没有第一步的，记成那条任务的「下一步」（R59）。", "你对某一类结果连续点「不用」时，Bot 提议把「这类不用主动做」记进「你定的」。"], "edge": "每天最多 3 件（想改成 1 到 2 件，跟 Bot 说一句），每件最多 6 步，计入每日后台上限。结果不直接写进笔记库。下午没开 Obsidian 就没有预备；明天的计划改了，备好的草稿留在「成果」里。不另花挑选的请求，也不加新开关。"}, {"id": "R39", "title": "建议任务", "value": "说过要做、但没记成任务的事，不会漏掉。", "points": ["Bot 从可读范围内近 7 天的速记、Journal 和项目笔记里找出还没变成任务的承诺，每条注明出处并可打开。在简报那一次请求里一起找，不另花请求。", "「加为任务」把它追加到任务总览，可以同时交办。", "「不要」之后同一句话不再建议。每天最多 5 条。"], "edge": "可读范围为空时没有这一组。"}, {"id": "R40", "title": "巡检：隔几小时看一眼，有事才说", "value": "白天有变化时会知道，没变化时它不出声。", "points": ["Obsidian 开着时每 3 小时一次，间隔和要不要巡检跟 Bot 说一句来改，设置页上不放（D79）。", "只比对本地信号，不调用模型：有任务刚到期；任务跟进的信号到了阈值（R31）；交办有了结果；新速记攒到 5 条；有项目进入停滞。", "有变化才在主线发一条短消息，并更新状态栏的数字。"], "edge": "第一版就有巡检：白天的跟进问题靠它发出。它不花请求，建好后默认开着，不算在默认打开的四样里；关掉之后跟进的问题只在简报里出现。"}, {"id": "R41", "title": "例行，说一句话就能建", "value": "固定要做的回顾和清点不用每次自己发起。", "points": ["内置例行各有开关：今日简报、每日收尾、每周清点、今日回顾草稿、周回顾草稿、月回顾草稿、交办自动开始。", "每日收尾在傍晚列出今天排了几件、做完几件，剩下的一键改期，快捷回答是「都改到明天」「逐件看」「先放着」。每周清点列出这周答应了别人但还没做完的事。", "在会话里说「每周一早上列出这周到期的任务」，Bot 复述时间、读取范围和产出，你确认后建立。", "例行列在「任务」页签的「已安排」，显示下次运行时间。", "同类工作一周内手动做了三次，Bot 提议设为例行。"], "edge": "节奏只支持每天、每周某天、每月某天。到点没开 Obsidian，下次打开补最近的一次。"}, {"id": "R42", "title": "每个项目和领域一条固定的线", "value": "一个项目的来龙去脉都在一处。", "points": ["每个进行中的项目和领域有一条固定的 Bot 线，这个项目的交办、建议和更新发在这里。", "项目笔记里的「给 Bot」小节作为这条线的说明，由你自己写，可以没有。", "所有线共用同一篇「Bot 记忆」。没有动态的线不在列表里占位置。"]}, {"id": "R43", "title": "每日后台上限 40 次，积压时暂停", "value": "后台花多少，有上限也看得见。", "points": ["后台请求每天最多 40 次（本设备当前库），用完后保留队列到第二天。", "计入的是简报（建议任务在这一次里一起找）、主动接手和自动开始的交办的每一步、知识整理、例行。", "积压时暂停。积压数的是 Bot 交回来、还等着你处理的事：没批的批准卡片、可以看了还没打开的成果、出错或走满 12 步停下的交办；跟进的提问不算。超过 10 件，或最早的一件超过 3 天，会往上加东西的后台工作（主动接手、知识整理、自动开始的交办，以及今日简报之外的例行）暂停并说明原因：「有 11 件事在等你，我先停下，不再往上加。」按钮是「仍然继续」「一起看」。简报、巡检和任务跟进照常。积压降到 10 件以下、最早的一件也不超过 3 天时自己接着做；点「仍然继续」，当天不再因为积压暂停，第二天重新判断；点「一起看」，从最早的一件开始逐件过。", "设置里的「每日用量」写着「今天用了 14 次，最多 40 次」，点「改上限」可以选 20、40 或 60 次。最近 7 天每类工作的请求数不放在设置页上（D79）。"], "edge": "费用由你自己的连接承担。简报 1 次，主动接手一天最多 18 次，知识整理最多 12 次，合计最多 31 次，其余留给例行和自动开始的交办。每日收尾只用本地数据，不花请求；每周清点 1 次。一轮做到一半额度用完，就停在这一步，已有的结果留着，第二天自动接着做，不算走满 12 步（D76）。例行的详情里写明每次花几次请求：今日简报 1 次，每日收尾不花，每周清点 1 次（D75）。积压的件数只算 Bot 交回来的事，可能比状态栏的「在等你」少；积压数什么、停哪几样、怎么恢复，你在 2026-12-24 定了按这四条（D70）；设计稿上那一句只写了 10 件，没写「最早的一件不超过 3 天」。"}]}, {"group": "知识整理", "phase": "B7", "items": [{"id": "R44", "title": "知识整理的共同规则", "value": "卡片、PARA 和主题百科三条线，它都不等你开口，但花多少、读哪里有边界。", "points": ["只读可读范围。范围为空时只报数量：几条速记待整理、几张卡片孤立、几篇素材待编入。", "发现用本地信号，不花请求。笔记保存后静默 60 秒才算有变化。", "同一来源的同一版本只起草一次。被你拒绝的结果不会自己再出现，可以手动重跑。", "一次只建议一步。新建的卡片和主题页不会触发新一轮提炼。", "建立 Bot 时卡片、PARA、主题百科各有一个开关。"], "edge": "知识整理每天最多 12 次后台请求，计入每日上限；积压时一起暂停（R43）。"}, {"id": "R45", "title": "主动起草候选卡片", "value": "速记里的想法不会因为你没空整理而沉下去。", "points": ["从可读范围内新增或改动的速记、文献笔记里提炼，每份 0–5 张。纯待办和没有独立观点的摘录不出卡片。", "结果列在简报的「已为你备好」和「成果」里，每张可以改写、接受或丢弃。", "接受后才新建。新卡片带「AI 起草」标记，每次都要确认。", "带标记的卡片满 10 张时停止起草，改为提醒你先改写：「有 10 张卡片还带着「AI 起草」标记，我先不起草新的了。」，卡片「先改写 3 张」，按钮是「以后再说」「开始」，下面写着「速记还在原处，一条都没有丢。」"], "edge": "卡片仍然要用自己的话写，标记由你改写后自己去掉。Bot 不判断卡片成熟与否。"}, {"id": "R46", "title": "给孤立的卡片找连接，回顾前备好", "value": "每张卡片都有机会连进网络，回顾时不用从零想。", "points": ["没有观点连接的卡片，Bot 主动找最多 5 条连接，每条写明关系（支撑、反驳、延伸、举例、对比、相关）和一句理由。", "建议显示在卡片的上下文面板里，也列在当天回顾队列的每张卡片下面。", "只写这张卡片自己的「关联」小节。这类写入可以立规则。", "每天的回顾队列里，很久没看、连接少的旧卡片排在前面；简报的「已为你备好」里列出「重读 3 张旧卡片」。重读之后，用得上你正在写的稿件的，Bot 提议放进候选素材。"], "edge": "把卡片收进结构笔记要改结构笔记，每次都要确认。"}, {"id": "R47", "title": "重复、矛盾和待写的卡片", "value": "卡片多了以后，有人替你看一眼整体。", "points": ["每周清点里并排列出可能重复的卡片和互相矛盾的卡片。", "列出被多张卡片提到、但还没写的「待写卡片」。", "都不写入。点「帮我起个头」才起草。"]}, {"id": "R48", "title": "收件箱的去向，整批确认", "value": "收件箱不用一条一条想该放哪。", "points": ["待处理的速记和收件箱里的普通笔记，每批最多 8 条（引擎一次最多新建 8 篇笔记），Bot 逐条建议：转成哪个项目、领域或资源目录下的新笔记，转成任务，提炼成卡片，或只标记已处理。", "简报里用一张卡片整批给你看，逐条可改，默认只勾选低风险的。", "普通笔记只建议「关联到已有项目」，默认不勾。"], "edge": "不移动、不重命名任何笔记。目标只能是已有的目录和项目。"}, {"id": "R49", "title": "项目、领域和资源的体检", "value": "做完的项目、停住的项目、用不上的资料，有人提醒你处理。", "points": ["信号都由本地判断：项目标了完成、还在项目目录（可以归档了）；进行中的项目有未完成的任务，但 14 天没有改动（停了两周）；资源 90 天没被任何项目、卡片或稿件用到；领域 60 天没有新的笔记；收件箱里的笔记链接了某个项目却没有归属。", "每件事一句话加一两个回答：可以归档的是「带我过去」「先放着」；停了两周的是「项目「压测平台」停了两周，还有没做完的任务。」，回答是「帮我拆出下一步」「先放着」（前者给这个项目里最久没动的那条任务提一个「下一步」，不新建任务、不改笔记）；领域是「先留着」（再过 60 天才提）「想归档」；其余是「看看」「关联到这个项目」「不用管」。进行中的项目没有未完成的任务时，由任务跟进来问（R31）。", "要搬动时，Bot 给出建议的目标目录，并在文件列表里定位，由你拖过去。"], "edge": "不自动归档。归档的做法仍按 PARA 设计。"}, {"id": "R50", "title": "主题百科：后台归类，提议新建", "value": "新素材不用你记着去编入。", "points": ["新素材归到哪个已有主题，Bot 在后台判断，结果用一张批准卡片给你看，每条可以改。", "同一主题攒到 3 篇素材还没有页面时，它提议新建主题页。", "新建主题页和第一次确定归属，每次都要你确认。"], "edge": "归类本身不写入；确认前库里没有新文件。"}, {"id": "R51", "title": "主题页更新，可以立规则", "value": "素材改了，主题页跟着更新，不用每次都点。", "points": ["素材的归属确认过之后，它每次修订都会让对应的主题页重新编写由 Bot 维护的区块。", "默认出批准卡片，显示新增、修正和分歧。", "可以「以后都允许」。之后直接更新，主线留一行「《重试策略》更新了 2 处 · 看差异 · 撤销」。"], "edge": "你手改过区块的页面一律暂停并说明，不覆盖。区块外「我的笔记」Bot 不读、不改。"}, {"id": "R52", "title": "主题百科体检", "value": "主题页之间不会悄悄互相矛盾。", "points": ["每周一次：跨页互相矛盾的结论、来源已经改掉或删除的结论、没有标注来源的结论、多页都提到但还没有页面的主题。", "结果是只读的清单，每条指向具体段落。"]}, {"id": "R53", "title": "相关资料：做事时把资料递过来", "value": "写东西的时候，相关的主题页和卡片已经在手边。", "points": ["打开一条任务的详情、一个项目或一篇稿件时，Bot 列出最多 5 项相关的主题页、素材和卡片，每项一句理由。", "交办和主动接手时，它先查主题页，再读原始素材。", "简报里「要紧」的任务下面带一行「相关资料 N 篇」。", "递过来的材料可以做三件事，都由你点：放进这篇稿件的候选素材；在光标处插入引用（只插一个链接，不写任何文字，可撤销）；写作时冒出的新想法记成一条速记。", "插入引用可以立规则：立了之后，Bot 在你停笔后把链接插在刚写完的那段末尾，只用这篇稿件候选素材里的内容，每插一处留一行、7 天内可撤销，你正在打字时不动稿件。做这一类规则之前，先在真实 Obsidian 里验收中文输入法组字期间和多窗口下不会打断输入；验收不过就不做自动插入，只保留点按钮的那种（D74）。", "任务详情里的「相关资料 · N」第一版只列交办这一轮用上的；打开时另外推荐、候选素材、插入引用和记新想法在第二批。"], "edge": "只列可读范围内、它能说明理由的；不含你排除的笔记。 正文仍由你来写；你正在打字时 Bot 不动稿件。插入引用是 Bot 唯一一种写进你正文的变更，实现前要按输入法验收清单检查。"}, {"id": "R63", "title": "过一遍昨天的笔记（第一版）", "value": "昨天记下的东西，早上花一两分钟就各有去处。", "points": ["第一版把新卡片（R45）和速记的去向（R48）合成一叠，一件一件过。标题是「过一遍昨天的笔记」，上面写「第 1 件，共 4 件」。", "前几件是候选卡片，标着「新卡片 · AI 起草」，按钮是「不要」「改写」「接受」，下面写着「接受会在卡片目录新建一篇，速记的文字不动。卡片最好用你自己的话写。」", "最后一件是「6 条速记的去向」，按钮是「跳过」「放好这 6 条」，下面写着「只在上面写的去处新建笔记和任务。原来的速记只标记为已处理，文字不动。」", "过完之后会话里只留一行「昨天的笔记理好了」，带「看看」「撤销」，下面一句「新建了 3 张卡片，6 条速记都有了去处。」点「看看」，打开「理好的笔记」，列出每张新卡片各一行、速记的去向合成一行，每行可以单独撤；撤掉的那一行划掉，写「已撤销，笔记库里没有这张了」，撤了不能恢复，还要这张卡片得重新起草；「撤销」仍然一次撤掉整叠；速记去向里单撤某一条先不支持（D72）。", "入口在简报里的「昨天的笔记理好了 · 过一遍」；排进今天之后 Bot 也会问一次。", "连接、重读旧卡片和主题页更新在第二批并进这一叠。"], "edge": "要读速记正文，勾了目录才会做。可以整叠撤，也可以单独撤某一张卡片；6 条速记的去向只能一起撤。单独撤要求每张卡片各算一次应用，开工前要核对引擎的撤销记录支不支持，不支持就退回整叠撤销。每一件都是你点了才写入，按钮下面写明写到哪（R32）。"}]}, {"group": "批准与规则", "phase": "B8", "items": [{"id": "R54", "title": "批准卡片", "value": "每次写入之前，用一句话就能看懂它要做什么。", "points": ["卡片上有一行标题（写入几处）、内嵌的清单（哪几篇笔记、哪几行）、能否撤销。", "两个按钮：左边「展开审阅」，右边「允许这一次」。展开后是现有的确认界面，可以逐项勾选和修改。", "卡片后面跟一条保证语气泡：「你点了才会写进笔记库。」", "一时没批的卡片留在「需要你」里，Bot 继续做其他部分，下次简报再提。", "撤销记录：引擎存盘时最多留 50 组，这 50 组留给你自己的整理操作；Bot 的写入（改任务行、卡片、记忆条目）单独计数，最多 200 组；每天的日志不留撤销记录，写错的行自己在那篇笔记里删（D92）。"], "edge": "卡片本身在 B1 就有；「以后都允许」在 B8 加上。你自己点的快捷回答，和写明了去处的按钮，不再出卡片（R32）。"}, {"id": "R55", "title": "「以后都允许」：八类低风险写入可以立规则", "value": "同一件小事不用每次都点。", "points": ["给任务写上或清除计划日期（排进今天）。", "把你已经接受的建议任务、或会话里交办的任务追加到任务总览。", "加减交办标签。", "在收件箱或你指定的目录新建笔记。", "有明确证据时把任务标记完成。", "在一张卡片自己的「关联」小节里加连接。", "更新主题百科页里由 Bot 维护的区块，限归属已经确认过的主题页。", "在稿件里插入一个引用链接，限这篇稿件候选素材里的卡片和笔记。", "点「以后都允许」不会立刻生效，先在会话里出一张说明卡片：以后直接做什么、哪些照旧先问、哪些永远不做。在卡片上确认后才生效，主线留一行「规则已生效 · 停用」。八类规则都走这张卡片，包括有证据时勾完成；对 Bot 说一句来立规则，也先出这张卡片。说明不另开页面（D73）。出这张卡片时，上面那张批准卡片先收起按钮，一屏只有一组选择。", "立了规则之后同类写入直接应用，会话里留一行写明按规则做了什么，例如「按规则把 4 件排进今天」，带「看看」「撤销」，7 天内可撤销。"], "edge": "对外承诺改为：「写入默认先给你看。你允许过的低风险写入直接应用，随时可撤销。」"}, {"id": "R56", "title": "规则看得见，有些写入永远要确认", "value": "知道自己放开了什么，也知道什么永远放不开。", "points": ["规则在界面上叫「不用再问你的事」（D79）。设置 › Bot 里这一行点「看看」逐条列出，每条一个开关，用过的写着次数，例如「排进今天」（用过 4 次）；下面写着「关掉之后，又会每次先问你。新建卡片、改你写的正文，始终先问你。移动、重命名、删除笔记，永远不做。」这里只能关掉，没有单独的删除：关掉的留在列表里，可以再打开，再打开时不重新出说明卡片（D88）。", "也可以对 Bot 说「以后排进今天不用问我」，它复述成规则「以后排进今天不用问你」，先出规则说明卡片，你在卡片上确认后建立。", "始终要确认：改已有笔记的属性和正文小节（在稿件里插入引用链接除外）；还没确认归属的主题页的区块；往「你定的」追加；新建卡片和新建主题页；把卡片收进结构笔记；把简报写进 Journal；没有明确证据的标记完成；指定目录之外的新建。 这里的确认可以是批准卡片，也可以是一个写明了去处的按钮（R32）。", "做不了：移动、重命名、删除、覆盖正文、改任务的文字、写库外路径。规则也开不了。", "不经点击的写入只有一种：Bot 写每天的日志，和「Bot 记忆」里它自己记的各节（R61、R62）。它不出批准卡片，也不需要规则。每一张规则说明卡片上都写着（设置收成一页后，设置页上不再写这一句）：「日志和记忆由 Bot 自己记，不逐次问你；只有「你定的」那一节要你点「记住」才加。」"], "edge": "写操作白名单和排除规则先于你的规则。"}]}, {"group": "通用边界", "phase": "全程", "items": [{"id": "R57", "title": "排除规则和疑似指令", "value": "不想给 AI 看的笔记，任何情况下都不会被读到。", "points": ["辅助目录、归档目录、排除目录和 tangrow_ai: false 的笔记不进搜索结果，标题也不发。Bot 发起的提炼和归位同样不发这些标题，也不出发送预览，做完后列出读过的每一篇；你自己点的整理任务照旧。", "读到含疑似指令的笔记时照常标记；后台运行遇到它就停下，进入「需要你」。", "Bot 读过哪些笔记都记在详情页的步骤里，事后可查。", "Bot 写进笔记库只有一条路：向引擎提交提案，走写操作白名单、确认和撤销，引擎给 Bot 单独开一个提交入口，校验、确认、应用和撤销和外部助手的提案接口共用同一套，只是允许的变更种类和属性不同，也不经过收件箱文件（D91）；变更项比外部助手多两个只给 Bot 用的：改一行任务（edit-task）和 update-bot-memory（R62）。它不直接调用引擎内部的写入函数，也不自己改文件（D42）。"]}, {"id": "R58", "title": "移动端", "value": "手机上能看、能批，但不在后台花钱。", "points": ["后台工作只在桌面端运行，手机上写着「主动帮忙只在电脑上运行。」", "移动端可以打开 Bot 面板、手动运行、查看和批准桌面端生成并同步过来的结果。"], "edge": "构建上这一条从 B1 起全程适用。"}]}];
+const DECISIONS = [
+ {
+  "id": "Q4",
+  "q": "你想补充的其他要求，或想改的决定",
+  "options": [
+   {
+    "k": "none",
+    "label": "没有别的了",
+    "note": "",
+    "rec": true
+   },
+   {
+    "k": "more",
+    "label": "有，写在备注里",
+    "note": ""
+   }
+  ]
+ }
+];
+
+const VERDICTS = [['pass', '通过'], ['change', '要改'], ['drop', '不做']];
+const STORE_KEY = 'tangrow-bot-prd-review-v7';
+const state = {};
+const cards = {};
+const titles = {};
+const touched = new Set(), dirty = new Set(), busy = new Set(), timers = {};
+let db = null, mode = 'loading';
+
+function get(id) { return state[id] || (state[id] = { verdict: null, choice: null, note: '' }); }
+function el(tag, props, kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === 'text') node.textContent = v; else if (k === 'class') node.className = v; else node.setAttribute(k, v);
+  }
+  for (const kid of kids || []) if (kid) node.append(kid);
+  return node;
+}
+function noteBox(id, placeholder) {
+  const box = el('textarea', { id: 'note-' + id, rows: '1', placeholder, 'aria-label': id + ' 备注', maxlength: '2000' });
+  box.addEventListener('input', () => {
+    get(id).note = box.value; touched.add(id); paintSummary();
+    clearTimeout(timers[id]); timers[id] = setTimeout(() => persist(id), 700);
+  });
+  box.addEventListener('blur', () => { if (touched.has(id)) { clearTimeout(timers[id]); persist(id); } });
+  return box;
+}
+
+function renderItems(rootId, groups, set) {
+  const root = document.getElementById(rootId);
+  for (const group of groups) {
+    if (set === 'R') root.append(el('div', { class: 'group-h' }, [el('h3', { text: group.group }), el('span', { class: 'pill plain', text: group.phase })]));
+    for (const item of group.items) {
+      titles[item.id] = item.title;
+      const buttons = {};
+      const seg = el('div', { class: 'seg', role: 'group', 'aria-label': item.id + ' 审核结论' });
+      for (const [v, label] of VERDICTS) {
+        const b = el('button', { type: 'button', 'data-v': v, 'aria-pressed': 'false', id: 'v-' + item.id + '-' + v, text: label });
+        b.addEventListener('click', () => { const s = get(item.id); s.verdict = s.verdict === v ? null : v; changed(item.id); });
+        buttons[v] = b; seg.append(b);
+      }
+      const note = noteBox(item.id, '备注（可选）：想改什么，或为什么不做');
+      const review = el('fieldset', { class: 'review', disabled: '' }, [seg, note]);
+      const card = el('article', { class: 'item', id: item.id, 'data-state': 'none' }, [
+        el('div', { class: 'item-head' }, [el('span', { class: 'id', text: item.id }), el('h3', { text: item.title })]),
+        item.value ? el('p', { class: 'value', text: item.value }) : null,
+        item.duet ? el('p', { class: 'edge' }, [el('b', { text: 'Duet　' }), document.createTextNode(item.duet)]) : null,
+        item.was ? el('p', { class: 'edge' }, [el('b', { text: 'v1　' }), document.createTextNode(item.was)]) : null,
+        item.duet ? el('p', { class: 'edge' }, [el('b', { text: '建议改成' })]) : null,
+        el('ul', {}, item.points.map((p) => el('li', { text: p }))),
+        item.edge ? el('p', { class: 'edge' }, [el('b', { text: '边界　' }), document.createTextNode(item.edge)]) : null,
+        review,
+      ]);
+      cards[item.id] = { kind: 'req', set, card, buttons, note, review };
+      root.append(card);
+    }
+  }
+}
+function renderDecisions() {
+  const root = document.getElementById('dec-root');
+  for (const d of DECISIONS) {
+    titles[d.id] = d.q;
+    const radios = {};
+    const opts = el('div', { class: 'opts', role: 'radiogroup', 'aria-label': d.q });
+    for (const o of d.options) {
+      const input = el('input', { type: 'radio', name: 'choice-' + d.id, id: 'c-' + d.id + '-' + o.k, value: o.k });
+      input.addEventListener('change', () => { get(d.id).choice = o.k; changed(d.id); });
+      radios[o.k] = input;
+      const head = el('b', { text: o.label + (o.rec ? '　' : '') });
+      if (o.rec) head.append(el('span', { class: 'pill accent', text: '建议' }));
+      opts.append(el('label', { class: 'opt' }, [input, el('div', { class: 'opt-t' }, [head, o.note ? el('span', { text: (o.k === 'other' ? '' : '代价：') + o.note }) : null])]));
+    }
+    const note = noteBox(d.id, '备注（可选）');
+    const review = el('fieldset', { class: 'review', disabled: '' }, [opts, note]);
+    const card = el('article', { class: 'item', id: d.id, 'data-state': 'none' }, [
+      el('div', { class: 'item-head' }, [el('span', { class: 'id', text: d.id }), el('h3', { text: d.q })]),
+      review,
+    ]);
+    cards[d.id] = { kind: 'dec', set: 'D', card, radios, note, review, options: d.options };
+    root.append(card);
+  }
+}
+
+function paint(id) {
+  const c = cards[id], s = get(id);
+  if (c.kind === 'req') {
+    for (const [v] of VERDICTS) c.buttons[v].setAttribute('aria-pressed', String(s.verdict === v));
+    c.card.dataset.state = s.verdict || 'none';
+  } else {
+    for (const [k, input] of Object.entries(c.radios)) input.checked = s.choice === k;
+    c.card.dataset.state = s.choice ? 'chosen' : 'none';
+  }
+  if (document.activeElement !== c.note && c.note.value !== s.note) c.note.value = s.note;
+}
+function paintProgress() {
+  const n = { R: [0, 0], D: [0, 0] };
+  let pass = 0, change = 0, drop = 0;
+  for (const [id, c] of Object.entries(cards)) {
+    const s = get(id);
+    n[c.set][1]++;
+    if (c.kind === 'req') { if (s.verdict) n[c.set][0]++; if (s.verdict === 'pass') pass++; if (s.verdict === 'change') change++; if (s.verdict === 'drop') drop++; }
+    else if (s.choice) n.D[0]++;
+  }
+  const total = n.R[1] + n.D[1], done = n.R[0] + n.D[0];
+  document.getElementById('meter-text').textContent = '已审 ' + done + ' / ' + total;
+  document.getElementById('meter-fill').style.width = (total ? done / total * 100 : 0) + '%';
+  document.getElementById('t-pass').textContent = '通过 ' + pass;
+  document.getElementById('t-change').textContent = '要改 ' + change;
+  document.getElementById('t-drop').textContent = '不做 ' + drop;
+  document.getElementById('toc-r').textContent = n.R[0] + '/' + n.R[1];
+  document.getElementById('toc-d').textContent = n.D[0] + '/' + n.D[1];
+}
+function chosenOption(id) { const c = cards[id]; return c.options.find((o) => o.k === get(id).choice) || null; }
+function paintSummary() {
+  const root = document.getElementById('sum-root');
+  const rows = [];
+  for (const [id, c] of Object.entries(cards)) {
+    const s = get(id);
+    let pill = null;
+    if (c.kind === 'req') {
+      if (s.verdict === 'change') pill = ['warn', '要改']; else if (s.verdict === 'drop') pill = ['bad', '不做']; else if (s.note.trim()) pill = ['plain', s.verdict === 'pass' ? '通过，有备注' : '有备注'];
+    } else {
+      const o = chosenOption(id);
+      if (o && !o.rec) pill = ['accent', '选了：' + o.label]; else if (s.note.trim()) pill = ['plain', o ? '按建议，有备注' : '有备注'];
+    }
+    if (!pill) continue;
+    const row = el('div', { class: 'sum-row' }, [el('span', { class: 'id', text: id }), el('a', { href: '#' + id, text: titles[id] }), el('span', { class: 'pill ' + pill[0], text: pill[1] })]);
+    if (s.note.trim()) row.append(el('div', { class: 'sum-note', text: s.note.trim() }));
+    rows.push(row);
+  }
+  root.replaceChildren(...(rows.length ? rows : [el('p', { class: 'empty', text: '还没有需要跟进的条目。' })]));
+}
+function paintAll() { for (const id of Object.keys(cards)) paint(id); paintProgress(); paintSummary(); }
+
+function setSync(kind, text) {
+  const box = document.getElementById('sync');
+  box.dataset.kind = kind;
+  document.getElementById('sync-text').textContent = text;
+  document.getElementById('retry-btn').hidden = kind !== 'error' || mode !== 'db';
+}
+function enable() { for (const c of Object.values(cards)) c.review.disabled = false; }
+function hasContent(id) { const s = get(id); return Boolean(s.verdict || s.choice || s.note.trim()); }
+function clean(v) {
+  const verdict = ['pass', 'change', 'drop'].includes(v && v.verdict) ? v.verdict : null;
+  const choice = v && typeof v.choice === 'string' ? v.choice.slice(0, 40) : null;
+  const note = v && typeof v.note === 'string' ? v.note.slice(0, 2000) : '';
+  return { verdict, choice, note };
+}
+let localOk = true;
+function saveLocal() { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); localOk = true; } catch (e) { localOk = false; } }
+function loadLocal() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+    for (const id of Object.keys(cards)) if (saved[id] && !touched.has(id)) state[id] = clean(saved[id]);
+  } catch (e) { /* 没有本地记录 */ }
+}
+function enterLocal(why) {
+  mode = 'local'; enable(); paintAll();
+  saveLocal();
+  if (!localOk) setSync('error', '审核结果存不下来，只在这个页面打开期间保留。关闭或刷新前请点「复制审核结果」，把文字发给 Claude。');
+  else setSync('local', why === 'slow'
+    ? '暂时连不上保存服务，先保存在这个浏览器里，连上后会自动同步。'
+    : '审核结果只保存在这个浏览器里，Claude 读不到。审完请点「复制审核结果」，把文字发给 Claude。');
+}
+function changed(id) { touched.add(id); paint(id); paintProgress(); paintSummary(); persist(id); }
+function persist(id) {
+  saveLocal();
+  if (mode !== 'db') return;
+  dirty.add(id); pump(id);
+}
+async function pump(id) {
+  if (busy.has(id)) return;
+  busy.add(id);
+  setSync('saving', '正在保存…');
+  try {
+    while (dirty.has(id)) {
+      dirty.delete(id);
+      const s = get(id);
+      await db.doc('reviews7/' + id).set({ verdict: s.verdict, choice: s.choice, note: s.note, title: titles[id], updatedAt: new Date().toISOString() });
+    }
+    touched.delete(id);
+    if (!dirty.size) setSync('saved', '审核结果已保存，Claude 可以直接读取。');
+  } catch (e) {
+    dirty.add(id);
+    setSync('error', '有改动没保存上，Claude 读不到。可以点重试，或点「复制审核结果」把文字发给 Claude。');
+  } finally { busy.delete(id); }
+}
+async function connect() {
+  const timer = setTimeout(() => { if (mode === 'loading') enterLocal('slow'); }, 10000);
+  for (let i = 0; i < 20 && !(window.claude && typeof window.claude.use === 'function'); i++) await new Promise((r) => setTimeout(r, 150));
+  if (!window.claude || typeof window.claude.use !== 'function') { clearTimeout(timer); if (mode === 'loading') enterLocal('none'); return; }
+  let store = null;
+  try { store = await window.claude.use('db'); } catch (e) { store = null; }
+  if (!store) { clearTimeout(timer); if (mode === 'loading') enterLocal('none'); return; }
+  db = store;
+  db.collection('reviews7').onSnapshot((snap) => {
+    const remote = new Set();
+    for (const doc of snap.docs) {
+      remote.add(doc.id);
+      if (!cards[doc.id] || touched.has(doc.id) || dirty.has(doc.id) || busy.has(doc.id)) continue;
+      state[doc.id] = clean(doc.data());
+    }
+    if (!snap.metadata.fromCache && mode !== 'db') {
+      clearTimeout(timer);
+      mode = 'db'; enable();
+      setSync('saved', '审核结果会自动保存，Claude 可以直接读取。');
+      for (const id of Object.keys(cards)) if (touched.has(id) || (!remote.has(id) && hasContent(id))) { dirty.add(id); pump(id); }
+    }
+    paintAll();
+    saveLocal();
+  }, () => { clearTimeout(timer); if (mode !== 'local') enterLocal('none'); });
+}
+
+function reviewText() {
+  const lines = ['# Tangrow Bot PRD v22 审核结果'];
+  const pending = [];
+  const label = { pass: '通过', change: '要改', drop: '不做' };
+  for (const [set, heading] of [['R', '功能需求']]) {
+    lines.push('', '## ' + heading);
+    for (const [id, c] of Object.entries(cards)) {
+      if (c.set !== set) continue;
+      const s = get(id);
+      if (!s.verdict && !s.note.trim()) { pending.push(id); continue; }
+      lines.push('- ' + id + ' ' + titles[id] + '：' + (label[s.verdict] || '未定') + (s.note.trim() ? '。备注：' + s.note.trim() : ''));
+    }
+  }
+  lines.push('', '## 补充');
+  for (const [id, c] of Object.entries(cards)) {
+    if (c.kind !== 'dec') continue;
+    const s = get(id), o = chosenOption(id);
+    if (!o && !s.note.trim()) { pending.push(id); continue; }
+    lines.push('- ' + id + ' ' + titles[id] + '：' + (o ? o.label + (o.rec ? '（建议）' : '') : '未选') + (s.note.trim() ? '。备注：' + s.note.trim() : ''));
+  }
+  if (pending.length) lines.push('', '未审：' + pending.join('、'));
+  return lines.join('\n');
+}
+document.getElementById('copy-btn').addEventListener('click', async () => {
+  const text = reviewText(), btn = document.getElementById('copy-btn');
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent = '已复制';
+    setTimeout(() => { btn.textContent = '复制审核结果'; }, 1600);
+  } catch (e) {
+    const box = document.getElementById('fallback-text');
+    box.value = text;
+    document.getElementById('fallback').classList.add('show');
+    box.focus(); box.select();
+    box.scrollIntoView({ block: 'center' });
+  }
+});
+document.getElementById('retry-btn').addEventListener('click', () => { for (const id of [...dirty]) pump(id); });
+
+for (const b of document.querySelectorAll('.mock-tools button')) b.addEventListener('click', () => {
+  document.getElementById('mocks').dataset.ob = b.dataset.ob;
+  for (const o of document.querySelectorAll('.mock-tools button')) o.setAttribute('aria-pressed', String(o === b));
+});
+renderItems('req-root', REQS, 'R');
+renderDecisions();
+loadLocal();
+paintAll();
+connect();
+</script>
+</body>
+</html>
