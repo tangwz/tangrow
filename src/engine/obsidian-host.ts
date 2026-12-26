@@ -51,6 +51,8 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
   allowBriefPlan?: EngineHost['allowBriefPlan'];
   memoryUndoGrant?: EngineHost['memoryUndoGrant'];
   journal?: EngineHost['journal'];
+  declare factUndo?: EngineHost['factUndo'];
+  declare allowFact?: EngineHost['allowFact'];
   allowMemory?: EngineHost['allowMemory'];
   allowTaskEdit?: EngineHost['allowTaskEdit'];
   declare saveTask?: EngineHost['saveTask'];

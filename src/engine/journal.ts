@@ -1,3 +1,4 @@
+import { journalValue } from './memory-fact';
 import type { ChangeSetRecord, EngineHost } from './types';
 import { WriteConflict } from './apply';
 
@@ -14,6 +15,12 @@ export const events = {
   returned: ['Prepared an assignment draft', '交回交办草稿'],
   collected: ['Saved a draft to the vault', '收进成果草稿'],
   assignmentUndo: ['Undid an assignment', '撤销交办'],
+  statement: ['Confirmed a work habit', '明确了一项工作习惯'],
+  decision: ['Answered an assignment question', '回答了交办问题'],
+  learned: ['Added memory', '新记'],
+  corrected: ['Replaced memory', '顶掉'],
+  retired: ['Retired an old entry and added memory', '移出旧条并新记'],
+  reverted: ['Undid recorded memory', '撤销自动记忆'],
   brief: ['Prepared a brief', '准备简报']
 } as const;
 export interface JournalEvent {
@@ -23,16 +30,22 @@ export interface JournalEvent {
   day: string;
   time: string;
   event: keyof typeof events;
+  value?: string;
+  previous?: string;
 }
 
 /** No model output, conversation, note title, tag or arbitrary Markdown can enter a fact. */
 export async function writeJournal(host: EngineHost, input: JournalEvent) {
   const { path, grant, day, time, event } = input;
-  if (typeof input.id !== 'string' || !/^[a-f0-9]{8}$/u.test(input.id) || !/^\d{4}-\d\d-\d\d$/u.test(day) || new Date(day).toISOString().slice(0, 10) !== day
+  if (typeof input.id !== 'string' || !/^(?:[a-f0-9]{8}|[a-f0-9]{32})$/u.test(input.id) || !/^\d{4}-\d\d-\d\d$/u.test(day) || new Date(day).toISOString().slice(0, 10) !== day
     || !path.endsWith('/' + day + '.md') || !/\/Bot (?:日志|log)\/[^/]+$/u.test(path)
     || !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}$/u.test(time) || !Object.hasOwn(events, event)) throw new WriteConflict();
   const en = path.includes('/Bot log/');
-  const fact = '- ' + time + ' ' + events[event][en ? 0 : 1] + ' · ' + input.id;
+  const recordedEvent = ['learned', 'corrected', 'retired', 'reverted'].includes(event);
+  const value = recordedEvent && journalValue(input.value);
+  const previous = recordedEvent && journalValue(input.previous);
+  const detail = (value ? ' · ' + value : '') + (previous ? (en ? ' · Previously: ' : ' · 原来是：') + previous : '');
+  const fact = '- ' + time + ' ' + events[event][en ? 0 : 1] + detail + ' · ' + input.id;
   if (!host.allowMemory?.(path, null, grant, true)) throw new WriteConflict();
   const current = await host.read(path);
   const allowed = () => !!host.allowMemory?.(path, current, grant, true);
@@ -40,13 +53,15 @@ export async function writeJournal(host: EngineHost, input: JournalEvent) {
   if (current === null) {
     const heading = en ? 'What happened today' : '今天发生的事';
     const recorded = en ? 'Recorded' : '记下的';
-    await host.create(path, '---\ntangrow_bot_log: ' + day + '\n---\n## ' + heading + '\n' + fact + '\n\n## ' + recorded + '\n', allowed);
+    await host.create(path, '---\ntangrow_bot_log: ' + day + '\n---\n## ' + heading + '\n'
+      + (recordedEvent ? '' : fact + '\n') + '\n## ' + recorded + '\n' + (recordedEvent ? fact + '\n' : ''), allowed);
     return;
   }
   const { fields, body } = host.split(current);
   if (String(fields?.tangrow_bot_log) !== day || !current.endsWith(body) || /<!--|%%|^\s*(?:~~~|```)|^ {0,3}(?:=+|-+)[ \t]*\r?$/mu.test(body)) throw new WriteConflict();
   const rows = body.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
-  const headings = rows.flatMap((row, i) => /^## (?:今天发生的事|What happened today|Today's events)$/u.test(row.trimEnd()) ? [i] : []);
+  const section = recordedEvent ? /^## (?:记下的|Recorded)$/u : /^## (?:今天发生的事|What happened today|Today's events)$/u;
+  const headings = rows.flatMap((row, i) => section.test(row.trimEnd()) ? [i] : []);
   if (headings.length !== 1) throw new WriteConflict();
   let end = headings[0]! + 1;
   while (end < rows.length && !/^ {0,3}#+(?:\s|$)/u.test(rows[end]!)) end++;
@@ -61,7 +76,7 @@ export async function writeJournal(host: EngineHost, input: JournalEvent) {
 export interface JournalDelivery {
   (event: JournalEvent['event']): Promise<void>;
   token: string;
-  make(event: JournalEvent['event']): JournalEvent | undefined;
+  make(event: JournalEvent['event'], source?: { day: string; id: string }): JournalEvent | undefined;
   send(row: JournalEvent): Promise<void>;
 }
 
@@ -71,10 +86,10 @@ export function* completionEvents(record: ChangeSetRecord, previous: ChangeSetRe
     const item = record.items[change.id];
     const before = previous.items[change.id];
     if (item?.undo === 'done' && before?.undo !== 'done') {
-      yield record.taskId === 'edit-task' ? 'taskUndo' : 'undone';
+      yield record.taskId === 'edit-task' ? 'taskUndo' : change.kind === 'update-bot-memory' && change.fact ? 'reverted' : 'undone';
     } else if (item?.status === 'done' && before?.status !== 'done') {
       if (change.kind === 'update-bot-memory') {
-        yield !change.original ? 'added' : !change.replacement ? 'removed' : 'edited';
+        yield change.fact?.action ?? (!change.original ? 'added' : !change.replacement ? 'removed' : 'edited');
       } else if (change.kind === 'edit-task') {
         const edit = change.edit;
         if (edit.kind === 'date') yield edit.marker === '⏳' ? 'scheduled' : 'deadline';

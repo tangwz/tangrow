@@ -12,6 +12,7 @@ export interface Grants {
   memory: boolean;
   log: boolean;
   journal?: boolean;
+  autoMemory?: boolean;
 }
 
 export interface Authorization extends Grants {
@@ -28,6 +29,7 @@ export interface Authorization extends Grants {
   followUps?: true;
   trialConsent?: string;
   memoryGrant?: string;
+  factConsent?: string;
   journalGrant?: string;
   scopeChange?: string;
   recipient: string;
@@ -52,6 +54,12 @@ export function load(host: BotHost): Authorization | 'removing' | null {
       || (value.journal !== undefined && typeof value.journal !== 'boolean')
       || [value.memoryGrant, value.journalGrant].some(id => id !== undefined && (typeof id !== 'string' || !/^[a-z0-9-]{36}$/iu.test(id)))
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
+    if (value.autoMemory !== undefined && (value.autoMemory !== true || !host.ownerTrial || !value.memory || !value.journal || !value.log
+      || !value.briefConsent || value.trialConsent !== trialProof(value.briefConsent)
+      || value.factConsent !== 'facts-v1:' + value.briefConsent)) {
+      delete value.autoMemory;
+      delete value.factConsent;
+    }
     // A synthetic build or an older installation never starts an owner trial.
     if (host.ownerTrial && (!value.briefConsent || value.trialConsent !== trialProof(value.briefConsent))) {
       const { automaticBrief, trialConsent, proactive, autoTag, automaticPile, followUps,
@@ -94,6 +102,9 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
       ? { followUps: true as const } : {}),
     ...(host.automatic && (reviewed ? automatic : !host.ownerTrial && previous && previous !== 'removing' && previous.automaticBrief === true)
       ? { automaticBrief: true as const } : {}),
+    ...(host.ownerTrial && host.memory && briefConsent && choice.memory && choice.log && choice.journal === true
+      && (reviewed ? choice.autoMemory === true : prior?.autoMemory === true)
+      ? { autoMemory: true, factConsent: 'facts-v1:' + briefConsent } : {}),
     ...(host.memory && choice.memory ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),
     ...(host.memory && choice.journal === true ? { journal: true, journalGrant: prior?.journalGrant ?? crypto.randomUUID() } : {}),
     version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,
