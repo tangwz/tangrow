@@ -1,4 +1,5 @@
 import { tagged, type Row } from '../engine/assignment';
+import { scheduledRow } from './relay';
 import { VaultLinks } from './links';
 import { taskKey } from './setup';
 import type { BotHost } from './host';
@@ -12,10 +13,6 @@ import { load } from './store';
 type Source = NonNullable<Draft['preparation']>['source'];
 interface Candidate { row: Row; source: Source; missing: boolean }
 const minute = 60000;
-function matches(row: Row, draft: Draft) {
-  // Moving a task within its note must not silently start it again.
-  return draft.patch.path === row.path && draft.patch.after === row.original;
-}
 
 export class Proactive {
   private driver?: Scheduler;
@@ -46,7 +43,9 @@ export class Proactive {
     this.driver = undefined;
     const clock = this.host.automatic;
     const choice = this.started && clock && this.choices;
-    if (!clock || !choice || (!choice.proactive && !choice.autoTag) || !this.briefs.active) return;
+    if (!clock || !choice || (!choice.proactive && !choice.autoTag)) return;
+    // Keep the local wake listener while paused. A different window may
+    // resume and close without sending this controller an active-change.
     this.driver = new Scheduler(this.host, clock);
     this.unwatch = clock.watch(() => void this.tick());
     void this.tick();
@@ -60,8 +59,26 @@ export class Proactive {
     const rows = new Map<string, Row>();
     const links = new VaultLinks(index.notes);
     const allowed = (path: string) => folders.some(f => path.startsWith(f + '/'));
+    // A collection can add a result link without removing the tag. Neither
+    // that approved edit nor an approved date change is a new assignment.
+    const seen = new Set<string>();
+    const byRow = new Map(index.tasks.map(task => [taskKey(task), task]));
+    const key = (path: string, raw: string) => JSON.stringify([path, raw]);
+    for (const draft of previous) {
+      const { path, after, line } = draft.patch;
+      for (const original of new Set([after, draft.filedLine])) {
+        if (!original) continue;
+        seen.add(key(path, original));
+        const current = byRow.get(taskKey(draft.patch));
+        if (!current || current.done || current.labelPending) continue;
+        const raw = index.original(current);
+        if (raw && raw !== after && raw !== draft.filedLine && raw === scheduledRow(this.host, { path, line, original }).original) {
+          seen.add(key(path, raw));
+        }
+      }
+    }
     for (const row of this.delegate.candidates('')) {
-      if (row.original.length > 2000 || previous.some(d => matches(row, d))) continue;
+      if (row.original.length > 2000 || seen.has(key(row.path, row.original))) continue;
       const saved = Math.max(this.changes.get(row.path) ?? 0, modified.get(row.path) ?? Infinity);
       if (!(now.getTime() - saved >= minute)) continue;
       try {
@@ -92,7 +109,7 @@ export class Proactive {
   async tick() {
     const { automatic: clock, pile } = this.host;
     const driver = this.driver;
-    if (!clock || !driver || !pile || this.running || !this.briefs.approved || !clock.desktop() || clock.quiet()
+    if (!clock || !driver || !pile || !this.briefs.active || this.running || !this.briefs.approved || !clock.desktop() || clock.quiet()
       || !this.host.index().ready || this.delegate.busy || this.briefs.busy || pile.busy?.()) return;
     this.running = true;
     try {

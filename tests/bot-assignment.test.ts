@@ -858,3 +858,31 @@ test('approved Move to Later preserves split progress and undo across reload wit
   assert.equal(files.get(overview), '# Tasks\r\nTail');
   assert.equal(files.get(task), moved.original);
 });
+
+test('soak: a retained tag after collection is not a new handwritten assignment, including after reopen', async () => {
+  const { delegate, bot, host, row, state, files } = await fixture();
+  host.pile = { preparing: job => job(), exclusive: job => job() } as NonNullable<BotHost['pile']>;
+  let quiet = true;
+  host.automatic = { now: () => new Date(2026, 11, 26, 10), desktop: () => true, quiet: () => quiet, watch: () => () => {} };
+  assert.ok(await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] }, false, false, { autoTag: true }));
+  const { draft } = await (await delegate.preview('prepare', row)).decide('once', []);
+  const collect = delegate.collection(draft!);
+  collect.output.remove = false;
+  await collect.approve();
+  const after = [...files];
+  assert.ok(files.get(task)?.includes('#bot'));
+  assert.ok(files.get(task)?.includes('[[Inbox/'));
+  bot.stop();
+  const reopened = createBot(host)!;
+  reopened.start();
+  await reopened.delegate.restore();
+  assert.ok(reopened.delegate.candidates('').some(r => r.original === files.get(task)));
+  quiet = false;
+  await reopened.proactive.tick();
+  await reopened.delegate.snapshot();
+  assert.equal(reopened.delegate.list.length, 1);
+  assert.equal(reopened.delegate.count, 0);
+  assert.equal(state.calls, 1);
+  assert.deepEqual([...files], after);
+  reopened.stop();
+});
