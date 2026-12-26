@@ -89,7 +89,7 @@ export class Delegate extends EventTarget {
   }
   canUndo(item: Draft) {
     if (item.relay && this.hasChildren(item.relay.row)) return false;
-    if (item.filed && this.items.some(child => child.relaySource === item.id)) return false;
+    if (item.filed && this.items.some(child => (child.relayParent ?? child.relaySource) === item.id)) return false;
     const id = item.filed ? item.collectionId : item.id;
     const retained = this.host.assignment?.retained;
     return !!id && (retained ? retained(id) : Date.now() - item.at <= 7 * 86400000);
@@ -340,6 +340,7 @@ export class Delegate extends EventTarget {
         return { draft: active };
       }
       const item: Draft = { id: resume?.id ?? crypto.randomUUID(), at: resume?.at ?? auto?.now ?? Date.now(), patch,
+        relayParent: parent?.id ?? resume?.relayParent ?? resume?.relaySource,
         relaySource: generated?.id,
         resultId: resume?.collecting ? crypto.randomUUID() : resume?.resultId,
         preparation: auto?.preparation ?? (resume?.preparation && { ...resume.preparation, missing: false }),

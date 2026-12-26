@@ -44,6 +44,7 @@ export interface TaskCards {
   revision(): number;
   list(): Array<{
     id: string;
+    appliedAt?: number;
     state: 'pending' | 'applied' | 'undone' | 'expired';
     edits: Array<{ change: import('../engine/types').EditTaskChange; paused: boolean; skipped: boolean }>;
     undoable: boolean;

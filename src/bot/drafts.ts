@@ -13,6 +13,8 @@ export interface Draft {
   preparation?: { day: string; source: 'tag' | 'today' | 'tomorrow'; missing?: boolean; step?: number };
   opened?: boolean;
   dismissed?: boolean;
+  // An edited step still depends on the parent file but not on its AI context.
+  relayParent?: string;
   relaySource?: string;
   relay?: import('./relay').Relay;
   starting?: boolean;

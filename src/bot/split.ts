@@ -12,21 +12,39 @@ import { sameRow, scheduledRow } from './relay';
 import { withStore } from './threads';
 import { load, type Authorization } from './store';
 
-// Child rows start at the exact appended line. Only follow applied date
-// changes forward, never infer an earlier identity from an undo.
-function childSchedule(child: Row, start: string, receipts: ReturnType<TaskCards['list']>) {
-  let current = start;
+type Receipts = ReturnType<TaskCards['list']>;
+type DateEdit = Extract<import('../task-edit').TaskEdit, { kind: 'date' }>;
+interface ChildDate { id: string; line: number; before: string; edit: DateEdit }
+
+function dated(raw: string, edit: DateEdit) {
+  const prefix = '- [ ] ';
+  try {
+    if (raw.startsWith(prefix)) return prefix + editTaskLabel(raw.slice(prefix.length), edit);
+  } catch { /* A malformed receipt cannot establish identity. */ }
+}
+
+// Keep only the date operation and an exact precondition, never the note or
+// a reusable undo. Live receipts supersede saved ones, including on undo.
+function datesFor(group: Group, receipts: Receipts) {
+  const live = new Set(receipts.map(r => r.id));
+  const dates = (group.dates ?? []).filter(d => !live.has(d.id));
   for (const receipt of receipts) {
-    if (receipt.state !== 'applied') continue;
+    if (receipt.state !== 'applied' || (receipt.appliedAt !== undefined && !(receipt.appliedAt >= group.at))) continue;
     for (const { change, paused, skipped } of receipt.edits) {
-      if (paused || skipped || change.edit.kind !== 'date' || change.target !== child.path
-        || change.line !== child.line || change.original !== current) continue;
-      try {
-        const prefix = '- [ ] ';
-        if (current.startsWith(prefix) && prefix + editTaskLabel(current.slice(prefix.length), change.edit) === change.replacement) {
-          current = change.replacement;
-        }
-      } catch { /* Invalid date receipts cannot establish identity. */ }
+      if (paused || skipped || change.edit.kind !== 'date'
+        || !group.children.some(child => change.target === child.path && change.line === child.line)
+        || dated(change.original, change.edit) !== change.replacement) continue;
+      dates.push({ id: receipt.id, line: change.line, before: revisionOfParts(null, change.original, change.original), edit: change.edit });
+    }
+  }
+  return dates;
+}
+
+function childSchedule(child: Row, start: string, dates: ChildDate[]) {
+  let current = start;
+  for (const date of dates) {
+    if (date.line === child.line && date.before === revisionOfParts(null, current, current)) {
+      current = dated(current, date.edit) ?? current;
     }
   }
   return current;
@@ -36,6 +54,7 @@ export interface Group {
   id: string;
   parent: Row;
   children: Row[];
+  dates?: ChildDate[];
   tag: string;
   at: number;
   first?: boolean;
@@ -113,8 +132,14 @@ export class Splits {
     if (epoch !== this.epoch) return;
     this.records = read.result ?? [];
     const valid = () => epoch === this.epoch && !!this.grants();
+    const receipts = this.host.ui?.tasks?.list() ?? [];
     for (const group of this.records) {
-      if (!group.phase || !valid()) continue;
+      if (!valid()) return;
+      if (!group.phase) {
+        const dates = datesFor(group, receipts);
+        if (!same(dates, group.dates ?? [])) await this.save(group, { ...group, dates }, valid);
+        continue;
+      }
       const path = group.children[0]!.path;
       if (this.host.assignment.destination(this.service.tag).overview !== path) continue;
       const current = await this.host.assignment.overview(path);
@@ -153,7 +178,7 @@ export class Splits {
     const index = this.host.index();
     if (group.phase || !index.ready || !this.group(group.parent) || !ordinaryNotes(index).has(group.children[0]!.path)) return;
     let done = 0;
-    const receipts = this.host.ui?.tasks?.list() ?? [];
+    const receipts = datesFor(group, this.host.ui?.tasks?.list() ?? []);
     const filed = this.service.list.filter(d => d.filedLine && d.state === 'filed').reverse();
     for (const child of group.children) {
       const task = index.tasks.find(r => taskKey(r) === taskKey(child));
@@ -178,7 +203,7 @@ export class Splits {
   handoffRow(group: Group) {
     if (group.self || group.tag !== this.service.tag || group.phase) return;
     const first = group.children[0]!;
-    const original = childSchedule(first, first.original, this.host.ui?.tasks?.list() ?? []);
+    const original = childSchedule(first, first.original, datesFor(group, this.host.ui?.tasks?.list() ?? []));
     const current = { ...first, original };
     if (this.service.candidates('').some(row => sameRow(row, current))) return current;
   }

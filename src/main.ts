@@ -349,7 +349,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
   });
   /** Organizing engine host over the vault and open editors; also answers validation lookups. */
-  readonly engineHost = new ObsidianEngineHost(this.app, (record) => this.engine.saveRecord(record));
+  readonly engineHost = new ObsidianEngineHost(this.app, (record) => {
+    ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applied' || record.state === 'undone')) {
+      // Do not wait on the split lock while holding the engine queue.
+      return this.engine.saveRecord(record).then(() => { void this.bot?.splits.restore().catch(() => {}); });
+    }
+    return this.engine.saveRecord(record);
+  });
   /** Organizing engine run records: pending proposals and change set credentials (docs/AI-ENGINE.md). */
   readonly engine: EngineRuntime = new EngineRuntime({
     host: this.engineHost,
@@ -704,7 +710,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
                 const change = record.changes[0];
                 const project = change?.kind === 'set-property' ? { target: change.target, changeId: change.id,
                   paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' } : undefined;
-                return [{ id: record.id, state: record.state, edits, project, undoable: this.engine.undoable(entry) }];
+                return [{ id: record.id, appliedAt: Date.parse(record.appliedAt), state: record.state, edits, project, undoable: this.engine.undoable(entry) }];
               }),
               ...this.engine.proposals().flatMap(entry => entry.proposal.source === 'bot' && ['edit-task', 'complete-project'].includes(entry.proposal.taskId)
                 ? [{ id: entry.proposal.id, reviewing: this.engine.checkedItems(entry.proposal.id) !== undefined,

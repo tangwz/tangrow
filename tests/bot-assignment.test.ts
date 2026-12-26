@@ -1471,3 +1471,53 @@ test('accepted 181–280 character relay steps can be reviewed as one task witho
   await assert.rejects(bot.splits.preview(parent.relay!.row, 'x'.repeat(281)));
   await assert.rejects(bot.splits.preview(parent.relay!.row, 'x'.repeat(180) + ' #bot'));
 });
+
+test('edited relay keeps its causal parent on restart without inheriting model context', async () => {
+  const { delegate, bot, parent, host } = await collectedRelay();
+  const edited = await bot.relays.change(parent, 'replace', 'Compare only the new material');
+  const plan = await delegate.preview(edited.relay!.row.original, edited.relay!.row, undefined, 'relay');
+  const { draft } = await plan.decide('once', ['Work']);
+  assert.equal(draft?.relaySource, undefined);
+  assert.equal(delegate.canUndo(edited), false);
+  const reopened = createBot(host)!;
+  await reopened.delegate.restore();
+  const source = reopened.delegate.list.find(d => d.id === parent.id)!;
+  await assert.rejects(reopened.delegate.unfile(source));
+});
+
+test('approved split child dates survive pruning without keeping an undo or trusting a manual replacement', async () => {
+  const { bot, files, host, row } = await splitFixture();
+  const { group } = await (await bot.splits.preview(row)).approve();
+  const child = group.children[0]!;
+  const edit = { kind: 'date', marker: '⏳', date: '2026-12-27' } as const;
+  const replacement = '- [ ] ' + editTaskLabel(child.original.slice(6), edit);
+  const change = { target: child.path, line: child.line, original: child.original, replacement, edit };
+  const before = files.get(overview)!;
+  files.set(overview, before.replace(child.original, replacement));
+  let receipts: unknown[] = [{ id: 'applied', state: 'applied', edits: [{ change }] }];
+  host.ui = { tasks: { list: () => receipts } } as unknown as BotHost['ui'];
+  await bot.splits.restore();
+  receipts = [];
+  const ui = host.ui;
+  host.ui = undefined;
+  const fresh = createBot(host)!;
+  host.ui = ui;
+  await fresh.splits.restore();
+  const reloaded = fresh.splits.group(row)!;
+  assert.equal(fresh.splits.handoffRow(reloaded)?.original, replacement);
+  files.set(overview, before.replace(child.original, replacement.replace('[ ]', '[x]')));
+  assert.equal(fresh.splits.progress(reloaded), 1);
+  files.set(overview, before.replace(child.original, replacement + ' manual'));
+  assert.equal(fresh.splits.progress(reloaded), undefined);
+  receipts = [{ id: 'applied', state: 'undone', edits: [{ change }] }];
+  await fresh.splits.restore();
+  receipts = [];
+  files.set(overview, before);
+  host.ui = undefined;
+  const undone = createBot(host)!;
+  host.ui = ui;
+  await undone.splits.restore();
+  assert.equal(undone.splits.progress(undone.splits.group(row)!), 0);
+  files.set(overview, before.replace(child.original, replacement));
+  assert.equal(undone.splits.progress(undone.splits.group(row)!), undefined);
+});
