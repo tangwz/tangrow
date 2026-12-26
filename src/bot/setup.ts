@@ -55,7 +55,7 @@ export function distinctFolders(folders: string[]): string[] {
   return [...new Set(folders)].filter(path => !folders.some(parent => path.startsWith(parent + '/')));
 }
 
-function memoryPreview(body: string, relevant: Set<string>) {
+export function memoryPreview(body: string, relevant: Set<string>) {
   let include = false;
   const lines: string[] = [];
   for (const text of body.split(/\r?\n/)) {
@@ -69,7 +69,7 @@ function memoryPreview(body: string, relevant: Set<string>) {
   return lines;
 }
 
-function logFacts(body: string) {
+export function logFacts(body: string, limit = 60) {
   let facts = false;
   const lines: string[] = [];
   for (const text of body.split(/\r?\n/)) {
@@ -77,7 +77,7 @@ function logFacts(body: string) {
     if (heading) facts = /^(今天发生的事|What happened today|Today's events)$/i.test(heading);
     else if (facts && text.trim() && !/你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) lines.push(text);
   }
-  return lines.slice(-60);
+  return lines.slice(-limit);
 }
 
 function specialPaths(index: BotIndex, today: string) {
