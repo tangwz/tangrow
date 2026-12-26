@@ -8,6 +8,7 @@ export interface Draft {
   at: number;
   goal: string;
   patch: AssignmentPatch;
+  relay?: import('./relay').Relay;
   starting?: boolean;
   collecting?: import('../engine/assignment').Collect;
   state: 'decision' | 'working' | 'returned' | 'filed';

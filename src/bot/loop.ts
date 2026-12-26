@@ -1,3 +1,4 @@
+import { suggestion, type Step } from './relay';
 import { AccessChanged, LookupAccess } from './access';
 import { MAX_QUOTE_CHARS } from '../engine/chat';
 import { renderContextData } from '../engine/context';
@@ -28,10 +29,14 @@ const BLOCKS: JsonSchema = {
   }
 };
 
-function stepSchema(last: boolean): JsonSchema {
+function stepSchema(last: boolean, assignment: boolean): JsonSchema {
   return {
-    type: 'object', additionalProperties: false, required: ['action', 'calls', 'complete', 'blocks', 'missing'],
+    type: 'object', additionalProperties: false, required: ['action', 'calls', 'complete', 'blocks', 'missing', ...(assignment ? ['nextOwner', 'nextStep'] : [])],
     properties: {
+      ...(assignment ? {
+        nextOwner: { type: 'string', enum: ['bot', 'user', 'done'] },
+        nextStep: { type: 'string', description: 'One optional preparation for bot or decision for user, at most 280 characters, no private source details. Empty for done or look.' }
+      } : {}),
       action: { type: 'string', enum: last ? ['finish'] : ['look', 'finish'] },
       calls: {
         type: 'array', description: `For "look": 1 to ${MAX_CALLS} calls. For "finish": empty`,
@@ -58,6 +63,7 @@ export interface StepRecord { step: number; calls: string[]; sent: SentPart[]; s
 export type DispatchHistory = Pick<LoopOutcome, 'steps' | 'read' | 'listed'>;
 
 export interface LoopOutcome {
+  next?: Step;
   state: 'done' | 'step-limit' | 'stopped' | 'suspicious' | 'excluded' | 'error';
   blocks: ResultBlock[];
   missing: string;
@@ -193,7 +199,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       };
       let json: unknown;
       try {
-        const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last),
+        const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last, !!input.taskData),
           maxTokens: MAX_OUTPUT, signal: input.signal, onUsage }, dispatch);
         if (!dispatched) throw new AccessChanged();
         onUsage(reply.usage);
@@ -203,7 +209,11 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         if (!dispatched || !(error instanceof ProviderError) || error.code !== 'invalid-output') throw error;
       }
       access.verifyNow();
-      if (answer(json, tools, outcome)) { record.calls = ['finish']; break; }
+      if (answer(json, tools, outcome)) {
+        if (input.taskData && object(json)) outcome.next = suggestion(json.nextOwner, json.nextStep);
+        record.calls = ['finish'];
+        break;
+      }
       const calls = callsFrom(json);
       record.calls = calls.length ? calls.map(c => c.tool) : ['invalid'];
       if (last) { if (calls.length) record.calls = ['refused']; break; }

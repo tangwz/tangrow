@@ -1,0 +1,76 @@
+import type { Row } from '../../engine/assignment';
+import type { Splits, Group } from '../split';
+import { button, note } from './controls';
+import type { Translate } from './labels';
+
+export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Translate, first?: string) {
+  const card = parent.createDiv({ cls: 'tangrow-bot-card' });
+  const fail = () => note(card, t('Check the task and overview before trying again.')).setAttribute('role', 'alert');
+  let busy = false;
+  function groupActions(group: Group) {
+    const count = group.children.length;
+    const done = service.progress(group);
+    if (done === undefined) { fail(); return; }
+    note(card, t('{done} of {count} subtasks done', { done, count }));
+    if (group.dismissed) return;
+    const run = async (action: () => Promise<void>) => {
+      if (busy) return;
+      busy = true;
+      try { await action(); } catch { fail(); } finally { busy = false; }
+    };
+    const dismiss = () => run(async () => { await service.dismiss(group); card.empty(); });
+    if (count === done) {
+      note(card, t('Is this task done?'));
+      button(card, t('Mark complete'), () => run(() => service.edit(row, 'done')));
+      button(card, t('Leave it for now'), dismiss);
+    } else if (!group.first) {
+      note(card, group.children[0]!.original);
+      button(card, t('Review first subtask with Bot'), () => run(() => service.handoff(group)));
+      button(card, t('I will do it'), dismiss);
+    }
+  }
+  const existing = service.group(row);
+  if (existing) { groupActions(existing); return; }
+  const action = button(card, t(first ? 'Add as task' : 'Break it down'), async () => {
+    if (action.disabled) return;
+    action.disabled = true;
+    try {
+      const plan = await service.preview(row, first);
+      if (!card.isConnected) return;
+      card.empty();
+      note(card, plan.overview + ' · ' + t('End of task overview'));
+      for (const line of plan.lines) card.createEl('pre', { text: line });
+      let choice: 'parent' | 'later' | 'done' = 'parent';
+      if (!first) {
+        const group = crypto.randomUUID();
+        for (const [id, text] of [['parent', t('Keep as parent · No change')], ['later', t('Move to Later')], ['done', t('Mark complete')]] as const) {
+          if (id === 'later' && !plan.later) continue;
+          const label = card.createEl('label', { cls: 'tangrow-bot-check' });
+          const radio = label.createEl('input', { attr: { type: 'radio', name: group } });
+          radio.checked = id === 'parent';
+          radio.addEventListener('change', () => { if (radio.checked) choice = id; });
+          label.createSpan({ text });
+        }
+        note(card, t('Changes to the original task require separate approval.'));
+      }
+      const add = button(card, t('Add as task'), async () => {
+        if (add.disabled) return;
+        add.disabled = true;
+        const selected = choice;
+        try {
+          const result = await plan.approve();
+          card.empty();
+          note(card, t('Added to task overview'));
+          button(card, t('Undo'), async () => {
+            try { await result.undo(); card.empty(); splitCard(parent, service, row, t, first); } catch { fail(); }
+          });
+          groupActions(result.group);
+          if (selected !== 'parent') await service.edit(row, selected);
+        } catch { fail(); }
+      }, true);
+      button(card, t('Cancel'), () => {
+        if (!add.disabled) { card.empty(); splitCard(parent, service, row, t, first); }
+      });
+    } catch { fail(); action.disabled = false; }
+  });
+}

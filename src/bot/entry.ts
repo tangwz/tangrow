@@ -1,3 +1,5 @@
+import { Splits } from './split';
+import { Relays } from './relay';
 import { Delegate } from './delegate';
 import { allowsCompletion } from './project-completion';
 import { FollowUps } from './follow-up';
@@ -25,7 +27,6 @@ function controller(host: BotHost) {
   let stopped = false;
 
   const briefs = new Briefs(host, () => stopped || removal ? undefined : saved?.briefConsent, () => notes.logs.capture());
-  const followUps = new FollowUps(host, briefs);
   const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
     if (!saved || stopped || removal || JSON.stringify(load(host)) !== JSON.stringify(saved)) throw new Error('Access changed');
     saved = save(host, connection, { ...saved, folders }, false, change);
@@ -56,12 +57,15 @@ function controller(host: BotHost) {
     cancel();
     return saved;
   }, () => notes.logs.capture());
+  const splits = new Splits(host, delegate, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
+  const followUps = new FollowUps(host, briefs, splits);
   const notes = memory(host, access, () => !!saved?.log && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved));
   if (saved?.journalGrant && host.memory) void notes.logs.flush().catch(() => {});
 
   return {
-    questions, briefs, followUps, delegate,
-    start() { if (!stopped) { briefs.start(); void delegate.restore().catch(() => {}); } },
+    questions, briefs, followUps, delegate, splits,
+    relays: new Relays(host, delegate, splits, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved)),
+    start() { if (!stopped) { briefs.start(); void splits.restore().catch(() => {}); void delegate.restore().catch(() => {}); } },
     memory: notes,
     async openLog() {
       const path = await notes.logPath();
@@ -115,6 +119,7 @@ function controller(host: BotHost) {
       const connection = { ...selected };
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
+      splits.cancel();
       delegate.cancel();
       saved = save(host, connection, grants, true, undefined, automatic, follow);
       briefs.invalidate();
@@ -127,6 +132,7 @@ function controller(host: BotHost) {
       cancel();
       saved = null;
       removal = 'pending';
+      splits.cancel(true);
       delegate.cancel(true);
       briefs.invalidate();
       questions.reset(true);
@@ -138,7 +144,7 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { delegate.cancel(); briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
+    stop() { splits.cancel(true); delegate.cancel(); briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
   };
 }
 

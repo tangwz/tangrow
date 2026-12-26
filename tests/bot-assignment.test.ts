@@ -362,3 +362,75 @@ test('a returned draft and its authorized journal receipt commit together', asyn
   await reload.restore();
   assert.equal(reload.list[0]?.state, 'decision');
 });
+
+async function collectedRelay() {
+  const f = await fixture();
+  const request = f.host.request!;
+  f.host.request = async (...args) => {
+    const answer = await request(...args);
+    Object.assign(answer.json as object, { nextOwner: 'bot', nextStep: 'Expand outline' });
+    return answer;
+  };
+  const { draft } = await (await f.delegate.preview('outline', f.row)).decide('once', ['Work']);
+  assert.equal(draft?.outcome?.next?.text, 'Expand outline');
+  assert.equal(f.bot.relays.list.length, 0);
+  await f.delegate.collection(draft!).approve();
+  assert.equal(f.state.calls, 1);
+  const parent = f.bot.relays.list[0]!;
+  assert.equal(parent.relay!.row.original, f.files.get(task));
+  return { ...f, parent, next: parent.relay!.row };
+}
+
+test('a collected untagged task can start once after a fresh scope review, without adding a tag or row', async () => {
+  const { delegate, bot, files, state, next } = await collectedRelay();
+  const unchanged = [...files];
+  const preview = () => delegate.preview(next.original, next, undefined, 'relay');
+  const plan = await preview();
+  assert.equal(plan.allowed.length, 0);
+  assert.equal(plan.step?.text, 'Expand outline');
+  await assert.rejects(plan.decide('once', []));
+  await assert.rejects((await preview()).decide('once', ['Extra']));
+  const pair = await Promise.all([preview(), preview()]);
+  const result = await Promise.allSettled(pair.map(card => card.decide('once', ['Work'])));
+  assert.equal(result.filter(r => r.status === 'fulfilled').length, 1);
+  assert.deepEqual([...files], unchanged);
+  assert.equal(state.calls, 2);
+  assert.equal(delegate.list[0]?.goal, 'Expand outline');
+  assert.equal(bot.relays.list.length, 0);
+  await assert.rejects(preview());
+});
+
+test('relay replacement, self ownership, removal and restoration remain local across restart', async () => {
+  const { host, bot, parent, files, state } = await collectedRelay();
+  const before = [...files];
+  const next = await bot.relays.change(parent, 'replace', '先把第二节和第三节的顺序调一下');
+  assert.equal(next.relay?.next?.owner, 'bot');
+  const user = await bot.relays.change(next, 'replace', '顺序我自己来调');
+  assert.equal(user.relay?.next?.owner, 'user');
+  await assert.rejects(bot.relays.start(user));
+  await bot.relays.change(user, 'remove');
+  bot.stop();
+  const restarted = createBot(host)!;
+  await restarted.delegate.restore();
+  const d = restarted.relays.list[0]!;
+  assert.equal(d.relay?.next, undefined);
+  const restored = await restarted.relays.change(d, 'undo');
+  assert.equal(restored.relay?.next?.text, '顺序我自己来调');
+  assert.equal(state.calls, 1);
+  assert.deepEqual([...files], before);
+});
+
+test('old relay previews fail after changed permission, row, step, tag, or expiry', async () => {
+  for (const reason of ['edit', 'revoke', 'tag', 'step', 'expire']) {
+    const { delegate, next, parent, state, files, bot } = await collectedRelay();
+    const plan = await delegate.preview(next.original, next, undefined, 'relay');
+    if (reason === 'edit') files.set(task, '- [ ] changed');
+    if (reason === 'revoke') await bot.confirm(await bot.review(), grants);
+    if (reason === 'tag') delegate.rename('other');
+    if (reason === 'step') await bot.relays.change(parent, 'remove');
+    if (reason === 'expire') test.mock.method(Date, 'now', () => Number.MAX_SAFE_INTEGER);
+    try { await assert.rejects(plan.decide('once', ['Work'])); }
+    finally { test.mock.restoreAll(); }
+    assert.equal(state.calls, 1);
+  }
+});

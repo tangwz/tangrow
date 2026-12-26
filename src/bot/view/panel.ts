@@ -120,6 +120,7 @@ export class BotPanel {
       this.show('settings');
       return;
     }
+    if (this.page === 'main') this.question?.refreshRelay();
     if (this.decisions) this.decisions.textContent = this.bot.delegate?.count ? String(this.bot.delegate.count) : '';
     const page = this.summary && briefs.page(false);
     if (this.summary) {
@@ -300,7 +301,7 @@ export class BotPanel {
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft),
-          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined, this.bot.followUps);
+          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined, this.bot.followUps, this.bot.relays);
         break;
       case 'results':
         this.results = results(this.bot.delegate?.enabled ? body.createDiv() : body, this.bot, t, () => this.show('consent'), prepare);
