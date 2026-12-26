@@ -1,0 +1,25 @@
+
+test('durability saved journal needs the same file, all buffers and exact disk bytes', async () => {
+  for(const mode of ['clean','dirty','unsaved','divergent','moved','withdrawn','disk','late-buffer','ime']){
+    const {app,host}=setup();
+    const name='Support/Bot log/2026-12-26.md';
+    const text='---\ntangrow_bot_log: 2026-12-26\n---\n## What happened today\n- 10:00:00.000 Confirmed a work habit · '+ 'a'.repeat(32)+'\n';
+    const file=app.vault.seedFile(name,mode==='clean'?text:'old');
+    const a=openEditor(app,file,text);
+    const b=openEditor(app,file,mode==='divergent'?'manual':text);
+    if(mode==='ime') Object.assign(b.editor,{cm:{composing:true}});
+    if(mode==='unsaved') a.failSave=true;
+    let valid=true;
+    const save=a.save.bind(a);
+    a.save=async()=>{
+      await save();
+      if(mode==='withdrawn')valid=false;
+      if(mode==='late-buffer')b.editor.setValue('manual');
+      if(mode==='disk')file.content='manual';
+      if(mode==='moved')file.path='Elsewhere.md';
+    };
+    assert.equal(await host.saveTask!(name,text,()=>valid),['clean','dirty'].includes(mode),mode);
+    if(['clean','dirty'].includes(mode))assert.equal(file.content,text);
+    if(['divergent','unsaved','ime'].includes(mode))assert.equal(file.content,'old');
+  }
+});
