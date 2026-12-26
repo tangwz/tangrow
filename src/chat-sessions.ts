@@ -68,11 +68,11 @@ export function orderSessions<T extends ChatSession>(sessions: readonly T[], cur
 }
 
 /** Local search over titles, questions and the names of the notes involved; every word must match. No model call. */
-export function matchesSearch(session: ChatSession, query: string): boolean {
+export function matchesSearch(session: ChatSession, query: string, questions = ''): boolean {
   const words = query.toLowerCase().split(/\s+/u).filter(Boolean);
   if (!words.length) return true;
   const names = [...(session.anchor ? [session.anchor.path] : []), ...session.involvedPaths()].map(noteName);
-  const text = [session.title ?? '', ...session.turns.map((turn) => turn.question), ...session.runs.map((run) => run.name), ...names].join('\n').toLowerCase();
+  const text = [session.title ?? '', questions, ...session.turns.map((turn) => turn.question), ...session.runs.map((run) => run.name), ...names].join('\n').toLowerCase();
   return words.every((word) => text.includes(word));
 }
 
@@ -134,6 +134,7 @@ export function fromRecord(record: ChatRecord): ChatSession {
 
 export interface ChatSessionsDeps {
   forget?(id: string): Promise<void> | undefined;
+  searchQuestions?(ids: string[]): Promise<ReadonlyMap<string, string>> | undefined;
   /** Opens the store; null or an error leaves conversations in memory only, with a notice in the panel. */
   store(): ChatStore | null;
   askChat(request: ChatTurnRequest): Promise<ChatTurnOutcome>;
@@ -328,6 +329,8 @@ export class ChatSessions {
   /** Stored conversations, in no particular order. */
   list(): ChatSession[] { return [...this.sessions.values()].filter((session) => session.stored); }
 
+  searchQuestions() { return this.deps.searchQuestions?.(this.list().map(session => session.id)); }
+
   get(id: string): ChatSession | undefined { return this.sessions.get(id); }
 
   /** A new, empty conversation, optionally about these sources; the first one is its anchor. Stored once asked. */
@@ -405,6 +408,12 @@ export class ChatSessions {
     this.notify();
   }
 
+  nameFirstQuestion(session: ChatSession, question: string): void {
+    const first = session.sources[0];
+    if (!session.anchor && first) session.anchor = anchorFor(first, this.deps.kind(first.path));
+    if (session.title === null && !session.titleEdited) session.title = provisionalTitle(session.anchor ? noteName(session.anchor.path) : null, question);
+  }
+
   /**
    * Asks in a conversation. Only one request runs in the foreground: while another conversation is generating, the
    * caller offers to wait or to stop it. Resolves with the turn once it is settled (answered, stopped, failed).
@@ -415,11 +424,7 @@ export class ChatSessions {
     const turn: ChatTurn = { id: (session.turns.at(-1)?.id ?? 0) + 1, question, state: 'preparing', started: now, controller: new AbortController() };
     const history = session.history();
     const moves = session.moveCount;
-    if (!session.turns.length) {
-      const first = session.sources[0];
-      if (!session.anchor && first) session.anchor = anchorFor(first, this.deps.kind(first.path));
-      if (session.title === null && !session.titleEdited) session.title = provisionalTitle(session.anchor ? noteName(session.anchor.path) : null, question);
-    }
+    if (!session.turns.length) this.nameFirstQuestion(session, question);
     session.turns.push(turn);
     session.updated = now;
     session.stored = true;

@@ -265,7 +265,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * device's IndexedDB per vault, never in data.json.
    */
   readonly chatSessions: ChatSessions = new ChatSessions({
-    ...(OWNER_BUILD ? { forget: (id: string) => this.bot?.questions.forget(id) } : {}),
+    ...(OWNER_BUILD ? {
+      forget: (id: string) => this.bot?.questions.forget(id),
+      searchQuestions: (ids: string[]) => this.bot?.questions.searchQuestions(ids)
+    } : {}),
     store: () => {
       const factory = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
       return factory ? indexedDbChatStore(factory, this.vaultFingerprint(), { onRecreated: () => this.chatSessions.restore() }) : null;
@@ -485,9 +488,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       botHost = {
         chats: {
           has: id => !!this.chatSessions.get(id),
-          dispatched: id => {
+          dispatched: (id, question) => {
             const session = this.chatSessions.get(id);
             if (!session) return;
+            if (!session.stored) this.chatSessions.nameFirstQuestion(session, question);
             session.stored = true;
             this.chatSessions.touch(session);
             this.chatSessions.changed(session);

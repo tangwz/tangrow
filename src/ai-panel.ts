@@ -354,7 +354,7 @@ export class AiPanel {
    * One row per conversation: title, anchor icon and name with "+N" other notes, last activity, and at most one mark
    * (generating, or new answer). Related to the open note first, then newest first; no numbers.
    */
-  private renderSessionRows(): void {
+  private renderSessionRows(questions?: ReadonlyMap<string, string>): void {
     const list = this.sessionList;
     if (!list) return;
     list.box.hidden = !this.list.open;
@@ -371,7 +371,13 @@ export class AiPanel {
     const taskOnly = [...this.mine].map((id) => this.sessions.get(id))
       .filter((session): session is ChatSession => !!session && !session.stored && (!this.blank(session) || !!this.drafts.get(session.id)?.trim()));
     const stored = [...this.sessions.list(), ...taskOnly].filter((session) => !narrowed || session.involves(narrowed));
-    const shown = orderSessions(stored, note).filter((session) => matchesSearch(session, this.list.query));
+    const query = this.list.query;
+    if (!questions && query.trim()) {
+      void this.sessions.searchQuestions()?.then(result => {
+        if (this.sessionList === list && this.list.open && this.list.query === query) this.renderSessionRows(result);
+      });
+    }
+    const shown = orderSessions(stored, note).filter((session) => matchesSearch(session, query, questions?.get(session.id)));
     if (!shown.length) {
       list.rows.createDiv({ cls: 'tangrow-muted tangrow-ai-sessions-empty', text: this.t(stored.length ? 'No conversations match.' : 'No conversations yet.') });
       return;
@@ -1139,8 +1145,9 @@ export class AiPanel {
     if (!conversation.sources.some(source => source.focus !== undefined || source.excerpt)) {
       this.extras?.lookup?.(chips, () => {
         const draft = this.draft;
+        const title = this.sessionTitle(conversation);
         return {
-          id: conversation.id, title: this.sessionTitle(conversation), draft,
+          id: conversation.id, get title() { return conversation.title ?? title; }, draft,
           selected: conversation.sources.map(source => source.path), anchor: conversation.anchor?.path,
           sent: question => {
             if (this.sessions.get(conversation.id) !== conversation) return;

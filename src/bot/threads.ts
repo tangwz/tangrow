@@ -27,8 +27,8 @@ export function restoreDraft(thread: Thread, turn: Turn) {
   thread.edited = true;
 }
 
-function transaction(host: BotHost, key: string, value?: Thread | null) {
-  return new Promise<Thread | undefined>((resolve, reject) => {
+function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void) {
+  return new Promise<void>((resolve, reject) => {
     const factory = host.databases();
     if (!factory) { reject(); return; }
     const request = factory.open('tangrow:bot:v1:' + host.vaultId(), 1);
@@ -37,25 +37,60 @@ function transaction(host: BotHost, key: string, value?: Thread | null) {
     request.onsuccess = () => {
       const db = request.result;
       try {
-        const tx = db.transaction('threads', value !== undefined ? 'readwrite' : 'readonly');
-        const store = tx.objectStore('threads');
-        const operation = value === null ? store.delete(key) : value ? store.put(value, key) : store.get(key);
+        const tx = db.transaction('threads', mode);
         tx.onabort = () => reject(tx.error);
-        tx.oncomplete = () => resolve(value ? undefined : operation.result);
+        tx.oncomplete = () => resolve();
+        run(tx.objectStore('threads'));
       } catch (error) { reject(error); }
       finally { db.close(); }
     };
   });
 }
 
+async function transaction(host: BotHost, key: string, value?: Thread | null) {
+  let read: IDBRequest<Thread | undefined> | undefined;
+  await withStore(host, value === undefined ? 'readonly' : 'readwrite', store => {
+    if (value === null) store.delete(key);
+    else if (value) store.put(value, key);
+    else read = store.get(key);
+  });
+  return read?.result;
+}
+
+function dispatchedQuestions(thread?: Thread) {
+  return thread?.turns.filter(turn => turn.progress?.step || turn.outcome?.requests).map(turn => turn.question).join('\n') ?? '';
+}
+
 export class Threads {
   private data = new Map<string, Thread>();
+  private questions = new Map<string, string>();
   private loading = new Map<string, Promise<Thread>>();
   private writes = Promise.resolve();
   private generation = 0;
   failed = false;
 
   constructor(private host: BotHost) {}
+
+  async searchQuestions(ids: string[]) {
+    const index = this.questions;
+    const missing: string[] = [];
+    for (const id of ids) {
+      const current = this.data.get('chat/' + id);
+      if (current) index.set(id, dispatchedQuestions(current));
+      else if (!index.has(id)) missing.push(id);
+    }
+    if (missing.length) {
+      try {
+        await withStore(this.host, 'readonly', store => {
+          for (const id of missing) {
+            const read = store.get('chat/' + id);
+            read.onsuccess = () => index.set(id, dispatchedQuestions(this.data.get('chat/' + id) ?? read.result));
+          }
+        });
+      } catch { return this.questions; }
+    }
+    return this.questions;
+  }
 
   load(key: string) {
     const existing = this.data.get(key);
@@ -113,10 +148,12 @@ export class Threads {
     this.save(key);
   }
 
-  async forget(key: string) {
+  async forget(id: string) {
+    const key = 'chat/' + id;
     await this.loading.get(key);
     this.data.delete(key);
     await transaction(this.host, key, null);
+    this.questions.delete(id);
   }
 
   flush() { return this.writes; }
@@ -124,6 +161,7 @@ export class Threads {
   clear() {
     this.generation++;
     this.data.clear();
+    this.questions = new Map();
     this.loading.clear();
     this.failed = false;
   }

@@ -53,12 +53,13 @@ export class Questions {
     return this.threads.load(key);
   }
   draft(key: string, text: string, selected?: string[]) { this.threads.draft(key, text, selected); }
+  searchQuestions(ids: string[]) { return this.grants() ? this.threads.searchQuestions(ids) : undefined; }
   async forget(id: string) {
     if (!this.grants()) return;
     const key = 'chat/' + id;
     if (this.prepared?.plan.thread === key) this.prepared = undefined;
     if (this.active?.key === key) this.stop();
-    await this.threads.forget(key);
+    await this.threads.forget(id);
   }
   flush() { return this.threads.flush(); }
   private changes = new Map<string, number>();

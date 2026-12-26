@@ -6,7 +6,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import * as obsidian from './obsidian-mock';
 import type { Bot } from '../src/bot/entry';
 import type { BotHost } from '../src/bot/host';
-import type { ChatSession, ChatSessions } from '../src/chat-sessions';
+import { matchesSearch, provisionalTitle, type ChatSession, type ChatSessions } from '../src/chat-sessions';
 import type { ItemView } from 'obsidian';
 import { QuestionView } from '../src/bot/view/question';
 import { ViewElement } from './fixtures/bot-view';
@@ -287,6 +287,67 @@ test('deletion invalidates a prepared lookup and clearing during a request canno
   await run(async ({ bot, chatSessions }) => {
     assert.deepEqual(chatSessions.list(), []);
     for (const key of keys) assert.deepEqual((await bot.questions.load(key)).turns, []);
+  });
+});
+
+test('the first lookup uses the local provisional title and respects anchors, existing titles and renames', async () => {
+  const run = withLookups();
+  const goal = 'What did I promise this week?';
+  const expected = [provisionalTitle(null, goal), provisionalTitle('Meeting', goal), 'My title', 'Existing'];
+  const ids: string[] = [];
+  let calls = 0;
+  await run(async ({ bot, chatSessions }, host) => {
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      calls++;
+      return { json: { action: 'finish', complete: true, blocks: [{ text: 'answer' }] }, usage: { input: 1, output: 1 } };
+    };
+    for (const [index, title] of expected.entries()) {
+      const session = chatSessions.create(index === 1 ? [{ path: meeting, name: 'Meeting' }] : []);
+      ids.push(session.id);
+      if (index === 2) chatSessions.rename(session, title);
+      if (index === 3) { session.title = title; session.stored = true; }
+      const question = { thread: 'chat/' + session.id, selected: [meeting], goal };
+      await bot.questions.send(await bot.questions.prepare(question));
+      assert.equal(session.title, title);
+      assert.deepEqual(session.history(), []);
+      assert.deepEqual(session.turns, []);
+    }
+  });
+  await run(async ({ chatSessions }) => {
+    assert.deepEqual(ids.map(id => chatSessions.get(id)?.title), expected);
+    assert.equal(chatSessions.get(ids[2]!)?.titleEdited, true);
+  });
+  assert.equal(calls, 4);
+});
+
+test('local search finds dispatched lookup questions past the title cut, without answers, drafts or sources', async () => {
+  const run = withLookups();
+  let id = '';
+  await run(async ({ bot, chatSessions }, host) => {
+    const q = bot.questions;
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      return { json: { action: 'finish', complete: true, blocks: [{ text: 'unsearchable' }] }, usage: { input: 1, output: 1 } };
+    };
+    const session = chatSessions.create();
+    id = session.id;
+    const thread = 'chat/' + id;
+    const goal = 'What did I promise this week?';
+    await q.send(await q.prepare({ thread, selected: [meeting], goal }));
+    q.draft(thread, 'unfinished');
+    assert.equal((await chatSessions.searchQuestions())?.get(id), goal);
+    await q.send(await q.prepare({ thread, selected: [meeting], goal: 'Next month?' }));
+    q.draft(thread, 'unfinished');
+  });
+  await run(async ({ chatSessions }) => {
+    const session = chatSessions.get(id)!;
+    const text = (await chatSessions.searchQuestions())?.get(id);
+    assert.equal(matchesSearch(session, 'PrOmise month', text), true);
+    for (const word of ['unsearchable', 'unfinished', 'meeting']) assert.equal(matchesSearch(session, word, text), false);
+    assert.deepEqual(session.history(), []);
+    await chatSessions.remove(session);
+    assert.equal((await chatSessions.searchQuestions())?.has(id), false);
   });
 });
 
