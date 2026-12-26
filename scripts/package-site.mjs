@@ -83,6 +83,37 @@ async function update() {
   }
 }
 
+async function versionAssets(directory) {
+  const assetUrl = async file => {
+    const bytes = await readFile(path.join(directory, file));
+    return file + '?v=' + createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+  };
+  const rewrite = async (file, references) => {
+    const target = path.join(directory, file);
+    let text = await readFile(target, 'utf8');
+    for (const [before, after] of references) {
+      if (!text.includes(before)) throw new Error(`Missing asset reference ${before} in site/${file}`);
+      text = text.replaceAll(before, after);
+    }
+    await writeFile(target, text);
+  };
+
+  await rewrite('site.js', [
+    ['"./config.js"', `"./${await assetUrl('config.js')}"`],
+    ['"./nowpay.js"', `"./${await assetUrl('nowpay.js')}"`],
+  ]);
+  const script = await assetUrl('site.js');
+  const style = await assetUrl('styles.css');
+  for (const { file } of pages) {
+    if (!file.endsWith('.html')) continue;
+    const base = file.includes('/') ? '../' : '';
+    await rewrite(file, [
+      [`src="${base}site.js"`, `src="${base}${script}"`],
+      [`href="${base}styles.css"`, `href="${base}${style}"`],
+    ]);
+  }
+}
+
 async function pack() {
   if (outdated.length) {
     throw new Error(`${outdated.map(page => `site/${page.file}`).join(', ')} does not match ${name} (SHA-256 ${digest}). Run npm run site:update with the published ZIP first.`);
@@ -95,6 +126,7 @@ async function pack() {
     });
     // mkdtemp is private to its owner; extracting that mode as root would lock the web server out.
     await chmod(temporary, 0o755);
+    await versionAssets(temporary);
     await mkdir(path.join(temporary, 'download'), { recursive: true });
     await writeFile(path.join(temporary, 'download', name), zip);
     const output = path.join(root, 'output/tangrow-site.tar.gz');
