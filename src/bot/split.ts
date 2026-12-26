@@ -1,15 +1,36 @@
 import { plainStep } from './first';
 import { revisionOfParts } from '../engine/revision';
+import { editTaskLabel } from '../task-edit';
 import { TASK_LINE } from '../task-tools';
 import { type Row, tagged } from '../engine/assignment';
 import { AccessChanged, LookupAccess } from './access';
 import type { Delegate } from './delegate';
-import type { BotHost } from './host';
+import type { BotHost, TaskCards } from './host';
 import { ordinaryNotes, connections, taskKey } from './setup';
 import { VaultLinks } from './links';
 import { sameRow, scheduledRow } from './relay';
 import { withStore } from './threads';
 import { load, type Authorization } from './store';
+
+// Child rows start at the exact appended line. Only follow applied date
+// changes forward, never infer an earlier identity from an undo.
+function childSchedule(child: Row, start: string, receipts: ReturnType<TaskCards['list']>) {
+  let current = start;
+  for (const receipt of receipts) {
+    if (receipt.state !== 'applied') continue;
+    for (const { change, paused, skipped } of receipt.edits) {
+      if (paused || skipped || change.edit.kind !== 'date' || change.target !== child.path
+        || change.line !== child.line || change.original !== current) continue;
+      try {
+        const prefix = '- [ ] ';
+        if (current.startsWith(prefix) && prefix + editTaskLabel(current.slice(prefix.length), change.edit) === change.replacement) {
+          current = change.replacement;
+        }
+      } catch { /* Invalid date receipts cannot establish identity. */ }
+    }
+  }
+  return current;
+}
 
 export interface Group {
   id: string;
@@ -132,16 +153,17 @@ export class Splits {
     const index = this.host.index();
     if (group.phase || !index.ready || !this.group(group.parent) || !ordinaryNotes(index).has(group.children[0]!.path)) return;
     let done = 0;
+    const receipts = this.host.ui?.tasks?.list() ?? [];
     const filed = this.service.list.filter(d => d.filedLine && d.state === 'filed').reverse();
     for (const child of group.children) {
       const task = index.tasks.find(r => taskKey(r) === taskKey(child));
       const raw = task ? index.original(task) : this.host.checkedChild?.(child.path, child.line);
       if (!raw || (!task && !/^- \[[xX]\]/u.test(raw))) return;
       const open = raw.replace(/^- \[[xX]\]/u, '- [ ]');
-      let expected = child.original;
+      let expected = childSchedule(child, child.original, receipts);
       for (const d of filed) {
         if (taskKey(d.patch) === taskKey(child) && d.patch.original === expected) {
-          expected = d.filedLine!.replace(/^- \[[xX]\]/u, '- [ ]');
+          expected = childSchedule(child, d.filedLine!.replace(/^- \[[xX]\]/u, '- [ ]'), receipts);
         }
       }
       if (open !== expected && open !== tagged(expected, group.tag)) return;
