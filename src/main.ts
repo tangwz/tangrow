@@ -522,6 +522,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         handoffPreview: async (row, kind) => { await this.bot?.tab?.delegateTask(row, kind); },
         splitPreview: async row => { await this.bot?.tab?.delegateTask(row); },
         assignment: {
+          retained: id => this.engine.hasAssignment(id),
           destination: tag => ({ overview: this.settings.taskOverviewPath, inbox: this.settings.inboxFolder, tag }),
           overview: async path => {
             if (path !== this.settings.taskOverviewPath) throw new Error('Task overview changed');

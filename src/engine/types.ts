@@ -229,7 +229,7 @@ export interface EngineHost {
    * Move to the vault trash (`.trash`), never a permanent delete, only if the file's content still equals
    * `expected` at that moment. Returns false (and leaves the file) when it changed.
    */
-  trash(path: string, expected: string): Promise<boolean>;
+  trash(path: string, expected: string, valid?: () => boolean): Promise<boolean>;
   split(content: string): { fields: Record<string, unknown> | null; body: string };
   serialize(fields: Record<string, unknown>, body: string): string;
   saveRecord(record: ChangeSetRecord): Promise<void>;

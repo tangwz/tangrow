@@ -163,12 +163,13 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     return written;
   }
 
-  async trash(path: string, expected: string): Promise<boolean> {
+  async trash(path: string, expected: string, valid?: () => boolean): Promise<boolean> {
     const file = this.file(path);
     if (!file) return false;
     // Same view of the content as read(): unsaved editor text counts, so a note being typed into is kept.
     const state = await this.unsaved(file);
     if ((state.view ? state.content : state.disk) !== expected) return false;
+    ownerBot: if (valid && !valid()) return false;
     await this.app.vault.trash(file, false);
     return true;
   }

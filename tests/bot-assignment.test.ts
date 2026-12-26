@@ -1,3 +1,4 @@
+import { EngineRuntime } from "../src/engine/runtime";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IDBFactory } from 'fake-indexeddb';
@@ -16,7 +17,7 @@ async function fixture() {
   const db = new IDBFactory();
   const state = { deny: false, stop: false, fail: false, calls: 0 };
   const engine: EngineHost = {
-    processFrontMatter: async () => assert.fail(), trash: async () => assert.fail(), split: body => ({ body, fields: null }),
+    processFrontMatter: async () => assert.fail(), trash: async (path, expected, valid) => files.get(path) === expected && !!valid?.() && files.delete(path), split: body => ({ body, fields: null }),
     saveRecord: async () => assert.fail(),
     read: async path => files.get(path) ?? null,
     allowTaskEdit: () => !state.deny,
@@ -54,7 +55,7 @@ async function fixture() {
   assert.ok(await bot.confirm(await bot.review(), grants));
   const delegate = bot.delegate;
   const row = delegate.candidates('Prepare')[0]!;
-  return { files, state, bot, host, delegate, row };
+  return { files, state, bot, host, delegate, row, engine };
 }
 test('choose and research do not write, persist a draft or extend access, even with another task selected', async () => {
   const { files, delegate, row, bot, state } = await fixture();
@@ -451,4 +452,92 @@ test('unchanged redacted sources allow explicit reuse but a changed authorized v
   const next = await (await delegate.preview('more', undefined, first.draft)).decide('once', ['Work'], true);
   await assert.rejects((await delegate.preview('more', undefined, next.draft)).decide('once', ['Work', 'Extra'], true));
   assert.equal(state.calls, 2);
+});
+
+test('collection is one reversible group and never trashes an edited result', async () => {
+  for (const edited of [false, true]) {
+    const { delegate, row, files } = await fixture();
+    const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+    const tagged = files.get(task);
+    const plan = delegate.collection(draft!);
+    plan.output.done = true;
+    await plan.approve();
+    const linked = files.get(task);
+    if (edited) {
+      files.set(plan.output.path, 'Personal edit');
+      await assert.rejects(delegate.unfile(delegate.list[0]!));
+      assert.equal(files.get(plan.output.path), 'Personal edit');
+      assert.equal(files.get(task), linked);
+    } else {
+      await delegate.unfile(delegate.list[0]!);
+      assert.equal(files.has(plan.output.path), false);
+      assert.equal(files.get(task), tagged);
+      assert.equal(delegate.list[0]?.state, 'returned');
+      await delegate.undo(delegate.list[0]!);
+      assert.equal(files.get(task), original);
+    }
+  }
+});
+
+test('only a unique unchanged row can relocate within the same note on a fresh preview', async () => {
+  const { delegate, row, files, host } = await fixture();
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const index = host.index;
+  const text = files.get(task)!;
+  files.set(task, 'Inserted\n' + text);
+  host.index = () => ({ ...index(), tasks: [{ ...index().tasks[0]!, line: 1 }], original: () => text });
+  const moved = await delegate.preview('continue', undefined, draft);
+  assert.equal(moved.patch.line, 1);
+  files.set(task, text + '\n' + text);
+  await assert.rejects(moved.decide('once', ['Work']));
+  files.set(task, 'Inserted\n' + text);
+  const next = await (await delegate.preview('continue', undefined, draft)).decide('once', ['Work']);
+  await delegate.undo(next.draft!);
+  assert.equal(files.get(task), 'Inserted\n' + original);
+});
+
+test('scope suggestions prefer the task project, otherwise its links, without granting access', async () => {
+  const { delegate, row, bot, host } = await fixture();
+  assert.deepEqual((await delegate.preview('outline', row)).suggestions, ['Work']);
+  const index = host.index;
+  host.index = () => ({ ...index(), projects: [{ path: 'Extra', name: 'Example', notePath: 'Extra/B.md', tasks: [...index().tasks], notes: [{ path: 'Extra/B.md' }], status: 'active' }] });
+  assert.deepEqual((await delegate.preview('outline', row)).suggestions, ['Extra']);
+  assert.deepEqual(bot.grants?.folders, []);
+});
+
+test('real engine receipts bind exact output, survive reload, reject another device and expire', async () => {
+  const { host, delegate, row, files, engine } = await fixture();
+  let now = Date.now(), device = 'local';
+  let data: unknown;
+  const runtime = new EngineRuntime({
+    host: { ...engine, resolveLink: () => null, exists: path => files.has(path) }, now: () => now,
+    id: () => crypto.randomUUID(), device: () => device, locale: () => 'en',
+    canUse: () => true, notify() {}, persist: async () => { data = JSON.parse(JSON.stringify(runtime.toJSON())); }
+  });
+  host.assignment!.retained = id => runtime.hasAssignment(id);
+  host.assignment!.apply = (a, dest, valid) => runtime.assignment(a, dest, valid);
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const plan = delegate.collection(draft!);
+  await plan.approve();
+  runtime.load(data);
+  assert.equal(runtime.toJSON().assignmentReceipts?.length, 2);
+  assert.ok(!JSON.stringify(data).includes('Draft'));
+  const restored = createBot(host)!.delegate;
+  await restored.restore();
+  const filed = restored.list[0]!;
+  device = 'other';
+  assert.equal(restored.canUndo(filed), false);
+  await assert.rejects(restored.unfile(filed));
+  device = 'local';
+  const text = files.get(plan.output.path)!;
+  filed.collected!.body += 'changed';
+  files.set(plan.output.path, text.replace('Draft', 'Draftchanged'));
+  await assert.rejects(restored.unfile(filed));
+  filed.collected!.body = 'Draft';
+  files.set(plan.output.path, text);
+  await restored.unfile(filed);
+  assert.equal(files.has(plan.output.path), false);
+  now += 8 * 86400000;
+  assert.equal(restored.canUndo(restored.list[0]!), false);
+  await assert.rejects(restored.undo(restored.list[0]!));
 });

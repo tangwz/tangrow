@@ -11,6 +11,10 @@ export interface Draft {
   starting?: boolean;
   undoing?: boolean;
   resultId?: string;
+  pendingFact?: import('../engine/journal').JournalEvent;
+  collectionId?: string;
+  collected?: import('../engine/assignment').Collect;
+  unfiling?: boolean;
   collecting?: import('../engine/assignment').Collect;
   state: 'decision' | 'working' | 'returned' | 'filed';
   outcome?: LoopOutcome;

@@ -1,4 +1,11 @@
 {
+  "Review undo": "核对撤销内容",
+  "Undo collection": "撤销收进",
+  "Restore the task and move the unchanged result to trash. The draft stays here.": "恢复任务原行，把未修改的成果移到回收站。草稿仍保留在这里。",
+  "Related sources · {count}": "相关资料 · {count}",
+  "Read the whole note for this round.": "这一轮读了整篇笔记。",
+  "Used an excerpt for this round.": "这一轮引用了部分内容。",
+  "Suggested by the project or task links.": "按所属项目或任务链接推荐。",
   "Start interrupted. Check the task line before trying again.": "启动中断，请核对原行后重新交办。",
   "Discard local attempt · Leave notes unchanged": "丢弃本次本机记录，保留笔记原样",
   "Previous draft and sources": "上一版草稿和来源",
