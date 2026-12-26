@@ -2,6 +2,7 @@ import type { ChatSource } from '../../engine/chat';
 import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
 import { registerLabels, translator } from './labels';
+import { taskActions } from './tasks';
 import { BotPanel } from './panel';
 import { singleTab } from './tab';
 
@@ -27,6 +28,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       this.panel = new BotPanel(this, host, bot, removal);
       this.panel.mount();
     }
+    showTasks() { this.panel?.showTasks(); }
     ask(source: ChatSource) { this.panel?.ask(source); }
     async onClose() {
       this.panel?.destroy();
@@ -48,6 +50,13 @@ export function registerTab(host: ViewHost, bot: Bot) {
     get label() { return t('Bot'); },
     get detail() { return t('Open alongside'); },
     get command() { return t('Open Bot'); },
+    taskActions(parent: HTMLElement, item: import('../../task-edit').TaskLineRef & { path: string }, later: string) {
+      if (!disposed && host.tasks && bot.questions.ready()) taskActions(parent, t, host.tasks, item, later);
+    },
+    async openTasks() {
+      const leaf = await reveal();
+      if (!disposed && leaf.view instanceof BotView) leaf.view.showTasks();
+    },
     async open(source?: ChatSource) {
       if (disposed) return;
       const leaf = await reveal();

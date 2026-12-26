@@ -28,6 +28,7 @@ export function riskOf(change: Change, context: RiskContext = {}): RiskTier {
     case 'set-property':
       if (change.dependsOn) return 'low';
       return change.merge && RECEIPT_KEYS.includes(change.key) ? 'medium' : 'high';
+    case 'edit-task':
     case 'update-managed-block':
       return 'high';
   }

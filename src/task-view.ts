@@ -4,6 +4,7 @@ import { dayKey } from './model';
 import { tagMatches } from './tag-index';
 import { TagSuggest } from './tag-suggest';
 import { calendarDay, parseTaskDisplay, taskDueLabel } from './task-display';
+import { renderTaskActions } from './task-row';
 import type { TaskEdit } from './task-edit';
 import {
   DATE_INPUT_MAX, DATE_INPUT_MIN, dateInputValue, filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, isLater, quickPlanDays,
@@ -491,6 +492,7 @@ export class TangrowTasks extends ItemView {
     this.ui.button(actions, later ? 'Bring back from Later' : 'Move to Later', () => this.write(item, { kind: 'tag', tag: laterTag, present: !later }),
       { icon: later ? 'sun' : 'moon', disabled: !writable || !laterTag });
     this.ui.button(actions, 'Open in note', () => this.host.openNote(item.path, item.line), { icon: 'file-text', level: 'text' });
+    if (writable) renderTaskActions(detail, this.host, item);
     const tags = field('Tags');
     const laterKey = laterTag.normalize('NFC').toLowerCase();
     for (const tag of item.display.tags) {

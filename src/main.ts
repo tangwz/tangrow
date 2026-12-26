@@ -418,6 +418,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
     }
     this.editingActivity = normalizeActivityState(stored?.activity);
+    ownerBot: if (OWNER_BUILD) {
+      this.engineHost.allowTaskEdit = (path, content) => {
+        if (!this.alive || !this.bot?.taskAccess()) return false;
+        const { fields } = this.engineHost.split(content);
+        if (fields === null && /^---[ \t]*\r?\n/u.test(content)) return false;
+        return !exclusionReason(path, fields, this.engineExclusions());
+      };
+    }
     this.engine.load(stored?.engine);
     if (!hasValidSupportFolder(this.settings)) {
       new Notice(this.t('The companion folder conflicts with a content folder. Update the folder settings before creating companion files.'));
@@ -508,6 +516,36 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           chat: (view, extras) => new AiPanel(this, view, extras),
           language: () => this.settings.language,
           subscribe: listener => this.subscribe(listener),
+          tasks: {
+            revision: () => this.engine.revision,
+            submitBatch: async requests => {
+              const stored = await this.engine.submitBot(requests);
+              await this.bot?.tab?.openTasks();
+              return stored.proposal.id;
+            },
+            submit: async request => {
+              await this.engine.submitBot([request]);
+              await this.bot?.tab?.openTasks();
+            },
+            review: id => this.openEngineReview(id),
+            apply: (id, selected) => this.engine.apply(id, selected),
+            undo: id => this.engine.undo(id),
+            dismiss: id => this.engine.dismiss(id),
+            list: () => [
+              ...this.engine.changeSets().reverse().flatMap(entry => {
+                const { record } = entry;
+                if (entry.source !== 'bot' || record.taskId !== 'edit-task' || !this.engine.ownDevice(entry)
+                  || (record.state !== 'applied' && record.state !== 'undone')) return [];
+                const edits = record.changes.flatMap(change => change.kind === 'edit-task'
+                  ? [{ change, paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' }] : []);
+                return [{ id: record.id, state: record.state, edits, undoable: this.engine.undoable(entry) }];
+              }),
+              ...this.engine.proposals().flatMap(entry => entry.proposal.source === 'bot' && entry.proposal.taskId === 'edit-task'
+                ? [{ id: entry.proposal.id, reviewing: this.engine.checkedItems(entry.proposal.id) !== undefined,
+                  state: this.engine.expired(entry) ? 'expired' as const : 'pending' as const, undoable: false,
+                  edits: entry.proposal.changes.flatMap(change => change.kind === 'edit-task' ? [{ change, paused: false, skipped: false }] : []) }] : [])
+            ]
+          },
           openSettings: () => this.action('settings'),
           back: () => this.openSidebar({ reveal: true }),
           revealSource: async (path, quote, line) => {
@@ -3176,6 +3214,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const parse = moment as unknown as (input: string, format: string, strict: boolean) => { isValid(): boolean; format(pattern: string): string };
     const date = parse(relative, this.settings.journalFormat, true);
     return date.isValid() ? date.format('YYYY-MM-DD') : null;
+  }
+  taskActions(parent: HTMLElement, item: TaskLineRef & { path: string }) {
+    ownerBot: this.bot?.tab?.taskActions(parent, item, this.settings.laterTag);
   }
   async editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<TaskEditResult> {
     if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');

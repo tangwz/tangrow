@@ -2,6 +2,7 @@
 // Every write is registered in the change set record before it touches a file, so an interrupted run
 // resumes from fixed content without calling the model again.
 
+import { patchedContent } from './task-patch';
 import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment } from './markdown-edit';
 import { formatManagedBlock, managedContentRevision, readManagedBlock, validManagedContent } from './managed-block';
 import { CONNECTION_HEADINGS } from '../knowledge-index';
@@ -16,7 +17,7 @@ export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const CONNECTION_ALIASES = [...CONNECTION_HEADINGS];
 
 const ORDER: Record<ChangeKind, number> = {
-  'create-note': 0, 'append-section': 1, 'add-connection': 1, 'add-task': 1,
+  'create-note': 0, 'edit-task': 1, 'append-section': 1, 'add-connection': 1, 'add-task': 1,
   'update-managed-block': 2, 'set-property': 3, 'mark-processed': 4
 };
 
@@ -133,6 +134,19 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
     return { predicted: revisionOf(host, content), run: () => host.create(change.target, content) };
   }
   if (current === null) throw new WriteConflict();
+  if (change.kind === 'edit-task') {
+    const next = patchedContent(host, current, change);
+    const allowed = () => !!host.allowTaskEdit?.(change.target, current)
+      && (change.edit.kind !== 'link' || host.resolveLink?.(change.edit.path, change.target) === change.edit.path);
+    if (next === null || !allowed()) throw new WriteConflict();
+    return { predicted: revisionOf(host, next), run: async () => {
+      if (change.edit.kind === 'link') {
+        const linked = await host.read(change.edit.path);
+        if (linked === null || !host.allowTaskEdit?.(change.edit.path, linked)) throw new WriteConflict();
+      }
+      if (!allowed() || !await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
+    } };
+  }
   if (change.kind === 'update-managed-block') {
     const parts = bodyOf(host, current);
     const block = wikiBlock(parts);
@@ -187,6 +201,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
 /** Recognizes a write that already happened, for recovery after an interruption (step 3). */
 function alreadyApplied(host: EngineHost, record: ChangeSetRecord, change: Change, current: string | null): boolean {
   if (current === null) return false;
+  if (change.kind === 'edit-task') return patchedContent(host, current, change, true) !== null;
   if (change.kind === 'create-note') {
     const fields = bodyOf(host, current).fields;
     return fields?.tangrow_derivation_id === record.id && fields.tangrow_id === change.objectId;
@@ -249,7 +264,8 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
       await pause('dependency');
       continue;
     }
-    if (record.broken.includes(change.target)) { await pause('chain-broken'); continue; }
+    // Task edits revalidate their own exact row even if recovery broke the file chain.
+    if (change.kind !== 'edit-task' && record.broken.includes(change.target)) { await pause('chain-broken'); continue; }
     // A source edited since the model read it makes this change stale. A source this change set writes itself
     // (such as a capture marked processed last) is compared with its own registered revision instead.
     const sourcesStale = async (): Promise<boolean> => {
@@ -268,7 +284,13 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     const { content: current, fromEditor } = change.kind === 'update-managed-block' && host.readForWrite
       ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
     const revision = revisionOf(host, current);
-    const expected = record.chain[change.target];
+    // A task write can resume on a newer file only while the exact approved row remains.
+    // Otherwise keep the pre-write revision to distinguish an already applied row from a conflict.
+    let expected = record.chain[change.target];
+    if (change.kind === 'edit-task') {
+      const originalIntact = item.status !== 'writing' || (current !== null && patchedContent(host, current, change) !== null);
+      expected = originalIntact ? revision : item.before;
+    }
     if (item.status === 'writing') {
       if (item.predicted !== undefined && revision === item.predicted) {
         item.status = 'done';
@@ -455,6 +477,17 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     } else if (current === null) {
       await skip();
       continue;
+    } else if (change.kind === 'edit-task') {
+      const next = patchedContent(host, current, change, true);
+      if (next === null) {
+        if (resuming && patchedContent(host, current, change) !== null) await finish();
+        else await skip();
+        continue;
+      }
+      run = async () => {
+        if (!await host.replace(change.target, current, next, () => true)) throw new WriteConflict();
+        return next;
+      };
     } else if (change.kind === 'update-managed-block') {
       const parts = bodyOf(host, current);
       const block = wikiBlock(parts);

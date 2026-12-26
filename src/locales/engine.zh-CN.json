@@ -1,4 +1,7 @@
 {
+  "Edit task": "修改任务",
+  "Unchanged": "未改动",
+  "The plan is after the deadline. This will still be overdue.": "计划晚于截止，仍会逾期。",
   "(empty note)": "（空笔记）",
   "A note it needs was not created.": "它依赖的新笔记没有建成。",
   "A note with this title already exists.": "已有同名笔记。",
