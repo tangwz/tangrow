@@ -116,20 +116,16 @@ export class VaultLinks {
     }
   }
 
-  async filter(path: string, body: string, allowed: (target: string) => Promise<boolean>, rows?: readonly number[]) {
+  async filter(path: string, body: string, allowed: (target: string) => Promise<boolean>, rows?: readonly number[],
+    parsed?: ReturnType<typeof markdownBlocks>) {
     const links = new Set<string>();
     const included = rows && new Uint8Array(body.length);
-    if (included) {
-      const selected = new Set(rows);
-      let offset = 0;
-      for (const [row, line] of body.split('\n').entries()) {
-        const next = offset + line.length + 1;
-        if (selected.has(row)) included.fill(1, offset, next);
-        offset = next;
-      }
+    if (included && rows) {
+      parsed ??= markdownBlocks(body);
+      for (const row of rows) included.fill(1, parsed.lines[row]!.start, parsed.lines[row + 1]?.start ?? body.length);
     }
     const visible = (start: number, end: number) => !included || !included.subarray(start, end).includes(0);
-    const refs = body.includes('[') ? this.references(path, body, visible) : [];
+    const refs = body.includes('[') ? this.references(path, body, visible, parsed) : [];
     let cursor = 0;
     let text = '';
     for (const { start, end, target } of refs) {

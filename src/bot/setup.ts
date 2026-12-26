@@ -3,6 +3,7 @@ import { parseTaskDisplay } from '../task-display';
 import { isLater } from '../task-lists';
 import { dayKey } from '../model';
 import type { BotHost, BotIndex } from './host';
+import { markdownBlocks } from './markdown';
 import { validFolder, type Grants } from './store';
 
 const day = (date: Date | null) => date?.toISOString().slice(0, 10) ?? null;
@@ -69,29 +70,21 @@ export function memoryPreview(body: string, relevant: Set<string>) {
   return lines;
 }
 
-export function logFactLines(body: string, includeMemory = false) {
+export function logFactLines(source: string | ReturnType<typeof markdownBlocks>, includeMemory = false) {
+  const parsed = typeof source === 'string' ? markdownBlocks(source) : source;
   let include = false;
-  let fence = '';
   const lines: { row: number; text: string }[] = [];
-  const rows = body.split(/\r?\n/);
-  for (const [row, text] of rows.entries()) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(text);
-    if (fence) {
-      if (marker?.[1]?.startsWith(fence) && !marker[2]!.trim()) fence = '';
-      continue;
-    }
-    if (marker) { fence = marker[1]!; continue; }
-    const heading = /^ {0,3}(#+)(?:[ \t]+(.*))?$/u.exec(text);
-    if (heading) {
-      const title = heading[2]?.trim() ?? '';
-      include = heading[1] === '##' && (/^(今天发生的事|What happened today|Today's events)$/i.test(title)
-        || includeMemory && /^(记下的|Recorded)$/i.test(title));
+  for (const [row, { text, kind }] of parsed.lines.entries()) {
+    if (kind === 'blank' || kind === 'code' || kind === 'rule') continue;
+    if (kind === 'setext') { include = false; continue; }
+    if (kind === 'heading') {
+      const title = text.trim().replace(/^##[ \t]+/u, '');
+      include = /^(今天发生的事|What happened today|Today's events)$/i.test(title)
+        || includeMemory && /^(记下的|Recorded)$/i.test(title);
       if (include && includeMemory) lines.push({ row, text });
       continue;
     }
-    if (!include || !text.trim() || /^ {0,3}-{3,}[ \t]*$/u.test(text)) continue;
-    const listItem = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/u.test(text);
-    if (!listItem && /^ {0,3}(?:=+|-+)[ \t]*$/u.test(rows[row + 1] ?? '')) { include = false; continue; }
+    if (!include) continue;
     if (!includeMemory && /你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) continue;
     lines.push({ row, text });
   }

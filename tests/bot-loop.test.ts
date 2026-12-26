@@ -530,6 +530,33 @@ test('real Setext headings end the granted section for log facts and memory reco
   }
 });
 
+for (const includeMemory of [false, true]) {
+  test('a noninitial ordered marker continues a Setext paragraph with memory ' + includeMemory, async () => {
+    for (const marker of ['2.', '7)']) {
+      const f = fixture();
+      Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+      f.files.set(log, ['## What happened today', '- Before', '', 'Finished work', marker + ' Personal', '---',
+        'Confidential details', '[[Work/Details]]', '## What happened today', '- After'].join('\r\n'));
+      const access = new LookupAccess(f.input.vault, f.input.scope, f.controller.signal);
+      const source = await access.require(log);
+      assert.deepEqual(source.rows, includeMemory ? [0, 1, 8, 9] : [1, 9]);
+      assert.deepEqual([...source.links], []);
+      await f.run(finish({ note: 'N1', quote: 'After' }));
+      assert.match(f.sent[0]!, /Before.*After/s);
+      assert.doesNotMatch(f.sent[0]!, /Finished work|Personal|Confidential|Work\/Details/);
+      assert.equal(f.reads.includes('Work/Details.md'), false);
+    }
+  });
+}
+
+test('a real ordered list may start after a blank or interrupt a paragraph at one', async () => {
+  const f = fixture();
+  f.scope.log = true;
+  f.files.set(log, '## What happened today\nFact\n1. First\n---\nPublic\n\n2. Second\n---\n- [ ] Still visible');
+  const access = new LookupAccess(f.input.vault, f.input.scope, f.controller.signal);
+  assert.deepEqual((await access.require(log)).rows, [1, 2, 4, 6, 8]);
+});
+
 test('log projection resolves references in the original document without exposing or following hidden sections', async () => {
   const f = fixture();
   f.scope.log = true;

@@ -1,4 +1,5 @@
 import { VaultLinks } from './links';
+import { markdownBlocks } from './markdown';
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
 import type { BotHost, BotIndex } from './host';
 import { logFactLines } from './setup';
@@ -141,9 +142,10 @@ export class LookupAccess {
     const isLog = specialSource(path, now.exclusions)?.kind === 'log';
     const memory = isLog && this.scope.memory && [...this.entries.keys()].find(p => specialSource(p, now.exclusions)?.kind === 'memory');
     const includeMemory = memory && await this.raw(memory);
-    const rows = isLog ? logFactLines(text.body, !!includeMemory).map(line => line.row) : undefined;
+    const parsed = isLog ? markdownBlocks(text.body) : undefined;
+    const rows = parsed ? logFactLines(parsed, !!includeMemory).map(line => line.row) : undefined;
     const tags = isLog ? '' : String(text.fields?.tags ?? '');
-    const visible = await this.links.filter(path, text.body, async target => target === path || !!await this.raw(target), rows);
+    const visible = await this.links.filter(path, text.body, async target => target === path || !!await this.raw(target), rows, parsed);
     this.check();
     const file = this.live(path);
     if (!file || file.revision !== now.revision) throw new AccessChanged();

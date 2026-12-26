@@ -4,7 +4,7 @@ interface Line {
   text: string;
   start: number;
   end: number;
-  kind: 'blank' | 'code' | 'heading' | 'rule' | 'item' | 'text' | 'definition';
+  kind: 'blank' | 'code' | 'heading' | 'setext' | 'rule' | 'item' | 'text' | 'definition';
 }
 
 interface Definition {
@@ -66,7 +66,10 @@ export function markdownBlocks(body: string) {
     } else if (!text.trim()) line.kind = 'blank';
     else if (!paragraph && /^(?: {4}|\t)/u.test(content)) line.kind = 'code';
     else if (/^ {0,3}#+(?:[ \t]|$)/u.test(text)) line.kind = 'heading';
-    else if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u.test(text)) line.kind = 'rule';
+    else if (lines[row - 1]?.kind === 'text' && /^ {0,3}(?:=+|-+)[ \t]*$/u.test(text)) {
+      line.kind = 'setext';
+      for (let index = row - 1; lines[index]?.kind === 'text'; index--) lines[index]!.kind = 'setext';
+    } else if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u.test(text)) line.kind = 'rule';
     else if (prefix && !continuation) line.kind = 'item';
 
     const start = line.start + prefix.length + content.length - content.trimStart().length;
