@@ -146,10 +146,14 @@ function ask(state: Ledger, day: string, now: number, projects: EmptyProject[]) 
   const row = eligible.find(r => r.reminder) ?? eligible.find(r => r.due && r.due < day) ?? eligible[0];
   if (!row) {
     const asked = new Map(state.askedProjects);
-    const project = projects.find(p => !asked.has(p.path) || after(asked.get(p.path)!, 3) <= day);
+    const project = projects.filter(p => !asked.has(p.path) || after(asked.get(p.path)!, 3) <= day)
+      .sort((a, b) => (asked.get(a.path) ?? '').localeCompare(asked.get(b.path) ?? ''))[0];
     if (!project) return;
     asked.set(project.path, day);
-    state.askedProjects = [...asked].filter(([, last]) => after(last, 3) > day);
+    // Keep eligible projects' dates beyond cooldown for fair rotation. A
+    // temporarily absent project still needs its three-day cooldown.
+    const present = new Set(projects.map(p => p.path));
+    state.askedProjects = [...asked].filter(([path, last]) => present.has(path) || after(last, 3) > day);
     state.project = project.path;
     state.latest = undefined;
     state.count++;

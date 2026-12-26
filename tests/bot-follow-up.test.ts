@@ -310,3 +310,28 @@ test('local reminder undo survives plan and deadline edits and restart', async (
   assert.equal(tasks[0]!.text, 'Task 0 ⏳ 2026-12-28 📅 2026-12-02');
   restored.stop();
 });
+
+test('project prompts rotate past the three-day cooldown across restart without displacing tasks', async () => {
+  const { bot, f, host, tick, state, tasks } = await fixture(1);
+  const index = host.index;
+  const projects = Array.from({ length: 16 }, (_, i) => ({
+    path: 'Work/Project' + i, name: 'Project' + i, notePath: null, tasks: [], notes: [], status: 'open'
+  }));
+  host.index = () => ({ ...index(), projects });
+  assert.ok(f.question);
+  tasks[0]!.done = true;
+  await tick(24);
+  assert.equal(f.projectQuestion?.name, 'Project0');
+  for (let i = 0; i < 23; i++) await tick(3);
+  assert.equal(f.projectQuestion?.name, 'Project14');
+  bot.stop();
+  state.time.setHours(state.time.getHours() + 3);
+  const restored = createBot(host)!;
+  restored.start();
+  await until(() => restored.followUps.visible);
+  assert.equal(restored.followUps.projectQuestion?.name, 'Project15');
+  state.time.setHours(state.time.getHours() + 3);
+  await restored.followUps.poll();
+  assert.equal(restored.followUps.projectQuestion?.name, 'Project0');
+  restored.stop();
+});
