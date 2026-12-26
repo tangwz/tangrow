@@ -1,3 +1,4 @@
+import { fromEntry } from './memory-fact';
 import { completionEvents, writeJournal, type JournalEvent } from './journal';
 // Engine runtime inside the plugin: run → proposal → confirm → write → recover → undo.
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
@@ -324,7 +325,12 @@ export class EngineRuntime {
       const queue = this.deps.host.journal?.();
       if (queue?.token === entry.logging) {
         for (const event of completionEvents(record, entry.record)) {
-          const row = queue.make(event);
+          const change = record.changes[0];
+          const row = queue.make(event, change?.kind === 'update-bot-memory' && event !== 'reverted' ? change.fact : undefined);
+          if (row && change?.kind === 'update-bot-memory' && change.fact && change.replacement) {
+            row.value = fromEntry(change.replacement)?.value;
+            if (change.original) row.previous = fromEntry(change.original)?.value;
+          }
           if (row) (this.runs.pendingLog ??= []).push({ device: entry.device, id: record.id, row });
         }
       }

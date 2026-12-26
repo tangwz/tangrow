@@ -4,7 +4,7 @@ import type { Bot } from '../entry';
 import { button, note } from './controls';
 import type { Translate } from './labels';
 
-export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean) {
+export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean, openMemory?: () => void) {
   const briefs = bot.briefs;
   let expanded = false;
   let loading = true;
@@ -44,7 +44,9 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const extra = highlights.filter(row => !inBrief.has(JSON.stringify([row.path, row.line])));
     const projects = bot.followUps.projects;
     const prepared = bot.delegate?.list.filter(d => d.preparation && d.state === 'returned') ?? [];
-    const state = JSON.stringify([prepared.map(d => d.id), projects, highlights, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+    const batch = page && briefs.factBatch;
+    const recorded = bot.facts?.count(batch) ?? 0;
+    const state = JSON.stringify([recorded, prepared.map(d => d.id), projects, highlights, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -112,6 +114,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         });
         toggle.setAttribute('aria-expanded', String(expanded));
       }
+      if (batch && recorded && openMemory) button(parent, t('Recorded on {day} · {count} · View memory', { day: batch.day, count: recorded }), openMemory);
     } else if (!busy && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
     if (extra.length) {
       const list = parent.createEl('details');

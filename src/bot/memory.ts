@@ -9,6 +9,11 @@ export interface MemoryPort {
   read(path: string, grant: string): Promise<string | null>;
   log(row: import('../engine/journal').JournalEvent): Promise<void>;
   submit(path: string, grant: string, edit: MemoryEdit, snapshot: string | null): Promise<string>;
+  owned?(grant: string): import('./facts').Owned[];
+  settle?(): Promise<void>;
+  fileVersion?(path: string): string | undefined;
+  sourceStamp?(path: string): string | undefined;
+  source?(row: import('../engine/journal').JournalEvent): Promise<string | undefined>;
   receipts(grant: string): string[];
   undo(id: string): Promise<boolean>;
   folder(path: string): Promise<void>;

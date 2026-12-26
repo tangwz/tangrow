@@ -124,6 +124,7 @@ function ranked(tasks: Task[], json: unknown, evidence?: Awaited<ReturnType<type
 }
 
 export interface Brief {
+  factBatch?: { day: string; ids: string[]; epoch?: string };
   day: string;
   consent: string;
   first?: FirstStep;
@@ -176,7 +177,7 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
   const { tasks, projects, relevant, index } = signals;
   if (signals.today !== day || signals.loading || !tasks.length) return;
   const initial = snapshot(host, signals);
-  const { memoryPath, logPath } = specialPaths(index, day);
+  const { memoryPath, logPath, logDate } = specialPaths(index, day);
   const scope = { ...grants, channel: 'main' as const };
   const notes = index.notes.filter(n => n.path === yesterdayJournal && signals.notes.has(n.path)
     && allowedSource(n.path, n.fields, index.exclusions, scope));
@@ -229,6 +230,9 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
   };
   if (permit.beforeDelivery) await permit.beforeDelivery(verify);
   else await verify();
-  return { day, consent: grants.briefConsent!, tasks: ranked(tasks, reply.json, evidence),
+  const idsSent = input.facts.flatMap(line => line.match(/ · ([a-f0-9]{32})$/u)?.slice(1) ?? []);
+  return { ...(grants.autoMemory && logDate && idsSent.length ? { factBatch: {
+    day: logDate, ids: idsSent, epoch: initialSchedule.epoch
+  } } : {}), day, consent: grants.briefConsent!, tasks: ranked(tasks, reply.json, evidence),
     first: proposedFirst(reply.json, tasks, day, grants.briefConsent!) };
 }

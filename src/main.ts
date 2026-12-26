@@ -427,6 +427,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.engineHost.allowRelaySchedule = original => !!this.bot?.relays.canScheduleLine(original);
       this.engineHost.allowBriefPlan = (consent, edit) => edit.kind === 'date' && edit.marker === '⏳'
         && !!edit.date && !!this.bot?.allowsPlan(edit.date, consent);
+      this.engineHost.factUndo = async (...args) => this.bot?.facts.undoGuard(...args);
+      this.engineHost.allowFact = change => !!this.bot?.facts.allows(change);
       this.engineHost.memoryUndoGrant = () => this.bot?.access(false);
       this.engineHost.journal = () => this.bot?.memory.logs.capture();
       this.engineHost.allowMemory = (path, content, grant, journal) => {
@@ -507,6 +509,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerDomEvent(window, 'online', () => this.access.onResume('online'));
     let botHost: Parameters<typeof createBot>[0] = null;
     ownerBot: if (OWNER_BUILD) {
+      // The editor can return to the exact same bytes before autosave.
+      // Keep only a vault-local generation, never the edit or note path.
+      const memoryGeneration = 'tangrow-bot-memory-generation-v1';
+      let generationFailed = false;
+      this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
+        if (!this.bot?.established || info?.file?.path !== this.bot.memory.path()) return;
+        try { this.app.saveLocalStorage(memoryGeneration, crypto.randomUUID()); }
+        catch { generationFailed = true; }
+      }));
       const botIndexReady = () => {
         const cache = this.app.metadataCache as typeof this.app.metadataCache & { resolved?: boolean; inProgressTaskCount?: number };
         if (!this.app.workspace.layoutReady || cache.resolved === false) return false;
@@ -632,6 +643,35 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             return content;
           },
           log: row => this.engine.appendJournal(row),
+          settle,
+          fileVersion: path => {
+            const file = this.app.vault.getAbstractFileByPath(path);
+            if (generationFailed || !(file instanceof TFile) || file.path !== path) return;
+            const generation: unknown = this.app.loadLocalStorage(memoryGeneration);
+            if (generation != null && typeof generation !== 'string') return;
+            return JSON.stringify([file.stat.ctime, file.stat.mtime, file.stat.size, generation]);
+          },
+          sourceStamp: path => {
+            const file = this.app.vault.getAbstractFileByPath(path);
+            if (!(file instanceof TFile) || file.path !== path) return;
+            return JSON.stringify([file.stat.mtime, file.stat.size, this.bot?.questions.revision(path),
+              this.engineExclusions(), this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_ai]);
+          },
+          source: async row => {
+            if (!this.engineHost.allowMemory?.(row.path, null, row.grant, true)) return;
+            const raw = await this.engineHost.read(row.path);
+            if (!raw || !this.engineHost.allowMemory(row.path, raw, row.grant, true)) return;
+            const { body, fields } = this.engineHost.split(raw);
+            if (fields?.tangrow_bot_log === row.day) return body;
+          },
+          owned: grant => this.engine.changeSets().flatMap(entry => {
+            const change = entry.record.changes[0];
+            if (entry.source !== 'bot' || !this.engine.ownDevice(entry) || entry.record.state !== 'applied'
+              || change?.kind !== 'update-bot-memory' || !change.fact || !change.replacement
+              || this.bot?.access(false) !== grant || change.target !== this.bot.memory.path()
+              || entry.record.items[change.id]?.status !== 'done') return [];
+            return [{ section: change.section, line: change.line, raw: change.replacement, day: change.fact.day, id: change.fact.id }];
+          }),
           submit: async (path, grant, edit, snapshot) => {
             const { proposal } = await this.engine.submitMemory(path, grant, edit, snapshot);
             const result = await this.engine.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
@@ -827,7 +867,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       refresh();
     }));
     this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
-      ownerBot: this.bot?.questions.invalidate(info.file?.path);
+      ownerBot: this.bot?.questions.invalidate(info?.file?.path);
       this.lastEditorChange = Date.now(); this.recordEditingActivity(info);
     }));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu: Menu, editor, info) => {

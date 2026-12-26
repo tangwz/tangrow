@@ -36,14 +36,14 @@ export function journal(host: BotHost, grant: () => string | undefined) {
     return tail;
   }
 
-  function make(event: JournalEvent['event']) {
+  function make(event: JournalEvent['event'], source?: { day: string; id: string }) {
     const token = grant();
     if (!token || !host.memory) return;
-    const day = host.today();
+    const day = source?.day ?? host.today();
     const now = new Date();
     const time = now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0');
     const path = host.memory.path(day);
-    const row: JournalEvent = { id: crypto.randomUUID().slice(0, 8), path, grant: token, event, day, time };
+    const row: JournalEvent = { id: source?.id ?? crypto.randomUUID().slice(0, 8), path, grant: token, event, day, time };
     return row;
   }
   async function send(row: JournalEvent) {

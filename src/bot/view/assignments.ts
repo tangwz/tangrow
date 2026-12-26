@@ -1,4 +1,5 @@
 import { openTaskLabel } from '../../task-tools';
+import { factNotice } from './fact';
 import { relayCard, stepLabel } from './relay';
 import { collected, type Row } from '../../engine/assignment';
 import type { Draft } from '../drafts';
@@ -49,7 +50,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     button(parent, t('None of these · Add a new task'), () => card(field.value));
     button(parent, t('Cancel'), list);
   }
-  async function card(goal: string, row?: Row, resume?: Draft) {
+  async function card(goal: string, row?: Row, resume?: Draft, typedAnswer?: string) {
     const ticket = reset();
     button(parent, t('Cancel'), list);
     if (!resume && !kind) button(parent, t('Choose another task'), () => choose(goal === row?.original ? '' : goal));
@@ -107,6 +108,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         note(parent, t('Working')).setAttribute('role', 'status');
         button(parent, t('Stop'), () => { service.cancel(); list(); });
         try {
+          const capture = !lookup && typedAnswer && resume ? bot.facts?.capture() : undefined;
           const result = await plan.decide(lookup ? 'lookup' : always ? 'always' : 'once', [...extra], includeDraft);
           if (draft && (result.draft || result.answer?.blocks.length) && bot.established) {
             const original = draft;
@@ -116,7 +118,14 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
             }).catch(() => {});
           }
           if (waiting !== revision) return;
-          if (result.draft) detail(result.draft);
+          if (result.draft) {
+            detail(result.draft);
+            const current = revision;
+            if (capture && typedAnswer && result.draft.state === 'returned' && result.draft.outcome?.state === 'done' && result.draft.outcome.requests) {
+              const recorded = await capture(typedAnswer, { ...patch, original: patch.after }).catch(() => undefined);
+              if (recorded && current === revision && service.list.includes(result.draft) && parent.isConnected) factNotice(parent, bot, t, recorded);
+            }
+          }
           else if (result.answer) { reset(); show(result.answer); button(parent, t('Assignments'), list); }
         } catch {
           if (waiting === revision) { reset(); fail(); button(parent, t('Assignments'), list); }
@@ -272,7 +281,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       try { await service.acceptPartial(item); list(); } catch { fail(); }
     });
     const field = input('');
-    button(parent, t('Continue with fresh access'), () => card(item.goal + ' ' + field.value, undefined, item));
+    button(parent, t('Continue with fresh access'), () => card(item.goal + ' ' + field.value, undefined, item, field.value));
     if (item.preparation) button(parent, t('Skip this task'), async () => {
       try { await service.mark(item, true); list(); } catch { fail(); }
     });

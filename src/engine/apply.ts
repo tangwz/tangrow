@@ -136,7 +136,8 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   }
   if (change.kind === 'update-bot-memory') {
     ownerBot: {
-      const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false);
+      const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false)
+        && (!change.fact || !!host.allowFact?.(change));
       if (!allowed()) throw new WriteConflict();
       const next = checkedMemory(current, change);
       if (next === null) throw new WriteConflict();
@@ -511,19 +512,23 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       continue;
     } else if (change.kind === 'update-bot-memory') {
       ownerBot: {
-        const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false);
         const from = revisionOf(host, current)!;
         if (resuming) {
           if ((item.undoMemory?.to ?? item.before) === from) { await finish(); continue; }
           if (item.undoMemory?.from !== from) { await skip(); continue; }
         }
-        // Edited lines can collide with a surviving duplicate. Only new, unique entries have a stable row anchor.
-        const next = allowed() && (change.original === null || item.after === revisionOf(host, current))
+        const proof = change.fact ? await host.factUndo?.(change.target, change.fact.id, from) : undefined;
+        const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false)
+          && (!change.fact || !!proof?.valid());
+        // Even a byte-identical handwritten copy can have a different file version.
+        const next = allowed() && ((!change.fact && change.original === null) || item.after === from)
           ? memoryContent(current, change, true) : null;
         if (next === null) { await skip(); continue; }
         item.undoMemory = { from, to: revisionOf(host, next)! };
         run = async () => {
           if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
+          // Losing the prior undo proof after a successful write only disables further undo.
+          await proof?.committed(item.undoMemory!.to).catch(() => {});
           return next;
         };
 
