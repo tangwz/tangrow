@@ -53,7 +53,15 @@ export function journal(host: BotHost, grant: () => string | undefined) {
     if (!token) return;
     return Object.assign(async (event: JournalEvent['event']) => {
       if (token === grant()) await record(event);
-    }, { token, make, send });
+    }, { token, make, send, flush,
+      stage(store: IDBObjectStore, event: JournalEvent['event']) {
+        if (grant() !== token) return;
+        const row = make(event);
+        if (row?.grant === token) store.put(row, prefix + row.day + '/' + row.time + '/' + row.id);
+      }
+    });
   }
   return { record, flush, capture };
 }
+
+export type JournalCapture = ReturnType<ReturnType<typeof journal>['capture']>;
