@@ -217,7 +217,7 @@ export class ChatSessions {
   private store: ChatStore | null | undefined;
   private queue: Promise<void> = Promise.resolve();
   private loading?: Promise<void>;
-  private clearing?: Promise<void>;
+  private clearing?: Promise<'deleted' | 'changed'>;
   private disposed = false;
   loaded = false;
   problem: StorageProblem = null;
@@ -704,11 +704,13 @@ export class ChatSessions {
   }
 
   /** Deletes every conversation of this vault on this device; on a storage failure they all come back, as above. */
-  clear(): Promise<void> {
-    return this.clearing ??= this.clearStored().finally(() => { this.clearing = undefined; });
+  clear(confirmed?: ReadonlySet<string>): Promise<'deleted' | 'changed'> {
+    if (this.clearing) return confirmed ? this.clearing.then(() => 'changed' as const) : this.clearing;
+    this.clearing = this.clearStored(confirmed && new Set(confirmed)).finally(() => { this.clearing = undefined; });
+    return this.clearing;
   }
 
-  private async clearStored(): Promise<void> {
+  private async clearStored(confirmed?: ReadonlySet<string>): Promise<'deleted' | 'changed'> {
     // Saved conversations still loading would otherwise come back after the store is cleared.
     const loading = this.load();
     const targets = new Set(this.list().map(session => session.id));
@@ -724,18 +726,22 @@ export class ChatSessions {
     }, 'load', true);
     await loading;
     if (!complete) throw new Error('The conversations could not be deleted on this device. Try again.');
+    if (confirmed && (confirmed.size !== targets.size || [...targets].some(id => !confirmed.has(id)))) {
+      this.notify();
+      return 'changed';
+    }
     if (this.inFlight && targets.has(this.inFlight.session.id)) this.stop(this.inFlight.turn);
     if (this.running && targets.has(this.running.session.id)) this.stopRun(this.running.run);
     const removed = this.list().filter(session => targets.has(session.id));
     for (const session of removed) this.sessions.delete(session.id);
     this.notify();
-    if (this.deps.forget || this.list().length) {
+    if (this.deps.forget) {
       const deleted = await Promise.all(removed.map(session => this.deleteRecord(session)));
-      if (deleted.every(Boolean)) return;
+      if (deleted.every(Boolean)) return 'deleted';
     } else {
-      if (await this.enqueue((store) => store.clear(), 'save', true)) {
+      if (await this.enqueue(store => store.clear(targets), 'save', true)) {
         for (const session of removed) this.saved(session.id, true);
-        return;
+        return 'deleted';
       }
       for (const session of removed) if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
     }

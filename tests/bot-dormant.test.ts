@@ -456,7 +456,10 @@ for (const persistent of [false, true]) {
       }
       fault.mock.restore();
       errors.mock.restore();
-      await chatSessions.clear();
+      assert.equal(await chatSessions.clear(new Set([recent])), 'changed');
+      await checkLookup(plugin, old, 'before restart');
+      await checkLookup(plugin, recent, 'after restart');
+      assert.equal(await chatSessions.clear(new Set([old, recent])), 'deleted');
       assert.deepEqual(chatSessions.list(), []);
       assert.equal(chatSessions.get(draft.id), draft);
       assert.equal((await bot.questions.load(key)).draft, 'not sent yet');

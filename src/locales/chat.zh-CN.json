@@ -61,6 +61,8 @@
   "This conversation could not be saved on this device. It is kept until Obsidian closes.": "这个对话无法保存在本设备上，关闭 Obsidian 前仍然可用。",
   "Delete all {count} conversations on this device? This cannot be undone. Notes, proposals and change records are not affected.": "删除本设备上的全部 {count} 个对话？此操作无法撤销。笔记、提案和变更记录不受影响。",
   "Delete all": "全部删除",
+  "The conversation list changed. Review the updated list before deleting.": "对话列表有变化，请核对最新列表后再确认删除。",
+  "The selected conversations were deleted.": "已删除你确认的对话。",
   "All conversations deleted.": "已删除全部对话。",
   "Continue · {title}": "继续 · {title}",
   "“{title}” is generating": "「{title}」正在生成",

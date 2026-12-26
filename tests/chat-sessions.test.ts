@@ -350,6 +350,42 @@ test('clear rechecks the store for newer records even after a successful load', 
   manager.dispose();
 });
 
+test('a confirmed clear only removes the listed IDs even if another writer saves after the last read', async () => {
+  const store = indexedDbChatStore(new IDBFactory(), 'confirmed');
+  const { manager } = sessions({ store: () => store });
+  await manager.load();
+  const session = manager.create();
+  await manager.ask(session, 'In the list');
+  await manager.flush();
+  const read = store.load;
+  store.load = async () => {
+    const result = await read();
+    await store.put({ ...toRecord(session), id: 'later' });
+    return result;
+  };
+  await manager.clear(new Set([session.id]));
+  assert.deepEqual((await read()).records.map(record => record.id), ['later']);
+  manager.dispose();
+});
+
+test('two confirmations cannot consume each other or include a new conversation sent while clearing', async () => {
+  const memory = memoryChatStore();
+  const removed: string[] = [];
+  const { manager } = sessions({ store: () => memory, forget: async id => { removed.push(id); } });
+  await manager.load();
+  const first = manager.create();
+  await manager.ask(first, 'Confirmed');
+  await manager.flush();
+  const before = manager.clear(new Set([first.id]));
+  const later = manager.create();
+  await manager.ask(later, 'After confirmation');
+  const after = manager.clear(new Set([first.id, later.id]));
+  assert.deepEqual(await Promise.all([before, after]), ['deleted', 'changed']);
+  await manager.flush();
+  assert.deepEqual(removed, [first.id]);
+  assert.deepEqual([...memory.records.keys()], [later.id]);
+});
+
 test('concurrent clear requests report the same failure and a later retry removes just the failed pair', async () => {
   const removed: string[] = [];
   let fail = true;
@@ -432,7 +468,7 @@ for (const unreadable of ['skipped', 'fromRecord']) {
 test('a deletion that storage refuses is not reported done: the conversation comes back to be deleted again', async () => {
   const memory = memoryChatStore();
   let refuse = true;
-  const store: ChatStore = { ...memory, delete: async (id) => { if (refuse) throw new Error('locked'); await memory.delete(id); }, clear: async () => { if (refuse) throw new Error('locked'); await memory.clear(); } };
+  const store: ChatStore = { ...memory, delete: async (id) => { if (refuse) throw new Error('locked'); await memory.delete(id); }, clear: async ids => { if (refuse) throw new Error('locked'); await memory.clear(ids); } };
   const { manager } = sessions({ store: () => store });
   const original = console.error;
   console.error = () => undefined;

@@ -118,7 +118,7 @@ export class AiPanel {
   private list: { open: boolean; query: string; note: string | null } = { open: false, query: '', note: null };
   private renaming = false;
   private renameInput?: HTMLInputElement;
-  private confirmingClear = false;
+  private confirmingClear?: { titles: Map<string, string>; changed: boolean; busy: boolean };
   private unsubscribe?: () => void;
   /** Evidence lists the user opened, per conversation, so they stay open when the feed is drawn again. */
   private readonly openEvidence = new Map<string, Set<string>>();
@@ -232,7 +232,7 @@ export class AiPanel {
     if (this.root) this.sessions.view(this, null);
     this.renaming = false;
     this.renameInput = undefined;
-    this.confirmingClear = false;
+    this.confirmingClear = undefined;
     this.root?.remove();
     this.root = undefined;
     this.top = undefined;
@@ -302,7 +302,7 @@ export class AiPanel {
     const menu = new Menu();
     menu.addItem((item) => item.setTitle(this.t('Run records')).setIcon('history').onClick(() => { void this.host.openEngineReview(); }));
     if (session.stored) menu.addItem((item) => item.setTitle(this.t('Delete this conversation')).setIcon('trash-2').onClick(() => { void this.deleteSession(session); }));
-    if (this.sessions.list().length) menu.addItem((item) => item.setTitle(this.t('Clear all conversations')).setIcon('trash').onClick(() => { this.confirmingClear = true; this.renderFeed(); }));
+    if (this.sessions.list().length && !this.confirmingClear?.busy) menu.addItem((item) => item.setTitle(this.t('Clear all conversations')).setIcon('trash').onClick(() => this.confirmClear()));
     menu.showAtMouseEvent(event);
   }
 
@@ -413,7 +413,7 @@ export class AiPanel {
     const previous = this.sessionId === null ? undefined : this.sessions.get(this.sessionId);
     this.list = { open: false, query: '', note: null };
     this.renaming = false;
-    this.confirmingClear = false;
+    this.confirmingClear = undefined;
     if (previous !== session) {
       // Leaving with the task menu open and no task chosen: the conversation keeps the text it had before "/".
       const before = this.slashFrom;
@@ -457,7 +457,7 @@ export class AiPanel {
     this.elapsed.clear();
     this.turnElapsed.clear();
     this.renderStorageProblem(feed);
-    if (this.confirmingClear) this.renderClearConfirmation(feed);
+    if (this.confirmingClear && !this.confirmingClear.busy) this.renderClearConfirmation(feed);
     const entries = this.entries();
     // Earlier answers and results stay readable and copyable without a connection.
     if (!this.host.aiReady() && !this.chatReady()) this.renderConnect(feed);
@@ -487,26 +487,48 @@ export class AiPanel {
       : 'This conversation could not be saved on this device. It is kept until Obsidian closes.') });
   }
 
+  private confirmClear(changed = false): void {
+    const titles = new Map(orderSessions(this.sessions.list(), null).map(session => [session.id, this.sessionTitle(session)]));
+    this.confirmingClear = titles.size ? { titles, changed, busy: false } : undefined;
+    this.renderFeed();
+    if (this.feed) this.feed.scrollTop = 0;
+  }
+
   /** "Clear all conversations" asks once more, saying how many go and that notes and proposals stay. */
   private renderClearConfirmation(feed: HTMLElement): void {
-    const count = this.sessions.list().length;
+    const confirmation = this.confirmingClear!;
+    const count = confirmation.titles.size;
     const box = feed.createDiv({ cls: 'tangrow-ai-confirm', attr: { role: 'alertdialog', 'aria-label': this.t('Clear all conversations') } });
+    if (confirmation.changed) box.createEl('p', { text: this.t('The conversation list changed. Review the updated list before deleting.') });
     box.createEl('p', { text: this.t('Delete all {count} conversations on this device? This cannot be undone. Notes, proposals and change records are not affected.', { count }) });
+    const list = box.createEl('ul', { cls: 'tangrow-ai-clear-list' });
+    for (const title of confirmation.titles.values()) list.createEl('li', { text: title });
     const actions = box.createDiv({ cls: 'tangrow-ai-proposal-actions' });
     this.ui.button(actions, 'Delete all', async () => {
-      this.confirmingClear = false;
-      const removed = this.sessions.list().map((session) => session.id);
+      if (this.confirmingClear !== confirmation || confirmation.busy) return;
+      confirmation.busy = true;
+      this.renderFeed();
+      const removed = new Set(confirmation.titles.keys());
       // Conversations not yet stored stay, with their unsent text.
-      try { await this.sessions.clear(); }
-      finally {
+      try {
+        if (await this.sessions.clear(removed) === 'changed') {
+          if (this.confirmingClear === confirmation) this.confirmClear(true);
+          return;
+        }
+      } finally {
+        if (this.confirmingClear === confirmation) this.confirmingClear = undefined;
         for (const id of removed) {
           if (this.sessions.get(id)) continue;
           this.drafts.delete(id); this.openEvidence.delete(id); this.pickedBy.delete(id); this.dismissedBy.delete(id); this.heldBy.delete(id);
         }
       }
-      new Notice(this.t('All conversations deleted.'));
+      new Notice(this.t(this.sessions.list().length ? 'The selected conversations were deleted.' : 'All conversations deleted.'));
     }, { level: 'primary', icon: 'trash', cls: 'mod-warning' });
-    this.ui.button(actions, 'Cancel', () => { this.confirmingClear = false; this.renderFeed(); }, { level: 'text' });
+    this.ui.button(actions, 'Cancel', () => {
+      if (this.confirmingClear !== confirmation || confirmation.busy) return;
+      this.confirmingClear = undefined;
+      this.renderFeed();
+    }, { level: 'text' });
   }
 
   private renderConnect(feed: HTMLElement): void {
