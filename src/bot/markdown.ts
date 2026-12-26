@@ -24,6 +24,9 @@ export function labelAt(body: string, start: number) {
 }
 
 const title = /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))$/u;
+const atx = /^ {0,3}#+(?:[ \t]|$)/u;
+const underline = /^ {0,3}(?:=+|-+)[ \t]*$/u;
+const fenceMarker = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
 
 function definitionAt(body: string, start: number, lines: Line[], row: number) {
   const label = labelAt(body, start);
@@ -31,13 +34,13 @@ function definitionAt(body: string, start: number, lines: Line[], row: number) {
   const range = destinationAt(body, label.after + 1);
   if (!range || range.after <= label.after + 1) return;
   const depth = lines[row]!.quotes;
-  let sameDepth = true;
+  let sameBlock = true;
   while (row + 1 < lines.length && lines[row]!.end < range.after) {
-    if (lines[row + 1]!.quotes !== depth) sameDepth = false;
-    row++;
+    const line = lines[++row]!;
+    if (line.quotes !== depth || atx.test(line.text) || underline.test(line.text) || fenceMarker.test(line.text)) sameBlock = false;
   }
   const tail = body.slice(range.after, lines[row]!.end);
-  const valid = sameDepth && (!tail.trim() || (/^[ \t]/u.test(tail) && title.test(tail.trim())));
+  const valid = sameBlock && (!tail.trim() || (/^[ \t]/u.test(tail) && title.test(tail.trim())));
   const next = lines[row + 1];
   if (valid && !tail.trim() && next?.quotes === depth && title.test(body.slice(next.start, next.end).trim())) row++;
   const end = valid ? lines[row]!.end : range.after;
@@ -74,7 +77,7 @@ export function markdownBlocks(body: string) {
     const content = text.slice(prefix.length);
     const ordered = /^ {0,3}(\d{1,9})[.)]/u.exec(prefix);
     const continuation = paragraph && lines[row - 1]?.kind === 'text' && ordered && Number(ordered[1]) !== 1;
-    const marker = continuation ? null : /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(content);
+    const marker = continuation ? null : fenceMarker.exec(content);
     if (fence && quotes < fence.quotes) fence = undefined;
     if (fence) {
       line.kind = 'code';
@@ -84,8 +87,8 @@ export function markdownBlocks(body: string) {
       fence = { marker: marker[1]!, quotes };
     } else if (!content.trim()) line.kind = 'blank';
     else if (!paragraph && /^(?: {4}|\t)/u.test(content)) line.kind = 'code';
-    else if (/^ {0,3}#+(?:[ \t]|$)/u.test(text)) line.kind = 'heading';
-    else if (paragraph && lines[row - 1]?.kind === 'text' && lines[row - 1]!.quotes === quotes && /^ {0,3}(?:=+|-+)[ \t]*$/u.test(text)) {
+    else if (atx.test(text)) line.kind = 'heading';
+    else if (paragraph && lines[row - 1]?.kind === 'text' && lines[row - 1]!.quotes === quotes && underline.test(text)) {
       line.kind = 'setext';
       for (let index = row - 1; lines[index]?.kind === 'text' && lines[index]!.quotes === quotes; index--) lines[index]!.kind = 'setext';
     } else if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u.test(text)) line.kind = 'rule';

@@ -600,6 +600,21 @@ for (const includeMemory of [false, true]) {
   });
 }
 
+test('definition lookahead cannot consume a section boundary or fence in an authorized log', async () => {
+  for (const boundary of ['[start\n## Private\nend]: https://example.org', '[reference]:\n##',
+    '[start\n---\nend]: https://example.org', '[start\n===\nend]: https://example.org', '[start\n~~~\nend]: https://example.org']) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, selected: [log] });
+    f.files.set(log, '## What happened today\n- Before\n\n' + boundary + '\nConfidential details\n[[Work/Details]]');
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+    assert.doesNotMatch(source.body, /Confidential|Private|Work\/Details/);
+    await f.run(finish());
+    assert.match(f.sent[0]!, /Before/);
+    assert.doesNotMatch(f.sent[0]!, /Confidential|Private|Work\/Details/);
+    assert.deepEqual([...new Set(f.reads)], [log]);
+  }
+});
+
 test('a real ordered list may start after a blank or interrupt a paragraph at one', async () => {
   const f = fixture();
   f.scope.log = true;
