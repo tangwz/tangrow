@@ -27,7 +27,7 @@ export function restoreDraft(thread: Thread, turn: Turn) {
   thread.edited = true;
 }
 
-export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void, durability: IDBTransactionDurability = 'default') {
+function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void) {
   return new Promise<void>((resolve, reject) => {
     const factory = host.databases();
     if (!factory) { reject(); return; }
@@ -37,29 +37,43 @@ export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: 
     request.onsuccess = () => {
       const db = request.result;
       try {
-        const tx = db.transaction('threads', mode, { durability });
+        const tx = db.transaction('threads', mode);
         tx.onabort = () => reject(tx.error);
         tx.oncomplete = () => resolve();
         try { run(tx.objectStore('threads')); }
-        catch (error) { tx.abort(); reject(error); }
+        catch (error) { tx.abort(); throw error; }
       } catch (error) { reject(error); }
       finally { db.close(); }
     };
   });
 }
 
-async function transaction(host: BotHost, key: string, value?: Thread | null) {
+const retryPrefix = 'retry/chat/';
+
+async function transaction(host: BotHost, key: string, value?: Thread) {
   let read: IDBRequest<Thread | undefined> | undefined;
   await withStore(host, value === undefined ? 'readonly' : 'readwrite', store => {
-    if (value === null) store.delete(key);
-    else if (value) store.put(value, key);
+    if (value) store.put(value, key);
     else read = store.get(key);
   });
   return read?.result;
 }
 
+function dispatched(turn: Turn) {
+  const count = turn?.progress?.step ?? turn?.outcome?.requests ?? 0;
+  return Number.isSafeInteger(count) && count > 0;
+}
+
 function dispatchedQuestions(thread?: Thread) {
-  return thread?.turns.filter(turn => turn.progress?.step || turn.outcome?.requests).map(turn => turn.question).join('\n') ?? '';
+  return thread?.turns.filter(dispatched).map(turn => turn.question).join('\n') ?? '';
+}
+
+function lastDispatch(thread?: Thread) {
+  if (!Array.isArray(thread?.turns)) return;
+  for (let i = thread.turns.length - 1; i >= 0; i--) {
+    const turn = thread.turns[i]!;
+    if (dispatched(turn) && Number.isFinite(turn.at)) return turn.at;
+  }
 }
 
 export class Threads {
@@ -71,6 +85,37 @@ export class Threads {
   failed = false;
 
   constructor(private host: BotHost) {}
+
+  markDeleteRetry(id: string) {
+    return withStore(this.host, 'readwrite', store => {
+      const read = store.get('chat/' + id);
+      read.onsuccess = () => {
+        const at = lastDispatch(read.result);
+        if (at !== undefined) store.put(at, retryPrefix + id);
+      };
+    });
+  }
+
+  async missingChats(known: ReadonlySet<string>) {
+    const missing: { id: string; at: number }[] = [];
+    await withStore(this.host, 'readonly', store => {
+      const keys = store.getAllKeys();
+      keys.onsuccess = () => {
+        for (const key of keys.result) {
+          if (typeof key !== 'string' || !key.startsWith(retryPrefix)) continue;
+          const id = key.slice(retryPrefix.length);
+          if (!id || id.includes('/') || known.has(id)) continue;
+          const retry = store.get(key);
+          const read = store.get('chat/' + id);
+          read.onsuccess = () => {
+            const at = lastDispatch(read.result);
+            if (at !== undefined && retry.result === at) missing.push({ id, at });
+          };
+        }
+      };
+    });
+    return missing;
+  }
 
   async searchQuestions(ids: string[]) {
     const index = this.questions;
@@ -156,8 +201,12 @@ export class Threads {
     const thread = this.data.get(key);
     const ticket = this.generation;
     this.data.delete(key);
-    try { await transaction(this.host, key, null); }
-    catch (error) {
+    try {
+      await withStore(this.host, 'readwrite', store => {
+        store.delete(key);
+        store.delete(retryPrefix + id);
+      });
+    } catch (error) {
       if (thread && ticket === this.generation) this.data.set(key, thread);
       throw error;
     }

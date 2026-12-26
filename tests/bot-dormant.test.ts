@@ -179,8 +179,8 @@ for (const platform of [undefined, 'ios'] as const) test('Bot protects preedit a
 
 const meeting = 'Inbox/Meeting.md';
 
-function withLookups(platform?: 'android' | 'ios') {
-  const device = { db: new IDBFactory(), storage: new Map<string, unknown>(), platform };
+function withLookups(platform?: 'android' | 'ios', shared = { db: new IDBFactory(), storage: new Map<string, unknown>() }) {
+  const device = { ...shared, platform };
   return (inspect: (plugin: Owner, host: BotHost) => Promise<void>) => boot(builds.ownerBuildOptions!, async (plugin, app) => {
     const { bot, chatSessions } = plugin;
     await chatSessions.load();
@@ -350,6 +350,317 @@ test('deletion invalidates a prepared lookup and clearing during a request canno
     for (const key of keys) assert.deepEqual((await bot.questions.load(key)).turns, []);
   });
 });
+
+async function savedLookup({ bot, chatSessions }: Owner, host: BotHost, goal: string) {
+  const parent = chatSessions.create();
+  const thread = 'chat/' + parent.id;
+  const q = bot.questions;
+  host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    return { json: { action: 'finish', complete: true, blocks: [{ text: 'answer for ' + goal }] }, usage: { input: 1, output: 1 } };
+  };
+  await q.send(await q.prepare({ thread, selected: [meeting], goal }));
+  q.draft(thread, 'next draft for ' + goal, [meeting]);
+  await Promise.all([q.flush(), chatSessions.flush()]);
+  return parent;
+}
+
+async function checkLookup({ bot, chatSessions }: Owner, id: string, goal?: string) {
+  const parent = chatSessions.get(id);
+  assert.equal(!!parent?.stored, !!goal);
+  const thread = await bot.questions.load('chat/' + id);
+  if (!goal) {
+    assert.deepEqual([thread.turns, thread.draft, thread.selected], [[], '', []]);
+    return;
+  }
+  assert.deepEqual(parent!.history(), []);
+  assert.deepEqual(parent!.sources, []);
+  assert.equal(thread.turns.length, 1);
+  assert.equal(thread.turns[0]?.outcome?.blocks[0]?.text, 'answer for ' + goal);
+  assert.deepEqual(thread.turns[0]?.selected, [meeting]);
+  assert.equal(thread.draft, 'next draft for ' + goal);
+  assert.deepEqual(thread.selected, [meeting]);
+  assert.equal((await chatSessions.searchQuestions())?.get(id), goal);
+}
+
+for (const operation of ['remove', 'clear']) {
+  test('an aborted chat deletion retains Bot answers, sources and newer drafts across restart for ' + operation, async t => {
+    const run = withLookups();
+    let id = '';
+    const deleted: string[] = [];
+    await run(async (plugin, host) => {
+      if (operation === 'clear') deleted.push((await savedLookup(plugin, host, 'before')).id);
+      id = (await savedLookup(plugin, host, 'retained')).id;
+      if (operation === 'clear') deleted.push((await savedLookup(plugin, host, 'after')).id);
+    });
+    await run(async plugin => {
+      const { chatSessions } = plugin;
+      const parent = chatSessions.get(id)!;
+      const original = IDBObjectStore.prototype.delete;
+      const fault = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+        const request = original.call(this, key);
+        if (this.transaction.db.name.startsWith('tangrow:chat:') && key === id) this.transaction.abort();
+        return request;
+      });
+      const errors = t.mock.method(console, 'error', () => {});
+      await assert.rejects(operation === 'remove' ? chatSessions.remove(parent) : chatSessions.clear(), /could not be deleted/);
+      fault.mock.restore();
+      errors.mock.restore();
+      assert.deepEqual(chatSessions.list(), [parent]);
+      await checkLookup(plugin, id, 'retained');
+      for (const other of deleted) await checkLookup(plugin, other);
+    });
+    await run(async plugin => {
+      await checkLookup(plugin, id, 'retained');
+      for (const other of deleted) await checkLookup(plugin, other);
+      if (operation === 'remove') await plugin.chatSessions.remove(plugin.chatSessions.get(id)!);
+      else await plugin.chatSessions.clear();
+    });
+    await run(async plugin => {
+      for (const old of [id, ...deleted]) await checkLookup(plugin, old);
+      assert.deepEqual(plugin.chatSessions.list(), []);
+    });
+  });
+}
+
+async function rawRecords(db: IDBFactory, prefix: string) {
+  const name = (await db.databases()).find(info => info.name?.startsWith('tangrow:' + prefix + ':'))?.name;
+  assert.ok(name);
+  return new Promise<Map<string, unknown>>((resolve, reject) => {
+    const open = db.open(name);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const store = open.result.transaction(open.result.objectStoreNames[0]!).objectStore(open.result.objectStoreNames[0]!);
+      const keys = store.getAllKeys();
+      const values = store.getAll();
+      store.transaction.onabort = () => reject(store.transaction.error);
+      store.transaction.oncomplete = () => resolve(new Map(keys.result.map((key, i) => [String(key), values.result[i]])));
+      open.result.close();
+    };
+  });
+}
+
+for (const operation of ['remove', 'clear']) {
+  test('returning to owner history after official ' + operation + ' leaves unrelated Bot records alone', async t => {
+    const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+    const owner = withLookups(undefined, device);
+    let first = '';
+    let second = '';
+    await owner(async (plugin, host) => {
+      first = (await savedLookup(plugin, host, 'deleted in official')).id;
+      second = (await savedLookup(plugin, host, 'second question')).id;
+    });
+    const threads = await rawRecords(device.db, 'bot');
+    const parents = await rawRecords(device.db, 'chat');
+    assert.equal(threads.size, 2);
+    assert.equal(parents.size, 2);
+    const expected = operation === 'remove' ? new Map([[second, parents.get(second)]]) : new Map();
+    const opened = t.mock.method(device.db, 'open');
+    await boot(builds.buildOptions!, async ({ chatSessions }) => {
+      await chatSessions.load();
+      if (operation === 'remove') await chatSessions.remove(chatSessions.get(first)!);
+      else await chatSessions.clear(new Set([first, second]));
+      assert.equal(chatSessions.searchQuestions(), undefined);
+    }, device);
+    assert.equal(opened.mock.calls.some(call => call.arguments[0].startsWith('tangrow:bot:')), false);
+    opened.mock.restore();
+    assert.deepEqual(await rawRecords(device.db, 'bot'), threads);
+    assert.deepEqual(await rawRecords(device.db, 'chat'), expected);
+    await owner(async ({ chatSessions }) => {
+      for (let i = 0; i < 2; i++) {
+        await chatSessions.refreshHistory();
+        assert.deepEqual(chatSessions.list().map(session => session.id), [...expected.keys()]);
+        const search = await chatSessions.searchQuestions();
+        assert.equal(search?.has(first), false);
+        assert.equal(search?.get(second), operation === 'remove' ? 'second question' : undefined);
+      }
+    });
+    assert.deepEqual(await rawRecords(device.db, 'bot'), threads);
+    assert.deepEqual(await rawRecords(device.db, 'chat'), expected);
+  });
+
+  test('history offers a retry after restart when both lookup deletion and parent repair abort during ' + operation, async t => {
+    const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+    const run = withLookups(undefined, device);
+    let id = '';
+    let sibling = '';
+    let preview = '';
+    await run(async (plugin, host) => {
+      const { chatSessions, bot } = plugin;
+      const parent = await savedLookup(plugin, host, 'retained');
+      id = parent.id;
+      sibling = (await savedLookup(plugin, host, 'deleted')).id;
+      if (operation === 'remove') await chatSessions.remove(chatSessions.get(sibling)!);
+      preview = chatSessions.create().id;
+      const key = 'chat/' + preview;
+      await bot.questions.load(key);
+      bot.questions.draft(key, 'not dispatched', [meeting]);
+      await bot.questions.prepare({ thread: key, goal: 'not dispatched', selected: [meeting] });
+      await bot.questions.send(await bot.questions.prepare({ thread: 'main', goal: 'main only', selected: [meeting] }));
+      await Promise.all([chatSessions.flush(), bot.questions.flush()]);
+      const del = IDBObjectStore.prototype.delete;
+      const put = IDBObjectStore.prototype.put;
+      const faults: string[] = [];
+      const remove = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+        const request = del.call(this, key);
+        if (key === 'chat/' + id) { faults.push('lookup'); this.transaction.abort(); }
+        return request;
+      });
+      const repair = t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, record: { id: string }, key?: IDBValidKey) {
+        const request = put.call(this, record, key);
+        if (this.transaction.db.name.startsWith('tangrow:chat:') && record.id === id) {
+          faults.push('repair');
+          this.transaction.abort();
+        }
+        return request;
+      });
+      const errors = t.mock.method(console, 'error', () => {});
+      await assert.rejects(operation === 'remove' ? chatSessions.remove(parent) : chatSessions.clear());
+      assert.deepEqual(faults, ['lookup', 'repair']);
+      assert.equal(chatSessions.problem, 'save');
+      await checkLookup(plugin, id, 'retained');
+      remove.mock.restore();
+      repair.mock.restore();
+      errors.mock.restore();
+    });
+    const retained = await rawRecords(device.db, 'bot');
+    const retryKey = 'retry/chat/' + id;
+    assert.deepEqual([...retained.keys()].filter(key => key.startsWith('retry/')), [retryKey]);
+    assert.equal(typeof retained.get(retryKey), 'number');
+    await run(async (plugin, host) => {
+      const { chatSessions } = plugin;
+      assert.deepEqual(chatSessions.list(), []);
+      if (operation === 'remove') {
+        const keys = IDBObjectStore.prototype.getAllKeys;
+        const blocked = t.mock.method(IDBObjectStore.prototype, 'getAllKeys', function (this: IDBObjectStore) {
+          const request = keys.call(this);
+          this.transaction.abort();
+          return request;
+        });
+        const errors = t.mock.method(console, 'error', () => {});
+        await chatSessions.refreshHistory();
+        assert.equal(chatSessions.problem, 'load');
+        assert.deepEqual(chatSessions.list(), []);
+        blocked.mock.restore();
+        errors.mock.restore();
+        await chatSessions.refreshHistory();
+        assert.equal(chatSessions.problem, null);
+      } else {
+        const other = await savedLookup(plugin, host, 'recent');
+        assert.equal(await chatSessions.clear(new Set([other.id])), 'changed');
+        await checkLookup(plugin, other.id, 'recent');
+      }
+      await checkLookup(plugin, id, 'retained');
+      await checkLookup(plugin, sibling);
+      assert.ok(!chatSessions.get(preview));
+      assert.doesNotMatch(chatSessions.get(id)!.title!, /retained|Meeting|draft/);
+      const del = IDBObjectStore.prototype.delete;
+      const abort = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+        const request = del.call(this, key);
+        if (key === retryKey) this.transaction.abort();
+        return request;
+      });
+      await assert.rejects(plugin.bot.questions.forget(id));
+      abort.mock.restore();
+      const again = await rawRecords(device.db, 'bot');
+      for (const key of [retryKey, 'chat/' + id]) assert.deepEqual(again.get(key), retained.get(key));
+    });
+    await run(async plugin => {
+      const { chatSessions } = plugin;
+      assert.equal(chatSessions.get(id), undefined);
+      await Promise.all([chatSessions.refreshHistory(), chatSessions.refreshHistory()]);
+      await checkLookup(plugin, id, 'retained');
+      assert.equal(chatSessions.list().length, operation === 'remove' ? 1 : 2);
+      if (operation === 'remove') await chatSessions.remove(chatSessions.get(id)!);
+      else assert.equal(await chatSessions.clear(new Set(chatSessions.list().map(s => s.id))), 'deleted');
+    });
+    assert.equal((await rawRecords(device.db, 'bot')).has(retryKey), false);
+    await run(async plugin => {
+      await plugin.chatSessions.refreshHistory();
+      assert.deepEqual(plugin.chatSessions.list(), []);
+      for (const key of [id, sibling]) await checkLookup(plugin, key);
+      assert.equal((await plugin.bot.questions.load('chat/' + preview)).draft, 'not dispatched');
+      assert.equal((await plugin.bot.questions.load('main')).turns[0]?.question, 'main only');
+    });
+  });
+}
+
+test('history skips a failed send with no dispatch and keeps its draft outside the deletion scope', async () => {
+  const run = withLookups();
+  let key = '';
+  await run(async ({ bot, chatSessions }, host) => {
+    key = 'chat/' + chatSessions.create().id;
+    host.request = async () => { throw Error('before dispatch'); };
+    const turn = await bot.questions.send(await bot.questions.prepare({ thread: key, goal: 'unsent', selected: [meeting] }));
+    assert.equal(turn.outcome?.requests, 0);
+  });
+  await run(async ({ chatSessions, bot }) => {
+    await chatSessions.refreshHistory();
+    assert.deepEqual(chatSessions.list(), []);
+    await chatSessions.clear();
+    assert.equal((await bot.questions.load(key)).draft, 'unsent');
+  });
+});
+
+test('opening and clearing history leaves Bot storage untouched in the official and unconfigured owner builds', async () => {
+  for (const build of [builds.buildOptions!, builds.ownerBuildOptions!]) {
+    const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+    await boot(build, async ({ chatSessions }) => {
+      await chatSessions.load();
+      await chatSessions.refreshHistory();
+      await chatSessions.clear(new Set());
+      assert.equal((await device.db.databases()).some(db => db.name?.startsWith('tangrow:bot:')), false);
+    }, device);
+  }
+});
+
+for (const persistent of [false, true]) {
+  test('clear retries an incomplete chat read before deleting either database, persistent fault ' + persistent, async t => {
+    const run = withLookups();
+    let old = '';
+    let recent = '';
+    await run(async (plugin, host) => { old = (await savedLookup(plugin, host, 'before restart')).id; });
+    const original = IDBObjectStore.prototype.getAll;
+    let failures = 0;
+    const fault = t.mock.method(IDBObjectStore.prototype, 'getAll', function (this: IDBObjectStore) {
+      const request = original.call(this);
+      if (this.transaction.db.name.startsWith('tangrow:chat:') && (persistent || !failures)) {
+        failures++;
+        this.transaction.abort();
+      }
+      return request;
+    });
+    const errors = t.mock.method(console, 'error', () => {});
+    await run(async (plugin, host) => {
+      const { chatSessions, bot } = plugin;
+      assert.equal(chatSessions.problem, 'load');
+      assert.equal(chatSessions.get(old), undefined);
+      recent = (await savedLookup(plugin, host, 'after restart')).id;
+      const draft = chatSessions.create();
+      const key = 'chat/' + draft.id;
+      await bot.questions.load(key);
+      bot.questions.draft(key, 'not sent yet', [meeting]);
+      if (persistent) {
+        await assert.rejects(chatSessions.clear(), /could not be deleted/);
+        await checkLookup(plugin, recent, 'after restart');
+        assert.ok(failures >= 2);
+      }
+      fault.mock.restore();
+      errors.mock.restore();
+      assert.equal(await chatSessions.clear(new Set([recent])), 'changed');
+      await checkLookup(plugin, old, 'before restart');
+      await checkLookup(plugin, recent, 'after restart');
+      assert.equal(await chatSessions.clear(new Set([old, recent])), 'deleted');
+      assert.deepEqual(chatSessions.list(), []);
+      assert.equal(chatSessions.get(draft.id), draft);
+      assert.equal((await bot.questions.load(key)).draft, 'not sent yet');
+    });
+    await run(async plugin => {
+      await checkLookup(plugin, old);
+      await checkLookup(plugin, recent);
+    });
+  });
+}
 
 test('a Bot database open failure leaves the parent, answer and sources discoverable after restart', async () => {
   const run = withLookups();

@@ -218,6 +218,7 @@
   "Sources or connection changed. Review them before confirming.": "来源或连接已经改变，请核对后重新确认。",
   "Review again": "重新核对",
   "Look up with Bot": "让 Bot 查找",
+  "Recovered Bot lookup · {time}": "找回的 Bot 查找记录 · {time}",
   "Add a source": "添加来源",
   "Message Bot…": "给 Bot 留言…",
   "Send question": "发送问题",

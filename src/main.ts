@@ -258,6 +258,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   readonly chatSessions: ChatSessions = new ChatSessions({
     ...(OWNER_BUILD ? {
       forget: (id: string) => this.bot?.questions.forget(id),
+      markDeleteRetry: (id: string) => this.bot?.questions.markDeleteRetry(id),
+      missingChats: (known: ReadonlySet<string>) => this.bot?.questions.missingChats(known),
       searchQuestions: (ids: string[]) => this.bot?.questions.searchQuestions(ids)
     } : {}),
     store: () => {
