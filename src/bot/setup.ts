@@ -71,20 +71,20 @@ export function memoryPreview(body: string, relevant: Set<string>) {
 }
 
 export function logFactLines(source: string | ReturnType<typeof markdownBlocks>, includeMemory = false) {
-  const parsed = typeof source === 'string' ? markdownBlocks(source) : source;
+  const parsed = typeof source === 'string' ? markdownBlocks(source, true) : source;
   let include = false;
   const lines: { row: number; text: string }[] = [];
-  for (const [row, { text, kind, container }] of parsed.lines.entries()) {
+  for (const [row, { text, kind, container, hidden }] of parsed.lines.entries()) {
     if (kind === 'blank' || kind === 'code' || kind === 'rule') continue;
     if (kind === 'setext') { include = false; continue; }
     if (kind === 'heading') {
-      const title = container ? '' : text.trim().replace(/^##[ \t]+/u, '');
+      const title = container || hidden ? '' : text.trim().replace(/^##[ \t]+/u, '');
       include = /^(今天发生的事|What happened today|Today's events)$/i.test(title)
         || includeMemory && /^(记下的|Recorded)$/i.test(title);
       if (include && includeMemory) lines.push({ row, text });
       continue;
     }
-    if (!include) continue;
+    if (!include || hidden) continue;
     if (!includeMemory && /你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) continue;
     lines.push({ row, text });
   }

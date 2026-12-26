@@ -1043,6 +1043,56 @@ test('a real ordered list may start after a blank or interrupt a paragraph at on
   assert.deepEqual((await access.require(log)).rows, [1, 2, 4, 6, 8]);
 });
 
+test('only visible standard log headings can grant access through comments and raw HTML', async () => {
+  for (const includeMemory of [false, true]) {
+    for (const [open, close] of [['<!--', '-->'], ['%%', '%%'], ['<pre>', '</pre>'], ['<DIV class="note">', '</div>'],
+      ['<details open>', '</details>'], ['<script>', '</script>'], ['<span>', '</span>']]) {
+      const f = fixture();
+      Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+      const body = ['## Private notes', '', open, '## What happened today', '## 记下的', '~~~', close,
+        '', 'Confidential details', '## 今天发生的事', '- [ ] Public action', '## Private notes', open,
+        '## 今天发生的事', '- [ ] Confidential action'].join('\r\n');
+      f.files.set(log, body);
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+      const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Confidential details' }));
+      assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /Private|Confidential|记下的/);
+      assert.deepEqual(source.rows, includeMemory ? [9, 10] : [10]);
+      assert.equal(result.dropped, 1);
+      assert.deepEqual(result.steps[1]!.sent[0]!.lines, [11]);
+    }
+  }
+});
+
+test('hidden log facts, tasks and definitions cannot contribute evidence or neighbors', async () => {
+  for (const includeMemory of [false, true]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: includeMemory });
+    f.files.set(log, ['## What happened today', 'See [HiddenAlias][hidden]', '<!-- Confidential -->', '%% Confidential %%',
+      '<div>Confidential</div>', '%%', '- [ ] Confidential action', '[[Work/Details]]', '[hidden]: ../../Work/Agenda.md', '%%',
+      '<div>', '<div>nested</div>', '[[Work/Agenda]]', '</div>', '~~~', '<!--', '~~~', '    %%',
+      '- [ ] Visible action', '## Private notes', '<!--', '## What happened today', '-->', '', 'Confidential details'].join('\n'));
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+    assert.deepEqual(source.rows, includeMemory ? [0, 1, 18] : [1, 18]);
+    assert.deepEqual([...source.links], []);
+    assert.deepEqual(f.reads, includeMemory ? [log, memory] : [log]);
+    const note = includeMemory ? 'N2' : 'N1';
+    const result = await f.run(look({ tool: 'tasks', query: 'Visible action' }), look(read(note), search('', note)),
+      finish({ note, quote: 'Visible action' }, { note, quote: 'Confidential action' }));
+    assert.equal(result.dropped, 1);
+    assert.deepEqual(result.blocks[0]?.evidence, [{ path: log, quote: 'Visible action', line: 19 }]);
+    assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /HiddenAlias|Confidential|Work\/Agenda|Work\/Details/);
+  }
+});
+
+test('comment examples in ordinary notes still mask excluded links', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, '<!-- [[Work/Hidden|HiddenAlias]] -->\n%% [Client](../Private/client.md) %%\n<pre>[[Work/Hidden]]</pre>\nKeep prose');
+  await f.run(finish());
+  assert.match(f.sent[0]!, /Keep prose/);
+  assert.doesNotMatch(f.sent[0]!, /Hidden|Client|Private/);
+});
+
 test('log projection resolves references in the original document without exposing or following hidden sections', async () => {
   const f = fixture();
   f.scope.log = true;
