@@ -1,0 +1,96 @@
+owner sha256 dbf3b026065218d587a73078a1f5769840a6413164baf1f7a42f9e85538b936a
+
+[apply]
+2026-12-26T11:00 {
+PASS apply A
+receipts 2026-12-26
+昨天的笔记理好了
+新建了 1 张卡片，1 条速记都有了去处。
+看看
+撤销
+理好的笔记
+Cards/知识.md
+撤销
+1 条速记的去向
+撤销
+
+[badges]
+busy → open [ '会话', '交办1', '成果1' ] [ '会话', '交办1', '成果1' ] 1 1
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  actual: [ '会话', '交办1', '成果1' ],
+  expected: [ '会话', '交办1', '成果' ],
+
+[brief]
+2026-12-26T11:00 { sent: [ 'brief' ], tasks: [] }
+PASS brief A
+
+[day]
+2026-12-26T11:00 {
+follow-up logged false
+2026-12-26T15:00 {
+2026-12-27T09:00 {
+2026-12-27T09:05 {
+PASS day A
+
+[failure]
+7 days, 7 days + 1 ms, edited receipt protected [ true, false ]
+PASS failure A
+
+[follow]
+2026-12-26T11:00 { sent: [], tasks: [] }
+PASS follow A
+
+[journal]
+2026-12-26T11:00 {
+follow-up logged false
+2026-12-26T15:00 {
+2026-12-27T09:00 {
+2026-12-27T09:05 {
+AssertionError [ERR_ASSERTION]: missing follow-up decision
+  actual: false,
+  expected: true,
+journal ---
+tangrow_bot_log: 2026-12-26
+---
+## 今天发生的事
+- 10:58:32.550 准备简报 · 8f8ee593
+- 10:58:35.791 在你定的里加了一行 · 86d06b1a
+- 10:58:36.205 撤销记忆修改 · cb5d778d
+- 10:58:40.164 交回交办草稿 · af3555fa
+- 10:58:41.734 收进成果草稿 · 76511f89
+- 10:58:42.561 撤销交办 · c0a2cb81
+- 10:58:43.372 撤销交办 · 7c982442
+
+## 记下的
+
+[none]
+2026-12-26T11:00 { sent: [], tasks: [] }
+PASS none A
+
+[peer]
+2026-12-26T11:00 {
+PASS peer A
+2026-12-26T11:00 {
+2026-12-27T09:05 {
+PASS peer B
+
+[pile]
+2026-12-26T11:00 { sent: [ 'cards', 'filing' ], tasks: [] }
+PASS pile A
+
+[prepare]
+2026-12-26T11:00 { sent: [ 'brief', 'draft' ], tasks: [ [ 'returned', 'today' ] ] }
+PASS prepare A
+
+[reject]
+2026-12-26T11:00 {
+PASS reject A
+
+[reopen]
+PASS reopen A
+2026-12-26T11:00 {
+PASS reopen reopened
+
+[tag]
+2026-12-26T11:00 { sent: [ 'draft' ], tasks: [ [ 'returned', 'tag' ] ] }
+PASS tag A
