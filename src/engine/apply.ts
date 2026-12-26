@@ -518,7 +518,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
           if (item.undoMemory?.from !== from) { await skip(); continue; }
         }
         // Edited lines can collide with a surviving duplicate. Only new, unique entries have a stable row anchor.
-        const next = allowed() && (change.original === null || item.after === revisionOf(host, current))
+        const next = allowed() && ((!change.fact && change.original === null) || item.after === from)
           ? memoryContent(current, change, true) : null;
         if (next === null) { await skip(); continue; }
         item.undoMemory = { from, to: revisionOf(host, next)! };

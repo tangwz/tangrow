@@ -515,6 +515,7 @@ async function automatic() {
     return record.state === 'applied' && c?.kind === 'update-bot-memory' && c.fact && c.replacement
       ? [{ id: c.fact.id, day: c.fact.day, raw: c.replacement, section: c.section, line: c.line }] : [];
   });
+  host.memory!.fileVersion = () => 'same-stat';
   host.memory!.sourceStamp = file => files.get(file);
   host.memory!.source = async row => f.engine.split(files.get(row.path)!).body;
   const index = host.index;
@@ -718,4 +719,32 @@ test('repeated preference only offers review; malformed and sensitive candidates
     assert.equal(statement(text), undefined);
     assert.equal(journalValue(text), undefined);
   }
+});
+
+test('copy then remove the original: never correct, retire or undo the surviving handwritten row', async () => {
+  for (const full of [false, true]) {
+    const f = await automatic();
+    f.files.set(path, '## Your rules\n- KEEP\n## About you\n- Handwritten (You said · 2025-01-01)\n' + 'a'.repeat(full ? 925 : 3) + '\n');
+    const first = await f.bot.facts.capture()!('我习惯上午写作');
+    assert.ok(first);
+    const original = f.files.get(path)!;
+    const copy = original.split('\n').find(r => r.includes('我习惯上午写作'))!;
+    const manual = original.replace(copy + '\n', '').replace('## About you\n', '## About you\n' + copy + '\n');
+    f.files.set(path, manual);
+    const fresh = f.restart();
+    assert.equal(await fresh.facts.capture()!(full ? '我习惯下午开会' : '我习惯下午写作'), undefined);
+    assert.equal(await (await fresh.memory.page())!.undo(first.id), false);
+    assert.equal(f.files.get(path), manual);
+  }
+});
+
+test('even a byte-identical recreation loses ownership and later inserts cannot restore it', async () => {
+  const f = await automatic();
+  assert.ok(await f.bot.facts.capture()!('我习惯上午写作'));
+  f.host.memory!.fileVersion = () => 'new-file';
+  const save = f.restart().facts.capture()!;
+  assert.ok(await save('我习惯上午开会'));
+  assert.equal(await save('我习惯下午写作'), undefined);
+  assert.ok(await save('我习惯下午开会'));
+  assert.match(f.files.get(path)!, /我习惯上午写作/);
 });

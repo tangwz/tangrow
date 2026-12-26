@@ -1,3 +1,4 @@
+import { revisionOfParts } from '../engine/revision';
 import { statement, fromEntry } from '../engine/memory-fact';
 import { events, type JournalEvent } from '../engine/journal';
 import { memoryContent, sections, template, type MemoryEdit } from '../engine/memory-patch';
@@ -14,7 +15,11 @@ type Answer = { path: string; line: number; original: string };
 type Candidate = NonNullable<ReturnType<typeof statement>>;
 type Source = { day: string; time: string; id: string; event: 'statement' | 'decision' };
 interface Pending { consent: string; quote: string; source: Source }
-interface Ledger { pending: Pending[]; days: Record<string, string[]> }
+interface Ledger {
+  pending: Pending[];
+  days: Record<string, string[]>;
+  proof?: { path: string; version: string; revision: string; positions: { id: string; line: number }[] };
+}
 export interface Owned { section: string; line: number; raw: string; day: string; id: string }
 
 // Repetition can offer a preview. It never authorizes changing a rule.
@@ -45,13 +50,11 @@ function plan(content: string, owned: Owned[], candidate: Candidate, source: Sou
   const raw = '- ' + candidate.quote + (en ? ' (You said · ' + source.day + ')' : '（你说的 · ' + source.day + '）');
   const rows = group?.rows.slice(group.start, group.end) ?? [];
   if (rows.some(line => line.includes(candidate.quote) || fromEntry(line.trimEnd())?.value === candidate.value)) return;
-  // A preceding section may have grown. Only accept one exact match in
-  // the same section, backed by an applied receipt on this device.
-  const eligible = owned.flatMap(o => {
-    if (!group || !fromEntry(o.raw) || o.section !== section || o.day > source.day) return [];
-    const matches = rows.flatMap((r, i) => r.replace(/\r?\n$/u, '') === o.raw ? [i] : []);
-    return matches.length === 1 ? [{ ...o, line: group.start + matches[0]! }] : [];
-  });
+  // Never relocate a receipt by text. Only our own verified insertions
+  // can move an existing position in the local ledger.
+  const eligible = owned.filter(o => group && fromEntry(o.raw) && o.section === section && o.day <= source.day
+    && o.line >= group.start && o.line < group.end && group.rows[o.line]?.trimEnd() === o.raw
+    && rows.filter(r => r.trimEnd() === o.raw).length === 1);
   const topic = (row: string) => fromEntry(row)?.topic;
   const related = rows.filter(r => r.startsWith('- ') && topic(r) === candidate.topic);
   let victim = eligible.find(o => topic(o.raw) === candidate.topic);
@@ -102,9 +105,18 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     if (!port?.owned || !token || !log || !valid()) return;
     const path = port.path();
     const today = host.today();
+    const version = port.fileVersion?.(path);
     const current = await port.read(path, token);
     if (!valid() || path !== port.path()) return;
-    const edit = plan(current ?? template(path), port.owned(token), candidate, source, project);
+    const proof = data.proof;
+    const positions = current && version && proof?.path === path && proof.version === version
+      && proof.revision === revisionOfParts(null, current, current) ? proof.positions : [];
+    const owned = port.owned(token).flatMap(o => {
+      const position = positions.find(p => p.id === o.id);
+      return position ? [{ ...o, line: position.line }] : [];
+    });
+    const content = current ?? template(path);
+    const edit = plan(content, owned, candidate, source, project);
     if (!edit) return;
     const row: JournalEvent = { ...source, grant: log.token, path: port.path(source.day) };
     const expected = '- ' + row.time + ' ' + events[row.event][row.path.includes('/Bot log/') ? 0 : 1] + ' · ' + row.id;
@@ -119,13 +131,25 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     if (!valid()) return;
     const stamp = port.sourceStamp?.(row.path);
     if (!stamp || await port.source?.(row) !== note) return;
-    const active = () => stamp === port.sourceStamp?.(row.path) && valid() && path === port.path() && today === host.today() && read() === token
+    const active = () => version === port.fileVersion?.(path) && stamp === port.sourceStamp?.(row.path) && valid() && path === port.path() && today === host.today() && read() === token
       && log.token === journal()?.token && row.path === port.path(source.day);
     if (!active()) return;
     permit = { edit, valid: active };
     try {
       const id = await port.submit(path, token, edit, current);
       await port.settle?.();
+      if (!valid() || read() !== token) return;
+      const after = port.fileVersion?.(path);
+      const next = memoryContent(content, edit);
+      if (after && next) {
+        const remaining = positions.filter(p => edit.original === null || p.line !== edit.line);
+        if (edit.original === null) {
+          for (const p of remaining) if (p.line >= edit.line) p.line++;
+        }
+        data.proof = { path, version: after, revision: revisionOfParts(null, next, next),
+          positions: [{ id: source.id, line: edit.line }, ...remaining].slice(0, 200) };
+        await save(data);
+      }
       if (valid() && read() === token) return { id, text: candidate.quote, previous: edit.original };
     } finally { permit = undefined; }
   }

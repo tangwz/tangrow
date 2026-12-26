@@ -71,8 +71,7 @@ export function memoryContent(content: string, edit: MemoryEdit, undo = false): 
   const after = undo ? edit.original : edit.replacement;
   if (undo && edit.fact && before !== null) {
     const matches = rows.slice(start, end).flatMap((r, i) => r === before + ending ? [start + i] : []);
-    if (matches.length !== 1) return null;
-    if (line !== matches[0]) return memoryContent(content, { ...edit, line: matches[0]! }, true);
+    if (matches.length !== 1 || line !== matches[0]) return null;
   }
   if (line < start || line > end || (before !== null && (line >= end || rows[line] !== before + ending))) return null;
   if (before === null && !undo && line !== end) return null;

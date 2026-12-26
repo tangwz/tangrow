@@ -166,6 +166,21 @@ try {
   const log = await readFile(join(vault, '99-Tangrow/Bot 日志/2026-12-27.md'), 'utf8');
   assert.match(log, /顶掉 · 示例 · 11 月 · 原来是：示例 · 12 月/);
   console.log('PASS assignment correction');
+  await send('我习惯上午写作');
+  const original = await memory();
+  const row = original.split('\n').find(r => r.includes('我习惯上午写作'));
+  assert.ok(row);
+  const copied = original.replace('## 关于你\n', '## 关于你\n' + row + '\n');
+  const index = copied.lastIndexOf(row);
+  assert.ok(index > copied.indexOf(row));
+  const manual = copied.slice(0, index) + copied.slice(index + row.length + 1);
+  for (const content of [copied, manual]) {
+    await evaluate(`await app.vault.modify(app.vault.getAbstractFileByPath(h.memory.path()), ${JSON.stringify(content)})`);
+    await wait(650);
+  }
+  await send('我习惯下午写作');
+  assert.equal(await memory(), manual);
+  console.log('PASS handwritten copy survived correction');
   const initial = await memory();
   await send('简报只列今天的任务');
   assert.doesNotMatch(await evaluate(`return ${panel}.innerText`), /你提了两次/);
@@ -179,7 +194,7 @@ try {
   assert.equal(await memory(),initial);
   await click('记住');
   await until(async () => (await memory()).includes('简报只列今天的任务'));
-  assert.equal(await evaluate('return sent.length'),8);
+  assert.equal(await evaluate('return sent.length'),10);
   console.log('PASS repeated mention and explicit confirmation');
 } finally {
   ws?.close();

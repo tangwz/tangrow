@@ -621,6 +621,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           },
           log: row => this.engine.appendJournal(row),
           settle,
+          fileVersion: path => {
+            const file = this.app.vault.getAbstractFileByPath(path);
+            if (file instanceof TFile && file.path === path) return JSON.stringify([file.stat.ctime, file.stat.mtime, file.stat.size]);
+          },
           sourceStamp: path => {
             const file = this.app.vault.getAbstractFileByPath(path);
             if (!(file instanceof TFile) || file.path !== path) return;
