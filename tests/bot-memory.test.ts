@@ -447,3 +447,41 @@ test('a pending journal fact survives seven-day undo pruning without retaining t
   await f.runtime.recover();
   assert.equal(f.files.get(log(day))?.split('Added a line').length, 2);
 });
+
+test('recovery after interrupted removal keeps an identical user-authored preference', async () => {
+  const f = await fixture();
+  const id = await (await f.bot.memory.page())!.preview('Preference')!.confirm();
+  const survivor = f.files.get(path)!;
+  f.files.set(path, survivor.replace('## About', '- Preference\r\n## About'));
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    if (Object.values(record.items).some(item => item.undo === 'done')) throw Error('crash');
+    await save(record);
+  };
+  await assert.rejects((await f.bot.memory.page())!.undo(id), /crash/);
+  assert.equal(f.files.get(path), survivor);
+  f.engine.saveRecord = save;
+  f.restart();
+  await f.runtime.recover();
+  assert.equal(f.files.get(path), survivor);
+});
+
+test('both durable queues follow companion-folder migration without replaying a fact', async () => {
+  const f = await fixture();
+  f.state.logFail = true;
+  await f.bot.memory.logs.record('brief');
+  const db = f.host.databases;
+  f.host.databases = () => undefined;
+  await (await f.bot.memory.page())!.preview('Preference')!.confirm();
+  f.host.databases = db;
+  const moved = log(day).replace('Support/', '99-Tangrow/');
+  f.host.memory!.path = date => date ? moved : path;
+  const allow = f.engine.allowMemory!;
+  f.engine.allowMemory = (file, content, grant, journal) => journal ? file === moved && grant === f.bot.access(true) : allow(file, content, grant, journal);
+  for (let i = 0; i < 2; i++) {
+    await f.runtime.recover();
+    await f.bot.memory.logs.flush();
+  }
+  assert.equal(f.files.has(log(day)), false);
+  for (const text of ['Prepared a brief', 'Added a line']) assert.equal(f.files.get(moved)?.split(text).length, 2);
+});

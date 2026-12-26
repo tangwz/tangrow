@@ -5,6 +5,14 @@ import type { JournalEvent } from '../engine/journal';
 const prefix = 'journal/';
 export function journal(host: BotHost, grant: () => string | undefined) {
   let tail = Promise.resolve();
+  // Resolve the companion root at delivery, even for pre-migration engine receipts.
+  // Keep the original localized filename so an existing receipt stays idempotent.
+  function relocate(row: JournalEvent) {
+    const suffix = /\/Bot (?:log|日志)\/\d{4}-\d\d-\d\d\.md$/u;
+    const current = host.memory?.path(row.day);
+    const name = row.path.match(suffix)?.[0];
+    return name && current && suffix.test(current) ? { ...row, path: current.replace(suffix, name) } : row;
+  }
   function flush() {
     const write = async () => {
       const token = grant();
@@ -19,7 +27,7 @@ export function journal(host: BotHost, grant: () => string | undefined) {
         await withStore(host, 'readonly', store => { get = store.get(key); });
         const row = get.result;
         if (!row || row.grant !== token || grant() !== token) continue;
-        try { await host.memory.log(row); }
+        try { await host.memory.log(relocate(row)); }
         catch { continue; }
         await withStore(host, 'readwrite', store => { store.delete(key); });
       }
@@ -40,7 +48,7 @@ export function journal(host: BotHost, grant: () => string | undefined) {
   }
   async function send(row: JournalEvent) {
     await withStore(host, 'readwrite', store => {
-      if (grant() === row.grant) store.put(row, prefix + row.day + '/' + row.time + '/' + row.id);
+      if (grant() === row.grant) store.put(relocate(row), prefix + row.day + '/' + row.time + '/' + row.id);
     }, 'strict');
     await flush();
   }
@@ -57,7 +65,7 @@ export function journal(host: BotHost, grant: () => string | undefined) {
       stage(store: IDBObjectStore, event: JournalEvent['event']) {
         if (grant() !== token) return;
         const row = make(event);
-        if (row?.grant === token) store.put(row, prefix + row.day + '/' + row.time + '/' + row.id);
+        if (row?.grant === token) store.put(relocate(row), prefix + row.day + '/' + row.time + '/' + row.id);
       }
     });
   }
