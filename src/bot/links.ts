@@ -63,21 +63,32 @@ export class VaultLinks {
       const newline = body.indexOf('\n', range.after);
       refs.push({ start: match.index, end: newline < 0 ? body.length : newline, target });
     }
-    for (const match of body.matchAll(/!?\[\[([^\]\n]+)\]\]|!?\[((?:\\.|[^\]\\\n])*)\](\(|\[([^\]\n]*)\])?/gu)) {
-      const start = match.index;
-      let end = start + match[0].length;
+    const openings: number[] = [];
+    for (let i = 0; i < body.length; i++) {
+      if (body[i] === '\n') { openings.length = 0; continue; }
+      if (body[i] === '\\' && (body[i + 1] === '\\' || body[i + 1] === ']' && body[i + 2] !== ']'
+        || body[i + 1] === '[' && body[i + 2] !== '[')) { i++; continue; }
+      if (body[i] === '[') { openings.push(i); continue; }
+      if (body[i] !== ']' || !openings.length) continue;
+      let start = openings.pop()!;
       let target;
-      if (match[1]) {
-        target = this.target(from, match[1].split(/\\?\|/u, 1)[0]!, true);
-      } else if (match[3] === '(') {
-        const range = destinationAt(body, end);
+      let end = i + 1;
+      if (openings.at(-1) === start - 1 && body[end] === ']') {
+        target = this.target(from, body.slice(start + 1, i).split(/\\?\|/u, 1)[0]!, true);
+        start--;
+        end++;
+      } else if (body[end] === '(') {
+        const range = destinationAt(body, end + 1);
         if (!range) continue;
         target = this.target(from, body.slice(range.start, range.end), false);
         const close = body.indexOf(')', range.after);
         end = close < 0 ? range.after : close + 1;
-      } else {
-        target = definitions.get((match[4] || match[2] || '').toLowerCase());
+      } else if (definitions.size) {
+        const label = /^\[([^\[\]\n]*)\]/u.exec(body.slice(end));
+        target = definitions.get((label?.[1] || body.slice(start + 1, i)).toLowerCase());
+        if (label) end += label[0].length;
       }
+      if (body[start - 1] === '!') start--;
       if (target !== undefined) refs.push({ start, end, target });
     }
     return refs.sort((a, b) => a.start - b.start || b.end - a.end);

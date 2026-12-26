@@ -151,8 +151,8 @@ export class ReadTools {
     if (!path) return;
     for (const part of this.segments.get(path)!) {
       if (!part.text || !locateQuote(part.text, quote)) continue;
-      if (part.how !== 'tasks') return { path, quote };
-      if (part.original && locateQuote(part.original, quote)) return { path, quote, line: part.lines![0]! };
+      if (part.original !== undefined && !locateQuote(part.original, quote)) continue;
+      return part.how === 'tasks' ? { path, quote, line: part.lines![0]! } : { path, quote };
     }
   }
 
@@ -177,6 +177,7 @@ export class ReadTools {
         if (text) {
           this.access.track(source);
           const part = this.fragment(source.path, 'part', text);
+          part.original = source.original;
           results.push(result('memory', part.id + ' | ' + titleOf(source.path) + '\n' + text, [part]));
         }
       }
@@ -206,6 +207,7 @@ export class ReadTools {
     this.seen.add(key);
     const text = body.slice(start, end);
     const part = this.fragment(path, text ? 'part' : 'title', text);
+    if (source.filtered) part.original = source.original;
     if (text && !source.filtered && !start && end === body.length) part.how = 'full';
     if (text) Object.assign(part, { from: start, to: end, length: source.filtered ? undefined : body.length });
     const more = end < body.length ? '\n(Continues: read with from=' + end + '.)' : '';

@@ -282,6 +282,42 @@ test('redact explicit targets and labels in bodies, tasks and memory without cha
   assert.doesNotMatch(f.sent.at(-1)!, /secret|masked|Details|Archive|Hidden/);
 });
 
+test('nested fields, tasks and embeds check inner and outer link destinations independently', async () => {
+  const f = fixture();
+  f.files.set('Private/Client.md', 'private');
+  f.files.set(agenda, [
+    'Before [project:: [[Private/Client|Confidential client]]] after',
+    '- [ ] Call [field:: ![[Hidden|secret]]] today',
+    'Keep [outer [[Hidden|secret]]](./Details.md) here',
+    'Call [outer [[Details]]](../Private/Client.md) today',
+    'Then [field:: ![secret](../Private/Client.md)] done',
+    'Escaped [secret\\] label](./Hidden.md) and [[Details]](../Private/Client.md) done',
+    '[nested [allowed](./Details.md)][denied] still here',
+    '[denied]: ../Private/Client.md'
+  ].join('\n'));
+  await f.run(look({ tool: 'tasks' }), look(read('N1')), finish());
+  for (const text of f.sent.slice(1)) {
+    assert.doesNotMatch(text, /Hidden|secret|Private|Client|Confidential|denied/);
+    assert.ok(text.includes('- [ ] Call [field:: […]] today'));
+  }
+  for (const kept of ['Before [project:: […]] after', 'Keep [outer […]](./Details.md) here',
+    'Call […] today', 'Then [field:: […]] done', 'Escaped […] and […] done', '[…] still here']) assert.ok(f.sent[2]!.includes(kept));
+});
+
+test('a quote must occur both in the sent text and in the original note or memory', async () => {
+  for (const path of [agenda, memory]) {
+    const f = fixture();
+    f.files.set(path, '## Your rules\nCall [[Work/Hidden]] today');
+    if (path === memory) f.scope.memory = true;
+    else f.scope.selected = [path];
+    const outcome = await f.run(finish(...['Call […] today', 'Call [[Work/Hidden]] today', 'today']
+      .map(quote => ({ note: 'N1', quote }))));
+    assert.ok(f.sent[0]!.includes('Call […] today'));
+    assert.deepEqual(outcome.blocks[0]!.evidence, [{ path, quote: 'today' }]);
+    assert.equal(outcome.dropped, 2);
+  }
+});
+
 test('a linked title with revoked access cannot be replayed via its parent note', async () => {
   const f = fixture();
   const result = await f.run(look(search('Agenda')), look(read('N1')), () => {
