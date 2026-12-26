@@ -74,9 +74,9 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         }
         note(parent, replyLabel(reply));
       }
-      if (plan.priorRequired && plan.priorPaths.length) {
+      if (plan.requiredPaths.length) {
         note(parent, t('Check access again for these sources before starting.'));
-        for (const path of plan.priorPaths) note(parent, path);
+        for (const path of plan.requiredPaths) note(parent, path);
       }
       note(parent, connection.label + ' · ' + t('Up to 12 steps'));
       if (bot.grants?.memory) note(parent, t('Approved memory'));

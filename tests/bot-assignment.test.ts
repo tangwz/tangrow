@@ -1738,3 +1738,34 @@ test('one plain question, at most two distinct model choices and no inferred use
   assert.deepEqual(clarification('A? B?', ['Bad'], false).options, ['提纲', '要点']);
   assert.deepEqual(clarification('Which?', ['[[private]]', 'A', 'A', 'You choose', 'B\nC', 'C', 'D'], true).options, ['A', 'C']);
 });
+test('question-only revision retains the previous draft locally, with separate provenance and opt-in after reload', async () => {
+  for (const action of ['omit', 'resend', 'stale']) {
+    const { bot, host, delegate, row, files } = await fixture();
+    const draft = (await (await delegate.preview('outline', row)).decide('once', ['Work'])).draft!;
+    const generate = host.request!;
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      return { usage: { input: 1, output: 2 }, json: { action: 'finish', complete: false, blocks: [],
+        missing: 'Which example?', options: ['A', 'B'] } };
+    };
+    await (await delegate.preview('revise', undefined, draft)).decide('once', ['Extra']);
+    bot.stop();
+    const service = createBot(host)!.delegate;
+    await service.restore();
+    const item = service.list[0]!;
+    const plan = await service.preview(item.goal, undefined, item, undefined, { source: 'option', text: 'A' });
+    assert.equal(plan.priorText, 'Draft');
+    const sent: string[] = [];
+    host.request = (...args) => { sent.push(args[1].messages[0]!.content); return generate(...args); };
+    files.set('Work/Topic.md', action === 'resend' ? 'Background' : 'changed');
+    const start = () => plan.decide('once', action === 'omit' ? ['Extra'] : ['Work', 'Extra'], action !== 'omit');
+    if (action === 'stale') {
+      await assert.rejects(start());
+      assert.deepEqual(sent, []);
+    } else {
+      await start();
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.includes('Previous draft for revision'), action === 'resend');
+    }
+  }
+});

@@ -298,10 +298,12 @@ export class Delegate extends EventTarget {
     const generated = resume?.relaySource
       ? this.list.find(d => d.id === resume.relaySource && d.state === 'filed') ?? fail()
       : parent && step?.owner === 'bot' && !step.edited ? parent : undefined;
-    const paths = (draft?: Draft) => draft?.outcome
+    const paths = (draft?: Draft['previous']) => draft?.outcome
       ? [...new Set([...draft.outcome.read, ...draft.outcome.listed].map(part => part.path))] : [];
-    const priorText = resume?.outcome?.blocks.map(block => block.text).join('\n\n');
-    const priorPaths = [...new Set([...paths(resume), ...paths(generated)])];
+    const revision = resume?.previous ?? resume;
+    const priorText = revision?.outcome?.blocks.map(block => block.text).join('\n\n');
+    const priorPaths = paths(revision);
+    const requiredPaths = [...new Set([...paths(question ? resume : undefined), ...paths(generated)])];
     let used = false;
     const valid = () => {
       try {
@@ -329,7 +331,8 @@ export class Delegate extends EventTarget {
         memoryProject: grants.memory && project && selectedFolders.some(f => project.path === f || project.path.startsWith(f + '/'))
           ? project.path : undefined };
       const withDraft = includeDraft && priorText && mode !== 'lookup';
-      const sources = [generated, withDraft || question ? resume : undefined].filter((d): d is Draft => !!d);
+      const sources = [...new Set([generated, withDraft ? revision : undefined, question ? resume : undefined])]
+        .filter((d): d is NonNullable<Draft['previous']> => !!d);
       const history = sources.length ? new LookupAccess(host, () => valid() ? scope : null, signal) : undefined;
       if (history) for (const provenance of sources) {
         if (!same(provenance.recipient, [connection.id, connection.model, connection.recipient])) fail();
@@ -340,9 +343,10 @@ export class Delegate extends EventTarget {
           const expected = provenance.revisions?.[path];
           if (!fingerprint || !expected) fail();
           if (fingerprint !== expected) {
-            const { patch: prior, filedLine, relay } = provenance;
-            if (provenance !== generated || path !== prior.path || !filedLine || filedLine !== relay?.row.original
-              || await history.beforeEdit(path, prior.line, prior.after, scheduledDraft(host, provenance, relay.row.original).original) !== expected) fail();
+            const origin = generated && provenance === generated ? generated : fail();
+            const { patch: prior, filedLine, relay } = origin;
+            if (path !== prior.path || !filedLine || filedLine !== relay?.row.original
+              || await history.beforeEdit(path, prior.line, prior.after, scheduledDraft(host, origin, relay.row.original).original) !== expected) fail();
           }
         }
       }
@@ -370,7 +374,7 @@ export class Delegate extends EventTarget {
         relaySource: generated?.id,
         resultId: resume?.collecting ? crypto.randomUUID() : resume?.resultId,
         preparation: auto?.preparation ?? (resume?.preparation && { ...resume.preparation, missing: false }),
-        state: 'working', reply, starting: !resume && !auto, goal: instructionText, outcome: resume?.outcome, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + instructionText, ...(resume?.changes ?? [])] };
+        state: 'working', reply, previous: resume?.previous, starting: !resume && !auto, goal: instructionText, outcome: resume?.outcome, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + instructionText, ...(resume?.changes ?? [])] };
       const update = (event?: 'returned') => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))], log, event, [], auto && valid);
       if (!lookup) {
         const prior = this.items;
@@ -467,6 +471,10 @@ export class Delegate extends EventTarget {
           outcome.read.push(...previous.read);
           outcome.listed.push(...previous.listed);
         }
+        if (outcome.question && !outcome.blocks.length && revision?.outcome?.blocks.length) {
+          const { outcome, recipient, revisions } = revision;
+          item.previous = { outcome, recipient, revisions };
+        } else item.previous = undefined;
         item.outcome = outcome;
         item.recipient = [connection.id, connection.model, connection.recipient];
         item.revisions = Object.fromEntries([...outcome.read, ...outcome.listed].map(part => [part.path, tools?.fingerprint(part.path) ?? access.fingerprint(part.path) ?? history?.fingerprint(part.path)]));
@@ -478,7 +486,7 @@ export class Delegate extends EventTarget {
       await update(item.state === 'returned' ? 'returned' : undefined);
       return { draft: item };
     }, !!auto);
-    return { ...structuredClone({ step, priorRequired: !!generated || !!question, patch, connection, folders, allowed, priorText, priorPaths, suggestions }), decide };
+    return { ...structuredClone({ step, requiredPaths, patch, connection, folders, allowed, priorText, priorPaths, suggestions }), decide };
   }
   needsReview(item: Draft) {
     return item.state === 'returned' && !item.kept && !item.collecting && !item.undoing
