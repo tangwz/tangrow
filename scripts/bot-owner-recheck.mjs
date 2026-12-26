@@ -417,6 +417,11 @@ async function run(peer = false, reopen = false, release = false, seeded = false
         const text=await evaluate("return document.querySelector('.tangrow-bot-view').innerText");
         console.log('Monday brief',text);
         assert.match(text,/上次.*0?1-0?2/,'missing latest prior log date');
+        const original = await markdown();
+        await click('上次的日志 · 01-02');
+        await until(()=>evaluate("return app.workspace.getLeavesOfType('markdown').some(l=>l.view.file?.path==='99-Tangrow/Bot 日志/2027-01-02.md')"));
+        assert.deepEqual(await markdown(),original);
+        console.log('opened 2027-01-02 unchanged');
       }
     } else if(['switch','single','cardConflict'].includes(mode)){
       await wake('2026-12-26T11:00',true);
@@ -548,15 +553,26 @@ async function run(peer = false, reopen = false, release = false, seeded = false
         const returned=(await snapshot()).text;
         console.log('main after returning',returned);
         if(process.argv[3]==='strict')assert.ok(await evaluate("return [...document.querySelectorAll('.tangrow-bot-view button')].some(b=>b.innerText==='撤销' && !b.disabled)"),'missing main thread undo after split');
-        await evaluate('await p.openTasks()');
-        await wait(750);
-        await evaluate(`[...document.querySelectorAll('button')].find(b=>b.innerText.trim().startsWith('接下来'))?.click()`);
-        await wait(500);
-        await evaluate(`[...document.querySelectorAll('.tangrow-tasks-text')].find(b=>b.innerText.includes('制定报告'))?.click()`);
-        await wait(500);
+        if(process.argv[3]!=='strict'){
+          await evaluate('await p.openTasks()');
+          await wait(750);
+          await evaluate(`[...document.querySelectorAll('button')].find(b=>b.innerText.trim().startsWith('接下来'))?.click()`);
+          await wait(500);
+          await evaluate(`[...document.querySelectorAll('.tangrow-tasks-text')].find(b=>b.innerText.includes('制定报告'))?.click()`);
+          await wait(500);
+        }
       }
-
-      if(process.argv[3]==='conflict'){
+      if(mode==='breakdown' && process.argv[3]==='strict'){
+        const count=await evaluate(`const buttons=[...document.querySelectorAll('.tangrow-bot-view button')].filter(b=>b.innerText==='撤销');
+          if(buttons.length===1){buttons[0].click();buttons[0].click();}return buttons.length`);
+        assert.equal(count,1);
+        await until(async()=> (await markdown())[path]==='');
+        await wait(600);
+        assert.equal((await markdown())['Work/Launch.md'],start['Work/Launch.md']);
+        assert.equal(await evaluate('return p.bot.splits.receipts().length'),0);
+        assert.doesNotMatch((await snapshot()).text,/已将 2 条子任务/);
+        console.log('one main receipt, double click restored once, parent unchanged');
+      } else if(process.argv[3]==='conflict'){
         await evaluate(`const file=app.vault.getAbstractFileByPath('${path}');
           await app.vault.process(file,text=>text.replace(/${project?'tangrow_status: done':split?'选择参数|收集材料':mode==='batch'?'一页报告|汇总图片':relay?'给老周打电话':mode==='clearDue'?'提交票据':'列出提纲'}/g,'USER_EDIT'));`);
         const changed=(await markdown())[path];
@@ -575,11 +591,13 @@ async function run(peer = false, reopen = false, release = false, seeded = false
       await rule();
       await click('记住');
       const path='99-Tangrow/Bot 记忆.md';
+      await until(async()=> (await snapshot()).text.includes('记忆已更新'));
       const original=(await markdown())[path];
       assert.match(original,/RULE_42/);
       for(const edit of [true,false]) {
         const start=await markdown();
         const preview=async()=>{
+          await until(()=>evaluate(`return !!document.querySelector('.tangrow-bot-view input[aria-label="编辑记忆条目"]')`));
           await evaluate(`const e=document.querySelector('.tangrow-bot-view input[aria-label="编辑记忆条目"]');
             e.closest('details').open=true;
             if (${edit}) {e.value=e.value.replace('RULE_42','RULE_43'); e.dispatchEvent(new Event('input',{bubbles:true}));}`);
@@ -590,6 +608,7 @@ async function run(peer = false, reopen = false, release = false, seeded = false
         assert.deepEqual(await markdown(),start);
         await preview();
         await click(edit?'确认修改':'确认删除');
+        await until(async()=> (await snapshot()).text.includes('记忆已更新') && !(await markdown())[path]?.includes('RULE_42'));
         await boundary();
         const changed=(await markdown())[path];
         assert.doesNotMatch(changed,/RULE_42/);
@@ -601,6 +620,7 @@ async function run(peer = false, reopen = false, release = false, seeded = false
           break;
         }
         await click('撤销最近一次记忆改动');
+        await until(async()=> (await snapshot()).text.includes('记忆改动已撤销'));
         assert.equal((await markdown())[path],original);
       }
     } else if(mode==='append'||mode==='tagWrite'){
@@ -834,7 +854,7 @@ async function run(peer = false, reopen = false, release = false, seeded = false
       assert.deepEqual(await markdown(), tagged);
       await click('收进笔记库…');
       await click('收进笔记库');
-      assert.ok((await snapshot()).text.includes('核对撤销内容'));
+      await until(async()=> (await snapshot()).text.includes('核对撤销内容'));
       await click('核对撤销内容');
       await click('撤销收进');
       assert.equal((await markdown())['Work/Launch.md'],tagged['Work/Launch.md']);

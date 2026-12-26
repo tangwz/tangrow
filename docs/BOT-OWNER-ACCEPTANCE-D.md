@@ -1,5 +1,6 @@
 # D 线独立验收记录
 
+> [#197 修复后的 48 项复验及实际点击](BOT-RECEIPT-FOOTER-D.md)。
 > [#189 最新受测快照上的宿主补测、两个复现和回切风险](BOT-HOST-BOUNDARIES-D.md)。
 
 > [#196 修复复验与新增按钮矩阵](BOT-OWNER-RECHECK-D.md)。下文保留修复前基线。
