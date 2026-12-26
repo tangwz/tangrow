@@ -502,6 +502,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const isolated = typeof __TANGROW_SYNTHETIC_VAULT__ === 'string' && !!__TANGROW_SYNTHETIC_VAULT__
         && (this.app.vault.adapter as { getBasePath?(): string }).getBasePath?.() === __TANGROW_SYNTHETIC_VAULT__;
       botHost = {
+        taskItems: () => this.taskViewData().items,
         automatic: isolated && Platform.isDesktopApp ? {
           now: () => new Date(),
           desktop: () => this.alive && Platform.isDesktopApp && botIndexReady(),
@@ -760,6 +761,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
       this.scanExternalProposals(file.path);
       this.chatSessions.renamed(oldPath, file.path);
+      ownerBot: this.bot?.followUps?.renamed(oldPath, file.path);
       void this.engine.renamed(oldPath, file.path).catch((error: unknown) => { if (this.alive) new Notice(this.error(error)); });
       refresh();
     }));
@@ -1257,6 +1259,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private notify(): void {
     if (!this.alive) return;
     this.refreshAgentContract();
+    ownerBot: this.bot?.followUps?.observeScope(this.settings);
     this.cachedSnapshot = null;
     this.applyWidths();
     // One view failing to refresh must not leave the others showing stale state.
@@ -2599,7 +2602,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return { path: file.path, name: file.basename, folder: file.parent?.path ?? '', modified: file.stat.mtime, kind: String(frontmatter?.tangrow_kind ?? ''), status: String(frontmatter?.tangrow_status ?? '') };
   }
   private invalidateNoteData(path?: string): void {
-    ownerBot: this.bot?.questions.invalidate(path);
+    ownerBot: {
+      this.bot?.questions.invalidate(path);
+      this.bot?.followUps?.invalidate();
+    }
     this.wiki.invalidate(path);
     this.reportSource.invalidate(path);
     this.cachedSnapshot = null;
@@ -2650,6 +2656,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       clearTimeout(this.taskLabelRefresh);
       this.taskLabelRefresh = undefined;
       this.notify();
+      ownerBot: this.bot?.followUps?.labelsReady();
     }
   }
   private indexedTaskText(file: TFile, line: number): string | undefined {
@@ -4075,6 +4082,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       };
       if (JSON.stringify(next) === JSON.stringify(previous)) return;
       this.settings = next;
+      ownerBot: if (patch.aiExcludedFolders !== undefined) this.bot?.followUps?.invalidate();
       try { await this.persist(); }
       catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
       this.notify();

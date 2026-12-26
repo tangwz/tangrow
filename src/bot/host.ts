@@ -80,6 +80,9 @@ export interface ViewHost {
 
 export interface BotHost {
   ui?: ViewHost;
+  taskItems?(): readonly import('../task-lists').TaskItem[];
+  /** Step 6 will provide the interactive preview. No automatic delegation. */
+  splitPreview?(row: { path: string; line: number; original: string }): Promise<void>;
   automatic?: {
     now(): Date;
     desktop(): boolean;

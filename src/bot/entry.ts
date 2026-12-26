@@ -1,3 +1,4 @@
+import { FollowUps } from './follow-up';
 import { Briefs } from './briefs';
 import { Questions } from './questions';
 import { registerTab } from './view';
@@ -21,6 +22,7 @@ function controller(host: BotHost) {
   let stopped = false;
 
   const briefs = new Briefs(host, () => stopped || removal ? undefined : saved?.briefConsent);
+  const followUps = new FollowUps(host, briefs);
   const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
     if (!saved || stopped || removal) throw new Error('Access changed');
     saved = save(host, connection, { ...saved, folders }, false, change);
@@ -40,7 +42,7 @@ function controller(host: BotHost) {
   }
 
   return {
-    questions, briefs,
+    questions, briefs, followUps,
     start() { if (!stopped) briefs.start(); },
     get established() { return saved !== null; },
     get removal() { return removal; },
@@ -74,7 +76,7 @@ function controller(host: BotHost) {
       return result;
     },
     cancel,
-    async confirm(seen: Review, choice: Grants, automatic = false) {
+    async confirm(seen: Review, choice: Grants, automatic = false, follow = false) {
       if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
       const grants = { ...choice, folders: [...choice.folders] };
       const selected = seen.connections.find(c => c.id === grants.connection);
@@ -82,7 +84,7 @@ function controller(host: BotHost) {
       const connection = { ...selected };
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
-      saved = save(host, connection, grants, true, undefined, automatic);
+      saved = save(host, connection, grants, true, undefined, automatic, follow);
       briefs.invalidate();
       questions.reset();
       cancel();

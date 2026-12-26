@@ -1,3 +1,4 @@
+import { followCard } from './follow-up';
 import type { Bot } from '../entry';
 import { button, note } from './controls';
 import type { Translate } from './labels';
@@ -36,7 +37,11 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const busy = briefs.busy;
     const pending = bot.preview().loading;
     const page = pending ? undefined : briefs.page(expanded);
-    const state = JSON.stringify([approved, connected, active, busy, pending, loading, failed, page, expanded]);
+    const highlights = bot.followUps.highlights;
+    const inBrief = new Set(page?.keys);
+    const activeKeys = new Map(highlights.map(row => [JSON.stringify([row.path, row.line]), row]));
+    const extra = highlights.filter(row => !inBrief.has(JSON.stringify([row.path, row.line])));
+    const state = JSON.stringify([highlights, approved, connected, active, busy, pending, loading, failed, page, expanded]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -61,6 +66,14 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         for (const task of rows) {
           card.createEl('p', { text: task.raw });
           if (task.overdue) note(card, t('Overdue'));
+          const match = activeKeys.get(task.key);
+          if (match?.raw === task.raw) {
+            const details = card.createEl('details');
+            details.createEl('summary', { text: t('Follow-up') });
+            details.addEventListener('toggle', () => {
+              if (details.open && details.childElementCount === 1) followCard(details, bot.followUps, match, t);
+            });
+          }
           if (task.planToday) note(card, t('Suggested for today'));
         }
       }
@@ -88,7 +101,20 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         });
         toggle.setAttribute('aria-expanded', String(expanded));
       }
-    } else if (!busy) note(parent, t('No results yet.'));
+    } else if (!busy && !highlights.length) note(parent, t('No results yet.'));
+    if (extra.length) {
+      const list = parent.createEl('details');
+      list.createEl('summary', { text: t('Local follow-ups · {count}', { count: extra.length }) });
+      let shown = 0;
+      const more = button(list, t('Show more follow-ups'), () => append());
+      function append() {
+        for (const item of extra.slice(shown, shown + 5)) followCard(list, bot.followUps, item, t);
+        shown += 5;
+        list.appendChild(more);
+        more.hidden = shown >= extra.length;
+      }
+      list.addEventListener('toggle', () => { if (list.open && !shown) append(); });
+    }
     if (failed) note(parent, t('Could not prepare the brief. Check access and local storage.')).setAttribute('role', 'alert');
     if (!active) {
       note(parent, t('Briefs are paused. Resume in Bot settings.'));
