@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { IDBFactory } from 'fake-indexeddb';
+import { createBot } from '../src/bot/entry';
+import type { BotHost } from '../src/bot/host';
+
+function fixture(vault = 'one', databases = new IDBFactory()) {
+  const local = new Map<string, unknown>();
+  const reads: string[] = [];
+  const effects: string[] = [];
+  const files = new Map([
+    ['Projects/Atlas.md', '- [ ] Atlas 📅 2026-12-25 #bot'],
+    ['Projects/Notes/Plan.md', 'Never read the body'],
+    ['Private/Private.md', 'Private'],
+    ['Archive/Old.md', 'Archive'],
+    ['Projects/Hidden.md', 'Hidden'],
+    ['Helper/Bot 记忆.md', '## 你定的\n- My rule\n## 关于你\n- A fact\n## 项目 · Atlas\n- A detail\n## 项目 · Other\n- Unrelated detail'],
+    ['Helper/Bot 日志/2026-12-20.md', '## 今天发生的事\n- Older'],
+    ['Helper/Bot 日志/2026-12-25.md', '## 今天发生的事\n' + Array.from({ length: 64 }, (_, i) => '- fact ' + i).join('\n') + '\n## 记下的\n- not an event'],
+    ['Helper/Bot 日志/2026-12-26.md', '## 今天发生的事\n- From today']
+  ]);
+  const connection = { id: 'custom', model: 'local', label: 'My service', recipient: 'first', isDefault: true };
+  const connections = [connection];
+  const tasks = [
+    { path: 'Projects/Atlas.md', line: 0, text: 'Atlas 📅 2026-12-25 #bot', done: false },
+    { path: 'Projects/Notes/Plan.md', line: 0, text: 'Plan ⏳ 2026-12-27', done: false },
+    { path: 'Projects/Hidden.md', line: 0, text: 'Hidden 📅 2026-12-26', done: false },
+    { path: 'Private/Private.md', line: 0, text: 'Private ⏳ 2026-12-26', done: false }
+  ];
+  const excluded = ['Private'];
+  const host: BotHost = {
+    loadLocal: key => structuredClone(local.get(key)),
+    saveLocal: (key, value) => { effects.push('local'); if (value === null) local.delete(key); else local.set(key, structuredClone(value)); },
+    vaultId: () => vault,
+    databases: () => { effects.push('database'); return databases; },
+    connections: () => connections,
+    today: () => '2026-12-26',
+    index: () => ({
+      tasks, ready: true, laterTag: 'later',
+      notes: [...files.keys()].map(path => ({ path, modified: 1798156800000, fields: path.endsWith('/Hidden.md') ? { tangrow_ai: false } : {} })),
+      exclusions: { supportFolder: 'Helper', archiveFolder: 'Archive', aiExcludedFolders: excluded },
+      projects: [{ name: 'Atlas', path: 'Projects/Atlas.md', notePath: 'Projects/Atlas.md', status: 'open',
+        tasks: [tasks[0]!, tasks[2]!], notes: [{ path: 'Projects/Atlas.md' }] }],
+      original: task => files.get(task.path)?.startsWith('- [') ? files.get(task.path) : undefined
+    }),
+    read: async path => { reads.push(path); return { body: files.get(path)!, fields: null }; }
+  };
+  return { bot: createBot(host)!, host, files, local, reads, effects, connections, tasks, excluded };
+}
+
+const choice = { connection: 'custom', folders: [], memory: false, log: true };
+
+test('only a user opening setup reads the current task index and cancellation has no side effects', async () => {
+  const { bot, host, effects, reads, tasks, files } = fixture();
+  const before = [...files];
+  assert.equal(bot.established, false);
+  const index = host.index;
+  host.index = () => ({ ...index(), ready: false });
+  assert.equal(bot.preview().loading, true);
+  host.index = index;
+  const today = bot.preview();
+  assert.deepEqual(today.tasks.map(t => [t.raw, t.due, t.overdue]), [['- [ ] Atlas 📅 2026-12-25 #bot', '2026-12-25', true]]);
+  assert.deepEqual(reads, []);
+  const review = await bot.review();
+  assert.deepEqual(review.tasks.map(t => t.title), ['Atlas', 'Plan']);
+  assert.deepEqual(review.projects.map(p => [p.name, p.open]), [['Atlas', 1]]);
+  assert.deepEqual(review.folders.map(f => [f.path, f.count]), [['Projects', 2], ['Projects/Notes', 1]]);
+  assert.match(review.memory.join(' '), /My rule.*A fact.*A detail/);
+  assert.doesNotMatch(review.memory.join(' '), /Unrelated detail/);
+  assert.equal(review.log.length, 60);
+  assert.equal(review.log.at(-1), '- fact 63');
+  assert.deepEqual(reads.sort(), ['Helper/Bot 日志/2026-12-25.md', 'Helper/Bot 记忆.md'].sort());
+  bot.cancel();
+  assert.equal(await bot.confirm(review, choice), false);
+  tasks.length = 0;
+  assert.deepEqual(bot.preview(), { loading: false, tasks: [] });
+  assert.deepEqual(effects, []);
+  assert.deepEqual([...files], before);
+});
+
+test('missing or unsupported connections, stale recipients and widened folders cannot be confirmed', async () => {
+  const { bot, connections, local } = fixture();
+  const saved = connections.pop()!;
+  const none = await bot.review();
+  assert.deepEqual(none.connections, []);
+  assert.equal(await bot.confirm(none, choice), false);
+  connections.push({ ...saved, id: 'doubao-cli' }, { ...saved, isDefault: false });
+  const review = await bot.review();
+  assert.deepEqual(review.connections.map(c => c.id), ['custom']);
+  assert.equal(review.connections.some(c => c.isDefault), false);
+  connections[1]!.recipient = 'changed';
+  assert.equal(await bot.confirm(review, choice), false);
+  assert.equal(await bot.confirm(await bot.review(), { ...choice, folders: ['Private'] }), false);
+  assert.equal(local.size, 0);
+});
+
+test('zero folders and independent grants persist only in this vault, without caching titles or bodies', async () => {
+  const { bot, host, local, effects, connections } = fixture();
+  assert.equal(await bot.confirm(await bot.review(), choice), true);
+  assert.equal(bot.established, true);
+  assert.deepEqual(effects, ['local']);
+  assert.doesNotMatch(JSON.stringify([...local]), /Atlas|My rule|fact 63/);
+  bot.stop();
+  const restart = createBot(host)!;
+  assert.deepEqual(restart.grants, choice);
+  assert.equal(fixture('two').bot.established, false);
+  const update = { ...choice, folders: ['Projects'], memory: true, log: false };
+  assert.equal(await restart.confirm(await restart.review(), update), true);
+  assert.deepEqual(createBot(host)!.grants, update);
+  connections[0]!.recipient = 'different';
+  assert.equal(restart.authorized(), false);
+  assert.equal(createBot(host)!.authorized(), false);
+});
+
+test('other exclusions still win over Bot-specific exceptions and cancel wins during a slow confirmation', async () => {
+  const { host, bot, excluded, local, reads } = fixture();
+  excluded.push('Helper/Bot 日志');
+  host.read = async path => { reads.push(path); return { body: '## 你定的\n- Private', fields: { tangrow_ai: false } }; };
+  const review = await bot.review();
+  assert.deepEqual(review.memory, []);
+  assert.deepEqual(review.log, []);
+  assert.deepEqual(reads, ['Helper/Bot 记忆.md']);
+  const pending = bot.confirm(review, choice);
+  bot.cancel();
+  assert.equal(await pending, false);
+  assert.equal(local.size, 0);
+});
+
+test('remove clears only this vault’s Bot state, keeps ordinary chats and notes and requires fresh setup', async () => {
+  const databases = new IDBFactory();
+  for (const name of ['tangrow:bot:v1:one', 'tangrow:bot:v1:two', 'tangrow:chat:v1:one']) {
+    await new Promise<void>((resolve, reject) => {
+      const open = databases.open(name);
+      open.onsuccess = () => { open.result.close(); resolve(); };
+      open.onerror = () => reject(open.error);
+    });
+  }
+  const { bot, host, files, local } = fixture('one', databases);
+  const original = [...files];
+  const review = await bot.review();
+  assert.equal(await bot.confirm(review, choice), true);
+  await bot.remove();
+  assert.equal(local.size, 0);
+  assert.deepEqual((await databases.databases()).map(db => db.name).sort(), ['tangrow:bot:v1:two', 'tangrow:chat:v1:one']);
+  assert.deepEqual([...files], original);
+  assert.equal(createBot(host)!.established, false);
+  assert.equal(await bot.confirm(review, choice), false);
+  files.set('Helper/Bot 记忆.md', '## 你定的\n- Fresh');
+  const next = await bot.review();
+  assert.match(next.memory.join(' '), /Fresh/);
+  assert.equal(await bot.confirm(next, { ...choice, memory: true, log: false }), true);
+});
+
+test('manual scope never grants implicit sources and disabling memory also excludes its copies from logs and history', async () => {
+  const { bot, files } = fixture();
+  files.set('Helper/Bot 日志/2026-12-25.md', '## 今天发生的事\n- 08:10 Filed a draft\n- 09:12 「你定的」里加了一行：Old rule\n## 记下的\n- 顶掉 · 关于你：New rule。原来是：Old rule');
+  const review = await bot.review();
+  assert.deepEqual(review.log, ['- 08:10 Filed a draft']);
+  assert.equal(await bot.confirm(review, { ...choice, folders: ['Projects'] }), true);
+  assert.equal(bot.permits({ kind: 'log' }), true);
+  assert.equal(bot.permits({ kind: 'memory' }), false);
+  assert.equal(bot.permits({ kind: 'log', fromMemory: true }), false);
+  assert.equal(bot.permits({ kind: 'log' }, ['Projects/Atlas.md']), false);
+  assert.equal(bot.permits({ kind: 'note', path: 'Projects/Notes/Plan.md' }, ['Projects/Atlas.md']), false);
+  assert.equal(bot.permits({ kind: 'note', path: 'Projects/Atlas.md' }, ['Projects/Atlas.md']), true);
+  assert.equal(bot.permits({ kind: 'note', path: 'Projects/Hidden.md' }), false);
+  assert.equal(bot.permits({ kind: 'note', path: 'Helper/Bot 记忆.md' }, ['Helper/Bot 记忆.md']), false);
+  assert.equal(await bot.confirm(await bot.review(), { ...choice, memory: true }), true);
+  assert.equal(bot.permits({ kind: 'memory' }, ['Projects/Atlas.md']), false);
+  assert.equal(bot.permits({ kind: 'memory' }), true);
+  assert.equal(bot.permits({ kind: 'note', path: 'Projects/Atlas.md' }), false);
+});
+
+test('a corrupt grant or unavailable storage fails closed without affecting the panel', async () => {
+  const { bot, local, host } = fixture();
+  const review = await bot.review();
+  host.saveLocal = () => { throw new Error('storage unavailable'); };
+  await assert.rejects(bot.confirm(review, choice));
+  assert.equal(bot.established, false);
+  local.set('tangrow-bot-v1', { ...choice, version: 1, folders: ['..'], recipient: 'first', model: 'local' });
+  assert.equal(createBot(host)!.established, false);
+  host.loadLocal = () => { throw new Error('storage unavailable'); };
+  assert.equal(createBot(host)!.established, false);
+});

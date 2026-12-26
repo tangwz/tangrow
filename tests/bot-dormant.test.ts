@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
 import { build, type BuildOptions } from 'esbuild';
 import * as obsidian from './obsidian-mock';
 
-const builds: Record<string, BuildOptions> = await import(path.resolve('scripts/plugin-build.mjs'));
+const builds: Record<string, BuildOptions> = await import(new URL('../scripts/plugin-build.mjs', import.meta.url).href);
 
 async function boot(options: BuildOptions) {
   const { outputFiles } = await build({ ...options, write: false });

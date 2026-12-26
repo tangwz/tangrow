@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import path from 'node:path';
 import test from 'node:test';
 import { build, type BuildOptions } from 'esbuild';
 
-const builds: Record<string, BuildOptions> = await import(path.resolve('scripts/plugin-build.mjs'));
+const builds: Record<string, BuildOptions> = await import(new URL('../scripts/plugin-build.mjs', import.meta.url).href);
 for (const target of ['buildOptions', 'devBuildOptions', 'ownerBuildOptions']) {
   test(target + ' includes only the intended Bot entry and text', async () => {
     const { metafile, outputFiles } = await build({ ...builds[target], write: false, metafile: true });
@@ -15,7 +14,8 @@ for (const target of ['buildOptions', 'devBuildOptions', 'ownerBuildOptions']) {
       assert.match(bundle, /tangrow-bot-v1/);
     } else {
       assert.deepEqual(inputs, ['src/bot/absent.ts']);
-      assert.doesNotMatch(bundle, /tangrow-bot-v1|Set up Bot|Open Bot|src\/bot\/(?!absent)/);
+      assert.ok(bundle.includes('src/bot/absent.ts'));
+      assert.doesNotMatch(bundle, /databases: \(\) => globalThis.indexedDB|tangrow-bot-v1|Set up Bot|Open Bot|src\/bot\/(?!absent)/);
     }
   });
 }

@@ -1,0 +1,53 @@
+import type { BotHost, Connection } from './host';
+
+const KEY = 'tangrow-bot-v1';
+
+export interface Grants {
+  connection: string;
+  folders: string[];
+  memory: boolean;
+  log: boolean;
+}
+
+export interface Authorization extends Grants {
+  version: 1;
+  recipient: string;
+  model: string;
+}
+
+export function validFolder(path: unknown): path is string {
+  return typeof path === 'string' && path.split('/').every(part => part && part !== '.' && part !== '..' && !part.includes('\\'));
+}
+
+export function load(host: BotHost): Authorization | null {
+  try {
+    const value = host.loadLocal(KEY) as Partial<Authorization> | null;
+    if (value?.version !== 1 || typeof value.connection !== 'string' || !value.connection
+      || typeof value.recipient !== 'string' || !value.recipient || typeof value.model !== 'string'
+      || !Array.isArray(value.folders) || !value.folders.every(validFolder)
+      || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
+    return value as Authorization;
+  } catch { return null; }
+}
+
+export function save(host: BotHost, connection: Connection, choice: Grants): Authorization {
+  const data: Authorization = {
+    version: 1, connection: connection.id, recipient: connection.recipient, model: connection.model,
+    folders: [...new Set(choice.folders)], memory: choice.memory, log: choice.log
+  };
+  host.saveLocal(KEY, data);
+  return data;
+}
+
+export async function clear(host: BotHost): Promise<void> {
+  const factory = host.databases();
+  if (factory) {
+    await new Promise<void>((resolve, reject) => {
+      const request = factory.deleteDatabase('tangrow:bot:v1:' + host.vaultId());
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error('blocked'));
+    });
+  }
+  host.saveLocal(KEY, null);
+}

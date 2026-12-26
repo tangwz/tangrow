@@ -252,7 +252,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private queuedTaskFiles: TaskLabelRead[] = [];
   private taskReadWorkers = 0;
   private taskLabelRefresh?: ReturnType<typeof setTimeout>;
-  private bot: ReturnType<typeof createBot> = null;
+  private bot: ReturnType<typeof createBot> | null = null;
   private alive = true;
   private dataLoaded = false;
   private onboardingCompleted = false;
@@ -471,7 +471,39 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (event.key === null || /^tangrow:(device|lease|trial):v1$/.test(event.key)) this.access.refresh(false, false);
     });
     this.registerDomEvent(window, 'online', () => this.access.onResume('online'));
-    if (OWNER_BUILD) this.bot = createBot({ loadLocal: key => this.app.loadLocalStorage(key) });
+    let botHost: Parameters<typeof createBot>[0] = null;
+    ownerBot: if (OWNER_BUILD) {
+      botHost = {
+        loadLocal: key => this.app.loadLocalStorage(key),
+        saveLocal: (key, value) => this.app.saveLocalStorage(key, value),
+        vaultId: () => this.vaultFingerprint(),
+        databases: () => globalThis.indexedDB,
+        today: () => dayKey(),
+        connections: () => !this.settings.aiEnabled ? [] : this.connectionList().flatMap(({ id, state, isDefault }) => {
+          if (state !== 'ready' || !(isAgentId(id) || isProviderPresetId(id))) return [];
+          try {
+            const config = this.aiProviderConfig('strong', undefined, id);
+            const route = isAgentConfig(config) ? config.workBuddyRoute ?? id : config.baseUrl;
+            const destination = !isAgentConfig(config) && id === 'custom' ? new URL(config.baseUrl).origin : '';
+            return [{ id, label: [this.serviceLabel(config), destination].filter(Boolean).join(' · '),
+              model: config.model, recipient: flomoFingerprint(route), isDefault: !!isDefault }];
+          } catch { return []; }
+        }),
+        index: () => ({
+          ready: this.externalLinksReady, laterTag: this.settings.laterTag,
+          tasks: this.snapshot().tasks, projects: this.workbenchProjects(), exclusions: this.engineExclusions(),
+          notes: this.app.vault.getMarkdownFiles().map(file => ({
+            path: file.path, modified: file.stat.mtime, fields: this.app.metadataCache.getFileCache(file)?.frontmatter
+          })),
+          original: task => this.taskLabels.get(task.path)?.lines.get(task.line)
+        }),
+        read: async path => {
+          const text = await this.engineHost.read(path);
+          return text === null ? null : this.engineHost.split(text);
+        }
+      };
+    }
+    this.bot = createBot(botHost);
     void this.chatSessions.load();
     this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowSidebar(leaf, this));
     this.registerView(REPORT_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowReport(leaf, this));
@@ -2434,7 +2466,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         const content = await this.app.vault.read(file);
         content.split(/\r?\n/).forEach((line, index) => {
           const label = indexedTaskLabel(line);
-          if (label !== null) lines.set(index, label);
+          if (label !== null) lines.set(index, line);
         });
       } catch { /* Keep the location label when the source cannot be read. */ }
       if (!this.alive) break;
@@ -2455,7 +2487,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   private indexedTaskText(file: TFile, line: number): string | undefined {
     const index = this.taskLabels.get(file.path);
-    return index && this.currentTaskRead(index, file) ? index.lines.get(line) : undefined;
+    const raw = index && this.currentTaskRead(index, file) ? index.lines.get(line) : undefined;
+    return raw === undefined ? undefined : indexedTaskLabel(raw) ?? undefined;
   }
   snapshot(origin?: WorkspaceLeaf): Snapshot {
     const active = this.activeFile(origin);
@@ -3033,7 +3066,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const note = this.app.vault.getAbstractFileByPath(path);
       if (!(note instanceof TFile) || note.extension !== 'md') throw new Error('This note no longer exists.');
       // The indexed label, when known, proves the line is still the task the user saw.
-      const label = expectedLabel ?? this.taskLabels.get(path)?.lines.get(line);
+      const label = expectedLabel ?? indexedTaskLabel(this.taskLabels.get(path)?.lines.get(line) ?? '') ?? undefined;
       await this.app.vault.process(note, (content) => completeTaskLine(content, line, label));
       this.invalidateNoteData(path);
     });

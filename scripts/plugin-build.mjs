@@ -5,7 +5,6 @@ export const root = fileURLToPath(new URL('../', import.meta.url));
 const { version } = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
 const notice = 'GPL-3.0-or-later | Copyright (c) 2026 Terence | See LICENSE and NOTICE';
 
-// Exclude the entire import graph, including translations, even in unminified builds.
 const omitBot = {
   name: 'omit-bot',
   setup(builder) {
@@ -17,6 +16,7 @@ const omitBot = {
 
 export const buildOptions = {
   plugins: [omitBot],
+  dropLabels: ['ownerBot'],
   absWorkingDir: root,
   entryPoints: ['src/main.ts'],
   outfile: 'main.js',
@@ -35,6 +35,7 @@ export const ownerBanner = `/* Tangrow ${version} owner build, no access checks 
 export const ownerBuildOptions = {
   ...buildOptions,
   plugins: [],
+  dropLabels: [],
   define: { __TANGROW_OWNER_BUILD__: 'true', __TANGROW_DEV_TASKS__: 'true' },
   banner: { js: `${ownerBanner} ${notice} */` }
 };
