@@ -1,0 +1,186 @@
+4a7f7aa800d8f723d413c45f8e14ffe7fdaa40ba
+
+append
+PASS append A
+
+apply
+engine boundary apply [ true, false ]
+PASS apply A
+
+badges
+busy → open [ '会话', '交办1', '成果1' ] [ '会话', '交办1', '成果' ] 1 0
+PASS badges A
+
+batch
+engine boundary batch [ true, false ]
+PASS batch A
+
+breakdown
+move 2 [ [ 1, '- [ ] 制定报告 ⏳ 2027-01-02' ] ]
+move 3 [ [ 2, '- [ ] 制定报告 ⏳ 2027-01-03' ] ]
+move 4 [ [ 3, '- [ ] 制定报告 ⏳ 2027-01-04' ] ]
+split boundary [ true, false, false ]
+PASS breakdown A
+
+brief
+PASS brief A
+
+clearDue
+engine boundary clearDue [ true, false ]
+PASS clearDue A
+
+clearPlan
+engine boundary clearPlan [ true, false ]
+PASS clearPlan A
+
+complete
+engine boundary complete [ true, false ]
+PASS complete A
+
+day
+follow-up logged true
+PASS day A
+
+due
+engine boundary due [ true, false ]
+PASS due A
+
+edit
+engine boundary edit [ true, false ]
+engine boundary edit [ true, false ]
+PASS edit A
+
+failure
+7 days, 7 days + 1 ms, edited receipt protected [ true, false ]
+PASS failure A
+
+finish
+engine boundary finish [ true, false ]
+PASS finish A
+
+follow
+PASS follow A
+
+journal
+follow-up logged true
+- 11:12:40.675 准备简报 · 0aa428b1
+- 11:12:41.092 交回交办草稿 · 01f8c24b
+- 11:12:41.402 交回交办草稿 · e19d6358
+- 11:12:41.973 停止跟进一件任务 · 176f60c9
+- 11:12:44.482 在你定的里加了一行 · 017e565c
+- 11:12:44.900 撤销记忆修改 · 911256f9
+- 11:12:45.814 交回交办草稿 · dbe5e529
+- 11:12:49.006 交回交办草稿 · 12e5bf53
+- 11:12:50.541 收进成果草稿 · bc445caf
+- 11:12:51.356 撤销交办 · 92085da2
+- 11:12:52.170 撤销交办 · f5f05124
+PASS journal A
+
+later
+engine boundary later [ true, false ]
+PASS later A
+
+none
+PASS none A
+
+peer
+PASS peer A
+PASS peer B
+
+pile
+PASS pile A
+
+plan
+engine boundary plan [ true, false ]
+PASS plan A
+
+prepare
+PASS prepare A
+
+project
+engine boundary project [ true, false ]
+PASS project A
+
+reject
+PASS reject A
+
+relay
+engine boundary relay [ true, false ]
+PASS relay A
+
+reopen
+PASS reopen A
+PASS reopen reopened
+
+snooze
+PASS snooze A
+
+split
+split boundary [ true, false, false ]
+PASS split A
+
+tag
+PASS tag A
+
+batch conflict
+engine boundary batch [ true, false ]
+protected batch
+PASS batch A
+
+breakdown conflict
+move 2 [ [ 1, '- [ ] 制定报告 ⏳ 2027-01-02' ] ]
+move 3 [ [ 2, '- [ ] 制定报告 ⏳ 2027-01-03' ] ]
+move 4 [ [ 3, '- [ ] 制定报告 ⏳ 2027-01-04' ] ]
+split boundary [ true, false, false ]
+protected breakdown
+PASS breakdown A
+
+clearDue conflict
+engine boundary clearDue [ true, false ]
+protected clearDue
+PASS clearDue A
+
+clearPlan conflict
+engine boundary clearPlan [ true, false ]
+protected clearPlan
+PASS clearPlan A
+
+complete conflict
+engine boundary complete [ true, false ]
+protected complete
+PASS complete A
+
+due conflict
+engine boundary due [ true, false ]
+protected due
+PASS due A
+
+finish conflict
+engine boundary finish [ true, false ]
+protected finish
+PASS finish A
+
+later conflict
+engine boundary later [ true, false ]
+protected later
+PASS later A
+
+plan conflict
+engine boundary plan [ true, false ]
+protected plan
+PASS plan A
+
+project conflict
+engine boundary project [ true, false ]
+protected project
+PASS project A
+
+relay conflict
+engine boundary relay [ true, false ]
+protected relay
+PASS relay A
+
+split conflict
+split boundary [ true, false, false ]
+protected split
+PASS split A
