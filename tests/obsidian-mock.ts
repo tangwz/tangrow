@@ -459,6 +459,8 @@ export class MarkdownView extends FileView {
   }
 }
 export function setIcon(): void {}
+export function addIcon(): void {}
+export function removeIcon(): void {}
 export function normalizePath(path: string): string { return path.replace(/\/+/g, '/').replace(/^\/+|\/+$/g, ''); }
 export const moment = momentLibrary;
 export const tooltipBehavior = { set: (_element: { setAttribute(key: string, value: string): void }, _text: string): void => {} };

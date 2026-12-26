@@ -1,7 +1,8 @@
-import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, addIcon, removeIcon, setIcon, FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
 import { baseDefinitions, setupReadme, managedFileTranslations, matchingGeneratedVersion, upgradedBaseContent } from './bases';
 import { Platform, normalizePath, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
+import { AiPanel } from './ai-panel';
 import { createBot } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
@@ -14,7 +15,7 @@ import { randomBytes } from './license/format';
 import { focusMinutes, pauseSession, remainingMs, resumeSession, startSession } from './focus';
 import { dayKey, inFolder, MODEL_WINDOW_RANGE, previousDayKey, readLaterTag, readModelWindows, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
 import { closeNativeSettings, openActivationSettings, openGlobalSearch, openNativeSettings, revealInFileList, runNativeCommand } from './compat';
-import { TangrowSidebar, VIEW_TYPE } from './sidebar';
+import { TangrowSidebar, VIEW_TYPE, observeStatusBar } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
 import { TangrowTasks, TASKS_VIEW_TYPE } from './task-view';
 import { buildTaskViewData, readTagPreferences, readTaskViewState, readTasksSince, stampedDailyDate } from './task-view-data';
@@ -474,6 +475,19 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     let botHost: Parameters<typeof createBot>[0] = null;
     ownerBot: if (OWNER_BUILD) {
       botHost = {
+        ui: {
+          ItemView, setIcon, observeStatusBar,
+          registerIcon: (id, svg) => { addIcon(id, svg); this.register(() => removeIcon(id)); },
+          registerView: (type, make) => this.registerView(type, make),
+          leaves: type => this.app.workspace.getLeavesOfType(type),
+          createLeaf: type => this.app.workspace.ensureSideLeaf(type, 'right', { active: true, reveal: false }),
+          reveal: leaf => this.app.workspace.revealLeaf(leaf),
+          chat: (view, extras) => new AiPanel(this, view, extras),
+          language: () => this.settings.language,
+          subscribe: listener => this.subscribe(listener),
+          openSettings: () => this.action('settings'),
+          back: () => this.openSidebar({ reveal: true })
+        },
         loadLocal: key => this.app.loadLocalStorage(key),
         saveLocal: (key, value) => this.app.saveLocalStorage(key, value),
         vaultId: () => this.vaultFingerprint(),
@@ -640,6 +654,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
 
   onunload(): void {
+    this.bot?.tab?.dispose();
     this.bot?.stop();
     this.bot = null;
     this.agentShutdown.abort();
@@ -752,7 +767,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!checking) this.openQuickAdd('card');
       return true;
     } });
-    this.registerAccessCommand({ id: 'open-assistant', name: this.t('Open assistant'), callback: () => { void this.openAssistant().catch((error) => new Notice(this.error(error))); } });
+    this.registerAccessCommand({ id: 'open-assistant', name: this.bot?.tab?.command ?? this.t('Open assistant'), callback: () => { void this.openAssistant().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'open-report', name: this.t('Open report'), callback: () => { void this.openReport().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'open-tasks', name: this.t('Open tasks'), callback: () => { void this.openTasks().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'setup-bases', name: this.t('Set up companion Bases'), callback: () => { void this.setup().catch((error) => new Notice(this.error(error))); } });
@@ -910,12 +925,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     closeNativeSettings(this.app);
     this.app.workspace.setActiveLeaf(leaf, { focus: true });
   }
+  assistantEntry() { return this.bot?.tab ?? undefined; }
   async openAssistant(): Promise<void> {
+    if (this.bot?.tab) return this.bot.tab.open();
     const leaf = await this.app.workspace.ensureSideLeaf(VIEW_TYPE, 'right', { active: true });
     if (leaf.view instanceof TangrowSidebar) leaf.view.showSection('ai');
   }
   /** Opens the AI panel with a new conversation about a note or a selected passage (docs/AI-WORKSPACE.md 3.3). */
   async askAi(source: ChatSource): Promise<void> {
+    if (this.bot?.tab) return this.bot.tab.open(source);
     const leaf = await this.app.workspace.ensureSideLeaf(VIEW_TYPE, 'right', { active: true });
     if (leaf.view instanceof TangrowSidebar) leaf.view.askAi(source);
   }

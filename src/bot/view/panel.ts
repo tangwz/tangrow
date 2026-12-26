@@ -1,0 +1,287 @@
+import type { ItemView } from 'obsidian';
+import type { ChatSource } from '../../engine/chat';
+import type { Bot } from '../entry';
+import type { ViewHost } from '../host';
+import { consent } from './consent';
+import { button, note, type Action } from './controls';
+import { translator } from './labels';
+
+type Page = 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove';
+
+export class BotPanel {
+  private readonly root: HTMLElement;
+  private readonly chat: ReturnType<ViewHost['chat']>;
+  private readonly t: ReturnType<typeof translator>;
+  private page: Page;
+  private unsubscribe?: () => void;
+  private statusBar?: ResizeObserver;
+  private revision = 0;
+  private waiting = false;
+  private mounted = false;
+  private connected = false;
+
+  constructor(view: ItemView, private readonly host: ViewHost, private readonly bot: Bot,
+    private readonly removal: EventTarget) {
+    this.root = view.contentEl;
+    this.t = translator(host.language);
+    this.page = bot.established ? 'main' : 'ordinary';
+    this.chat = host.chat(view, {
+      sessions: box => this.entryButton(box),
+      warning: () => this.t('AI can make mistakes. Review changes before writing.')
+    });
+  }
+
+  mount() {
+    this.mounted = true;
+    this.root.addClass('tangrow-bot-view');
+    this.statusBar = this.host.observeStatusBar(this.root);
+    this.root.addEventListener('keydown', this.onKey);
+    this.removal.addEventListener('change', this.refreshIntro);
+    this.show(this.page);
+    let locale = this.host.language();
+    this.unsubscribe = this.host.subscribe(() => {
+      if (locale !== this.host.language()) {
+        locale = this.host.language();
+        this.show(this.page);
+      } else if (this.page === 'ordinary') this.chat.refresh();
+      else if ((this.page === 'main' || this.page === 'settings') && this.connected !== this.bot.authorized()) this.show(this.page);
+      else if (this.waiting && !this.bot.preview().loading) this.show(this.page);
+    });
+  }
+
+  destroy() {
+    this.mounted = false;
+    this.revision++;
+    this.unsubscribe?.();
+    this.statusBar?.disconnect();
+    this.root.removeEventListener('keydown', this.onKey);
+    this.removal.removeEventListener('change', this.refreshIntro);
+    this.bot.cancel();
+    this.chat.destroy();
+    this.root.empty();
+    this.root.removeClass('tangrow-bot-view');
+  }
+
+  ask(source: ChatSource) {
+    if (this.page !== 'ordinary') this.show('ordinary');
+    this.chat.startConversation([source]);
+  }
+
+  private readonly onKey = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || this.page === 'ordinary') return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.back();
+  };
+
+  private back() {
+    if (this.page === 'remove') this.show('settings');
+    else if (this.page === 'consent') this.show(this.bot.established ? 'settings' : 'preview');
+    else this.show(this.bot.established ? 'main' : 'ordinary');
+  }
+
+  private entryButton(parent: HTMLElement) {
+    if (this.bot.established) button(parent, this.t('Main thread'), () => this.show('main'));
+    else button(parent, this.t('Set up Bot'), () => {
+      if (!this.bot.removal) this.show('preview');
+    }, true).hidden = !!this.bot.removal;
+  }
+
+  private readonly refreshIntro = () => {
+    const intro = this.root.querySelector<HTMLElement>('.tangrow-bot-intro');
+    if (!intro) return;
+    const entry = this.root.querySelector<HTMLButtonElement>('.tangrow-ai-sessions > .tangrow-bot-action');
+    if (entry) entry.hidden = !!this.bot.removal;
+    intro.empty();
+    const t = this.t;
+    switch (this.bot.removal) {
+      case 'pending':
+        note(intro, t('Removing local Bot data…')).setAttribute('role', 'status');
+        break;
+      case 'blocked':
+        note(intro, t('Access is off. Waiting for other windows to release Bot data. Removal will then finish automatically.')).setAttribute('role', 'status');
+        break;
+      case 'retry':
+        note(intro, t('Removal did not finish. Check local storage and retry.')).setAttribute('role', 'alert');
+        button(intro, t('Retry removal'), () => this.remove(), true);
+        break;
+      default:
+        note(intro, t('Use ordinary conversations now, or preview your tasks before setting up Bot.'));
+        this.entryButton(intro);
+    }
+  };
+
+  private async remove() {
+    const changed = () => { this.removal.dispatchEvent(new Event('change')); };
+    const request = this.bot.remove(changed);
+    if (this.page !== 'ordinary') this.show('ordinary');
+    else this.refreshIntro();
+    await request.then(changed, changed);
+  }
+
+  private icon(parent: HTMLElement, icon: string, name: string, run: Action) {
+    const el = button(parent, '', run);
+    el.addClass('tangrow-bot-icon');
+    el.setAttribute('aria-label', name);
+    el.title = name;
+    this.host.setIcon(el, icon);
+    return el;
+  }
+
+  private header() {
+    const bar = this.root.createDiv({ cls: 'tangrow-bot-header' });
+    const nested = ['preview', 'consent', 'settings', 'remove'].includes(this.page);
+    if (nested) this.icon(bar, 'chevron-left', this.t('Back'), () => this.back());
+    else this.icon(bar, 'menu', this.t('Conversations'), () => {
+      if (this.page !== 'ordinary') this.show('ordinary');
+      this.chat.showConversations();
+    });
+    const sprout = bar.createDiv({ cls: 'tangrow-bot-avatar', attr: { 'aria-hidden': 'true' } });
+    this.host.setIcon(sprout, 'sprout');
+    if (nested) this.icon(bar, 'x', this.t('Close'), () => this.show(this.bot.established ? 'main' : 'ordinary'));
+    else if (this.bot.established) this.icon(bar, 'settings', this.t('Bot settings'), () => this.show('settings'));
+    else this.icon(bar, 'settings', this.t('Connection settings'), () => this.host.openSettings());
+  }
+
+  private tabs() {
+    const nav = this.root.createEl('nav', { cls: 'tangrow-bot-tabs', attr: { 'aria-label': this.t('Bot') } });
+    for (const [page, label, icon] of [
+      ['main', 'Chats', 'messages-square'], ['assigned', 'Assignments', 'list-checks'], ['results', 'Results', 'files']
+    ] as const) {
+      const active = page === this.page || (page === 'main' && this.page === 'ordinary');
+      const item = button(nav, '', () => this.show(page));
+      const symbol = item.createSpan({ attr: { 'aria-hidden': 'true' } });
+      this.host.setIcon(symbol, icon);
+      item.createSpan({ text: this.t(label) });
+      item.setAttribute('aria-pressed', String(active));
+    }
+  }
+
+  private show(page: Page) {
+    if (!this.mounted) return;
+    const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
+    this.bot.cancel();
+    if (this.page === 'ordinary') this.chat.destroy();
+    this.page = page;
+    this.waiting = false;
+    const revision = ++this.revision;
+    this.root.empty();
+    this.header();
+    const body = this.root.createDiv({ cls: 'tangrow-bot-body', attr: { tabindex: '-1' } });
+    const t = this.t;
+    switch (page) {
+      case 'ordinary':
+        if (!this.bot.established) {
+          body.createDiv({ cls: 'tangrow-bot-intro' });
+          this.refreshIntro();
+        }
+        this.chat.mount(body);
+        break;
+      case 'preview': this.preview(body); break;
+      case 'consent': void this.authorize(body, revision); break;
+      case 'settings':
+        body.createEl('h3', { text: t('Bot settings') });
+        this.connected = this.bot.authorized();
+        if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
+        button(body, t('Manage read access'), () => this.show('consent'));
+        button(body, t('Connection settings'), () => this.host.openSettings());
+        button(body, t('Remove Bot'), () => this.show('remove')).addClass('is-danger');
+        break;
+      case 'remove': {
+        body.createEl('h3', { text: t('Remove Bot?') });
+        note(body, t('Bot will stop. Its access and local state in this vault will be cleared. Your notes, tasks, memory, logs and ordinary conversations will stay.'));
+        const actions = body.createDiv({ cls: 'tangrow-bot-actions' });
+        button(actions, t('Cancel'), () => this.show('settings'));
+        button(actions, t('Remove Bot'), () => this.remove(), true);
+        break;
+      }
+      case 'main': {
+        body.createEl('h3', { text: t('Main thread') });
+        const bubble = body.createDiv({ cls: 'tangrow-bot-bubble' });
+        this.connected = this.bot.authorized();
+        bubble.createEl('p', { text: this.connected ? t('Bot is set up for this vault.') : t('The connection changed or is unavailable. Review access again.') });
+        note(bubble, t('This build runs no automatic work, sends no Bot requests and writes no notes. A new recipient or source needs confirmation.'));
+        button(body, t('Manage read access'), () => this.show('consent'));
+        button(body, t('Ordinary conversations'), () => this.show('ordinary'), true);
+        note(body, t('Bot can make mistakes. Review changes before writing.'));
+        break;
+      }
+      case 'assigned':
+      case 'results':
+        body.createEl('h3', { text: page === 'assigned' ? t('Assignments') : t('Results') });
+        note(body, page === 'assigned' ? t('No assignments yet.') : t('No results yet.'));
+        break;
+    }
+    if (this.bot.established && ['ordinary', 'main', 'assigned', 'results'].includes(page)) this.tabs();
+    if (moveFocus) body.focus({ preventScroll: true });
+  }
+
+  private preview(body: HTMLElement) {
+    const t = this.t;
+    const { loading, tasks } = this.bot.preview();
+    this.waiting = loading;
+    body.createEl('h3', { text: t('Today’s tasks') });
+    note(body, t('Local preview only. Nothing has been sent.'));
+    if (loading) {
+      note(body, t('Loading the task index…')).setAttribute('role', 'status');
+      button(body, t('Check again'), () => this.show('preview'));
+    } else if (!tasks.length) {
+      body.createDiv({ cls: 'tangrow-bot-bubble', text: t('There are no tasks to handle today.') });
+      button(body, t('Back to Tangrow'), () => { this.show('ordinary'); return this.host.back(); });
+    } else {
+      const list = body.createEl('ul', { cls: 'tangrow-bot-card' });
+      for (const task of tasks) {
+        const item = list.createEl('li');
+        item.createEl('strong', { text: task.title });
+        const dates = [
+          task.planned && t('Planned for {date}', { date: task.planned }),
+          task.due && t('Due {date}', { date: task.due }), task.overdue && t('Overdue')
+        ];
+        note(item, dates.filter(Boolean).join(' · '));
+      }
+    }
+    note(body, t('Next, review what your AI connection could receive.'));
+    button(body, t('Help me prepare for today'), () => this.show('consent'), true).disabled = loading;
+    button(body, t('Maybe later'), () => this.show('ordinary'));
+  }
+
+  private error(body: HTMLElement) {
+    note(body, this.t('Could not update Bot. Check local storage and try again.')).setAttribute('role', 'alert');
+  }
+
+  private async authorize(body: HTMLElement, revision: number) {
+    const status = note(body, this.t('Checking local sources…'));
+    status.setAttribute('role', 'status');
+    try {
+      const review = await this.bot.review();
+      if (revision !== this.revision) return;
+      status.remove();
+      if (review.loading) {
+        this.waiting = true;
+        note(body, this.t('Loading the task index…'));
+        button(body, this.t('Check again'), () => this.show('consent'));
+        return;
+      }
+      consent(body, this.t, review, this.bot.grants, {
+        settings: () => this.host.openSettings(),
+        cancel: () => this.back(),
+        refresh: () => this.show('consent'),
+        submit: async choice => {
+          try {
+            const saved = await this.bot.confirm(review, choice);
+            if (revision !== this.revision) return;
+            if (saved) this.show('main');
+            else {
+              note(body, this.t('Sources or connection changed. Review them before confirming.')).setAttribute('role', 'alert');
+              button(body, this.t('Review again'), () => this.show('consent'));
+            }
+          } catch { if (revision === this.revision) this.error(body); }
+        }
+      });
+    } catch {
+      if (revision !== this.revision) return;
+      this.error(body);
+      button(body, this.t('Check again'), () => this.show('consent'));
+    }
+  }
+}

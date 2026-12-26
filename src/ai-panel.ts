@@ -141,7 +141,8 @@ export class AiPanel {
   private readonly elapsed = new Map<string, HTMLElement>();
   private keys: KeymapEventHandler[] = [];
 
-  constructor(private readonly host: SidebarHost, private readonly view: ItemView) {
+  constructor(private readonly host: SidebarHost, private readonly view: ItemView,
+    private readonly extras?: { sessions(parent: HTMLElement): void; warning(): string }) {
     this.ui = new SidebarUI(() => this.host.settings.language);
   }
 
@@ -307,9 +308,12 @@ export class AiPanel {
     new Notice(this.t('Conversation deleted.'));
   }
 
+  showConversations(): void { this.toggleList(true); }
+
   private renderSessionList(root: HTMLElement): void {
     const box = root.createDiv({ cls: 'tangrow-ai-sessions' });
     box.hidden = !this.list.open;
+    this.extras?.sessions(box);
     const heading = box.createDiv({ cls: 'tangrow-ai-sessions-heading' });
     const search = box.createEl('input', { cls: 'tangrow-ai-sessions-search', attr: { type: 'search', 'aria-label': this.t('Search conversations'), placeholder: this.t('Search titles, questions and notes') } });
     search.value = this.list.query;
@@ -874,6 +878,7 @@ export class AiPanel {
     const notes = box.createDiv({ cls: 'tangrow-ai-note-sessions' });
     const chips = box.createDiv({ cls: 'tangrow-ai-chips' });
     const scope = box.createDiv({ cls: 'tangrow-ai-scope tangrow-muted', attr: { role: 'status' } });
+    if (this.extras) box.createDiv({ cls: 'tangrow-muted', text: this.extras.warning() });
     const input = box.createEl('textarea', {
       cls: 'tangrow-ai-input',
       attr: { rows: '2', 'aria-label': this.t('Message to AI'), placeholder: this.t('Ask anything · / tasks · @ add notes') }
@@ -1696,7 +1701,7 @@ export class AiPanel {
     more.empty();
     const details = more.createEl('details', { cls: 'tangrow-ai-more-details' });
     if (wasOpen || this.host.agentRun()) details.setAttribute('open', '');
-    details.createEl('summary', { text: this.t('More · Claudian') });
+    details.createEl('summary', { text: this.t(this.extras ? 'More' : 'More · Claudian') });
     this.renderWorkflows(details);
   }
 

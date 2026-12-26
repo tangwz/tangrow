@@ -196,6 +196,7 @@ export interface Snapshot {
   widePage: boolean;
 }
 export interface SidebarHost {
+  assistantEntry?(): { label: string; detail: string; icon: string; open(): Promise<void> } | undefined;
   app: App;
   access: import('./access').Access;
   requireAccess(): boolean;

@@ -1,10 +1,15 @@
+import { registerTab } from './view';
 import type { BotHost } from './host';
 import { connections, permitted, preview, review, type Review, type Source } from './setup';
 import { clear, load, save, type Grants } from './store';
 
 export function createBot(input: BotHost | null) {
   if (!input) return null;
-  const host = input;
+  const bot = controller(input);
+  return Object.assign(bot, { tab: input.ui ? registerTab(input.ui, bot) : null });
+}
+
+function controller(host: BotHost) {
   const initial = load(host);
   let saved = initial === 'removing' ? null : initial;
   let generation = 0;
@@ -72,4 +77,4 @@ export function createBot(input: BotHost | null) {
   };
 }
 
-export type Bot = NonNullable<ReturnType<typeof createBot>>;
+export type Bot = ReturnType<typeof controller>;

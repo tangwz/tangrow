@@ -22,6 +22,19 @@ import { workbenchDestination, type ProjectTab, type KnowledgeTab, type MoreTab,
 
 export const VIEW_TYPE = 'tangrow-sidebar';
 
+export function observeStatusBar({ ownerDocument, style }: HTMLElement): ResizeObserver | undefined {
+  style.removeProperty('--tangrow-status-bar-height');
+  const Observer = ownerDocument.defaultView?.ResizeObserver;
+  const statusBar = ownerDocument.querySelector<HTMLElement>('.status-bar');
+  if (!statusBar) return;
+  const measure = () => style.setProperty('--tangrow-status-bar-height', `${statusBar.getBoundingClientRect().height}px`);
+  measure();
+  if (!Observer) return;
+  const observer = new Observer(measure);
+  observer.observe(statusBar);
+  return observer;
+}
+
 const SECTIONS: { id: WorkbenchTab; label: string; icon: string }[] = [
   { id: 'today', label: 'Today', icon: 'house' },
   { id: 'captures', label: 'Captures', icon: 'inbox' },
@@ -451,18 +464,7 @@ export class TangrowSidebar extends ItemView {
 
   private observeStatusBar(): void {
     this.statusBarObserver?.disconnect();
-    this.statusBarObserver = undefined;
-    const { ownerDocument, style } = this.contentEl;
-    style.removeProperty('--tangrow-status-bar-height');
-    const Observer = ownerDocument.defaultView?.ResizeObserver;
-    const statusBar = ownerDocument.querySelector<HTMLElement>('.status-bar');
-    if (!statusBar) return;
-    const measure = () => style.setProperty('--tangrow-status-bar-height', `${statusBar.getBoundingClientRect().height}px`);
-    measure();
-    if (Observer) {
-      this.statusBarObserver = new Observer(measure);
-      this.statusBarObserver.observe(statusBar);
-    }
+    this.statusBarObserver = observeStatusBar(this.contentEl);
   }
 
   private selectSection(section: WorkbenchTab): void {
@@ -685,7 +687,9 @@ export class TangrowSidebar extends ItemView {
     page(browse, 'databases', MORE_TABS.databases, 'database', state.supportReady ? undefined : this.ui.t('Not set up'));
     const tools = group('Tools');
     page(tools, 'tools', 'File tools', 'wrench');
-    page(tools, 'assistant', MORE_TABS.assistant, 'sparkles');
+    const assistant = this.host.assistantEntry?.();
+    if (assistant) row(tools, 'assistant', assistant.label, assistant.icon, () => assistant.open(), assistant.detail);
+    else page(tools, 'assistant', MORE_TABS.assistant, 'sparkles');
     row(group('Settings'), 'settings', 'Companion settings', 'settings-2', () => this.host.action('settings'));
   }
 

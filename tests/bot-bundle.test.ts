@@ -12,6 +12,9 @@ for (const target of ['buildOptions', 'devBuildOptions', 'ownerBuildOptions']) {
       assert.ok(inputs.includes('src/bot/entry.ts'));
       assert.ok(!inputs.includes('src/bot/absent.ts'));
       assert.match(bundle, /tangrow-bot-v1/);
+      assert.ok(inputs.includes('src/locales/bot.zh-CN.json'));
+      assert.ok(inputs.some(file => file.startsWith('src/bot/view/')));
+      assert.ok(bundle.includes('Set up Bot'));
     } else {
       assert.deepEqual(inputs, ['src/bot/absent.ts']);
       assert.ok(bundle.includes('src/bot/absent.ts'));

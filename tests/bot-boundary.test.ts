@@ -10,7 +10,7 @@ function violations(file: string, source: string): string[] {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteralLike(node) && (ts.isImportDeclaration(node.parent) || ts.isExportDeclaration(node.parent)
-      || ts.isExternalModuleReference(node.parent) || ts.isLiteralTypeNode(node.parent)
+      || ts.isExternalModuleReference(node.parent) || (ts.isLiteralTypeNode(node.parent) && ts.isImportTypeNode(node.parent.parent))
       || (ts.isCallExpression(node.parent) && ['require', 'import'].includes(node.parent.expression.getText())))) {
       const target = path.posix.normalize(node.text.startsWith('.') ? path.posix.join(path.posix.dirname(file), node.text) : node.text)
         .replace(/\.[cm]?[jt]s$/, '');

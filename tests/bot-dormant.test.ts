@@ -30,16 +30,26 @@ async function boot(options: BuildOptions) {
     emitter.on = (...args) => { effects.push('event:' + args[0]); return original(...args); };
   }
   const plugin = new module.exports.default(app);
+  const views: string[] = [];
+  const commands = new Map<string, string>();
+  Object.assign(plugin, {
+    registerView: (id: string) => views.push(id),
+    addCommand: (command: { id: string; name: string }) => commands.set(command.id, command.name)
+  });
   await plugin.onload();
   assert.ok(plugin.chatSessions);
   plugin.onunload();
-  return { effects, reads };
+  return { effects, reads, views, commands };
 }
 
 test('unconfigured owner startup reads one vault marker and adds no work over the same build with the stub', async () => {
   const stub = await boot({ ...builds.buildOptions, define: builds.ownerBuildOptions!.define });
   const owner = await boot(builds.ownerBuildOptions!);
   assert.deepEqual(stub.reads, []);
+  assert.equal(stub.views.includes('tangrow-bot'), false);
+  assert.equal(owner.views.filter(type => type === 'tangrow-bot').length, 1);
+  assert.equal(owner.commands.get('open-assistant'), '打开 Bot');
+  assert.notEqual(stub.commands.get('open-assistant'), '打开 Bot');
   assert.deepEqual(owner.reads, ['tangrow-bot-v1']);
   assert.deepEqual(owner.effects, stub.effects);
   assert.equal(owner.effects.filter(effect => /^(db:|request|save)/.test(effect)).length, 0);
