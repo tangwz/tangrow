@@ -519,7 +519,8 @@ export class EngineRuntime {
       // Sources edited since the context was read make their suggestions outdated: those items pause, the rest go ahead.
       // Source revisions travel in the record: the executor pauses items whose source changed, now and on recovery.
       const edited = (stored.edited ?? []).filter((id) => record.changes.some((change) => change.id === id));
-      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record), ...(edited.length ? { edited } : {}) };
+      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record),
+        ...(stored.proposal.source === 'bot' ? { source: 'bot' } : {}), ...(edited.length ? { edited } : {}) };
       // Step 1: the credential and the trimmed proposal are saved together, before any file is touched,
       // so a recovered change set is never left applicable again. A failed save writes nothing.
       const applied = new Set(record.changes.map((change) => change.id));
