@@ -522,6 +522,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             session.stored = true;
             this.chatSessions.touch(session);
             this.chatSessions.changed(session);
+          },
+          answered: id => {
+            const session = this.chatSessions.get(id);
+            if (!session?.stored) return;
+            this.chatSessions.touch(session);
+            this.chatSessions.changed(session);
           }
         },
         ui: {
