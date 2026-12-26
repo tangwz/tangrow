@@ -116,6 +116,11 @@ export function readChange(value: unknown): Change | null {
     case 'update-managed-block':
       return text(value.content) && validManagedContent(value.content) ? { ...base, kind: 'update-managed-block', content: value.content } : null;
     case 'set-property':
+      ownerBot: if (value.projectConsent !== undefined) {
+        if (!isSafeId(value.projectConsent) || value.key !== 'tangrow_status' || value.value !== 'done' || value.merge
+          || base.target !== value.target || !safeNotePath(base.target) || requires.length || base.sources.length) return null;
+        return { ...base, kind: 'set-property', key: 'tangrow_status', value: 'done', projectConsent: value.projectConsent };
+      }
       return text(value.key) && value.value !== undefined && (value.merge !== true || mergeable(value.value))
         ? { ...base, kind: 'set-property', key: value.key as `tangrow_${string}`, value: value.value, ...(value.merge === true ? { merge: true } : {}) } : null;
     case 'mark-processed':

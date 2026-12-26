@@ -413,6 +413,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     this.editingActivity = normalizeActivityState(stored?.activity);
     ownerBot: if (OWNER_BUILD) {
+      this.engineHost.allowProjectCompletion = (path, consent, fields) => this.alive && this.access.canUse()
+        && !!this.bot?.allowsCompletion(path, consent, fields);
       this.engineHost.allowBriefPlan = (consent, edit) => edit.kind === 'date' && edit.marker === '⏳'
         && !!edit.date && !!this.bot?.allowsPlan(edit.date, consent);
       this.engineHost.allowTaskEdit = (path, content) => {
@@ -531,6 +533,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             return this.engine.undo(id);
           }
         } : undefined,
+        taskItems: () => this.taskViewData().items,
         automatic: isolated && Platform.isDesktopApp ? {
           now: () => new Date(),
           desktop: () => this.alive && Platform.isDesktopApp && botIndexReady(),
@@ -590,6 +593,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           tasks: {
             revision: () => this.engine.revision,
             discardPending: () => this.engine.discardBotProposals(),
+            completeProject: async (target, consent) => {
+              await this.engine.submitProjectCompletion(target, consent);
+              await this.bot?.tab?.openTasks();
+            },
             submitBatch: async (requests, consent) => {
               const stored = await this.engine.submitBot(requests, consent);
               await this.bot?.tab?.openTasks();
@@ -606,15 +613,20 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             list: () => [
               ...this.engine.changeSets().reverse().flatMap(entry => {
                 const { record } = entry;
-                if (entry.source !== 'bot' || record.taskId !== 'edit-task' || !this.engine.ownDevice(entry)
+                if (entry.source !== 'bot' || !['edit-task', 'complete-project'].includes(record.taskId) || !this.engine.ownDevice(entry)
                   || (record.state !== 'applied' && record.state !== 'undone')) return [];
                 const edits = record.changes.flatMap(change => change.kind === 'edit-task'
                   ? [{ change, paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' }] : []);
-                return [{ id: record.id, state: record.state, edits, undoable: this.engine.undoable(entry) }];
+                const change = record.changes[0];
+                const project = change?.kind === 'set-property' ? { target: change.target, changeId: change.id,
+                  paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' } : undefined;
+                return [{ id: record.id, state: record.state, edits, project, undoable: this.engine.undoable(entry) }];
               }),
-              ...this.engine.proposals().flatMap(entry => entry.proposal.source === 'bot' && entry.proposal.taskId === 'edit-task'
+              ...this.engine.proposals().flatMap(entry => entry.proposal.source === 'bot' && ['edit-task', 'complete-project'].includes(entry.proposal.taskId)
                 ? [{ id: entry.proposal.id, reviewing: this.engine.checkedItems(entry.proposal.id) !== undefined,
                   state: this.engine.expired(entry) ? 'expired' as const : 'pending' as const, undoable: false,
+                  project: entry.proposal.taskId === 'complete-project' ? { target: entry.proposal.changes[0]!.target,
+                    changeId: entry.proposal.changes[0]!.id, paused: false, skipped: false } : undefined,
                   edits: entry.proposal.changes.flatMap(change => change.kind === 'edit-task' ? [{ change, paused: false, skipped: false }] : []) }] : [])
             ]
           },
@@ -789,6 +801,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
       this.scanExternalProposals(file.path);
       this.chatSessions.renamed(oldPath, file.path);
+      ownerBot: this.bot?.followUps?.renamed(oldPath, file.path);
       void this.engine.renamed(oldPath, file.path).catch((error: unknown) => { if (this.alive) new Notice(this.error(error)); });
       refresh();
     }));
@@ -1286,6 +1299,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private notify(): void {
     if (!this.alive) return;
     this.refreshAgentContract();
+    ownerBot: this.bot?.followUps?.observeScope(this.settings);
     this.cachedSnapshot = null;
     this.applyWidths();
     // One view failing to refresh must not leave the others showing stale state.
@@ -2614,7 +2628,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return { path: file.path, name: file.basename, folder: file.parent?.path ?? '', modified: file.stat.mtime, kind: String(frontmatter?.tangrow_kind ?? ''), status: String(frontmatter?.tangrow_status ?? '') };
   }
   private invalidateNoteData(path?: string): void {
-    ownerBot: this.bot?.questions.invalidate(path);
+    ownerBot: {
+      this.bot?.questions.invalidate(path);
+      this.bot?.followUps?.invalidate();
+    }
     this.wiki.invalidate(path);
     this.reportSource.invalidate(path);
     this.cachedSnapshot = null;
@@ -2665,6 +2682,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       clearTimeout(this.taskLabelRefresh);
       this.taskLabelRefresh = undefined;
       this.notify();
+      ownerBot: this.bot?.followUps?.labelsReady();
     }
   }
   private indexedTaskText(file: TFile, line: number): string | undefined {
@@ -4090,6 +4108,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       };
       if (JSON.stringify(next) === JSON.stringify(previous)) return;
       this.settings = next;
+      ownerBot: if (patch.aiExcludedFolders !== undefined) this.bot?.followUps?.invalidate();
       try { await this.persist(); }
       catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
       this.notify();

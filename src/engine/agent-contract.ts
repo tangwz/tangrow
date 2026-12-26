@@ -24,7 +24,7 @@ const common = {
   dependsOn: id, requires: { type: 'array', items: id }
 };
 
-type PayloadKeys<Kind extends ChangeKind> = Exclude<keyof Extract<Change, { kind: Kind }>, keyof typeof common | 'kind'>;
+type PayloadKeys<Kind extends ChangeKind> = Exclude<keyof Extract<Change, { kind: Kind }>, keyof typeof common | 'kind' | 'projectConsent'>;
 type Payloads = { [Kind in (typeof CHANGE_KINDS)[number]]: { properties: Record<PayloadKeys<Kind>, JsonSchema>; required: readonly PayloadKeys<Kind>[] } };
 
 function propertyValue(key: string): JsonSchema {

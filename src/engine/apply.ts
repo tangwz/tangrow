@@ -164,6 +164,13 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   const property = propertyTarget(change);
   if (property) {
     const { body, fields } = bodyOf(host, current);
+    const permitted = (latest: Record<string, unknown> | null) => {
+      ownerBot: if (change.kind === 'set-property' && change.projectConsent) {
+        return !!host.allowProjectCompletion?.(change.target, change.projectConsent, latest);
+      }
+      return true;
+    };
+    if (!permitted(fields)) throw new WriteConflict();
     const next = { ...(fields ?? {}) };
     const previous: ItemState['previous'] = property.key in next ? { value: clone(next[property.key]) } : { absent: true };
     const before = asList(next[property.key]);
@@ -178,7 +185,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
         // The whole note must still be what was checked (body and other properties too), at the moment of the
         // host's atomic update, like the compare-and-write of body changes.
         const written = await host.processFrontMatter(change.target, (latest) => {
-          if (!matchesPrevious(latest, property.key, previous)) throw new WriteConflict();
+          if (!permitted(latest) || !matchesPrevious(latest, property.key, previous)) throw new WriteConflict();
           latest[property.key] = mergedValue(latest[property.key], property.value, property.merge);
         }, (content) => (!guard || guard()) && revisionOf(host, content) === planned);
         if (!written) throw new WriteConflict();
@@ -202,6 +209,11 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
 /** Recognizes a write that already happened, for recovery after an interruption (step 3). */
 function alreadyApplied(host: EngineHost, record: ChangeSetRecord, change: Change, current: string | null): boolean {
   if (current === null) return false;
+  // After a host error or interruption, a status alone
+  // cannot identify the original project when the path has been reused.
+  ownerBot: if (change.kind === 'set-property' && change.projectConsent) {
+    return record.items[change.id]?.predicted === revisionOf(host, current);
+  }
   if (change.kind === 'edit-task') return patchedContent(host, current, change, true) !== null;
   if (change.kind === 'create-note') {
     const fields = bodyOf(host, current).fields;
@@ -534,6 +546,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
           : nothingToRestore())
         : matchesPrevious(fields, property.key, previous);
       if (resuming && alreadyUndone) { await finish(); continue; }
+      let unchanged: ((content: string) => boolean) | undefined;
+      ownerBot: if (change.kind === 'set-property' && change.projectConsent) {
+        unchanged = content => item.after !== undefined && revisionOf(host, content) === item.after;
+        if (!unchanged(current)) { await skip(); continue; }
+      }
       const target = restored(fields[property.key]);
       if (!target) { await skip(); continue; }
       const remaining = Object.keys(fields).filter((key) => key !== property.key);
@@ -548,7 +565,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
             if (!next) throw new WriteConflict();
             if (next.value === undefined) delete latest[property.key];
             else latest[property.key] = next.value;
-          });
+          }, unchanged);
           if (!written) throw new WriteConflict();
           return null;
         };

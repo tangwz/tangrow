@@ -83,7 +83,32 @@ export class EngineRuntime {
   private background = false;
   private running = 0;
 
-  constructor(private readonly deps: EngineRuntimeDeps) {}
+  /** A fixed, user-requested property change, absent from the release build. */
+  declare readonly submitProjectCompletion: (path: string, consent: string) => Promise<StoredProposal>;
+
+  constructor(private readonly deps: EngineRuntimeDeps) {
+    ownerBot: this.submitProjectCompletion = (path, consent) => this.gated(async () => {
+      const { host } = this.deps;
+      const changed = 'Project or access changed.';
+      if (!host.allowProjectCompletion?.(path, consent)) throw new Error(changed);
+      const current = await host.read(path);
+      if (!current || !host.allowProjectCompletion(path, consent, host.split(current).fields)) throw new Error(changed);
+      const revision = revisionOf(host, current);
+      const plan: ContextPlan = { taskId: 'complete-project', taskVersion: 1, sources: [], createFolders: [],
+        allowedChanges: ['set-property'], targets: [{ path, revision }] };
+      const result = validateChanges([{ id: this.deps.id(), kind: 'set-property', target: path,
+        projectConsent: consent, key: 'tangrow_status', value: 'done', confidence: 'high', reason: '', sources: [] }], plan, host);
+      if (result.changes.length !== 1 || this.runs.proposals.some(entry => entry.proposal.taskId === plan.taskId
+        && entry.proposal.changes[0]?.target === path && !this.expired(entry))) throw new Error(changed);
+      this.requireAccess();
+      const stored: StoredProposal = { sources: [], usage: null, proposal: { ...result, id: this.deps.id(), source: 'bot',
+        createdAt: new Date(this.deps.now()).toISOString(), taskId: plan.taskId, taskVersion: 1, revisions: { [path]: revision } } };
+      this.runs.proposals.push(stored);
+      try { await this.deps.persist(); }
+      catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
+      return clone(stored);
+    });
+  }
 
   load(value: unknown): void {
     this.runs = readEngineRuns(value, this.deps.now());
@@ -136,6 +161,11 @@ export class EngineRuntime {
   expired(entry: StoredProposal): boolean {
     ownerBot: if (entry.proposal.changes.some(change => change.kind === 'edit-task' && change.briefConsent
       && !this.deps.host.allowBriefPlan?.(change.briefConsent, change.edit))) return true;
+    ownerBot: if (entry.proposal.taskId === 'complete-project') {
+      const change = entry.proposal.changes[0];
+      if (change?.kind !== 'set-property' || !change.projectConsent
+        || !this.deps.host.allowProjectCompletion?.(change.target, change.projectConsent)) return true;
+    }
     return proposalExpired(entry.proposal, this.deps.now());
   }
   changeSets(): StoredChangeSet[] { return this.runs.changeSets.map(clone).reverse(); }
@@ -505,6 +535,7 @@ export class EngineRuntime {
     return this.exclusive(async () => {
       if (this.knowsExternal(input.key) || input.scope !== this.deps.externalScope?.()) return false;
       const stored: StoredProposal = { proposal: clone(proposal), sources: clone(sources), usage: null, ...(hints ? { hints: clone(hints) } : {}) };
+      ownerBot: if (proposal.taskId === 'complete-project' || proposal.changes.some(c => c.kind === 'set-property' && c.projectConsent)) return false;
       if (proposal.source !== 'external' || proposal.changes.some(c => c.kind === 'edit-task') || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
         || this.runs.changeSets.some((entry) => entry.proposalId === proposal.id)) return false;
       const previous = this.runs.external;
@@ -597,7 +628,7 @@ export class EngineRuntime {
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
       // A stale approval card must not override a selection changed in expanded review.
       const checked = this.checkedItems(proposalId);
-      if (stored.proposal.taskId === 'edit-task' && checked &&
+      if (stored.proposal.source === 'bot' && checked &&
         (checked.size !== selected.size || [...selected].some(id => !checked.has(id)))) {
         throw new Error('This proposal changed elsewhere. Check the items again, then apply.');
       }
@@ -658,7 +689,7 @@ export class EngineRuntime {
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
   retryable(entry: StoredChangeSet): boolean {
-    ownerBot: if (entry.source === 'bot' && entry.record.taskId !== 'edit-task') return false;
+    ownerBot: if (entry.source === 'bot' && ['para-file', 'distill-cards'].includes(entry.record.taskId)) return false;
     return this.ownDevice(entry) && entry.record.state === 'applied'
       && Object.values(entry.record.items).some((item) => item.status === 'paused' && item.pause === 'error');
   }
@@ -672,7 +703,7 @@ export class EngineRuntime {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
       if (!entry || !this.ownDevice(entry)) throw new Error('This change set is no longer available.');
       const record = clone(entry.record);
-      ownerBot: if (entry.source === 'bot' && record.taskId !== 'edit-task') throw new Error(ACCESS_REQUIRED);
+      ownerBot: if (entry.source === 'bot' && ['para-file', 'distill-cards'].includes(record.taskId)) throw new Error(ACCESS_REQUIRED);
       if (!retryFailedItems(record)) throw new Error('Nothing here can be retried.');
       await this.saveRecord(record);
       const summary = await applyChangeSet(record, this.deps.host);
@@ -696,7 +727,7 @@ export class EngineRuntime {
             // A restarted pile may have lost consent. Recognize completed writes
             // for undo, but never replay an interrupted write without fresh approval.
             let guard: (() => boolean) | undefined;
-            ownerBot: if (entry.source === 'bot' && record.taskId !== 'edit-task') guard = () => false;
+            ownerBot: if (entry.source === 'bot' && ['para-file', 'distill-cards'].includes(record.taskId)) guard = () => false;
             await applyChangeSet(record, this.deps.host, guard);
             resumed.push(record.id);
           }

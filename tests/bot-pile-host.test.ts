@@ -101,7 +101,7 @@ async function fixture(grant = true) {
     }
   };
   const bot = createBot(host)!;
-  assert.ok(await bot.confirm(await bot.review(), { connection: 'custom', folders: ['Inbox'], memory: false, log: false }, false, grant));
+  assert.ok(await bot.confirm(await bot.review(), { connection: 'custom', folders: ['Inbox'], memory: false, log: false }, false, false, { pile: grant }));
   const start = async () => {
     const window = createBot(host)!;
     window.start();
