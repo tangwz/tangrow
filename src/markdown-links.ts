@@ -40,14 +40,28 @@ export function destinationAt(text: string, offset: number): Destination | null 
   return !angle && depth === 0 ? { start, end: text.length, after: text.length } : null;
 }
 
+export function inlineDestinationAt(text: string, offset: number) {
+  const destination = destinationAt(text, offset);
+  const closing = destination && INLINE_LINK_END.exec(text.slice(destination.after));
+  return destination && closing ? { ...destination, after: destination.after + closing[0].length } : null;
+}
+
+export function codeSpanEnd(content: string, cursor: number) {
+  let end = cursor + 1;
+  while (content[end] === '`') end++;
+  const delimiter = content.slice(cursor, end);
+  let closing = content.indexOf(delimiter, end);
+  while (closing >= 0 && (content[closing - 1] === '`' || content[closing + delimiter.length] === '`')) closing = content.indexOf(delimiter, closing + delimiter.length);
+  return closing < 0 ? end : closing + delimiter.length;
+}
+
 export function readMarkdownLinkTarget(value: string): string | null {
   const wiki = /^!?\[\[([^\[\]\r\n]+)\]\]$/u.exec(value);
   if (wiki) return wiki[1]!.split(/\\?\|/, 1)[0]!.trim();
   const label = /^!?\[(?:\\.|[^\]\\\r\n])*\]\(/u.exec(value);
   if (!label) return null;
-  const destination = destinationAt(value, label[0].length);
-  const closing = destination && INLINE_LINK_END.exec(value.slice(destination.after));
-  if (!destination || !closing || destination.after + closing[0].length !== value.length) return null;
+  const destination = inlineDestinationAt(value, label[0].length);
+  if (destination?.after !== value.length) return null;
   return value.slice(destination.start, destination.end).replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1');
 }
 
@@ -156,12 +170,7 @@ export function rebaseMarkdownLinks(content: string, sourcePath: string, targetP
       continue;
     }
     if (character === '`') {
-      let end = cursor + 1;
-      while (content[end] === '`') end++;
-      const delimiter = content.slice(cursor, end);
-      let closing = content.indexOf(delimiter, end);
-      while (closing >= 0 && (content[closing - 1] === '`' || content[closing + delimiter.length] === '`')) closing = content.indexOf(delimiter, closing + delimiter.length);
-      cursor = closing < 0 ? end : closing + delimiter.length;
+      cursor = codeSpanEnd(content, cursor);
       continue;
     }
     if (content.startsWith('[[', cursor)) {
@@ -186,11 +195,10 @@ export function rebaseMarkdownLinks(content: string, sourcePath: string, targetP
     if (character === ']' && brackets) {
       brackets--;
       if (content[cursor + 1] === '(') {
-        const destination = destinationAt(content, cursor + 2);
-        const closing = destination && INLINE_LINK_END.exec(content.slice(destination.after));
-        if (destination && closing) {
+        const destination = inlineDestinationAt(content, cursor + 2);
+        if (destination) {
           record(destination);
-          cursor = destination.after + closing[0].length;
+          cursor = destination.after;
           continue;
         }
       }

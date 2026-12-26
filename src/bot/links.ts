@@ -1,4 +1,4 @@
-import { destinationAt } from '../markdown-links';
+import { codeSpanEnd, destinationAt, inlineDestinationAt } from '../markdown-links';
 
 interface Reference {
   start: number;
@@ -8,6 +8,10 @@ interface Reference {
 
 function key(path: string) {
   return path.replace(/\.md$/iu, '').normalize().toLowerCase();
+}
+
+function referenceId(label: string) {
+  return label.trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
 function resolve(folder: string[], path: string) {
@@ -53,21 +57,29 @@ export class VaultLinks {
 
   references(from: string, body: string) {
     const refs: Reference[] = [];
-    const definitions = new Map<string, string | null>();
-    for (const match of body.matchAll(/^ {0,3}\[([^\]\n]+)\]:[ \t]*/gmu)) {
+    const definitions = new Map<string, string | null | undefined>();
+    const blocks = /^([ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)*)\[((?:\\.|[^\[\]\\\r\n])+)\]:[ \t]*/gmu;
+    for (const match of body.matchAll(blocks)) {
       const range = destinationAt(body, match.index + match[0].length);
       if (!range) continue;
       const target = this.target(from, body.slice(range.start, range.end), false);
+      const id = referenceId(match[2]!);
+      if (!definitions.has(id)) definitions.set(id, target);
       if (target === undefined) continue;
-      definitions.set(match[1]!.toLowerCase(), target);
       const newline = body.indexOf('\n', range.after);
-      refs.push({ start: match.index, end: newline < 0 ? body.length : newline, target });
+      refs.push({ start: match.index + match[1]!.length, end: newline < 0 ? body.length : newline, target });
     }
-    const openings: number[] = [];
+    let openings: number[] = [];
+    let code: { end: number; outer: number[] } | undefined;
     for (let i = 0; i < body.length; i++) {
-      if (body[i] === '\n') { openings.length = 0; continue; }
-      if (body[i] === '\\' && (body[i + 1] === '\\' || body[i + 1] === ']' && body[i + 2] !== ']'
-        || body[i + 1] === '[' && body[i + 2] !== '[')) { i++; continue; }
+      if (code && i >= code.end) { openings = code.outer; code = undefined; }
+      if (body[i] === '\n' && /^[ \t]*\r?\n/u.test(body.slice(i + 1))) openings.length = 0;
+      if (body[i] === '\\') { i++; continue; }
+      if (!code && openings.length && body[i] === '`') {
+        code = { end: codeSpanEnd(body, i), outer: openings };
+        openings = [];
+        continue;
+      }
       if (body[i] === '[') { openings.push(i); continue; }
       if (body[i] !== ']' || !openings.length) continue;
       let start = openings.pop()!;
@@ -78,14 +90,13 @@ export class VaultLinks {
         start--;
         end++;
       } else if (body[end] === '(') {
-        const range = destinationAt(body, end + 1);
+        const range = inlineDestinationAt(body, end + 1) ?? destinationAt(body, end + 1);
         if (!range) continue;
         target = this.target(from, body.slice(range.start, range.end), false);
-        const close = body.indexOf(')', range.after);
-        end = close < 0 ? range.after : close + 1;
-      } else if (definitions.size) {
-        const label = /^\[([^\[\]\n]*)\]/u.exec(body.slice(end));
-        target = definitions.get((label?.[1] || body.slice(start + 1, i)).toLowerCase());
+        end = range.after;
+      } else if (definitions.size && body[end] !== ':') {
+        const label = /^\[((?:\\.|[^\[\]\\])*)\]/u.exec(body.slice(end));
+        target = definitions.get(referenceId(label?.[1] || body.slice(start + 1, i)));
         if (label) end += label[0].length;
       }
       if (body[start - 1] === '!') start--;

@@ -291,6 +291,7 @@ test('nested fields, tasks and embeds check inner and outer link destinations in
     'Keep [outer [[Hidden|secret]]](./Details.md) here',
     'Call [outer [[Details]]](../Private/Client.md) today',
     'Then [field:: ![secret](../Private/Client.md)] done',
+    'Inside [code `[[Hidden|secret]]`](./Details.md) kept',
     'Escaped [secret\\] label](./Hidden.md) and [[Details]](../Private/Client.md) done',
     '[nested [allowed](./Details.md)][denied] still here',
     '[denied]: ../Private/Client.md'
@@ -301,7 +302,40 @@ test('nested fields, tasks and embeds check inner and outer link destinations in
     assert.ok(text.includes('- [ ] Call [field:: […]] today'));
   }
   for (const kept of ['Before [project:: […]] after', 'Keep [outer […]](./Details.md) here',
-    'Call […] today', 'Then [field:: […]] done', 'Escaped […] and […] done', '[…] still here']) assert.ok(f.sent[2]!.includes(kept));
+    'Call […] today', 'Then [field:: […]] done', 'Inside [code `[…]`](./Details.md) kept',
+    'Escaped […] and […] done', '[…] still here']) assert.ok(f.sent[2]!.includes(kept));
+});
+
+for (const [name, link, definitions = ''] of [
+  ['escaped brackets', '[Client \\[internal\\]](../Private/Client.md)'],
+  ['multiline labels', '[Client \nalias](../Private/Client.md)'],
+  ['code in labels', '[Client `]`](../Private/Client.md)'],
+  ['quoted definitions', '[Client alias][client]', '> [client]: ../Private/Client.md'],
+  ['list definitions', '[Client alias][client]', '- [client]: ../Private/Client.md'],
+  ['normalized ids', '[Client alias][the   client]', '[The client]: ../Private/Client.md'],
+  ['duplicate ids', '[Client alias][client]', '[client]: ../Private/Client.md\n[client]: Details.md']
+]) {
+  test('a real lookup redacts excluded targets and labels with ' + name, async () => {
+    const f = fixture();
+    f.files.set('Private/Client.md', 'never read');
+    const text = '- [ ] before ' + link + ' after [public](./Details.md)\n\n' + definitions;
+    f.files.set(agenda, text);
+    await f.run(look({ tool: 'tasks', query: 'before' }), look(read('N1')), finish());
+    assert.doesNotMatch(f.sent.join(''), /Client|internal|alias|Private/);
+    assert.match(f.sent[1]!, /before \[…\]/);
+    assert.match(f.sent[2]!, /before \[…\]\s+after \[public\]\(\.\/Details\.md\)/);
+    assert.equal(f.reads.includes('Private/Client.md'), false);
+    assert.equal(f.files.get(agenda), text);
+  });
+}
+
+test('the first definition wins and a valid multiline reference is preserved next to a masked one', async () => {
+  const f = fixture();
+  f.files.set(agenda, 'before [public\nalias][main   ref] and ![private](./Hidden.md) after\n\n> 1. [Main ref]: Details.md\n[Main ref]: Hidden.md');
+  await f.run(look(search('Agenda')), look(read('N1'), search('', 'N1')), finish());
+  assert.ok(f.sent[2]!.includes('before [public\nalias][main   ref] and […] after'));
+  assert.match(f.sent[2]!, /N2 \| Details/);
+  assert.doesNotMatch(f.sent[2]!, /Hidden|private/);
 });
 
 test('a quote must occur both in the sent text and in the original note or memory', async () => {
