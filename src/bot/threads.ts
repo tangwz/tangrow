@@ -57,8 +57,21 @@ async function transaction(host: BotHost, key: string, value?: Thread | null) {
   return read?.result;
 }
 
+function dispatched(turn: Turn) {
+  const count = turn?.progress?.step ?? turn?.outcome?.requests ?? 0;
+  return Number.isSafeInteger(count) && count > 0;
+}
+
 function dispatchedQuestions(thread?: Thread) {
-  return thread?.turns.filter(turn => turn.progress?.step || turn.outcome?.requests).map(turn => turn.question).join('\n') ?? '';
+  return thread?.turns.filter(dispatched).map(turn => turn.question).join('\n') ?? '';
+}
+
+function lastDispatch(thread?: Thread) {
+  if (!Array.isArray(thread?.turns)) return;
+  for (let i = thread.turns.length - 1; i >= 0; i--) {
+    const turn = thread.turns[i]!;
+    if (dispatched(turn) && Number.isFinite(turn.at)) return turn.at;
+  }
 }
 
 export class Threads {
@@ -70,6 +83,26 @@ export class Threads {
   failed = false;
 
   constructor(private host: BotHost) {}
+
+  async missingChats(known: ReadonlySet<string>) {
+    const missing: { id: string; at: number }[] = [];
+    await withStore(this.host, 'readonly', store => {
+      const keys = store.getAllKeys();
+      keys.onsuccess = () => {
+        for (const key of keys.result) {
+          if (typeof key !== 'string' || !key.startsWith('chat/')) continue;
+          const id = key.slice(5);
+          if (!id || id.includes('/') || known.has(id)) continue;
+          const read = store.get(key);
+          read.onsuccess = () => {
+            const at = lastDispatch(read.result);
+            if (at !== undefined) missing.push({ id, at });
+          };
+        }
+      };
+    });
+    return missing;
+  }
 
   async searchQuestions(ids: string[]) {
     const index = this.questions;

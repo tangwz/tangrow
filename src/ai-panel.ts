@@ -339,6 +339,7 @@ export class AiPanel {
 
   /** Opens or closes the list; `note` narrows it to the conversations about that note. */
   private toggleList(open = !this.list.open, note: string | null = null): void {
+    if (open) void this.sessions.refreshHistory();
     this.list = { open, query: open ? this.list.query : '', note: open ? note : null };
     const list = this.sessionList;
     if (list) {

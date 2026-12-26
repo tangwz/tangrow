@@ -423,6 +423,126 @@ for (const operation of ['remove', 'clear']) {
   });
 }
 
+for (const operation of ['remove', 'clear']) {
+  test('history offers a retry after restart when both lookup deletion and parent repair abort during ' + operation, async t => {
+    const run = withLookups();
+    let id = '';
+    let sibling = '';
+    let preview = '';
+    await run(async (plugin, host) => {
+      const { chatSessions, bot } = plugin;
+      const parent = await savedLookup(plugin, host, 'retained');
+      id = parent.id;
+      sibling = (await savedLookup(plugin, host, 'deleted')).id;
+      if (operation === 'remove') await chatSessions.remove(chatSessions.get(sibling)!);
+      preview = chatSessions.create().id;
+      const key = 'chat/' + preview;
+      await bot.questions.load(key);
+      bot.questions.draft(key, 'not dispatched', [meeting]);
+      await bot.questions.prepare({ thread: key, goal: 'not dispatched', selected: [meeting] });
+      await bot.questions.send(await bot.questions.prepare({ thread: 'main', goal: 'main only', selected: [meeting] }));
+      await Promise.all([chatSessions.flush(), bot.questions.flush()]);
+      const del = IDBObjectStore.prototype.delete;
+      const put = IDBObjectStore.prototype.put;
+      const faults: string[] = [];
+      const remove = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+        const request = del.call(this, key);
+        if (key === 'chat/' + id) { faults.push('lookup'); this.transaction.abort(); }
+        return request;
+      });
+      const repair = t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, record: { id: string }, key?: IDBValidKey) {
+        const request = put.call(this, record, key);
+        if (this.transaction.db.name.startsWith('tangrow:chat:') && record.id === id) {
+          faults.push('repair');
+          this.transaction.abort();
+        }
+        return request;
+      });
+      const errors = t.mock.method(console, 'error', () => {});
+      await assert.rejects(operation === 'remove' ? chatSessions.remove(parent) : chatSessions.clear());
+      assert.deepEqual(faults, ['lookup', 'repair']);
+      assert.equal(chatSessions.problem, 'save');
+      await checkLookup(plugin, id, 'retained');
+      remove.mock.restore();
+      repair.mock.restore();
+      errors.mock.restore();
+    });
+    await run(async (plugin, host) => {
+      const { chatSessions } = plugin;
+      assert.deepEqual(chatSessions.list(), []);
+      if (operation === 'remove') {
+        const keys = IDBObjectStore.prototype.getAllKeys;
+        const blocked = t.mock.method(IDBObjectStore.prototype, 'getAllKeys', function (this: IDBObjectStore) {
+          const request = keys.call(this);
+          this.transaction.abort();
+          return request;
+        });
+        const errors = t.mock.method(console, 'error', () => {});
+        await chatSessions.refreshHistory();
+        assert.equal(chatSessions.problem, 'load');
+        assert.deepEqual(chatSessions.list(), []);
+        blocked.mock.restore();
+        errors.mock.restore();
+        await chatSessions.refreshHistory();
+        assert.equal(chatSessions.problem, null);
+      } else {
+        const other = await savedLookup(plugin, host, 'recent');
+        assert.equal(await chatSessions.clear(new Set([other.id])), 'changed');
+        await checkLookup(plugin, other.id, 'recent');
+      }
+      await checkLookup(plugin, id, 'retained');
+      await checkLookup(plugin, sibling);
+      assert.ok(!chatSessions.get(preview));
+      assert.doesNotMatch(chatSessions.get(id)!.title!, /retained|Meeting|draft/);
+    });
+    await run(async plugin => {
+      const { chatSessions } = plugin;
+      assert.equal(chatSessions.get(id), undefined);
+      await Promise.all([chatSessions.refreshHistory(), chatSessions.refreshHistory()]);
+      await checkLookup(plugin, id, 'retained');
+      assert.equal(chatSessions.list().length, operation === 'remove' ? 1 : 2);
+      if (operation === 'remove') await chatSessions.remove(chatSessions.get(id)!);
+      else assert.equal(await chatSessions.clear(new Set(chatSessions.list().map(s => s.id))), 'deleted');
+    });
+    await run(async plugin => {
+      await plugin.chatSessions.refreshHistory();
+      assert.deepEqual(plugin.chatSessions.list(), []);
+      for (const key of [id, sibling]) await checkLookup(plugin, key);
+      assert.equal((await plugin.bot.questions.load('chat/' + preview)).draft, 'not dispatched');
+      assert.equal((await plugin.bot.questions.load('main')).turns[0]?.question, 'main only');
+    });
+  });
+}
+
+test('history skips a failed send with no dispatch and keeps its draft outside the deletion scope', async () => {
+  const run = withLookups();
+  let key = '';
+  await run(async ({ bot, chatSessions }, host) => {
+    key = 'chat/' + chatSessions.create().id;
+    host.request = async () => { throw Error('before dispatch'); };
+    const turn = await bot.questions.send(await bot.questions.prepare({ thread: key, goal: 'unsent', selected: [meeting] }));
+    assert.equal(turn.outcome?.requests, 0);
+  });
+  await run(async ({ chatSessions, bot }) => {
+    await chatSessions.refreshHistory();
+    assert.deepEqual(chatSessions.list(), []);
+    await chatSessions.clear();
+    assert.equal((await bot.questions.load(key)).draft, 'unsent');
+  });
+});
+
+test('opening and clearing history leaves Bot storage untouched in the official and unconfigured owner builds', async () => {
+  for (const build of [builds.buildOptions!, builds.ownerBuildOptions!]) {
+    const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+    await boot(build, async ({ chatSessions }) => {
+      await chatSessions.load();
+      await chatSessions.refreshHistory();
+      await chatSessions.clear(new Set());
+      assert.equal((await device.db.databases()).some(db => db.name?.startsWith('tangrow:bot:')), false);
+    }, device);
+  }
+});
+
 for (const persistent of [false, true]) {
   test('clear retries an incomplete chat read before deleting either database, persistent fault ' + persistent, async t => {
     const run = withLookups();

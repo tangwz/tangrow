@@ -82,6 +82,7 @@
   "Review again": "重新核对",
   "Only questions you send use the connection. Bot can search allowed folders and the conversation’s project, send titles, text and task lines, and read approved memory and log facts. No background work or writing.": "只有你主动提问时才会发请求。Bot 可查找已选目录和会话锚定的项目，发送标题、正文和任务行，使用获准的记忆与日志事实。不在后台运行，不写入笔记或任务。",
   "Look up with Bot": "让 Bot 查找",
+  "Recovered Bot lookup · {time}": "找回的 Bot 查找记录 · {time}",
   "Add a source": "添加来源",
   "Message Bot…": "给 Bot 留言…",
   "Send question": "发送问题",

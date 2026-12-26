@@ -54,6 +54,10 @@ export class Questions {
   }
   draft(key: string, text: string, selected?: string[]) { this.threads.draft(key, text, selected); }
   searchQuestions(ids: string[]) { return this.grants() ? this.threads.searchQuestions(ids) : undefined; }
+  missingChats(known: ReadonlySet<string>) {
+    const access = this.grants();
+    if (access) return this.threads.missingChats(known).then(records => this.grants() === access ? records : []);
+  }
   async forget(id: string) {
     if (!this.grants()) return;
     const key = 'chat/' + id;
