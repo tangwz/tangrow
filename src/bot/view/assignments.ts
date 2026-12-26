@@ -25,7 +25,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     disclosure(parent, t('Task lines and titles'), result.listed.map(r => r.path), t('No results yet.'));
   };
   function input(value: string) {
-    const el = parent.createEl('input', { attr: { type: 'text', 'aria-label': t('What should I prepare?') } });
+    const el = parent.createEl('textarea', { attr: { rows: '2', 'aria-label': t('What should I prepare?') } });
     el.value = value;
     return el;
   }
@@ -120,6 +120,13 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     return item.state === 'working' ? t('Working') : item.state === 'decision' ? t('Waiting for you')
       : item.state === 'returned' ? t('Draft ready · Please review') : t('Saved to vault');
   }
+  async function write(operation: () => Promise<void>) {
+    const ticket = reset();
+    note(parent, t('Working')).setAttribute('role', 'status');
+    button(parent, t('Stop'), () => { service.cancel(); list(); });
+    try { await operation(); if (ticket === revision) list(); }
+    catch { if (ticket === revision) { reset(); fail(); button(parent, t('Assignments'), list); } }
+  }
   function detail(item: Draft) {
     reset();
     button(parent, t('Assignments'), list);
@@ -159,7 +166,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         render();
         const accept = button(parent, t('Save to vault'), async () => {
           accept.disabled = true;
-          try { await approve(); list(); } catch { fail(); }
+          await write(approve);
         }, true);
       } catch { fail(); }
     }, true);
@@ -169,7 +176,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     const field = input('');
     button(parent, t('Continue with fresh access'), () => card(item.goal + ' ' + field.value, undefined, item));
     if (item.patch.original !== item.patch.after) button(parent, t('Undo'), async () => {
-      try { await service.undo(item); list(); } catch { fail(); }
+      await write(() => service.undo(item));
     });
   }
   function list() {

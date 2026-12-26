@@ -98,8 +98,9 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
   let replacement = kind === 'undo' ? original : after;
   if (action.kind === 'collect' || action.kind === 'check-collection') {
     const out = action.output;
-    if (!safe(out.path) || !out.path.startsWith(dest.inbox + '/')
-      || !/^Bot-[a-f0-9-]{36}\.md$/u.test(out.path.slice(dest.inbox.length + 1))
+    const folder = out.path.slice(0, out.path.lastIndexOf('/'));
+    if (!safe(out.path) || !out.path.includes('/') || (action.kind === 'collect' && folder !== dest.inbox)
+      || !/^Bot-[a-f0-9-]{36}\.md$/u.test(out.path.slice(folder.length + 1))
       || !out.body.trim() || out.sources.some(source => !safe(source))) throw new WriteConflict();
     replacement = collected(patch, out);
     // Save untrusted output literally, including embeds, HTML and code fences.

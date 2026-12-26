@@ -379,9 +379,10 @@ export class QuestionView {
     if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
     const revision = this.revision;
     const draft = this.thread.draft;
-    const assign = /^(?:\/(?:交办|delegate)\s+|交给\s*Bot[：:,，\s]*|请帮我准备)(.+)$/iu.exec(draft.trim());
-    if (assign && this.delegate && !this.conversation && !this.thread.selected.length) {
-      this.delegate(assign[1]!.trim(), draft);
+    const assign = /^(?:\/(?:交办|delegate)(?:\s+|$)|交给\s*Bot[：:,，\s]*|请帮我准备)(.*)$/isu.exec(draft.trim());
+    if (assign) {
+      if (this.delegate && !this.conversation && !this.thread.selected.length) this.delegate(assign[1]!.trim(), draft);
+      else note(this.feed, this.t('Use /delegate in the main thread without selected sources.'));
       return;
     }
     const local = /^\/(?:记住|remember)(?:\s+|$)/iu.exec(draft.trim());
