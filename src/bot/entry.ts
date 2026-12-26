@@ -1,3 +1,4 @@
+import { allowsCompletion } from './project-completion';
 import { FollowUps } from './follow-up';
 import { Briefs } from './briefs';
 import { Questions } from './questions';
@@ -53,6 +54,11 @@ function controller(host: BotHost) {
     },
     authorized,
     taskAccess: () => questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved),
+    allowsCompletion(path: string, consent: string, fields?: Record<string, unknown> | null) {
+      return !!host.automatic && !!saved && briefs.approved && saved.briefConsent === consent
+        && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved)
+        && allowsCompletion(host.index(), saved, path, fields);
+    },
     allowsPlan(day: string, consent: string) {
       return day === host.today() && briefs.approved && saved?.briefConsent === consent && authorized();
     },

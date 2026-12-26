@@ -113,6 +113,9 @@ test('one question per three hours, five daily across restarts, no unanswered re
   assert.equal(asked().length, 5);
   assert.notEqual(f.question?.id, first.id);
   await tick(48);
+  assert.notEqual(f.question?.id, first.id); // two unseen tasks at the start of day four
+  await tick(3);
+  await tick(3);
   assert.equal(f.question?.id, first.id);
   assert.equal((await budget(host, host.today())).used, 0);
   await bot.remove();
@@ -278,4 +281,32 @@ test('ambiguous task moves and unrelated replacements start fresh without inheri
   await tick(0);
   assert.equal(row()?.reminder, undefined);
   assert.notEqual(row()?.id, initial.id);
+});
+
+test('the sixteenth overdue task gets a turn before a cooldown repeat', async () => {
+  const { bot, f, tick } = await fixture(16);
+  for (let i = 0; i < 24; i++) await tick(3);
+  assert.equal(f.highlights.filter(row => row.asked).length, 16);
+  assert.equal(f.question?.line, 15);
+  await tick(3);
+  assert.equal(f.question?.line, 0);
+  bot.stop();
+});
+
+test('local reminder undo survives plan and deadline edits and restart', async () => {
+  const { bot, host, f, tick, tasks } = await fixture(1);
+  assert.ok(await f.respond(f.question!, 'snooze', '2026-12-30'));
+  tasks[0]!.text = 'Task 0 ⏳ 2026-12-28 📅 2026-12-02';
+  await tick(3);
+  bot.stop();
+  const restored = createBot(host)!;
+  restored.start();
+  await until(() => restored.followUps.visible);
+  const row = restored.followUps.find(host.taskItems!()[0]!)!;
+  assert.equal(row.reminder, '2026-12-30');
+  assert.equal(row.history.at(-1)?.kind, 'due');
+  assert.ok(await restored.followUps.respond(row, 'undo'));
+  assert.equal(restored.followUps.lookup(row)?.reminder, undefined);
+  assert.equal(tasks[0]!.text, 'Task 0 ⏳ 2026-12-28 📅 2026-12-02');
+  restored.stop();
 });

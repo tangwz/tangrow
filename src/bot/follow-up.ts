@@ -4,6 +4,7 @@ import type { TaskEdit } from '../task-edit';
 import type { Briefs } from './briefs';
 import type { BotHost } from './host';
 import { ordinaryNotes, taskKey } from './setup';
+import { emptyProjects, type EmptyProject } from './project-completion';
 import { safeTaskLinks } from './brief';
 import { VaultLinks } from './links';
 import { Scheduler } from './scheduler';
@@ -45,6 +46,8 @@ interface Ledger {
   count: number;
   next: number;
   latest?: string;
+  project?: string;
+  askedProjects?: [string, string][];
 }
 
 function scan(host: BotHost, now: Date) {
@@ -69,7 +72,9 @@ function scan(host: BotHost, now: Date) {
     rows.push({ linked, path: task.path, line: task.line, raw, title: task.display.title || task.label, list,
       plan: date(task.display.scheduled), due: date(task.display.due) });
   }
-  return { rows, unreadable, later: index.laterTag };
+  const grants = load(host);
+  const projects = grants && grants !== 'removing' ? emptyProjects(index, grants) : [];
+  return { rows, unreadable, later: index.laterTag, projects };
 }
 
 function log(row: Follow, update: Update) {
@@ -130,15 +135,27 @@ export function signal(row: Follow, day: string): Reason | undefined {
   if (row.reminder && row.reminder <= day) return 'reminder';
 }
 
-function ask(state: Ledger, day: string, now: number) {
+function ask(state: Ledger, day: string, now: number, projects: EmptyProject[]) {
   if (state.next > now || day < state.day) return;
   state.next = now + interval;
   if (state.day !== day) { state.day = day; state.count = 0; }
   if (state.count >= 5) return;
   const eligible = state.rows.filter(row => signal(row, day) && (row.reminder ? row.reminder <= day
     : !row.asked || after(row.asked, 3) <= day));
+  eligible.sort((a, b) => (a.asked ?? '').localeCompare(b.asked ?? ''));
   const row = eligible.find(r => r.reminder) ?? eligible.find(r => r.due && r.due < day) ?? eligible[0];
-  if (!row) return;
+  if (!row) {
+    const asked = new Map(state.askedProjects);
+    const project = projects.find(p => !asked.has(p.path) || after(asked.get(p.path)!, 3) <= day);
+    if (!project) return;
+    asked.set(project.path, day);
+    state.askedProjects = [...asked].filter(([, last]) => after(last, 3) > day);
+    state.project = project.path;
+    state.latest = undefined;
+    state.count++;
+    return;
+  }
+  state.project = undefined;
   log(row, { day, kind: signal(row, day)! });
   row.asked = day;
   row.reminder = row.previous = undefined;
@@ -151,6 +168,8 @@ export class FollowUps extends EventTarget {
   private release?: () => void;
   private records = new Map<string, Follow>();
   private latest?: string;
+  private project?: string;
+  private empty: EmptyProject[] = [];
   private next = 0;
   private pending = false;
   private dirty = true;
@@ -269,13 +288,13 @@ export class FollowUps extends EventTarget {
         if (action) {
           const row = state.rows.find(r => r.id === action.row.id);
           if (!row || taskKey(row) !== taskKey(action.row) || row.raw !== action.row.raw
-            || row.reminder !== action.row.reminder || row.ignored || day !== action.update.day) return;
+            || row.previous !== action.row.previous || row.reminder !== action.row.reminder || row.ignored || day !== action.update.day) return;
           const { kind, value } = action.update;
           if (kind === 'ignore') row.ignored = true;
           if (kind === 'snooze') { row.previous = row.reminder; row.reminder = value; }
           if (kind === 'undo') { row.reminder = row.previous; row.previous = undefined; }
           log(row, action.update);
-        } else if (permit.canAsk() && (rows.length || !unreadable.size)) ask(state, day, clock.now().getTime());
+        } else if (permit.canAsk() && (rows.length || !unreadable.size)) ask(state, day, clock.now().getTime(), snapshot.projects);
         if (!live()) return;
         store.put({ ...state, rows: state.rows.concat(pending) }, key);
         saved = state;
@@ -293,6 +312,8 @@ export class FollowUps extends EventTarget {
       this.next = !rows.length ? retry : Math.min(this.next || retry, retry);
     }
     this.latest = saved.latest;
+    this.project = saved.project;
+    this.empty = snapshot.projects;
     this.records = new Map(saved.rows.map(row => [taskKey(row), row]));
     this.dispatchEvent(new Event('change'));
     this.host.ui?.refresh?.();
@@ -306,6 +327,17 @@ export class FollowUps extends EventTarget {
     return [...this.records.values()].find(row => row.id === this.latest && !row.ignored
       && !!signal(row, this.today) && (!row.reminder || row.reminder > this.today));
   }
+  get projects() { return this.visible ? this.empty : []; }
+  get projectQuestion() {
+    if (!this.visible || this.deferred || this.briefs.settings.questions === false) return;
+    return this.empty.find(project => project.path === this.project);
+  }
+  async completeProject(project: EmptyProject) {
+    const tasks = this.host.ui?.tasks;
+    if (!this.visible || !this.session || !project.target || !this.empty.some(p => p.path === project.path && p.target === project.target) || !tasks?.completeProject) return false;
+    await tasks.completeProject(project.target, this.session);
+    return true;
+  }
   get highlights() {
     return this.visible ? [...this.records.values()].filter(row => signal(row, this.today)) : [];
   }
@@ -315,7 +347,7 @@ export class FollowUps extends EventTarget {
   }
   async respond(row: Follow, kind: 'snooze' | 'undo' | 'ignore', value?: string) {
     if (kind === 'snooze' && (!value || !dateInputValue(value) || value <= this.today)) return false;
-    if (kind === 'undo' && (!row.reminder || row.history.at(-1)?.kind !== 'snooze')) return false;
+    if (kind === 'undo' && !row.reminder) return false;
     return this.commit({ row, update: { day: this.today, kind, value } });
   }
   lookup(row: Follow) {

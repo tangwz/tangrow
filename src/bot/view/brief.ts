@@ -1,4 +1,4 @@
-import { followCard } from './follow-up';
+import { followCard, projectCard } from './follow-up';
 import type { Bot } from '../entry';
 import { button, note } from './controls';
 import type { Translate } from './labels';
@@ -41,7 +41,8 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const inBrief = new Set(page?.keys);
     const activeKeys = new Map(highlights.map(row => [JSON.stringify([row.path, row.line]), row]));
     const extra = highlights.filter(row => !inBrief.has(JSON.stringify([row.path, row.line])));
-    const state = JSON.stringify([highlights, approved, connected, active, busy, pending, loading, failed, page, expanded]);
+    const projects = bot.followUps.projects;
+    const state = JSON.stringify([projects, highlights, approved, connected, active, busy, pending, loading, failed, page, expanded]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -101,7 +102,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         });
         toggle.setAttribute('aria-expanded', String(expanded));
       }
-    } else if (!busy && !highlights.length) note(parent, t('No results yet.'));
+    } else if (!busy && !highlights.length && !projects.length) note(parent, t('No results yet.'));
     if (extra.length) {
       const list = parent.createEl('details');
       list.createEl('summary', { text: t('Local follow-ups · {count}', { count: extra.length }) });
@@ -114,6 +115,11 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         more.hidden = shown >= extra.length;
       }
       list.addEventListener('toggle', () => { if (list.open && !shown) append(); });
+    }
+    if (projects.length) {
+      const list = parent.createEl('details');
+      list.createEl('summary', { text: t('Projects without open tasks · {count}', { count: projects.length }) });
+      for (const project of projects) projectCard(list, bot.followUps, project, t);
     }
     if (failed) note(parent, t('Could not prepare the brief. Check access and local storage.')).setAttribute('role', 'alert');
     if (!active) {

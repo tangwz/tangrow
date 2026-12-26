@@ -1,4 +1,4 @@
-import { followCard } from './follow-up';
+import { followCard, projectCard } from './follow-up';
 import type { FollowUps } from '../follow-up';
 import { renderTaskCards } from './tasks';
 import type { ViewHost } from '../host';
@@ -137,6 +137,8 @@ export class QuestionView {
     this.followSlot.empty();
     const row = this.follow.question;
     if (row) followCard(this.followSlot, this.follow, row, this.t);
+    const project = this.follow.projectQuestion;
+    if (project) projectCard(this.followSlot, this.follow, project, this.t);
   }
 
   private taskList?: HTMLElement;

@@ -1,6 +1,7 @@
 import { DATE_INPUT_MAX, dateInputValue } from '../../task-lists';
 import { after, signal, type Follow, type FollowUps } from '../follow-up';
 import { button, note } from './controls';
+import type { EmptyProject } from '../project-completion';
 import type { Translate } from './labels';
 
 function reason(t: Translate, kind: ReturnType<typeof signal>, moves: number) {
@@ -12,6 +13,25 @@ function reason(t: Translate, kind: ReturnType<typeof signal>, moves: number) {
     case 'reminder': return t('Reminder');
     default: return t('Follow-up');
   }
+}
+
+export function projectCard(parent: HTMLElement, service: FollowUps, project: EmptyProject, t: Translate) {
+  const card = parent.createDiv({ cls: 'tangrow-bot-card' });
+  card.createEl('strong', { text: t('No open tasks in {name}', { name: project.name }) });
+  if (!project.target) {
+    note(card, t(project.blocked === 'access' ? 'Review folder access to prepare a project change.'
+      : project.blocked === 'status' ? 'Check the project status fields in the note.' : 'No unique project note to update.'));
+    return;
+  }
+  note(card, t('Review the status change before writing. Nothing will move.'));
+  const action = button(card, t('This project is complete'), async () => {
+    if (action.disabled) return;
+    action.disabled = true;
+    try { if (await service.completeProject(project)) return; }
+    catch { /* Offer a new review after an index or permission change. */ }
+    action.disabled = false;
+    note(card, t('Project or access changed.')).setAttribute('role', 'alert');
+  });
 }
 
 export function followCard(parent: HTMLElement, service: FollowUps, row: Follow, t: Translate, detail = false) {
@@ -41,10 +61,13 @@ export function followCard(parent: HTMLElement, service: FollowUps, row: Follow,
       finally { busy = false; }
       error.textContent = t('Action failed. Check the task and try again.');
     };
-    const reminder = (day: string) => t('Remind me on {day}. Deadline stays {due}. No notes change.', { day, due }) + overdue;
+    const warning = (day: string, deadline?: string) => deadline && day > deadline
+      ? ' · ' + t('Later than the deadline. It will still be overdue.') : '';
+    const reminder = (day: string) => t('Remind me on {day}. Deadline stays {due}. No notes change.', { day, due })
+      + (overdue || (item.due && day > item.due ? ' · ' + t('Overdue by then') : ''));
     if (item.reminder && !item.ignored) {
       note(card, reminder(item.reminder));
-      if (item.history.at(-1)?.kind === 'snooze') button(card, t('Undo reminder'), () => run(() => service.respond(item, 'undo')));
+      button(card, t('Undo reminder'), () => run(() => service.respond(item, 'undo')));
     }
     if (!item.ignored) {
       const options = card.createEl('details');
@@ -57,10 +80,12 @@ export function followCard(parent: HTMLElement, service: FollowUps, row: Follow,
         choices.empty();
         const day = dateInputValue(input.value);
         if (!day) { note(choices, t('Choose a valid date.')); return; }
-        const late = item.due && day > item.due ? ' · ' + t('Later than the deadline. It will still be overdue.') : '';
-        note(choices, t('Only the selected date changes after approval.') + late);
+        note(choices, t('Only the selected date changes after approval.'));
+        note(choices, t('Deadline stays {due}.', { due }) + overdue + warning(day, item.due));
         button(choices, t('Plan for {day}', { day }), () => run(() =>
           service.review(item, { kind: 'date', marker: '⏳', date: day })));
+        note(choices, t('Plan stays {plan}.', { plan: item.plan ?? t('Unscheduled') })
+          + (day < today ? ' · ' + t('Still overdue') : '') + warning(item.plan ?? '', day));
         button(choices, t('Change deadline to {day}', { day }), () => run(() =>
           service.review(item, { kind: 'date', marker: '📅', date: day })));
         if (day > today) {
