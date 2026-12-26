@@ -19,9 +19,10 @@ export function validFolder(path: unknown): path is string {
   return typeof path === 'string' && path.split('/').every(part => part && part !== '.' && part !== '..' && !part.includes('\\'));
 }
 
-export function load(host: BotHost): Authorization | null {
+export function load(host: BotHost): Authorization | 'removing' | null {
   try {
-    const value = host.loadLocal(KEY) as Partial<Authorization> | null;
+    const value = host.loadLocal(KEY) as (Partial<Authorization> & { removing?: boolean }) | null;
+    if (value?.version === 1 && value.removing === true) return 'removing';
     if (value?.version !== 1 || typeof value.connection !== 'string' || !value.connection
       || typeof value.recipient !== 'string' || !value.recipient || typeof value.model !== 'string'
       || !Array.isArray(value.folders) || !value.folders.every(validFolder)
@@ -39,15 +40,15 @@ export function save(host: BotHost, connection: Connection, choice: Grants): Aut
   return data;
 }
 
-export async function clear(host: BotHost): Promise<void> {
+export async function clear(host: BotHost, blocked: () => void): Promise<void> {
+  host.saveLocal(KEY, { version: 1, removing: true });
   const factory = host.databases();
-  if (factory) {
-    await new Promise<void>((resolve, reject) => {
-      const request = factory.deleteDatabase('tangrow:bot:v1:' + host.vaultId());
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
-      request.onblocked = () => reject(new Error('blocked'));
-    });
-  }
+  if (!factory) throw new Error('IndexedDB unavailable');
+  await new Promise<void>((resolve, reject) => {
+    const request = factory.deleteDatabase('tangrow:bot:v1:' + host.vaultId());
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+    request.onblocked = blocked;
+  });
   host.saveLocal(KEY, null);
 }

@@ -5,10 +5,11 @@ import { clear, load, save, type Grants } from './store';
 export function createBot(input: BotHost | null) {
   if (!input) return null;
   const host = input;
-  let saved = load(host);
+  const initial = load(host);
+  let saved = initial === 'removing' ? null : initial;
   let generation = 0;
-  let pending: Review | null = null;
-  let removing = false;
+  let pending: { seen: Review; snapshot: string } | null = null;
+  let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
   let stopped = false;
 
   function cancel() {
@@ -17,12 +18,13 @@ export function createBot(input: BotHost | null) {
   }
 
   function authorized() {
-    return !stopped && !removing && !!saved && connections(host).some(c =>
+    return !stopped && !removal && !!saved && connections(host).some(c =>
       c.id === saved?.connection && c.recipient === saved.recipient && c.model === saved.model);
   }
 
   return {
     get established() { return saved !== null; },
+    get removal() { return removal; },
     get grants(): Grants | null {
       if (!saved) return null;
       const { connection, folders, memory, log } = saved;
@@ -37,28 +39,34 @@ export function createBot(input: BotHost | null) {
       cancel();
       const ticket = generation;
       const result = await review(host);
-      if (generation === ticket && !stopped && !removing) pending = result;
+      if (generation === ticket && !stopped && !removal) pending = { seen: result, snapshot: JSON.stringify(result) };
       return result;
     },
     cancel,
     async confirm(seen: Review, choice: Grants) {
-      if (pending !== seen || stopped || removing || seen.loading) return false;
-      const selected = seen.connections.find(c => c.id === choice.connection);
-      if (!selected || choice.folders.some(folder => !seen.folders.some(f => f.path === folder))) return false;
+      if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
+      const grants = { ...choice, folders: [...choice.folders] };
+      const selected = seen.connections.find(c => c.id === grants.connection);
+      if (!selected || grants.folders.some(folder => !seen.folders.some(f => f.path === folder))) return false;
+      const connection = { ...selected };
       const current = await review(host);
-      if (pending !== seen || JSON.stringify(current) !== JSON.stringify(seen)) return false;
-      saved = save(host, selected, choice);
+      if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
+      saved = save(host, connection, grants);
       cancel();
       return true;
     },
-    async remove() {
-      if (stopped || !saved || removing) return;
+    async remove(onBlocked?: () => void) {
+      if (stopped || (!saved && removal !== 'retry')) return;
       cancel();
-      removing = true;
+      saved = null;
+      removal = 'pending';
       try {
-        await clear(host);
-        saved = null;
-      } finally { removing = false; }
+        await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
+        removal = null;
+      } catch (error) {
+        removal = 'retry';
+        throw error;
+      }
     },
     stop() { stopped = true; cancel(); saved = null; }
   };

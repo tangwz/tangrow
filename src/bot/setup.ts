@@ -80,7 +80,7 @@ function logFacts(body: string) {
   return lines.slice(-60);
 }
 
-async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>) {
+function specialPaths(index: BotIndex, today: string) {
   const { supportFolder, ...rules } = index.exclusions;
   const prefix = supportFolder + '/';
   const candidates = index.notes.filter(note => supportFolder && note.path.startsWith(prefix)
@@ -90,13 +90,21 @@ async function specialSources(host: BotHost, index: BotIndex, today: string, rel
     const date = /^(?:Bot 日志|Bot log)\/(\d{4}-\d{2}-\d{2})\.md$/.exec(note.path.slice(prefix.length))?.[1];
     return date && date < today ? [{ path: note.path, date }] : [];
   }).sort((a, b) => b.date.localeCompare(a.date));
+  return { rules, memoryPath: memory?.path, logPath: logs[0]?.path, logDate: logs[0]?.date };
+}
+
+async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>) {
+  const { rules, memoryPath, logPath, logDate } = specialPaths(index, today);
   const read = async (path?: string) => {
-    if (!path) return '';
+    if (!path) return null;
     const note = await host.read(path);
-    return note && !exclusionReason(path, note.fields, rules) ? note.body : '';
+    return note && !exclusionReason(path, note.fields, rules) ? note.body : null;
   };
-  const [content, log] = await Promise.all([read(memory?.path), read(logs[0]?.path)]);
-  return { memory: memoryPreview(content, relevant), log: logFacts(log), logDate: logs[0]?.date };
+  const [content, log] = await Promise.all([read(memoryPath), read(logPath)]);
+  return {
+    memory: memoryPreview(content ?? '', relevant), memoryPath: content === null ? undefined : memoryPath,
+    log: logFacts(log ?? ''), logPath: log === null ? undefined : logPath, logDate: log === null ? undefined : logDate
+  };
 }
 
 export function connections(host: BotHost) {
@@ -126,14 +134,22 @@ export async function review(host: BotHost) {
 
 export type Review = Awaited<ReturnType<typeof review>>;
 
-export type Source = { kind: 'note'; path: string } | { kind: 'memory' } | { kind: 'log'; fromMemory?: boolean };
+export type Source = { kind: 'note'; path: string } | { kind: 'memory'; path: string }
+  | { kind: 'log'; path: string; fromMemory?: boolean; memoryPath?: string };
 
 export function permitted(host: BotHost, grants: Grants, source: Source, selected?: readonly string[]) {
-  if (source.kind === 'memory') return !selected && grants.memory;
-  if (source.kind === 'log') return !selected && grants.log && (!source.fromMemory || grants.memory);
+  if (!source.path) return false;
+  const index = host.index();
+  if (!index.ready) return false;
+  if (source.kind !== 'note') {
+    if (selected) return false;
+    const { memoryPath, logPath } = specialPaths(index, host.today());
+    if (source.kind === 'memory') return grants.memory && source.path === memoryPath;
+    return source.kind === 'log' && grants.log && source.path === logPath
+      && (!source.fromMemory || (grants.memory && !!memoryPath && source.memoryPath === memoryPath));
+  }
   const allowed = selected ? selected.includes(source.path) : grants.folders.some(folder => source.path.startsWith(folder + '/'));
   if (!allowed) return false;
-  const index = host.index();
   const note = index.notes.find(n => n.path === source.path);
   return !!note && !exclusionReason(note.path, note.fields, index.exclusions);
 }
