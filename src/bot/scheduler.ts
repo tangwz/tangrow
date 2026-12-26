@@ -35,7 +35,7 @@ export function schedule(host: BotHost) {
 
 export function changeSchedule(host: BotHost, patch: Partial<Schedule>,
   confirmed?: { record?: Omit<import('./brief-settings').SettingReceipt, 'epoch'> }) {
-  const { active, brief, time, weekends, limit, epoch, briefEpoch } = schedule(host);
+  const { active, brief, time, weekends, limit, epoch, briefEpoch, setting } = schedule(host);
   const next: Schedule = validate({
     active: patch.active ?? active, limit: patch.limit ?? limit,
     brief: active ? patch.brief ?? brief : brief,
@@ -45,6 +45,7 @@ export function changeSchedule(host: BotHost, patch: Partial<Schedule>,
   next.epoch = active !== next.active ? crypto.randomUUID() : epoch;
   next.briefEpoch = brief !== next.brief || time !== next.time || weekends !== next.weekends ? crypto.randomUUID() : briefEpoch;
   if (confirmed?.record && next.briefEpoch) next.setting = { ...confirmed.record, epoch: next.briefEpoch };
+  else if (!confirmed && setting && setting.epoch === next.briefEpoch && next[setting.key] === setting.after) next.setting = setting;
   host.saveLocal(SCHEDULE_KEY, next);
   return next;
 }

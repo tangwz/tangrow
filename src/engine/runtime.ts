@@ -86,7 +86,10 @@ export class EngineRuntime {
   private background = false;
   private running = 0;
 
-  constructor(private readonly deps: EngineRuntimeDeps) {}
+  declare hasAssignment: (id: string) => boolean;
+  constructor(private readonly deps: EngineRuntimeDeps) {
+    ownerBot: this.hasAssignment = id => !!history(this.runs, this.deps.device(), this.deps.now, this.deps.persist).find(id);
+  }
 
   load(value: unknown): void {
     this.runs = readEngineRuns(value, this.deps.now());
@@ -503,11 +506,6 @@ export class EngineRuntime {
       });
     }
     return Promise.reject(new Error(ACCESS_REQUIRED));
-  }
-
-  hasAssignment(id: string) {
-    ownerBot: return !!history(this.runs, this.deps.device(), this.deps.now, this.deps.persist).find(id);
-    return false;
   }
 
   assignment(action: AssignmentAction, dest: Destination, allowed: () => boolean, settle?: () => Promise<void>): Promise<void> {

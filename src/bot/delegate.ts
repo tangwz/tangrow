@@ -1,10 +1,10 @@
 import type { JournalCapture } from './journal-log';
-import { appendPatch, tagged, type AssignmentAction, type AssignmentPatch, type Collect, type Destination, type Row } from '../engine/assignment';
+import { appendPatch, collected, tagged, type AssignmentAction, type AssignmentPatch, type Collect, type Destination, type Row } from '../engine/assignment';
 import { exclusionReason } from '../engine/context';
 import { normalizeTag } from '../task-edit';
 import { sendableTask } from './brief';
 import { VaultLinks } from './links';
-import { AccessChanged, LookupAccess, specialSource } from './access';
+import { AccessChanged, accessibleProject, LookupAccess, specialSource } from './access';
 import { drafts, persist, type Draft } from './drafts';
 import type { BotHost, Connection } from './host';
 import { runLoop } from './loop';
@@ -61,9 +61,9 @@ export class Delegate extends EventTarget {
     const retained = this.host.assignment?.retained;
     return !!id && (retained ? retained(id) : Date.now() - item.at <= 7 * 86400000);
   }
-  private locate(patch: AssignmentPatch) {
+  private locate(patch: AssignmentPatch, expected = patch.after) {
     const index = this.host.index();
-    const matches = index.tasks.filter(task => task.path === patch.path && index.original(task) === patch.after);
+    const matches = index.tasks.filter(task => task.path === patch.path && index.original(task) === expected);
     if (matches.length > 1) fail();
     return matches.length ? { ...patch, line: matches[0]!.line } : patch;
   }
@@ -193,7 +193,7 @@ export class Delegate extends EventTarget {
     }
     const index = host.index();
     const notes = ordinaryNotes(index);
-    const project = index.projects.find(p => p.status !== 'archived' && p.tasks.some(task =>
+    const project = index.projects.find(p => accessibleProject(index, p.path) === p && p.tasks.some(task =>
       task.path === patch.path && task.line === patch.line) && folders.some(f => f.path === p.path));
     const linked = new VaultLinks(index.notes).references(patch.path, patch.after).flatMap(ref =>
       ref.target && notes.has(ref.target) ? [ref.target.slice(0, ref.target.lastIndexOf('/'))] : []);
@@ -222,7 +222,10 @@ export class Delegate extends EventTarget {
         || (!chosen.length && !allowed.length) || chosen.some(path => !folders.some(f => f.path === path))) fail();
       used = true;
       const request = host.request ?? fail();
-      const scope = { channel: 'main' as const, memory: grants.memory, log: grants.log, folders: [...new Set([...grants.folders, ...chosen])] };
+      const selectedFolders = [...new Set([...grants.folders, ...chosen])];
+      const scope = { channel: 'main' as const, memory: grants.memory, log: grants.log, folders: selectedFolders,
+        memoryProject: grants.memory && project && selectedFolders.some(f => project.path === f || project.path.startsWith(f + '/'))
+          ? project.path : undefined };
       const history = includeDraft && priorText && mode !== 'lookup'
         ? new LookupAccess(host, () => valid() ? scope : null, signal) : undefined;
       if (history) {
@@ -322,10 +325,23 @@ export class Delegate extends EventTarget {
         item.revisions = Object.fromEntries([...outcome.read, ...outcome.listed].map(part => [part.path, tools?.fingerprint(part.path) ?? access.fingerprint(part.path) ?? history?.fingerprint(part.path)]));
       }
       item.state = outcome.state === 'done' && !outcome.missing && outcome.blocks.length ? 'returned' : 'decision';
+      if (item.state === 'returned') item.returnedAt = Date.now();
       await update(item.state === 'returned' ? 'returned' : undefined);
       return { draft: item };
     });
     return { ...structuredClone({ patch, connection, folders, allowed, priorText, priorPaths, suggestions }), decide };
+  }
+  needsReview(item: Draft) {
+    return item.state === 'returned' && !item.kept && !item.collecting && !item.undoing
+      && Date.now() - (item.returnedAt ?? item.at) >= 30 * 86400000;
+  }
+  async reviewDraft(item: Draft, decision: 'keep' | 'clear') {
+    await this.exclusive(async () => {
+      this.context();
+      if (!this.list.includes(item) || !this.needsReview(item)) fail();
+      await this.save(decision === 'clear' ? this.items.filter(d => d !== item)
+        : this.items.map(d => d === item ? { ...d, kept: true } : d));
+    });
   }
   async discardStart(item: Draft) {
     await this.exclusive(async () => {
@@ -338,7 +354,7 @@ export class Delegate extends EventTarget {
       if (!this.list.includes(item) || item.state !== 'decision' || !item.outcome?.blocks.length) fail();
       const { destination, port, grants } = this.context();
       await port.apply({ kind: 'verify', patch: item.patch }, { ...destination, tag: item.patch.tag }, () => this.context().grants === grants);
-      await this.save([{ ...item, state: 'returned' }, ...this.items.filter(d => d !== item)], this.capture(), 'returned');
+      await this.save([{ ...item, state: 'returned', returnedAt: Date.now() }, ...this.items.filter(d => d !== item)], this.capture(), 'returned');
     });
   }
   async undo(item: Draft) {
@@ -368,6 +384,7 @@ export class Delegate extends EventTarget {
       const output = item.collected;
       if (!output || item.state !== 'filed' || item.filed !== output.path || !valid()) return fail();
       const log = this.capture();
+      item.patch = this.locate(item.patch, collected(item.patch, output));
       item.unfiling = true;
       item.pendingFact = log?.make('assignmentUndo');
       await this.save(this.items);

@@ -500,7 +500,7 @@ test('scope suggestions prefer the task project, otherwise its links, without gr
   const { delegate, row, bot, host } = await fixture();
   assert.deepEqual((await delegate.preview('outline', row)).suggestions, ['Work']);
   const index = host.index;
-  host.index = () => ({ ...index(), projects: [{ path: 'Extra', name: 'Example', notePath: 'Extra/B.md', tasks: [...index().tasks], notes: [{ path: 'Extra/B.md' }], status: 'active' }] });
+  host.index = () => ({ ...index(), projects: [{ path: 'Extra', name: 'Example', notePath: 'Extra/B.md', tasks: [...index().tasks], notes: [{ path: 'Extra/B.md' }], status: 'open' }] });
   assert.deepEqual((await delegate.preview('outline', row)).suggestions, ['Extra']);
   assert.deepEqual(bot.grants?.folders, []);
 });
@@ -540,4 +540,114 @@ test('real engine receipts bind exact output, survive reload, reject another dev
   now += 8 * 86400000;
   assert.equal(restored.canUndo(restored.list[0]!), false);
   await assert.rejects(restored.undo(restored.list[0]!));
+});
+
+test('recover a collected result and log its original receipt exactly once without reissuing consent', async () => {
+  for (const revoke of [false, true]) {
+    const { host, bot, delegate, row } = await fixture();
+    Object.assign(globalThis, { IDBKeyRange: (await import('fake-indexeddb')).IDBKeyRange });
+    const events: string[] = [];
+    host.memory = { path: date => 'Support/Bot log/' + date + '.md', log: async row => { events.push(row.event); },
+      read: async () => null, submit: async () => assert.fail(), receipts: () => [], undo: async () => false, folder: async () => {} };
+    await bot.confirm(await bot.review(), { ...grants, journal: true });
+    const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+    const apply = host.assignment!.apply;
+    const db = host.databases;
+    host.assignment!.apply = async (...args) => {
+      await apply(...args);
+      if (args[0].kind === 'collect') host.databases = () => undefined;
+    };
+    await assert.rejects(delegate.collection(draft!).approve());
+    host.databases = db;
+    if (revoke) {
+      await bot.confirm(await bot.review(), grants);
+      await bot.confirm(await bot.review(), { ...grants, journal: true });
+    }
+    for (let i = 0; i < 2; i++) {
+      const restored = createBot(host)!;
+      await restored.delegate.restore();
+      assert.equal(restored.delegate.list[0]!.state, 'filed');
+      await restored.memory.logs.flush();
+    }
+    assert.deepEqual(events, revoke ? ['returned'] : ['returned', 'collected']);
+  }
+});
+
+test('a thirty-day draft is offered once and never deleted without an explicit choice', async () => {
+  const { host, row, delegate, files } = await fixture();
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const before = [...files];
+  assert.equal(delegate.needsReview(draft!), false);
+  const now = Date.now() + 31 * 86400000;
+  test.mock.method(Date, 'now', () => now);
+  try {
+    assert.ok(delegate.needsReview(draft!));
+    await delegate.reviewDraft(draft!, 'keep');
+    const fresh = createBot(host)!.delegate;
+    await fresh.restore();
+    assert.equal(fresh.needsReview(fresh.list[0]!), false);
+    assert.equal(fresh.list.length, 1);
+    assert.deepEqual([...files], before);
+  } finally { test.mock.restoreAll(); }
+});
+
+test('only an authorized task project contributes its memory section, without adding linked folders', async () => {
+  const { host, files, delegate, row, bot } = await fixture();
+  const index = host.index;
+  files.set('Helper/Bot memory.md', '## Project · Example\n- ProjectFact\n## Project · Private\n- OtherFact');
+  host.index = () => ({ ...index(), exclusions: { supportFolder: 'Helper' }, projects: [{
+    path: 'Work', name: 'Example', notePath: 'Work/Topic.md', tasks: [...index().tasks], notes: [{ path: 'Extra/B.md' }], status: 'open'
+  }] });
+  host.note = () => ({ revision: 'test', exclusions: { supportFolder: 'Helper' } });
+  const request = host.request!;
+  let prompt = '';
+  host.request = async (c, r, d) => { prompt = r.messages[0]!.content; return request(c, r, d); };
+  await bot.confirm(await bot.review(), { ...grants, memory: true });
+  await (await delegate.preview('outline', row)).decide('lookup', ['Extra']);
+  assert.doesNotMatch(prompt, /ProjectFact/);
+  await (await delegate.preview('outline', row)).decide('lookup', ['Work']);
+  assert.match(prompt, /ProjectFact/);
+  assert.doesNotMatch(prompt, /OtherFact|ExtraSecret/);
+});
+
+test('a post-create crash leaves ownership for an exact retry and changed notes are not adopted', async () => {
+  const { host, delegate, row, files, engine } = await fixture();
+  let data: unknown;
+  const runtime = new EngineRuntime({
+    host: Object.assign(engine, { resolveLink: () => null, exists: (path: string) => files.has(path) }), now: Date.now,
+    id: () => crypto.randomUUID(), device: () => 'local', locale: () => 'en',
+    canUse: () => true, notify() {}, persist: async () => { data = JSON.parse(JSON.stringify(runtime.toJSON())); }
+  });
+  host.assignment!.apply = (a, dest, valid) => runtime.assignment(a, dest, valid);
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const plan = delegate.collection(draft!);
+  const create = engine.create;
+  engine.create = async (...args) => { await create(...args); throw Error('crash'); };
+  await assert.rejects(plan.approve());
+  engine.create = create;
+  const original = files.get(plan.output.path)!;
+  runtime.load(data);
+  const fresh = createBot(host)!.delegate;
+  await fresh.restore();
+  files.set(plan.output.path, 'manual');
+  await assert.rejects(fresh.collection(fresh.list[0]!).approve());
+  files.set(plan.output.path, original);
+  await fresh.collection(fresh.list[0]!).approve();
+  assert.equal(fresh.list[0]?.state, 'filed');
+});
+
+test('collection undo relocates a unique linked row and verifies disk before trash', async () => {
+  const { host, delegate, row, files, engine } = await fixture();
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const plan = delegate.collection(draft!);
+  await plan.approve();
+  const index = host.index;
+  files.set(task, 'Inserted\n' + files.get(task));
+  host.index = () => ({ ...index(), tasks: [{ ...index().tasks[0]!, line: 1 }], original: () => files.get(task)!.split('\n')[1] });
+  let saved = false;
+  engine.saveTask = async () => { saved = true; return false; };
+  await assert.rejects(delegate.unfile(delegate.list[0]!));
+  assert.ok(saved);
+  assert.equal(files.has(plan.output.path), true);
+  assert.equal(files.get(task), 'Inserted\n' + draft!.patch.after);
 });

@@ -136,12 +136,15 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
       // keeps the note and lets the user retry after checking both files.
       if (next !== current && !await host.replace(path, current, next, canCreate)) throw new WriteConflict();
       const safeToTrash = () => valid() && !!host.allowTaskEdit?.(path, next) && !!host.allowTaskEdit?.(out.path, content);
+      if (host.saveTask && !await host.saveTask(path, next, safeToTrash)) throw new WriteConflict();
       if (await host.read(path) !== next || !safeToTrash() || !await host.trash(out.path, content, safeToTrash)) throw new WriteConflict();
       return;
     }
-    if (existing === null) await host.create(out.path, content, canCreate);
-    else if (existing !== content) throw new WriteConflict();
+    if (existing !== null && existing !== content) throw new WriteConflict();
+    // Reserve only a path observed absent. Existing files require the same
+    // approval fingerprint, including the complete output and task mutation.
     await authorize?.(action, existing === null);
+    if (existing === null) await host.create(out.path, content, canCreate);
     await settle?.();
     if (await host.read(out.path) !== content || !canCreate()) throw new WriteConflict();
   }
