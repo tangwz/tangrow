@@ -26,8 +26,11 @@ export function sendableTask(links: VaultLinks, notes: Map<string, number>, path
   if (!label) return false;
   return safeTaskLinks(links, notes, path, label);
 }
+
 export function safeTaskLinks(links: VaultLinks, notes: Map<string, number>, path: string, label: string) {
-  // Never read a note body just to resolve an ambiguous shortcut.
+  // Reference definitions can live elsewhere in an unauthorized note.
+  // Only send self-contained, resolved local links. Never read the body
+  // to resolve an ambiguous shortcut or a multi-line destination.
   let cursor = 0;
   for (const ref of links.references(path, label)) {
     if (!ref.target || !notes.has(ref.target) || /[\[\]]/.test(label.slice(cursor, ref.start))) return false;

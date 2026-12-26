@@ -101,14 +101,15 @@ export interface PilePort {
 }
 
 export interface BotHost {
+  splitPreview?(row: import('../engine/assignment').Row): Promise<void>;
   pile?: PilePort;
   handoffPreview?(row: import('../engine/assignment').Row, kind: 'relay' | 'proactive'): Promise<void>;
   assignment?: import('./delegate').AssignmentPort;
   memory?: import('./memory').MemoryPort;
   ui?: ViewHost;
+  /** Only resolve a recorded overview row. The main task snapshot omits completed rows. */
+  checkedChild?(path: string, line: number): string | undefined;
   taskItems?(): readonly import('../task-lists').TaskItem[];
-  /** Step 6 will provide the interactive preview. No automatic delegation. */
-  splitPreview?(row: { path: string; line: number; original: string }): Promise<void>;
   automatic?: {
     now(): Date;
     desktop(): boolean;

@@ -126,11 +126,16 @@ export class BotPanel {
 
   private readonly updateBrief = () => {
     if (!this.mounted || !this.bot.established) return;
+    if (this.bot.authorized()) {
+      void this.bot.delegate?.restore().catch(() => {});
+      this.bot.splits?.ensure();
+    }
     const briefs = this.bot.briefs;
     if (this.page === 'settings' && this.settingsKey !== JSON.stringify(briefs.settings)) {
       this.show('settings');
       return;
     }
+    if (this.page === 'main') this.question?.refreshRelay();
     if (this.decisions) this.decisions.textContent = this.bot.delegate?.count ? String(this.bot.delegate.count) : '';
     const page = this.summary && briefs.page(false);
     if (this.summary) {
@@ -312,11 +317,13 @@ export class BotPanel {
       }
       case 'lookup':
       case 'main':
+        this.bot.splits?.ensure();
+        void this.bot.delegate?.restore().catch(() => {});
         this.connected = this.bot.authorized();
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft),
-          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined, this.bot.followUps, parent => {
+          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined, this.bot.followUps, this.bot.relays, parent => {
             if (!this.bot.briefs.active || this.bot.briefs.settings.questions === false) return;
             const task = this.bot.briefs.page(true)?.visible.find(item => item.completed);
             if (task) evidence(parent, this.bot.briefs, task, t, true);

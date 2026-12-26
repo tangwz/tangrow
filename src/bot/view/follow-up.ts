@@ -1,3 +1,4 @@
+import { splitCard } from './split';
 import { DATE_INPUT_MAX, dateInputValue } from '../../task-lists';
 import { after, signal, type Follow, type FollowUps } from '../follow-up';
 import { button, note } from './controls';
@@ -96,7 +97,7 @@ export function followCard(parent: HTMLElement, service: FollowUps, row: Follow,
       input.addEventListener('input', update);
       update();
       const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
-      if (kind === 'moved' && service.canSplit) button(actions, t('Break it down'), () => run(() => service.review(item, 'split')));
+      if (kind === 'moved') splitCard(actions, service.splits, { path: item.path, line: item.line, original: item.raw }, t);
       if (kind === 'overdue') button(actions, t('Mark complete'), () => run(() => service.review(item, { kind: 'status', done: true })));
       else if (service.later) button(actions, t('Move to Later'), () => run(() =>
         service.review(item, { kind: 'tag', tag: service.later, present: true })));
