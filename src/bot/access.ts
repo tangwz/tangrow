@@ -140,8 +140,8 @@ export class LookupAccess {
     const { text, now } = source;
     const isLog = specialSource(path, now.exclusions)?.kind === 'log';
     const memory = isLog && this.scope.memory && [...this.entries.keys()].find(p => specialSource(p, now.exclusions)?.kind === 'memory');
-    const fullLog = memory && await this.raw(memory);
-    const facts = isLog && !fullLog ? logFactLines(text.body) : null;
+    const includeMemory = memory && await this.raw(memory);
+    const facts = isLog ? logFactLines(text.body, !!includeMemory) : null;
     const body = facts ? facts.map(line => line.text).join('\n') : text.body;
     const tags = isLog ? '' : String(text.fields?.tags ?? '');
     const visible = await this.links.filter(path, body, async target => target === path || !!await this.raw(target));

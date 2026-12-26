@@ -53,6 +53,7 @@
   "Memory and daily logs": "记忆和日志",
   "Allow existing Bot memory": "允许使用已有 Bot 记忆",
   "Allow facts from Bot logs": "允许使用日志里的事实",
+  "Bot reads facts under “What happened today”. If you also allow memory and it is available, Bot can read memory entries here and under “Recorded”. Other sections stay private.": "Bot 只读取「今天发生的事」里的事实。同时允许记忆且记忆可用时，还能读取这一栏和「记下的」里的记忆记录。其他章节不会发送。",
   "Preview memory": "预览记忆",
   "Preview log facts": "预览日志事实",
   "No existing memory.": "还没有可用的记忆。",

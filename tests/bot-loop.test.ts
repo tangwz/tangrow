@@ -423,6 +423,36 @@ test('memory and logs are not an alternative to a required folder choice', async
   assert.equal(f.sent.length, 0);
 });
 
+for (const [today, recorded] of [['今天发生的事', '记下的'], ['What happened today', 'Recorded']]) {
+  test('only standard sections of a log are searchable or readable with both grants · ' + today, async () => {
+    const f = fixture();
+    f.files.set(log, ['preamble', '# Daily log', 'private intro', '## ' + today, '- [ ] lunch in Oslo',
+      '- Updated memory: secret', '  ## Personal only', '- [ ] offlimits', '## ' + recorded, '- [ ] saved rule',
+      '### Personal only', 'offlimits', '## Personal only', 'offlimits', '~~~', '## ' + today, 'offlimits', '~~~'].join('\n'));
+    Object.assign(f.scope, { memory: true, log: true });
+    const result = await f.run(look(search('lunch'), { tool: 'tasks', query: 'saved rule' }), look(read('N2')),
+      finish({ note: 'N2', quote: 'saved rule' }));
+    assert.match(f.sent[2]!, /lunch in Oslo.*Updated memory: secret.*saved rule/s);
+    assert.doesNotMatch(f.sent.join(''), /preamble|intro|Personal only|offlimits/);
+    assert.deepEqual(result.blocks[0]!.evidence, [{ path: log, quote: 'saved rule', line: 10 }]);
+    assert.equal(result.read.find(s => s.path === log)?.how, 'part');
+    const hidden = await f.run(look(search('offlimits')), finish());
+    assert.deepEqual(hidden.listed, []);
+    f.denied.add(memory);
+    await f.run(look(search('lunch')), look(read('N1')), finish());
+    assert.match(f.sent.at(-1)!, /lunch in Oslo/);
+    assert.doesNotMatch(f.sent.at(-1)!, /secret|saved rule|offlimits/);
+    f.denied.delete(memory);
+    Object.assign(f.scope, { channel: 'chat', selected: [log] });
+    await f.run(finish());
+    assert.doesNotMatch(f.sent.at(-1)!, /secret|saved rule|offlimits|short answers/);
+    f.scope.selected = [log, memory];
+    await f.run(finish());
+    assert.match(f.sent.at(-1)!, /saved rule/);
+    assert.doesNotMatch(f.sent.at(-1)!, /offlimits|preamble|intro/);
+  });
+}
+
 test('log details require both grants and an available memory, and an explicit chat mention adds no other source', async () => {
   const f = fixture();
   Object.assign(f.scope, { memory: true, log: true });

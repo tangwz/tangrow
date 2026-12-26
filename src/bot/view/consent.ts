@@ -42,6 +42,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   check(previous, t('Allow existing Bot memory'), choice.memory, value => { choice.memory = value; });
   disclosure(previous, t('Preview memory'), review.memory, t('No existing memory.'));
   check(previous, t('Allow facts from Bot logs'), choice.log, value => { choice.log = value; });
+  note(previous, t('Bot reads facts under “What happened today”. If you also allow memory and it is available, Bot can read memory entries here and under “Recorded”. Other sections stay private.'));
   disclosure(previous, t('Preview log facts'), review.logDate && review.log.length ? [review.logDate, ...review.log] : [], t('No recent log facts.'));
   note(previous, t('A brief can include relevant memory and up to 60 facts from the latest log before today. Questions and assignments can use older logs.'));
   note(previous, t('Main thread questions include approved memory and can search older log facts. Ordinary conversations skip both. With @ only the confirmed sources are sent.'));

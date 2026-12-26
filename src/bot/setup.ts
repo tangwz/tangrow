@@ -69,13 +69,30 @@ export function memoryPreview(body: string, relevant: Set<string>) {
   return lines;
 }
 
-export function logFactLines(body: string) {
-  let facts = false;
+export function logFactLines(body: string, includeMemory = false) {
+  let include = false;
+  let fence = '';
   const lines: { row: number; text: string }[] = [];
-  for (const [row, text] of body.split(/\r?\n/).entries()) {
-    const heading = /^#+\s+(.+)$/.exec(text)?.[1]?.trim();
-    if (heading) facts = /^(今天发生的事|What happened today|Today's events)$/i.test(heading);
-    else if (facts && text.trim() && !/你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) lines.push({ row, text });
+  const rows = body.split(/\r?\n/);
+  for (const [row, text] of rows.entries()) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(text);
+    if (fence) {
+      if (marker?.[1]?.startsWith(fence) && !marker[2]!.trim()) fence = '';
+      continue;
+    }
+    if (marker) { fence = marker[1]!; continue; }
+    const heading = /^ {0,3}(#+)(?:[ \t]+(.*))?$/u.exec(text);
+    if (heading) {
+      const title = heading[2]?.trim() ?? '';
+      include = heading[1] === '##' && (/^(今天发生的事|What happened today|Today's events)$/i.test(title)
+        || includeMemory && /^(记下的|Recorded)$/i.test(title));
+      if (include && includeMemory) lines.push({ row, text });
+      continue;
+    }
+    if (!include || !text.trim()) continue;
+    if (/^ {0,3}(?:=+|-+)[ \t]*$/u.test(rows[row + 1] ?? '')) { include = false; continue; }
+    if (!includeMemory && /你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) continue;
+    lines.push({ row, text });
   }
   return lines;
 }
