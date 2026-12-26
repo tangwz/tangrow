@@ -269,9 +269,8 @@ export class AiPanel {
     more.addEventListener('click', (event) => this.openActions(event as MouseEvent));
   }
 
-  /** Nothing to start over from: no turns, no sources, no runs. */
   private blank(session: ChatSession): boolean {
-    return !session.turns.length && !session.sources.length && !session.runs.length;
+    return !session.stored && !session.turns.length && !session.sources.length && !session.runs.length;
   }
 
   private renderRename(bar: HTMLElement, session: ChatSession): void {

@@ -6,6 +6,8 @@ import { IDBFactory } from 'fake-indexeddb';
 import * as obsidian from './obsidian-mock';
 import type { Bot } from '../src/bot/entry';
 import type { BotHost } from '../src/bot/host';
+import type { ChatSession, ChatSessions } from '../src/chat-sessions';
+import type { ItemView } from 'obsidian';
 import { QuestionView } from '../src/bot/view/question';
 import { ViewElement } from './fixtures/bot-view';
 
@@ -14,7 +16,7 @@ const builds: Record<string, BuildOptions> = await import(new URL('../scripts/pl
 interface Owner extends obsidian.Plugin {
   onload(): Promise<void>;
   onunload(): void;
-  chatSessions: unknown;
+  chatSessions: ChatSessions;
   bot: Bot;
   externalLinksReady: boolean;
   settings: { aiEnabled: boolean };
@@ -161,6 +163,23 @@ test('Bot keeps preedit text local across blur and remount, then accepts an untr
     assert.equal(thread.draft, '草稿你');
     assert.deepEqual(thread.selected, ['Work/A.md']);
     assert.deepEqual(thread.turns, []);
+  });
+});
+
+test('a stored conversation with only a Bot answer can start over without adding lookup history to chat', async () => {
+  await boot(builds.ownerBuildOptions!, async plugin => {
+    const { ui } = (plugin.bot.questions as unknown as { host: BotHost }).host;
+    const panel = ui!.chat({} as ItemView, { sessions() {}, warning: () => '' }) as unknown as {
+      blank(session: ChatSession): boolean;
+    };
+    const session = plugin.chatSessions.create([]);
+    assert.equal(panel.blank(session), true);
+    session.stored = true;
+    assert.equal(panel.blank(session), false);
+    plugin.chatSessions.discard(session);
+    assert.equal(plugin.chatSessions.get(session.id), session);
+    assert.deepEqual(session.history(), []);
+    assert.equal(panel.blank(plugin.chatSessions.create([{ path: 'Work/A.md', name: 'A' }])), false);
   });
 });
 
