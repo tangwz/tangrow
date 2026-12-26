@@ -50,7 +50,7 @@ export interface TaskCards {
     reviewing?: boolean;
     project?: { target: string; changeId: string; paused: boolean; skipped: boolean };
   }>;
-  submit(request: import('../task-edit').TaskLineRef & { path: string; edit: import('../task-edit').TaskEdit }): Promise<void>;
+  submit(request: import('../task-edit').TaskLineRef & { path: string; relaySchedule?: true; edit: import('../task-edit').TaskEdit }): Promise<void>;
   review(id: string): Promise<void>;
   apply(id: string, selected: Set<string>): Promise<unknown>;
   dismiss(id: string): Promise<void>;

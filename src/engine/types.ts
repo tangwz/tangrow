@@ -16,6 +16,8 @@ export interface EditTaskChange extends ChangeBase {
   kind: 'edit-task';
   /** Only brief suggestions expire on day or consent changes. */
   briefConsent?: string;
+  /** A relay shortcut promises a scheduled list, so Later must not take precedence. */
+  relaySchedule?: true;
   line: number;
   original: string;
   edit: import('../task-edit').TaskEdit;
@@ -209,6 +211,7 @@ export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
 export interface EngineHost {
   allowProjectCompletion?(path: string, consent: string, fields?: Record<string, unknown> | null): boolean;
+  allowRelaySchedule?(original: string): boolean;
   allowBriefPlan?(consent: string, edit: EditTaskChange['edit']): boolean;
   journal?(): import('./journal').JournalDelivery | undefined;
   memoryUndoGrant?(): string | undefined;

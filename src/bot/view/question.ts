@@ -22,6 +22,28 @@ export interface Conversation {
   sent(question: string): void;
 }
 
+// Replace only changed cards. Moving even an unchanged input through a
+// detached fragment can interrupt focus, selection and IME composition.
+export function reconcileCards(parent: HTMLElement, mounted: Map<string, HTMLElement>,
+  next: Map<string, (slot: HTMLElement) => void>) {
+  for (const [key, slot] of mounted) {
+    if (next.has(key)) continue;
+    slot.remove();
+    mounted.delete(key);
+  }
+  let before: HTMLElement | undefined;
+  for (const [key, render] of [...next].reverse()) {
+    let slot = mounted.get(key);
+    if (!slot) {
+      slot = parent.createDiv();
+      if (before) parent.insertBefore(slot, before);
+      mounted.set(key, slot);
+      render(slot);
+    }
+    before = slot;
+  }
+}
+
 export class QuestionView {
   private thread?: Thread;
   private feed: HTMLElement;
@@ -135,17 +157,21 @@ export class QuestionView {
   }
 
   private relaySlot?: HTMLElement;
-  private relayKey = '';
+  private relayCards = new Map<string, HTMLElement>();
   refreshRelay() {
     if (!this.relaySlot || !this.relays || this.disposed) return;
     const first = this.relays.firstFor(this.conversation?.anchor).filter(f => !f.step.removed);
     const drafts = this.conversation ? [] : this.relays.list.filter(d => d.relay && !d.relay.hidden && this.relays!.displayStep(d));
-    const key = JSON.stringify([first, drafts.map(d => [d.id, d.relay?.version, this.relays!.row(d).original, this.relays!.displayStep(d), this.relays!.splits.group(d.relay!.row)?.id])]);
-    if (this.relayKey === key) return;
-    this.relayKey = key;
-    this.relaySlot.empty();
-    for (const f of first) firstCard(this.relaySlot, this.relays, f, this.t);
-    for (const d of drafts) relayCard(this.relaySlot, this.relays, d, this.t);
+    const cards = new Map<string, (slot: HTMLElement) => void>();
+    const service = this.relays;
+    for (const item of first) cards.set(JSON.stringify(['first', item]), slot => firstCard(slot, service, item, this.t));
+    for (const draft of drafts) {
+      const group = service.splits.group(draft.relay!.row);
+      const key = JSON.stringify(['relay', draft.id, draft.relay?.version, service.row(draft).original,
+        service.displayStep(draft), service.canSchedule(draft), group?.id, group?.phase, group && service.splits.progress(group)]);
+      cards.set(key, slot => relayCard(slot, service, draft, this.t));
+    }
+    reconcileCards(this.relaySlot, this.relayCards, cards);
   }
   private followSlot?: HTMLElement;
   refreshFollow() {
@@ -213,7 +239,7 @@ export class QuestionView {
     for (const turn of this.thread.turns) this.renderTurn(turn);
     if ((!conversation || conversation.anchor) && this.host.tasks) {
       this.relaySlot = this.feed.createDiv();
-      this.relayKey = '';
+      this.relayCards.clear();
       this.refreshRelay();
     }
     if (!conversation && this.host.tasks) {

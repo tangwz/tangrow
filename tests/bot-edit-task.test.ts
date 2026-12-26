@@ -391,3 +391,30 @@ test('host failure counts as applied only on exact project revision', async () =
     assert.equal(result.summary.done.length, replace ? 0 : 1);
   }
 });
+
+test('only a relay date proposal expires when the task becomes Later, even during a write', async () => {
+  const { host, runtime, state } = fixture();
+  let later = false;
+  host.allowRelaySchedule = raw => !later && raw.endsWith(label);
+  const action = { ...request(), relaySchedule: true as const };
+  const { proposal } = await runtime.submitBot([action]);
+  const selected = new Set(proposal.changes.map(c => c.id));
+  runtime.load(JSON.parse(JSON.stringify(runtime.toJSON())));
+  later = true;
+  await assert.rejects(runtime.submitBot([action]));
+  await assert.rejects(runtime.apply(proposal.id, selected), /expired/);
+  assert.equal(state.text, original);
+  later = false;
+  const save = host.saveRecord;
+  host.saveRecord = async record => {
+    await save(record);
+    if (Object.values(record.items).some(item => item.status === 'writing')) later = true;
+  };
+  const result = await runtime.apply(proposal.id, selected);
+  assert.equal(result.summary.paused.length, 1);
+  assert.equal(state.text, original);
+  const normal = (await runtime.submitBot([request()])).proposal;
+  const ok = await runtime.apply(normal.id, new Set(normal.changes.map(c => c.id)));
+  assert.equal(ok.summary.done.length, 1);
+  assert.ok(state.text.includes(plan.date));
+});

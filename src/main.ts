@@ -412,6 +412,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     ownerBot: if (OWNER_BUILD) {
       this.engineHost.allowProjectCompletion = (path, consent, fields) => this.alive && this.access.canUse()
         && !!this.bot?.allowsCompletion(path, consent, fields);
+      this.engineHost.allowRelaySchedule = original => !!this.bot?.relays.canScheduleLine(original);
       this.engineHost.allowBriefPlan = (consent, edit) => edit.kind === 'date' && edit.marker === '⏳'
         && !!edit.date && !!this.bot?.allowsPlan(edit.date, consent);
       this.engineHost.memoryUndoGrant = () => this.bot?.access(false);

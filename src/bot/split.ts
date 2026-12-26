@@ -57,7 +57,7 @@ function titles(json: unknown, single: boolean) {
   const list = (json as { tasks?: unknown })?.tasks;
   if (!Array.isArray(list) || (single ? list.length !== 1 : list.length < 2 || list.length > 5)) return fail();
   const clean = list.map((s: unknown) => {
-    if (!plainStep(s)) return fail();
+    if (!plainStep(s, single ? 280 : 180)) return fail();
     return s.trim();
   });
   return new Set(clean).size === clean.length ? clean : fail();

@@ -135,8 +135,9 @@ export class Relays {
     if (group?.first && this.splits.progress(group) === 1) return group.dismissed ? undefined : { owner: 'done', text: '' };
     return d.relay?.next;
   }
-  canSchedule(d: Draft) {
-    const label = TASK_LINE.exec(this.row(d).original)?.[4];
+  canSchedule(d: Draft) { return this.canScheduleLine(this.row(d).original); }
+  canScheduleLine(original: string) {
+    const label = TASK_LINE.exec(original)?.[4];
     return !!label && !isLater({ display: parseTaskDisplay(label) }, this.host.index().laterTag);
   }
   isToday(d: Draft) {
@@ -174,7 +175,7 @@ export class Relays {
     if (!this.list.includes(d) || !this.host.ui?.tasks || (when !== 'done' && !this.canSchedule(d))) throw new Error('Expired');
     const row = this.row(d);
     const match = TASK_LINE.exec(row.original)!;
-    await this.host.ui.tasks.submit({ ...row, status: match[2]!, label: match[4]!,
+    await this.host.ui.tasks.submit({ ...row, ...(when === 'done' ? {} : { relaySchedule: true }), status: match[2]!, label: match[4]!,
       edit: when === 'done' ? { kind: 'status', done: true }
         : { kind: 'date', marker: '⏳', date: after(this.host.today(), when === 'today' ? 0 : 1) } });
   }

@@ -18,8 +18,8 @@ export interface FirstStep {
   previous?: string;
 }
 
-export function plainStep(value: unknown): value is string {
-  return typeof value === 'string' && !!value.trim() && value.length <= 180
+export function plainStep(value: unknown, limit = 180): value is string {
+  return typeof value === 'string' && !!value.trim() && value.length <= limit
     && !/[\x00-\x1f\u2028\u2029<>#\[\]^\x60]|%%|📅|⏳|✅/u.test(value);
 }
 

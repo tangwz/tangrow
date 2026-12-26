@@ -146,7 +146,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       const visible = current && (detail || next && !current.relay?.hidden);
       const row = visible ? bot.relays.row(current) : undefined;
       const group = row && bot.splits.group(row);
-      const key = visible ? JSON.stringify([current.relay, next, row, group?.id, group?.phase,
+      const key = visible ? JSON.stringify([current.relay, next, row, bot.relays.canSchedule(current), group?.id, group?.phase,
         group && bot.splits.progress(group)]) : '';
       if (previous === key) return;
       previous = key;

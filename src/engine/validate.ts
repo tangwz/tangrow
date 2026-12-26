@@ -105,10 +105,13 @@ export function readChange(value: unknown): Change | null {
       if (base.target !== value.target || !safeNotePath(base.target) || base.sources.length || requires.length) return null;
       const patch = taskPatch(value.line, value.original, value.edit);
       const consent = value.briefConsent;
+      const relay = value.relaySchedule;
+      if (relay !== undefined && (relay !== true || consent !== undefined || patch?.edit.kind !== 'date'
+        || patch.edit.marker !== '⏳' || !patch.edit.date)) return null;
       if (consent !== undefined && (!isSafeId(consent) || patch?.edit.kind !== 'date'
         || patch.edit.marker !== '⏳' || !patch.edit.date)) return null;
       return patch && value.replacement === patch.replacement
-        ? { ...base, kind: 'edit-task', ...patch, ...(consent ? { briefConsent: consent } : {}) } : null;
+        ? { ...base, kind: 'edit-task', ...patch, ...(relay ? { relaySchedule: true as const } : {}), ...(consent ? { briefConsent: consent } : {}) } : null;
     }
     case 'create-note':
       return isSafeId(value.objectId) && isRecord(value.fields) && text(value.body)

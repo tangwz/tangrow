@@ -160,3 +160,31 @@ test('open waiting details deliver the draft and mark it read once idle without 
     release();
   }
 });
+
+test('another suggestion changing progress keeps the active replacement field and its selection', async () => {
+  const { reconcileCards } = await import('../src/bot/view/question');
+  const children: HTMLElement[] = [];
+  const root = {
+    createDiv() {
+      const el = { remove() { children.splice(children.indexOf(el), 1); } } as HTMLElement;
+      children.push(el);
+      return el;
+    },
+    insertBefore(el: HTMLElement, before: HTMLElement) {
+      el.remove();
+      children.splice(children.indexOf(before), 0, el);
+    }
+  } as unknown as HTMLElement;
+  const mounted = new Map<string, HTMLElement>();
+  const field = { value: 'my unfinished step', selectionStart: 7 };
+  let mounts = 0;
+  const render = (slot: HTMLElement) => { mounts++; Object.assign(slot, { field }); };
+  reconcileCards(root, mounted, new Map([['progress:0', () => {}], ['editing', render]]));
+  const active = children[1];
+  reconcileCards(root, mounted, new Map([['progress:1', () => {}], ['editing', render]]));
+  assert.equal(mounts, 1);
+  assert.equal(children[1], active);
+  assert.equal(Reflect.get(active!, 'field'), field);
+  reconcileCards(root, mounted, new Map());
+  assert.equal(children.length, 0);
+});

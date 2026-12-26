@@ -152,6 +152,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   if (change.kind === 'edit-task') {
     const next = patchedContent(host, current, change);
     const allowed = () => !!host.allowTaskEdit?.(change.target, current)
+      && (!change.relaySchedule || !!host.allowRelaySchedule?.(change.original))
       && (!change.briefConsent || !!host.allowBriefPlan?.(change.briefConsent, change.edit))
       && (change.edit.kind !== 'link' || host.resolveLink?.(change.edit.path, change.target) === change.edit.path);
     if (next === null || !allowed()) throw new WriteConflict();

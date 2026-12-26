@@ -1460,3 +1460,14 @@ test('an approved date on the tagged child counts without treating a manual date
   host.ui = { tasks: { list: () => [{ state: 'applied', edits: [{ change }] }] } } as unknown as BotHost['ui'];
   assert.equal(bot.splits.progress(group), 1);
 });
+
+test('accepted 181–280 character relay steps can be reviewed as one task without relaxing brief or multi-task limits', async () => {
+  const { bot, parent } = await collectedRelay();
+  for (const length of [181, 280]) {
+    const step = 'x'.repeat(length);
+    const preview = await bot.splits.preview(parent.relay!.row, step);
+    assert.deepEqual(preview.lines, ['- [ ] ' + step]);
+  }
+  await assert.rejects(bot.splits.preview(parent.relay!.row, 'x'.repeat(281)));
+  await assert.rejects(bot.splits.preview(parent.relay!.row, 'x'.repeat(180) + ' #bot'));
+});
