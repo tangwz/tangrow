@@ -348,8 +348,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       return this.agentKit.provider(connection, host);
     }
   });
-  /** Organizing engine host over the vault and open editors; also answers validation lookups. */
   declare memoryEdited?: (path: string) => void;
+  /** Organizing engine host over the vault and open editors; also answers validation lookups. */
   readonly engineHost = new ObsidianEngineHost(this.app, (record) => {
     ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applied' || record.state === 'undone')) {
       // Do not wait on the split lock while holding the engine queue.
