@@ -1,3 +1,4 @@
+import { accessibleProject } from './access';
 import type { FirstStep, FirstSteps } from './first';
 import { taskKey } from './setup';
 import { collected, tagged, type Collect, type Row } from '../engine/assignment';
@@ -72,7 +73,10 @@ export class Relays {
     if (!this.active() || !this.first.list.length) return [];
     const index = this.host.index();
     if (!index.ready) return [];
-    const project = anchor && index.projects.find(p => p.path === anchor && p.status === 'open');
+    // Ordinary conversations carry the project note path, while lookup
+    // scopes use the project directory. Match either canonical anchor.
+    const target = anchor && index.projects.find(p => p.path === anchor || p.notePath === anchor);
+    const project = target && accessibleProject(index, target.path);
     if (anchor && !project) return [];
     const live = new Map(this.delegate.candidates('').map(row => [taskKey(row), row]));
     const assigned = new Set(this.delegate.list.flatMap(d => {

@@ -836,6 +836,7 @@ async function firstFixture() {
   const first = f.bot.relays.firstFor('Work')[0]!;
   assert.equal(first.step.text, 'List three metrics');
   assert.deepEqual(f.bot.relays.firstFor('Other'), []);
+  assert.equal(f.bot.relays.firstFor('Work/Topic.md')[0]?.step.version, first.step.version);
   const preview = () => f.bot.splits.preview(first.row, first.step.text,
     { version: first.step.version, valid: () => f.bot.relays.validFirst(first.step) });
   return { ...f, first, preview };
