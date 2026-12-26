@@ -197,7 +197,7 @@ export interface Snapshot {
 }
 export interface SidebarHost {
   assignmentTag?(): string;
-  assistantEntry?(): { today?(): { label: string; open(): Promise<void> } | undefined; label: string; detail: string; icon: string; open(): Promise<void> } | undefined;
+  assistantEntry?(): { taskHints?(): Map<string, string>; today?(): { label: string; open(): Promise<void> } | undefined; label: string; detail: string; icon: string; open(): Promise<void> } | undefined;
   app: App;
   access: import('./access').Access;
   requireAccess(): boolean;

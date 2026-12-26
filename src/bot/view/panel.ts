@@ -30,6 +30,7 @@ export class BotPanel {
   private readonly chat: ReturnType<ViewHost['chat']>;
   private readonly t: ReturnType<typeof translator>;
   private page: Page;
+  private indicators?: () => void;
   private unsubscribe?: () => void;
   private unwatchStatusBar?: () => void;
   private revision = 0;
@@ -76,6 +77,7 @@ export class BotPanel {
     let locale = this.host.language();
     this.unsubscribe = this.host.subscribe(() => {
       this.updateBrief();
+      this.indicators?.();
       if (locale !== this.host.language()) {
         locale = this.host.language();
         this.show(this.page);
@@ -91,6 +93,7 @@ export class BotPanel {
     this.mounted = false;
     this.results?.destroy();
     this.results = undefined;
+    this.indicators = undefined;
     this.question?.destroy();
     this.revision++;
     this.unsubscribe?.();
@@ -124,7 +127,7 @@ export class BotPanel {
       this.show('settings');
       return;
     }
-    if (this.page === 'main') this.question?.refreshRelay();
+    if (this.page === 'main' || this.page === 'lookup') this.question?.refreshRelay();
     if (this.decisions) this.decisions.textContent = this.bot.delegate?.count ? String(this.bot.delegate.count) : '';
     const page = this.summary && briefs.page(false);
     if (this.summary) {
@@ -244,6 +247,7 @@ export class BotPanel {
     if (this.page === 'ordinary') this.chat.destroy();
     this.results?.destroy();
     this.results = undefined;
+    this.indicators = undefined;
     this.question?.destroy();
     this.question = undefined;
     this.summary = this.badge = undefined;
@@ -311,10 +315,10 @@ export class BotPanel {
         break;
       case 'results':
         this.results = results(this.bot.delegate?.enabled ? body.createDiv() : body, this.bot, t, () => this.show('consent'), prepare);
-        if (this.bot.delegate?.enabled) assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true);
+        if (this.bot.delegate?.enabled) this.indicators = assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true);
         break;
       case 'assigned':
-        if (this.bot.delegate?.enabled) assignments(body, this.bot, this.host, t, seed, row, false, kind, draft);
+        if (this.bot.delegate?.enabled) this.indicators = assignments(body, this.bot, this.host, t, seed, row, false, kind, draft);
         else note(body, t('No assignments yet.'));
         break;
     }

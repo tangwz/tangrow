@@ -1,3 +1,4 @@
+import { plainStep } from './first';
 import { revisionOfParts } from '../engine/revision';
 import { TASK_LINE } from '../task-tools';
 import { type Row, tagged } from '../engine/assignment';
@@ -35,26 +36,27 @@ function titles(json: unknown, single: boolean) {
   const list = (json as { tasks?: unknown })?.tasks;
   if (!Array.isArray(list) || (single ? list.length !== 1 : list.length < 2 || list.length > 5)) return fail();
   const clean = list.map((s: unknown) => {
-    if (typeof s !== 'string' || !s.trim() || s.length > 180 || /[\x00-\x1f\u2028\u2029<>#\[\]^\x60]|%%|📅|⏳|✅/u.test(s)) return fail();
+    if (!plainStep(s)) return fail();
     return s.trim();
   });
   return new Set(clean).size === clean.length ? clean : fail();
 }
 
+export interface FirstSource { version: string; valid(): Promise<boolean> }
 export class Splits {
   // Engine progress can remount task detail during a foreground request.
   private pending?: { key: string; promise: ReturnType<Splits['preview']>; at: number; grants: Authorization | null };
-  pendingFor(row: Row, first?: string) {
-    if (this.pending && this.pending.key === JSON.stringify([row, first]) && this.pending.grants === this.grants()
+  pendingFor(row: Row, first?: string, source?: FirstSource) {
+    if (this.pending && this.pending.key === JSON.stringify([row, first, source?.version]) && this.pending.grants === this.grants()
       && Date.now() - this.pending.at < 300000) return this.pending.promise;
   }
-  request(row: Row, first?: string) {
-    const promise = this.pendingFor(row, first) ?? this.preview(row, first);
-    this.pending = { key: JSON.stringify([row, first]), promise, at: Date.now(), grants: this.grants() };
+  request(row: Row, first?: string, source?: FirstSource) {
+    const promise = this.pendingFor(row, first, source) ?? this.preview(row, first, source);
+    this.pending = { key: JSON.stringify([row, first, source?.version]), promise, at: Date.now(), grants: this.grants() };
     return promise;
   }
-  clearPreview(row: Row, first?: string) {
-    if (this.pending?.key === JSON.stringify([row, first])) this.pending = undefined;
+  clearPreview(row: Row, first?: string, source?: FirstSource) {
+    if (this.pending?.key === JSON.stringify([row, first, source?.version])) this.pending = undefined;
   }
   private records: Group[] = [];
   private busy?: AbortController;
@@ -74,7 +76,7 @@ export class Splits {
     this.epoch++;
     if (clear) this.records = [];
   }
-  private async exclusive<T>(action: () => Promise<T>): Promise<T> {
+  async exclusive<T>(action: () => Promise<T>): Promise<T> {
     if (globalThis.navigator?.locks) return await navigator.locks.request('tangrow:split:' + this.host.vaultId(), action);
     const db = this.host.databases() ?? fail();
     const result = (queues.get(db) ?? Promise.resolve()).then(action);
@@ -168,7 +170,7 @@ export class Splits {
     if ((owner || project) && (!path || !ordinaryNotes(index).has(path) || /[\[\]#|^<>\x00-\x1f]/u.test(path))) return fail();
     return { project, link: path ? ' [[' + path.slice(0, -3) + ']]' : '' };
   }
-  async preview(row: Row, first?: string) {
+  async preview(row: Row, first?: string, source?: FirstSource) {
     if (this.busy) return fail();
     const abort = this.busy = new AbortController();
     try {
@@ -187,6 +189,7 @@ export class Splits {
         && Date.now() >= start && Date.now() - start < 300000;
       const patch = { ...row, after: row.original, tag };
       const verify = async () => {
+        if (source && !await source.valid()) return fail();
         if (!valid() || !service.candidates('').some(r => sameRow(r, row)) || this.membership(row).link !== link) return fail();
         await port.apply({ kind: 'verify', patch }, destination, valid);
       };
@@ -246,7 +249,7 @@ export class Splits {
       return { lines: lines.slice(), overview, later, approve: () => this.exclusive(async () => {
         if (used || !valid()) return fail();
         used = true;
-        this.clearPreview(row, first);
+        this.clearPreview(row, first, source);
         await access?.verify();
         await verify();
         if (await port.overview(overview) !== snapshot) return fail();

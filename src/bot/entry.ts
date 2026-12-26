@@ -64,7 +64,7 @@ function controller(host: BotHost) {
 
   return {
     questions, briefs, followUps, delegate, splits,
-    relays: new Relays(host, delegate, splits, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved)),
+    relays: new Relays(host, delegate, splits, briefs.first, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved)),
     start() { if (!stopped) { briefs.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
     memory: notes,
     async openLog() {
