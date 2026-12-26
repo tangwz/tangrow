@@ -63,7 +63,7 @@ function controller(host: BotHost) {
   }, () => notes.logs.capture(), (row): boolean => !!splits.group(row));
   const proactive = new Proactive(host, briefs, delegate, piles);
   const splits = new Splits(host, delegate, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
-  const followUps = new FollowUps(host, briefs, splits);
+  const followUps = new FollowUps(host, briefs, splits, () => notes.logs.capture());
   const notes = memory(host, access, () => !!saved?.log && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved));
   if (saved?.journalGrant && host.memory) void notes.logs.flush().catch(() => {});
 

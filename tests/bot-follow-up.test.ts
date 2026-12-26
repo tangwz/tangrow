@@ -335,3 +335,29 @@ test('project prompts rotate past the three-day cooldown across restart without 
   assert.equal(restored.followUps.projectQuestion?.name, 'Project0');
   restored.stop();
 });
+
+test('ignore logs a single fixed fact across competing answers and restart, snooze and undo stay local', async () => {
+  Object.assign(globalThis, { IDBKeyRange: (await import("fake-indexeddb")).IDBKeyRange });
+  const { host, bot, f, row } = await fixture(1);
+  const events: import('../src/engine/journal').JournalEvent[] = [];
+  host.memory = {
+    path: day => 'Helper/Bot 日志/' + day + '.md',
+    log: async event => { events.push(event); }
+  } as NonNullable<BotHost['memory']>;
+  assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, journal: true }, false, true));
+  await until(() => f.visible);
+  assert.ok(await f.respond(row()!, 'snooze', '2026-12-26'));
+  assert.ok(await f.respond(row()!, 'undo'));
+  assert.equal(events.length, 0);
+  const target = row()!;
+  const answers = await Promise.all([f.respond(target, 'ignore'), f.respond(target, 'ignore')]);
+  assert.equal(answers.filter(Boolean).length, 1);
+  bot.stop();
+  const fresh = createBot(host)!;
+  await fresh.memory.logs.flush();
+  assert.equal(events.length, 1);
+  assert.equal(events[0]?.event, 'ignored');
+  assert.equal(events[0]?.day, host.today());
+  assert.doesNotMatch(JSON.stringify(events), /Task 0|Inbox|Test.md/);
+  fresh.stop();
+});

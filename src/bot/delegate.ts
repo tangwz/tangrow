@@ -6,7 +6,7 @@ import { normalizeTag } from '../task-edit';
 import { sendableTask } from './brief';
 import { VaultLinks } from './links';
 import { AccessChanged, accessibleProject, LookupAccess, specialSource } from './access';
-import { drafts, persist, type Draft } from './drafts';
+import { drafts, markOpened, persist, type Draft } from './drafts';
 import type { BotHost, Connection } from './host';
 import { runLoop } from './loop';
 import { connections, folderOptions, ordinaryNotes } from './setup';
@@ -59,13 +59,22 @@ export class Delegate extends EventTarget {
   get list() { return this.items.filter(d => !d.dismissed); }
   get unread() { return this.list.filter(d => d.state === 'returned' && !d.opened).length; }
   async mark(item: Draft, dismiss = false) {
-    if (!this.list.includes(item) || this.busy || (dismiss ? !item.preparation : item.state !== 'returned' || item.opened)) return;
-    // Preserve the identity used by the open review and the daily reservation.
-    const prior = { ...item };
-    if (dismiss) item.dismissed = true;
-    else item.opened = true;
+    if (!this.list.includes(item)) return;
+    if (!dismiss) {
+      if (item.state !== 'returned' || item.opened) return;
+      const epoch = this.epoch;
+      const valid = () => epoch === this.epoch && !!this.grants() && this.list.includes(item);
+      if (await markOpened(this.host, item, valid) && valid()) {
+        item.opened = true;
+        this.changed();
+      }
+      return;
+    }
+    if (this.busy || !item.preparation) return;
+    const prior = item.dismissed;
+    item.dismissed = true;
     try { await this.save(this.items); }
-    catch (error) { item.dismissed = prior.dismissed; item.opened = prior.opened; throw error; }
+    catch (error) { item.dismissed = prior; throw error; }
   }
   async snapshot() {
     await this.restore();
@@ -292,7 +301,7 @@ export class Delegate extends EventTarget {
       && same(this.context().folders, folders);
     const decide = (mode: 'lookup' | 'once' | 'always', selection: string[], includeDraft = false) => this.exclusive(async signal => {
       if (auto) signal = auto.signal = AbortSignal.any([signal, auto.signal]);
-      const log = auto ? undefined : this.capture();
+      const log = this.capture();
       const chosen = [...new Set(selection)];
       if (used || (resume && !this.list.includes(resume)) || !fresh() || !['lookup', 'once', 'always'].includes(mode)
         || (!auto && !chosen.length && !allowed.length) || chosen.some(path => !folders.some(f => f.path === path))) fail();

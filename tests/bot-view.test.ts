@@ -114,7 +114,7 @@ test('owner labels follow language changes without losing values or overriding e
   assert.equal(translate('zh-CN', 'Agree and set up'), '同意并建立');
 });
 
-test('open waiting details deliver the draft and mark it read once idle without replacing later edits', async () => {
+test('open waiting details deliver the draft and mark it read while busy without replacing later edits', async () => {
   const { assignments } = await import('../src/bot/view/assignments');
   class Element extends EventTarget {
     isConnected = true;
@@ -140,12 +140,12 @@ test('open waiting details deliver the draft and mark it read once idle without 
   for (const working of [true, false]) {
     const root = new Element();
     const row = { path: 'Work/Plan.md', line: 1, original: '- [ ] Research #bot' };
-    const item = { id: 'draft', patch: { ...row, after: row.original, tag: 'bot' }, changes: [],
+    const item = { id: 'draft', patch: { ...row, after: row.original, tag: 'bot' }, changes: [], opened: false,
       state: working ? 'working' : 'returned' };
     let reads = 0;
-    const service = Object.assign(new EventTarget(), { tag: 'bot', busy: true, needsReview: () => false, list: [item], mark: async () => { reads++; } });
+    const service = Object.assign(new EventTarget(), { tag: 'bot', busy: true, needsReview: () => false, list: [item], mark: async () => { reads++; item.opened = true; } });
     const release = assignments(root as unknown as HTMLElement, { delegate: service, relays: { completed: () => false } } as unknown as Bot, { setIcon() {} } as unknown as ViewHost, s => s, '', row);
-    assert.equal(reads, 0);
+    assert.equal(reads, working ? 0 : 1);
     assert.equal(root.children.some(c => c.textContent === 'Stop'), working);
     item.state = 'returned';
     service.busy = false;
