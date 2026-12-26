@@ -39,6 +39,7 @@ export type TaskEditRequest = import('../task-edit').TaskLineRef & {
 export interface TaskCards {
   /** Returns a stored proposal id. No approval or write is implied. */
   submitBatch(requests: readonly TaskEditRequest[], consent: string): Promise<string>;
+  discardPending(): Promise<void>;
   revision(): number;
   list(): Array<{
     id: string;

@@ -555,3 +555,20 @@ test('already scheduled rows stay visible without a redundant review action', as
   assert.deepEqual(page.planToday, []);
   assert.equal(page.visible.find(t => t.raw.includes('Already planned'))?.planToday, false);
 });
+
+test('a failed proposal cleanup blocks re-establishment until removal is retried', async () => {
+  const { bot, host } = await fixture();
+  let calls = 0;
+  host.ui = { tasks: { discardPending: async () => { if (!calls++) throw new Error('disk'); } } } as unknown as BotHost['ui'];
+  await assert.rejects(bot.remove(), /disk/);
+  assert.equal(bot.removal, 'retry');
+  assert.equal(bot.authorized(), false);
+  host.ui = undefined;
+  const reloaded = createBot(host)!;
+  assert.equal(reloaded.removal, 'retry');
+  host.ui = { tasks: { discardPending: async () => { calls++; } } } as unknown as BotHost['ui'];
+  await reloaded.remove();
+  assert.equal(calls, 2);
+  assert.equal(reloaded.removal, null);
+  assert.equal(reloaded.established, false);
+});

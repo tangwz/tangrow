@@ -732,6 +732,29 @@ export class EngineRuntime {
     });
   }
 
+  /** Keep in-flight recovery records and usable undo credentials, not old receipts. */
+  discardBotProposals(): Promise<void> {
+    ownerBot: {
+      return this.exclusive(async () => {
+        const previous = this.runs.proposals;
+        const removed = previous.filter(entry => entry.proposal.source === 'bot');
+        const history = this.runs.changeSets;
+        const kept = history.filter(entry => entry.source !== 'bot' || !this.ownDevice(entry)
+          || (entry.record.state !== 'undone' && (entry.record.state !== 'applied' || this.undoable(entry))));
+        if (!removed.length && kept.length === history.length) return;
+        this.runs.changeSets = kept;
+        this.runs.proposals = previous.filter(entry => entry.proposal.source !== 'bot');
+        try { await this.deps.persist(); }
+        catch (error) { this.runs.proposals = previous; this.runs.changeSets = history; throw error; }
+        for (const { proposal } of removed) {
+          this.checked.delete(proposal.id);
+          for (const change of proposal.changes) this.rejectedEdits.delete(editKey(proposal.id, change.id));
+        }
+      });
+    }
+    return Promise.resolve();
+  }
+
   dismiss(proposalId: string): Promise<void> {
     return this.exclusive(async () => {
       const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);

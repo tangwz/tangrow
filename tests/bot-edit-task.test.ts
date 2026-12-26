@@ -287,3 +287,33 @@ test('a restored brief proposal rejects midnight, changed grants and loss of con
   assert.equal(result.summary.paused.length, 1);
   assert.equal(state.text, original);
 });
+
+test('removal retries pending Bot cleanup without deleting unrelated proposals or undo credentials', async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  const { changeSetId } = await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  const pending = await runtime.submitBot([{ path, line: 2, status: ' ', label: 'Other', edit: plan }]);
+  const data = runtime.toJSON();
+  const ordinary = { ...pending.proposal, id: 'ordinary', taskId: 'distill-cards', source: undefined,
+    changes: [{ id: 'add', target: path, kind: 'add-task' as const, text: 'Other', reason: '', sources: [], confidence: 'high' as const }] };
+  data.proposals.push({ ...pending, proposal: ordinary });
+  runtime.load(data);
+  const id = pending.proposal.id;
+  const selected = new Set(pending.proposal.changes.map(c => c.id));
+  runtime.check(id, selected);
+  state.fail = true;
+  await assert.rejects(runtime.discardBotProposals(), /disk/);
+  assert.ok(runtime.proposal(id));
+  state.fail = false;
+  await runtime.discardBotProposals();
+  assert.equal(runtime.checkedItems(id), undefined);
+  runtime.load(runtime.toJSON());
+  assert.ok(runtime.proposal('ordinary'));
+  await assert.rejects(runtime.apply(id, selected), /no longer available/);
+  assert.equal(state.text, original.replace('Demo', 'Demo ⏳ ' + plan.date));
+  await runtime.undo(changeSetId);
+  assert.equal(state.text, original);
+  await runtime.discardBotProposals();
+  assert.equal(runtime.changeSets().length, 0);
+  assert.ok(runtime.proposal('ordinary'));
+});

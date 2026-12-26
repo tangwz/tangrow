@@ -54,6 +54,8 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
 
 export async function clear(host: BotHost, blocked: () => void): Promise<void> {
   host.saveLocal(KEY, { version: 1, removing: true });
+  // Leave the removal marker durable until both stores have been cleared.
+  await host.ui?.tasks?.discardPending();
   const factory = host.databases();
   if (!factory) throw new Error('IndexedDB unavailable');
   await new Promise<void>((resolve, reject) => {

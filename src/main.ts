@@ -560,6 +560,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           subscribe: listener => this.subscribe(listener),
           tasks: {
             revision: () => this.engine.revision,
+            discardPending: () => this.engine.discardBotProposals(),
             submitBatch: async (requests, consent) => {
               const stored = await this.engine.submitBot(requests, consent);
               await this.bot?.tab?.openTasks();
