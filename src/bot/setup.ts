@@ -71,15 +71,15 @@ export function memoryPreview(body: string, relevant: Set<string>) {
   return lines;
 }
 
-export function logFactLines(body: string, includeMemory = false) {
-  const parsed = markdownBlocks(body, true);
+export function logFactLines(body: string, includeMemory = false, parsed = markdownBlocks(body, true)) {
   let include = false;
   const lines: { row: number; text: string }[] = [];
   for (const [row, { text, kind, container, hidden }] of parsed.lines.entries()) {
     if (kind === 'blank' || kind === 'code' || kind === 'rule') continue;
-    if (kind === 'setext') { include = false; continue; }
-    if (kind === 'heading') {
-      const title = container || hidden ? '' : text.trim().replace(/^##[ \t]+/u, '');
+    if (kind === 'setext' || kind === 'heading') {
+      include = false;
+      if (kind === 'setext' || container || hidden) continue;
+      const title = text.trim().replace(/^##[ \t]+/u, '');
       include = /^(今天发生的事|What happened today|Today's events)$/i.test(title)
         || includeMemory && /^(记下的|Recorded)$/i.test(title);
       if (include && includeMemory) lines.push({ row, text });
@@ -111,11 +111,15 @@ async function readAllowed(host: BotHost, rules: ContextExclusions, path?: strin
   return note && !exclusionReason(path, note.fields, rules) ? note.body : null;
 }
 
+export async function filterLog(links: VaultLinks, path: string, body: string, allowed: (target: string) => Promise<boolean>, includeMemory = false) {
+  const parsed = markdownBlocks(body, true);
+  const rows = logFactLines(body, includeMemory, parsed).map(line => line.row);
+  return { ...await links.filter(path, body, allowed, rows, parsed), rows };
+}
+
 async function logPreview(index: BotIndex, notes: ReadonlyMap<string, number>, path: string, body: string) {
-  const facts = logFactLines(body);
-  if (!body.includes('[')) return facts.slice(-60).map(line => line.text);
-  const links = new VaultLinks(index.notes);
-  const preview = await links.filter(path, body, async target => notes.has(target), facts.map(line => line.row));
+  if (!body.includes('[')) return logFactLines(body).slice(-60).map(line => line.text);
+  const preview = await filterLog(new VaultLinks(index.notes), path, body, async target => notes.has(target));
   return preview.body ? preview.body.split('\n').slice(-60) : [];
 }
 

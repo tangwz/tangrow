@@ -1,4 +1,4 @@
-import { codeSpanEnd, destinationAt } from '../markdown-links';
+import { codeSpanEnd, destinationAt, inlineDestinationAt } from '../markdown-links';
 import { indexedTaskLabel } from '../task-tools';
 
 type Container = { kind: 'quote' } | { kind: 'list'; indent: number };
@@ -15,11 +15,20 @@ interface Line {
 }
 
 interface Definition {
+  first: number;
   start: number;
   end: number;
   label: string;
   path: string;
   valid: boolean;
+  angle?: number;
+}
+
+export interface MarkdownBlocks {
+  lines: Line[];
+  definitions: Definition[];
+  blocks: { start: number; end: number }[];
+  aligned: string;
 }
 
 export function labelAt(body: string, start: number) {
@@ -74,6 +83,7 @@ function titleEnd(body: string, lines: Line[], row: number, after: number, conti
 }
 
 function definitionAt(body: string, lines: Line[], row: number, inspect: (next: Line) => void) {
+  const first = row;
   const line = lines[row]!;
   const marker = line.kind === 'text' ? item.exec(line.block) : null;
   const start = line.end - line.block.slice(marker?.[0].length).trimStart().length;
@@ -99,14 +109,40 @@ function definitionAt(body: string, lines: Line[], row: number, inspect: (next: 
   if (title !== undefined) row = title;
   const end = valid ? lines[row]!.end : range.after;
   const path = body.slice(range.start, range.end);
-  return { start, end, label: label.label, path, valid, row };
+  const angle = valid && body[range.start - 1] === '<' ? range.start - 1 : undefined;
+  return { start, end, label: label.label, path, valid, row, first, angle };
 }
 
 type Fence = { marker: string; container?: Container };
 
 const voidTags = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
 
-function hiddenLogLine(text: string, stack: string[]) {
+function angleDestinations(plain?: MarkdownBlocks) {
+  const positions = new Set<number>();
+  if (!plain?.aligned.includes('<')) return positions;
+  const notePath = (path: string) => /\/\S|\.md(?:#|$)/iu.test(path) && !/[="'<>]|%%/u.test(path);
+  for (const { angle, path } of plain.definitions) {
+    if (angle !== undefined && notePath(path)) positions.add(angle);
+  }
+  for (const { start, end } of plain.blocks) {
+    const block = plain.aligned.slice(start, end);
+    if (!block.includes('<')) continue;
+    for (const match of block.matchAll(/\\.|\[/gu)) {
+      if (match[0] !== '[') continue;
+      const label = labelAt(block, match.index);
+      if (!label || block[label.after] !== '(') continue;
+      const range = inlineDestinationAt(block, label.after + 1);
+      if (!range || block[range.start - 1] !== '<' || !notePath(block.slice(range.start, range.end))) continue;
+      positions.add(start + range.start - 1);
+    }
+  }
+  return positions;
+}
+
+type Markup = { stack: string[]; destinations: Set<number>; comment?: boolean };
+
+function hiddenLogLine(text: string, offset: number, markup: Markup) {
+  const { stack, destinations } = markup;
   let hidden = stack.length > 0;
   const tokens = /<!--|-->|%%|<!\[CDATA\[|\]\]>|<\?|\?>|<\/[a-z][\w-]*[ \t]*>|<([a-z][\w-]*)(?=[\s>]|\/>|$)|\/?>|["']|`+/giu;
   for (let match; (match = tokens.exec(text)); ) {
@@ -126,13 +162,15 @@ function hiddenLogLine(text: string, stack: string[]) {
       continue;
     }
     if (end && (!end.startsWith('</') || ['</pre>', '</script>', '</style>', '</textarea>'].includes(end))) continue;
+    if (!end && match[1] && destinations.has(offset + match.index)) continue;
     if (!end && token[0] === '`') {
       tokens.lastIndex = codeSpanEnd(text, match.index);
       continue;
     }
-    if (token === '<!--') stack.push('-->');
-    else if (token === '%%') stack.push('%%');
-    else if (token === '<![cdata[') stack.push(']]>');
+    if (token === '<!--' || token === '%%') {
+      if (!end) markup.comment = /^[ \t>]*$/u.test(text.slice(0, match.index));
+      stack.push(token === '<!--' ? '-->' : '%%');
+    } else if (token === '<![cdata[') stack.push(']]>');
     else if (token === '<?') stack.push('?>');
     else if (match[1]) stack.push(token);
     else if (!token.startsWith('</')) continue;
@@ -141,17 +179,21 @@ function hiddenLogLine(text: string, stack: string[]) {
   return hidden;
 }
 
-function scanLine(line: Line, containers: Container[], paragraph: boolean, fence?: Fence, markup?: string[]) {
+function scanLine(line: Line, containers: Container[], paragraph: boolean, fence?: Fence, markup?: Markup) {
   const { text } = line;
-  if (markup?.length) {
+  const inside = !!markup?.stack.length;
+  if (inside) {
+    const comment = markup.comment && (markup.stack[0] === '-->' || markup.stack[0] === '%%');
     let content = text;
     for (const parent of containers) if (parent.kind === 'quote') content = content.replace(/^[ \t]*>[ \t]?/u, '');
-    line.hidden = hiddenLogLine(content, markup);
-    line.kind = 'text';
-    line.block = '';
-    line.container = containers.at(-1);
-    line.continues = paragraph;
-    return { quoteEnd: 0, fence };
+    line.hidden = hiddenLogLine(content, line.end - content.length, markup);
+    if (comment) {
+      line.kind = 'text';
+      line.block = '';
+      line.container = containers.at(-1);
+      line.continues = paragraph;
+      return { quoteEnd: 0, fence };
+    }
   }
   let block = text;
   let quoteEnd = 0;
@@ -199,7 +241,7 @@ function scanLine(line: Line, containers: Container[], paragraph: boolean, fence
   if (fence) {
     kind = 'code';
     if (marker?.[1]?.startsWith(fence.marker) && !marker[2]!.trim()) fence = undefined;
-  } else if (marker && (marker[1]![0] !== '`' || !marker[2]!.includes('`'))) {
+  } else if (!inside && marker && (marker[1]![0] !== '`' || !marker[2]!.includes('`'))) {
     kind = 'code';
     fence = { marker: marker[1]!, container };
   } else if (!block.trim()) kind = 'blank';
@@ -207,13 +249,13 @@ function scanLine(line: Line, containers: Container[], paragraph: boolean, fence
   else if (atx.test(block)) kind = 'heading';
   else if (rule.test(block)) kind = 'rule';
   else if (isItem) kind = 'item';
-  line.hidden = !!markup && kind !== 'code' && hiddenLogLine(text, markup);
+  if (!inside) line.hidden = !!markup && kind !== 'code' && hiddenLogLine(text, line.start, markup);
   if (!paragraph || kind !== 'text') containers.length = depth;
   Object.assign(line, { block, kind, continues: paragraph, container });
   return { quoteEnd, fence };
 }
 
-export function markdownBlocks(body: string, log = false) {
+function scanBlocks(body: string, markup?: Markup): MarkdownBlocks {
   const aligned = body.split('\n');
   let offset = 0;
   const lines = aligned.map((raw): Line => {
@@ -225,7 +267,6 @@ export function markdownBlocks(body: string, log = false) {
   const definitions: Definition[] = [];
   const blocks: { start: number; end: number }[] = [];
   const containers: Container[] = [];
-  const markup: string[] | undefined = log ? [] : undefined;
   const quoted = body.replace(/^[ \t>]*>/gmu, prefix => ' '.repeat(prefix.length));
   let fence: Fence | undefined;
   let paragraphStart = 0;
@@ -252,7 +293,7 @@ export function markdownBlocks(body: string, log = false) {
     } else if (line.kind === 'text' && /^ {0,3}-[ \t]*$/u.test(block)) line.kind = 'blank';
 
     const definition = !line.hidden && definitionAt(quoted, lines, row, next => {
-      scanLine(next, containers.slice(), true, undefined, markup?.slice());
+      scanLine(next, containers.slice(), true, undefined, markup && { ...markup, stack: markup.stack.slice() });
     });
     if (definition) {
       definition.valid &&= line.kind === 'item' || (line.kind === 'text' && !paragraph);
@@ -267,8 +308,15 @@ export function markdownBlocks(body: string, log = false) {
       }
     }
     const previous = blocks.at(-1);
-    if (line.kind === 'text' && paragraph && previous) previous.end = line.end;
+    const continuation = (line.kind === 'text' || line.hidden) && (paragraph || before?.hidden);
+    if (continuation && previous) previous.end = line.end;
     else if (line.kind !== 'blank') blocks.push({ start: line.start, end: lines[row]!.end });
   }
   return { lines, definitions, blocks, aligned: aligned.join('\n') };
+}
+
+export function markdownBlocks(body: string, log = false) {
+  const plain = log && body.includes('[') ? scanBlocks(body) : undefined;
+  const markup = log ? { stack: [], destinations: angleDestinations(plain) } : undefined;
+  return { ...scanBlocks(body, markup), plain };
 }

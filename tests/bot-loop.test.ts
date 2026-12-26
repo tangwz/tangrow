@@ -1061,6 +1061,97 @@ test('hidden continuations preserve private Setext boundaries in logs', async ()
   }
 });
 
+test('headings inside open markup can end log access but never grant it', async () => {
+  for (const includeMemory of [false, true]) for (const [tag, boundary] of [
+    ['em', '## Recorded'], ['span', '## 记下的'], ['em', '## What happened today'], ['span', '## Private'],
+    ['strong', 'Private notes\n---'], ['em', '> Private notes\n> ==='], ['span', '- Private notes\n  ---']
+  ]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+    const body = ['## What happened today', '- Before', 'Done <' + tag + '>today', '', boundary, 'First item</' + tag + '>',
+      'Confidential details', '- [ ] Confidential action', '[[Work/Details]]', '## 今天发生的事', '- [ ] Public action',
+      '## Personal', 'Confidential tail'].join('\n');
+    f.files.set(log, body);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }),
+      finish({ note: 'N1', quote: 'Confidential details' }, { note: 'N1', quote: 'Public action' }));
+    assert.ok(f.history.every(text => text.includes('Before') && text.includes('Public action')));
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential|Private|Work\/Details|First item/);
+    assert.equal(result.dropped, 1);
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [body.split('\n').length - 2]);
+  }
+});
+
+test('a fence inside a log comment cannot split a restricted link at a withheld row', async () => {
+  for (const comment of ['<!--\n~~~\n-->', '%%\n~~~\n%%']) {
+    const f = fixture();
+    f.index.exclusions.aiExcludedFolders = ['Private'];
+    f.files.set('Private/Client.md', 'excluded');
+    Object.assign(f.scope, { log: true, selected: [log] });
+    const body = ['## What happened today', '- Before', comment, 'Read [memory', 'plan](../../Private/Client.md)',
+      'Keep nearby', '- [ ] Review [memory', 'plan](../../Work/Agenda.md) safely', '## What happened today',
+      '- [ ] Public action'].join('\r\n');
+    f.files.set(log, body);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }),
+      finish({ note: 'N1', quote: 'Private/Client.md' }, { note: 'N1', quote: 'Public action' }));
+    assert.ok(f.history.every(text => /Before.*Keep nearby.*safely.*Public action/s.test(text)));
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Private|Client\.md|Agenda\.md|plan\]/);
+    assert.deepEqual([...new Set(f.reads)], [log]);
+    assert.equal(result.dropped, 1);
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [body.split('\n').length]);
+  }
+});
+
+test('a link crossing a hidden section boundary leaves neither an alias nor a neighbor', async () => {
+  const f = fixture();
+  f.scope.log = true;
+  f.files.set(log, ['## What happened today', 'Read [HiddenAlias', '<span hidden>', '## Private', '</span>',
+    'plan](../../Work/Agenda.md)', 'Confidential details', '## 今天发生的事', 'Keep this'].join('\n'));
+  const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+  assert.equal(source.body, 'Read […]\nKeep this');
+  assert.deepEqual([...source.links], []);
+  assert.deepEqual(f.reads, [log]);
+});
+
+test('angle destinations with spaces preserve log sections and still require source access', async () => {
+  const target = 'Project Files/Agenda.md';
+  for (const allowed of [false, true]) for (const link of ['[Agenda](<Project Files/Agenda.md>)',
+    'See [Agenda]\n\n[Agenda]: <Project Files/Agenda.md>', '[Agenda](\n<Project Files/Agenda.md> "title")',
+    'See [Agenda]\n\n[Agenda]:\n  <Project Files/Agenda.md> "title"']) {
+    const f = fixture();
+    f.files.set(target, 'Meeting materials');
+    Object.assign(f.scope, { log: true, selected: allowed ? [log, target] : [log] });
+    const body = ['## What happened today', '- Before', '', link, 'Keep nearby', '- [ ] First action',
+      '## Personal', 'Confidential details', '## 今天发生的事', '- [ ] Last action'].join('\n');
+    f.files.set(log, body);
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }),
+      finish({ note: 'N1', quote: 'Last action' }, { note: 'N1', quote: 'Confidential details' }));
+    assert.deepEqual([...source.links], allowed ? [target] : []);
+    assert.equal(f.reads.includes(target), allowed);
+    assert.ok(f.history.every(text => /Before.*Keep nearby.*First action.*Last action/s.test(text)));
+    if (allowed) assert.ok(f.history.every(text => text.includes(link.replace('\n\n', '\n'))));
+    else assert.doesNotMatch(f.history.join(''), /Agenda|Project Files/);
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential/);
+    assert.equal(result.dropped, 1);
+    const last = body.split('\n').length;
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [last - 4, last]);
+  }
+});
+
+test('real HTML and unfinished angle links cannot expose a hidden log heading', async () => {
+  for (const [open, close] of [['[label](<span hidden>)', '</span>'], ['[label]: <div hidden>', '</div>'],
+    ['[label](<span title="Project Files/Agenda.md">)', '</span>'], ['[label](<Project Files/Agenda.md>', '</Project>'],
+    ['[label]: <Project Files/Agenda.md> trailing text', '</Project>'], ['<Project Files/Agenda.md>', '</Project>']]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, selected: [log] });
+    f.files.set(log, ['## Personal', open, '## What happened today', '- [ ] Confidential action', close,
+      'Confidential tail', '## 今天发生的事', '- [ ] Public action'].join('\n'));
+    await f.run(finish());
+    assert.doesNotMatch(f.sent[0]!, /Confidential|Agenda/);
+    assert.match(f.sent[0]!, /Public action/);
+  }
+});
+
 test('log links must be safe in the original paragraph and across gaps in the projected rows', async () => {
   for (const includeMemory of [false, true]) for (const omitted of ['%% annotation\n%%', '<!--\n\n## Hidden\n-->', '<div>\n~~~\n</div>']) {
     const f = fixture();
