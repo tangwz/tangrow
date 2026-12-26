@@ -1,6 +1,7 @@
 import type { GenerateRequest, GenerateResult } from '../engine/providers/types';
 import type { ItemView, WorkspaceLeaf } from 'obsidian';
 import type { AiPanel, ConversationActions } from '../ai-panel';
+import type { DraftComposition } from '../draft-composition';
 import type { ContextExclusions } from '../engine/context';
 import type { Locale, TaskSummary } from '../types';
 
@@ -31,6 +32,7 @@ export interface BotIndex {
 
 export interface ViewHost {
   ItemView: typeof ItemView;
+  composition(input: HTMLTextAreaElement): DraftComposition;
   observeStatusBar(root: HTMLElement): ResizeObserver | undefined;
   registerIcon(id: string, svg: string): void;
   setIcon(parent: HTMLElement, id: string): void;

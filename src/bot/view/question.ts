@@ -29,7 +29,9 @@ export class QuestionView {
   private waiting = false;
   private preview?: HTMLElement;
   private disposed = false;
-  private composing = false;
+  private composition?: ReturnType<ViewHost['composition']>;
+  private cancelled?: ReturnType<ViewHost['composition']>;
+  private revision = 0;
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
@@ -50,9 +52,11 @@ export class QuestionView {
     this.send = button(row, '', () => this.submit(), true);
     this.icon(this.send, 'arrow-up', t('Send question'));
     this.send.disabled = this.add.disabled = true;
-    this.input.addEventListener('compositionstart', () => { this.composing = true; });
-    this.input.addEventListener('compositionend', () => { this.composing = false; this.edit(); });
-    this.input.addEventListener('input', () => this.edit());
+    this.input.addEventListener('compositionstart', () => this.beginComposition());
+    this.input.addEventListener('compositionend', () => this.endComposition());
+    this.input.addEventListener('input', event => {
+      if (!(event as InputEvent).isComposing) this.edit();
+    });
     this.input.addEventListener('keydown', e => this.keydown(e));
     this.unsubscribe = q.subscribe(() => this.refresh());
     void q.load(this.key).then(thread => {
@@ -66,7 +70,45 @@ export class QuestionView {
     }).catch(() => { if (!this.disposed) this.error(); });
   }
 
-  destroy() { this.disposed = true; this.unsubscribe(); }
+  destroy() {
+    this.composition?.flush();
+    this.composition?.dispose();
+    this.disposed = true;
+    this.unsubscribe();
+  }
+
+  private beginComposition() {
+    if (this.disposed || this.input.disabled) return;
+    this.composition?.flush();
+    this.composition?.dispose();
+    this.cancelled = undefined;
+    this.composition = this.host.composition(this.input);
+    this.revision++;
+    this.preview?.remove();
+    this.preview = undefined;
+    this.choices.empty();
+    this.sync();
+  }
+
+  private endComposition() {
+    if (this.disposed) return;
+    const pending = this.composition;
+    if (!pending) {
+      this.cancelled?.revertLateEnd(this.thread?.draft ?? '');
+      return;
+    }
+    pending.settle(confirmed => {
+      if (this.disposed || this.composition !== pending) return;
+      pending.dispose();
+      this.composition = undefined;
+      if (confirmed) this.edit();
+      else {
+        pending.restore();
+        this.cancelled = pending;
+      }
+      this.sync();
+    });
+  }
 
   private icon(el: HTMLButtonElement, id: string, label: string) {
     el.empty();
@@ -103,7 +145,7 @@ export class QuestionView {
       const hello = this.feed.createDiv({ cls: 'tangrow-bot-bubble' });
       hello.createEl('p', { text: t('Ask about your notes. Use @ to choose exactly what I can read.') });
       button(hello, t('Who did I promise what this week?'), () => {
-        if (this.input.value.trim()) { this.input.focus(); return; }
+        if (this.composition || this.input.value.trim()) { this.input.focus(); return; }
         this.input.value = t('Who did I promise what this week?');
         this.edit();
         this.input.focus();
@@ -113,7 +155,7 @@ export class QuestionView {
     if (this.q.failed) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     for (const turn of this.thread.turns) this.renderTurn(turn);
     if (this.q.busy && !running) note(this.feed, t('Bot is answering in another conversation.'));
-    this.input.value = this.thread.draft;
+    if (!this.composition) this.input.value = this.thread.draft;
     this.input.disabled = running || !this.q.ready();
     this.add.disabled = this.input.disabled;
     this.chosen();
@@ -162,7 +204,7 @@ export class QuestionView {
     if (outcome.state === 'step-limit') {
       const actions = bubble.createDiv({ cls: 'tangrow-bot-actions' });
       button(actions, t('Try another round'), () => {
-        if (this.input.disabled || (this.input.value.trim() && this.input.value.trim() !== turn.question)) return;
+        if (this.composition || this.input.disabled || (this.input.value.trim() && this.input.value.trim() !== turn.question)) return;
         this.thread!.selected = turn.selected.slice();
         this.input.value = turn.question;
         this.edit();
@@ -219,7 +261,8 @@ export class QuestionView {
 
   private sync() {
     const running = this.q.busy === this.key;
-    this.send.disabled = !running && (this.waiting || !this.q.ready() || !!this.q.busy || !this.input.value.trim() || /(?:^|\s)@/u.test(this.input.value));
+    this.add.disabled = this.input.disabled || !!this.composition;
+    this.send.disabled = !running && (this.waiting || !!this.composition || !this.q.ready() || !!this.q.busy || !this.input.value.trim() || /(?:^|\s)@/u.test(this.input.value));
     this.input.rows = Math.min(4, Math.max(1, this.input.value.split('\n').length));
   }
 
@@ -227,6 +270,7 @@ export class QuestionView {
     this.chips.empty();
     for (const path of this.thread?.selected ?? []) {
       const remove = button(this.chips, '@ ' + path + ' ×', () => {
+        if (this.composition || this.disposed) return;
         this.thread!.selected = this.thread!.selected.filter(p => p !== path);
         this.edit();
         this.chosen();
@@ -249,14 +293,16 @@ export class QuestionView {
   }
 
   private edit() {
-    if (this.input.disabled || !this.thread) return;
+    if (this.composition || this.disposed || this.input.disabled || !this.thread) return;
+    this.cancelled = undefined;
+    this.revision++;
     this.preview?.remove();
     this.preview = undefined;
     this.q.draft(this.key, this.input.value, this.thread.selected);
     this.sync();
     this.choices.empty();
     const match = this.mentionMatch();
-    if (this.composing || !match) return;
+    if (!match) return;
     const end = this.input.selectionStart;
     const start = end - match[1]!.length - 1;
     const paths = this.q.candidates(match[1]!).filter(p => !this.thread!.selected.includes(p));
@@ -264,6 +310,7 @@ export class QuestionView {
     this.highlighted = 0;
     paths.forEach((path, index) => {
       const item = button(this.choices, path, () => {
+        if (this.composition || this.disposed) return;
         this.thread!.selected.push(path);
         this.input.setRangeText('', start, end, 'end');
         this.edit();
@@ -275,7 +322,8 @@ export class QuestionView {
   }
 
   private keydown(e: KeyboardEvent) {
-    if (this.composing || e.isComposing || e.keyCode === 229) return;
+    this.composition?.keyDown(e);
+    if (this.composition || e.isComposing || e.keyCode === 229) return;
     const options = Array.from(this.choices.querySelectorAll('button'));
     if (e.key === 'Escape' && (this.choices.childElementCount || this.preview)) {
       e.preventDefault();
@@ -298,7 +346,8 @@ export class QuestionView {
 
   private async submit() {
     if (this.q.busy === this.key) { this.q.stop(); return; }
-    if (!this.thread || this.waiting || this.composing || this.send.disabled) return;
+    if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
+    const revision = this.revision;
     const draft = this.thread.draft;
     const selected = [...this.thread.selected];
     this.preview?.remove();
@@ -306,7 +355,7 @@ export class QuestionView {
     this.sync();
     try {
       const plan = await this.q.prepare({ thread: this.key, goal: draft, selected, anchor: this.conversation?.anchor });
-      if (this.disposed || this.thread.draft !== draft || JSON.stringify(this.thread.selected) !== JSON.stringify(selected)) return;
+      if (this.disposed || this.revision !== revision || this.thread.draft !== draft || JSON.stringify(this.thread.selected) !== JSON.stringify(selected)) return;
       if (plan.kind === 'direct') { await this.run(plan); return; }
       this.preview = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
       if (plan.kind === 'selected') this.confirmSources(this.preview, plan);
@@ -318,7 +367,7 @@ export class QuestionView {
   }
 
   private async run(plan: Plan, decision?: { folders: string[]; remember: boolean }) {
-    if (this.disposed || this.q.busy) return;
+    if (this.disposed || this.composition || this.q.busy) return;
     this.preview?.remove();
     this.preview = undefined;
     this.waiting = true;

@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { build, type BuildOptions } from 'esbuild';
+import { IDBFactory } from 'fake-indexeddb';
 import * as obsidian from './obsidian-mock';
 import type { Bot } from '../src/bot/entry';
+import type { BotHost } from '../src/bot/host';
+import { QuestionView } from '../src/bot/view/question';
+import { ViewElement } from './fixtures/bot-view';
 
 const builds: Record<string, BuildOptions> = await import(new URL('../scripts/plugin-build.mjs', import.meta.url).href);
 
@@ -95,6 +99,68 @@ test('Bot can start after the resolved event when layout and every note cache ar
     assert.equal(await bot.permits(target), false);
     missing = false;
     assert.equal(bot.preview().loading, false);
+  });
+});
+
+test('Bot keeps preedit text local across blur and remount, then accepts an untrusted composition end', async () => {
+  await boot(builds.ownerBuildOptions!, async plugin => {
+    const db = new IDBFactory();
+    const { bot } = plugin;
+    const q = bot.questions;
+    const host = (q as unknown as { host: BotHost }).host;
+    host.databases = () => db;
+    host.connections = () => [{ id: 'codex', label: 'Fake', recipient: 'test', model: 'fixture', isDefault: true }];
+    host.index = () => ({ ready: true, notes: [], projects: [], tasks: [], laterTag: '', exclusions: {}, original: () => undefined });
+    assert.ok(await bot.confirm(await bot.review(), { connection: 'codex', folders: [], memory: false, log: false }));
+    const thread = await q.load('main');
+    q.draft('main', '草稿', ['Work/A.md']);
+    const mount = async () => {
+      const root = new ViewElement();
+      const view = new QuestionView(root as unknown as HTMLElement, host.ui!, q, key => key, () => {}, () => {});
+      await q.load('main');
+      const timers: Array<() => void> = [];
+      const input = Object.assign(root.all().find(el => el.tag === 'textarea')!, {
+        isConnected: true, setSelectionRange() {},
+        ownerDocument: { defaultView: { setTimeout: (callback: () => void) => timers.push(callback) } }
+      });
+      const send = root.all().find(el => el.attributes['aria-label'] === 'Send question')!;
+      const start = () => {
+        input.dispatchEvent(new Event('compositionstart'));
+        input.value = '草稿ni';
+        input.dispatchEvent(new Event('input'));
+        input.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Enter', isComposing: true }));
+        send.click();
+      };
+      return { view, input, send, start, settle: () => timers.splice(0).forEach(callback => callback()) };
+    };
+    const first = await mount();
+    first.start();
+    first.input.dispatchEvent(new Event('blur'));
+    await q.flush();
+    assert.equal(thread.draft, '草稿');
+    assert.equal(first.send.disabled, true);
+    first.view.destroy();
+    first.input.dispatchEvent(new Event('compositionend'));
+    first.settle();
+    const next = await mount();
+    assert.equal(next.input.value, '草稿');
+    next.start();
+    next.input.dispatchEvent(new Event('compositionend'));
+    next.input.dispatchEvent(new Event('blur'));
+    next.settle();
+    assert.equal(thread.draft, '草稿');
+    assert.equal(next.input.value, '草稿');
+    next.start();
+    next.input.value = '草稿你';
+    const end = new Event('compositionend');
+    assert.equal(end.isTrusted, false);
+    next.input.dispatchEvent(end);
+    next.settle();
+    next.view.destroy();
+    await q.flush();
+    assert.equal(thread.draft, '草稿你');
+    assert.deepEqual(thread.selected, ['Work/A.md']);
+    assert.deepEqual(thread.turns, []);
   });
 });
 
