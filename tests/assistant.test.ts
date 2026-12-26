@@ -3405,6 +3405,47 @@ test('remounting closes a temporary task menu but keeps an intentional command a
   panel.destroy();
 });
 
+test('remounting keeps the command and the target chosen with @ after opening the task menu', async () => {
+  const { host } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  await click(root, 'Open the task menu');
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file @Old';
+  Object.assign(input, { selectionStart: input.value.length, selectionEnd: input.value.length });
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/file ');
+  assert.ok(byLabel(root, 'Remove Old'));
+  panel.destroy();
+  const again = new Element();
+  panel.mount(again);
+  assert.equal(again.querySelectorAll('textarea')[0]!.value, '/file ');
+  assert.ok(byLabel(again, 'Remove Old'));
+  panel.destroy();
+});
+
+test('remounting keeps an accepted task correction with or without an existing draft', async () => {
+  const restored: string[] = [];
+  for (const draft of ['', 'Keep these notes']) {
+    const { host } = panelHost({ note: null });
+    const { root, panel } = mountPanel(host);
+    const input = root.querySelectorAll('textarea')[0]!;
+    input.value = draft;
+    input.dispatchEvent(new Event('input'));
+    await click(root, 'Open the task menu');
+    input.value = '/fiel' + input.value.slice(1);
+    input.dispatchEvent(new Event('input'));
+    await click(root, 'Use /file');
+    assert.equal(input.value, '/file ' + draft);
+    panel.destroy();
+    const again = new Element();
+    panel.mount(again);
+    restored.push(again.querySelectorAll('textarea')[0]!.value);
+    panel.destroy();
+  }
+  assert.deepEqual(restored, ['/file ', '/file Keep these notes']);
+});
+
 test('leaving a conversation with the task menu open keeps its text as it was before /', async () => {
   const { host } = panelHost({ note: null });
   const { root, panel } = mountPanel(host);

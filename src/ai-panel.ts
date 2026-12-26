@@ -413,9 +413,7 @@ export class AiPanel {
       if (this.root) this.sessions.view(this, session);
     }
     if (this.composer) this.composer.input.value = this.draft;
-    this.slashFrom = null;
-    this.menu = null;
-    this.renderMenu();
+    this.resetMenu();
     this.refresh();
     this.syncComposer();
     this.revealLatest();
@@ -1079,6 +1077,7 @@ export class AiPanel {
     const rest = input.value.replace(/^\s*\/\S*\s*/u, '');
     input.value = `/${name} ${rest}`;
     this.draft = input.value;
+    this.resetMenu();
     if (this.composer) this.composer.error.textContent = '';
     this.syncComposer();
     input.focus();
@@ -1094,8 +1093,7 @@ export class AiPanel {
   private pickTarget(task: string, kind: 'inbox' | 'note' | 'card' | 'project', picked: { path: string; name: string }): void {
     this.picked = { task, target: { path: picked.path, name: picked.name, anchor: { path: picked.path, kind: kind === 'card' ? 'card' : 'note' } } };
     // The task is chosen once its object is: Enter now runs it instead of choosing the command again.
-    this.menu = null;
-    this.renderMenu();
+    this.resetMenu();
     if (this.composer) this.composer.error.textContent = '';
     this.syncComposer();
     this.composer?.input.focus();
@@ -1291,7 +1289,6 @@ export class AiPanel {
       this.draft = input.value;
       this.picked = null;
       this.dismissed = null;
-      this.slashFrom = null;
       composer.error.textContent = '';
       this.syncComposer();
     } else {
@@ -1306,7 +1303,11 @@ export class AiPanel {
       if (menu.kind === 'target') {
         const state = this.commandState();
         const kind = state?.kind === 'command' ? commandAction(state.command.task)?.target : undefined;
-        if (state?.kind === 'command' && kind && kind !== 'none') this.pickTarget(state.command.task, kind, picked);
+        if (state?.kind === 'command' && kind && kind !== 'none') {
+          this.pickTarget(state.command.task, kind, picked);
+          this.renderTop();
+          return;
+        }
       } else {
         this.session.addSource({ path: picked.path, name: picked.name });
         this.sessions.changed(this.session);
@@ -1314,8 +1315,7 @@ export class AiPanel {
       this.syncComposer();
       this.renderTop();
     }
-    this.menu = null;
-    this.renderMenu();
+    this.resetMenu();
     input.focus();
   }
 
@@ -1328,6 +1328,10 @@ export class AiPanel {
       this.draft = input.value;
       this.syncComposer();
     }
+    this.resetMenu();
+  }
+
+  private resetMenu(): void {
     this.slashFrom = null;
     this.menu = null;
     this.renderMenu();
