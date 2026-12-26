@@ -11,6 +11,8 @@ export interface Grants {
 
 export interface Authorization extends Grants {
   version: 1;
+  questions?: true;
+  scopeChange?: string;
   recipient: string;
   model: string;
 }
@@ -31,9 +33,9 @@ export function load(host: BotHost): Authorization | 'removing' | null {
   } catch { return null; }
 }
 
-export function save(host: BotHost, connection: Connection, choice: Grants): Authorization {
+export function save(host: BotHost, connection: Connection, choice: Grants, scopeChange?: string): Authorization {
   const data: Authorization = {
-    version: 1, connection: connection.id, recipient: connection.recipient, model: connection.model,
+    version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,
     folders: [...new Set(choice.folders)], memory: choice.memory, log: choice.log
   };
   host.saveLocal(KEY, data);

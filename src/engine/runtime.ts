@@ -285,8 +285,9 @@ export class EngineRuntime {
    * the history under "chat" with no question, path or text, also when the turn is stopped and the reply comes
    * late or the request fails after reporting usage. Nothing is stored besides usage.
    */
-  async chat(prompt: EnginePrompt, provider: Provider, signal: AbortSignal, usageContext?: RunInput['usageContext']): Promise<{ json: unknown; usage: ProviderUsage | null }> {
-    const usageRecord = this.usageRecord(CHAT_USAGE_ID, provider, usageContext);
+  async chat(prompt: EnginePrompt, provider: Provider, signal: AbortSignal, usageContext?: RunInput['usageContext'],
+    kind: typeof CHAT_USAGE_ID | 'bot' = CHAT_USAGE_ID): Promise<{ json: unknown; usage: ProviderUsage | null }> {
+    const usageRecord = this.usageRecord(kind, provider, usageContext);
     const result = await this.generate(prompt, provider, signal, usageRecord);
     // Saved in the background: a slow save or a queued apply never delays showing the answer.
     void this.exclusive(async () => {

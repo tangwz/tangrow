@@ -2,7 +2,7 @@ import { openTask, taskDate, taskLines } from '../engine/context-rules';
 import { looksLikeInstructions } from '../engine/injection';
 import { searchTerms } from '../engine/knowledge-query';
 import { dayKey } from '../model';
-import { AccessChanged, LookupAccess, specialSource, type SourceText } from './access';
+import { AccessChanged, accessibleProject, LookupAccess, projectFiles, specialSource, type SourceText } from './access';
 import { memoryPreview } from './setup';
 
 export type { LookupScope, LookupVault } from './access';
@@ -48,12 +48,7 @@ function searchable(source: SourceText) {
   const text = normalized(source.body);
   const tags = normalized(source.tags).split(/[,\s]+/u).map(tag => tag.replace(/^#/, ''));
   for (const match of text.matchAll(/(?:^|\s)#([\p{L}\p{N}_/-]+)/gu)) tags.push(match[1]!);
-  const links = new Set<string>();
-  for (const match of text.matchAll(/\[\[([^\]#|\n]+)|\]\(([^)#\n]+)\)/gu)) {
-    let link = (match[1] ?? match[2])!.trim();
-    try { link = decodeURIComponent(link); } catch { continue; }
-    links.add(link.replace(/\.md$/, ''));
-  }
+  const { links } = source;
   return { text, tags, links, revision: source.revision };
 }
 
@@ -78,7 +73,7 @@ export class SearchCache {
     const source = await access.open(path);
     if (!source) return null;
     const data = searchable(source);
-    if (source.revision !== undefined && !specialSource(path, file.exclusions)) {
+    if (!source.filtered && source.revision !== undefined && !specialSource(path, file.exclusions)) {
       this.items.set(path, data);
       this.chars += data.text.length;
       while (this.chars > 16_000_000 || this.items.size > 20000) this.invalidate(this.items.keys().next().value!);
@@ -88,7 +83,7 @@ export class SearchCache {
 }
 
 function linked(data: Searchable, path: string) {
-  return data.links.has(normalized(path.slice(0, -3))) || data.links.has(normalized(titleOf(path)));
+  return data.links.has(path);
 }
 
 function result(label: string, text: string, fragments: Fragment[] = []): ToolResult {
@@ -154,12 +149,16 @@ export class ReadTools {
     return path ? { path, texts: this.segments.get(path)!.map(part => part.text).filter(Boolean) } : null;
   }
 
-  async initial() {
+  async initial(confirmed?: readonly string[]) {
     const { scope, anchor, entries, index } = this.access;
     const results: ToolResult[] = [];
     if (scope.selected) {
       if (!scope.selected.length) throw new AccessChanged();
-      for (const path of new Set(scope.selected)) results.push(this.excerpt(await this.access.require(path), 0));
+      for (const path of new Set(scope.selected)) {
+        const source = await this.access.require(path);
+        if (confirmed && confirmed[results.length] !== source.body) throw new AccessChanged();
+        results.push(this.excerpt(source, 0));
+      }
       return results;
     }
     if (anchor?.notePath) await this.access.require(anchor.notePath);
@@ -200,7 +199,8 @@ export class ReadTools {
     this.seen.add(key);
     const text = body.slice(start, end);
     const part = this.fragment(path, text ? 'part' : 'title', text);
-    if (text) Object.assign(part, { from: start, to: end, length: part.date ? undefined : body.length });
+    if (text && !source.filtered && !start && end === body.length) part.how = 'full';
+    if (text) Object.assign(part, { from: start, to: end, length: source.filtered ? undefined : body.length });
     const more = end < body.length ? '\n(Continues: read with from=' + end + '.)' : '';
     return result('read ' + part.id, part.id + ' | ' + titleOf(path) + '\n' + text + more, [part]);
   }
@@ -260,13 +260,24 @@ export class ReadTools {
     const limit = /^\d{4}-\d{2}-\d{2}$/.test(call.before) ? call.before : '';
     const label = call.tool + ' ' + call.query;
     let paths = [...this.access.entries.keys()];
+    let members: Set<string> | undefined;
+    const external = new Map<string, Map<number, string>>();
     if (project) {
       const matches = this.access.index.projects.filter(p => p.status === 'open' && normalized(p.name) === query);
-      const match = matches.length === 1 && matches[0];
+      const match = matches.length === 1 && accessibleProject(this.access.index, matches[0]!.path);
       if (!match || (match.notePath && !this.access.entries.has(match.notePath))) return result(label, 'No accessible project.');
       if (match.notePath) await this.access.require(match.notePath);
-      const members = new Set([match.notePath, ...match.notes.map(n => n.path), ...match.tasks.map(t => t.path)]);
-      paths = paths.filter(path => members.has(path));
+      this.access.watchProject(match);
+      members = projectFiles(match);
+      for (const task of match.tasks) {
+        if (task.done || task.labelPending || members.has(task.path)) continue;
+        const original = this.access.index.original(task);
+        if (!original) continue;
+        const rows = external.get(task.path) ?? new Map<number, string>();
+        rows.set(task.line, original);
+        external.set(task.path, rows);
+      }
+      paths = paths.filter(path => members!.has(path) || external.has(path));
     }
     const lines: string[] = [];
     const parts: Fragment[] = [];
@@ -274,12 +285,19 @@ export class ReadTools {
     for (const path of paths) {
       const source = await this.access.open(path);
       if (!source) continue;
+      const rows = external.get(path);
+      const original = rows && source.original.split(/\r?\n/u);
       const tasks = taskLines(source.body).filter(line => {
+        if (rows) {
+          const row = line.line - 1;
+          const expected = rows.get(row + source.lineOffset);
+          if (!expected || original?.[row] !== expected) return false;
+        }
         const due = taskDate(line.text, 'due');
         return openTask(line) && (!limit || (!!due && due <= limit)) &&
           (!wanted.length || wanted.some(t => normalized(line.text + ' ' + titleOf(path)).includes(t)));
       });
-      if (!project && !tasks.length) continue;
+      if (!members?.has(path) && !tasks.length) continue;
       this.access.track(source);
       const { part, line } = this.heading(path);
       lines.push(line);
@@ -287,7 +305,7 @@ export class ReadTools {
       for (const task of tasks) {
         if (count >= TASK_LIMIT) break;
         lines.push('- [' + task.status + '] ' + task.text);
-        parts.push({ ...this.fragment(path, 'tasks', task.text), lines: [task.line] });
+        parts.push({ ...this.fragment(path, 'tasks', task.text), lines: [task.line + source.lineOffset] });
         count++;
       }
       if (count >= TASK_LIMIT || parts.length >= 80) { lines.push('Result limit reached.'); break; }

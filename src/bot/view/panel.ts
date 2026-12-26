@@ -2,11 +2,12 @@ import type { ItemView } from 'obsidian';
 import type { ChatSource } from '../../engine/chat';
 import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
+import { QuestionView, type Conversation } from './question';
 import { consent } from './consent';
 import { button, note, type Action } from './controls';
 import { translator } from './labels';
 
-type Page = 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove';
+type Page = 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove';
 
 export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStatusBar']) {
   let observer = observe(root);
@@ -31,6 +32,8 @@ export class BotPanel {
   private waiting = false;
   private mounted = false;
   private connected = false;
+  private question?: QuestionView;
+  private conversation?: Conversation;
 
   constructor(view: ItemView, private readonly host: ViewHost, private readonly bot: Bot,
     private readonly removal: EventTarget) {
@@ -39,6 +42,14 @@ export class BotPanel {
     this.page = bot.established ? 'main' : 'ordinary';
     this.chat = host.chat(view, {
       sessions: box => this.entryButton(box),
+      lookup: (box, open) => {
+        if (!bot.established) return;
+        button(box, this.t('Look up with Bot'), () => {
+          this.conversation = open();
+          this.show('lookup');
+        });
+      },
+      forget: id => bot.questions.forget(id),
       warning: () => this.t('AI can make mistakes. Review changes before writing.')
     });
   }
@@ -56,13 +67,14 @@ export class BotPanel {
         locale = this.host.language();
         this.show(this.page);
       } else if (this.page === 'ordinary') this.chat.refresh();
-      else if ((this.page === 'main' || this.page === 'settings') && this.connected !== this.bot.authorized()) this.show(this.page);
+      else if ((this.page === 'main' || this.page === 'lookup' || this.page === 'settings') && this.connected !== this.bot.authorized()) this.show(this.page);
       else if (this.waiting && !this.bot.preview().loading) this.show(this.page);
     });
   }
 
   destroy() {
     this.mounted = false;
+    this.question?.destroy();
     this.revision++;
     this.unsubscribe?.();
     this.unwatchStatusBar?.();
@@ -87,7 +99,8 @@ export class BotPanel {
   };
 
   private back() {
-    if (this.page === 'remove') this.show('settings');
+    if (this.page === 'lookup') this.show('ordinary');
+    else if (this.page === 'remove') this.show('settings');
     else if (this.page === 'consent') this.show(this.bot.established ? 'settings' : 'preview');
     else this.show(this.bot.established ? 'main' : 'ordinary');
   }
@@ -160,7 +173,7 @@ export class BotPanel {
     for (const [page, label, icon] of [
       ['main', 'Chats', 'messages-square'], ['assigned', 'Assignments', 'list-checks'], ['results', 'Results', 'files']
     ] as const) {
-      const active = page === this.page || (page === 'main' && this.page === 'ordinary');
+      const active = page === this.page || (page === 'main' && (this.page === 'ordinary' || this.page === 'lookup'));
       const item = button(nav, '', () => this.show(page));
       const symbol = item.createSpan({ attr: { 'aria-hidden': 'true' } });
       this.host.setIcon(symbol, icon);
@@ -174,6 +187,8 @@ export class BotPanel {
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
     this.bot.cancel();
     if (this.page === 'ordinary') this.chat.destroy();
+    this.question?.destroy();
+    this.question = undefined;
     this.page = page;
     this.waiting = false;
     const revision = ++this.revision;
@@ -207,24 +222,19 @@ export class BotPanel {
         button(actions, t('Remove Bot'), () => this.remove(), true);
         break;
       }
-      case 'main': {
-        body.createEl('h3', { text: t('Main thread') });
-        const bubble = body.createDiv({ cls: 'tangrow-bot-bubble' });
+      case 'lookup':
+      case 'main':
         this.connected = this.bot.authorized();
-        bubble.createEl('p', { text: this.connected ? t('Bot is set up for this vault.') : t('The connection changed or is unavailable. Review access again.') });
-        note(bubble, t('This build runs no automatic work, sends no Bot requests and writes no notes. A new recipient or source needs confirmation.'));
-        button(body, t('Manage read access'), () => this.show('consent'));
-        button(body, t('Ordinary conversations'), () => this.show('ordinary'), true);
-        note(body, t('Bot can make mistakes. Review changes before writing.'));
+        this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
+          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined);
         break;
-      }
       case 'assigned':
       case 'results':
         body.createEl('h3', { text: page === 'assigned' ? t('Assignments') : t('Results') });
         note(body, page === 'assigned' ? t('No assignments yet.') : t('No results yet.'));
         break;
     }
-    if (this.bot.established && ['ordinary', 'main', 'assigned', 'results'].includes(page)) this.tabs();
+    if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results'].includes(page)) this.tabs();
     if (moveFocus) body.focus({ preventScroll: true });
   }
 

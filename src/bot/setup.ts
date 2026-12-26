@@ -8,7 +8,7 @@ import { validFolder, type Grants } from './store';
 const day = (date: Date | null) => date?.toISOString().slice(0, 10) ?? null;
 const taskKey = (task: { path: string; line: number }) => JSON.stringify([task.path, task.line]);
 
-function ordinaryNotes(index: BotIndex) {
+export function ordinaryNotes(index: BotIndex) {
   return new Map(index.notes.filter(note => !exclusionReason(note.path, note.fields, index.exclusions))
     .map(note => [note.path, note.modified]));
 }
@@ -40,7 +40,7 @@ export function preview(host: BotHost) {
   return tasksFor(index, ordinaryNotes(index), host.today(), true);
 }
 
-function folderOptions(notes: Map<string, number>) {
+export function folderOptions(notes: Map<string, number>) {
   const counts = new Map<string, number>();
   for (const path of notes.keys()) {
     for (let end = path.indexOf('/'); end >= 0; end = path.indexOf('/', end + 1)) {

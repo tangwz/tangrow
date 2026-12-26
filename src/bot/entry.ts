@@ -1,3 +1,4 @@
+import { Questions } from './questions';
 import { registerTab } from './view';
 import type { BotHost } from './host';
 import { connections, permitted, preview, review, type Review, type Source } from './setup';
@@ -17,6 +18,13 @@ function controller(host: BotHost) {
   let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
   let stopped = false;
 
+  const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
+    if (!saved || stopped || removal) throw new Error('Access changed');
+    saved = save(host, connection, { ...saved, folders }, change);
+    cancel();
+    return saved;
+  });
+
   function cancel() {
     generation++;
     pending = null;
@@ -28,6 +36,7 @@ function controller(host: BotHost) {
   }
 
   return {
+    questions,
     get established() { return saved !== null; },
     get removal() { return removal; },
     get grants(): Grants | null {
@@ -59,6 +68,7 @@ function controller(host: BotHost) {
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
       saved = save(host, connection, grants);
+      questions.reset();
       cancel();
       return true;
     },
@@ -67,6 +77,7 @@ function controller(host: BotHost) {
       cancel();
       saved = null;
       removal = 'pending';
+      questions.reset(true);
       try {
         await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
         removal = null;
@@ -75,7 +86,7 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { stopped = true; cancel(); saved = null; }
+    stop() { questions.stop(); stopped = true; cancel(); saved = null; }
   };
 }
 

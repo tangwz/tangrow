@@ -1,3 +1,4 @@
+import { VaultLinks } from './links';
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
 import type { BotHost, BotIndex } from './host';
 import { logFacts } from './setup';
@@ -28,10 +29,10 @@ export function specialSource(path: string, rules: ContextExclusions) {
   return date ? { kind: 'log', date } as const : null;
 }
 
-function projectFiles(project: Project) {
+export function projectFiles(project: Project) {
   const paths = new Set(project.notes.map(n => n.path));
+  for (const task of project.tasks) if (task.sourceKind === 'overview') paths.delete(task.path);
   if (project.notePath) paths.add(project.notePath);
-  for (const task of project.tasks) paths.add(task.path);
   return paths;
 }
 
@@ -60,6 +61,10 @@ export interface SourceText {
   path: string;
   body: string;
   tags: string;
+  links: Set<string>;
+  filtered: boolean;
+  lineOffset: number;
+  original: string;
   revision?: string;
 }
 
@@ -70,21 +75,34 @@ export class LookupAccess {
   readonly anchor?: Project;
   private readonly project?: Set<string>;
   private readonly key: string;
+  private readonly links: VaultLinks;
+  private readonly projects = new Map<string, string>();
   private readonly tracked = new Map<string, SourceText>();
 
   constructor(private vault: LookupVault, private current: () => LookupScope | null, private signal: AbortSignal) {
     const scope = current();
-    if (!scope || signal.aborted) throw new AccessChanged();
+    if (!scope || signal.aborted || (!scope.selected?.length && !scope.anchor && !scope.folders.some(validFolder))) throw new AccessChanged();
     this.scope = { ...scope, folders: [...scope.folders], selected: scope.selected?.slice() };
     this.key = JSON.stringify(scope);
     this.index = vault.index();
+    this.links = new VaultLinks(this.index.notes);
     if (!this.index.ready) throw new AccessChanged();
     if (scope.anchor && !scope.selected) {
       this.anchor = accessibleProject(this.index, scope.anchor);
       if (!this.anchor) throw new AccessChanged();
       this.project = projectFiles(this.anchor);
+      this.watchProject(this.anchor);
     }
     this.entries = new Map(this.index.notes.filter(n => this.allowed(n.path, n.fields, this.index.exclusions)).map(n => [n.path, n]));
+  }
+
+  private projectKey(project: Project, index: BotIndex) {
+    return JSON.stringify([project.name, project.notePath, [...projectFiles(project)].sort(),
+      project.tasks.map(task => [task.path, task.line, task.done, task.text, task.sourceKind, index.original(task)])]);
+  }
+
+  watchProject(project: Project) {
+    this.projects.set(project.path, this.projectKey(project, this.index));
   }
 
   private allowed(path: string, fields: Fields, rules: ContextExclusions) {
@@ -103,7 +121,7 @@ export class LookupAccess {
     return note;
   }
 
-  async open(path: string): Promise<SourceText | null> {
+  private async raw(path: string) {
     this.check();
     const before = this.live(path);
     if (!before) return null;
@@ -112,15 +130,29 @@ export class LookupAccess {
     const now = this.live(path);
     if (!text || !now || !this.allowed(path, text.fields, now.exclusions)) return null;
     if (before.revision !== now.revision) throw new AccessChanged();
+    return { text, now };
+  }
+
+  async open(path: string): Promise<SourceText | null> {
+    const source = await this.raw(path);
+    if (!source) return null;
+    const { text, now } = source;
     const isLog = specialSource(path, now.exclusions)?.kind === 'log';
-    const body = isLog ? logFacts(text.body, Infinity).join('\n') : text.body;
+    const memory = isLog && this.scope.memory && [...this.entries.keys()].find(p => specialSource(p, now.exclusions)?.kind === 'memory');
+    const fullLog = memory && await this.raw(memory);
+    const body = isLog && !fullLog ? logFacts(text.body, Infinity).join('\n') : text.body;
     const tags = isLog ? '' : String(text.fields?.tags ?? '');
-    return { path, body, tags, revision: now.revision };
+    const visible = await this.links.filter(path, body, async target => target === path || !!await this.raw(target));
+    this.check();
+    const file = this.live(path);
+    if (!file || file.revision !== now.revision) throw new AccessChanged();
+    return { path, ...visible, filtered: visible.body !== text.body, tags, revision: now.revision,
+      lineOffset: text.lineOffset ?? 0, original: text.body };
   }
 
   track(source: SourceText) {
     const old = this.tracked.get(source.path);
-    if (old && (old.body !== source.body || old.tags !== source.tags || old.revision !== source.revision)) throw new AccessChanged();
+    if (old && (old.body !== source.body || old.original !== source.original || old.lineOffset !== source.lineOffset || old.tags !== source.tags || old.revision !== source.revision)) throw new AccessChanged();
     this.tracked.set(source.path, source);
   }
 
@@ -139,16 +171,15 @@ export class LookupAccess {
 
   verifyNow() {
     this.check();
-    if (this.anchor) {
+    if (this.projects.size) {
       const index = this.vault.index();
-      const project = index.ready && accessibleProject(index, this.anchor.path);
-      if (!project || project.name !== this.anchor.name || project.notePath !== this.anchor.notePath) throw new AccessChanged();
-      const paths = projectFiles(project);
-      for (const path of this.tracked.keys()) {
-        if (!allowedSource(path, null, index.exclusions, this.scope, paths)) throw new AccessChanged();
+      for (const [path, snapshot] of this.projects) {
+        const project = index.ready && accessibleProject(index, path);
+        if (!project || this.projectKey(project, index) !== snapshot) throw new AccessChanged();
       }
     }
     for (const source of this.tracked.values()) {
+      for (const link of source.links) if (!this.live(link)) throw new AccessChanged();
       const note = this.live(source.path);
       if (!note || note.revision !== source.revision) throw new AccessChanged();
     }

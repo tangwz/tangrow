@@ -1,5 +1,6 @@
+import type { GenerateRequest, GenerateResult } from '../engine/providers/types';
 import type { ItemView, WorkspaceLeaf } from 'obsidian';
-import type { AiPanel } from '../ai-panel';
+import type { AiPanel, ConversationActions } from '../ai-panel';
 import type { ContextExclusions } from '../engine/context';
 import type { Locale, TaskSummary } from '../types';
 
@@ -21,7 +22,7 @@ export interface BotIndex {
     path: string;
     notePath: string | null;
     status: string;
-    tasks: readonly TaskSummary[];
+    tasks: readonly (TaskSummary & { sourceKind?: 'folder' | 'linked' | 'overview' })[];
     notes: readonly { path: string }[];
   }[];
   notes: readonly { path: string; modified: number; fields?: Record<string, unknown> | null }[];
@@ -37,16 +38,18 @@ export interface ViewHost {
   leaves(type: string): WorkspaceLeaf[];
   createLeaf(type: string): Promise<WorkspaceLeaf>;
   reveal(leaf: WorkspaceLeaf): Promise<void>;
-  chat(view: ItemView, extras: { sessions(parent: HTMLElement): void; warning(): string }):
+  chat(view: ItemView, extras: ConversationActions):
     Pick<AiPanel, 'mount' | 'destroy' | 'refresh' | 'startConversation' | 'showConversations'>;
   language(): Locale;
   subscribe(listener: () => void): () => void;
   openSettings(): Promise<void>;
   back(): Promise<void>;
+  revealSource(path: string, quote?: string): Promise<void>;
 }
 
 export interface BotHost {
   ui?: ViewHost;
+  request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>): Promise<GenerateResult>;
   loadLocal(key: string): unknown;
   saveLocal(key: string, value: unknown): void;
   vaultId(): string;
@@ -55,5 +58,5 @@ export interface BotHost {
   index(): BotIndex;
   note(path: string): { revision?: string; exclusions: ContextExclusions; fields?: Record<string, unknown> | null } | null;
   connections(): Connection[];
-  read(path: string): Promise<{ fields: Record<string, unknown> | null; body: string } | null>;
+  read(path: string): Promise<{ fields: Record<string, unknown> | null; body: string; lineOffset?: number } | null>;
 }

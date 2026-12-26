@@ -51,7 +51,7 @@ function fixture() {
   const run = (...steps: unknown[]) => runLoop({
     ...input, scope: () => input.scope(),
     request: async (req, dispatch) => {
-      dispatch();
+      await dispatch();
       sent.push(req.messages.at(-1)!.content);
       const next = steps.shift();
       const json = typeof next === 'function' ? next(req) : next;
@@ -212,11 +212,167 @@ test('a last moment recipient change before dispatch leaves pending bodies off t
   f.scope.selected = [agenda];
   f.input.request = async (_, dispatch) => {
     f.input.scope = () => null;
-    dispatch();
+    await dispatch();
     throw Error();
   };
   const outcome = await runLoop(f.input);
   assert.equal(outcome.state, 'excluded');
   assert.equal(outcome.read.length, 0);
   assert.equal(outcome.requests, 0);
+});
+test('neighbors use the source folder, decoded fragments, root paths and unambiguous wiki targets in both directions', async () => {
+  const f = fixture();
+  f.scope.folders = ['Work', 'Other'];
+  f.files.set(agenda, 'start-here [details](./Details.md#intro) [brief](../Other/Daily%20brief.md) [[Known]] [root](/Other/Root.md) [[Other/Named]] [escape](../../Work/Unsafe.md) [url](https://example.invalid/Unsafe.md)');
+  for (const key of ['Other/Daily brief', 'Work/Known', 'Other/Root', 'Other/Named', 'Other/Details', 'Work/Unsafe']) f.files.set(key + '.md', key);
+  f.files.set('Other/Back.md', '[back](../Work/Agenda.md#items)');
+  const result = await f.run(look(search('start-here')), look(search('', 'N1')), finish());
+  assert.equal(result.state, 'done');
+  const near = f.sent[2]!;
+  for (const name of ['Details', 'Daily brief', 'Known', 'Root', 'Named', 'Back']) assert.ok(near.includes(name), name);
+  assert.doesNotMatch(near, /Details \| Other|Unsafe/);
+  await f.run(look(search('Daily brief')), look(search('', 'N1')), finish());
+  assert.match(f.sent.at(-1)!, /Agenda/);
+});
+
+test('redact explicit targets and labels in bodies, tasks and memory without changing prose or files', async () => {
+  const f = fixture();
+  const raw = 'keep natural words [[Hidden|secret]] [masked](./Hidden.md#top) ![[Archive/Old]]\n- [ ] call [masked](../Else/Outside.md) and [[Details]]';
+  f.files.set(agenda, raw);
+  f.files.set(memory, '## Your rules\n[[Work/Hidden|alias]]\nplain Hidden in prose');
+  f.scope.memory = true;
+  const result = await f.run(look(search('Agenda'), { tool: 'tasks' }), look(read('N2')), finish({ note: 'N2', quote: 'secret' }));
+  assert.equal(result.dropped, 1);
+  assert.match(f.sent.join(''), /keep natural words/);
+  assert.match(f.sent.join(''), /plain Hidden in prose/);
+  assert.match(f.sent.join(''), /\[\[Details\]\]/);
+  assert.doesNotMatch(f.sent.join(''), /secret|masked|alias|Outside|Hidden\.md|Archive\/Old/);
+  assert.equal(f.files.get(agenda), raw);
+  f.scope.selected = [agenda];
+  await f.run(finish());
+  assert.doesNotMatch(f.sent.at(-1)!, /secret|masked|Details|Archive|Hidden/);
+});
+
+test('a linked title with revoked access cannot be replayed via its parent note', async () => {
+  const f = fixture();
+  const result = await f.run(look(search('Agenda')), look(read('N1')), () => {
+    f.denied.add('Work/Details.md');
+    return look(search('nonsense'));
+  }, finish());
+  assert.equal(result.state, 'excluded');
+  assert.equal(result.requests, 3);
+});
+function overview(grantFolder: boolean) {
+  const f = fixture();
+  const path = 'Shared/Overview.md';
+  const original = '- [ ] Atlas deliver [[Agenda]]';
+  f.files.set(path, original + '\n- [ ] Bravo elsewhere\nunrelated secret');
+  const base = f.index.projects[0]!;
+  const task = { path, line: 3, done: false, text: 'Atlas deliver [[Agenda]]', sourceKind: 'overview' as const };
+  f.index.projects = [{ ...base, tasks: [task] }];
+  f.index.original = task => task.path === path && task.line === 3 ? original : undefined;
+  const read = f.input.vault.read;
+  f.input.vault.read = async file => {
+    const source = await read(file);
+    return file === path && source ? { ...source, lineOffset: 3 } : source;
+  };
+  Object.assign(f.scope, { folders: grantFolder ? ['Shared'] : [], anchor: base.path });
+  return f;
+}
+
+const project = look({ tool: 'project', query: 'Atlas' });
+
+test('a task association never grants an entire overview or a searchable note', async () => {
+  const f = overview(false);
+  await f.run(project, look(search('unrelated'), read('N3')), finish());
+  assert.doesNotMatch(f.sent.join(''), /Bravo|secret|Overview/);
+  assert.ok(!f.reads.includes('Shared/Overview.md'));
+});
+
+test('an independently allowed shared overview lists only the exact project line at the file offset', async () => {
+  const f = overview(true);
+  await f.run(project, finish());
+  assert.match(f.sent[1]!, /Atlas deliver/);
+  assert.doesNotMatch(f.sent[1]!, /Bravo|secret/);
+  f.files.set('Shared/Overview.md', '- [ ] switched to Bravo');
+  await f.run(project, finish());
+  assert.doesNotMatch(f.sent.at(-1)!, /Bravo|Overview|deliver/);
+});
+
+test('excluded projects without a canonical note cannot be enumerated by name', async () => {
+  const f = overview(true);
+  f.scope.anchor = undefined;
+  f.index.exclusions.aiExcludedFolders = ['Projects'];
+  f.index.projects = [{ ...f.index.projects[0]!, notePath: null }];
+  await f.run(project, finish());
+  assert.doesNotMatch(f.sent.join(''), /Overview|deliver|Bravo/);
+});
+
+test('project membership must remain valid at dispatch', async () => {
+  const f = overview(true);
+  const result = await f.run(project, () => {
+    f.index.projects = [{ ...f.index.projects[0]!, tasks: [] }];
+    return look(search('missing'));
+  }, finish());
+  assert.equal(result.state, 'excluded');
+  assert.equal(f.sent.length, 2);
+});
+
+test('every dispatch rechecks live properties even after the host has waited with stale metadata', async () => {
+  for (const file of [agenda, memory, log]) {
+    const f = fixture();
+    Object.assign(f.scope, { memory: true, log: true, selected: [file] });
+    let delivered = 0;
+    f.input.request = async (_, dispatch) => {
+      await Promise.resolve();
+      f.denied.add(file);
+      await dispatch();
+      delivered++;
+      return { json: finish(), usage: { input: 1, output: 1 } };
+    };
+    const outcome = await runLoop(f.input);
+    assert.equal(delivered, 0, file);
+    assert.equal(outcome.state, 'excluded');
+    assert.equal(outcome.requests, 0);
+  }
+});
+
+test('frontmatter changes also block previously sent history after a wait in request', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  let delivered = 0;
+  f.input.request = async (_, dispatch) => {
+    if (delivered) f.denied.add(agenda);
+    await dispatch();
+    delivered++;
+    return { json: delivered === 1 ? look(search('missing')) : finish(), usage: { input: 1, output: 1 } };
+  };
+  assert.equal((await runLoop(f.input)).state, 'excluded');
+  assert.equal(delivered, 1);
+});
+
+test('memory and logs are not an alternative to a required folder choice', async () => {
+  const f = fixture();
+  Object.assign(f.scope, { folders: [], memory: true, log: true });
+  assert.equal((await f.run(finish())).state, 'excluded');
+  assert.equal(f.sent.length, 0);
+});
+
+test('log details require both grants and an available memory, and an explicit chat mention adds no other source', async () => {
+  const f = fixture();
+  Object.assign(f.scope, { memory: true, log: true });
+  await f.run(look(search('secret')), look(read('N2')), finish());
+  assert.match(f.sent.at(-1)!, /Updated memory: secret.*Recorded.*secret/s);
+  f.denied.add(memory);
+  await f.run(look(search('lunch')), look(read('N1')), finish());
+  assert.doesNotMatch(f.sent.at(-1)!, /secret/);
+  f.denied.delete(memory);
+  Object.assign(f.scope, { channel: 'chat', selected: [log] });
+  await f.run(finish());
+  assert.match(f.sent.at(-1)!, /lunch/);
+  assert.doesNotMatch(f.sent.at(-1)!, /short answers|secret/);
+  f.scope.selected = [memory];
+  await f.run(finish());
+  assert.match(f.sent.at(-1)!, /short answers/);
+  assert.doesNotMatch(f.sent.at(-1)!, /lunch/);
 });

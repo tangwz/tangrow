@@ -83,6 +83,15 @@ export function activityTime(at: number, now: number, t: (source: string, values
   return then.toLocaleDateString(language, then.getFullYear() === today.getFullYear() ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+export interface ConversationActions {
+  sessions(parent: HTMLElement): void;
+  warning(): string;
+  lookup?(parent: HTMLElement, open: () => {
+    id: string; title: string; selected: string[]; draft: string; anchor?: string; sent(): void;
+  }): void;
+  forget?(id: string): Promise<void>;
+}
+
 /**
  * The AI panel (docs/AI-WORKSPACE.md 3): one area, the conversation. Questions and organizing runs started here are
  * blocks of the open conversation, kept with it; every organizing task is in the composer's `/` menu, and an empty
@@ -142,7 +151,7 @@ export class AiPanel {
   private keys: KeymapEventHandler[] = [];
 
   constructor(private readonly host: SidebarHost, private readonly view: ItemView,
-    private readonly extras?: { sessions(parent: HTMLElement): void; warning(): string }) {
+    private readonly extras?: ConversationActions) {
     this.ui = new SidebarUI(() => this.host.settings.language);
   }
 
@@ -301,7 +310,7 @@ export class AiPanel {
 
   /** Says it is deleted only once the record is gone from this device; otherwise it stays, to try again. */
   private async deleteSession(session: ChatSession): Promise<void> {
-    try { await this.sessions.remove(session); }
+    try { await this.sessions.remove(session); await this.extras?.forget?.(session.id); }
     catch (error) { new Notice(describeError(this.host.settings.language, error)); return; }
     this.drafts.delete(session.id);
     this.openEvidence.delete(session.id);
@@ -484,6 +493,7 @@ export class AiPanel {
       this.confirmingClear = false;
       const removed = this.sessions.list().map((session) => session.id);
       await this.sessions.clear();
+      for (const id of removed) await this.extras?.forget?.(id);
       // Conversations not yet stored stay, with their unsent text.
       for (const id of removed) { this.drafts.delete(id); this.openEvidence.delete(id); this.pickedBy.delete(id); this.dismissedBy.delete(id); this.heldBy.delete(id); }
       new Notice(this.t('All conversations deleted.'));
@@ -1128,6 +1138,25 @@ export class AiPanel {
       const label = note.focus ? this.t('{name} · selection', { name: note.name }) : note.name;
       this.ui.userButton(chips, this.t('Add {name}', { name: label }), () => { conversation.addSource(suggestion); this.sessions.changed(conversation); },
         { level: 'text', icon: 'plus', cls: 'tangrow-ai-chip-suggestion', title: note.path });
+    }
+    if (!conversation.sources.some(source => source.focus !== undefined || source.excerpt)) {
+      this.extras?.lookup?.(chips, () => {
+        const draft = this.draft;
+        return {
+          id: conversation.id, title: this.sessionTitle(conversation), draft,
+          selected: conversation.sources.map(source => source.path), anchor: conversation.anchor?.path,
+          sent: () => {
+            if (this.sessions.get(conversation.id) !== conversation) return;
+            if (draft && this.drafts.get(conversation.id) === draft) this.drafts.delete(conversation.id);
+            if (!conversation.stored) {
+              conversation.title ??= this.sessionTitle(conversation);
+              conversation.stored = true;
+            }
+            this.sessions.touch(conversation);
+            this.sessions.changed(conversation);
+          }
+        };
+      });
     }
     this.ui.button(chips, 'Add source', () => this.openSourceMenu(), { level: 'text', icon: 'at-sign', cls: 'tangrow-ai-add-source' });
     // Earlier questions, answers and run results go out with every turn, also once the last source is removed: they

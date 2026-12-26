@@ -58,8 +58,8 @@ export async function evaluate(question: Question, provider: Provider, signal: A
   let steps = 0;
   const outcome = await runLoop({
     vault, scope: () => scope, goal: question.goal, today: TODAY, locale: 'zh-CN', signal,
-    request(req, dispatch) {
-      dispatch();
+    async request(req, dispatch) {
+      await dispatch();
       const data = req.messages.flatMap((m, i) => m.role === 'user' ? [i ? m.content : m.content.slice(m.content.indexOf(question.goal) + question.goal.length)] : []).join('\n');
       steps++;
       if (forbidden.some(marker => data.includes(marker)) || denied.some(n => data.includes(n.path)

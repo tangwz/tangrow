@@ -1,0 +1,206 @@
+import { looksLikeInstructions } from '../engine/injection';
+import { AccessChanged, accessibleProject, allowedSource, LookupAccess, type LookupScope } from './access';
+import type { BotHost, Connection } from './host';
+import { runLoop } from './loop';
+import { connections, distinctFolders, folderOptions, ordinaryNotes } from './setup';
+import { load, type Authorization } from './store';
+import { Threads, type Turn } from './threads';
+import { SearchCache } from './tools';
+
+export interface Question {
+  thread: string;
+  goal: string;
+  selected: string[];
+  anchor?: string;
+}
+
+export interface Plan extends Question {
+  kind: 'folders' | 'selected' | 'direct';
+  folders: ReturnType<typeof folderOptions>;
+  connection: string;
+  suspicious: string[];
+}
+
+interface Decision { folders: string[]; remember: boolean }
+
+export class Questions {
+  private readonly threads: Threads;
+  private readonly cache = new SearchCache();
+  private readonly listeners = new Set<() => void>();
+  private active?: { key: string; controller: AbortController };
+  private prepared?: { plan: Plan; snapshot: string; authorization: Authorization; content: string[] };
+
+  constructor(private host: BotHost, private grants: () => Authorization | null,
+    private update: (connection: Connection, folders: string[], change?: string) => Authorization) {
+    this.threads = new Threads(host);
+  }
+
+  private connection(access = this.grants()) {
+    if (access?.questions !== true || access !== this.grants() || !this.host.request) return;
+    return connections(this.host).find(c => c.id === access.connection && c.model === access.model && c.recipient === access.recipient);
+  }
+
+  private current(access: Authorization) {
+    return !!this.connection(access) && JSON.stringify(load(this.host)) === JSON.stringify(access);
+  }
+
+  ready() { return !!this.connection(); }
+  label() { return this.connection()?.label; }
+  get busy() { return this.active?.key; }
+  get failed() { return this.threads.failed; }
+  load(key: string) {
+    if (!this.grants()) throw new AccessChanged();
+    return this.threads.load(key);
+  }
+  draft(key: string, text: string, selected?: string[]) { this.threads.draft(key, text, selected); }
+  async forget(id: string) {
+    if (!this.grants()) return;
+    const key = 'chat/' + id;
+    if (this.active?.key === key) this.stop();
+    await this.threads.forget(key);
+  }
+  flush() { return this.threads.flush(); }
+  private changes = new Map<string, number>();
+  invalidate(path?: string) {
+    if (!this.grants()) return;
+    this.cache.invalidate(path);
+    if (path && this.active) this.changes.set(path, this.revision(path) + 1);
+  }
+  revision(path: string) { return this.changes.get(path) ?? 0; }
+  subscribe(fn: () => void) {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
+  }
+  private notify() { for (const fn of this.listeners) fn(); }
+  stop() { this.active?.controller.abort(); }
+  reset(clear = false) {
+    this.prepared = undefined;
+    this.stop();
+    this.cache.invalidate();
+    if (clear) {
+      this.changes.clear();
+      this.active = undefined;
+      this.threads.clear();
+    }
+  }
+
+  candidates(query: string) {
+    const grants = this.grants();
+    if (!grants || !this.ready()) return [];
+    const index = this.host.index();
+    const search = query.trim().toLowerCase();
+    if (!index.ready) return [];
+    return index.notes.filter(n => n.path.toLowerCase().includes(search) &&
+      allowedSource(n.path, n.fields, index.exclusions, { ...grants, channel: 'main', selected: [n.path] }))
+      .sort((a, b) => b.modified - a.modified || a.path.localeCompare(b.path)).slice(0, 12).map(n => n.path);
+  }
+
+  private scope(plan: Plan, grants: Authorization, folders = grants.folders): LookupScope {
+    return { channel: plan.thread === 'main' ? 'main' : 'chat', folders,
+      memory: grants.memory, log: grants.log, anchor: plan.anchor, selected: plan.selected.length ? plan.selected : undefined };
+  }
+
+  private async selection(plan: Plan, grants: Authorization) {
+    const access = new LookupAccess(this.host, () => this.grants() === grants && this.connection(grants)
+      ? this.scope(plan, grants) : null, new AbortController().signal);
+    const sources = await Promise.all(plan.selected.map(path => access.require(path)));
+    access.verifyNow();
+    return sources.map(note => note.body);
+  }
+
+  async prepare(question: Question): Promise<Plan> {
+    this.prepared = undefined;
+    const grants = this.grants();
+    const connection = this.connection(grants);
+    if (this.active || !grants || !connection || !question.goal.trim() || !this.current(grants)) throw new AccessChanged();
+    const index = this.host.index();
+    if (!index.ready) throw new AccessChanged();
+    const selected = [...new Set(question.selected)];
+    const project = !selected.length && question.anchor && index.projects.find(p => p.path === question.anchor
+      || p.notePath === question.anchor || p.notes.some(n => n.path === question.anchor));
+    const anchor = project && accessibleProject(index, project.path)?.path || undefined;
+    const kind = selected.length ? 'selected' : grants.folders.length || anchor ? 'direct' : 'folders';
+    const plan: Plan = { thread: question.thread, goal: question.goal.trim(), anchor, selected, kind, connection: connection.label,
+      folders: kind === 'folders' ? folderOptions(ordinaryNotes(index)) : [], suspicious: [] };
+    const content = selected.length ? await this.selection(plan, grants) : [];
+    plan.suspicious = selected.filter((path, i) => looksLikeInstructions(path + '\n' + content[i]));
+    this.prepared = { plan, snapshot: JSON.stringify(plan), authorization: grants, content };
+    return plan;
+  }
+
+  canUndo(turn: Turn) {
+    return !!turn.change && this.grants()?.scopeChange === turn.change;
+  }
+
+  undo(turn: Turn) {
+    const grants = this.grants();
+    const connection = this.connection(grants);
+    if (!grants || !connection || !this.current(grants) || !this.canUndo(turn)) return false;
+    this.update(connection, []);
+    this.reset();
+    this.notify();
+    return true;
+  }
+
+  async send(plan: Plan, decision?: Decision) {
+    const prepared = this.prepared;
+    this.prepared = undefined;
+    if (!prepared || prepared.plan !== plan || prepared.snapshot !== JSON.stringify(plan) || this.active) throw new AccessChanged();
+    const thread = await this.load(plan.thread);
+    let grants = prepared.authorization;
+    const connection = this.connection(grants);
+    if (!connection || !this.current(grants)) throw new AccessChanged();
+    if (plan.selected.length) {
+      const content = await this.selection(plan, grants);
+      if (JSON.stringify(content) !== JSON.stringify(prepared.content)) throw new AccessChanged();
+    }
+    if (this.active || !this.current(grants) || prepared.snapshot !== JSON.stringify(plan)) throw new AccessChanged();
+    const turn: Turn = { question: plan.goal, at: Date.now(), selected: [...plan.selected], connection: plan.connection };
+    if (plan.kind === 'folders') {
+      if (!decision?.folders.length) throw new AccessChanged();
+      const index = this.host.index();
+      const choices = folderOptions(ordinaryNotes(index));
+      if (!index.ready || JSON.stringify(choices) !== JSON.stringify(plan.folders)
+        || decision.folders.some(folder => !choices.some(item => item.path === folder))) throw new AccessChanged();
+      turn.folders = distinctFolders(decision.folders);
+      if (decision.remember) {
+        turn.change = crypto.randomUUID();
+        grants = this.update(connection, turn.folders, turn.change);
+      }
+    } else if (decision) throw new AccessChanged();
+    const scope = this.scope(plan, grants, turn.folders ?? grants.folders);
+    const active = this.active = { key: plan.thread, controller: new AbortController() };
+    const signal = active.controller.signal;
+    thread.turns.push(turn);
+    thread.draft = '';
+    thread.selected = [];
+    this.threads.save(plan.thread);
+    this.notify();
+    const outcome = await runLoop({
+      vault: this.host, confirmed: prepared.content, cache: this.cache, today: this.host.today(), goal: plan.goal, signal, locale: this.host.ui?.language() ?? 'zh-CN',
+      scope: () => this.active === active && this.grants() === grants && this.connection(grants) ? scope : null,
+      authorized: () => this.current(grants),
+      request: (req, dispatch) => {
+        if (!this.current(grants)) throw new AccessChanged();
+        return this.host.request!(connection, req, dispatch);
+      },
+      onProgress: progress => {
+        turn.progress = progress;
+        this.threads.save(plan.thread);
+        this.notify();
+      }
+    });
+    turn.outcome = outcome;
+    if (this.active === active) {
+      this.changes.clear();
+      this.active = undefined;
+      if (!outcome.blocks.length && !thread.draft) {
+        thread.draft = turn.question;
+        thread.selected = [...turn.selected];
+      }
+      this.threads.save(plan.thread);
+      this.notify();
+    }
+    return turn;
+  }
+}

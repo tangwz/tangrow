@@ -486,7 +486,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           language: () => this.settings.language,
           subscribe: listener => this.subscribe(listener),
           openSettings: () => this.action('settings'),
-          back: () => this.openSidebar({ reveal: true })
+          back: () => this.openSidebar({ reveal: true }),
+          revealSource: async (path, quote) => {
+            if (quote) await this.revealChatQuote(path, quote, null);
+            else await this.openNote(path);
+          }
         },
         loadLocal: key => this.app.loadLocalStorage(key),
         saveLocal: (key, value) => this.app.saveLocalStorage(key, value),
@@ -503,6 +507,22 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
               model: config.model, recipient: flomoFingerprint(route), isDefault: !!isDefault }];
           } catch { return []; }
         }),
+        request: async (connection, request, dispatch) => {
+          const { id } = connection;
+          if (!this.alive || !this.access.canUse() || !this.settings.aiEnabled || id === 'doubao-cli'
+            || !(isAgentId(id) || isProviderPresetId(id))) throw new Error('Connection unavailable');
+          if (this.chatInFlight || this.engine.generating) throw new Error('AI busy');
+          const config = this.aiProviderConfig('strong', undefined, id);
+          const provider = this.providerFactory(config);
+          const reply = await this.engine.chat({ ...request, messages: [...request.messages] }, {
+            id: provider.id,
+            generate: async input => {
+              await dispatch();
+              return provider.generate({ ...input, onUsage: usage => { input.onUsage?.(usage); request.onUsage?.(usage); } });
+            }
+          }, request.signal, { provider: id, tier: 'strong' }, 'bot');
+          return { json: reply.json, usage: reply.usage ?? { input: 0, output: 0, inputReported: false, outputReported: false } };
+        },
         index: () => ({
           ready: this.externalLinksReady, laterTag: this.settings.laterTag,
           tasks: this.snapshot().tasks, projects: this.workbenchProjects(), exclusions: this.engineExclusions(),
@@ -514,11 +534,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         note: path => {
           const file = this.app.vault.getAbstractFileByPath(path);
           if (!this.externalLinksReady || !(file instanceof TFile) || file.path !== path || file.extension !== 'md') return null;
-          return { exclusions: this.engineExclusions(), fields: this.app.metadataCache.getFileCache(file)?.frontmatter };
+          return { exclusions: this.engineExclusions(), revision: file.stat.mtime + '/' + file.stat.size + '/' + this.bot?.questions.revision(path),
+            fields: this.app.metadataCache.getFileCache(file)?.frontmatter };
         },
         read: async path => {
           const text = await this.engineHost.read(path);
-          return text === null ? null : this.engineHost.split(text);
+          if (text === null) return null;
+          const parts = this.engineHost.split(text);
+          if (parts.fields === null && /^---[ \t]*\r?\n/u.test(text)) return null;
+          const header = text.slice(0, text.length - parts.body.length);
+          return { ...parts, lineOffset: header.split('\n').length - 1 };
         }
       };
     }
@@ -550,7 +575,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.lastActivityEvent = null;
       refresh();
     }));
-    this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => { this.lastEditorChange = Date.now(); this.recordEditingActivity(info); }));
+    this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
+      ownerBot: this.bot?.questions.invalidate(info.file?.path);
+      this.lastEditorChange = Date.now(); this.recordEditingActivity(info);
+    }));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu: Menu, editor, info) => {
       const selection = editor.getSelection().trim();
       const add = (title: string, iconName: string, run: () => void): void => {
@@ -2456,6 +2484,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return { path: file.path, name: file.basename, folder: file.parent?.path ?? '', modified: file.stat.mtime, kind: String(frontmatter?.tangrow_kind ?? ''), status: String(frontmatter?.tangrow_status ?? '') };
   }
   private invalidateNoteData(path?: string): void {
+    ownerBot: this.bot?.questions.invalidate(path);
     this.wiki.invalidate(path);
     this.reportSource.invalidate(path);
     this.cachedSnapshot = null;

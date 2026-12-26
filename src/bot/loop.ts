@@ -70,7 +70,7 @@ export interface LoopOutcome {
 }
 
 export interface LoopRequest {
-  request(req: GenerateRequest, dispatch: () => void): Promise<GenerateResult>;
+  request(req: GenerateRequest, dispatch: () => Promise<void>): Promise<GenerateResult>;
   vault: LookupVault;
   scope(): LookupScope | null;
   goal: string;
@@ -79,6 +79,8 @@ export interface LoopRequest {
   signal: AbortSignal;
   cache?: SearchCache;
   background?: boolean;
+  confirmed?: readonly string[];
+  authorized?(): boolean;
   onProgress?(step: StepRecord): void;
 }
 
@@ -151,7 +153,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
   try {
     const access = new LookupAccess(input.vault, () => input.scope(), input.signal);
     const tools = new ReadTools(access, input.cache ?? new SearchCache());
-    let pending = await tools.initial();
+    let pending = await tools.initial(input.confirmed);
     const messages: EngineMessage[] = [{ role: 'user', content: 'Today is ' + input.today + '.\nUser request:\n'
       + input.goal + '\n' + dataMessage(pending, input.locale) }];
     const system = systemPrompt(input.locale);
@@ -162,8 +164,10 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       const last = step === MAX_STEPS;
       const record: StepRecord = { step, sent: [], calls: [], suspicious };
       let dispatched = false;
-      const dispatch = () => {
+      const dispatch = async () => {
         if (dispatched) throw new AccessChanged();
+        await access.verify();
+        if (dispatched || input.authorized?.() === false) throw new AccessChanged();
         access.verifyNow();
         dispatched = true;
         outcome.requests++;

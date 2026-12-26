@@ -2497,3 +2497,106 @@ button.tangrow-tag-tree-label {
   .tangrow-bot-body { padding-inline: 6px; }
   .tangrow-bot-view .tangrow-bot-card { padding: 8px; }
 }
+.tangrow-bot-view .tangrow-bot-thread {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-block: 0 4px;
+}
+.tangrow-bot-view .tangrow-bot-status,
+.tangrow-bot-view .tangrow-bot-time {
+  text-align: center;
+  color: var(--text-muted);
+  font-size: max(12px, var(--font-ui-smaller));
+  margin-block: 0 8px;
+}
+.tangrow-bot-view .tangrow-bot-feed {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 6px 3px 12px;
+  white-space: pre-wrap;
+}
+.tangrow-bot-view .tangrow-bot-thread-title {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.tangrow-bot-view .tangrow-bot-bubble.is-user {
+  margin-inline: auto 0;
+  width: fit-content;
+  max-width: 93%;
+  border-radius: 16px 16px 4px 16px;
+  background: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-primary));
+}
+.tangrow-bot-view .tangrow-bot-bubble > * + * { margin-top: 8px; }
+.tangrow-bot-view .tangrow-bot-sources,
+.tangrow-bot-view .tangrow-bot-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.tangrow-bot-view .tangrow-bot-sources { margin-bottom: 12px; }
+.tangrow-bot-view .tangrow-bot-feed button.tangrow-bot-source {
+  display: block;
+  text-align: start;
+  padding: 5px 9px;
+  border-radius: 10px;
+  font-size: max(12px, var(--font-ui-smaller));
+}
+.tangrow-bot-view .tangrow-bot-compose {
+  flex: none;
+  max-height: 52%;
+  overflow-y: auto;
+  margin: 0;
+  padding: 3px;
+}
+.tangrow-bot-view .tangrow-bot-compose > .tangrow-bot-note {
+  margin: 5px 0;
+  text-align: center;
+}
+.tangrow-bot-view .tangrow-bot-input {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  padding: 5px;
+  border-radius: 22px;
+}
+.tangrow-bot-view .tangrow-bot-input:focus-within { border-color: var(--interactive-accent); }
+.tangrow-bot-view .tangrow-bot-input textarea {
+  flex: 1;
+  resize: none;
+  min-width: 0;
+  padding: 4px 0;
+  line-height: 1.5;
+  font-size: max(13px, var(--font-ui-small));
+  color: var(--text-normal);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.tangrow-bot-view .tangrow-bot-input button.tangrow-bot-action {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  flex: none;
+}
+.tangrow-bot-view .tangrow-bot-picker { max-height: 18vh; overflow-y: auto; }
+.tangrow-bot-view .tangrow-bot-picker button.tangrow-bot-action {
+  display: block;
+  width: 100%;
+  text-align: start;
+  border: none;
+  border-radius: 8px;
+}
+.tangrow-bot-view .tangrow-bot-picker button.is-current { background: var(--background-modifier-hover); }
+.tangrow-bot-view .tangrow-bot-feed .tangrow-bot-card:focus-visible { outline: 2px solid var(--interactive-accent); }
