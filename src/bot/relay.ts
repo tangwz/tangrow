@@ -5,7 +5,8 @@ import { collected, tagged, type Collect, type Row } from '../engine/assignment'
 import type { Draft } from './drafts';
 import type { BotHost } from './host';
 import type { Delegate } from './delegate';
-import { taskList } from '../task-lists';
+import { parseTaskDisplay } from '../task-display';
+import { isLater, taskList } from '../task-lists';
 import { TASK_LINE } from '../task-tools';
 import { after } from './follow-up';
 
@@ -134,6 +135,10 @@ export class Relays {
     if (group?.first && this.splits.progress(group) === 1) return group.dismissed ? undefined : { owner: 'done', text: '' };
     return d.relay?.next;
   }
+  canSchedule(d: Draft) {
+    const label = TASK_LINE.exec(this.row(d).original)?.[4];
+    return !!label && !isLater({ display: parseTaskDisplay(label) }, this.host.index().laterTag);
+  }
   isToday(d: Draft) {
     const row = this.row(d);
     const item = this.host.taskItems?.().find(i => i.path === row.path && i.line === row.line);
@@ -166,7 +171,7 @@ export class Relays {
     await this.host.handoffPreview(this.row(d), 'relay');
   }
   async plan(d: Draft, when: 'today' | 'tomorrow' | 'done') {
-    if (!this.list.includes(d) || !this.host.ui?.tasks) throw new Error('Expired');
+    if (!this.list.includes(d) || !this.host.ui?.tasks || (when !== 'done' && !this.canSchedule(d))) throw new Error('Expired');
     const row = this.row(d);
     const match = TASK_LINE.exec(row.original)!;
     await this.host.ui.tasks.submit({ ...row, status: match[2]!, label: match[4]!,
