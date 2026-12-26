@@ -140,7 +140,16 @@ export class Pile {
 
   async decide(item: Item, accept: boolean, edits: Edit[] = []) {
     if (this.locked || item !== this.current) return;
-    if (!this.available) { this.notify(); return; }
+    if (!this.available) {
+      // Expired proposals cannot be dismissed through the host. Skip only this
+      // unavailable proposal locally and re-check the next one on render.
+      if (!accept) {
+        while (this.current?.proposalId === item.proposalId) this.index++;
+        this.issue = undefined;
+      }
+      this.notify();
+      return;
+    }
     const rows = item.kind === 'filing' ? item.rows.filter(row => row.checked) : [];
     const changes = !accept ? [] : item.kind === 'card' ? [item.card] : rows.flatMap(row => row.changes);
     if (accept && !changes.length) return;

@@ -122,3 +122,17 @@ test('an expired next item does not trap earlier receipts and a paused item is n
   assert.ok(!host.exists('Cards/Limits.md'));
   assert.equal(pile.receipts[0]?.state, 'undone');
 });
+
+test('skip an expired card proposal locally and recheck the remaining filing batch', async () => {
+  const { pile, bridge, decisions } = await setup();
+  const expired = pile.current!;
+  bridge.available = id => id !== expired.proposalId;
+  await pile.decide(expired, true);
+  assert.equal(pile.current, expired);
+  await pile.decide(expired, false);
+  assert.equal(pile.current?.kind, 'filing');
+  assert.equal(pile.available, true);
+  assert.deepEqual(decisions, []);
+  await pile.decide(pile.current!, false);
+  assert.equal(decisions.length, 1);
+});

@@ -1,5 +1,5 @@
 import { OWNER_BUILD } from '../../build-flags';
-import { DraftComposition } from '../../draft-composition';
+import { trackPileInput } from './pile-input';
 import { addTranslations, translate, type TranslationValues } from '../../i18n';
 import labels from '../../locales/bot-pile.zh-CN.json';
 import type { Locale } from '../../types';
@@ -15,7 +15,9 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
   let editing = false;
   let details = false;
   let last = pile.current;
-  let pending: DraftComposition | undefined;
+  const fields: ReturnType<typeof trackPileInput>[] = [];
+  const composing = () => fields.some(field => field.composing);
+  const release = () => { for (const field of fields.splice(0)) field.dispose(); };
   let disposed = false;
   const line = (text: string, parent = box) => parent.createDiv({ cls: 'tangrow-bot-pile-note', text });
   function button(parent: HTMLElement, text: string, action: () => void, primary = false) {
@@ -26,7 +28,7 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
     });
     el.addEventListener('click', event => {
       if (event.detail > 1) return;
-      if (!disposed && !pending && !pile.busy && box.contains(el)) action();
+      if (!disposed && !composing() && !pile.busy && box.contains(el)) action();
     });
     return el;
   }
@@ -35,24 +37,7 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
     input.value = drafts.get(id) ?? value;
     input.required = true;
     input.disabled = pile.busy;
-    input.addEventListener('compositionstart', () => {
-      pending?.dispose();
-      pending = new DraftComposition(input);
-    });
-    input.addEventListener('keydown', event => pending?.keyDown(event));
-    input.addEventListener('input', event => {
-      if (!pending && !(event as InputEvent).isComposing) drafts.set(id, input.value);
-    });
-    input.addEventListener('compositionend', () => {
-      const current = pending;
-      current?.settle(confirmed => {
-        if (pending !== current || disposed) return;
-        pending = undefined;
-        current.dispose();
-        if (confirmed) drafts.set(id, input.value);
-        else current.restore();
-      });
-    });
+    fields.push(trackPileInput(input, text => drafts.set(id, text)));
     return input;
   }
   function render() {
@@ -60,8 +45,7 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
     const active = root.ownerDocument.activeElement;
     const focus = box.contains(active);
     const checkIndex = Array.from(box.querySelectorAll('input')).findIndex(node => node === active);
-    pending?.dispose();
-    pending = undefined;
+    release();
     box.empty();
     const unavailable = pile.current && !pile.available && !pile.busy;
     const item = unavailable ? undefined : pile.current;
@@ -72,11 +56,13 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
     else if (pile.error === 'undo') status.textContent = t('Some changes could not be undone. Check the details.');
     else if (pile.error === 'paused') status.textContent = t('Some changes are paused. Check the review before continuing.');
     if (!pile.total) { line(t('Nothing to review.')); return; }
-    if (unavailable) {
+    const actions = () => box.createDiv({ cls: 'tangrow-bot-pile-actions' });
+    if (unavailable && pile.current) {
+      const expired = pile.current;
       line(t('This proposal is no longer available.'));
+      button(actions(), t('Skip'), () => void pile.decide(expired, false));
       if (!pile.receipts.length) return;
     }
-    const actions = () => box.createDiv({ cls: 'tangrow-bot-pile-actions' });
     if (!item) {
       if (!unavailable && !pile.error) box.createEl('strong', { text: t('Yesterday’s notes are ready') });
       if (!pile.receipts.length) { if (!pile.error) line(t('No changes made.')); return; }
@@ -85,18 +71,18 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
       const values = { cards: cards.length, notes: filing?.count ?? 0 };
       if (pile.receipts.every(row => row.state === 'undone')) line(t('All changes undone.'));
       else
-        line(t(filing?.plain ? 'Created {cards} cards and filed {notes} notes.' : 'Created {cards} cards and filed {notes} captures.', values));
+        line(t(filing?.plain ? 'New cards: {cards}. Notes filed: {notes}.' : 'New cards: {cards}. Captures filed: {notes}.', values));
       const bar = actions();
       const see = button(bar, t('See details'), () => { details = !details; render(); });
       see.setAttribute('aria-expanded', String(details));
       if (pile.receipts.some(row => pile.canUndo(row))) button(bar, t('Undo'), () => void pile.undo());
       const kept = cards.filter(row => row.state === 'kept').length;
-      if (kept) line(t('Kept {n} edited cards.', { n: kept }));
+      if (kept) line(t('Edited cards kept: {n}.', { n: kept }));
       if (details) {
         box.createEl('h4', { text: t('Organized notes') });
         for (const row of pile.receipts) {
           const record = box.createDiv({ cls: 'tangrow-bot-pile-row' });
-          const title = row.kind === 'card' ? row.target : t(row.plain ? 'Destinations for {n} notes' : 'Destinations for {n} captures', { n: row.count });
+          const title = row.kind === 'card' ? row.target : t(row.plain ? 'Note destinations ({n})' : 'Capture destinations ({n})', { n: row.count });
           record.createEl(row.state === 'undone' ? 's' : 'strong', { text: title });
           if (row.state === 'undone') line(t(row.kind === 'card' ? 'Undone. This card is no longer in the vault.' : 'Filing undone.'), record);
           else if (row.state === 'kept') line(t('Changes were kept where the note had changed.'), record);
@@ -139,7 +125,7 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
         line(t('Accepting creates a note in your cards folder. The capture stays intact. Try putting the idea in your own words.'));
       } else {
         const plain = item.rows.some(row => row.plain);
-        box.createEl('strong', { text: t(plain ? 'Destinations for {n} notes' : 'Destinations for {n} captures', { n: item.rows.length }) });
+        box.createEl('strong', { text: t(plain ? 'Note destinations ({n})' : 'Capture destinations ({n})', { n: item.rows.length }) });
         for (const row of item.rows) {
           const group = box.createDiv({ cls: 'tangrow-bot-pile-row' });
           const label = group.createEl('label');
@@ -147,7 +133,7 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
           check.checked = row.checked;
           check.disabled = pile.busy;
           check.addEventListener('change', () => {
-            if (!disposed && !pending) pile.choose(item, row, check.checked);
+            if (!disposed && !composing()) pile.choose(item, row, check.checked);
             else check.checked = row.checked;
           });
           label.createSpan({ text: row.path });
@@ -191,7 +177,7 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
   }
   const off = pile.subscribe(render);
   render();
-  return () => { disposed = true; off(); pending?.dispose(); box.remove(); };
+  return () => { disposed = true; off(); release(); box.remove(); };
 }
 
 /** Companion brief item when cardDraftStatus returns rewrite-first. No write action. */
