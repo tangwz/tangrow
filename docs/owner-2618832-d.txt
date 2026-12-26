@@ -1,0 +1,132 @@
+week rc=0 | PASS week A | PASS week B | PASS week reopened
+switch rc=0 | warning [ '切回旧正式版前请先撤销需要还原的 Bot 改动。旧版保存时可能丢失撤销记录。' ] | PASS switch A | counters false 52 52 | switch owner true [] manual 50 bot before/after 2 2 | counters true 50 50 | switch release false [] manual 50 bot before/after 0 0 | counters false 50 50 | switch owner true [] manual 50 bot before/after 0 0 | PASS switch round trip
+append rc=0 | PASS append A
+apply rc=0 | PASS apply A
+badges rc=0 | PASS badges A
+batch rc=0 | PASS batch A
+breakdown rc=0 | split boundary [ true, true, false ] | PASS breakdown A
+cardConflict rc=0 | PASS cardConflict A
+clearDue rc=0 | PASS clearDue A
+clearPlan rc=0 | PASS clearPlan A
+complete rc=0 | PASS complete A
+due rc=0 | PASS due A
+edit rc=0 | PASS edit A
+failure rc=0 | PASS failure A
+fileNote rc=0 | PASS fileNote A
+fileTask rc=0 | PASS fileTask A
+finish rc=0 | PASS finish A
+first rc=0 | PASS first A
+journal rc=0 | PASS journal A
+later rc=0 | PASS later A
+link rc=0 | PASS link A
+logs rc=0 | PASS logs A
+plan rc=0 | PASS plan A
+project rc=0 | PASS project A
+relay rc=0 | PASS relay A
+single rc=0 | PASS single A
+snooze rc=0 | PASS snooze A
+split rc=0 | split boundary [ true, true, false ] | PASS split A
+tagWrite rc=0 | PASS tagWrite A
+taskDone rc=0 | PASS taskDone A
+taskDue rc=0 | PASS taskDue A
+taskPlan rc=0 | PASS taskPlan A
+today rc=0 | PASS today A
+fileNote-reject rc=0 | PASS fileNote A reject
+fileTask-reject rc=0 | PASS fileTask A reject
+link-reject rc=0 | PASS link A reject
+append-conflict rc=0 | PASS append A conflict
+edit-conflict rc=0 | PASS edit A conflict
+fileNote-conflict rc=0 | PASS fileNote A conflict
+fileTask-conflict rc=0 | PASS fileTask A conflict
+link-conflict rc=0 | PASS link A conflict
+tagWrite-conflict rc=0 | PASS tagWrite A conflict
+taskDone-conflict rc=0 | PASS taskDone A conflict
+taskDue-conflict rc=0 | PASS taskDue A conflict
+taskPlan-conflict rc=0 | PASS taskPlan A conflict
+today-conflict rc=0 | PASS today A conflict
+edit-deleteConflict rc=0 | PASS edit A deleteConflict
+breakdown-strict rc=0 | split boundary [ true, true, false ] | one main receipt, double click restored once, parent unchanged | PASS breakdown A strict
+idle-release rc=0 | release gated | } PASS release
+idle-owner rc=0 | chat, cancel, preview, review OK | } PASS owner
+history rc=0 | {"requests":3,"messageCounts":[1,3,5],"distinctBotReads":2,"unchangedNotes":3,"logDate":"2026-12-16","grants":[]} | PASS history
+
+Additional exit probes (excluded from scenario counts)
+
+control-active-page
+[phase] 1798287271831 check active [ true, true, true ]
+[phase] 1798287275337 loaded-before-close true
+[phase] 1798287275337 request-window-close
+UnhandledPromiseRejectionWarning: Error: Render frame was disposed before the request completed
+[phase] 1798287275402 after-close 3
+[phase] 1798287275450 process-exit 0 null
+[phase] 1798287276402 disconnect
+
+control-active-window
+[phase] 1798287313171 check active [ true, true, true ]
+[phase] 1798287316676 loaded-before-close true
+[phase] 1798287316676 request-window-close
+[phase] 1798287317054 after-close 3
+[phase] 1798287317146 process-exit 0 null
+[phase] 1798287318079 disconnect
+
+control-bare-page
+[phase] 1798287258629 check bare [ true, false, false ]
+[phase] 1798287262139 loaded-before-close false
+[phase] 1798287262140 request-window-close
+[phase] 1798287262190 after-close 3
+[phase] 1798287262253 process-exit 0 null
+[phase] 1798287263190 disconnect
+
+control-bare-window
+[phase] 1798287299148 check bare [ true, false, false ]
+[phase] 1798287302661 loaded-before-close false
+[phase] 1798287302662 request-window-close
+[phase] 1798287302778 after-close 3
+[phase] 1798287302856 process-exit 0 null
+[phase] 1798287303779 disconnect
+
+control-disabled-page
+[phase] 1798287285360 check disabled [ true, true, true ]
+[phase] 1798287288874 loaded-before-close false
+[phase] 1798287288875 request-window-close
+[phase] 1798287288936 after-close 3
+[phase] 1798287289014 process-exit 0 null
+[phase] 1798287290027 disconnect
+
+control-disabled-window
+[phase] 1798287326242 check disabled [ true, true, true ]
+[phase] 1798287329757 loaded-before-close false
+[phase] 1798287329757 request-window-close
+[phase] 1798287329887 after-close 3
+[phase] 1798287329943 process-exit 0 null
+[phase] 1798287330888 disconnect
+
+diag-fast
+[phase] 1798287246826 assertions-complete
+[phase] 1798287246863 disabled
+} PASS release
+[phase] 1798287246875 disconnect
+[phase] 1798287246875 SIGTERM
+UnhandledPromiseRejectionWarning: Error: Render frame was disposed before the request completed
+UnhandledPromiseRejectionWarning: Error: Render frame was disposed before the request completed
+[phase] 1798287246949 process-exit 0 null
+
+diag-fast2
+[phase] 1798287267970 assertions-complete
+[phase] 1798287268007 disabled
+} PASS release
+[phase] 1798287268021 disconnect
+[phase] 1798287268024 SIGTERM
+UnhandledPromiseRejectionWarning: Error: Render frame was disposed before the request completed
+[phase] 1798287268160 process-exit 0 null
+
+diag-window
+[phase] 1798287217014 assertions-complete
+[phase] 1798287217103 disabled
+} PASS release
+[phase] 1798287220631 idle-after-disable true
+[phase] 1798287220632 request-window-close
+UnhandledPromiseRejectionWarning: Error: Render frame was disposed before the request completed
+[phase] 1798287220649 after-close 3
+[phase] 1798287220701 process-exit 0 null
+[phase] 1798287222150 disconnect
