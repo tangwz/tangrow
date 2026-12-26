@@ -17,8 +17,10 @@ for (const path of [plugin, join(vault, 'Work'), join(vault, 'Inbox')]) await mk
 const mode = process.argv[2] ?? 'day';
 const badges = mode === 'badges';
 const isolated = ['none','brief','tag','follow','pile','prepare'].includes(mode);
-assert.ok(isolated || ['day','journal','peer','badges','failure','batch','breakdown','later','clearPlan','clearDue','project','relay','finish','split','edit','append','plan','due','complete','snooze','reject','apply','reopen'].includes(mode));
-if(mode==='project')await mkdir(join(vault,'20-Project/Sample'),{recursive:true});
+assert.ok(isolated || ['tagWrite','first','link','fileNote','fileTask','taskPlan','taskDue','taskDone','today','switch','logs','week','single','cardConflict','day','journal','peer','badges','failure','batch','breakdown','later','clearPlan','clearDue','project','relay','finish','split','edit','append','plan','due','complete','snooze','reject','apply','reopen'].includes(mode));
+if(mode==='fileNote')await mkdir(join(vault,'40-Resources/Reference'),{recursive:true});
+if(mode==='fileTask')await mkdir(join(vault,'10-Life(Meta)'),{recursive:true});
+if(mode==='project'||mode==='link')await mkdir(join(vault,'20-Project/Sample'),{recursive:true});
 const files = {
   ...(mode==='project'?{'20-Project/Sample/Sample.md':'---\ntangrow_status: open\n---\n# Sample\n'}:{}),
   ...(badges ? {'Outside.md': 'Outside'} : {}),
@@ -26,6 +28,15 @@ const files = {
   'Inbox/Idea.md': '---\ntangrow_kind: capture\n---\nIdea\n',
   'Inbox/Private.md': '---\ntangrow_kind: capture\ntangrow_ai: false\n---\nPRIVATE_TOKEN\n'
 };
+if(mode==='fileNote')files['40-Resources/Reference/Sample.md']='Sample';
+if(mode==='today')files['Work/Launch.md']=files['Work/Launch.md'].replace('打电话 ⏳ 2026-12-26','打电话');
+if(mode==='link'){
+  files['20-Project/Sample/Sample.md']='---\ntangrow_status: open\n---\n# Sample\n';
+  files['Inbox/Idea.md']='Plain idea body\n';
+}
+if(mode==='fileTask')files['10-Life(Meta)/12-Tasks.md']='# Existing tasks\n';
+if(mode==='first')files['Work/Launch.md']='- [ ] 复核文档 📅 2026-12-26\n';
+if(mode==='week')files['Work/Launch.md']='- [ ] 提交票据 📅 2026-12-24\n- [ ] 审阅报告\n- [ ] 安排议程\n';
 if(mode==='batch')files['Work/Launch.md']='- [ ] 一页报告 📅 2026-12-26\n- [ ] 汇总图片 📅 2026-12-26\n';
 if(mode==='breakdown')files['Work/Launch.md']='- [ ] 制定报告 ⏳ 2027-01-01\n';
 if(mode==='project')files['Work/Launch.md']='No overdue task';
@@ -41,7 +52,9 @@ await writeFile(join(plugin, 'main.js'), owner);
 for (const file of ['manifest.json', 'styles.css']) await copyFile(join(root, file), join(plugin, file));
 
 console.log('Synthetic profile', dir, mode);
-async function run(peer = false, reopen = false) {
+let baseline,manualEntries,sharedFriday;
+const data = join(plugin, 'data.json');
+async function run(peer = false, reopen = false, release = false, seeded = false) {
   const profile = join(dir, peer ? 'peer' : 'profile');
   await mkdir(profile, { recursive: true });
   await writeFile(join(profile, 'obsidian.json'), JSON.stringify({
@@ -112,6 +125,7 @@ async function run(peer = false, reopen = false) {
       await app.plugins.loadManifests();
       await app.plugins.enablePlugin('tangrow');
       window.p = app.plugins.plugins.tangrow;
+      if (${release}) return;
       window.h = p.bot.piles.host;
       Object.assign(p.settings, { aiEnabled: true, cardFolder: 'Cards', inboxFolder: 'Inbox', language: 'zh-CN' });
       p.connectionList = () => [{id:'custom',state:'ready',isDefault:true}];
@@ -119,7 +133,7 @@ async function run(peer = false, reopen = false) {
       p.serviceLabel = () => 'Synthetic';
       window.sent = [];
       window.priorFacts = []; window.memorySeen = false;
-      window.day9 = new Date('2026-12-25T18:00:00Z');
+      window.day9 = new Date('${mode==='week'&&peer?'2027-01-01':'2026-12-25'}T18:00:00Z');
       h.automatic.now = () => day9;
       h.today = () => day9.toISOString().slice(0,10);
       h.automatic.quiet = () => true;
@@ -138,23 +152,63 @@ async function run(peer = false, reopen = false) {
         }
         const json = {
           breakdown: {tasks:['收集材料','写提纲']},
-          brief: {order:[],planToday:${mode==='batch'?'[1,2]':'[]'},prepare:[1,2],possibleDone:[]},
-          draft: {action:'finish',...(${JSON.stringify(['finish','split','relay'].includes(mode)?{nextOwner:mode==='finish'?'done':'user',nextStep:mode==='finish'?'':'选择参数'}:{})}),complete:true,missing:'',blocks:[{text:'合成提纲草稿',evidence:[]}]},
+          brief: {order:[],firstTask:${mode==='week'||mode==='first'?1:0},firstStep:'核对计划草案',planToday:${mode==='batch'?'[1,2]':'[]'},prepare:[1,2],possibleDone:[]},
+          draft: {action:'finish',...(${JSON.stringify(['finish','split','relay','today'].includes(mode)?{nextOwner:mode==='finish'?'done':'user',nextStep:mode==='finish'?'':'选择参数'}:{})}),complete:true,missing:'',blocks:[{text:'合成提纲草稿',evidence:[]}]},
           cards: {cards:[{confidence:'high',reason:'test',title:'知识',body:'合成知识'}]},
-          filing: {items:[{confidence:'high',reason:'test',path:'Inbox/Idea.md',action:'processed'}]}
+          filing: {items:[{confidence:'high',reason:'test',path:'Inbox/Idea.md',...(${JSON.stringify(mode==='link'?{action:'project',project:'20-Project/Sample/Sample.md'}:mode==='fileNote'?{action:'note',title:'合成资料',body:'归位正文',destination:'40-Resources/Reference'}:mode==='fileTask'?{action:'task',title:'安排归位'}:{action:'processed'})})}]}
         }[kind];
         return {json,usage:{input:1,output:1}};
       }});
       await p.bot.tab.open();`);
+    const markdown = async () => {
+      const paths = (await readdir(vault,{recursive:true})).filter(f=>f.endsWith('.md'));
+      return Object.fromEntries(await Promise.all(paths.map(async f=>[f,await readFile(join(vault,f),'utf8')])));
+    };
+    if(release || mode==='switch' && reopen){
+      const state=await evaluate(`const bot=!!p.bot;
+        const commands=Object.keys(app.commands.commands).filter(k=>k.startsWith('tangrow:') && /bot/i.test(k));
+        const before=p.engine.changeSets().map(e=>e.record.id);
+        await p.saveSettings({wideByDefault:!p.settings.wideByDefault});
+        return {bot,commands,before,wide:p.settings.wideByDefault};`);
+      assert.equal(state.bot,!release);
+      if(release)assert.deepEqual(state.commands,[]);
+      const saved=JSON.parse(await readFile(data,'utf8'));
+      assert.equal(saved.settings.wideByDefault,state.wide);
+      const ids=saved.engine.changeSets.map(e=>e.record.id);
+      const manual=Array.from({length:50},(_,i)=>'manual-'+i);
+      console.log('counters',release,state.before.length,ids.length);
+      assert.equal(state.before.length,seeded?52:50);
+      assert.equal(ids.length,seeded?52:50);
+      for(const list of [state.before,ids])assert.deepEqual(list.filter(id=>id.startsWith('manual-')).sort(),manual.slice().sort());
+      assert.deepEqual(saved.engine.changeSets.filter(e=>e.record.id.startsWith('manual-')),manualEntries);
+      assert.deepEqual(await markdown(),baseline);
+      console.log('switch',release?'release':'owner',state.bot,state.commands,'manual 50','bot before/after',state.before.length-50,ids.length-50);
+      await evaluate("await app.plugins.disablePlugin('tangrow'); await app.plugins.setEnable(false)");
+      return;
+    }
     await until(() => evaluate("return h.index().ready && !!document.querySelector('.tangrow-bot-view')"));
-    const allow = name => !isolated || name === mode || mode === 'prepare' && name === 'brief';
+    const allow = name => ['week','logs'].includes(mode) ? ['brief','follow'].includes(name) : !isolated || name === mode || mode === 'prepare' && name === 'brief';
     assert.equal(await evaluate('return p.bot.established'),reopen);
     if (!reopen) {
-      for (const label of ['建立 Bot','帮我准备今天的工作','Work ·','Inbox ·','允许使用已有 Bot 记忆','允许使用日志','在本机为已确认']) await click(label);
+      await click('建立 Bot');
+      await click('帮我准备今天的工作');
+      if(mode==='week' && peer){
+        const preview=await evaluate(`const details=[...document.querySelectorAll('.tangrow-bot-view details')].filter(d=>/^预览(记忆|日志事实)/.test(d.querySelector('summary').innerText));
+          for(const d of details)d.querySelector('summary').click();
+          return details.map(d=>d.innerText)`);
+        console.log('preview',preview);
+        assert.match(preview[0],/RULE_42/);
+        assert.match(preview[1],/准备简报/);
+        assert.deepEqual(await evaluate('return sent'),[]);
+        assert.equal(await evaluate('return p.bot.followUps.records.size'),0);
+      }
+      for (const label of ['Work ·','Inbox ·','允许使用已有 Bot 记忆','允许使用日志','在本机为已确认']) await click(label);
       for (const [name, label] of Object.entries({
         follow:'本机每 3 小时',brief:'允许在本机每天自动准备',prepare:'由简报每天挑选',tag:'保存 60 秒后',pile:'在本机自动整理'
       })) await click(label, allow(name));
-      if(mode==='project')await click('20-Project ·');
+      if(mode==='project'||mode==='link')await click('20-Project ·');
+      if(mode==='fileTask')await click('10-Life(Meta) ·');
+      if(mode==='fileNote')await click('40-Resources ·');
       await click('同意并建立');
     }
     assert.deepEqual(await evaluate('return [p.bot.briefs.consentChoice,p.bot.followUps.choice,p.bot.piles.choice,p.bot.proactive.choices.autoTag,p.bot.proactive.choices.proactive]'),
@@ -188,10 +242,6 @@ async function run(peer = false, reopen = false) {
         highlights:p.bot.followUps.highlights.length,unread:p.bot.delegate.unread, count:p.bot.delegate.count,
         states:p.bot.delegate.list.map(d=>[d.state,d.goal]),sent}`);
     console.log('choices', await evaluate('return [p.bot.briefs.consentChoice,p.bot.followUps.choice,p.bot.piles.choice,p.bot.proactive.choices,p.bot.grants]'));
-    const markdown = async () => {
-      const paths = (await readdir(vault,{recursive:true})).filter(f=>f.endsWith('.md'));
-      return Object.fromEntries(await Promise.all(paths.map(async f=>[f,await readFile(join(vault,f),'utf8')])));
-    };
     const rule = async () => {
       await evaluate(`const field=document.querySelector('.tangrow-bot-view input[aria-label="新偏好"]');
         field.value='RULE_42 先概括';field.dispatchEvent(new Event('input',{bubbles:true}))`);
@@ -211,11 +261,212 @@ async function run(peer = false, reopen = false) {
       assert.deepEqual(flags,[true,false]);
       console.log('engine boundary',mode,flags);
     };
-    if(['batch','breakdown','later','clearPlan','clearDue','project','relay','finish','split'].includes(mode)){
+    if(mode==='first'){
+      await evaluate(`day9=new Date('2026-12-26T11:00:00Z');h.automatic.quiet=()=>false;await p.bot.briefs.poll()`);
+      await wait(650);
+      const start=await markdown();
+      console.log('first offer',(await snapshot()).text);
+      await click('加为任务');
+      await click('取消');
+      assert.deepEqual(await markdown(),start);
+      await click('加为任务');
+      await click('加为任务');
+      const dest='10-Life(Meta)/12-Tasks.md';
+      assert.match((await markdown())[dest],/核对计划草案/);
+      assert.equal((await markdown())['Work/Launch.md'],start['Work/Launch.md']);
+      await click('撤销');
+      assert.ok(!(await markdown())[dest]?.includes('核对计划草案'));
+    }else if(mode==='link'){
+      await wake('2026-12-26T11:00',true);
+      await click('成果');
+      await click('过一遍');
+      const start=await markdown();
+      if((await snapshot()).text.includes('新卡片'))await click('不用');
+      const preview=(await snapshot()).text;
+      console.log('link preview',preview.slice(0,270));
+      assert.match(preview,/不移动原文/);
+      await click('Inbox/Idea.md');
+      assert.deepEqual(await markdown(),start);
+      if(process.argv[3]==='reject'){
+        await click('跳过');
+        assert.deepEqual(await markdown(),start);
+      }else{
+        await click('放好这 1 条');
+        await until(async()=> (await snapshot()).text.includes('看看'));
+        const changed=(await markdown())['Inbox/Idea.md'];
+        assert.match(changed,/tangrow_project.*Sample/);
+        assert.ok(changed.endsWith(start['Inbox/Idea.md']));
+        await boundary();
+        await click('看看');
+        if(process.argv[3]==='conflict')await evaluate("await app.vault.process(app.vault.getAbstractFileByPath('Inbox/Idea.md'),s=>s.replace(/^tangrow_project:.*$/m,'tangrow_project: USER_EDIT'))");
+        await click('撤销');
+        const final=(await markdown())['Inbox/Idea.md'];
+        if(process.argv[3]==='conflict')assert.match(final,/USER_EDIT/);
+        else assert.equal(final,start['Inbox/Idea.md']);
+      }
+    }else if(['fileTask','fileNote'].includes(mode)){
+      await wake('2026-12-26T11:00',true);
+      await click('成果');
+      await click('过一遍');
+      const before=await markdown();
+      await click('不用');
+      assert.deepEqual(await markdown(),before);
+      const target=mode==='fileTask'?'10-Life(Meta)/12-Tasks.md':'40-Resources/Reference/合成资料.md';
+      const preview=(await snapshot()).text;
+      console.log('filing preview',preview.slice(0,250));
+      assert.ok(preview.includes(target));
+      assert.match(preview,/文字不动/);
+      await click('Inbox/Idea.md');
+      await evaluate(`const field=document.querySelector('.tangrow-bot-pile-row textarea');
+        field.value='EDITED_FILING';field.dispatchEvent(new Event('input',{bubbles:true}))`);
+      assert.deepEqual(await markdown(),before);
+      if(process.argv[3]==='reject'){
+        await click('跳过');
+        assert.deepEqual(await markdown(),before);
+      }else{
+        await click('放好这 1 条');
+        await until(async()=> (await snapshot()).text.includes('看看'));
+        const result=await markdown();
+        assert.match(result[target],/EDITED_FILING/);
+        assert.match(result['Inbox/Idea.md'],/Idea/);
+        await boundary();
+        await click('看看');
+        console.log('filing receipt',(await snapshot()).text.slice(0,170));
+        if(process.argv[3]==='conflict')await evaluate(`await app.vault.process(app.vault.getAbstractFileByPath('${target}'),s=>s.replace('EDITED_FILING','USER_EDIT'))`);
+        await click('撤销');
+        const final=await markdown();
+        if(process.argv[3]==='conflict')assert.match(final[target],/USER_EDIT/);
+        else {
+          assert.equal(final['Inbox/Idea.md'],before['Inbox/Idea.md']);
+          assert.ok(!final[target]?.includes('EDITED_FILING'));
+        }
+      }
+    } else if(mode==='logs'){
+      const log='99-Tangrow/Bot 日志/2026-12-26.md';
+      await wake('2026-12-26T11:00',true);
+      await evaluate(`await app.vault.process(app.vault.getAbstractFileByPath('${log}'),s=>s.replace('准备简报','USER_FACT'))`);
+      await until(()=>evaluate("await p.bot.followUps.poll();return p.bot.followUps.highlights.length===1"));
+      const before=(await markdown())[log];
+      assert.match(before,/USER_FACT/);
+      await click('这件不用管');
+      await evaluate("await p.bot.memory.logs.flush()");
+      const after=(await markdown())[log];
+      assert.ok(after.includes(before.split('\n').find(s=>s.includes('USER_FACT'))));
+      assert.match(after,/USER_FACT[\s\S]*停止跟进/);
+      await click('Bot 设置');
+      await click('修改写日志权限');
+      await click('在本机为已确认',false);
+      await click('保存授权');
+      assert.equal(await evaluate('return !!p.bot.grants.journal'),false);
+      await wake('2026-12-27T11:00',true);
+      await click('Bot 设置');
+      await click('打开记忆');
+      await rule();
+      await click('记住');
+      await click('关闭');
+      const snapshotBefore=await markdown();
+      assert.equal(snapshotBefore[log],after);
+      assert.equal(snapshotBefore[log.replace('26.md','27.md')],undefined);
+      assert.match(snapshotBefore['99-Tangrow/Bot 记忆.md'],/RULE_42/);
+      await click('Bot 设置');
+      await click('移除 Bot');
+      await click('移除 Bot');
+      await until(()=>evaluate('return !p.bot.established'));
+      assert.deepEqual(await markdown(),snapshotBefore);
+      console.log('manual fact kept, log off, removal kept all Markdown');
+    } else if(mode==='week'){
+      const path='99-Tangrow/Bot 日志/2027-01-01.md';
+      const prior=(await markdown())[path];
+      if(!peer){
+        await wake('2026-12-26T11:00',true);
+        await click('这件不用管');
+        await click('Bot 设置');
+        await click('打开记忆');
+        await rule();
+        await click('记住');
+        await click('关闭');
+        for(const d of ['12-27','12-28','12-29','12-30','12-31','01-01'])await wake((d==='01-01'?'2027-':'2026-')+d+'T11:00',true);
+        assert.equal((await snapshot()).highlights,0);
+        assert.equal((await markdown())[path].match(/准备简报/g)?.length,1);
+        assert.ok(await evaluate('return sent.length===7 && p.bot.relays.firstFor().length===1'));
+        console.log('A after week',await evaluate('return [sent.length,p.bot.relays.firstFor().length]'));
+      }else if(!reopen){
+        await wake('2027-01-01T18:00',true);
+        assert.equal((await snapshot()).highlights,1);
+        console.log('B new',await evaluate('return [priorFacts,memorySeen,p.bot.relays.firstFor().length]'));
+        assert.ok(await evaluate('return priorFacts[0]>0 && memorySeen && p.bot.relays.firstFor().length===1'));
+        await click('这件不用管');
+        await evaluate('await p.bot.memory.logs.flush()');
+        const combined=(await markdown())[path];
+        assert.equal(combined.match(/准备简报/g)?.length,2);
+        assert.equal(combined.match(/停止跟进/g)?.length,1);
+        assert.ok(combined.includes(prior.split('\n').find(s=>s.includes('准备简报'))));
+        sharedFriday=combined;
+        await wake('2027-01-02T09:00',true);
+        assert.equal((await markdown())[path],combined);
+        console.log('Friday facts shared, Saturday separate');
+      }else{
+        await wake('2027-01-04T09:00',true);
+        assert.equal((await snapshot()).highlights,0);
+        const notes=await markdown();
+        assert.equal(notes[path],sharedFriday);
+        assert.equal(notes[path].match(/^## 记下的/gm)?.length,1);
+        assert.equal(notes['99-Tangrow/Bot 记忆.md'].match(/RULE_42/g)?.length,1);
+        for(const d of ['02','04'])assert.match(notes[path.replace('01.md',d+'.md')],/准备简报/);
+        await click('成果');
+        const text=await evaluate("return document.querySelector('.tangrow-bot-view').innerText");
+        console.log('Monday brief',text);
+        assert.match(text,/上次.*0?1-0?2/,'missing latest prior log date');
+      }
+    } else if(['switch','single','cardConflict'].includes(mode)){
+      await wake('2026-12-26T11:00',true);
+      await click('成果');
+      await click('过一遍');
+      const start=await markdown();
+      assert.match((await snapshot()).text,/速记的文字不动/);
+      const rewrite=async()=>{
+        await click('改写');
+        await evaluate(`const field=document.querySelector('.tangrow-bot-view textarea[aria-label="卡片正文"]');
+          field.value='OWNER_REWRITE';field.dispatchEvent(new Event('input',{bubbles:true}));`);
+      };
+      await rewrite();
+      await click('取消改写');
+      assert.deepEqual(await markdown(),start);
+      await rewrite();
+      await click('接受');
+      const card='Cards/知识.md';
+      assert.match((await markdown())[card],/OWNER_REWRITE/);
+      assert.equal((await markdown())['Inbox/Idea.md'],start['Inbox/Idea.md']);
+      await boundary();
+      await click('跳过');
+      await click('看看');
+      const status=await snapshot();
+      console.log('receipt',status.text.slice(0,220));
+      if(mode==='switch'){
+        await click('Bot 设置');
+        const warning=await evaluate("return document.querySelector('.tangrow-bot-view').innerText.split('\\n').filter(s=>s.includes('正式版'))");
+        console.log('warning',warning);
+        assert.ok(warning.some(line=>line.includes('撤销')));
+        await click('打开记忆');
+        await rule();
+        await click('记住');
+        await until(async()=>/RULE_42/.test((await markdown())['99-Tangrow/Bot 记忆.md']));
+        await evaluate("await p.bot.memory.logs.flush();await p.saveSettings()");
+        baseline=await markdown();
+      }else{
+        if(mode==='cardConflict')await evaluate(`await app.vault.process(app.vault.getAbstractFileByPath('${card}'),s=>s+'USER_EDIT')`);
+        assert.equal(await evaluate(`const button=document.querySelector('.tangrow-bot-view button[aria-label^="撤销 "]');
+          if(!button)return false;button.click();return true`),true);
+        await wait(900);
+        if(mode==='single')assert.equal((await markdown())[card],undefined);
+        else assert.match((await markdown())[card],/USER_EDIT/);
+        assert.equal((await markdown())['Inbox/Idea.md'],start['Inbox/Idea.md']);
+      }
+    } else if(['taskDue','taskPlan','taskDone','today','batch','breakdown','later','clearPlan','clearDue','project','relay','finish','split'].includes(mode)){
       const project=mode==='project';
       const split=['breakdown','split'].includes(mode);
       const path=split?'10-Life(Meta)/12-Tasks.md':project?'20-Project/Sample/Sample.md':'Work/Launch.md';
-      const relay=['relay','finish','split'].includes(mode);
+      const relay=['relay','finish','split','today'].includes(mode);
       if(mode==='batch')await evaluate(`day9=new Date('2026-12-26T11:00:00Z');h.automatic.quiet=()=>false;await p.bot.briefs.poll();`);
       if(mode==='breakdown'){
         await evaluate(`day9=new Date('2026-12-26T08:00:00Z');h.automatic.quiet=()=>false;await p.bot.followUps.poll();`);
@@ -232,16 +483,17 @@ async function run(peer = false, reopen = false) {
       if(relay){
         await evaluate("day9 = new Date('2026-12-26T11:00:00Z')");
         for(const label of ['交办','交给 Bot…','Work/Launch.md · 5','加标签并开始','收进笔记库…','收进笔记库'])await click(label);
+        await until(async()=> (await snapshot()).text.includes(mode==='split'?'加为任务':mode==='finish'?'勾完成':mode==='today'?'排进今天':'排到明天'));
       }
       const start=await markdown();
       const preview=async()=>{
         if(mode==='batch'){await click('成果');return click('排进今天 · 核对 2 项');}
         if(mode==='breakdown')return click('帮我拆小');
         if(project)return click('这个项目做完了');
-        if(relay)return click({relay:'排到明天',finish:'勾完成',split:'加为任务'}[mode]);
+        if(relay)return click({today:'排进今天',relay:'排到明天',finish:'勾完成',split:'加为任务'}[mode]);
         await evaluate('await p.openTasks()');
         await wait(650);
-        const label={later:'移到以后',clearPlan:'清除计划日期',clearDue:'清除截止日期'}[mode];
+        const label={taskDone:'勾完成',taskPlan:'改计划日期',taskDue:'改截止日期',later:'移到以后',clearPlan:'清除计划日期',clearDue:'清除截止日期'}[mode];
         const result=await evaluate(`const row=[...document.querySelectorAll('.tangrow-tasks-text')].find(b=>b.innerText.includes('${mode==='clearDue'?'提交票据':'列出提纲'}'));
           if(!row)return document.querySelector('.tangrow-tasks')?.innerText ?? 'no task';
           if(row.getAttribute('aria-expanded')!=='true')row.click();
@@ -249,6 +501,7 @@ async function run(peer = false, reopen = false) {
           const menu=document.querySelector('.tangrow-tasks-detail details.tangrow-bot-details');
           if(!menu)return document.querySelector('.tangrow-tasks-detail')?.innerText;
           menu.open=true;
+          menu.querySelectorAll('input[type=date]').forEach(f=>f.value='2026-12-30');
           [...menu.querySelectorAll('button')].find(b=>b.innerText==='${label}').click();
           return true;`);
         assert.equal(result,true);
@@ -258,15 +511,24 @@ async function run(peer = false, reopen = false) {
       await click('取消');
       assert.deepEqual(await markdown(),start);
       await preview();
-      await click(mode==='finish'?'确认勾完成':split?'加为任务':'允许这一次');
+      const approval=(await snapshot()).text;
+      console.log('before approval',mode,approval.slice(0,380));
+      assert.ok(approval.includes(path));
+      if(!split)assert.match(approval,/7 天/);
+      await click(['finish','taskDone'].includes(mode)?'确认勾完成':split?'加为任务':'允许这一次');
       assert.notEqual((await markdown())[path],start[path]);
+      if(mode.startsWith('task')){
+        const line=(await markdown())[path].split('\n')[2];
+        assert.match(line,mode==='taskDone'?/\[x\]/:mode==='taskDue'?/📅 2026-12-30/:/⏳ 2026-12-30/);
+      }
+      console.log('visible receipt',mode,(await snapshot()).text.slice(0,340));
       if(split) {
         if(mode==='breakdown')await until(()=>evaluate('await p.bot.followUps.poll(); return p.bot.followUps.visible'));
         const range=await evaluate(`const group=p.bot.splits.records[0], now=Date.now;
           try{return [-1,0,1].map(delta=>{Date.now=()=>group.at+604800000+delta;return p.bot.splits.canUndo(group)})}
           finally {Date.now=now;}`);
         console.log('split boundary',range);
-        assert.deepEqual(range,[true,false,false]);
+        assert.deepEqual(range,[true,true,false]);
         assert.match((await markdown())[path],mode==='split'?/选择参数/:/收集材料[\s\S]*写提纲/);
         assert.equal((await markdown())['Work/Launch.md'],start['Work/Launch.md']);
       } else await boundary();
@@ -279,6 +541,13 @@ async function run(peer = false, reopen = false) {
         await wait(550);
       };
       if(mode==='breakdown'){
+        await wait(1200);
+        console.log('main after polling',(await snapshot()).text);
+        await click('成果');
+        await click('会话');
+        const returned=(await snapshot()).text;
+        console.log('main after returning',returned);
+        if(process.argv[3]==='strict')assert.ok(await evaluate("return [...document.querySelectorAll('.tangrow-bot-view button')].some(b=>b.innerText==='撤销' && !b.disabled)"),'missing main thread undo after split');
         await evaluate('await p.openTasks()');
         await wait(750);
         await evaluate(`[...document.querySelectorAll('button')].find(b=>b.innerText.trim().startsWith('接下来'))?.click()`);
@@ -286,6 +555,7 @@ async function run(peer = false, reopen = false) {
         await evaluate(`[...document.querySelectorAll('.tangrow-tasks-text')].find(b=>b.innerText.includes('制定报告'))?.click()`);
         await wait(500);
       }
+
       if(process.argv[3]==='conflict'){
         await evaluate(`const file=app.vault.getAbstractFileByPath('${path}');
           await app.vault.process(file,text=>text.replace(/${project?'tangrow_status: done':split?'选择参数|收集材料':mode==='batch'?'一页报告|汇总图片':relay?'给老周打电话':mode==='clearDue'?'提交票据':'列出提纲'}/g,'USER_EDIT'));`);
@@ -324,14 +594,21 @@ async function run(peer = false, reopen = false) {
         const changed=(await markdown())[path];
         assert.doesNotMatch(changed,/RULE_42/);
         if(edit)assert.match(changed,/RULE_43/);
+        if(process.argv[3]==='conflict' && edit || process.argv[3]==='deleteConflict' && !edit){
+          await evaluate(`await app.vault.process(app.vault.getAbstractFileByPath('${path}'),s=>s.replace('## 你定的','## 你定的\\n- USER_EDIT'))`);
+          await click('撤销最近一次记忆改动');
+          assert.match((await markdown())[path],/USER_EDIT/);
+          break;
+        }
         await click('撤销最近一次记忆改动');
         assert.equal((await markdown())[path],original);
       }
-    } else if(mode==='append'){
+    } else if(mode==='append'||mode==='tagWrite'){
       await click('交办');
       const start=await markdown();
       const preview=async()=>{
         await click('交给 Bot…');
+        if(mode==='tagWrite')return click('Work/Launch.md · 5');
         await evaluate(`document.querySelector('.tangrow-bot-view textarea[aria-label="需要我准备什么？"]').value='新增草稿任务'`);
         await click('都不是，加一行新的');
       };
@@ -339,11 +616,31 @@ async function run(peer = false, reopen = false) {
       await click('取消');
       assert.deepEqual(await markdown(), start);
       await preview();
-      await click('新建并开始');
+      const previewText=(await snapshot()).text;
+      console.log('assignment preview',previewText.slice(0,450));
+      assert.ok(previewText.includes(mode==='append'?'10-Life(Meta)/12-Tasks.md':'Work/Launch.md'));
+      await click(mode==='append'?'新建并开始':'加标签并开始');
       await until(async()=> (await snapshot()).text.includes('收进笔记库'));
-      assert.ok(Object.values(await markdown()).some(body=>body.includes('新增草稿任务 #bot')));
-      await click('撤销');
-      assert.ok(!Object.values(await markdown()).some(body=>body.includes('新增草稿任务')));
+      const target=mode==='append'?'10-Life(Meta)/12-Tasks.md':'Work/Launch.md';
+      const goal=mode==='append'?'新增草稿任务':'给老周打电话';
+      assert.ok((await markdown())[target].includes(goal+' #bot'));
+      const range=await evaluate(`const item=p.bot.delegate.list[0];
+        const at=p.engine.runs.assignmentReceipts.find(r=>r.id===item.id).at;
+        const now=p.engine.deps.now;
+        try{return [0,1].map(delta=>{p.engine.deps.now=()=>at+604800000+delta;return p.bot.delegate.canUndo(item)})}
+        finally {p.engine.deps.now=now;}`);
+      assert.deepEqual(range,[true,false]);
+      console.log('assignment receipt',range,(await snapshot()).text.slice(0,340));
+      if(process.argv[3]==='conflict'){
+        await evaluate(`await app.vault.process(app.vault.getAbstractFileByPath('${target}'),s=>s.replace('${goal}','USER_EDIT'))`);
+        const modified=(await markdown())[target];
+        assert.match(modified,/USER_EDIT/);
+        await click('撤销');
+        assert.equal((await markdown())[target],modified);
+      }else{
+        await click('撤销');
+        assert.equal((await markdown())[target]??'',start[target]??'');
+      }
     } else if(['plan','due','complete','snooze'].includes(mode)){
       await evaluate(`day9 = new Date('2026-12-26T11:00:00Z');h.automatic.quiet = () => false;
         await p.bot.followUps.poll();`);
@@ -573,7 +870,7 @@ async function run(peer = false, reopen = false) {
       }
     }
     await evaluate("await app.plugins.disablePlugin('tangrow'); await app.plugins.setEnable(false)");
-    console.log('PASS',mode, reopen ? 'reopened' : peer ? 'B' : 'A');
+    console.log('PASS',mode, reopen ? 'reopened' : peer ? 'B' : 'A',process.argv[3]??'');
   } finally {
     ws?.close();
     if (child.exitCode === null && !child.signalCode) {
@@ -584,5 +881,35 @@ async function run(peer = false, reopen = false) {
   }
 }
 await run();
-if (mode === 'peer') await run(true);
+if (mode === 'peer'||mode==='week') await run(true);
+if(mode==='week')await run(true,true);
 if (mode === 'reopen') await run(false, true);
+
+if(mode==='switch'){
+  const saved=JSON.parse(await readFile(data,'utf8'));
+  const all=saved.engine.changeSets;
+  const template=all.find(e=>e.record.changes.some(c=>c.target==='Cards/知识.md'));
+  assert.ok(template && all.some(e=>e.record.taskId==='update-bot-memory'));
+  const manual=Array.from({length:50},(_,i)=>{
+    const entry=structuredClone(template);
+    delete entry.source;delete entry.logging;
+    entry.proposalId='manual-proposal-'+i;
+    entry.record.id='manual-'+i;
+    entry.record.changes[0].target='Work/Manual-'+i+'.md';
+    entry.record.chain={[entry.record.changes[0].target]:template.record.chain['Cards/知识.md']};
+    return entry;
+  });
+  manualEntries=manual;
+  saved.engine.changeSets=[...manual,...all];
+  console.log('seed',manual.length,all.map(e=>e.record.taskId));
+  await writeFile(data,JSON.stringify(saved));
+  await run(false,true,false,true);
+  const release=await readFile(join(root,'release.cjs'));
+  assert.ok(!release.toString().includes(ownerBanner));
+  console.log('release sha256',createHash('sha256').update(release).digest('hex'));
+  await writeFile(join(plugin,'main.js'),release);
+  await run(false,false,true);
+  await writeFile(join(plugin,'main.js'),owner);
+  await run(false,true);
+  console.log('PASS switch round trip');
+}

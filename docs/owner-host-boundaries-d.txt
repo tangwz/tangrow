@@ -1,0 +1,469 @@
+Product 5b7f747adc0fd6e237dfc9a7a2cc4ba775342445
+Owner bd01ad10174fcbdd8b2fe948a00bd863cb27fbb0f57bc7aef84398e9513b7326
+
+$ append
+assignment receipt [ true, false ] 交办
+PASS append A
+assignment preview 取消
+改选任务
+新增草稿任务
+
+Synthetic · https://synthetic.invalid · 最多 12 步
+
+已允许读取记忆
+
+已允许读取日志事实
+
+以后可以读 · Inbox · 1
+
+以后可以读 · Work · 1
+
+10-Life(Meta)/12-Tasks.md · 任务总览末尾
+
++ - [ ] 新增草稿任务 #bot
+新建并开始
+只查资料 · 仅本次，不改任务
+会话
+交办
+成果
+
+$ apply
+engine boundary apply [ true, false ]
+PASS apply A
+
+$ badges
+busy → open [ '会话', '交办1', '成果1' ] [ '会话', '交办1', '成果' ] 1 0
+PASS badges A
+
+$ batch
+engine boundary batch [ true, false ]
+PASS batch A
+
+$ breakdown
+move 2 [ [ 1, '- [ ] 制定报告 ⏳ 2027-01-02' ] ]
+move 3 [ [ 2, '- [ ] 制定报告 ⏳ 2027-01-03' ] ]
+move 4 [ [ 3, '- [ ] 制定报告 ⏳ 2027-01-04' ] ]
+split boundary [ true, true, false ]
+PASS breakdown A
+before approval breakdown Synthetic · https://synthetic.invalid
+主线
+普通会话
+
+想查什么，直接问我。用 @ 指定来源，我就只读你选的。
+
+这周我答应了谁什么？
+管理读取范围
+已改期 3 次
+
+制定报告
+
+计划 2027-01-04 · 截止 无截止
+
+安排时间或提醒
+移到以后
+这件不用管
+
+10-Life(Meta)/12-Tasks.md · 任务总览末尾
+
+- [ ] 收集材料
+- [ ] 写提纲
+留作总任务，原行不改
+移到以后
+勾完成
+
+原任务如需改动，会另请你确认。
+
+加为任务取消
+
+Bot 可能出错，写入前请过目。
+
+会话
+交办
+成果
+main after returning Synthetic · https://synthetic.invalid
+主线
+普通会话
+
+想查什么，直接问我。用 @ 指定来源，我就只读你选的。
+
+这周我答应了谁什么？
+管理读取范围
+
+Bot 可能出错，写入前请过目。
+
+会话
+交办
+成果
+
+$ cardConflict
+engine boundary cardConflict [ true, false ]
+PASS cardConflict A
+
+$ clearDue
+engine boundary clearDue [ true, false ]
+PASS clearDue A
+
+$ clearPlan
+engine boundary clearPlan [ true, false ]
+PASS clearPlan A
+
+$ complete
+engine boundary complete [ true, false ]
+PASS complete A
+
+$ due
+engine boundary due [ true, false ]
+PASS due A
+
+$ edit
+engine boundary edit [ true, false ]
+engine boundary edit [ true, false ]
+PASS edit A
+
+$ failure
+7 days, 7 days + 1 ms, edited receipt protected [ true, false ]
+PASS failure A
+
+$ fileNote
+engine boundary fileNote [ true, false ]
+PASS fileNote A
+filing preview 2026-12-26
+第 2 件，共 2 件
+过一遍昨天的笔记
+1 条速记的去向
+Inbox/Idea.md
+test
+新建到 40-Resources/Reference/合成资料.md
+# 合成资料
+
+归位正文
+
+标记已处理
+跳过
+放好这 0 条
+只在上面写的去处新建笔记和任务。原来的速记只标记为已处理，文字不动。
+整理时读过的笔记
+成果
+打开今天的日志
+今日简报 · 共 1 件逾期
+已为你备好
+
+- [ ] 列出提纲 ⏳ 2026-12-26 · 已经交回 · 请过目
+
+- [ ] 汇总材
+
+$ fileTask
+engine boundary fileTask [ true, false ]
+PASS fileTask A
+filing preview 2026-12-26
+第 2 件，共 2 件
+过一遍昨天的笔记
+1 条速记的去向
+Inbox/Idea.md
+test
+在 10-Life(Meta)/12-Tasks.md 添加任务
+安排归位 [[Inbox/Idea|Idea]]
+标记已处理
+跳过
+放好这 0 条
+只在上面写的去处新建笔记和任务。原来的速记只标记为已处理，文字不动。
+整理时读过的笔记
+成果
+打开今天的日志
+今日简报 · 共 1 件逾期
+已为你备好
+
+- [ ] 列出提纲 ⏳ 2026-12-26 · 已经交回 · 请过目
+
+$ finish
+engine boundary finish [ true, false ]
+PASS finish A
+
+$ first
+PASS first A
+first offer 今日简报 · 1 件要紧
+Synthetic · https://synthetic.invalid
+主线
+普通会话
+
+想查什么，直接问我。用 @ 指定来源，我就只读你选的。
+
+这周我答应了谁什么？
+管理读取范围
+「复核文档 📅 2026-12-26」有第一步了
+
+下一步 · 你 · 核对计划草案
+
+本机建议 · 来自已授权的简报 · 2026-12-26 · Work/Launch.md · 第 1 行
+
+已记成这条任务的下一步。选「加为任务」并确认后才会追加到任务总览，不会自动执行。
+
+加为任务
+不用换掉下一步
+
+Bot 可能出错，写入前请过目。
+
+会话
+交办
+成果
+1
+
+$ journal
+follow-up logged true
+PASS journal A
+
+$ later
+engine boundary later [ true, false ]
+PASS later A
+
+$ link
+engine boundary link [ true, false ]
+PASS link A
+link preview 2026-12-26
+第 1 件，共 1 件
+过一遍昨天的笔记
+1 篇笔记的去向
+Inbox/Idea.md
+test
+关联到项目 [[20-Project/Sample/Sample|Sample]]
+跳过
+放好这 0 条
+只在上面写的去处新建笔记和任务。原来的速记只标记为已处理，文字不动。
+普通笔记只关联到已有项目，不移动原文。
+整理时读过的笔记
+成果
+打开今天的日志
+今日简报 · 共 1 件逾期
+已为你备好
+
+- [ ] 列出提纲 ⏳ 2026-12-26 · 已经交回 · 请过目
+
+- [ ] 汇总材料 #bot · 已经交回
+
+$ logs
+manual fact kept, log off, removal kept all Markdown
+PASS logs A
+
+$ plan
+engine boundary plan [ true, false ]
+PASS plan A
+
+$ project
+engine boundary project [ true, false ]
+PASS project A
+
+$ relay
+engine boundary relay [ true, false ]
+PASS relay A
+
+$ single
+engine boundary single [ true, false ]
+PASS single A
+
+$ snooze
+PASS snooze A
+
+$ split
+split boundary [ true, true, false ]
+PASS split A
+
+$ switch
+engine boundary switch [ true, false ]
+warning [ '切回旧正式版前请先撤销需要还原的 Bot 改动。旧版保存时可能丢失撤销记录。' ]
+PASS switch A
+seed 50 [ 'distill-cards', 'update-bot-memory' ]
+counters false 52 52
+switch owner true [] manual 50 bot before/after 2 2
+release sha256 be68f2e75afd0f8d23628c5ca84d41e9623f8ea6a0c9f4bf75fe7b358d01901f
+counters true 50 50
+switch release false [] manual 50 bot before/after 0 0
+counters false 50 50
+switch owner true [] manual 50 bot before/after 0 0
+PASS switch round trip
+
+$ tagWrite
+assignment receipt [ true, false ] 交办
+PASS tagWrite A
+assignment preview 取消
+改选任务
+- [ ] 给老周打电话 ⏳ 2026-12-26
+
+Synthetic · https://synthetic.invalid · 最多 12 步
+
+已允许读取记忆
+
+已允许读取日志事实
+
+以后可以读 · Inbox · 1
+
+以后可以读 · Work · 1
+
+Work/Launch.md · 5
+
+- [ ] 给老周打电话 ⏳ 2026-12-26
++ - [ ] 给老周打电话 #bot ⏳ 2026-12-26
+
+只加标签，不新增任务。
+
+加标签并开始
+只查资料 · 仅本次，不改任务
+会话
+交办
+成果
+
+$ taskDone
+engine boundary taskDone [ true, false ]
+PASS taskDone A
+
+$ taskDue
+engine boundary taskDue [ true, false ]
+PASS taskDue A
+
+$ taskPlan
+engine boundary taskPlan [ true, false ]
+PASS taskPlan A
+before approval taskPlan Synthetic · https://synthetic.invalid
+主线
+普通会话
+
+想查什么，直接问我。用 @ 指定来源，我就只读你选的。
+
+这周我答应了谁什么？
+管理读取范围
+请确认 1 处任务改动
+
+Work/Launch.md · 3 · ⏳ 2026-12-30 · 📅 — 未改动
+
+− - [ ] 列出提纲 ⏳ 2026-12-26
++ - [ ] 列出提纲 ⏳ 2026-12-30
+展开审阅
+允许这一次
+取消
+
+你点了才会写进笔记库。7 天内可撤销，最多保留 200 组。
+
+Bot 可能出错，写入前请过目。
+
+会话
+交办
+成果
+visible receipt taskPlan Synthetic · https://synthetic.invalid
+主线
+普通会话
+
+想查什么，直接问我。用 @ 指定来源，我就只读你选的。
+
+这周我答应了谁什么？
+管理读取范围
+任务修改结果
+
+Work/Launch.md · 3 · ⏳ 2026-12-30 · 📅 — 未改动
+
+− - [ ] 列出提纲 ⏳ 2026-12-26
++ - [ ] 列出提纲 ⏳ 2026-12-30
+撤销
+
+切换正式版前，请先撤销需要恢复的改动。正式版可能丢弃此撤销记录。
+
+Bot 可能出错，写入前请过目。
+
+会话
+交办
+成果
+
+$ today
+engine boundary today [ true, false ]
+PASS today A
+
+$ week
+A after week [ 7, 1 ]
+PASS week A
+B new [ [ 1 ], true, 1 ]
+Friday facts shared, Saturday separate
+PASS week B
+AssertionError [ERR_ASSERTION]: missing latest prior log date
+Monday brief 成果
+打开今天的日志
+今日简报 · 共 1 件逾期
+要紧
+
+- [ ] 提交票据 📅 2026-12-24
+
+逾期
+
+向所选连接发送一次任务原行、项目摘要及获准的内容。开启日志后，准备简报会记一行本地日志。
+
+刷新简报
+成果草稿
+会话
+交办
+成果
+preview [
+  '预览记忆\n你定的\n- RULE_42 先概括\n关于你',
+  '预览日志事实\n2026-12-31\n- 11:24:26.753 准备简报 · abafb1d4'
+]
+
+$ fileNote reject
+PASS fileNote A
+
+$ fileTask reject
+PASS fileTask A
+
+$ link reject
+PASS link A
+
+$ append conflict
+assignment receipt [ true, false ] 交办
+PASS append A
+
+$ edit conflict
+engine boundary edit [ true, false ]
+PASS edit A
+
+$ fileNote conflict
+engine boundary fileNote [ true, false ]
+PASS fileNote A
+
+$ fileTask conflict
+engine boundary fileTask [ true, false ]
+PASS fileTask A
+
+$ link conflict
+engine boundary link [ true, false ]
+PASS link A
+
+$ tagWrite conflict
+assignment receipt [ true, false ] 交办
+PASS tagWrite A
+
+$ taskDone conflict
+engine boundary taskDone [ true, false ]
+protected taskDone
+PASS taskDone A
+
+$ taskDue conflict
+engine boundary taskDue [ true, false ]
+protected taskDue
+PASS taskDue A
+
+$ taskPlan conflict
+engine boundary taskPlan [ true, false ]
+protected taskPlan
+PASS taskPlan A
+
+$ today conflict
+engine boundary today [ true, false ]
+protected today
+PASS today A
+
+$ edit deleteConflict
+engine boundary edit [ true, false ]
+engine boundary edit [ true, false ]
+PASS edit A
+
+$ breakdown strict
+move 2 [ [ 1, '- [ ] 制定报告 ⏳ 2027-01-02' ] ]
+move 3 [ [ 2, '- [ ] 制定报告 ⏳ 2027-01-03' ] ]
+move 4 [ [ 3, '- [ ] 制定报告 ⏳ 2027-01-04' ] ]
+split boundary [ true, true, false ]
+AssertionError [ERR_ASSERTION]: missing main thread undo after split
