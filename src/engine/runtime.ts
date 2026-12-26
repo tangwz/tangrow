@@ -287,7 +287,7 @@ export class EngineRuntime {
       if (queue?.token === entry.logging) {
         for (const event of completionEvents(record, entry.record)) {
           const row = queue.make(event);
-          if (row) (entry.pendingLog ??= []).push(row);
+          if (row) (this.runs.pendingLog ??= []).push({ device: entry.device, id: record.id, row });
         }
       }
     }
@@ -676,17 +676,19 @@ export class EngineRuntime {
 
   private async deliver(id: string) {
     ownerBot: {
-      const entry = this.runs.changeSets.find(e => e.record.id === id && e.source === 'bot' && this.ownDevice(e));
-      if (!entry?.pendingLog?.length) return;
+      if (!this.runs.pendingLog?.length) return;
       const queue = this.deps.host.journal?.();
       if (!queue) return;
-      for (const row of [...entry.pendingLog]) {
+      for (const pending of [...this.runs.pendingLog]) {
+        if (pending.device !== this.deps.device() || pending.id !== id) continue;
+        const { row } = pending;
         if (row.grant !== queue.token) continue;
         try {
           // Durable IndexedDB ownership before releasing the recovery copy.
           await queue.send(row);
           await this.exclusive(async () => {
-            entry.pendingLog = entry.pendingLog?.filter(p => p.id !== row.id || p.time !== row.time);
+            this.runs.pendingLog = this.runs.pendingLog?.filter(p => p !== pending);
+            if (!this.runs.pendingLog?.length) delete this.runs.pendingLog;
             await this.deps.persist();
           });
         } catch { /* The same event ID can be replayed after interruption. */ }
@@ -770,8 +772,8 @@ export class EngineRuntime {
       }
       return resumed;
     });
-    ownerBot: if (this.runs.changeSets.some(e => e.source === 'bot')) return operation.then(async resumed => {
-      for (const entry of [...this.runs.changeSets]) if (entry.pendingLog?.length) await this.deliver(entry.record.id);
+    ownerBot: if (this.runs.pendingLog?.length || this.runs.changeSets.some(e => e.source === 'bot')) return operation.then(async resumed => {
+      for (const id of new Set(this.runs.pendingLog?.map(p => p.id))) await this.deliver(id);
       return resumed;
     });
     return operation;
@@ -842,11 +844,15 @@ export class EngineRuntime {
         const history = this.runs.changeSets;
         const kept = history.filter(entry => entry.source !== 'bot' || !this.ownDevice(entry)
           || (entry.record.state !== 'undone' && (entry.record.state !== 'applied' || this.undoable(entry))));
-        if (!removed.length && kept.length === history.length) return;
+        const pending = this.runs.pendingLog;
+        const remaining = pending?.filter(p => p.device !== this.deps.device());
+        if (!removed.length && kept.length === history.length && remaining?.length === pending?.length) return;
+        if (remaining?.length) this.runs.pendingLog = remaining;
+        else delete this.runs.pendingLog;
         this.runs.changeSets = kept;
         this.runs.proposals = previous.filter(entry => entry.proposal.source !== 'bot');
         try { await this.deps.persist(); }
-        catch (error) { this.runs.proposals = previous; this.runs.changeSets = history; throw error; }
+        catch (error) { this.runs.pendingLog = pending; this.runs.proposals = previous; this.runs.changeSets = history; throw error; }
         for (const { proposal } of removed) {
           this.checked.delete(proposal.id);
           for (const change of proposal.changes) this.rejectedEdits.delete(editKey(proposal.id, change.id));

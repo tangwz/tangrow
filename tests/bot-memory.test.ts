@@ -421,3 +421,29 @@ test('memory refresh retains other row edits and unsaved preference input', asyn
   for (let i = 0; i < 50 && !root.text.includes('Memory updated.'); i++) await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(fields().slice(0, 3).map(el => el.value), ['Unfinished', '- Changed', '- Keep']);
 });
+
+test('undo never replaces a surviving duplicate after the edited memory row was removed manually', async () => {
+  const f = await fixture();
+  f.files.set(path, '## About you\n- A\n- B\n');
+  const page = (await f.bot.memory.page())!;
+  const id = await page.preview('- B', { title: 'About you', line: 1 })!.confirm();
+  const survivor = '## About you\n- B\n';
+  f.files.set(path, survivor);
+  assert.equal(await (await f.bot.memory.page())!.undo(id), false);
+  assert.equal(f.files.get(path), survivor);
+});
+
+test('a pending journal fact survives seven-day undo pruning without retaining the memory credential', async () => {
+  const f = await fixture();
+  const db = f.host.databases;
+  f.host.databases = () => undefined;
+  await (await f.bot.memory.page())!.preview('Preference')!.confirm();
+  assert.equal(f.files.has(log(day)), false);
+  f.host.databases = db;
+  const { pruneRuns } = await import('../src/engine/runs');
+  const pruned = pruneRuns(f.runtime.toJSON(), Date.parse(day) + 8 * 86400000);
+  assert.equal(pruned.changeSets.length, 0);
+  f.runtime.load(pruned);
+  await f.runtime.recover();
+  assert.equal(f.files.get(log(day))?.split('Added a line').length, 2);
+});
