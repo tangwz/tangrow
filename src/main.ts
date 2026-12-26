@@ -515,10 +515,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       // Keep only a vault-local generation, never the edit or note path.
       const memoryGeneration = 'tangrow-bot-memory-generation-v1';
       let generationFailed = false;
+      this.engineHost.factGeneration = () => this.app.loadLocalStorage(memoryGeneration);
       this.engineHost.factVersion = path => {
         const file = this.app.vault.getAbstractFileByPath(path);
         if (generationFailed || !(file instanceof TFile) || file.path !== path) return;
-        const generation: unknown = this.app.loadLocalStorage(memoryGeneration);
+        const generation = this.engineHost.factGeneration?.();
         if (generation != null && typeof generation !== 'string') return;
         return JSON.stringify([file.stat.ctime, file.stat.mtime, file.stat.size, generation]);
       };

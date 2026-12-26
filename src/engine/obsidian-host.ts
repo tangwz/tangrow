@@ -53,6 +53,7 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
   memoryUndoGrant?: EngineHost['memoryUndoGrant'];
   journal?: EngineHost['journal'];
   declare factUndo?: EngineHost['factUndo'];
+  declare factGeneration?: () => unknown;
   declare factVersion?: (path: string) => string | undefined;
   declare factWritten?: EngineHost['factWritten'];
   declare writeFact?: EngineHost['writeFact'];
@@ -65,7 +66,10 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
       if (!this.factVersion || !valid()) return;
       let file = this.file(path);
       const views = file ? this.views(file) : [];
-      let intact = () => !!file && this.views(file).length === 0;
+      // A disk-only operation cannot cause editor edits. Check across the
+      // entire async write, even when a view has already closed again.
+      const generation = this.factGeneration?.();
+      let intact = () => !!file && this.views(file).length === 0 && this.factGeneration?.() === generation;
       if (expected === null) {
         if (file) return;
         await this.create(path, next, valid);

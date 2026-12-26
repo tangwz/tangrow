@@ -901,3 +901,24 @@ test('fact writes bind to the exact saved document and leave concurrent edits al
     }
   }
 });
+
+test('a closed memory file opened, edited and closed during replace cannot supply an ownership stamp', async () => {
+  const { app, host } = setup();
+  const file = app.vault.seedFile('Support/Bot memory.md', 'before');
+  let generation = 0;
+  host.factVersion = () => 'same-disk-' + generation;
+  host.factGeneration = () => String(generation);
+  const replace = host.replace.bind(host);
+  host.replace = async (...args) => {
+    const ok = await replace(...args);
+    const view = openEditor(app, file);
+    view.editor.setValue('handwritten');
+    generation++;
+    view.editor.setValue('after');
+    generation++;
+    app.workspace.rootLeaves.pop();
+    return ok;
+  };
+  assert.equal(await host.writeFact!(file.path, 'before', 'after', () => true, () => true), undefined);
+  assert.equal(file.content, 'after');
+});
