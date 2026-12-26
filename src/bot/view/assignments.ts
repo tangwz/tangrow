@@ -1,3 +1,4 @@
+import { relayCard, stepLabel } from './relay';
 import { collected, type Row } from '../../engine/assignment';
 import type { Draft } from '../drafts';
 import type { Bot } from '../entry';
@@ -42,12 +43,16 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   async function card(goal: string, row?: Row, resume?: Draft) {
     const ticket = reset();
     button(parent, t('Cancel'), list);
-    if (!resume) button(parent, t('Choose another task'), () => choose(goal === row?.original ? '' : goal));
+    if (!resume && !kind) button(parent, t('Choose another task'), () => choose(goal === row?.original ? '' : goal));
     try {
       const plan = await service.preview(goal, row, resume, selected === row ? kind : undefined);
       if (ticket !== revision) return;
       const { patch, folders, allowed, connection } = plan;
-      parent.createEl('h4', { text: goal });
+      parent.createEl('h4', { text: plan.step?.text ?? goal });
+      if (plan.priorRequired && plan.priorPaths.length) {
+        note(parent, t('Check access again for these sources before starting.'));
+        for (const path of plan.priorPaths) note(parent, path);
+      }
       note(parent, connection.label + ' · ' + t('Up to 12 steps'));
       if (bot.grants?.memory) note(parent, t('Approved memory'));
       if (bot.grants?.log) note(parent, t('Approved log facts'));
@@ -120,11 +125,17 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     return item.state === 'working' ? t('Working') : item.state === 'decision' ? t('Waiting for you')
       : item.state === 'returned' ? t('Draft ready · Please review') : t('Saved to vault');
   }
-  async function write(operation: () => Promise<void>) {
+  async function write(operation: () => Promise<void>, filed?: string) {
     const ticket = reset();
     note(parent, t('Working')).setAttribute('role', 'status');
     button(parent, t('Stop'), () => { service.cancel(); list(); });
-    try { await operation(); if (ticket === revision) list(); }
+    try {
+      await operation();
+      if (ticket !== revision) return;
+      const saved = filed && service.list.find(d => d.id === filed);
+      if (saved) detail(saved);
+      else list();
+    }
     catch { if (ticket === revision) { reset(); fail(); button(parent, t('Assignments'), list); } }
   }
   function detail(item: Draft) {
@@ -136,7 +147,12 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     parent.createEl('pre', { text: item.patch.after });
     if (item.outcome) show(item.outcome);
     disclosure(parent, t('Decisions and updates'), item.changes, t('No results yet.'));
-    if (item.filed) { button(parent, item.filed, () => host.revealSource(item.filed!)); return; }
+    if (item.filed) {
+      button(parent, item.filed, () => host.revealSource(item.filed!));
+      if (bot.relays.list.includes(item)) relayCard(parent, bot.relays, item, t, true);
+      return;
+    }
+    if (item.outcome?.next) note(parent, stepLabel(t, item.outcome.next));
     if (service.busy) {
       button(parent, t('Stop'), () => { service.cancel(); list(); });
       return;
@@ -166,7 +182,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         render();
         const accept = button(parent, t('Save to vault'), async () => {
           accept.disabled = true;
-          await write(approve);
+          await write(approve, item.id);
         }, true);
       } catch { fail(); }
     }, true);
@@ -183,10 +199,16 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     reset();
     parent.createEl('h3', { text: showResults ? t('Assignment drafts') : t('Assignments') });
     if (!showResults) button(parent, t('Assign to Bot…'), () => choose(''));
+    if (showResults) for (const item of bot.relays.list) {
+      if (item.relay && bot.relays.displayStep(item) && !item.relay.hidden) relayCard(parent, bot.relays, item, t);
+    }
     const items = service.list.filter(item => !showResults || item.state === 'returned');
     if (!items.length && !showResults) note(parent, t('No assignments yet.'));
     for (const item of items) {
-      const el = button(parent, item.goal + ' · ' + status(item), () => detail(item));
+      const next = item.state === 'filed' ? bot.relays.displayStep(item) : item.outcome?.next;
+      const label = [item.goal, status(item), next && stepLabel(t, next)].filter(Boolean).join(' · ');
+      const el = button(parent, label, () => detail(item));
+      el.setAttribute('aria-label', label);
       if (item.state === 'returned') host.setIcon(el.createSpan({ attr: { 'aria-hidden': 'true' } }), 'file-text');
     }
   }

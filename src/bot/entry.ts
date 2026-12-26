@@ -1,4 +1,8 @@
+import { Splits } from './split';
+import { Relays } from './relay';
 import { Delegate } from './delegate';
+import { allowsCompletion } from './project-completion';
+import { FollowUps } from './follow-up';
 import { Briefs } from './briefs';
 import { memory } from './memory';
 import { Questions } from './questions';
@@ -53,12 +57,15 @@ function controller(host: BotHost) {
     cancel();
     return saved;
   }, () => notes.logs.capture());
+  const splits = new Splits(host, delegate, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
+  const followUps = new FollowUps(host, briefs, splits);
   const notes = memory(host, access, () => !!saved?.log && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved));
   if (saved?.journalGrant && host.memory) void notes.logs.flush().catch(() => {});
 
   return {
-    questions, briefs, delegate,
-    start() { if (!stopped) { briefs.start(); void delegate.restore().catch(() => {}); } },
+    questions, briefs, followUps, delegate, splits,
+    relays: new Relays(host, delegate, splits, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved)),
+    start() { if (!stopped) { briefs.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
     memory: notes,
     async openLog() {
       const path = await notes.logPath();
@@ -76,6 +83,11 @@ function controller(host: BotHost) {
     },
     authorized,
     taskAccess: () => questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved),
+    allowsCompletion(path: string, consent: string, fields?: Record<string, unknown> | null) {
+      return !!host.automatic && !!saved && briefs.approved && saved.briefConsent === consent
+        && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved)
+        && allowsCompletion(host.index(), saved, path, fields);
+    },
     allowsPlan(day: string, consent: string) {
       return day === host.today() && briefs.approved && saved?.briefConsent === consent && authorized();
     },
@@ -99,7 +111,7 @@ function controller(host: BotHost) {
       return result;
     },
     cancel,
-    async confirm(seen: Review, choice: Grants, automatic = false) {
+    async confirm(seen: Review, choice: Grants, automatic = false, follow = false) {
       if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
       const grants = { ...choice, folders: [...choice.folders] };
       const selected = seen.connections.find(c => c.id === grants.connection);
@@ -107,8 +119,10 @@ function controller(host: BotHost) {
       const connection = { ...selected };
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
+      splits.cancel();
       delegate.cancel();
-      saved = save(host, connection, grants, true, undefined, automatic);
+      saved = save(host, connection, grants, true, undefined, automatic, follow);
+      splits.ensure();
       briefs.invalidate();
       questions.reset();
       cancel();
@@ -119,6 +133,7 @@ function controller(host: BotHost) {
       cancel();
       saved = null;
       removal = 'pending';
+      splits.cancel(true);
       delegate.cancel(true);
       briefs.invalidate();
       questions.reset(true);
@@ -130,7 +145,7 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { delegate.cancel(); briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
+    stop() { splits.cancel(true); delegate.cancel(); briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
   };
 }
 

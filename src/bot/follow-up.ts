@@ -1,0 +1,375 @@
+import { dateInputValue, taskList, type TaskItem, type TaskListId } from '../task-lists';
+import { TASK_LINE } from '../task-tools';
+import type { TaskEdit } from '../task-edit';
+import type { Briefs } from './briefs';
+import type { BotHost } from './host';
+import { ordinaryNotes, taskKey } from './setup';
+import { emptyProjects, type EmptyProject } from './project-completion';
+import { safeTaskLinks } from './brief';
+import { VaultLinks } from './links';
+import { Scheduler } from './scheduler';
+import { load } from './store';
+import { withStore } from './threads';
+
+const key = ['follow-up', 'v1'];
+const interval = 3 * 60 * 60 * 1000;
+const date = (value: Date | null) => value?.toISOString().slice(0, 10);
+export const after = (day: string, days: number) => date(new Date(Date.parse(day) + days * 86400000))!;
+
+interface Row {
+  path: string;
+  line: number;
+  raw: string;
+  title: string;
+  list: TaskListId;
+  linked: number;
+  plan?: string;
+  due?: string;
+}
+type Reason = 'overdue' | 'moved' | 'today' | 'idle' | 'reminder';
+interface Update { day: string; kind: Reason | 'plan' | 'due' | 'snooze' | 'undo' | 'ignore'; value?: string }
+export interface Follow extends Row {
+  id: string;
+  first: string;
+  changed: string;
+  since: string;
+  moves: number;
+  asked?: string;
+  reminder?: string;
+  previous?: string;
+  ignored?: boolean;
+  history: Update[];
+}
+interface Ledger {
+  rows: Follow[];
+  day: string;
+  count: number;
+  next: number;
+  latest?: string;
+  project?: string;
+  askedProjects?: [string, string][];
+}
+
+function scan(host: BotHost, now: Date) {
+  const index = host.index();
+  if (!index.ready || !host.taskItems) return;
+  const notes = ordinaryNotes(index);
+  const links = new VaultLinks(index.notes);
+  const rows: Row[] = [];
+  const unreadable = new Set<string>();
+  for (const task of host.taskItems()) {
+    if (!notes.has(task.path)) continue;
+    const raw = index.original({ ...task, text: task.label, done: false });
+    if (task.pending || !raw) { unreadable.add(task.path); continue; }
+    const match = TASK_LINE.exec(raw);
+    if (!match || ![' ', '/'].includes(match[2]!) || match[4] !== task.label) continue;
+    const list = taskList(task, now, index.laterTag);
+    if (list === 'later' || !safeTaskLinks(links, notes, task.path, task.label)) continue;
+    let linked = 0;
+    for (const ref of links.references(task.path, task.label)) {
+      if (ref.target) linked = Math.max(linked, notes.get(ref.target) ?? 0);
+    }
+    rows.push({ linked, path: task.path, line: task.line, raw, title: task.display.title || task.label, list,
+      plan: date(task.display.scheduled), due: date(task.display.due) });
+  }
+  const grants = load(host);
+  const projects = grants && grants !== 'removing' ? emptyProjects(index, grants) : [];
+  return { rows, unreadable, later: index.laterTag, projects };
+}
+
+function log(row: Follow, update: Update) {
+  row.history = [...row.history.slice(-29), update];
+}
+
+const identity = (row: Row) => JSON.stringify([row.path, row.title]);
+function unique(rows: Row[]) {
+  const found = new Map<string, number>();
+  for (const [i, row] of rows.entries()) {
+    const id = identity(row);
+    found.set(id, found.has(id) ? -1 : i);
+  }
+  return found;
+}
+
+// Prefer a unique task in the same note even after a line shift. Never guess
+// between duplicate titles or transfer a reminder to a different note.
+function reconcile(previous: Follow[], rows: Row[], day: string) {
+  const old = unique(previous);
+  const current = unique(rows);
+  const byLine = new Map(previous.map(row => [taskKey(row), row]));
+  const changed = new Map<string, number>();
+  for (const row of rows) if (byLine.get(taskKey(row))?.title !== row.title) {
+    changed.set(row.path, (changed.get(row.path) ?? 0) + 1);
+  }
+  for (const row of previous) if (!current.has(identity(row))) changed.set(row.path, (changed.get(row.path) ?? 0) + 1);
+  return rows.map(row => {
+    const id = identity(row);
+    const prior = previous[old.get(id) ?? -1];
+    const same = byLine.get(taskKey(row));
+    let last = prior && current.get(id) !== -1 ? prior : undefined;
+    // Preserve an isolated wording edit, but never infer identity from
+    // position alone after bulk moves, deletions or unrelated replacements.
+    if (!last && same && same.raw === row.raw) last = same;
+    if (!last && same && changed.get(row.path) === 2 && !old.has(id) && !current.has(identity(same))
+      && old.get(identity(same)) !== -1 && current.get(id) !== -1
+      && (row.title.includes(same.title) || same.title.includes(row.title))) last = same;
+    if (!last) return { ...row, id: crypto.randomUUID(), first: day, changed: day, since: day, moves: 0, history: [] } as Follow;
+    const result = { ...last, ...row, changed: row.raw === last.raw && row.linked === last.linked ? last.changed : day,
+      since: last.list === row.list ? last.since : day };
+    if (last.plan !== row.plan) {
+      if (last.plan) result.moves++;
+      log(result, { day, kind: 'plan', value: row.plan });
+    }
+    if (last.due !== row.due) log(result, { day, kind: 'due', value: row.due });
+    return result;
+  });
+}
+
+export function signal(row: Follow, day: string): Reason | undefined {
+  if (row.ignored) return;
+  if (row.due && row.due < day) return 'overdue';
+  if (row.moves >= 3) return 'moved';
+  if (row.list === 'today' && after(row.since, 2) <= day) return 'today';
+  if (row.list === 'upcoming' && after(row.changed > row.since ? row.changed : row.since, 14) <= day) return 'idle';
+  if (row.asked === day && row.history.at(-1)?.kind === 'reminder') return 'reminder';
+  if (row.reminder && row.reminder <= day) return 'reminder';
+}
+
+function ask(state: Ledger, day: string, now: number, projects: EmptyProject[]) {
+  if (state.next > now || day < state.day) return;
+  state.next = now + interval;
+  if (state.day !== day) { state.day = day; state.count = 0; }
+  if (state.count >= 5) return;
+  const eligible = state.rows.filter(row => signal(row, day) && (row.reminder ? row.reminder <= day
+    : !row.asked || after(row.asked, 3) <= day));
+  eligible.sort((a, b) => (a.asked ?? '').localeCompare(b.asked ?? ''));
+  const row = eligible.find(r => r.reminder) ?? eligible.find(r => r.due && r.due < day) ?? eligible[0];
+  if (!row) {
+    const asked = new Map(state.askedProjects);
+    const project = projects.filter(p => !asked.has(p.path) || after(asked.get(p.path)!, 3) <= day)
+      .sort((a, b) => (asked.get(a.path) ?? '').localeCompare(asked.get(b.path) ?? ''))[0];
+    if (!project) return;
+    asked.set(project.path, day);
+    // Keep eligible projects' dates beyond cooldown for fair rotation. A
+    // temporarily absent project still needs its three-day cooldown.
+    const present = new Set(projects.map(p => p.path));
+    state.askedProjects = [...asked].filter(([path, last]) => present.has(path) || after(last, 3) > day);
+    state.project = project.path;
+    state.latest = undefined;
+    state.count++;
+    return;
+  }
+  state.project = undefined;
+  log(row, { day, kind: signal(row, day)! });
+  row.asked = day;
+  row.reminder = row.previous = undefined;
+  state.latest = row.id;
+  state.count++;
+}
+
+export class FollowUps extends EventTarget {
+  private driver?: Scheduler;
+  private release?: () => void;
+  private records = new Map<string, Follow>();
+  private latest?: string;
+  private project?: string;
+  private empty: EmptyProject[] = [];
+  private next = 0;
+  private pending = false;
+  private dirty = true;
+  private deferred = false;
+  private observedDay?: string;
+  private version = 0;
+  private session?: string;
+  private moves: [string, string][] = [];
+
+  constructor(private host: BotHost, private briefs: Briefs, readonly splits: import('./split').Splits) {
+    super();
+    briefs.addEventListener('change', () => this.sync());
+  }
+
+  get choice() {
+    if (!this.host.automatic) return undefined;
+    const grants = load(this.host);
+    return !!grants && grants !== 'removing' && grants.followUps === true;
+  }
+
+  private scope?: string;
+  observeScope(settings: { aiExcludedFolders: string[]; reportExcludedFolders: string[]; archiveFolder: string; supportFolder: string; laterTag: string }) {
+    if (!this.session) return;
+    const value = JSON.stringify([settings.aiExcludedFolders, settings.reportExcludedFolders, settings.archiveFolder,
+      settings.supportFolder, settings.laterTag]);
+    if (this.scope && this.scope !== value) this.invalidate();
+    this.scope = value;
+  }
+
+  labelsReady() {
+    if (!this.session) return;
+    this.invalidate();
+    queueMicrotask(this.pulse);
+  }
+
+  private sync() {
+    if (!this.session && (!this.briefs.started || !this.host.automatic)) return;
+    const grants = load(this.host);
+    const clock = this.host.automatic;
+    const token = this.briefs.started && clock && grants && grants !== 'removing' && grants.followUps === true
+      && this.briefs.approved && this.briefs.active ? grants.briefConsent : undefined;
+    if (!token && !this.session) return;
+    if (!token || !clock || token !== this.session) {
+      this.release?.();
+      this.release = undefined;
+      this.driver?.stop();
+      this.driver = undefined;
+      this.session = token;
+      this.invalidate();
+      this.records.clear();
+      if (!this.choice) this.moves = [];
+      this.dispatchEvent(new Event('change'));
+      if (!token || !clock) return;
+      this.driver = new Scheduler(this.host, clock);
+      this.release = clock.watch(this.pulse);
+    }
+    this.dispatchEvent(new Event('change'));
+    this.pulse();
+  }
+
+  invalidate() {
+    this.version++;
+    if (this.dirty) return;
+    this.dirty = true;
+    this.dispatchEvent(new Event('change'));
+  }
+  renamed(from: string, to: string) {
+    if (this.briefs.started && this.briefs.approved && this.choice) this.moves.push([from, to]);
+    this.invalidate();
+  }
+
+  private pulse = () => { void this.poll().catch(() => { this.dirty = true; }); };
+
+  async poll() {
+    const clock = this.host.automatic;
+    if (!clock || !this.driver || this.pending) return;
+    const permit = this.driver.localCheck();
+    if (!permit.valid()) return;
+    if (!this.dirty && this.observedDay === permit.day && (clock.now().getTime() < this.next || !permit.canAsk())) {
+      if (this.deferred && permit.canAsk()) {
+        this.deferred = false;
+        this.dispatchEvent(new Event('change'));
+      }
+      return;
+    }
+    this.pending = true;
+    try { await this.commit(); }
+    finally { this.pending = false; }
+  }
+
+  private async commit(action?: { row: Follow; update: Update }) {
+    const clock = this.host.automatic;
+    const permit = this.driver?.localCheck();
+    const version = this.version;
+    const live = () => permit?.valid() && this.briefs.approved && version === this.version;
+    if (!clock || !permit || !live()) return false;
+    const snapshot = scan(this.host, clock.now());
+    if (!snapshot) return false;
+    const { rows, unreadable } = snapshot;
+    const { day } = permit;
+    let saved: Ledger | undefined;
+    await withStore(this.host, 'readwrite', store => {
+      const read = store.get(key);
+      read.onsuccess = () => {
+        if (!live()) return;
+        const state: Ledger = read.result ?? { day, count: 0, next: 0, rows: [] };
+        for (const [from, to] of this.moves) {
+          for (const row of state.rows) if (row.path === from || row.path.startsWith(from + '/')) row.path = to + row.path.slice(from.length);
+        }
+        // Indexing can move a task before its text is available. Preserve
+        // unmatched rows from that file only, never offer them for actions.
+        const previous = state.rows;
+        state.rows = reconcile(previous, rows, day);
+        for (const row of state.rows) if (row.moves >= 3 && this.splits.group({ ...row, original: row.raw })) row.moves = 0;
+        const matched = new Set(state.rows.map(row => row.id));
+        const pending = previous.filter(row => unreadable.has(row.path) && !matched.has(row.id));
+        if (action) {
+          const row = state.rows.find(r => r.id === action.row.id);
+          if (!row || taskKey(row) !== taskKey(action.row) || row.raw !== action.row.raw
+            || row.previous !== action.row.previous || row.reminder !== action.row.reminder || row.ignored || day !== action.update.day) return;
+          const { kind, value } = action.update;
+          if (kind === 'ignore') row.ignored = true;
+          if (kind === 'snooze') { row.previous = row.reminder; row.reminder = value; }
+          if (kind === 'undo') { row.reminder = row.previous; row.previous = undefined; }
+          log(row, action.update);
+        } else if (permit.canAsk() && (rows.length || !unreadable.size)) ask(state, day, clock.now().getTime(), snapshot.projects);
+        if (!live()) return;
+        store.put({ ...state, rows: state.rows.concat(pending) }, key);
+        saved = state;
+      };
+    }, 'strict');
+    if (!saved || !live()) return false;
+    this.observedDay = day;
+    this.deferred = !action && !permit.canAsk();
+    this.laterTag = snapshot.later;
+    this.moves = [];
+    this.dirty = false;
+    this.next = saved.next;
+    if (unreadable.size) {
+      const retry = clock.now().getTime() + 60000;
+      this.next = !rows.length ? retry : Math.min(this.next || retry, retry);
+    }
+    this.latest = saved.latest;
+    this.project = saved.project;
+    this.empty = snapshot.projects;
+    this.records = new Map(saved.rows.map(row => [taskKey(row), row]));
+    this.dispatchEvent(new Event('change'));
+    this.host.ui?.refresh?.();
+    return true;
+  }
+
+  get today() { return this.host.today(); }
+  get visible() { return !this.dirty && !!this.driver?.localCheck().valid() && this.briefs.approved; }
+  get question() {
+    if (!this.visible || this.deferred || this.briefs.settings.questions === false) return;
+    return [...this.records.values()].find(row => row.id === this.latest && !row.ignored
+      && !!signal(row, this.today) && (!row.reminder || row.reminder > this.today));
+  }
+  get projects() { return this.visible ? this.empty : []; }
+  get projectQuestion() {
+    if (!this.visible || this.deferred || this.briefs.settings.questions === false) return;
+    return this.empty.find(project => project.path === this.project);
+  }
+  async completeProject(project: EmptyProject) {
+    const tasks = this.host.ui?.tasks;
+    if (!this.visible || !this.session || !project.target || !this.empty.some(p => p.path === project.path && p.target === project.target) || !tasks?.completeProject) return false;
+    await tasks.completeProject(project.target, this.session);
+    return true;
+  }
+  get highlights() {
+    return this.visible ? [...this.records.values()].filter(row => signal(row, this.today)) : [];
+  }
+  find(item: Pick<TaskItem, 'path' | 'line' | 'label'>) {
+    const row = this.visible && this.records.get(taskKey(item));
+    return row && TASK_LINE.exec(row.raw)?.[4] === item.label ? row : undefined;
+  }
+  async respond(row: Follow, kind: 'snooze' | 'undo' | 'ignore', value?: string) {
+    if (kind === 'snooze' && (!value || !dateInputValue(value) || value <= this.today)) return false;
+    if (kind === 'undo' && !row.reminder) return false;
+    return this.commit({ row, update: { day: this.today, kind, value } });
+  }
+  lookup(row: Follow) {
+    const current = this.visible && this.records.get(taskKey(row));
+    return current && current.id === row.id ? current : undefined;
+  }
+  private laterTag = '';
+  get later() { return this.laterTag; }
+  async review(row: Follow, edit: TaskEdit) {
+    const clock = this.host.automatic;
+    const tasks = this.host.ui?.tasks;
+    if (!this.visible || !clock || !tasks || this.records.get(taskKey(row))?.id !== row.id
+      || !scan(this.host, clock.now())?.rows.some(r => taskKey(r) === taskKey(row) && r.raw === row.raw)) return false;
+    const { path, line, raw: original } = row;
+    const match = TASK_LINE.exec(original)!;
+    const request = { path, line, original, status: match[2]!, label: match[4]!, edit };
+    await tasks.submit(request);
+    return true;
+  }
+}

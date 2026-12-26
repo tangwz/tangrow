@@ -8,6 +8,8 @@ export interface Draft {
   at: number;
   goal: string;
   patch: AssignmentPatch;
+  relaySource?: string;
+  relay?: import('./relay').Relay;
   starting?: boolean;
   undoing?: boolean;
   resultId?: string;
@@ -15,6 +17,7 @@ export interface Draft {
   state: 'decision' | 'working' | 'returned' | 'filed';
   outcome?: LoopOutcome;
   filed?: string;
+  filedLine?: string;
   recipient?: string[];
   revisions?: Record<string, string | undefined>;
   changes: string[];
