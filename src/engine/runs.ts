@@ -150,6 +150,8 @@ export function readProposal(value: unknown): Proposal | null {
   if (!Array.isArray(value.changes) || !isRecord(value.revisions) || !Array.isArray(value.dropped)) return null;
   const changes = value.changes.map(readChange);
   if (changes.some(change => !change)) return null;
+  if ((value.taskId === 'update-bot-memory' || changes.some(c => c?.kind === 'update-bot-memory'))
+    && (value.source !== 'bot' || value.taskId !== 'update-bot-memory' || changes.length !== 1 || changes[0]?.kind !== 'update-bot-memory')) return null;
   if (changes.some(change => change?.kind === 'edit-task') &&
     (value.source !== 'bot' || value.taskId !== 'edit-task' || changes.some(change => change?.kind !== 'edit-task')
       || new Set(changes.map(change => change!.id)).size !== changes.length)) return null;
@@ -236,7 +238,7 @@ export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUp
 function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
   const record = readChangeSetRecord(value.record);
-  if (value.source !== 'bot' && record?.changes.some(c => c.kind === 'edit-task')) return null;
+  if (value.source !== 'bot' && record?.changes.some(c => c.kind === 'edit-task' || c.kind === 'update-bot-memory')) return null;
   const edited = readEdited(value.edited, record?.changes.map((change) => change.id) ?? []);
   return record ? { device: value.device, proposalId: value.proposalId, record,
     ...(value.source === 'bot' ? { source: value.source } : {}), ...(edited.length ? { edited } : {}) } : null;

@@ -2446,6 +2446,20 @@ button.tangrow-tag-tree-label {
 .tangrow-bot-view .tangrow-bot-header button.tangrow-bot-icon { border: none; padding: 0; }
 .tangrow-bot-view .tangrow-bot-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .tangrow-bot-actions .tangrow-bot-action { flex: 1 1 96px; }
+.tangrow-bot-view .tangrow-bot-memory input[type="text"] {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin-block: 6px;
+}
+.tangrow-bot-view .tangrow-bot-memory > div > button.tangrow-bot-action {
+  width: 100%;
+  margin-block: 4px;
+}
+.tangrow-bot-view .tangrow-bot-memory .tangrow-engine-diff {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .tangrow-bot-field { display: grid; gap: 6px; margin: 16px 0 6px; }
 .tangrow-bot-field select { width: 100%; min-width: 0; max-width: 100%; font-size: max(12px, var(--font-ui-small)); }
 .tangrow-bot-view .tangrow-bot-check {

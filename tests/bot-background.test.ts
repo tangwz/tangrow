@@ -572,3 +572,22 @@ test('a failed proposal cleanup blocks re-establishment until removal is retried
   assert.equal(reloaded.removal, null);
   assert.equal(reloaded.established, false);
 });
+
+test('brief logs only a delivered result with separate logging permission, independently of source reads', async () => {
+  Object.assign(globalThis, { IDBKeyRange: (await import('fake-indexeddb')).IDBKeyRange });
+  const { host, sent } = await fixture();
+  const events: string[] = [];
+  host.memory = {
+    path: () => 'Helper/Bot log/2026-12-25.md', log: async row => { events.push(row.event); },
+    receipts: () => [], read: async () => null, submit: async () => assert.fail(), undo: async () => false, folder: async () => {}
+  };
+  const bot = createBot(host)!;
+  for (const journal of [true, false]) {
+    assert.ok(await bot.confirm(await bot.review(), { connection: 'custom', folders: [], memory: false, log: !journal, journal }));
+    await bot.briefs.refresh();
+    const data = JSON.parse(sent.at(-1)!);
+    assert.deepEqual(data.memory, []);
+    assert.equal(data.facts.length, journal ? 0 : 60);
+    assert.deepEqual(events, ['brief']);
+  }
+});

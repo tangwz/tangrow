@@ -21,7 +21,8 @@ export class Briefs extends EventTarget {
   private polling = false;
   private autoDispatched = false;
 
-  constructor(private host: BotHost, private consent: () => string | undefined) { super(); }
+  constructor(private host: BotHost, private consent: () => string | undefined,
+    private capture?: () => ((event: 'brief') => Promise<void>) | undefined) { super(); }
 
   get approved() {
     if (this.stopped || !this.consent()) return false;
@@ -118,6 +119,7 @@ export class Briefs extends EventTarget {
       }
       if (!driver || !valid() || this.current?.day === day || this.busy) return;
       let verifyDelivery: (() => Promise<void>) | undefined;
+      const log = this.capture?.();
       const result = await driver.tick('brief', permit => prepareBrief(this.host, {
         ...permit,
         dispatch: async () => {
@@ -156,6 +158,7 @@ export class Briefs extends EventTarget {
       if (!valid() || !briefPage(result, this.host)) return;
       this.current = result;
       this.loaded = day;
+      if (result) await log?.('brief').catch(() => {});
     } finally {
       this.polling = false;
       if (this.autoDispatched && driver === this.driver) {
@@ -220,6 +223,7 @@ export class Briefs extends EventTarget {
       && day === this.host.today() && this.active && this.settings.epoch === epoch;
     try {
       this.changed();
+      const log = this.capture?.();
       const result = await prepareBrief(this.host, { day, signal: controller.signal });
       if (!valid() || !this.host.index().ready) return;
       if (result) result.preparedAt = this.host.automatic?.now().getTime() ?? Date.now();
@@ -231,6 +235,7 @@ export class Briefs extends EventTarget {
       if (!valid()) return;
       this.current = result;
       this.loaded = day;
+      if (result) await log?.('brief').catch(() => {});
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {

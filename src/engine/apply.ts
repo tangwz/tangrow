@@ -2,6 +2,7 @@
 // Every write is registered in the change set record before it touches a file, so an interrupted run
 // resumes from fixed content without calling the model again.
 
+import { checkedMemory, memoryContent } from './memory-patch';
 import { patchedContent } from './task-patch';
 import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment } from './markdown-edit';
 import { formatManagedBlock, managedContentRevision, readManagedBlock, validManagedContent } from './managed-block';
@@ -17,7 +18,7 @@ export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const CONNECTION_ALIASES = [...CONNECTION_HEADINGS];
 
 const ORDER: Record<ChangeKind, number> = {
-  'create-note': 0, 'edit-task': 1, 'append-section': 1, 'add-connection': 1, 'add-task': 1,
+  'create-note': 0, 'edit-task': 1, 'update-bot-memory': 1, 'append-section': 1, 'add-connection': 1, 'add-task': 1,
   'update-managed-block': 2, 'set-property': 3, 'mark-processed': 4
 };
 
@@ -133,6 +134,20 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
     const content = host.serialize(change.fields, change.body);
     return { predicted: revisionOf(host, content), run: () => host.create(change.target, content) };
   }
+  if (change.kind === 'update-bot-memory') {
+    ownerBot: {
+      const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false);
+      if (!allowed()) throw new WriteConflict();
+      const next = checkedMemory(current, change);
+      if (next === null) throw new WriteConflict();
+      return { predicted: revisionOf(host, next), run: async () => {
+        if (!allowed()) throw new WriteConflict();
+        if (current === null) await host.create(change.target, next, allowed);
+        else if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
+      } };
+    }
+    throw new WriteConflict();
+  }
   if (current === null) throw new WriteConflict();
   if (change.kind === 'edit-task') {
     const next = patchedContent(host, current, change);
@@ -202,6 +217,8 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
 /** Recognizes a write that already happened, for recovery after an interruption (step 3). */
 function alreadyApplied(host: EngineHost, record: ChangeSetRecord, change: Change, current: string | null): boolean {
   if (current === null) return false;
+  // A host error can arrive after the write landed. A deletion has no visible marker.
+  if (change.kind === 'update-bot-memory') return revisionOf(host, current) === record.items[change.id]?.predicted;
   if (change.kind === 'edit-task') return patchedContent(host, current, change, true) !== null;
   if (change.kind === 'create-note') {
     const fields = bodyOf(host, current).fields;
@@ -478,6 +495,20 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     } else if (current === null) {
       await skip();
       continue;
+    } else if (change.kind === 'update-bot-memory') {
+      ownerBot: {
+        const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false);
+        if (resuming && item.before === revisionOf(host, current)) { await finish(); continue; }
+        // A deleted line has no remaining anchor. Only restore it against the exact post-image.
+        const next = allowed() && (change.replacement !== null || item.after === revisionOf(host, current))
+          ? memoryContent(current, change, true) : null;
+        if (next === null) { await skip(); continue; }
+        run = async () => {
+          if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
+          return next;
+        };
+
+      }
     } else if (change.kind === 'edit-task') {
       const next = patchedContent(host, current, change, true);
       if (next === null) {

@@ -1,3 +1,4 @@
+import { captureCompletion, writeJournal, type JournalEvent } from './journal';
 // Engine runtime inside the plugin: run → proposal → confirm → write → recover → undo.
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
 
@@ -14,6 +15,7 @@ import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
+import { checkedMemory, type MemoryEdit } from './memory-patch';
 import { taskPatch, patchedContent } from './task-patch';
 import { editTaskLine, type TaskLineRef, type TaskEdit } from '../task-edit';
 import { validateChanges, type ValidationHost } from './validate';
@@ -492,6 +494,40 @@ export class EngineRuntime {
     return Promise.reject(new Error(ACCESS_REQUIRED));
   }
 
+  appendJournal(event: JournalEvent): Promise<void> {
+    ownerBot: {
+      const request = clone(event);
+      return this.gated(() => writeJournal(this.deps.host, request));
+    }
+    return Promise.reject(new Error(ACCESS_REQUIRED));
+  }
+
+  submitMemory(path: string, grant: string, edit: MemoryEdit, snapshot: string | null): Promise<StoredProposal> {
+    ownerBot: {
+      const request = clone(edit);
+      return this.gated(async () => {
+        const { host } = this.deps;
+        const kind = 'update-bot-memory';
+        if (!host.allowMemory?.(path, null, grant, false)) throw new Error(ACCESS_REQUIRED);
+        const current = await host.read(path);
+        if (current !== snapshot || !host.allowMemory?.(path, current, grant, false)) throw new Error(ACCESS_REQUIRED);
+        const revision = revisionOf(host, current);
+        const result = validateChanges([{ ...request, kind, target: path, grant, id: this.deps.id(), confidence: 'high', reason: '', sources: [] }],
+          { taskId: kind, taskVersion: 1, sources: [], createFolders: [], allowedChanges: [kind], targets: [{ path, revision }] }, host);
+        const change = result.changes[0];
+        if (change?.kind !== kind || checkedMemory(current, change) === null) throw new Error('Stale memory edit');
+        this.requireAccess();
+        const stored: StoredProposal = { sources: [], usage: null, proposal: { ...result, id: this.deps.id(), source: 'bot',
+          createdAt: new Date(this.deps.now()).toISOString(), taskId: kind, taskVersion: 1, revisions: { [path]: revision } } };
+        this.runs.proposals.push(stored);
+        try { await this.deps.persist(); }
+        catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
+        return clone(stored);
+      });
+    }
+    return Promise.reject(new Error(ACCESS_REQUIRED));
+  }
+
   knowsExternal(key: string): boolean {
     const state = this.runs.external;
     return !!state && (state.archived.includes(key) || state.submissions.some((entry) => entry.key === key));
@@ -504,7 +540,7 @@ export class EngineRuntime {
     return this.exclusive(async () => {
       if (this.knowsExternal(input.key) || input.scope !== this.deps.externalScope?.()) return false;
       const stored: StoredProposal = { proposal: clone(proposal), sources: clone(sources), usage: null, ...(hints ? { hints: clone(hints) } : {}) };
-      if (proposal.source !== 'external' || proposal.changes.some(c => c.kind === 'edit-task') || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
+      if (proposal.source !== 'external' || proposal.changes.some(c => c.kind === 'edit-task' || c.kind === 'update-bot-memory') || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
         || this.runs.changeSets.some((entry) => entry.proposalId === proposal.id)) return false;
       const previous = this.runs.external;
       const open = proposalOpen(stored);
@@ -564,14 +600,20 @@ export class EngineRuntime {
 
   /** Fixes the selection into a change set and executes it (section 7). Needs access. */
   apply(proposalId: string, selected: ReadonlySet<string>): Promise<ApplyResult> {
-    return this.gated(async () => {
+    const operation = this.gated(async () => {
       const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);
       const stored = this.runs.proposals[index];
       if (!stored) throw new Error('This proposal is no longer available.');
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
+      if (stored.proposal.taskId === 'update-bot-memory') {
+        const change = stored.proposal.changes[0];
+        if (change?.kind !== 'update-bot-memory' || !this.deps.host.allowMemory?.(change.target, null, change.grant, false)) {
+          throw new Error(ACCESS_REQUIRED);
+        }
+      }
       // A stale approval card must not override a selection changed in expanded review.
       const checked = this.checkedItems(proposalId);
-      if (stored.proposal.taskId === 'edit-task' && checked &&
+      if (stored.proposal.source === 'bot' && checked &&
         (checked.size !== selected.size || [...selected].some(id => !checked.has(id)))) {
         throw new Error('This proposal changed elsewhere. Check the items again, then apply.');
       }
@@ -615,19 +657,51 @@ export class EngineRuntime {
       await this.settle(proposalId, record);
       return { changeSetId: record.id, summary };
     });
+    ownerBot: {
+      if (this.runs.proposals.find(p => p.proposal.id === proposalId)?.proposal.source === 'bot') {
+        const log = captureCompletion(this.deps.host);
+        if (log) return operation.then(async result => {
+          const entry = this.runs.changeSets.find(item => item.record.id === result.changeSetId);
+          if (entry) await log(entry.record);
+          return result;
+        });
+      }
+    }
+    return operation;
+  }
+
+  private withReceipt<T>(operation: Promise<T>, changeSetId: string): Promise<T> {
+    ownerBot: {
+      const entry = this.runs.changeSets.find(item => item.record.id === changeSetId);
+      if (entry?.source === 'bot') {
+        const log = captureCompletion(this.deps.host, entry.record);
+        if (log) return operation.then(async result => {
+          await log(entry.record);
+          return result;
+        });
+      }
+    }
+    return operation;
   }
 
   /** Reverts a change set. Always allowed, like finishing an operation already in flight (section 12). */
   undo(changeSetId: string): Promise<UndoSummary> {
-    return this.exclusive(async () => {
+    const operation = this.exclusive(async () => {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
       if (!entry) throw new Error('This change set is no longer available.');
       if (!this.ownDevice(entry)) throw new Error('Only the device that applied these changes can undo them.');
       if (!canUndo(entry.record, this.deps.now())) throw new Error('These changes can no longer be undone.');
+      if (entry.record.taskId === 'update-bot-memory') {
+        const change = entry.record.changes[0];
+        if (change?.kind !== 'update-bot-memory' || !this.deps.host.allowMemory?.(change.target, null, change.grant, false)) {
+          throw new Error(ACCESS_REQUIRED);
+        }
+      }
       // An apply that reached the vault before its result save failed still needs its decision recorded.
       if (this.runs.external?.submissions.some(({ proposalId }) => proposalId === entry.proposalId)) await this.settle(entry.proposalId, entry.record);
       return undoChangeSet(clone(entry.record), this.deps.host, this.deps.now());
     });
+    return this.withReceipt(operation, changeSetId);
   }
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
@@ -641,7 +715,7 @@ export class EngineRuntime {
    * Like recovery it finishes an operation already in flight, so it needs no access (section 12).
    */
   retry(changeSetId: string): Promise<ApplySummary> {
-    return this.exclusive(async () => {
+    const operation = this.exclusive(async () => {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
       if (!entry || !this.ownDevice(entry)) throw new Error('This change set is no longer available.');
       const record = clone(entry.record);
@@ -651,6 +725,7 @@ export class EngineRuntime {
       await this.settle(entry.proposalId, record);
       return summary;
     });
+    return this.withReceipt(operation, changeSetId);
   }
 
   /**
@@ -658,7 +733,7 @@ export class EngineRuntime {
    * no model call, no access check. Returns the ids that were resumed.
    */
   recover(): Promise<string[]> {
-    return this.exclusive(async () => {
+    const operation = this.exclusive(async () => {
       const resumed: string[] = [];
       for (const entry of [...this.runs.changeSets]) {
         if (!this.ownDevice(entry)) continue;
@@ -674,6 +749,16 @@ export class EngineRuntime {
       }
       return resumed;
     });
+    ownerBot: {
+      const pending = this.runs.changeSets.filter(e => e.source === 'bot' && this.ownDevice(e)
+        && (e.record.state === 'applying' || e.record.state === 'undoing'))
+        .map(entry => ({ entry, log: captureCompletion(this.deps.host, entry.record) }));
+      if (pending.length) return operation.then(async resumed => {
+        for (const { entry, log } of pending) if (resumed.includes(entry.record.id)) await log?.(entry.record);
+        return resumed;
+      });
+    }
+    return operation;
   }
 
   /** Updates what is left of the proposal after a change set made from it has run. */

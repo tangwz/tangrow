@@ -7,7 +7,11 @@ export const CHANGE_KINDS = [
   'create-note', 'append-section', 'add-connection', 'add-task', 'update-managed-block', 'set-property', 'mark-processed'
 ] as const;
 // The collaboration schema intentionally enumerates only the public kinds above.
-export type ChangeKind = (typeof CHANGE_KINDS)[number] | 'edit-task';
+export type ChangeKind = (typeof CHANGE_KINDS)[number] | 'edit-task' | 'update-bot-memory';
+export type MemoryChange = ChangeBase & import('./memory-patch').MemoryEdit & {
+  kind: 'update-bot-memory';
+  grant: string;
+};
 export interface EditTaskChange extends ChangeBase {
   kind: 'edit-task';
   /** Only brief suggestions expire on day or consent changes. */
@@ -60,7 +64,7 @@ export interface SetPropertyChange extends ChangeBase {
 export interface MarkProcessedChange extends ChangeBase { kind: 'mark-processed'; at: string }
 
 export type Change =
-  | EditTaskChange | CreateNoteChange | AppendSectionChange | AddConnectionChange | AddTaskChange
+  | MemoryChange | EditTaskChange | CreateNoteChange | AppendSectionChange | AddConnectionChange | AddTaskChange
   | UpdateManagedBlockChange | SetPropertyChange | MarkProcessedChange;
 
 export interface ContextSource {
@@ -202,12 +206,14 @@ export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
 export interface EngineHost {
   allowBriefPlan?(consent: string, edit: EditTaskChange['edit']): boolean;
+  journal?(): ((event: import('./journal').JournalEvent['event']) => Promise<void>) | undefined;
+  allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
   allowTaskEdit?(path: string, content: string): boolean;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;
   /** Same current content, including whether an edit will use the editor and need a read-back revision. */
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
-  create(path: string, content: string): Promise<void>;
+  create(path: string, content: string, guard?: () => boolean): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
   replace(path: string, expected: string, next: string, taskGuard?: () => boolean): Promise<boolean>;
   /**

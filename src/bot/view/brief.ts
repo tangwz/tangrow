@@ -52,6 +52,9 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     }
     if (page) {
       queueMicrotask(seen);
+      if (bot.grants?.log) button(parent, t('Open today’s log'), async () => {
+        if (!await bot.openLog().catch(() => false)) note(parent, t('No log available today.'));
+      });
       parent.createEl('h4', { text: t('Today’s brief · {count} overdue', { count: page.overdue }) });
       for (const [group, label] of [['urgent', 'Important'], ['ready', 'Ready for you'], ['later', 'Can wait']] as const) {
         const rows = page.visible.filter(task => task.group === group);
@@ -96,7 +99,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     }
     if (busy) note(parent, t('Preparing today’s brief…')).setAttribute('role', 'status');
     else {
-      note(parent, t('Send task lines, project summaries and approved sources to your connection once. No changes to notes.'));
+      note(parent, t('Send task lines, project summaries and approved sources to your connection once. If logging is enabled, preparing a brief records a local event.'));
       button(parent, page ? t('Refresh brief') : t('Prepare today’s brief'), refresh, true);
     }
   }

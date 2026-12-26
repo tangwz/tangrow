@@ -1,3 +1,4 @@
+import { memoryPage } from './memory';
 import type { ItemView } from 'obsidian';
 import type { ChatSource } from '../../engine/chat';
 import type { Bot } from '../entry';
@@ -8,7 +9,7 @@ import { consent } from './consent';
 import { button, check, note, type Action } from './controls';
 import { translator } from './labels';
 
-type Page = 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove';
+type Page = 'memory' | 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove';
 
 export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStatusBar']) {
   let observer = observe(root);
@@ -136,7 +137,10 @@ export class BotPanel {
   }
 
   private entryButton(parent: HTMLElement) {
-    if (this.bot.established) button(parent, this.t('Main thread'), () => this.show('main'));
+    if (this.bot.established) {
+      button(parent, this.t('Main thread'), () => this.show('main'));
+      button(parent, this.t('Memory'), () => this.show('memory'));
+    }
     else button(parent, this.t('Set up Bot'), () => {
       if (!this.bot.removal) this.show('preview');
     }, true).hidden = !!this.bot.removal;
@@ -185,7 +189,7 @@ export class BotPanel {
 
   private header() {
     const bar = this.root.createDiv({ cls: 'tangrow-bot-header' });
-    const nested = ['preview', 'consent', 'settings', 'remove'].includes(this.page);
+    const nested = ['memory', 'preview', 'consent', 'settings', 'remove'].includes(this.page);
     if (nested) this.icon(bar, 'chevron-left', this.t('Back'), () => this.back());
     else this.icon(bar, 'menu', this.t('Conversations'), () => {
       if (this.page !== 'ordinary') this.show('ordinary');
@@ -213,7 +217,7 @@ export class BotPanel {
     }
   }
 
-  private show(page: Page, prepare = false) {
+  private show(page: Page, prepare = false, seed = '', draft?: string) {
     if (!this.mounted) return;
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
     this.bot.cancel();
@@ -240,7 +244,16 @@ export class BotPanel {
         break;
       case 'preview': this.preview(body); break;
       case 'consent': void this.authorize(body, revision); break;
+      case 'memory':
+        memoryPage(body, this.bot, this.host, t, () => this.show('consent'), seed,
+          () => {
+            if (draft && this.bot.established) void this.bot.questions.load('main').then(thread => {
+              if (thread.draft === draft && this.bot.established) this.bot.questions.draft('main', '', []);
+            }).catch(() => {});
+          });
+        break;
       case 'settings':
+        button(body, t('Memory'), () => this.show('memory'));
         body.createEl('h3', { text: t('Bot settings') });
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
@@ -262,7 +275,7 @@ export class BotPanel {
         this.connected = this.bot.authorized();
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
-          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true));
+          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft));
         break;
       case 'results':
         this.results = results(body, this.bot, t, () => this.show('consent'), prepare);
@@ -357,9 +370,25 @@ export class BotPanel {
         automatic: this.bot.briefs.consentChoice,
         submit: async (choice, automatic) => {
           try {
+            const first = !this.bot.established;
             const saved = await this.bot.confirm(review, choice, automatic);
             if (revision !== this.revision) return;
-            if (saved) this.show('main');
+            if (saved) {
+              this.show('main');
+              const projects = review.projects.slice(0, 2).map(project => project.name).join(' · ');
+              const feed = this.root.querySelector<HTMLElement>('.tangrow-bot-body');
+              if (first && choice.memory && projects && feed) {
+                const card = feed.createDiv({ cls: 'tangrow-bot-card tangrow-bot-memory' });
+                feed.prepend(card);
+                note(card, this.t('What I know about you'));
+                const input = card.createEl('input', { attr: { type: 'text', 'aria-label': this.t('New preference') } });
+                input.value = this.t('I work on {projects}.', { projects });
+                note(card, this.t('Recent focus · {count} current tasks. Only the preference above can be saved.',
+                  { count: review.tasks.filter(task => task.current).length }));
+                button(card, this.t('Preview preference'), () => this.show('memory', false, input.value));
+                button(card, this.t('Maybe later'), () => card.remove());
+              }
+            }
             else {
               note(body, this.t('Sources or connection changed. Review them before confirming.')).setAttribute('role', 'alert');
               button(body, this.t('Review again'), () => this.show('consent'));
