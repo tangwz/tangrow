@@ -2684,4 +2684,4 @@ button.tangrow-tag-tree-label {
   height: auto;
   margin-block: var(--size-4-1);
 }
-.tangrow-bot-view .tangrow-bot-assignments input[type="text"] { width: 100%; }
+.tangrow-bot-view .tangrow-bot-assignments textarea { width: 100%; }

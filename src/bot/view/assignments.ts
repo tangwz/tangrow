@@ -26,7 +26,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     disclosure(parent, t('Task lines and titles'), result.listed.map(r => r.path), t('No results yet.'));
   };
   function input(value: string) {
-    const el = parent.createEl('input', { attr: { type: 'text', 'aria-label': t('What should I prepare?') } });
+    const el = parent.createEl('textarea', { attr: { rows: '2', 'aria-label': t('What should I prepare?') } });
     el.value = value;
     return el;
   }
@@ -122,6 +122,13 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     return item.state === 'working' ? t('Working') : item.state === 'decision' ? t('Waiting for you')
       : item.state === 'returned' ? t('Draft ready · Please review') : t('Saved to vault');
   }
+  async function write(operation: () => Promise<void>) {
+    const ticket = reset();
+    note(parent, t('Working')).setAttribute('role', 'status');
+    button(parent, t('Stop'), () => { service.cancel(); list(); });
+    try { await operation(); if (ticket === revision) list(); }
+    catch { if (ticket === revision) { reset(); fail(); button(parent, t('Assignments'), list); } }
+  }
   function detail(item: Draft) {
     reset();
     button(parent, t('Assignments'), list);
@@ -163,7 +170,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         render();
         const accept = button(parent, t('Save to vault'), async () => {
           accept.disabled = true;
-          try { await approve(); list(); } catch { fail(); }
+          await write(approve);
         }, true);
       } catch { fail(); }
     }, true);
@@ -176,7 +183,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       try { await service.mark(item, true); list(); } catch { fail(); }
     });
     if (item.patch.original !== item.patch.after) button(parent, t('Undo'), async () => {
-      try { await service.undo(item); list(); } catch { fail(); }
+      await write(() => service.undo(item));
     });
   }
   function list() {
@@ -195,6 +202,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         parent.createEl('h4', { text: group === 0 ? t('Waiting for you') : group === 1 ? t('Working') : t('Returned') });
       }
       const el = button(parent, item.goal + ' · ' + status(item), () => detail(item));
+      el.dataset.assignmentId = item.id;
       if (item.state === 'returned') host.setIcon(el.createSpan({ attr: { 'aria-hidden': 'true' } }), 'file-text');
     }
   }
@@ -213,8 +221,13 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   const changed = () => {
     if (!listing || !parent.isConnected) return;
     const active = parent.ownerDocument.activeElement;
-    if (active && parent.contains(active)) return;
+    const focus = active && parent.contains(active) ? active.closest('button') : null;
+    const id = focus?.dataset.assignmentId;
     list();
+    if (focus) {
+      const buttons = Array.from(parent.querySelectorAll('button'));
+      (buttons.find(el => el.dataset.assignmentId === id) ?? buttons[0])?.focus({ preventScroll: true });
+    }
   };
   service.addEventListener('change', changed);
   return () => service.removeEventListener('change', changed);

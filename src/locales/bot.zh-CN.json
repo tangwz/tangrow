@@ -280,6 +280,7 @@
   "Edit memory line": "编辑记忆条目",
   "Preview edit": "预览修改",
   "Delete entry": "删掉",
+  "Use /delegate in the main thread without selected sources.": "请回主线使用 /交办，不要附加来源。",
   "Use /remember in the main thread without selected sources.": "请回主线使用 /记住，不要附加来源。",
   "Log confirmed changes and prepared briefs locally. Logs have no undo and never include conversation text.": "在本机为已确认的改动和已准备的简报写日志。日志不能撤销，不存对话原文。",
   "Read access and logging are independent. Memory changes require your confirmation.": "读取授权和写日志分别控制。修改记忆需要你确认。",
