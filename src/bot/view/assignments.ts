@@ -134,12 +134,12 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       button(parent, t('Stop'), () => { service.cancel(); list(); });
       return;
     }
-    if (item.starting) {
-      note(parent, t('Start interrupted. Check the task line before trying again.'));
+    if (item.starting || item.undoing) {
+      if (item.starting) note(parent, t('Start interrupted. Check the task line before trying again.'));
       button(parent, t('Discard local attempt · Leave notes unchanged'), async () => {
         try { await service.discardStart(item); list(); } catch { fail(); }
       });
-      return;
+      if (item.starting) return;
     }
     if (item.state === 'returned') button(parent, t('Review before saving'), () => {
       try {

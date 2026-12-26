@@ -9,6 +9,8 @@ export interface Draft {
   goal: string;
   patch: AssignmentPatch;
   starting?: boolean;
+  undoing?: boolean;
+  resultId?: string;
   collecting?: import('../engine/assignment').Collect;
   state: 'decision' | 'working' | 'returned' | 'filed';
   outcome?: LoopOutcome;

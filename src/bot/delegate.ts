@@ -61,15 +61,22 @@ export class Delegate extends EventTarget {
     return this.loading ??= drafts(this.host).then(async ({ items, version }) => {
       if (epoch !== this.epoch) return;
       this.version = version;
-      const pending = items.filter(d => d.starting || d.collecting);
+      const pending = items.filter(d => d.starting || d.collecting || d.undoing);
       if (pending.length) {
         const { port, grants, destination } = this.context();
         const valid = () => epoch === this.epoch && this.context().grants === grants;
+        const retired = new Set<Draft>();
         for (const draft of pending) {
           // No task, note or model operation is replayed. A completed write
           // must match the approved task row and, for collection, the file.
           const { patch, collecting } = draft;
           try {
+            if (draft.undoing) {
+              await port.apply({ kind: 'check-undo', patch }, { ...destination, tag: patch.tag }, valid);
+              if (!valid()) return;
+              retired.add(draft);
+              continue;
+            }
             await port.apply(collecting ? { kind: 'check-collection', patch, output: collecting }
               : { kind: 'verify', patch }, { ...destination, tag: patch.tag }, valid);
             if (!valid()) return;
@@ -80,6 +87,10 @@ export class Delegate extends EventTarget {
             }
             draft.starting = false;
           } catch { /* Preserve an uncertain attempt for explicit review. */ }
+        }
+        if (retired.size && valid()) {
+          await this.save(items.filter(item => !retired.has(item)));
+          return;
         }
       }
       if (epoch === this.epoch) { this.items = items; this.changed(); }
@@ -181,7 +192,8 @@ export class Delegate extends EventTarget {
         for (const path of priorPaths) {
           const source = await history.require(path);
           // A narrower scope cannot reuse a draft based on a now-hidden linked note.
-          if (source.filtered || !source.revision || source.revision !== resume?.revisions?.[path]) fail();
+          const fingerprint = history.fingerprint(path);
+          if (source.filtered || !fingerprint || fingerprint !== resume?.revisions?.[path]) fail();
         }
       }
       const before = resume ? patch.after : patch.original;
@@ -198,6 +210,7 @@ export class Delegate extends EventTarget {
         return { draft: active };
       }
       const item: Draft = { id: resume?.id ?? crypto.randomUUID(), at: resume?.at ?? Date.now(), patch,
+        resultId: resume?.collecting ? crypto.randomUUID() : resume?.resultId,
         state: 'working', starting: !resume, goal, outcome: previous, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + goal, ...(resume?.changes ?? [])] };
       const update = (event?: 'returned') => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))], log, event);
       if (!lookup) {
@@ -241,7 +254,9 @@ export class Delegate extends EventTarget {
         ? 'Prepare a draft for the selected task. ' + goal.slice(patch.original.length) : goal;
       const prompt = await filtered(instruction);
       const data = await filtered(lookup ? before : patch.after);
+      let tools: LookupAccess | undefined;
       const outcome = await runLoop({
+        onAccess: active => { tools = active; },
         vault: host, today: host.today(), locale: host.ui?.language() ?? 'zh-CN', signal, authorized: valid,
         goal: prompt,
         taskData: data + (history ? '\nPrevious draft for revision\n' + priorText : ''), scope: () => valid() ? scope : null,
@@ -266,7 +281,7 @@ export class Delegate extends EventTarget {
         }
         item.outcome = outcome;
         item.recipient = [connection.id, connection.model, connection.recipient];
-        item.revisions = Object.fromEntries([...outcome.read, ...outcome.listed].map(part => [part.path, host.note(part.path)?.revision]));
+        item.revisions = Object.fromEntries([...outcome.read, ...outcome.listed].map(part => [part.path, tools?.fingerprint(part.path) ?? access.fingerprint(part.path) ?? history?.fingerprint(part.path)]));
       }
       item.state = outcome.state === 'done' && !outcome.missing && outcome.blocks.length ? 'returned' : 'decision';
       await update(item.state === 'returned' ? 'returned' : undefined);
@@ -276,7 +291,7 @@ export class Delegate extends EventTarget {
   }
   async discardStart(item: Draft) {
     await this.exclusive(async () => {
-      if (!item.starting || !this.list.includes(item)) fail();
+      if (!(item.starting || item.undoing) || !this.list.includes(item)) fail();
       await this.save(this.items.filter(d => d !== item));
     });
   }
@@ -293,6 +308,7 @@ export class Delegate extends EventTarget {
       const { destination, port, grants } = this.context();
       const log = this.capture();
       if (item.starting || !this.list.includes(item) || item.state === 'filed' || Date.now() - item.at > 7 * 86400000) fail();
+      item.undoing = true;
       await this.save(this.items);
       await port.apply({ kind: 'undo', patch: item.patch }, { ...destination, tag: item.patch.tag }, () => this.context().grants === grants && this.tag === destination.tag);
       await this.save(this.items.filter(d => d !== item), log, 'assignmentUndo');
@@ -301,7 +317,7 @@ export class Delegate extends EventTarget {
   collection(item: Draft) {
     const { port, destination, grants } = this.context();
     const outcome = item.outcome ?? fail();
-    const path = destination.inbox + '/Bot-' + item.id + '.md';
+    const path = destination.inbox + '/Bot-' + (item.resultId ?? item.id) + '.md';
     const rules = this.host.index().exclusions;
     const seen = [...new Set(outcome.read.concat(outcome.listed).map(r => r.path))];
     const sources = [...new Set(outcome.read.filter(r => (r.how === 'full' || r.how === 'part')
