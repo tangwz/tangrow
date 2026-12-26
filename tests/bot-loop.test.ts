@@ -862,6 +862,52 @@ for (const [name, samples] of [
   });
 }
 
+test('text after a definition starts a fresh log paragraph outside its list', async () => {
+  for (const includeMemory of [false, true]) {
+    for (const first of ['- [r]: https://example.org', '1. [r]: https://example.org', '> - [r]: https://example.org', '- [r]: https://example.org "one\n  title"']) {
+      const f = fixture();
+      Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+      const body = ['## What happened today', first, 'Client details', '  ===', 'Confidential details', '[[Work/Details]]',
+        '## What happened today', '- [ ] Public action'].join('\n');
+      f.files.set(log, body);
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+      const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Confidential details' }));
+      assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /Client|Confidential|Work\/Details/);
+      assert.deepEqual([...source.links], []);
+      assert.equal(result.dropped, 1);
+      assert.deepEqual(result.steps[1]!.sent[0]!.lines, [body.split('\n').length]);
+    }
+  }
+});
+
+test('each completed definition releases the next numbered item at arbitrary nesting depths', async () => {
+  for (const depth of [2, 5, 16]) for (const restricted of [true, false]) {
+    const f = fixture();
+    f.files.set('Private/Client.md', 'never read');
+    f.scope.selected = [agenda, 'Work/Details.md'];
+    const chain = ['> [a]: https://example.org'];
+    let indent = '';
+    for (let i = 1; i < depth; i++) {
+      const marker = (i + 1) + '. ';
+      chain.push(indent + marker + '> [b' + i + ']: https://example.org');
+      indent += ' '.repeat(marker.length);
+    }
+    const alias = restricted ? 'HiddenAlias' : 'Manual';
+    const target = restricted ? '../Private/Client.md' : './Details.md';
+    const body = ['See [' + alias + '][c]', '', ...chain, indent + (depth + 1) + '. > [c]: ' + target,
+      '', 'Keep normal prose', '- [ ] confirm payment'].join('\r\n');
+    f.files.set(agenda, body);
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+    const result = await f.run(look({ tool: 'tasks', query: 'payment' }), finish({ note: 'N1', quote: alias }));
+    assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /HiddenAlias|Private|Client\.md/);
+    assert.deepEqual([...source.links], restricted ? [] : ['Work/Details.md']);
+    if (!restricted) assert.equal(source.body, body);
+    assert.equal(result.dropped, restricted ? 1 : 0);
+    assert.ok(f.history.every(text => text.includes('Keep normal prose')));
+    assert.deepEqual(result.steps[1]!.sent[0]!.lines, [body.split('\n').length]);
+  }
+});
+
 test('a numbered reference after a quoted Setext heading cannot reopen the log section', async () => {
   for (const memoryAllowed of [false, true]) {
     const f = fixture();
