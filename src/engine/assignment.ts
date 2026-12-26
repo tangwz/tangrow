@@ -78,8 +78,14 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     if (!allowed() || current !== (action.kind === 'split' ? snapshot : text)
       || lines.some((_, i) => !visibleTask(host, text, offset + i))) throw new WriteConflict();
     await authorize?.(action);
-    if (current === null) await host.create(path, text, allowed);
-    else if (!await host.replace(path, current, action.kind === 'split' ? text : snapshot ?? '', allowed)) throw new WriteConflict();
+    const next = action.kind === 'split' ? text : snapshot ?? '';
+    if (current === null) await host.create(path, next, allowed);
+    else if (!await host.replace(path, current, next, allowed)) throw new WriteConflict();
+    // An editor replacement alone is not durable. Keep the recovery phase
+    // until the overview is saved and every buffer agrees with disk.
+    await settle?.();
+    const permitted = () => valid() && !!host.allowTaskEdit?.(path, next);
+    if (host.saveTask && !await host.saveTask(path, next, permitted)) throw new WriteConflict();
     return;
   }
   const { patch, kind } = action;

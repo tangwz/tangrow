@@ -2452,6 +2452,7 @@ button.tangrow-tag-tree-label {
 .tangrow-bot-intro:has(+ .tangrow-ai-panel .tangrow-ai-sessions:not([hidden]) > .tangrow-bot-action:not([hidden])) { display: none; }
 .tangrow-bot-view ul.tangrow-bot-card { list-style: none; }
 .tangrow-bot-view .tangrow-bot-card li:last-child .tangrow-bot-note { margin-bottom: 0; }
+.tangrow-bot-view button.tangrow-bot-action[hidden] { display: none; }
 .tangrow-bot-view button.tangrow-bot-action {
   height: auto;
   min-height: 32px;

@@ -1253,3 +1253,34 @@ test('a child from the collected next step must be undone before its source resu
   assert.equal(delegate.canUndo(parent), true);
   await delegate.unfile(parent);
 });
+
+test('split and undo retain a pending group when the editor cannot flush, never finalizing from unsaved rows', async () => {
+  for (const undo of [false, true]) {
+    const { bot, host, row, files, engine } = await splitFixture();
+    let saved = files.get(overview);
+    let failing = !undo;
+    engine.saveTask = async (path, expected, valid) => {
+      assert.equal(path, overview);
+      assert.equal(expected, files.get(overview));
+      if (failing || !valid()) return false;
+      saved = expected;
+      return true;
+    };
+    host.assignment!.overviewSaved = async (_, expected) => saved === expected;
+    const plan = await bot.splits.preview(row);
+    if (undo) {
+      const result = await plan.approve();
+      failing = true;
+      await assert.rejects(result.undo());
+    } else await assert.rejects(plan.approve());
+    assert.equal(bot.splits.group(row)?.phase, undo ? 'undoing' : 'adding');
+    await bot.splits.restore();
+    assert.equal(bot.splits.group(row)?.phase, undo ? 'undoing' : 'adding');
+    files.set(overview, saved!);
+    const restart = createBot(host)!;
+    await restart.splits.restore();
+    assert.equal(!!restart.splits.group(row), undo);
+    assert.equal(restart.splits.group(row)?.phase, undefined);
+    assert.equal(files.get(overview), saved);
+  }
+});

@@ -15,6 +15,7 @@ import { load, validFolder, type Authorization } from './store';
 export interface AssignmentPort {
   retained?(id: string): boolean;
   destination(tag: string): Destination;
+  overviewSaved?(path: string, expected: string | null): Promise<boolean>;
   overview(path: string): Promise<string | null>;
   apply(action: AssignmentAction, destination: Destination, guard: () => boolean): Promise<void>;
 }

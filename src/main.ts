@@ -555,6 +555,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         assignment: {
           retained: id => this.engine.hasAssignment(id),
           destination: tag => ({ overview: this.settings.taskOverviewPath, inbox: this.settings.inboxFolder, tag }),
+          overviewSaved: async (path, expected) => {
+            if (path !== this.settings.taskOverviewPath) return false;
+            const state = await this.engineHost.readForWrite(path);
+            return !state.fromEditor && state.content === expected;
+          },
           overview: async path => {
             if (path !== this.settings.taskOverviewPath) throw new Error('Task overview changed');
             const current = await this.engineHost.read(path);

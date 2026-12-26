@@ -97,6 +97,7 @@ export class Splits {
       const path = group.children[0]!.path;
       if (this.host.assignment.destination(this.service.tag).overview !== path) continue;
       const current = await this.host.assignment.overview(path);
+      if (await this.host.assignment.overviewSaved?.(path, current) === false) continue;
       const prior = current ?? '';
       if (!valid()) return;
       if (revisionOfParts(null, prior, prior) === group.before && (group.phase === 'undoing' || group.missing === (current === null))) {
@@ -262,7 +263,7 @@ export class Splits {
           this.host.ui?.refresh?.();
         } catch (err) {
           // A host error may follow a successful append. Never replay it.
-          if (valid() && await port.overview(overview) === snapshot) await this.save(pending, undefined, valid);
+          if (valid() && await port.overview(overview) === snapshot && await port.overviewSaved?.(overview, snapshot) !== false) await this.save(pending, undefined, valid);
           throw err;
         }
         return { group, undo: () => this.undo(group) };
@@ -295,7 +296,7 @@ export class Splits {
       await this.save(undoing, undefined, valid);
       host.ui?.refresh?.();
     } catch (error) {
-      if (valid() && await port.overview(destination.overview) === current) await this.save(undoing, group, valid);
+      if (valid() && await port.overview(destination.overview) === current && await port.overviewSaved?.(destination.overview, current) !== false) await this.save(undoing, group, valid);
       throw error;
     }
   }
