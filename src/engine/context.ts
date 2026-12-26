@@ -214,7 +214,7 @@ export interface TokenBudget {
 }
 
 export interface ContextDeps {
-  loader: ContextLoader;
+  loader: Pick<ContextLoader, 'load'>;
   index: KnowledgeIndex;
   exclusions: ContextExclusions;
   budget: TokenBudget;

@@ -1,3 +1,4 @@
+import { Piles } from './piles';
 import { Briefs } from './briefs';
 import { Questions } from './questions';
 import { registerTab } from './view';
@@ -21,10 +22,11 @@ function controller(host: BotHost) {
   let stopped = false;
 
   const briefs = new Briefs(host, () => stopped || removal ? undefined : saved?.briefConsent);
+  const piles = new Piles(host, () => authorized() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
   const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
     if (!saved || stopped || removal) throw new Error('Access changed');
     saved = save(host, connection, { ...saved, folders }, false, change);
-    briefs.invalidate();
+    briefs.invalidate(); piles.invalidate();
     cancel();
     return saved;
   });
@@ -40,8 +42,8 @@ function controller(host: BotHost) {
   }
 
   return {
-    questions, briefs,
-    start() { if (!stopped) briefs.start(); },
+    questions, briefs, piles,
+    start() { if (!stopped) { briefs.start(); piles.start(); } },
     get established() { return saved !== null; },
     get removal() { return removal; },
     get grants(): Grants | null {
@@ -74,7 +76,7 @@ function controller(host: BotHost) {
       return result;
     },
     cancel,
-    async confirm(seen: Review, choice: Grants, automatic = false) {
+    async confirm(seen: Review, choice: Grants, automatic = false, pile = false) {
       if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
       const grants = { ...choice, folders: [...choice.folders] };
       const selected = seen.connections.find(c => c.id === grants.connection);
@@ -82,8 +84,8 @@ function controller(host: BotHost) {
       const connection = { ...selected };
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
-      saved = save(host, connection, grants, true, undefined, automatic);
-      briefs.invalidate();
+      saved = save(host, connection, grants, true, undefined, automatic, pile);
+      briefs.invalidate(); piles.invalidate();
       questions.reset();
       cancel();
       return true;
@@ -93,7 +95,7 @@ function controller(host: BotHost) {
       cancel();
       saved = null;
       removal = 'pending';
-      briefs.invalidate();
+      briefs.invalidate(); piles.invalidate();
       questions.reset(true);
       try {
         await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
@@ -103,7 +105,7 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
+    stop() { piles.stop(); briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
   };
 }
 

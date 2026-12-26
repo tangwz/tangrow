@@ -207,7 +207,7 @@ export interface EngineHost {
   read(path: string): Promise<string | null>;
   /** Same current content, including whether an edit will use the editor and need a read-back revision. */
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
-  create(path: string, content: string): Promise<void>;
+  create(path: string, content: string, guard?: () => boolean): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
   replace(path: string, expected: string, next: string, taskGuard?: () => boolean): Promise<boolean>;
   /**

@@ -36,7 +36,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const busy = briefs.busy;
     const pending = bot.preview().loading;
     const page = pending ? undefined : briefs.page(expanded);
-    const state = JSON.stringify([approved, connected, active, busy, pending, loading, failed, page, expanded]);
+    const state = JSON.stringify([approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -88,7 +88,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         });
         toggle.setAttribute('aria-expanded', String(expanded));
       }
-    } else if (!busy) note(parent, t('No results yet.'));
+    } else if (!busy && !bot.piles?.screens.length) note(parent, t('No results yet.'));
     if (failed) note(parent, t('Could not prepare the brief. Check access and local storage.')).setAttribute('role', 'alert');
     if (!active) {
       note(parent, t('Briefs are paused. Resume in Bot settings.'));
@@ -102,6 +102,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   }
 
   briefs.addEventListener('change', render);
+  bot.piles?.addEventListener('change', render);
   render();
   const requested = prepare && bot.authorized() && briefs.approved && briefs.active && !bot.preview().loading;
   void briefs.restore().catch(() => { failed = true; }).finally(() => {
@@ -114,5 +115,6 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     visibility.disconnect();
     doc.removeEventListener('visibilitychange', seen);
     briefs.removeEventListener('change', render);
+    bot.piles?.removeEventListener('change', render);
   } };
 }

@@ -78,7 +78,25 @@ export interface ViewHost {
   revealSource(path: string, quote?: string, line?: number): Promise<void>;
 }
 
+export interface PilePort {
+  exclusions(): ContextExclusions;
+  prepare: typeof import('../engine/background-organize').prepareBackgroundProposal;
+  apply(input: import('../engine/pile-approval').PileApproval): Promise<NonNullable<import('./pile').DecisionResult>>;
+  checkpoint(id: string): { proposalId: string; result: import('./pile').DecisionResult; undo?: 'undone' | 'kept' } | undefined;
+  canUndo(id: string): boolean;
+  undo: import('./pile').PileHost['undo'];
+  preparing<T>(work: () => Promise<T>): Promise<T>;
+  exclusive<T>(work: () => Promise<T>): Promise<T>;
+  settings(): { cardFolder: string; inboxFolder: string; taskOverviewPath: string };
+  destinations(): import('../engine/context-rules').ParaDestination[];
+  avoidNames(folder: string): readonly string[];
+  exists(path: string): boolean;
+  resolveLink(link: string, from: string): string | null;
+  language(): Locale;
+}
+
 export interface BotHost {
+  pile?: PilePort;
   ui?: ViewHost;
   automatic?: {
     now(): Date;

@@ -127,11 +127,11 @@ function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown
   return list;
 }
 
-function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null, fromEditor: boolean): WritePlan {
+function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null, fromEditor: boolean, guard?: () => boolean): WritePlan {
   if (change.kind === 'create-note') {
     if (current !== null) throw new WriteConflict();
     const content = host.serialize(change.fields, change.body);
-    return { predicted: revisionOf(host, content), run: () => host.create(change.target, content) };
+    return { predicted: revisionOf(host, content), run: () => host.create(change.target, content, guard) };
   }
   if (current === null) throw new WriteConflict();
   if (change.kind === 'edit-task') {
@@ -180,7 +180,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
         const written = await host.processFrontMatter(change.target, (latest) => {
           if (!matchesPrevious(latest, property.key, previous)) throw new WriteConflict();
           latest[property.key] = mergedValue(latest[property.key], property.value, property.merge);
-        }, (content) => revisionOf(host, content) === planned);
+        }, (content) => (!guard || guard()) && revisionOf(host, content) === planned);
         if (!written) throw new WriteConflict();
       }
     };
@@ -195,7 +195,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   const next = `${prefix}${edit.body}`;
   return {
     predicted: revisionOf(host, next), inserted: edit.inserted,
-    run: async () => { if (!await host.replace(change.target, current, next)) throw new WriteConflict(); }
+    run: async () => { if (!await host.replace(change.target, current, next, guard)) throw new WriteConflict(); }
   };
 }
 
@@ -243,7 +243,7 @@ function nextSeq(record: ChangeSetRecord): number {
 }
 
 /** Executes or resumes a change set (steps 2–4). Safe to call again after any interruption. */
-export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost): Promise<ApplySummary> {
+export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, guard?: () => boolean): Promise<ApplySummary> {
   if (record.state !== 'applying') return summary(record);
   for (const change of record.changes) {
     const item = record.items[change.id]!;
@@ -323,7 +323,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     }
 
     let plan: WritePlan;
-    try { plan = planWrite(host, record, change, item, current, fromEditor); }
+    try { plan = planWrite(host, record, change, item, current, fromEditor, guard); }
     catch (error) {
       await pause(error instanceof WriteConflict ? 'conflict' : error instanceof ManagedBlockChanged ? 'managed-block-changed' : 'error');
       continue;
@@ -339,6 +339,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     if (plan.previousBlock !== undefined) item.previousBlock = plan.previousBlock;
     if (change.kind === 'update-managed-block') item.managedRevision = managedContentRevision(change.content);
     await host.saveRecord(record);
+    if (guard && !guard()) { await pause('conflict'); continue; }
     try { await plan.run(); }
     catch (error) {
       // A conflict is raised only when nothing was written. Any other failure may come after the write landed:
