@@ -25,6 +25,7 @@ function controller(host: BotHost) {
 
   const briefs = new Briefs(host, () => stopped || removal ? undefined : saved?.briefConsent);
   const piles = new Piles(host, () => authorized() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
+  briefs.addEventListener('active-change', () => piles.invalidate());
   const followUps = new FollowUps(host, briefs);
   const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
     if (!saved || stopped || removal) throw new Error('Access changed');

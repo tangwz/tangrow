@@ -122,6 +122,7 @@ export class EngineRuntime {
 
   /** True while a foreground model request (an organizing run or a conversation turn) is waiting for its reply. */
   get generating(): boolean { return this.running > 0; }
+  get backgroundBusy(): boolean { return this.background; }
   /** True while a run, apply, undo or recovery is in progress. */
   get working(): boolean { return this.busy > 0 || this.running > 0; }
   /** Goes up with every change the runtime announces, so views can tell whether proposals or runs changed. */

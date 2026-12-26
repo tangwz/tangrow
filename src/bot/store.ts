@@ -1,3 +1,4 @@
+import { previousDayKey } from '../model';
 import type { BotHost, Connection } from './host';
 
 export const SCHEDULE_KEY = 'tangrow-bot-schedule-v1';
@@ -16,6 +17,7 @@ export interface Authorization extends Grants {
   briefConsent?: string;
   automaticBrief?: true;
   automaticPile?: true;
+  pileFrom?: string;
   followUps?: true;
   scopeChange?: string;
   recipient: string;
@@ -45,7 +47,7 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
     ? undefined : crypto.randomUUID();
   const data: Authorization = {
     briefConsent,
-    ...(reviewed && pile && choice.folders.length && host.pile && host.automatic ? { automaticPile: true as const } : {}),
+    ...(reviewed && pile && choice.folders.length && host.pile && host.automatic ? { automaticPile: true as const, pileFrom: previousDayKey(host.today()) } : {}),
     ...(host.automatic && (reviewed ? followUps : previous && previous !== 'removing' && previous.followUps === true)
       ? { followUps: true as const } : {}),
     ...(host.automatic && (reviewed ? automatic : previous && previous !== 'removing' && previous.automaticBrief === true)

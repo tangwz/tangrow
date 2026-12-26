@@ -94,7 +94,7 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
       }
     } else if (!opened) {
       box.createEl('strong', { text: t('Yesterday’s notes are ready') });
-      button(actions(), t('Go through'), () => { opened = true; render(); }, true);
+      button(actions(), t('Go through'), () => { opened = true; render(); }, true).dataset.openPile = 'true';
     } else {
       line(t('Item {n} of {total}', { n: pile.position, total: pile.total }));
       box.createEl('h4', { text: t('Go through yesterday’s notes') });
@@ -197,6 +197,7 @@ export function mountRewriteReminder(root: HTMLElement, locale: Locale, count: n
 export function mountReviews(root: HTMLElement, piles: import('../piles').Piles, ui: import('../host').ViewHost, t: import('./labels').Translate, reviewAccess: () => void) {
   // Inserting a new day's batch must not detach another day's focused textarea.
   const mounted = new Map<Pile, { element: HTMLElement; release(): void }>();
+  const blocked = root.createDiv();
   const reminder = root.createDiv();
   let dismiss: (() => void) | undefined;
   function render() {
@@ -222,6 +223,21 @@ export function mountReviews(root: HTMLElement, piles: import('../piles').Piles,
         const link = disclosure.createEl('button', { text: path });
         link.onclick = () => void ui.revealSource(path);
       }
+    }
+    blocked.empty();
+    const backlog = piles.backlog;
+    if (backlog) {
+      blocked.createEl('p', { text: t('Paused organizing while {count} items wait for you.', { count: backlog.count }) });
+      const bar = blocked.createDiv({ cls: 'tangrow-bot-pile-actions' });
+      bar.createEl('button', { text: t('Continue today') }).onclick = () => void piles.continueToday();
+      bar.createEl('button', { text: t('Review together') }).onclick = () => {
+        const oldest = piles.screens.find(s => s.batch.id === backlog.oldest);
+        if (!oldest) { void ui.tasks?.review(backlog.oldest); return; }
+        const view = mounted.get(oldest.pile)?.element;
+        view?.querySelector<HTMLButtonElement>('[data-open-pile]')?.click();
+        view?.scrollIntoView({ block: 'start' });
+        view?.querySelector('button')?.focus({ preventScroll: true });
+      };
     }
     dismiss?.();
     reminder.empty();

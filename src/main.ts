@@ -502,6 +502,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       botHost = {
         pile: isolated && Platform.isDesktopApp && globalThis.navigator?.locks ? {
           prepare: prepareBackgroundProposal,
+          busy: () => this.chatInFlight || this.engine.generating || this.engine.backgroundBusy,
+          waiting: () => this.engine.proposals().flatMap(entry => entry.proposal.source === 'bot' && !this.engine.expired(entry)
+            ? [{ id: entry.proposal.id, count: 1, created: Date.parse(entry.proposal.createdAt) }] : []),
           exclusions: () => this.engineExclusions(),
           preparing: async work => await navigator.locks.request('tangrow:prepare:' + this.vaultFingerprint(), work),
           exclusive: async work => await navigator.locks.request('tangrow:pile:' + this.vaultFingerprint(), work),

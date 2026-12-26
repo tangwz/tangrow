@@ -42,7 +42,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const activeKeys = new Map(highlights.map(row => [JSON.stringify([row.path, row.line]), row]));
     const extra = highlights.filter(row => !inBrief.has(JSON.stringify([row.path, row.line])));
     const projects = bot.followUps.projects;
-    const state = JSON.stringify([projects, highlights, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.screens.length]);
+    const state = JSON.stringify([projects, highlights, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -102,7 +102,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         });
         toggle.setAttribute('aria-expanded', String(expanded));
       }
-    } else if (!busy && !highlights.length && !projects.length && !bot.piles?.screens.length) note(parent, t('No results yet.'));
+    } else if (!busy && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
     if (extra.length) {
       const list = parent.createEl('details');
       list.createEl('summary', { text: t('Local follow-ups · {count}', { count: extra.length }) });

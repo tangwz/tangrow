@@ -307,7 +307,7 @@ export class BotPanel {
     this.settingsKey = JSON.stringify(state);
     const t = this.t;
     const change = (patch: Parameters<typeof briefs.configure>[0]) => {
-      try { briefs.configure(patch); this.bot.piles?.invalidate(); }
+      try { briefs.configure(patch); }
       catch { this.show('settings'); this.error(this.root); }
     };
     check(body, t('Proactive help'), state.active, active => change({ active }));
@@ -327,9 +327,8 @@ export class BotPanel {
       else time.value = state.time;
     });
     if (!state.active) note(card, t('Paused'));
-    else if (!briefs.consentChoice) note(card, t(this.bot.piles?.choice
-      ? 'Only organizing runs automatically. Briefs run when you ask.' : 'Briefs run only when you ask. Automatic work is off.'));
-    else if (!state.brief) note(card, t('Manual briefs are still available.'));
+    else if (!briefs.consentChoice || !state.brief) note(card, t(this.bot.piles?.choice
+      ? 'Organizing stays on when daily briefs are off.' : 'Manual briefs are still available.'));
   }
 
   private preview(body: HTMLElement) {

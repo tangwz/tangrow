@@ -109,7 +109,7 @@ async function fixture(grant = true) {
     await lock;
     return window;
   };
-  return { start, host, port, now, sent, undone, local, engineHost, db, notes, app,
+  return { start, host, port, now, drain: async () => { await preparations; await lock; }, sent, undone, local, engineHost, db, notes, app,
     restart: () => { runtime = boot(); return runtime; }, intercept: (fn: () => void) => { beforeSave = fn; } };
 }
 
@@ -303,7 +303,10 @@ test('a new source after eleven previously reviewed versions still receives a dr
     f.app.vault.seedFile(path, '---\ntangrow_kind: capture\n---\nOld ' + i);
     f.notes.push({ ...f.notes[0]!, path });
   }
-  (await f.start()).stop();
+  const prior = await f.start();
+  const old = prior.piles.screens[0]!.pile;
+  while (old.current) await old.decide(old.current, false);
+  prior.stop();
   for (const note of f.notes) note.modified = f.now.getTime();
   const path = 'Inbox/Fresh.md';
   f.app.vault.seedFile(path, '---\ntangrow_kind: capture\n---\nFresh idea');
@@ -334,4 +337,121 @@ test('two proposed cards with the same title can both be accepted after a restar
   await resumed.decide(second, true, [{ id: second.card.id, body: 'Rewritten' }]);
   assert.match((await f.engineHost.read('Cards/Alpha.md'))!, /Original/u);
   assert.match((await f.engineHost.read('Cards/Alpha (2).md'))!, /Rewritten/u);
+});
+
+test('brief and check-ins off: resume oldest queued work after quota exhaustion, restart and a missed day', async () => {
+  const f = await fixture();
+  changeSchedule(f.host, { brief: false, questions: false, limit: 20 });
+  const day = f.host.today();
+  for (let n = 0; n < 19; n++) {
+    await budget(f.host, day, { job: 'other', limit: () => 20, active: () => true });
+  }
+  const a = await f.start();
+  assert.equal(f.sent.length, 1);
+  assert.match(f.sent[0]!, /file quick captures/u);
+  assert.equal((await budget(f.host, day)).used, 20);
+  a.stop();
+  f.now.setDate(f.now.getDate() + 2);
+  const [b, c] = await Promise.all([f.start(), f.start()]);
+  assert.equal(f.sent.length, 2);
+  assert.match(f.sent[1]!, /distill permanent/u);
+  assert.equal((await budget(f.host, f.host.today())).knowledge, 1);
+  assert.equal(b.piles.screens[0]?.pile.current?.kind, 'card');
+  await Promise.all([b.piles.tick(), c.piles.tick()]);
+  assert.equal(f.sent.length, 2);
+});
+
+test('a full queue rolls the excess cards and filing rows into tomorrow without replaying the first eight', async () => {
+  const f = await fixture();
+  for (let i = 1; i < 13; i++) {
+    const path = 'Inbox/Source' + i + '.md';
+    f.app.vault.seedFile(path, '---\ntangrow_kind: capture\n---\nSource ' + i);
+    f.notes.push({ ...f.notes[0]!, path });
+  }
+  const a = await f.start();
+  assert.equal(f.sent.length, 12);
+  assert.ok(a.piles.backlog);
+  await a.piles.continueToday();
+  assert.equal(a.piles.backlog, undefined);
+  a.stop();
+  f.now.setDate(f.now.getDate() + 1);
+  const b = await f.start();
+  assert.ok(b.piles.backlog);
+  assert.equal(f.sent.length, 12);
+  await b.piles.continueToday();
+  assert.equal(f.sent.length, 15);
+  assert.match(f.sent[12]!, /Source11.md/u);
+  assert.match(f.sent[13]!, /Source12.md/u);
+  assert.match(f.sent[14]!, /Source8.md/u);
+  assert.doesNotMatch(f.sent[14]!, /Source7.md|Idea.md/u);
+});
+
+test('a stale task approval pauses only knowledge work and removing it unblocks the waiting queue', async () => {
+  const f = await fixture();
+  f.port.waiting = () => Array(13).fill({ id: 'one', count: 1, created: f.now.getTime() - 4 * 86400000 });
+  const a = await f.start();
+  assert.deepEqual(a.piles.backlog, { count: 1, oldest: 'one' });
+  assert.equal(f.sent.length, 0);
+  f.port.waiting = () => [];
+  await a.piles.tick();
+  assert.equal(f.sent.length, 2);
+});
+
+test('focus and foreground work defer admission, pausing via the status control preserves progress across restart', async () => {
+  const f = await fixture();
+  let quiet = true;
+  let busy = true;
+  f.host.automatic!.quiet = () => quiet;
+  f.port.busy = () => busy;
+  const a = await f.start();
+  quiet = false;
+  await a.piles.tick();
+  assert.equal(f.sent.length, 0);
+  busy = false;
+  await a.piles.tick();
+  const pile = a.piles.screens[0]!.pile;
+  await pile.decide(pile.current!, false);
+  a.briefs.setActive(false);
+  await f.drain();
+  assert.equal(pile.available, false);
+  a.stop();
+  const b = await f.start();
+  b.briefs.setActive(true);
+  await f.drain();
+  assert.equal(b.piles.screens[0]?.pile.position, 2);
+  assert.equal(f.sent.length, 2);
+});
+
+test('pause cancels a pending provider, ignores its late reply and never auto-applies it', async () => {
+  const f = await fixture();
+  const window = createBot(f.host)!;
+  const request = f.host.request!;
+  f.host.request = async (...args) => {
+    const reply = await request(...args);
+    window.briefs.setActive(false);
+    assert.equal(args[1].signal.aborted, true);
+    return reply;
+  };
+  window.start();
+  await f.drain();
+  assert.equal(f.sent.length, 1);
+  assert.equal(window.piles.screens.length, 0);
+  assert.equal(await f.engineHost.read('Cards/Alpha.md'), null);
+  assert.equal((await budget(f.host, f.host.today())).knowledge, 1);
+});
+
+test('an approval already recorded by this device survives competing undo and a second engine load', async () => {
+  const f = await fixture();
+  const first = await f.start();
+  const pile = first.piles.screens[0]!.pile;
+  await pile.decide(pile.current!, true);
+  while (pile.current) await pile.decide(pile.current, false);
+  first.stop();
+  const engine = f.restart();
+  assert.equal(engine.changeSets().length, 1);
+  const [a, b] = await Promise.all([f.start(), f.start()]);
+  await Promise.all([a, b].map(view => view.piles.screens[0]!.pile.undo()));
+  assert.equal(f.undone.length, 1);
+  assert.equal(f.restart().changeSets()[0]?.record.state, 'undone');
+  assert.equal((await f.start()).piles.screens[0]?.pile.receipts[0]?.state, 'undone');
 });

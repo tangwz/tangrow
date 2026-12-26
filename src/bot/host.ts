@@ -81,6 +81,9 @@ export interface ViewHost {
 }
 
 export interface PilePort {
+  /** Pending approval identities only. Step 9 supplies other deduplicated work. */
+  waiting?(): import('./pile-queue').Waiting[];
+  busy?(): boolean;
   exclusions(): ContextExclusions;
   prepare: typeof import('../engine/background-organize').prepareBackgroundProposal;
   apply(input: import('../engine/pile-approval').PileApproval): Promise<NonNullable<import('./pile').DecisionResult>>;

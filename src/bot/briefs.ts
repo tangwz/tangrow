@@ -46,7 +46,9 @@ export class Briefs extends EventTarget {
   configure(patch: Partial<Schedule>) {
     const auth = load(this.host);
     if (this.stopped || !auth || auth === 'removing') return;
+    const active = this.active;
     const next = changeSchedule(this.host, patch);
+    if (active !== next.active) this.dispatchEvent(new Event('active-change'));
     if (!next.active) this.request?.abort();
     this.restart();
     this.changed();
