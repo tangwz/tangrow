@@ -384,7 +384,7 @@ export class QuestionView {
       const turn = await this.q.send(plan, decision);
       if (turn.outcome?.blocks.length && this.conversation) {
         this.conversation.sent(turn.question);
-        this.conversation.draft = '';
+        if (this.conversation.draft.trim() === turn.question) this.conversation.draft = '';
       }
     } catch { if (!this.disposed) { this.refresh(); this.error(); } }
     finally { this.waiting = false; this.sync(); }

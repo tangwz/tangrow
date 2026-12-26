@@ -89,7 +89,6 @@ export interface ConversationActions {
   lookup?(parent: HTMLElement, open: () => {
     id: string; title: string; selected: string[]; draft: string; anchor?: string; sent(question: string): void;
   }): void;
-  forget?(id: string): Promise<void>;
 }
 
 /**
@@ -309,7 +308,7 @@ export class AiPanel {
 
   /** Says it is deleted only once the record is gone from this device; otherwise it stays, to try again. */
   private async deleteSession(session: ChatSession): Promise<void> {
-    try { await this.sessions.remove(session); await this.extras?.forget?.(session.id); }
+    try { await this.sessions.remove(session); }
     catch (error) { new Notice(describeError(this.host.settings.language, error)); return; }
     this.drafts.delete(session.id);
     this.openEvidence.delete(session.id);
@@ -492,7 +491,6 @@ export class AiPanel {
       this.confirmingClear = false;
       const removed = this.sessions.list().map((session) => session.id);
       await this.sessions.clear();
-      for (const id of removed) await this.extras?.forget?.(id);
       // Conversations not yet stored stay, with their unsent text.
       for (const id of removed) { this.drafts.delete(id); this.openEvidence.delete(id); this.pickedBy.delete(id); this.dismissedBy.delete(id); this.heldBy.delete(id); }
       new Notice(this.t('All conversations deleted.'));
@@ -1146,13 +1144,9 @@ export class AiPanel {
           selected: conversation.sources.map(source => source.path), anchor: conversation.anchor?.path,
           sent: question => {
             if (this.sessions.get(conversation.id) !== conversation) return;
-            if (draft.trim() === question && this.drafts.get(conversation.id) === draft) this.drafts.delete(conversation.id);
-            if (!conversation.stored) {
-              conversation.title ??= this.sessionTitle(conversation);
-              conversation.stored = true;
-            }
-            this.sessions.touch(conversation);
-            this.sessions.changed(conversation);
+            if (draft.trim() !== question || this.drafts.get(conversation.id) !== draft) return;
+            this.drafts.delete(conversation.id);
+            if (this.sessionId === conversation.id && this.composer?.input.value === draft) this.composer.input.value = '';
           }
         };
       });

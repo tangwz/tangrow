@@ -49,7 +49,6 @@ export class BotPanel {
           this.show('lookup');
         });
       },
-      forget: id => bot.questions.forget(id),
       warning: () => this.t('AI can make mistakes. Review changes before writing.')
     });
   }

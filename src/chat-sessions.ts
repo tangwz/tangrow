@@ -133,6 +133,7 @@ export function fromRecord(record: ChatRecord): ChatSession {
 }
 
 export interface ChatSessionsDeps {
+  forget?(id: string): Promise<void> | undefined;
   /** Opens the store; null or an error leaves conversations in memory only, with a notice in the panel. */
   store(): ChatStore | null;
   askChat(request: ChatTurnRequest): Promise<ChatTurnOutcome>;
@@ -657,7 +658,11 @@ export class ChatSessions {
     if (this.running?.session === session) this.stopRun(this.running.run);
     this.sessions.delete(session.id);
     this.notify();
-    if (!session.stored || await this.enqueue((store) => store.delete(session.id), 'save', true)) { this.saved(session.id, true); return; }
+    if (!session.stored || await this.enqueue((store) => store.delete(session.id), 'save', true)) {
+      this.saved(session.id, true);
+      await this.deps.forget?.(session.id);
+      return;
+    }
     if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
     this.notify();
     throw new Error('The conversation could not be deleted on this device. Try again.');
@@ -672,7 +677,11 @@ export class ChatSessions {
     const removed = [...this.sessions.values()].filter((session) => session.stored);
     for (const session of removed) this.sessions.delete(session.id);
     this.notify();
-    if (await this.enqueue((store) => store.clear(), 'save', true)) { for (const session of removed) this.saved(session.id, true); return; }
+    if (await this.enqueue((store) => store.clear(), 'save', true)) {
+      for (const session of removed) this.saved(session.id, true);
+      if (this.deps.forget) await Promise.all(removed.map(session => this.deps.forget!(session.id)));
+      return;
+    }
     for (const session of removed) if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
     this.notify();
     throw new Error('The conversations could not be deleted on this device. Try again.');

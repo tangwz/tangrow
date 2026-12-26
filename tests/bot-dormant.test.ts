@@ -22,7 +22,8 @@ interface Owner extends obsidian.Plugin {
   settings: { aiEnabled: boolean };
 }
 
-async function boot(options: BuildOptions, inspect?: (plugin: Owner, app: obsidian.MockApp) => Promise<void>) {
+async function boot(options: BuildOptions, inspect?: (plugin: Owner, app: obsidian.MockApp) => Promise<void>,
+  device?: { db: IDBFactory; storage: Map<string, unknown> }) {
   const { outputFiles } = await build({ ...options, write: false });
   const effects: string[] = [];
   const reads: string[] = [];
@@ -33,9 +34,10 @@ async function boot(options: BuildOptions, inspect?: (plugin: Owner, app: obsidi
   const timer = () => effects.push('timer');
   const database = { open: (name: string) => { effects.push('db:' + name); throw new Error('no database'); } };
   const win = { setTimeout: timer, setInterval: timer, clearInterval() {}, clearTimeout() {}, indexedDB: database, fetch: request };
-  new Function('module', 'exports', 'require', 'window', 'indexedDB', 'setTimeout', 'setInterval', 'fetch', outputFiles[0]!.text)(
-    module, module.exports, (id: string) => id === 'obsidian' ? api : require(id), win, database, timer, timer, request);
-  const storage = new Map<string, unknown>();
+  const globals = device ? Object.create(globalThis, { indexedDB: { value: device.db }, crypto: { value: globalThis.crypto } }) : globalThis;
+  new Function('module', 'exports', 'require', 'window', 'indexedDB', 'setTimeout', 'setInterval', 'fetch', 'globalThis', outputFiles[0]!.text)(
+    module, module.exports, (id: string) => id === 'obsidian' ? api : require(id), win, device?.db ?? database, timer, timer, request, globals);
+  const storage = device?.storage ?? new Map<string, unknown>();
   const app = Object.assign(obsidian.createMockApp(), {
     loadLocalStorage(key: string) { reads.push(key); return storage.get(key) ?? null; },
     saveLocalStorage(key: string, value: unknown) { effects.push('save'); storage.set(key, structuredClone(value)); }
@@ -163,6 +165,128 @@ test('Bot keeps preedit text local across blur and remount, then accepts an untr
     assert.equal(thread.draft, '草稿你');
     assert.deepEqual(thread.selected, ['Work/A.md']);
     assert.deepEqual(thread.turns, []);
+  });
+});
+
+const meeting = 'Inbox/Meeting.md';
+
+function withLookups() {
+  const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+  return (inspect: (plugin: Owner, host: BotHost) => Promise<void>) => boot(builds.ownerBuildOptions!, async (plugin, app) => {
+    const { bot, chatSessions } = plugin;
+    await chatSessions.load();
+    app.vault.seedFile(meeting, 'private meeting text');
+    Object.assign(app.workspace, { layoutReady: true });
+    Object.assign(app.metadataCache, { inProgressTaskCount: 0 });
+    const host = (bot.questions as unknown as { host: BotHost }).host;
+    host.connections = () => [{ id: 'codex', label: 'Fixture', model: 'fixture', recipient: 'local', isDefault: true }];
+    host.read = async path => path === meeting ? { body: 'private meeting text', fields: null } : null;
+    if (!bot.established) assert.ok(await bot.confirm(await bot.review(), { connection: 'codex', folders: [], memory: false, log: false }));
+    await inspect(plugin, host);
+    await Promise.all([chatSessions.flush(), bot.questions.flush()]);
+  }, device);
+}
+
+test('the first dispatched lookup has a recoverable parent before any answer, including stop and failure', async () => {
+  const run = withLookups();
+  const ids: string[] = [];
+  let requests = 0;
+  await run(async ({ bot, chatSessions }, host) => {
+    const q = bot.questions;
+    for (const mode of ['stop', 'error', 'crash']) {
+      const session = chatSessions.create();
+      ids.push(session.id);
+      const ask = { thread: 'chat/' + session.id, selected: [meeting], goal: 'First lookup ' + mode };
+      const preview = await q.prepare(ask);
+      assert.equal(session.stored, false);
+      let started!: () => void;
+      const waiting = new Promise<void>(resolve => { started = resolve; });
+      host.request = async (_, _request, dispatch) => {
+        await dispatch();
+        requests++;
+        started();
+        if (mode === 'stop') q.stop();
+        if (mode === 'crash') await new Promise(() => {});
+        throw Error();
+      };
+      const pending = q.send(preview);
+      if (mode === 'crash') await Promise.race([waiting, pending]);
+      else await pending;
+      assert.ok(chatSessions.list().includes(session), mode);
+      assert.equal(session.stored, true);
+      assert.deepEqual(session.history(), []);
+      assert.deepEqual(session.sources, []);
+    }
+  });
+  await run(async ({ bot, chatSessions }) => {
+    for (const [index, id] of ids.entries()) {
+      const parent = chatSessions.get(id)!;
+      assert.ok(chatSessions.list().includes(parent));
+      assert.deepEqual(parent.history(), []);
+      assert.deepEqual(parent.sentPaths(), []);
+      assert.deepEqual(parent.sources, []);
+      const thread = await bot.questions.load('chat/' + id);
+      assert.equal(thread.turns[0]!.outcome?.state, index === 1 ? 'error' : 'stopped');
+      assert.equal(thread.turns[0]!.outcome?.steps[0]!.sent[0]!.path, meeting);
+      assert.equal(thread.draft, thread.turns[0]!.question);
+      assert.deepEqual(thread.selected, [meeting]);
+    }
+    await chatSessions.remove(chatSessions.get(ids[0]!)!);
+    assert.deepEqual((await bot.questions.load('chat/' + ids[0])).turns, []);
+    await chatSessions.clear();
+  });
+  await run(async ({ bot, chatSessions }) => {
+    assert.deepEqual(chatSessions.list(), []);
+    for (const id of ids) {
+      const thread = await bot.questions.load('chat/' + id);
+      assert.deepEqual([thread.turns, thread.draft, thread.selected], [[], '', []]);
+    }
+  });
+  assert.equal(requests, 3);
+});
+
+test('deletion invalidates a prepared lookup and clearing during a request cannot restore its thread', async () => {
+  const run = withLookups();
+  const keys: string[] = [];
+  await run(async ({ bot, chatSessions }, host) => {
+    const q = bot.questions;
+    let count = 0;
+    for (const dispatchFirst of [false, true]) {
+      const session = chatSessions.create();
+      session.stored = true;
+      chatSessions.changed(session);
+      const thread = 'chat/' + session.id;
+      keys.push(thread);
+      await q.load(thread);
+      q.draft(thread, 'do not restore', [meeting]);
+      const plan = await q.prepare({ thread, goal: 'do not restore', selected: [meeting] });
+      let sent!: () => void;
+      const waiting = new Promise<void>(resolve => { sent = resolve; });
+      let release!: () => void;
+      const late = new Promise<void>(resolve => { release = resolve; });
+      host.request = async (_, _req, dispatch) => {
+        await dispatch();
+        count++;
+        sent();
+        if (dispatchFirst) await late;
+        throw Error();
+      };
+      if (!dispatchFirst) {
+        await chatSessions.remove(session);
+        await assert.rejects(q.send(plan));
+      } else {
+        const pending = q.send(plan);
+        await Promise.race([waiting, pending]);
+        await chatSessions.clear();
+        release();
+        await pending;
+      }
+    }
+    assert.equal(count, 1);
+  });
+  await run(async ({ bot, chatSessions }) => {
+    assert.deepEqual(chatSessions.list(), []);
+    for (const key of keys) assert.deepEqual((await bot.questions.load(key)).turns, []);
   });
 });
 

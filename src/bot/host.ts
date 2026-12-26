@@ -51,6 +51,10 @@ export interface ViewHost {
 
 export interface BotHost {
   ui?: ViewHost;
+  chats?: {
+    has(id: string): boolean;
+    dispatched(id: string, question: string): void;
+  };
   request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>): Promise<GenerateResult>;
   loadLocal(key: string): unknown;
   saveLocal(key: string, value: unknown): void;

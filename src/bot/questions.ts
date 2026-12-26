@@ -56,6 +56,7 @@ export class Questions {
   async forget(id: string) {
     if (!this.grants()) return;
     const key = 'chat/' + id;
+    if (this.prepared?.plan.thread === key) this.prepared = undefined;
     if (this.active?.key === key) this.stop();
     await this.threads.forget(key);
   }
@@ -145,7 +146,9 @@ export class Questions {
   async send(plan: Plan, decision?: Decision) {
     const prepared = this.prepared;
     this.prepared = undefined;
-    if (!prepared || prepared.plan !== plan || prepared.snapshot !== JSON.stringify(plan) || this.active) throw new AccessChanged();
+    const chat = plan.thread.startsWith('chat/') ? plan.thread.slice(5) : undefined;
+    const present = () => chat === undefined || !this.host.chats || this.host.chats.has(chat);
+    if (!prepared || prepared.plan !== plan || prepared.snapshot !== JSON.stringify(plan) || this.active || !present()) throw new AccessChanged();
     const thread = await this.load(plan.thread);
     let grants = prepared.authorization;
     const connection = this.connection(grants);
@@ -154,7 +157,7 @@ export class Questions {
       const content = await this.selection(plan, grants);
       if (JSON.stringify(content) !== JSON.stringify(prepared.content)) throw new AccessChanged();
     }
-    if (this.active || !this.current(grants) || prepared.snapshot !== JSON.stringify(plan)) throw new AccessChanged();
+    if (this.active || !present() || !this.current(grants) || prepared.snapshot !== JSON.stringify(plan)) throw new AccessChanged();
     const turn: Turn = { question: plan.goal, at: Date.now(), selected: [...plan.selected], connection: plan.connection };
     if (plan.kind === 'folders') {
       if (!decision?.folders.length) throw new AccessChanged();
@@ -181,7 +184,7 @@ export class Questions {
     const outcome = await runLoop({
       vault: this.host, confirmed: prepared.content, cache: this.cache, today: this.host.today(), goal: plan.goal, signal, locale: this.host.ui?.language() ?? 'zh-CN',
       scope: () => this.active === active && this.grants() === grants && this.connection(grants) ? scope : null,
-      authorized: () => this.current(grants) && this.host.index().ready,
+      authorized: () => present() && this.current(grants) && this.host.index().ready,
       request: (req, dispatch) => {
         if (!this.current(grants)) throw new AccessChanged();
         return this.host.request!(connection, req, dispatch);
@@ -190,6 +193,7 @@ export class Questions {
         if (this.active !== active) return;
         turn.progress = progress;
         turn.history = history;
+        if (chat !== undefined && progress.step === 1) this.host.chats?.dispatched(chat, turn.question);
         this.threads.save(plan.thread);
         this.notify();
       }
