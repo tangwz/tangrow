@@ -170,10 +170,11 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
     const messages: EngineMessage[] = [{ role: 'user', content: 'Today is ' + input.today + '.\nUser request:\n'
       + input.goal + '\n' + dataMessage(pending, input.locale) }];
     const limit = input.preparation ? 6 : MAX_STEPS;
-    const system = systemPrompt(input.locale, limit);
+    const system = systemPrompt(input.locale, limit) + (access.scope.historyFolder
+      ? '\nOnly permitted Bot memory and logs are in scope. Memory, if available, is provided above. Search logs by date (YYYY-MM-DD) or keyword, then read matching entries. Do not list tasks or projects.' : '');
     for (let step = 1; step <= limit; step++) {
       const suspicious = pending.some(r => r.suspicious);
-      if (suspicious && input.background) { outcome.state = 'suspicious'; break; }
+      if (suspicious && (input.background || access.scope.historyFolder)) { outcome.state = 'suspicious'; break; }
       await access.verify();
       const last = step === limit;
       const record: StepRecord = { step, sent: [], calls: [], suspicious };
