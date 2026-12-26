@@ -349,6 +349,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
   });
   /** Organizing engine host over the vault and open editors; also answers validation lookups. */
+  declare memoryEdited?: (path: string) => void;
   readonly engineHost = new ObsidianEngineHost(this.app, (record) => {
     ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applied' || record.state === 'undone')) {
       // Do not wait on the split lock while holding the engine queue.
@@ -513,11 +514,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       // Keep only a vault-local generation, never the edit or note path.
       const memoryGeneration = 'tangrow-bot-memory-generation-v1';
       let generationFailed = false;
-      this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
-        if (!this.bot?.established || info?.file?.path !== this.bot.memory.path()) return;
+      this.memoryEdited = path => {
+        if (!this.bot?.established || path !== this.bot.memory.path()) return;
         try { this.app.saveLocalStorage(memoryGeneration, crypto.randomUUID()); }
         catch { generationFailed = true; }
-      }));
+      };
       const botIndexReady = () => {
         const cache = this.app.metadataCache as typeof this.app.metadataCache & { resolved?: boolean; inProgressTaskCount?: number };
         if (!this.app.workspace.layoutReady || cache.resolved === false) return false;
@@ -867,7 +868,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       refresh();
     }));
     this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
-      ownerBot: this.bot?.questions.invalidate(info?.file?.path);
+      ownerBot: {
+        if (info?.file) this.memoryEdited?.(info.file.path);
+        this.bot?.questions.invalidate(info?.file?.path);
+      }
       this.lastEditorChange = Date.now(); this.recordEditingActivity(info);
     }));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu: Menu, editor, info) => {
