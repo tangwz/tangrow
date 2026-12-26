@@ -498,11 +498,16 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     } else if (change.kind === 'update-bot-memory') {
       ownerBot: {
         const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false);
-        if (resuming && item.before === revisionOf(host, current)) { await finish(); continue; }
+        const from = revisionOf(host, current)!;
+        if (resuming) {
+          if ((item.undoMemory?.to ?? item.before) === from) { await finish(); continue; }
+          if (item.undoMemory?.from !== from) { await skip(); continue; }
+        }
         // Edited lines can collide with a surviving duplicate. Only new, unique entries have a stable row anchor.
         const next = allowed() && (change.original === null || item.after === revisionOf(host, current))
           ? memoryContent(current, change, true) : null;
         if (next === null) { await skip(); continue; }
+        item.undoMemory = { from, to: revisionOf(host, next)! };
         run = async () => {
           if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
           return next;

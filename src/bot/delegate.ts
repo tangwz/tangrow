@@ -1,3 +1,4 @@
+import type { JournalCapture } from './journal-log';
 import { appendPatch, tagged, type AssignmentAction, type AssignmentPatch, type Collect, type Destination, type Row } from '../engine/assignment';
 import { exclusionReason } from '../engine/context';
 import { normalizeTag } from '../task-edit';
@@ -27,7 +28,7 @@ export class Delegate extends EventTarget {
   private loading?: Promise<void>;
   constructor(private host: BotHost, private grants: () => Authorization | null,
     private extend: (connection: Connection, folders: string[]) => Authorization,
-    private capture: () => import('../engine/journal').JournalDelivery | undefined) { super(); }
+    private capture: () => JournalCapture) { super(); }
 
   get enabled() { return !!this.host.assignment; }
   get tag() {
@@ -57,18 +58,42 @@ export class Delegate extends EventTarget {
   restore() {
     if (!this.host.assignment || !this.grants()) return Promise.resolve();
     const epoch = this.epoch;
-    return this.loading ??= drafts(this.host).then(({ items, version }) => {
-      if (epoch === this.epoch) { this.version = version; this.items = items; this.changed(); }
+    return this.loading ??= drafts(this.host).then(async ({ items, version }) => {
+      if (epoch !== this.epoch) return;
+      this.version = version;
+      const pending = items.filter(d => d.starting || d.collecting);
+      if (pending.length) {
+        const { port, grants, destination } = this.context();
+        const valid = () => epoch === this.epoch && this.context().grants === grants;
+        for (const draft of pending) {
+          // No task, note or model operation is replayed. A completed write
+          // must match the approved task row and, for collection, the file.
+          const { patch, collecting } = draft;
+          try {
+            await port.apply(collecting ? { kind: 'check-collection', patch, output: collecting }
+              : { kind: 'verify', patch }, { ...destination, tag: patch.tag }, valid);
+            if (!valid()) return;
+            if (collecting) {
+              draft.state = 'filed';
+              draft.filed = collecting.path;
+              delete draft.collecting;
+            }
+            draft.starting = false;
+          } catch { /* Preserve an uncertain attempt for explicit review. */ }
+        }
+      }
+      if (epoch === this.epoch) { this.items = items; this.changed(); }
     }).catch(e => { this.loading = undefined; throw e; });
   }
-  private async save(items: Draft[]) {
+  private async save(items: Draft[], log?: JournalCapture, event?: 'returned' | 'collected' | 'assignmentUndo') {
     const epoch = this.epoch;
     const valid = () => epoch === this.epoch && !!this.grants();
-    try { this.version = await persist(this.host, this.version, items, valid); }
+    try { this.version = await persist(this.host, this.version, items, valid, event && log ? store => log.stage(store, event) : undefined); }
     catch (error) { this.loading = undefined; throw error; }
     if (!valid()) fail();
     this.items = items;
     this.changed();
+    if (event) await log?.flush().catch(() => {});
   }
   private async exclusive<T>(job: (signal: AbortSignal) => Promise<T>) {
     if (this.pending) fail();
@@ -165,11 +190,16 @@ export class Delegate extends EventTarget {
       } else await port.apply({ kind: 'verify', patch: { ...patch, append: undefined, original: before, after: before } }, target, fresh);
       if (!fresh()) fail();
       const lookup = mode === 'lookup';
-      const active = this.list.find(d => d.patch.path === patch.path && d.patch.line === patch.line && d.patch.after === patch.after && d.state !== 'filed');
-      if (!lookup && active && !active.starting && !resume) return { draft: active };
+      const active = this.list.find(d => d.patch.path === patch.path && (d.patch.line === patch.line
+        || (patch.append && d.patch.append && d.state === 'decision' && d.goal === goal))
+        && d.patch.after === patch.after && d.state !== 'filed');
+      if (!lookup && active && !active.starting && !resume) {
+        await port.apply({ kind: 'verify', patch: active.patch }, { ...destination, tag: active.patch.tag }, fresh);
+        return { draft: active };
+      }
       const item: Draft = { id: resume?.id ?? crypto.randomUUID(), at: resume?.at ?? Date.now(), patch,
         state: 'working', starting: !resume, goal, outcome: previous, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + goal, ...(resume?.changes ?? [])] };
-      const update = () => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))]);
+      const update = (event?: 'returned') => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))], log, event);
       if (!lookup) {
         const prior = this.items;
         await update();
@@ -239,8 +269,7 @@ export class Delegate extends EventTarget {
         item.revisions = Object.fromEntries([...outcome.read, ...outcome.listed].map(part => [part.path, host.note(part.path)?.revision]));
       }
       item.state = outcome.state === 'done' && !outcome.missing && outcome.blocks.length ? 'returned' : 'decision';
-      await update();
-      if (item.state === 'returned') await log?.('returned').catch(() => {});
+      await update(item.state === 'returned' ? 'returned' : undefined);
       return { draft: item };
     });
     return { ...structuredClone({ patch, connection, folders, allowed, priorText, priorPaths }), decide };
@@ -256,7 +285,7 @@ export class Delegate extends EventTarget {
       if (!this.list.includes(item) || item.state !== 'decision' || !item.outcome?.blocks.length) fail();
       const { destination, port, grants } = this.context();
       await port.apply({ kind: 'verify', patch: item.patch }, { ...destination, tag: item.patch.tag }, () => this.context().grants === grants);
-      await this.save([{ ...item, state: 'returned' }, ...this.items.filter(d => d !== item)]);
+      await this.save([{ ...item, state: 'returned' }, ...this.items.filter(d => d !== item)], this.capture(), 'returned');
     });
   }
   async undo(item: Draft) {
@@ -266,8 +295,7 @@ export class Delegate extends EventTarget {
       if (item.starting || !this.list.includes(item) || item.state === 'filed' || Date.now() - item.at > 7 * 86400000) fail();
       await this.save(this.items);
       await port.apply({ kind: 'undo', patch: item.patch }, { ...destination, tag: item.patch.tag }, () => this.context().grants === grants && this.tag === destination.tag);
-      await this.save(this.items.filter(d => d !== item));
-      await log?.('assignmentUndo').catch(() => {});
+      await this.save(this.items.filter(d => d !== item), log, 'assignmentUndo');
     });
   }
   collection(item: Draft) {
@@ -296,10 +324,10 @@ export class Delegate extends EventTarget {
       if (!valid()) fail();
       const log = this.capture();
       const exact = { ...approved, link: output.link === true, remove: !item.patch.unchanged && output.remove === true, done: output.done === true };
+      item.collecting = exact;
       await this.save(this.items);
       await port.apply({ kind: 'collect', patch: item.patch, output: exact }, { ...destination, tag: item.patch.tag }, valid);
-      await this.save([{ ...item, state: 'filed', filed: path }, ...this.items.filter(d => d !== item)]);
-      await log?.('collected').catch(() => {});
+      await this.save([{ ...item, state: 'filed', filed: path, collecting: undefined }, ...this.items.filter(d => d !== item)], log, 'collected');
     }) };
   }
 }

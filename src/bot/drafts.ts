@@ -9,6 +9,7 @@ export interface Draft {
   goal: string;
   patch: AssignmentPatch;
   starting?: boolean;
+  collecting?: import('../engine/assignment').Collect;
   state: 'decision' | 'working' | 'returned' | 'filed';
   outcome?: LoopOutcome;
   filed?: string;
@@ -32,7 +33,7 @@ export async function drafts(host: BotHost) {
   for (const item of result.items) if (item.state === 'working') item.state = 'decision';
   return result;
 }
-export async function persist(host: BotHost, version: string, items: Draft[], valid: () => boolean) {
+export async function persist(host: BotHost, version: string, items: Draft[], valid: () => boolean, stage?: (store: IDBObjectStore) => void) {
   const next = crypto.randomUUID();
   let saved = false;
   await withStore(host, 'readwrite', store => {
@@ -40,7 +41,8 @@ export async function persist(host: BotHost, version: string, items: Draft[], va
     read.onsuccess = () => {
       if (valid() && snapshot(read.result).version === version) {
         store.put({ version: next, items }, key);
-        saved = true;
+        try { stage?.(store); saved = true; }
+        catch { store.transaction.abort(); }
       }
     };
   }, 'strict');

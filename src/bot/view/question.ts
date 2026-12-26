@@ -38,7 +38,7 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string) => void) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -381,8 +381,7 @@ export class QuestionView {
     const draft = this.thread.draft;
     const assign = /^(?:\/(?:交办|delegate)\s+|交给\s*Bot[：:,，\s]*|请帮我准备)(.+)$/iu.exec(draft.trim());
     if (assign && this.delegate && !this.conversation && !this.thread.selected.length) {
-      this.q.draft(this.key, '', []);
-      this.delegate(assign[1]!.trim());
+      this.delegate(assign[1]!.trim(), draft);
       return;
     }
     const local = /^\/(?:记住|remember)(?:\s+|$)/iu.exec(draft.trim());

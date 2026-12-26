@@ -7,7 +7,7 @@ import type { Translate } from './labels';
 import type { ViewHost } from '../host';
 
 export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Translate,
-  seed = '', selected?: Row, showResults = false, kind?: 'relay' | 'proactive') {
+  seed = '', selected?: Row, showResults = false, kind?: 'relay' | 'proactive', draft?: string) {
   parent.addClass('tangrow-bot-assignments');
   const service = bot.delegate;
   let revision = 0;
@@ -92,6 +92,13 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         button(parent, t('Stop'), () => { service.cancel(); list(); });
         try {
           const result = await plan.decide(lookup ? 'lookup' : always ? 'always' : 'once', [...extra], includeDraft);
+          if (draft && (result.draft || result.answer?.blocks.length) && bot.established) {
+            const original = draft;
+            draft = undefined;
+            void bot.questions.load('main').then(thread => {
+              if (bot.established && thread.draft === original) bot.questions.draft('main', '', []);
+            }).catch(() => {});
+          }
           if (waiting !== revision) return;
           if (result.draft) detail(result.draft);
           else if (result.answer) { reset(); show(result.answer); button(parent, t('Assignments'), list); }

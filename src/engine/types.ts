@@ -156,6 +156,8 @@ export interface ItemState {
   /** Applied wiki content digest, retained in place of the new text after a completed write. */
   managedRevision?: string;
   undo?: UndoStatus;
+  /** Actual memory revisions bracketing undo, including any intervening user edits. */
+  undoMemory?: { from: string; to: string };
 }
 
 export type ChangeSetState = 'applying' | 'applied' | 'undoing' | 'undone';

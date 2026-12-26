@@ -17,7 +17,7 @@ export interface Collect {
 }
 export type AssignmentAction =
   | { kind: 'start' | 'undo' | 'verify'; patch: AssignmentPatch; snapshot?: string | null }
-  | { kind: 'collect'; patch: AssignmentPatch; output: Collect };
+  | { kind: 'collect' | 'check-collection'; patch: AssignmentPatch; output: Collect };
 export interface Destination { overview: string; inbox: string; tag: string }
 
 function safe(path: string) {
@@ -49,11 +49,11 @@ export function appendPatch(path: string, content: string | null, goal: string, 
     append: { separator, ending, length: content?.length ?? -1 } };
 }
 
-function visibleTask(host: EngineHost, text: string, line: number) {
+function visibleTask(host: EngineHost, text: string, line: number, done = false) {
   const { body } = host.split(text);
   if (!text.endsWith(body)) return false;
   const offset = text.slice(0, text.length - body.length).split('\n').length - 1;
-  return taskLines(body).some(task => task.line + offset === line + 1 && openTask(task));
+  return taskLines(body).some(task => task.line + offset === line + 1 && (done ? task.status === 'x' : openTask(task)));
 }
 
 // Only a short-lived controller approval can reach this path. Never replay a
@@ -79,7 +79,9 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
   }
   const rows = current?.split('\n');
   const row = rows?.[line];
-  if (current == null || !visibleTask(host, current, line) || !rows || row === undefined || row.replace(/\r$/u, '') !== (kind === 'start' ? original : after)) throw new WriteConflict();
+  const expected = action.kind === 'check-collection' ? collected(patch, action.output) : kind === 'start' ? original : after;
+  if (current == null || !visibleTask(host, current, line, action.kind === 'check-collection' && action.output.done)
+    || !rows || row === undefined || row.replace(/\r$/u, '') !== expected) throw new WriteConflict();
   if (kind === 'verify') return;
   if (kind === 'undo' && append) {
     const suffix = append.separator + after + append.ending;
@@ -88,7 +90,7 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     return;
   }
   let replacement = kind === 'undo' ? original : after;
-  if (action.kind === 'collect') {
+  if (action.kind === 'collect' || action.kind === 'check-collection') {
     const out = action.output;
     if (!safe(out.path) || !out.path.startsWith(dest.inbox + '/')
       || !/^Bot-[a-f0-9-]{36}\.md$/u.test(out.path.slice(dest.inbox.length + 1))
@@ -100,6 +102,10 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     const canCreate = () => allowed() && !!host.allowTaskEdit?.(out.path, content);
     const existing = await host.read(out.path);
     if (!canCreate()) throw new WriteConflict();
+    if (action.kind === 'check-collection') {
+      if (existing !== content) throw new WriteConflict();
+      return;
+    }
     if (existing === null) await host.create(out.path, content, canCreate);
     else if (existing !== content) throw new WriteConflict();
     await settle?.();

@@ -22,7 +22,7 @@ export class Briefs extends EventTarget {
   private autoDispatched = false;
 
   constructor(private host: BotHost, private consent: () => string | undefined,
-    private capture?: () => ((event: 'brief') => Promise<void>) | undefined) { super(); }
+    private capture?: () => import('./journal-log').JournalCapture) { super(); }
 
   get approved() {
     if (this.stopped || !this.consent()) return false;
@@ -150,6 +150,7 @@ export class Briefs extends EventTarget {
         await withStore(this.host, 'readwrite', store => {
           if (valid() && !this.host.automatic?.quiet()) {
             store.put(result, key);
+            log?.stage(store, 'brief');
             stored = true;
           }
         }, 'strict');
@@ -158,7 +159,7 @@ export class Briefs extends EventTarget {
       if (!valid() || !briefPage(result, this.host)) return;
       this.current = result;
       this.loaded = day;
-      if (result) await log?.('brief').catch(() => {});
+      if (result) await log?.flush().catch(() => {});
     } finally {
       this.polling = false;
       if (this.autoDispatched && driver === this.driver) {
@@ -229,13 +230,16 @@ export class Briefs extends EventTarget {
       if (result) result.preparedAt = this.host.automatic?.now().getTime() ?? Date.now();
       await withStore(this.host, 'readwrite', store => {
         if (!valid()) return;
-        if (result) store.put(result, key);
+        if (result) {
+          store.put(result, key);
+          log?.stage(store, 'brief');
+        }
         else store.delete(key);
       }, 'strict');
       if (!valid()) return;
       this.current = result;
       this.loaded = day;
-      if (result) await log?.('brief').catch(() => {});
+      if (result) await log?.flush().catch(() => {});
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {

@@ -269,3 +269,96 @@ test('unsaved editor changes during an assignment invalidate delivery without a 
   assert.equal(draft?.state, 'decision');
   assert.equal(draft?.outcome?.blocks.length, 0);
 });
+
+test('post-write interruption reconciles both starts with no repeat write and the original undo receipt', async () => {
+  for (const append of [true, false]) {
+    const { files, delegate, row, host, state } = await fixture();
+    const initial = [...files];
+    const apply = host.assignment!.apply;
+    const db = host.databases;
+    host.assignment!.apply = async (a, d, check) => {
+      await apply(a, d, check);
+      if (a.kind === 'start') host.databases = () => undefined;
+    };
+    const card = await delegate.preview('outline', append ? undefined : row);
+    await assert.rejects(card.decide('once', ['Work']));
+    host.databases = db;
+    host.assignment!.apply = apply;
+    const fresh = createBot(host)!.delegate;
+    await fresh.restore();
+    assert.equal(state.calls, 0);
+    assert.equal(fresh.list.length, 1);
+    assert.ok(!fresh.list[0]!.starting);
+    assert.equal(fresh.list[0]!.state, 'decision');
+    const after = [...files];
+    const retry = await fresh.preview('outline', append ? undefined : fresh.candidates('')[0]);
+    await retry.decide('once', ['Work']);
+    assert.deepEqual([...files], after);
+    await fresh.undo(fresh.list[0]!);
+    assert.deepEqual([...files], initial);
+  }
+});
+
+test('restore recognizes the exact approved collection including optional completion without any further write', async () => {
+  for (const done of [true, false]) {
+    const { files, delegate, row, host } = await fixture();
+    const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+    const card = delegate.collection(draft!);
+    card.output.done = done;
+    const apply = host.assignment!.apply;
+    const db = host.databases;
+    host.assignment!.apply = async (a, d, check) => {
+      await apply(a, d, check);
+      if (a.kind === 'collect') host.databases = () => undefined;
+    };
+    await assert.rejects(card.approve());
+    const after = [...files];
+    host.databases = db;
+    host.assignment!.apply = apply;
+    const fresh = createBot(host)!.delegate;
+    await fresh.restore();
+    assert.equal(fresh.list[0]!.state, 'filed');
+    assert.equal(fresh.list[0]!.filed, card.output.path);
+    assert.deepEqual([...files], after);
+  }
+});
+
+test('abandoning a command preview leaves the original request in the main composer', async () => {
+  const { bot } = await fixture();
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const { QuestionView } = await import('../src/bot/view/question');
+  const root = new ViewElement();
+  const host = { setIcon() {}, language: () => 'en' } as unknown as NonNullable<BotHost['ui']>;
+  let preview = '';
+  const view = new QuestionView(root as unknown as HTMLElement, host, bot.questions, key => key, () => {}, () => {},
+    undefined, undefined, undefined, goal => { preview = goal; });
+  await bot.questions.load('main');
+  const input = root.all().find(el => el.tag === 'textarea')!;
+  input.value = '/delegate Prepare a detailed outline';
+  input.dispatchEvent(new Event('input'));
+  root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+  assert.equal(preview, 'Prepare a detailed outline');
+  assert.equal((await bot.questions.load('main')).draft, '/delegate Prepare a detailed outline');
+  view.destroy();
+});
+
+test('a returned draft and its authorized journal receipt commit together', async () => {
+  const { host, delegate, bot, row } = await fixture();
+  const { IDBKeyRange, IDBObjectStore } = await import('fake-indexeddb');
+  Object.assign(globalThis, { IDBKeyRange });
+  host.memory = { path: date => 'Support/Bot log/' + date + '.md', log: async () => {},
+    read: async () => null, submit: async () => assert.fail(), receipts: () => [], undo: async () => false, folder: async () => {} };
+  assert.ok(await bot.confirm(await bot.review(), { ...grants, journal: true }));
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (value, key) {
+    if (String(key).startsWith('journal/')) throw Error('disk');
+    return put.call(this, value, key);
+  };
+  try {
+    const card = await delegate.preview('outline', row);
+    await assert.rejects(card.decide('once', ['Work']));
+  } finally { IDBObjectStore.prototype.put = put; }
+  const reload = createBot(host)!.delegate;
+  await reload.restore();
+  assert.equal(reload.list[0]?.state, 'decision');
+});

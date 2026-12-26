@@ -293,14 +293,14 @@ export class BotPanel {
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft),
-          this.bot.delegate?.enabled ? goal => this.show('assigned', false, goal) : undefined);
+          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined);
         break;
       case 'results':
         this.results = results(this.bot.delegate?.enabled ? body.createDiv() : body, this.bot, t, () => this.show('consent'), prepare);
         if (this.bot.delegate?.enabled) assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true);
         break;
       case 'assigned':
-        if (this.bot.delegate?.enabled) assignments(body, this.bot, this.host, t, seed, row, false, kind);
+        if (this.bot.delegate?.enabled) assignments(body, this.bot, this.host, t, seed, row, false, kind, draft);
         else note(body, t('No assignments yet.'));
         break;
     }
