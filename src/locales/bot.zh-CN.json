@@ -1,4 +1,7 @@
 {
+  "Added {count} subtasks to {path}": "已将 {count} 条子任务加到 {path}",
+  "Yesterday’s log · Open": "昨天的日志 · 打开",
+  "Previous log · {date} · Open": "上次的日志 · {date} · 打开",
   "Preparing draft · Step {step} of 6": "正在准备草稿 · 第 {step} 步，最多 6 步",
   "Is this task finished?": "这件做完了吗？",
   "Not yet": "还没",
