@@ -96,8 +96,8 @@ export interface Proposal {
   id: string;
   taskId: string;
   taskVersion: number;
-  /** Present on proposals admitted from the external collaboration inbox. */
-  source?: 'external';
+  /** Origin assigned by the submission entry point. Absent on legacy and manual runs. */
+  source?: 'external' | 'bot';
   createdAt: string;
   changes: Change[];
   /** Revisions of every source and target, fixed at context selection. */
