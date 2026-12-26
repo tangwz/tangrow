@@ -1,5 +1,5 @@
 import { tagged, type Row } from '../engine/assignment';
-import { scheduledRow } from './relay';
+import { scheduledDraft } from './relay';
 import { suspiciousTask } from './task-safety';
 import { VaultLinks } from './links';
 import { taskKey } from './setup';
@@ -66,14 +66,14 @@ export class Proactive {
     const byRow = new Map(index.tasks.map(task => [taskKey(task), task]));
     const key = (path: string, raw: string) => JSON.stringify([path, raw]);
     for (const draft of previous) {
-      const { path, after, line } = draft.patch;
+      const { path, after } = draft.patch;
       for (const original of new Set([after, draft.filedLine])) {
         if (!original) continue;
         seen.add(key(path, original));
         const current = byRow.get(taskKey(draft.patch));
         if (!current || current.done || current.labelPending) continue;
         const raw = index.original(current);
-        if (raw && raw !== after && raw !== draft.filedLine && raw === scheduledRow(this.host, { path, line, original }).original) {
+        if (raw && raw !== after && raw !== draft.filedLine && raw === scheduledDraft(this.host, draft, original).original) {
           seen.add(key(path, raw));
         }
       }

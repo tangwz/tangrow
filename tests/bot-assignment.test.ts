@@ -1554,3 +1554,73 @@ test('a scheduled split parent retains its exact identity after receipt eviction
     assert.equal(afterUndo.splits.group(row)?.id, group.id);
   }
 });
+
+test('relay scheduling survives receipt pruning and restart, without treating manual changes as approved', async () => {
+  const { bot, host, next, files } = await collectedRelay();
+  const reopened = createBot(host)!;
+  const final = createBot(host)!;
+  const afterUndo = createBot(host)!;
+  const edit = { kind: 'date', marker: '⏳', date: '2026-12-27' } as const;
+  const replacement = '- [ ] ' + editTaskLabel(next.original.slice(6), edit);
+  const change = { target: task, line: next.line, original: next.original, replacement, edit };
+  const receipt = { id: 'relay-date', state: 'applied', edits: [{ change }] };
+  let records = [receipt];
+  host.ui = { tasks: { list: () => records } } as unknown as BotHost['ui'];
+  files.set(task, replacement);
+  await reopened.delegate.restore();
+  assert.equal(bot.relays.list.length, 1);
+  records = [];
+  await final.delegate.restore();
+  const d = final.relays.list[0]!;
+  assert.equal(final.relays.list.length, 1);
+  assert.equal(final.relays.row(d).original, replacement);
+  files.set(task, replacement + ' manual');
+  assert.equal(final.relays.list.length, 0);
+  files.set(task, replacement);
+  assert.equal((await final.delegate.preview(replacement, final.relays.row(d), undefined, 'relay')).step?.text, 'Expand outline');
+  records = [{ ...receipt, state: 'undone' }];
+  files.set(task, next.original);
+  await final.delegate.syncSchedules();
+  records = [];
+  await afterUndo.delegate.restore();
+  assert.equal(afterUndo.relays.row(afterUndo.relays.list[0]!).original, next.original);
+  files.set(task, replacement);
+  assert.equal(afterUndo.relays.list.length, 0);
+});
+
+test('brief first step retains its approved scheduled line after temporary history expires', async () => {
+  const { first, host, files, bot } = await firstFixture();
+  const fresh = createBot(host)!;
+  const edit = { kind: 'date', marker: '⏳', date: '2026-12-27' } as const;
+  const replacement = '- [ ] ' + editTaskLabel(first.row.original.slice(6), edit);
+  const change = { target: task, line: first.row.line, original: first.row.original, replacement, edit };
+  let receipts: unknown[] = [{ state: 'applied', edits: [{ change }] }];
+  host.ui = { tasks: { list: () => receipts } } as unknown as BotHost['ui'];
+  files.set(task, replacement);
+  await bot.briefs.first.restore();
+  receipts = [];
+  await fresh.briefs.first.restore();
+  assert.equal(fresh.relays.firstFor()[0]?.row.original, replacement);
+  files.set(task, replacement + ' manual');
+  assert.deepEqual(fresh.relays.firstFor(), []);
+});
+
+test('split undo includes the exact seventh day only with a retained receipt', async t => {
+  const { host, bot, row } = await splitFixture();
+  const { group } = await (await bot.splits.preview(row)).approve();
+  let now = group.at - 1;
+  t.mock.method(Date, 'now', () => now);
+  let retained = true;
+  host.assignment!.retained = () => retained;
+  assert.equal(bot.splits.canUndo(group), false);
+  now = group.at + 7 * 86400000 + 1;
+  assert.equal(bot.splits.canUndo(group), false);
+  await assert.rejects(bot.splits.undo(group));
+  now--;
+  retained = false;
+  assert.equal(bot.splits.canUndo(group), false);
+  await assert.rejects(bot.splits.undo(group));
+  retained = true;
+  assert.equal(bot.splits.canUndo(group), true);
+  await bot.splits.undo(group);
+});

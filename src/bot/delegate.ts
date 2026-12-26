@@ -1,4 +1,4 @@
-import { scheduledRow, available, filedRelay, sameRow, type Relay } from './relay';
+import { scheduledDraft, available, filedRelay, sameRow, type Relay } from './relay';
 import type { JournalCapture } from './journal-log';
 import { collected, appendPatch, tagged, type AssignmentAction, type AssignmentPatch, type Collect, type Destination, type Row } from '../engine/assignment';
 import { exclusionReason } from '../engine/context';
@@ -6,7 +6,7 @@ import { normalizeTag } from '../task-edit';
 import { sendableTask } from './brief';
 import { VaultLinks } from './links';
 import { AccessChanged, accessibleProject, LookupAccess, specialSource } from './access';
-import { drafts, markOpened, persist, type Draft } from './drafts';
+import { drafts, copySchedules, markOpened, persist, type Draft } from './drafts';
 import type { BotHost, Connection } from './host';
 import { runLoop } from './loop';
 import { connections, folderOptions, ordinaryNotes } from './setup';
@@ -75,6 +75,12 @@ export class Delegate extends EventTarget {
     item.dismissed = true;
     try { await this.save(this.items); }
     catch (error) { item.dismissed = prior; throw error; }
+  }
+  async syncSchedules() {
+    const epoch = this.epoch;
+    if (!this.grants()) return;
+    const current = await drafts(this.host);
+    if (this.epoch === epoch && current.version === this.version) copySchedules(this.items, current.items);
   }
   async snapshot() {
     await this.restore();
@@ -227,7 +233,7 @@ export class Delegate extends EventTarget {
       const { port, grants, destination } = this.context();
       if (!available(this.list, item) || !sameRow(item.relay!.row, relay.row) || item.patch.tag !== this.tag) fail();
       const valid = () => this.context().grants === grants && this.tag === destination.tag && available(this.list, item);
-      const { path, line, original } = scheduledRow(this.host, relay.row);
+      const { path, line, original } = scheduledDraft(this.host, item, relay.row.original);
       await port.apply({ kind: 'verify', patch: { path, line, original, after: original, tag: this.tag } }, destination, valid);
       if (!valid()) fail();
       const updated = { ...item, relay, changes: [new Date().toISOString() + ' · ' + (relay.next?.text || '—'), ...item.changes] };
@@ -253,7 +259,7 @@ export class Delegate extends EventTarget {
     const { tag, overview } = destination;
     const target = resume ? { ...destination, tag: resume.patch.tag } : destination;
     if (!goal.trim() || goal.length > 2000 || (resume && (!this.list.includes(resume) || resume.state === 'filed'))) fail();
-    const parent = kind === 'relay' && row ? this.list.find(d => available(this.list, d) && sameRow(scheduledRow(host, d.relay!.row), row)) : undefined;
+    const parent = kind === 'relay' && row ? this.list.find(d => available(this.list, d) && sameRow(scheduledDraft(host, d, d.relay!.row.original), row)) : undefined;
     const step = parent?.relay?.next;
     if (kind === 'relay' && (!parent || parent.patch.tag !== tag || parent.relay?.hidden || step?.owner !== 'bot' || resume)) fail();
     const instructionText = step?.text ?? goal;
@@ -325,7 +331,7 @@ export class Delegate extends EventTarget {
           if (fingerprint !== expected) {
             const { patch: prior, filedLine, relay } = provenance;
             if (provenance !== generated || path !== prior.path || !filedLine || filedLine !== relay?.row.original
-              || await history.beforeEdit(path, prior.line, prior.after, scheduledRow(host, relay.row).original) !== expected) fail();
+              || await history.beforeEdit(path, prior.line, prior.after, scheduledDraft(host, provenance, relay.row.original).original) !== expected) fail();
           }
         }
       }

@@ -34,11 +34,10 @@ export function filedRelay(item: Draft, output: Collect): Relay | undefined {
 
 // Only follow approved date and optional Later edits with exact before/after receipts. A manual
 // replacement at the same coordinates must not inherit the next step.
-export function scheduledRow(host: BotHost, row: Row, later?: string): Row {
+export function scheduledRow(host: BotHost, row: Row, later?: string, receipts = host.ui?.tasks?.list() ?? []): Row {
   const accepted = (edit: import('../task-edit').TaskEdit) => edit.kind === 'date'
     || (edit.kind === 'tag' && edit.tag === later && edit.present);
   let original = row.original;
-  const receipts = host.ui?.tasks?.list() ?? [];
   for (const receipt of [...receipts].reverse()) {
     if (receipt.state !== 'undone') continue;
     for (const { change, paused, skipped } of receipt.edits) {
@@ -54,6 +53,16 @@ export function scheduledRow(host: BotHost, row: Row, later?: string): Row {
     }
   }
   return original === row.original ? row : { ...row, original };
+}
+
+export function scheduledDraft(host: BotHost, draft: Draft, original: string, receipts?: ReturnType<import('./host').TaskCards['list']>) {
+  const { path, line, after } = draft.patch;
+  const active = draft.filedLine ?? after;
+  return scheduledRow(host, { path, line, original: original === active ? draft.scheduled ?? original : original }, undefined, receipts);
+}
+
+export function scheduledFirst(host: BotHost, step: FirstStep) {
+  return scheduledRow(host, { ...step.row, original: step.scheduled ?? step.row.original });
 }
 
 export function sameRow(a: Row, b: Row) {
@@ -83,10 +92,10 @@ export class Relays {
     const assigned = new Set(this.delegate.list.flatMap(d => {
       const current = live.get(taskKey(d.patch));
       return current && [d.patch.after, d.filedLine].some(original => original
-        && sameRow(current, scheduledRow(this.host, { ...d.patch, original }))) ? [taskKey(current)] : [];
+        && sameRow(current, scheduledDraft(this.host, d, original))) ? [taskKey(current)] : [];
     }));
     return this.first.list.flatMap(step => {
-      const row = scheduledRow(this.host, step.row);
+      const row = scheduledFirst(this.host, step);
       const key = taskKey(row);
       const current = live.get(key);
       if (!current || !sameRow(current, row) || assigned.has(key) || tagged(row.original, this.delegate.tag) === row.original
@@ -111,14 +120,14 @@ export class Relays {
     if (!this.active() || (d.state !== 'returned' && d.state !== 'filed')) return false;
     const original = d.state === 'filed' ? d.filedLine : d.patch.after;
     if (!original) return false;
-    const row = scheduledRow(this.host, { ...d.patch, original });
+    const row = scheduledDraft(this.host, d, original);
     const line = this.host.checkedChild?.(row.path, row.line);
     const match = line && TASK_LINE.exec(line);
     const expected = TASK_LINE.exec(row.original);
     return !!match && !!expected && /^[xX]$/u.test(match[2]!) && match[1] === expected[1]
       && line.slice(match[1]!.length + 1) === row.original.slice(expected[1]!.length + 1);
   }
-  row(d: Draft) { return scheduledRow(this.host, d.relay!.row); }
+  row(d: Draft) { return scheduledDraft(this.host, d, d.relay!.row.original); }
   get list() {
     if (!this.active()) return [];
     const items = this.delegate.list;

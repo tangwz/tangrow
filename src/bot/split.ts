@@ -50,6 +50,11 @@ function childSchedule(child: Row, start: string, dates: ChildDate[]) {
   return current;
 }
 
+function inUndoWindow(group: Group) {
+  const now = Date.now();
+  return now >= group.at && now - group.at <= 7 * 86400000;
+}
+
 export interface Group {
   id: string;
   parent: Row;
@@ -340,7 +345,7 @@ export class Splits {
     } finally { this.busy = undefined; }
   }
   canUndo(group: Group) {
-    return !group.phase && Date.now() >= group.at && Date.now() - group.at < 7 * 86400000
+    return !group.phase && inUndoWindow(group)
       && (this.host.assignment?.retained?.(group.id) ?? true);
   }
   undo(group: Group) { return this.exclusive(() => this.undoLocked(this.latest(group))); }
@@ -350,7 +355,7 @@ export class Splits {
     const epoch = this.epoch;
     const destination = port.destination(group.tag);
     const valid = () => !!this.grants() && epoch === this.epoch && same(port.destination(service.tag), destination)
-      && Date.now() >= group.at && Date.now() - group.at < 7 * 86400000;
+      && inUndoWindow(group);
     if (!valid() || !this.canUndo(group) || group.children[0]?.path !== destination.overview || this.group(group.parent)?.id !== group.id) return fail();
     const current = await port.overview(destination.overview) ?? fail();
     const before = current.slice(0, group.length);

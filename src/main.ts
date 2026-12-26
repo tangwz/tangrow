@@ -352,7 +352,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   readonly engineHost = new ObsidianEngineHost(this.app, (record) => {
     ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applied' || record.state === 'undone')) {
       // Do not wait on the split lock while holding the engine queue.
-      return this.engine.saveRecord(record).then(() => { void this.bot?.splits.restore().catch(() => {}); });
+      return this.engine.saveRecord(record).then(() => {
+        const bot = this.bot;
+        if (!bot?.taskAccess()) return;
+        void bot.splits.restore().catch(() => {});
+        void bot.delegate.syncSchedules().catch(() => {});
+        void bot.briefs.first.restore().catch(() => {});
+      });
     }
     return this.engine.saveRecord(record);
   });
