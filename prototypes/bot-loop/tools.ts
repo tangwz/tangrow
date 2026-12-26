@@ -3,7 +3,7 @@
 // Every tool checks the scope and the exclusion rules when it runs, on the text as it is at that moment. The model
 // names notes only by ids the program handed out (N1, N2…), so it cannot ask for a path it was never shown.
 
-import { exclusionReason, folderExclusion, optedOut, type ContextExclusions, type ContextReader } from '../../src/engine/context';
+import { exclusionReason, optedOut, type ContextExclusions, type ContextReader } from '../../src/engine/context';
 import { openTask, taskDate, taskLines } from '../../src/engine/context-rules';
 import { looksLikeInstructions } from '../../src/engine/injection';
 import { searchTerms } from '../../src/engine/knowledge-query';
@@ -51,7 +51,7 @@ export function readable(path: string, fields: Record<string, unknown> | null, s
 }
 
 export class ReadTools {
-  private readonly ids = new Map<string, string>();
+  private readonly offeredIds = new Map<string, string>();
   private readonly paths = new Map<string, string>();
   /** Exactly the text sent for each note, in order; answers may only quote from it. */
   readonly sentText = new Map<string, string[]>();
@@ -60,8 +60,8 @@ export class ReadTools {
   constructor(private readonly vault: LoopVault, private readonly scope: () => ReadScope) {}
 
   idOf(path: string): string {
-    let id = this.ids.get(path);
-    if (!id) { id = `N${this.ids.size + 1}`; this.ids.set(path, id); this.paths.set(id, path); }
+    let id = this.offeredIds.get(path);
+    if (!id) { id = `N${this.offeredIds.size + 1}`; this.offeredIds.set(path, id); this.paths.set(id, path); }
     return id;
   }
   pathOf(id: string): string | null { return this.paths.get(id.trim().toUpperCase()) ?? null; }
@@ -81,17 +81,16 @@ export class ReadTools {
     try { parts = this.vault.split(content); } catch { return null; }
     return optedOut(parts.fields) || !readable(path, parts.fields, this.scope()) ? null : parts.body.trim();
   }
-  /** Notes already sent that are excluded now: their text sits in the history and must not go out again. */
-  async excludedNow(paths: Iterable<string>): Promise<string[]> {
-    const { exclusions } = this.scope();
-    const found: string[] = [];
-    for (const path of paths) {
-      const content = await this.vault.read(path);
-      let fields: Record<string, unknown> | null = null;
-      try { fields = content === null ? null : this.vault.split(content).fields; } catch { found.push(path); continue; }
-      if (folderExclusion(path, exclusions) || optedOut(fields)) found.push(path);
+  async excludedNow(): Promise<string[]> {
+    if (!this.offeredIds.size) return [];
+    const entries = new Map(this.entries().map(entry => [entry.path, entry]));
+    const blocked = new Set<string>();
+    for (const path of this.offeredIds.keys()) {
+      const entry = entries.get(path);
+      if (!entry || await this.body(path, entry.fields) === null) blocked.add(path);
     }
-    return found;
+    const allowed = new Set(this.entries().map(entry => entry.path));
+    return [...this.offeredIds.keys()].filter(path => blocked.has(path) || !allowed.has(path));
   }
 
   run(call: ToolCall): Promise<ToolResult> {
@@ -115,9 +114,11 @@ export class ReadTools {
     }
     hits.sort((left, right) => right.score - left.score || right.entry.modified.localeCompare(left.entry.modified) || left.entry.path.localeCompare(right.entry.path));
     if (!hits.length) return { ...none, text: 'Nothing found in the allowed folders.' };
-    const lines = hits.slice(0, SEARCH_LIMIT).map(({ entry }) => `${this.idOf(entry.path)} | ${entry.title} | ${entry.path.replace(/\/?[^/]*$/u, '')} | ${entry.modified}`);
+    const shown = hits.slice(0, SEARCH_LIMIT);
+    const lines = shown.map(({ entry }) => `${this.idOf(entry.path)} | ${entry.title} | ${entry.path.replace(/\/?[^/]*$/u, '')} | ${entry.modified}`);
     if (hits.length > SEARCH_LIMIT) lines.push(`(${hits.length - SEARCH_LIMIT} more; use narrower keywords)`);
-    return { ...none, text: lines.join('\n') };
+    const suspicious = shown.flatMap(({ entry }, index) => looksLikeInstructions(lines[index]!) ? [entry.path] : []);
+    return { label, sent: [], text: lines.join('\n'), suspicious };
   }
 
   private async read(id: string, from: number): Promise<ToolResult> {
@@ -171,7 +172,7 @@ export class ReadTools {
       lines.push(...kept.map((text) => `${id} | ${entry.title} | ${text}`));
       this.sentText.set(entry.path, [...this.sentText.get(entry.path) ?? [], ...kept]);
       sent.push({ path: entry.path, title: entry.title, how: 'tasks' });
-      if (looksLikeInstructions(kept.join('\n'))) suspicious.push(entry.path);
+      if (looksLikeInstructions([entry.title, ...kept].join('\n'))) suspicious.push(entry.path);
     }
     if (left) lines.push(`(${left} more; use narrower keywords)`);
     return { label: `tasks ${JSON.stringify(query)}${limit ? ` due by ${limit}` : ''}`, text: lines.length ? lines.join('\n') : 'No open task matches.', sent, suspicious };

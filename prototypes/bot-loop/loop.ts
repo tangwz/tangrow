@@ -160,9 +160,14 @@ export async function runLoop(request: LoopRequest): Promise<LoopOutcome> {
 
   for (let step = 1; step <= maxSteps; step++) {
     if (request.signal.aborted) return end('stopped');
-    const excluded = await tools.excludedNow(new Set([...read.keys(), ...pending.map((part) => part.path)]));
+    const excluded = await tools.excludedNow();
     if (excluded.length) return end('excluded', { notes: excluded });
-    if (request.takeRequest && !await request.takeRequest()) return end('quota');
+    if (request.takeRequest) {
+      if (!await request.takeRequest()) return end('quota');
+      const revoked = await tools.excludedNow();
+      if (revoked.length) return end('excluded', { notes: revoked });
+    }
+    if (request.signal.aborted) return end('stopped');
     for (const part of pending) {
       const before = read.get(part.path);
       if (!before || before.how === 'tasks' || part.how === 'full') read.set(part.path, part);
