@@ -114,7 +114,7 @@ test('owner labels follow language changes without losing values or overriding e
   assert.equal(translate('zh-CN', 'Agree and set up'), '同意并建立');
 });
 
-test('open waiting details deliver the draft and mark it read once idle without replacing later edits', async () => {
+test('open waiting details deliver the draft and mark it read while busy without replacing later edits', async () => {
   const { assignments } = await import('../src/bot/view/assignments');
   class Element extends EventTarget {
     isConnected = true;
@@ -125,6 +125,8 @@ test('open waiting details deliver the draft and mark it read once idle without 
     kind = '';
     dataset = {};
     addClass() {}
+    setAttribute() {}
+    createSpan(opts?: { text?: string }) { return this.createEl('span', opts); }
     empty() { this.children = []; }
     contains() { return false; }
     createEl(kind: string, opts?: { text?: string }) {
@@ -138,12 +140,12 @@ test('open waiting details deliver the draft and mark it read once idle without 
   for (const working of [true, false]) {
     const root = new Element();
     const row = { path: 'Work/Plan.md', line: 1, original: '- [ ] Research #bot' };
-    const item = { id: 'draft', patch: { ...row, after: row.original, tag: 'bot' }, changes: [],
+    const item = { id: 'draft', patch: { ...row, after: row.original, tag: 'bot' }, changes: [], opened: false,
       state: working ? 'working' : 'returned' };
     let reads = 0;
-    const service = Object.assign(new EventTarget(), { tag: 'bot', busy: true, list: [item], mark: async () => { reads++; } });
-    const release = assignments(root as unknown as HTMLElement, { delegate: service } as unknown as Bot, {} as ViewHost, s => s, '', row);
-    assert.equal(reads, 0);
+    const service = Object.assign(new EventTarget(), { tag: 'bot', busy: true, needsReview: () => false, list: [item], mark: async () => { reads++; item.opened = true; } });
+    const release = assignments(root as unknown as HTMLElement, { delegate: service, relays: { completed: () => false } } as unknown as Bot, { setIcon() {} } as unknown as ViewHost, s => s, '', row);
+    assert.equal(reads, working ? 0 : 1);
     assert.equal(root.children.some(c => c.textContent === 'Stop'), working);
     item.state = 'returned';
     service.busy = false;
@@ -157,4 +159,32 @@ test('open waiting details deliver the draft and mark it read once idle without 
     assert.equal(input.value, 'Preserve my edits');
     release();
   }
+});
+
+test('another suggestion changing progress keeps the active replacement field and its selection', async () => {
+  const { reconcileCards } = await import('../src/bot/view/question');
+  const children: HTMLElement[] = [];
+  const root = {
+    createDiv() {
+      const el = { remove() { children.splice(children.indexOf(el), 1); } } as HTMLElement;
+      children.push(el);
+      return el;
+    },
+    insertBefore(el: HTMLElement, before: HTMLElement) {
+      el.remove();
+      children.splice(children.indexOf(before), 0, el);
+    }
+  } as unknown as HTMLElement;
+  const mounted = new Map<string, HTMLElement>();
+  const field = { value: 'my unfinished step', selectionStart: 7 };
+  let mounts = 0;
+  const render = (slot: HTMLElement) => { mounts++; Object.assign(slot, { field }); };
+  reconcileCards(root, mounted, new Map([['progress:0', () => {}], ['editing', render]]));
+  const active = children[1];
+  reconcileCards(root, mounted, new Map([['progress:1', () => {}], ['editing', render]]));
+  assert.equal(mounts, 1);
+  assert.equal(children[1], active);
+  assert.equal(Reflect.get(active!, 'field'), field);
+  reconcileCards(root, mounted, new Map());
+  assert.equal(children.length, 0);
 });

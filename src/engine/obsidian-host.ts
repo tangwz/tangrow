@@ -48,12 +48,80 @@ export function replaceEditorText(editor: Editor, current: string, next: string)
 
 export class ObsidianEngineHost implements EngineHost, ValidationHost {
   declare allowProjectCompletion?: EngineHost['allowProjectCompletion'];
+  declare allowRelaySchedule?: EngineHost['allowRelaySchedule'];
   allowBriefPlan?: EngineHost['allowBriefPlan'];
   memoryUndoGrant?: EngineHost['memoryUndoGrant'];
   journal?: EngineHost['journal'];
+  declare factUndo?: EngineHost['factUndo'];
+  declare factGeneration?: () => unknown;
+  declare factVersion?: (path: string) => string | undefined;
+  declare factWritten?: EngineHost['factWritten'];
+  declare writeFact?: EngineHost['writeFact'];
+  declare allowFact?: EngineHost['allowFact'];
   allowMemory?: EngineHost['allowMemory'];
   allowTaskEdit?: EngineHost['allowTaskEdit'];
-  constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {}
+  declare saveTask?: EngineHost['saveTask'];
+  constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {
+    ownerBot: this.writeFact = async (path, expected, next, valid, permitted) => {
+      if (!this.factVersion || !valid()) return;
+      let file = this.file(path);
+      const views = file ? this.views(file) : [];
+      // A disk-only operation cannot cause editor edits. Check across the
+      // entire async write, even when a view has already closed again.
+      const generation = this.factGeneration?.();
+      let intact = () => !!file && this.views(file).length === 0 && this.factGeneration?.() === generation;
+      if (expected === null) {
+        if (file) return;
+        await this.create(path, next, valid);
+        file = this.file(path);
+      } else if (file && views.length) {
+        // Bind the write to CodeMirror's immutable document, not just the
+        // resulting text. A manual edit followed by an identical copy loses it.
+        if (views.length !== 1) return;
+        const view = views[0]!;
+        const disk = await this.app.vault.read(file);
+        const editorState = () =>
+          (view.editor as Editor & { cm?: { state?: { doc?: object }; composing?: boolean } }).cm;
+        if (file.path !== path || this.file(path) !== file || !valid() || view.file !== file
+          || this.views(file).length !== 1 || this.views(file)[0] !== view || view.getViewData() !== expected
+          || editorState()?.composing || !editorState()?.state?.doc) return;
+        replaceEditorText(view.editor, expected, next);
+        const doc = editorState()?.state?.doc;
+        intact = () => {
+          const active = file && this.views(file);
+          return !!active && active.length === 1 && active[0] === view && !!doc
+            && editorState()?.state?.doc === doc && !editorState()?.composing && view.getViewData() === next;
+        };
+        if (!intact()) return;
+        // A failed save must not leave an unacknowledged change waiting for
+        // the next autosave. Never reverse a later edit, even an identical one.
+        let saved = false;
+        if (permitted()) {
+          try { await view.save(); saved = true; } catch { /* verify the disk below */ }
+        }
+        const stored = await this.app.vault.read(file);
+        if (!saved || stored !== next) {
+          if (stored === disk && this.file(path) === file && intact()) replaceEditorText(view.editor, next, expected);
+          return;
+        }
+      } else if (!file || !await this.replace(path, expected, next, () => valid() && intact())) return;
+      const version = this.factVersion(path);
+      if (!file || !version || !intact() || await this.app.vault.read(file) !== next
+        || this.file(path) !== file || file.path !== path || !intact() || !permitted()
+        || this.factVersion(path) !== version) return;
+      return version;
+    };
+    ownerBot: this.saveTask = async (path, expected, valid) => {
+      const file = this.file(path);
+      if (!file || file.path !== path || !valid()) return false;
+      const matches = () => valid() && file.path === path && this.file(path) === file && this.views(file).every(view =>
+        !(view.editor as Editor & { cm?: { composing?: boolean } }).cm?.composing && view.getViewData() === expected);
+      const state = await this.unsaved(file);
+      if (!matches()) return false;
+      if (state.view) await state.view.save();
+      return await this.app.vault.read(file) === expected && matches();
+    };
+  }
 
   private file(path: string): TFile | null {
     const file = this.app.vault.getAbstractFileByPath(normalizePath(path));
@@ -165,12 +233,14 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     return written;
   }
 
-  async trash(path: string, expected: string): Promise<boolean> {
+  async trash(path: string, expected: string, valid?: () => boolean): Promise<boolean> {
     const file = this.file(path);
     if (!file) return false;
     // Same view of the content as read(): unsaved editor text counts, so a note being typed into is kept.
     const state = await this.unsaved(file);
     if ((state.view ? state.content : state.disk) !== expected) return false;
+    ownerBot: if (valid && (!valid() || file.path !== path || state.disk !== expected
+      || this.views(file).some(view => view.getViewData() !== expected))) return false;
     await this.app.vault.trash(file, false);
     return true;
   }

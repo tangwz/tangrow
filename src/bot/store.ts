@@ -3,6 +3,8 @@ import type { BotHost, Connection } from './host';
 
 export const SCHEDULE_KEY = 'tangrow-bot-schedule-v1';
 const KEY = 'tangrow-bot-v1';
+// A brief-only approval from an earlier trial cannot authorize later workers.
+const trialProof = (consent: string) => 'owner-v2:' + consent;
 
 export interface Grants {
   connection: string;
@@ -10,6 +12,7 @@ export interface Grants {
   memory: boolean;
   log: boolean;
   journal?: boolean;
+  autoMemory?: boolean;
 }
 
 export interface Authorization extends Grants {
@@ -24,7 +27,9 @@ export interface Authorization extends Grants {
   pileConsent?: string;
   pileFolders?: string[];
   followUps?: true;
+  trialConsent?: string;
   memoryGrant?: string;
+  factConsent?: string;
   journalGrant?: string;
   scopeChange?: string;
   recipient: string;
@@ -49,6 +54,24 @@ export function load(host: BotHost): Authorization | 'removing' | null {
       || (value.journal !== undefined && typeof value.journal !== 'boolean')
       || [value.memoryGrant, value.journalGrant].some(id => id !== undefined && (typeof id !== 'string' || !/^[a-z0-9-]{36}$/iu.test(id)))
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
+    if (value.autoMemory !== undefined && (value.autoMemory !== true || !host.ownerTrial || !value.memory || !value.journal || !value.log
+      || !value.briefConsent || value.trialConsent !== trialProof(value.briefConsent)
+      || value.factConsent !== 'facts-v1:' + value.briefConsent)) {
+      delete value.autoMemory;
+      delete value.factConsent;
+    }
+    // A synthetic build or an older installation never starts an owner trial.
+    if (host.ownerTrial && (!value.briefConsent || value.trialConsent !== trialProof(value.briefConsent))) {
+      const { automaticBrief, trialConsent, proactive, autoTag, automaticPile, followUps,
+        pileFrom, pileConsent, pileFolders, ...manual } = value;
+      if ([automaticBrief, trialConsent, proactive, autoTag, automaticPile, followUps,
+        pileFrom, pileConsent, pileFolders].some(field => field !== undefined)) {
+        // Persist the downgrade before any watcher starts. Storage errors fail
+        // closed via the outer catch. Never erase manual access or user notes.
+        host.saveLocal(KEY, manual);
+      }
+      return manual as Authorization;
+    }
     return value as Authorization;
   } catch { return null; }
 }
@@ -66,18 +89,22 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
     && original?.length && original.every(folder => choice.folders.includes(folder));
   const data: Authorization = {
     briefConsent,
+    ...(host.ownerTrial && briefConsent && (reviewed || prior?.trialConsent) ? { trialConsent: trialProof(briefConsent) } : {}),
     ...(host.automatic && host.pile && host.assignment ? {
-      ...(choice.folders.length && (reviewed ? work.proactive === true : prior?.proactive === true) ? { proactive: true as const } : {}),
-      ...((reviewed ? work.autoTag === true : prior?.autoTag === true) ? { autoTag: true as const } : {})
+      ...(choice.folders.length && (reviewed ? work.proactive === true : !host.ownerTrial && prior?.proactive === true) ? { proactive: true as const } : {}),
+      ...((reviewed ? work.autoTag === true : !host.ownerTrial && prior?.autoTag === true) ? { autoTag: true as const } : {})
     } : {}),
     ...(host.pile && host.automatic && choice.folders.length && reviewed && pile
       ? { automaticPile: true as const, pileFrom: previousDayKey(host.today()) }
       : retain ? { automaticPile: true as const, pileFrom: prior.pileFrom, pileFolders: original,
         pileConsent: prior.pileConsent ?? prior.briefConsent } : {}),
-    ...(host.automatic && (reviewed ? followUps : previous && previous !== 'removing' && previous.followUps === true)
+    ...(host.automatic && (reviewed ? followUps : !host.ownerTrial && previous && previous !== 'removing' && previous.followUps === true)
       ? { followUps: true as const } : {}),
-    ...(host.automatic && (reviewed ? automatic : previous && previous !== 'removing' && previous.automaticBrief === true)
+    ...(host.automatic && (reviewed ? automatic : !host.ownerTrial && previous && previous !== 'removing' && previous.automaticBrief === true)
       ? { automaticBrief: true as const } : {}),
+    ...(host.ownerTrial && host.memory && briefConsent && choice.memory && choice.log && choice.journal === true
+      && (reviewed ? choice.autoMemory === true : prior?.autoMemory === true)
+      ? { autoMemory: true, factConsent: 'facts-v1:' + briefConsent } : {}),
     ...(host.memory && choice.memory ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),
     ...(host.memory && choice.journal === true ? { journal: true, journalGrant: prior?.journalGrant ?? crypto.randomUUID() } : {}),
     version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,

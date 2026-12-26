@@ -136,13 +136,19 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   }
   if (change.kind === 'update-bot-memory') {
     ownerBot: {
-      const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false);
+      const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false)
+        && (!change.fact || !!host.allowFact?.(change));
       if (!allowed()) throw new WriteConflict();
       const next = checkedMemory(current, change);
       if (next === null) throw new WriteConflict();
       return { predicted: revisionOf(host, next), run: async () => {
         if (!allowed()) throw new WriteConflict();
-        if (current === null) await host.create(change.target, next, allowed);
+        if (change.fact) {
+          const version = await host.writeFact?.(change.target, current, next, allowed,
+            () => !!host.allowMemory?.(change.target, next, change.grant, false)).catch(() => undefined);
+          if (!version) throw new WriteConflict();
+          host.factWritten?.(change.fact.id, version);
+        } else if (current === null) await host.create(change.target, next, allowed);
         else if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
       } };
     }
@@ -152,6 +158,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   if (change.kind === 'edit-task') {
     const next = patchedContent(host, current, change);
     const allowed = () => !!host.allowTaskEdit?.(change.target, current)
+      && (!change.relaySchedule || !!host.allowRelaySchedule?.(change.original))
       && (!change.briefConsent || !!host.allowBriefPlan?.(change.briefConsent, change.edit))
       && (change.edit.kind !== 'link' || host.resolveLink?.(change.edit.path, change.target) === change.edit.path);
     if (next === null || !allowed()) throw new WriteConflict();
@@ -323,6 +330,11 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
     }
     if (item.status === 'writing') {
       if (item.predicted !== undefined && revision === item.predicted) {
+        ownerBot: if (change.kind === 'update-bot-memory' && change.fact
+          && (await host.readForWrite?.(change.target))?.fromEditor) {
+          await pause('conflict');
+          continue;
+        }
         item.status = 'done';
         item.seq = nextSeq(record);
         item.after = revision ?? undefined;
@@ -510,19 +522,30 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       continue;
     } else if (change.kind === 'update-bot-memory') {
       ownerBot: {
-        const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false);
         const from = revisionOf(host, current)!;
         if (resuming) {
-          if ((item.undoMemory?.to ?? item.before) === from) { await finish(); continue; }
+          if ((item.undoMemory?.to ?? item.before) === from) {
+            if (change.fact && (await host.readForWrite?.(change.target))?.fromEditor) await skip();
+            else await finish();
+            continue;
+          }
           if (item.undoMemory?.from !== from) { await skip(); continue; }
         }
-        // Edited lines can collide with a surviving duplicate. Only new, unique entries have a stable row anchor.
-        const next = allowed() && (change.original === null || item.after === revisionOf(host, current))
+        const proof = change.fact ? await host.factUndo?.(change.target, change.fact.id, from) : undefined;
+        const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false)
+          && (!change.fact || !!proof?.valid());
+        // Even a byte-identical handwritten copy can have a different file version.
+        const next = allowed() && ((!change.fact && change.original === null) || item.after === from)
           ? memoryContent(current, change, true) : null;
         if (next === null) { await skip(); continue; }
         item.undoMemory = { from, to: revisionOf(host, next)! };
         run = async () => {
-          if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
+          if (proof) {
+            const version = await host.writeFact?.(change.target, current, next, allowed,
+              () => !!host.allowMemory?.(change.target, next, change.grant, false));
+            if (!version) throw new WriteConflict();
+            await proof.committed(item.undoMemory!.to, version).catch(() => {});
+          } else if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
           return next;
         };
 

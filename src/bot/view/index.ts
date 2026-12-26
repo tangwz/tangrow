@@ -1,10 +1,13 @@
+import { firstCard } from './first';
 import type { ChatSource } from '../../engine/chat';
 import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
 import { registerLabels, translator } from './labels';
-import { followCard } from './follow-up';
 import { button } from './controls';
 import type { Row } from '../../engine/assignment';
+import { splitCard } from './split';
+import { relayCard, stepLabel } from './relay';
+import { followCard } from './follow-up';
 import { taskActions } from './tasks';
 import { BotPanel } from './panel';
 import { singleTab } from './tab';
@@ -32,6 +35,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       this.panel.mount();
     }
     delegate(row: Row, kind?: 'relay' | 'proactive') { this.panel?.delegateTask(row, kind); }
+    settings() { this.panel?.openSettings(); }
     results() { this.panel?.openResults(); }
     showTasks() { this.panel?.showTasks(); }
     ask(source: ChatSource) { this.panel?.ask(source); }
@@ -86,6 +90,19 @@ export function registerTab(host: ViewHost, bot: Bot) {
   bot.delegate?.addEventListener('change', sync);
   bot.briefs?.addEventListener('change', sync);
   return {
+    taskHints() {
+      const hints = new Map<string, string>();
+      if (disposed || !bot.authorized()) return hints;
+      for (const { step, row, progress } of bot.relays.firstFor()) {
+        if (!step.removed) hints.set(JSON.stringify([row.path, row.line]), progress === 1
+          ? t('Is this task done?') : stepLabel(t, { owner: 'user', text: step.text }));
+      }
+      for (const d of bot.relays.list) {
+        const next = bot.relays.displayStep(d);
+        if (next && !d.relay?.hidden) hints.set(JSON.stringify([d.patch.path, d.patch.line]), stepLabel(t, next));
+      }
+      return hints;
+    },
     today() {
       if (disposed || !bot.established) return;
       const page = bot.briefs.page(false);
@@ -96,6 +113,10 @@ export function registerTab(host: ViewHost, bot: Bot) {
     get detail() { return t('Open alongside'); },
     get command() { return t('Open Bot'); },
     taskActions(parent: HTMLElement, item: import('../../task-edit').TaskLineRef & { path: string }, later: string) {
+      const relay = !disposed && bot.relays?.list.find(d => d.patch.path === item.path && d.patch.line === item.line);
+      if (relay) relayCard(parent, bot.relays, relay, t, true);
+      const first = !disposed && bot.relays?.firstFor().find(f => f.row.path === item.path && f.row.line === item.line);
+      if (first) firstCard(parent, bot.relays, first, t, true);
       const follow = !disposed && bot.followUps?.find(item);
       if (follow) followCard(parent, bot.followUps, follow, t, true);
       if (disposed || !host.tasks || !bot.questions.ready()) return;
@@ -103,6 +124,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       if (!bot.delegate?.enabled) return;
       const row = bot.delegate.candidates('').find(r => r.path === item.path && r.line === item.line);
       if (row) {
+        if (!relay && !first && (!follow || follow.moves < 3)) splitCard(parent, bot.splits, row, t);
         const current = bot.delegate.list.find(d => !d.starting && d.patch.tag === bot.delegate.tag && d.patch.path === row.path && d.patch.line === row.line && d.patch.after === row.original);
         const label = current?.state === 'decision' ? t('Waiting for you') : current?.state === 'working'
           ? t('Working') : current?.state === 'returned' ? t('Draft ready · Please review') : t('Assign to Bot…');
@@ -112,6 +134,11 @@ export function registerTab(host: ViewHost, bot: Bot) {
     async delegateTask(row: Row, kind?: 'relay' | 'proactive') {
       const leaf = await reveal();
       if (!disposed && leaf.view instanceof BotView && bot.established) leaf.view.delegate(row, kind);
+    },
+    async openSettings() {
+      if (disposed) return;
+      const leaf = await reveal();
+      if (!disposed && leaf.view instanceof BotView) leaf.view.settings();
     },
     async openTasks() {
       const leaf = await reveal();

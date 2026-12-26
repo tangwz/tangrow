@@ -12,6 +12,9 @@ export interface LookupScope {
   folders: readonly string[];
   channel: 'main' | 'chat';
   anchor?: string;
+  memoryProject?: string;
+  /** Explicit one-turn choice, pinned to the support folder when the card was created. */
+  historyFolder?: string;
   selected?: readonly string[];
   memory: boolean;
   log: boolean;
@@ -55,7 +58,7 @@ export function allowedSource(path: string, fields: Fields, rules: ContextExclus
     if (scope.channel === 'chat' && !scope.selected) return false;
     return scope[special.kind] && !exclusionReason(path, fields, { ...rules, supportFolder: undefined });
   }
-  return !exclusionReason(path, fields, rules) && (!!scope.selected || project?.has(path)
+  return !scope.historyFolder && !exclusionReason(path, fields, rules) && (!!scope.selected || project?.has(path)
     || scope.folders.some(folder => validFolder(folder) && path.startsWith(folder + '/')));
 }
 
@@ -75,16 +78,37 @@ export class LookupAccess {
   // The editor revision guards live reads. Only the fingerprint of the
   // authorized source is stable across restarts.
   fingerprint(path: string) {
-    const source = this.tracked.get(path);
+    return this.digest(path, this.tracked.get(path));
+  }
+
+  private digest(path: string, source?: SourceText) {
     if (!source) return;
-    const text = JSON.stringify([source.original, source.body, source.tags, source.lineOffset, source.rows]);
+    const project = specialSource(path, this.index.exclusions)?.kind === 'memory' && this.memoryProject;
+    const text = JSON.stringify([source.original, source.body, source.tags, source.lineOffset, source.rows,
+      ...(project ? [project.path, project.name] : [])]);
     return revisionOfParts(null, text, text);
+  }
+
+  // Reconstruct only the receipted line in memory. Re-filter the old text
+  // under today's permissions, leaving the live source tracked for dispatch.
+  async beforeEdit(path: string, line: number, before: string, after: string) {
+    const source = this.tracked.get(path);
+    if (!source || source.rows || /[\r\n]/u.test(before)) return;
+    const lines = source.original.split('\n');
+    const index = line - source.lineOffset;
+    const current = lines[index];
+    if (current === undefined || current.replace(/\r$/u, '') !== after) return;
+    lines[index] = before + (current.endsWith('\r') ? '\r' : '');
+    const original = lines.join('\n');
+    const visible = await this.links.filter(path, original, async target => target === path || !!await this.raw(target));
+    return this.digest(path, { ...source, original, body: visible.body });
   }
 
   readonly index: BotIndex;
   readonly entries: Map<string, BotIndex['notes'][number]>;
   readonly scope: LookupScope;
   readonly anchor?: Project;
+  readonly memoryProject?: Project;
   private readonly project?: Set<string>;
   private readonly key: string;
   private readonly links: VaultLinks;
@@ -93,12 +117,23 @@ export class LookupAccess {
 
   constructor(private vault: LookupVault, private current: () => LookupScope | null, private signal: AbortSignal) {
     const scope = current();
-    if (!scope || signal.aborted || (!scope.selected?.length && !scope.anchor && !scope.folders.some(validFolder))) throw new AccessChanged();
+    if (!scope || signal.aborted) throw new AccessChanged();
+    if (scope.historyFolder) {
+      if (scope.channel !== 'main' || scope.selected || scope.anchor || scope.memoryProject || scope.folders.length
+        || !(scope.log || scope.memory)) throw new AccessChanged();
+    } else if (!scope.selected?.length && !scope.anchor && !scope.folders.some(validFolder)) throw new AccessChanged();
     this.scope = { ...scope, folders: [...scope.folders], selected: scope.selected?.slice() };
     this.key = JSON.stringify(scope);
     this.index = vault.index();
     this.links = new VaultLinks(this.index.notes);
-    if (!this.index.ready) throw new AccessChanged();
+    if (!this.index.ready || (scope.historyFolder && scope.historyFolder !== this.index.exclusions.supportFolder)) throw new AccessChanged();
+    // An assignment's project selects a memory heading, never additional note access.
+    if (scope.memoryProject && scope.memory && !scope.selected && scope.channel === 'main') {
+      const project = accessibleProject(this.index, scope.memoryProject);
+      if (!project || !scope.folders.some(folder => project.path === folder || project.path.startsWith(folder + '/'))) throw new AccessChanged();
+      this.memoryProject = project;
+      this.watchProject(project);
+    }
     if (scope.anchor && !scope.selected) {
       this.anchor = accessibleProject(this.index, scope.anchor);
       if (!this.anchor) throw new AccessChanged();
@@ -106,6 +141,7 @@ export class LookupAccess {
       this.watchProject(this.anchor);
     }
     this.entries = new Map(this.index.notes.filter(n => this.allowed(n.path, n.fields, this.index.exclusions)).map(n => [n.path, n]));
+    if (scope.historyFolder && !this.entries.size) throw new AccessChanged();
   }
 
   private projectKey(project: Project, index: BotIndex) {

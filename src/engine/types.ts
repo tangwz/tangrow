@@ -16,6 +16,8 @@ export interface EditTaskChange extends ChangeBase {
   kind: 'edit-task';
   /** Only brief suggestions expire on day or consent changes. */
   briefConsent?: string;
+  /** A relay shortcut promises a scheduled list, so Later must not take precedence. */
+  relaySchedule?: true;
   line: number;
   original: string;
   edit: import('../task-edit').TaskEdit;
@@ -209,14 +211,23 @@ export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
 export interface EngineHost {
   allowProjectCompletion?(path: string, consent: string, fields?: Record<string, unknown> | null): boolean;
+  allowRelaySchedule?(original: string): boolean;
   allowBriefPlan?(consent: string, edit: EditTaskChange['edit']): boolean;
   journal?(): import('./journal').JournalDelivery | undefined;
   memoryUndoGrant?(): string | undefined;
+  factUndo?(path: string, id: string, revision: string): Promise<{
+    valid(): boolean; committed(next: string, version: string): Promise<void>;
+  } | undefined>;
+  writeFact?(path: string, expected: string | null, next: string, valid: () => boolean,
+    permitted: () => boolean): Promise<string | undefined>;
+  factWritten?(id: string, version: string): void;
+  allowFact?(edit: MemoryChange): boolean;
   allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
   allowTaskEdit?(path: string, content: string): boolean;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;
   /** Same current content, including whether an edit will use the editor and need a read-back revision. */
+  saveTask?(path: string, expected: string, valid: () => boolean): Promise<boolean>;
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
   create(path: string, content: string, guard?: () => boolean): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
@@ -231,7 +242,7 @@ export interface EngineHost {
    * Move to the vault trash (`.trash`), never a permanent delete, only if the file's content still equals
    * `expected` at that moment. Returns false (and leaves the file) when it changed.
    */
-  trash(path: string, expected: string): Promise<boolean>;
+  trash(path: string, expected: string, valid?: () => boolean): Promise<boolean>;
   split(content: string): { fields: Record<string, unknown> | null; body: string };
   serialize(fields: Record<string, unknown>, body: string): string;
   saveRecord(record: ChangeSetRecord): Promise<void>;

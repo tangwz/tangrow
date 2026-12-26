@@ -19,9 +19,15 @@ export interface Plan extends Question {
   folders: ReturnType<typeof folderOptions>;
   connection: string;
   suspicious: string[];
+  history?: { memory: boolean; log: boolean; supportFolder: string };
 }
 
-interface Decision { folders: string[]; remember: boolean }
+export type Decision = { folders: string[]; remember: boolean } | 'history';
+
+// A local hint can offer a narrower choice. It never grants access or sends a request.
+function asksAboutHistory(goal: string) {
+  return /交给你|交办过|交办记录|我(?:曾经|之前|上次)?(?:交办|委托你|让你|请你|的偏好|的习惯|的名字|的生日|的个人信息|住在哪|叫什么|喜欢|偏好)|你(?:还)?记得|关于我|Bot\s*(?:记忆|日志)|what (?:did i (?:ask|assign|delegate)|do you (?:remember|know) about me)|my (?:preferences|name|habits)|bot (?:memory|logs?)/iu.test(goal);
+}
 
 export class Questions {
   private readonly threads: Threads;
@@ -124,6 +130,10 @@ export class Questions {
     const kind = selected.length ? 'selected' : grants.folders.length || anchor ? 'direct' : 'folders';
     const plan: Plan = { thread: question.thread, goal: question.goal.trim(), anchor, selected, kind, connection: connection.label,
       folders: kind === 'folders' ? folderOptions(ordinaryNotes(index)) : [], suspicious: [] };
+    if (kind === 'folders' && question.thread === 'main' && (grants.memory || grants.log)
+      && index.exclusions.supportFolder && asksAboutHistory(plan.goal)) {
+      plan.history = { memory: grants.memory, log: grants.log, supportFolder: index.exclusions.supportFolder };
+    }
     const content = selected.length ? await this.selection(plan, grants) : [];
     plan.suspicious = selected.filter((path, i) => looksLikeInstructions(path + '\n' + content[i]));
     this.prepared = { plan, snapshot: JSON.stringify(plan), authorization: grants, content };
@@ -160,7 +170,9 @@ export class Questions {
     }
     if (this.active || !present() || !this.current(grants) || prepared.snapshot !== JSON.stringify(plan)) throw new AccessChanged();
     const turn: Turn = { question: plan.goal, at: Date.now(), selected: [...plan.selected], connection: plan.connection };
-    if (plan.kind === 'folders') {
+    if (decision === 'history') {
+      if (!plan.history || plan.kind !== 'folders' || plan.thread !== 'main' || grants.folders.length) throw new AccessChanged();
+    } else if (plan.kind === 'folders') {
       if (!decision?.folders.length) throw new AccessChanged();
       const index = this.host.index();
       const choices = folderOptions(ordinaryNotes(index));
@@ -173,6 +185,7 @@ export class Questions {
       }
     } else if (decision) throw new AccessChanged();
     const scope = this.scope(plan, grants, turn.folders ?? grants.folders);
+    if (decision === 'history') scope.historyFolder = plan.history!.supportFolder;
     const active = this.active = { key: plan.thread, controller: new AbortController() };
     const signal = active.controller.signal;
     thread.turns.push(turn);

@@ -44,13 +44,14 @@ export interface TaskCards {
   revision(): number;
   list(): Array<{
     id: string;
+    appliedAt?: number;
     state: 'pending' | 'applied' | 'undone' | 'expired';
     edits: Array<{ change: import('../engine/types').EditTaskChange; paused: boolean; skipped: boolean }>;
     undoable: boolean;
     reviewing?: boolean;
     project?: { target: string; changeId: string; paused: boolean; skipped: boolean };
   }>;
-  submit(request: import('../task-edit').TaskLineRef & { path: string; edit: import('../task-edit').TaskEdit }): Promise<void>;
+  submit(request: import('../task-edit').TaskLineRef & { path: string; relaySchedule?: true; edit: import('../task-edit').TaskEdit }): Promise<void>;
   review(id: string): Promise<void>;
   apply(id: string, selected: Set<string>): Promise<unknown>;
   dismiss(id: string): Promise<void>;
@@ -101,14 +102,16 @@ export interface PilePort {
 }
 
 export interface BotHost {
+  ownerTrial?: true;
+  splitPreview?(row: import('../engine/assignment').Row): Promise<void>;
   pile?: PilePort;
   handoffPreview?(row: import('../engine/assignment').Row, kind: 'relay' | 'proactive'): Promise<void>;
   assignment?: import('./delegate').AssignmentPort;
   memory?: import('./memory').MemoryPort;
   ui?: ViewHost;
+  /** Only resolve a recorded overview or assignment row. The main task snapshot omits completed rows. */
+  checkedChild?(path: string, line: number): string | undefined;
   taskItems?(): readonly import('../task-lists').TaskItem[];
-  /** Step 6 will provide the interactive preview. No automatic delegation. */
-  splitPreview?(row: { path: string; line: number; original: string }): Promise<void>;
   automatic?: {
     now(): Date;
     desktop(): boolean;

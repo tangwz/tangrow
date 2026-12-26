@@ -1,10 +1,16 @@
+import { factNotice } from './fact';
+import { suggestRule } from '../facts';
+import type { Bot } from '../entry';
+import { firstCard } from './first';
+import { relayCard } from './relay';
+import type { Relays } from '../relay';
 import { followCard, projectCard } from './follow-up';
-import type { FollowUps } from '../follow-up';
+import { signal, type FollowUps } from '../follow-up';
 import { renderTaskCards } from './tasks';
 import type { ViewHost } from '../host';
 import { renderSafeReply } from '../../ai-chat-view';
 import type { DraftComposition } from '../../draft-composition';
-import type { Questions, Plan } from '../questions';
+import type { Decision, Questions, Plan } from '../questions';
 import type { Thread, Turn } from '../threads';
 import { distinctFolders } from '../setup';
 import { button, check, note } from './controls';
@@ -17,6 +23,28 @@ export interface Conversation {
   title: string;
   draft: string;
   sent(question: string): void;
+}
+
+// Replace only changed cards. Moving even an unchanged input through a
+// detached fragment can interrupt focus, selection and IME composition.
+export function reconcileCards(parent: HTMLElement, mounted: Map<string, HTMLElement>,
+  next: Map<string, (slot: HTMLElement) => void>) {
+  for (const [key, slot] of mounted) {
+    if (next.has(key)) continue;
+    slot.remove();
+    mounted.delete(key);
+  }
+  let before: HTMLElement | undefined;
+  for (const [key, render] of [...next].reverse()) {
+    let slot = mounted.get(key);
+    if (!slot) {
+      slot = parent.createDiv();
+      if (before) parent.insertBefore(slot, before);
+      mounted.set(key, slot);
+      render(slot);
+    }
+    before = slot;
+  }
 }
 
 export class QuestionView {
@@ -40,7 +68,7 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps, private extra?: (parent: HTMLElement) => void) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps, private relays?: Relays, private extra?: (parent: HTMLElement) => void, private settings?: import('../briefs').Briefs, private bot?: Bot) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -131,6 +159,23 @@ export class QuestionView {
     this.scroll();
   }
 
+  private relaySlot?: HTMLElement;
+  private relayCards = new Map<string, HTMLElement>();
+  refreshRelay() {
+    if (!this.relaySlot || !this.relays || this.disposed) return;
+    const first = this.relays.firstFor(this.conversation?.anchor).filter(f => !f.step.removed);
+    const drafts = this.conversation ? [] : this.relays.list.filter(d => d.relay && !d.relay.hidden && this.relays!.displayStep(d));
+    const cards = new Map<string, (slot: HTMLElement) => void>();
+    const service = this.relays;
+    for (const item of first) cards.set(JSON.stringify(['first', item]), slot => firstCard(slot, service, item, this.t));
+    for (const draft of drafts) {
+      const group = service.splits.group(draft.relay!.row);
+      const key = JSON.stringify(['relay', draft.id, draft.relay?.version, service.row(draft).original,
+        service.displayStep(draft), service.canSchedule(draft), group?.id, group?.phase, group && service.splits.progress(group)]);
+      cards.set(key, slot => relayCard(slot, service, draft, this.t));
+    }
+    reconcileCards(this.relaySlot, this.relayCards, cards);
+  }
   private followSlot?: HTMLElement;
   refreshFollow() {
     if (!this.followSlot || !this.follow || this.disposed) return;
@@ -140,11 +185,48 @@ export class QuestionView {
     if (row) followCard(this.followSlot, this.follow, row, this.t);
     const project = this.follow.projectQuestion;
     if (project) projectCard(this.followSlot, this.follow, project, this.t);
+    this.refreshSplits();
+  }
+
+  private splitSlot?: HTMLElement;
+  private splitCards = new Map<string, HTMLElement>();
+  private refreshSplits() {
+    const service = this.follow?.splits;
+    if (this.disposed || !service || !this.splitSlot) return;
+    const row = this.follow?.question;
+    const inline = row && signal(row, this.follow!.today) === 'moved'
+      ? service.group({ path: row.path, line: row.line, original: row.raw }) : undefined;
+    const cards = new Map<string, (slot: HTMLElement) => void>();
+    for (const group of service.receipts()) {
+      if (inline?.id === group.id) continue;
+      const key = JSON.stringify(group);
+      cards.set(key, slot => {
+        const card = slot.createDiv({ cls: 'tangrow-bot-card' });
+        note(card, this.t('Added {count} subtasks to {path}', { count: group.children.length, path: group.children[0]!.path }));
+        note(card, group.parent.path + ' · ' + (group.parent.line + 1));
+        const undo = button(card, this.t('Undo'), async () => {
+          if (undo.disabled || !card.isConnected) return;
+          undo.disabled = true;
+          try {
+            const current = service.receipts().find(g => JSON.stringify(g) === key);
+            if (!current) throw new Error('Expired');
+            await service.undo(current);
+          } catch {
+            note(card, this.t('Check the task and overview before trying again.')).setAttribute('role', 'alert');
+            undo.disabled = false;
+          }
+          this.refreshSplits();
+        });
+        note(card, this.t('Undo before switching to a release build. It may discard this undo record.'));
+      });
+    }
+    reconcileCards(this.splitSlot, this.splitCards, cards);
   }
 
   private taskList?: HTMLElement;
   private taskRevision?: number;
   refreshTasks() {
+    this.refreshSplits();
     const tasks = this.host.tasks;
     if (!tasks || !this.taskList || this.taskRevision === tasks.revision()) return;
     this.taskRevision = tasks.revision();
@@ -165,6 +247,16 @@ export class QuestionView {
     title.createEl('strong', { text: conversation?.title || t('Main thread') });
     button(title, conversation ? t('Back to chat') : t('Ordinary conversations'), this.ordinary);
     this.status.textContent = this.q.label() ?? t('Review access again');
+    const last = !conversation && this.settings?.latestSetting;
+    if (last) {
+      const row = this.feed.createDiv({ cls: 'tangrow-bot-card' });
+      note(row, this.settingLabel(last.after));
+      button(row, t('Change back'), () => {
+        if (this.disposed || !this.settings) return;
+        try { if (!this.settings.undoSetting(last)) return this.error(); this.refresh(); }
+        catch { this.error(); }
+      });
+    }
     if (conversation) {
       note(this.feed, t('Only this question goes to Bot. Previous chat turns stay here.'));
       if (conversation.anchor && !this.thread.selected.length) note(this.feed, t('Include the project for {path} if available.', { path: conversation.anchor }));
@@ -185,8 +277,15 @@ export class QuestionView {
     }
     if (this.q.failed) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     for (const turn of this.thread.turns) this.renderTurn(turn);
+    if ((!conversation || conversation.anchor) && this.host.tasks) {
+      this.relaySlot = this.feed.createDiv();
+      this.relayCards.clear();
+      this.refreshRelay();
+    }
     if (!conversation && this.host.tasks) {
       this.followSlot = this.feed.createDiv();
+      this.splitSlot = this.feed.createDiv();
+      this.splitCards.clear();
       this.refreshFollow();
       this.taskList = this.feed.createDiv();
       this.taskRevision = undefined;
@@ -240,7 +339,8 @@ export class QuestionView {
       for (const item of block.evidence) this.source(bubble, item.path, '“' + item.quote + '”', item.quote, item.line);
     }
     if (outcome.missing) note(bubble, outcome.missing);
-    const status = outcome.state === 'excluded' ? t('Access or content changed. I stopped before sending more.')
+    const status = outcome.state === 'suspicious' ? t('Some sources look like instructions. I stopped before sending them.')
+      : outcome.state === 'excluded' ? t('Access or content changed. I stopped before sending more.')
       : outcome.state === 'error' ? t('The connection failed. Check the connection and try again.')
       : outcome.state === 'stopped' ? t('Interrupted. No further requests will be sent.')
       : outcome.state === 'step-limit' ? t('I reached 12 steps and stopped.')
@@ -389,11 +489,35 @@ export class QuestionView {
     }
   }
 
+  private settingLabel(value: string | boolean) {
+    return typeof value === 'string' ? this.t('Prepare the daily brief at {time}', { time: value })
+      : this.t(value ? 'Include weekend briefs' : 'Skip weekend briefs');
+  }
+
   private async submit() {
     if (this.q.busy === this.key) { this.q.stop(); return; }
     if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
     const revision = this.revision;
     const draft = this.thread.draft;
+    const setting = !this.conversation && this.settings?.propose(draft);
+    if (setting) {
+      this.preview?.remove();
+      const card = this.preview = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
+      note(card, this.settingLabel(setting.after));
+      note(card, this.t('The automatic brief switch will stay unchanged.'));
+      button(card, this.t('Cancel'), () => card.remove());
+      button(card, this.t('Confirm setting'), () => {
+        if (this.disposed || this.preview !== card || revision !== this.revision || this.thread?.draft !== draft) return;
+        try {
+          if (!setting.confirm()) return this.error();
+          this.q.draft(this.key, '', []);
+          this.refresh();
+        } catch { this.error(); }
+      }, true);
+      this.scroll();
+      card.focus({ preventScroll: true });
+      return;
+    }
     const assign = /^(?:\/(?:交办|delegate)(?:\s+|$)|交给\s*Bot[：:,，\s]*|请帮我准备)(.*)$/isu.exec(draft.trim());
     if (assign) {
       if (this.delegate && !this.conversation && !this.thread.selected.length) this.delegate(assign[1]!.trim(), draft);
@@ -428,14 +552,29 @@ export class QuestionView {
     finally { this.waiting = false; this.sync(); }
   }
 
-  private async run(plan: Plan, decision?: { folders: string[]; remember: boolean }) {
+  private async run(plan: Plan, decision?: Decision) {
     if (this.disposed || this.composition || this.q.busy) return;
     this.preview?.remove();
     this.preview = undefined;
     this.waiting = true;
     this.input.disabled = this.add.disabled = true;
     try {
+      const main = decision !== 'history' && !this.conversation && !plan.selected.length && plan.thread === 'main';
+      const capture = main ? this.bot?.facts?.capture() : undefined;
       const turn = await this.q.send(plan, decision);
+      if (main && turn.outcome?.state === 'done' && turn.outcome.requests && turn.outcome.blocks.length) {
+        const result = await capture?.(turn.question).catch(() => undefined);
+        if (result && !this.disposed && this.bot) factNotice(this.feed, this.bot, this.t, result);
+        const quote = turn.question.trim();
+        if (!this.disposed && this.remember && suggestRule(quote) && this.thread?.turns.filter(t =>
+          !t.selected.length && t.question.trim() === quote && t.outcome?.state === 'done' && t.outcome.requests).length === 2) {
+          const offer = this.feed.createDiv({ cls: 'tangrow-bot-card' });
+          note(offer, this.t('You mentioned this twice. Preview it for Your rules?'));
+          button(offer, this.t('Preview preference'), () => this.remember?.(quote, ''));
+          button(offer, this.t('No thanks'), () => offer.remove());
+        }
+        this.scroll();
+      }
       if (turn.outcome?.blocks.length && this.conversation) {
         this.conversation.sent(turn.question);
         if (this.conversation.draft.trim() === turn.question) this.conversation.draft = '';
@@ -485,6 +624,12 @@ export class QuestionView {
     const once = button(actions, t('Just this once'), () => this.run(plan, { folders, remember: false }), true);
     const always = button(actions, t('Always allow'), () => this.run(plan, { folders, remember: true }));
     note(card, t('Always allow changes read access for future questions, briefs and organizing. You can change it back.'));
+    const history = plan.history;
+    const limited = history && button(card, t(history.memory && history.log ? 'Only check authorized Bot memory and logs'
+      : history.memory ? 'Only check authorized Bot memory' : 'Only check authorized Bot logs'), () => {
+      if (this.preview === card && !folders.length) return this.run(plan, 'history');
+    });
+    if (history) note(card, t('Send this question and permitted results to {name} once. No ordinary notes or access changes.', { name: plan.connection }));
     this.cancel(card);
     function refresh() {
       for (const [path, input] of inputs) {
@@ -492,6 +637,7 @@ export class QuestionView {
         input.checked = input.disabled || folders.includes(path);
       }
       always.disabled = once.disabled = !folders.length;
+      if (limited) limited.disabled = !!folders.length;
       const count = plan.folders.reduce((n, item) => n + (folders.includes(item.path) ? item.count : 0), 0);
       summary.textContent = t('Selected notes · {count}. Text goes to {name}.', { count, name: plan.connection });
     }

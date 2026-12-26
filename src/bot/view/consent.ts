@@ -43,17 +43,26 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
     t('{name} · {count} open · {date}', { name: p.name, count: p.open, date: p.modified ?? t('No recent edits') })), t('No active projects.'));
   const previous = parent.createDiv({ cls: 'tangrow-bot-card' });
   previous.createEl('h4', { text: t('Memory and daily logs') });
-  check(previous, t('Allow existing Bot memory'), choice.memory, value => { choice.memory = value; });
+  check(previous, t('Allow existing Bot memory'), choice.memory, value => { choice.memory = value; syncWriting(); });
   disclosure(previous, t('Preview memory'), review.memory, t('No existing memory.'));
-  check(previous, t('Allow facts from Bot logs'), choice.log, value => { choice.log = value; });
+  check(previous, t('Allow facts from Bot logs'), choice.log, value => { choice.log = value; syncWriting(); });
   note(previous, t('Bot reads facts under “What happened today”. If you also allow memory and it is available, Bot can read memory entries here and under “Recorded”. Other sections stay private.'));
   disclosure(previous, t('Preview log facts'), review.logDate && review.log.length ? [review.logDate, ...review.log] : [], t('No recent log facts.'));
   note(previous, t('A brief can include relevant memory and up to 60 facts from the latest log before today. Questions and assignments can use older logs.'));
   note(previous, t('Main thread questions include approved memory and can search older log facts. Ordinary conversations skip both. With @ only the confirmed sources are sent.'));
   note(previous, t('Unchecking a source excludes it until you allow it again. The files stay in your vault.'));
   choice.journal = saved?.journal ?? false;
-  check(previous, t('Log confirmed changes and prepared briefs locally. Logs have no undo and never include conversation text.'), choice.journal, value => { choice.journal = value; });
-  note(previous, t('Read access and logging are independent. Memory changes require your confirmation.'));
+  check(previous, t('Log confirmed changes and prepared briefs locally. Logs have no undo and never include conversation text.'), choice.journal, value => { choice.journal = value; syncWriting(); });
+  const writing = check(previous, t('Automatically remember explicit work habits and assignment decisions. Up to five a day.'),
+    saved?.autoMemory === true, value => { choice.autoMemory = value; });
+  function syncWriting() {
+    writing.disabled = !choice.memory || !choice.log || !choice.journal;
+    if (writing.disabled) writing.checked = false;
+    if (writing.checked) choice.autoMemory = true;
+    else delete choice.autoMemory;
+  }
+  syncWriting();
+  note(previous, t('Requires access to memory and logs, plus logging. The log records structured values, including replaced values. Briefs can process verified events. Your rules still require confirmation.'));
   const scope = parent.createDiv({ cls: 'tangrow-bot-card' });
   scope.createEl('h4', { text: t('Ordinary note folders') });
   const summary = note(scope, '');

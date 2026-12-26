@@ -1,3 +1,4 @@
+import { fromEntry } from './memory-fact';
 import { completionEvents, writeJournal, type JournalEvent } from './journal';
 // Engine runtime inside the plugin: run → proposal → confirm → write → recover → undo.
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
@@ -6,6 +7,7 @@ import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChange
 import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type EnginePrompt, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
 import { leavesBlockOpen } from './markdown-edit';
 import { scopeReport, type RunReport } from './run-report';
+import { history } from './assignment-history';
 import { applyAssignment, type AssignmentAction, type Destination } from './assignment';
 import { revisionOf } from './revision';
 import {
@@ -86,6 +88,7 @@ export class EngineRuntime {
   private background = false;
   private running = 0;
 
+  declare hasAssignment: (id: string) => boolean;
   /** A fixed, user-requested property change, absent from the release build. */
   declare readonly submitProjectCompletion: (path: string, consent: string) => Promise<StoredProposal>;
 
@@ -111,6 +114,7 @@ export class EngineRuntime {
       catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
       return clone(stored);
     });
+    ownerBot: this.hasAssignment = id => !!history(this.runs, this.deps.device(), this.deps.now, this.deps.persist).find(id);
   }
 
   load(value: unknown): void {
@@ -163,6 +167,8 @@ export class EngineRuntime {
    */
   pendingCount(): number { return this.runs.proposals.filter((entry) => !this.expired(entry) && proposalActionable(entry)).length; }
   expired(entry: StoredProposal): boolean {
+    ownerBot: if (entry.proposal.changes.some(change => change.kind === 'edit-task' && change.relaySchedule
+      && !this.deps.host.allowRelaySchedule?.(change.original))) return true;
     ownerBot: if (entry.proposal.changes.some(change => change.kind === 'edit-task' && change.briefConsent
       && !this.deps.host.allowBriefPlan?.(change.briefConsent, change.edit))) return true;
     ownerBot: if (entry.proposal.taskId === 'complete-project') {
@@ -319,7 +325,12 @@ export class EngineRuntime {
       const queue = this.deps.host.journal?.();
       if (queue?.token === entry.logging) {
         for (const event of completionEvents(record, entry.record)) {
-          const row = queue.make(event);
+          const change = record.changes[0];
+          const row = queue.make(event, change?.kind === 'update-bot-memory' && event !== 'reverted' ? change.fact : undefined);
+          if (row && change?.kind === 'update-bot-memory' && change.fact && change.replacement) {
+            row.value = fromEntry(change.replacement)?.value;
+            if (change.original) row.previous = fromEntry(change.original)?.value;
+          }
           if (row) (this.runs.pendingLog ??= []).push({ device: entry.device, id: record.id, row });
         }
       }
@@ -492,7 +503,7 @@ export class EngineRuntime {
   }
 
   /** Local task requests only. The engine reads and fixes the two lines before approval. */
-  submitBot(requests: readonly (TaskLineRef & { path: string; edit: TaskEdit; original?: string })[], briefConsent?: string): Promise<StoredProposal> {
+  submitBot(requests: readonly (TaskLineRef & { path: string; edit: TaskEdit; relaySchedule?: true; original?: string })[], briefConsent?: string): Promise<StoredProposal> {
     ownerBot: {
       const input = clone(requests);
       return this.gated(async () => {
@@ -501,7 +512,7 @@ export class EngineRuntime {
         const rows = new Set<string>();
         const raw = [];
         const changed = 'This task changed in its note. Open the note to review it.';
-        for (const { path, line, status, label, edit, original: shown } of input) {
+        for (const { path, line, status, label, edit, relaySchedule, original: shown } of input) {
           if (!path.endsWith('.md') || /[\\\r\n]/u.test(path) || path.split('/').some(part => !part || part.startsWith('.'))) throw new Error(changed);
           const current = await host.read(path);
           const key = JSON.stringify([path, line]);
@@ -518,7 +529,8 @@ export class EngineRuntime {
             targets.set(patch.edit.path, revisionOf(host, linked)!);
           }
           if (briefConsent !== undefined && !host.allowBriefPlan?.(briefConsent, patch.edit)) throw new Error(changed);
-          raw.push({ ...patch, briefConsent, id: this.deps.id(), target: path, kind: 'edit-task', confidence: 'high', reason: '', sources: [] });
+          if (relaySchedule && !host.allowRelaySchedule?.(original)) throw new Error(changed);
+          raw.push({ ...patch, briefConsent, relaySchedule, id: this.deps.id(), target: path, kind: 'edit-task', confidence: 'high', reason: '', sources: [] });
         }
         const plan: ContextPlan = { taskId: 'edit-task', taskVersion: 1, sources: [], createFolders: [], allowedChanges: ['edit-task'],
           targets: [...targets].map(([path, revision]) => ({ path, revision })) };
@@ -539,7 +551,8 @@ export class EngineRuntime {
   assignment(action: AssignmentAction, dest: Destination, allowed: () => boolean, settle?: () => Promise<void>): Promise<void> {
     ownerBot: {
       const request = clone(action);
-      return this.gated(() => applyAssignment(this.deps.host, request, dest, () => this.deps.canUse() && allowed(), settle));
+      return this.gated(() => applyAssignment(this.deps.host, request, dest, () => this.deps.canUse() && allowed(), settle,
+        history(this.runs, this.deps.device(), this.deps.now, this.deps.persist).authorize));
     }
     return Promise.reject(new Error(ACCESS_REQUIRED));
   }
@@ -917,15 +930,19 @@ export class EngineRuntime {
         const history = this.runs.changeSets;
         const kept = history.filter(entry => entry.source !== 'bot' || !this.ownDevice(entry)
           || (entry.record.state !== 'undone' && (entry.record.state !== 'applied' || this.undoable(entry))));
+        const receipts = this.runs.assignmentReceipts;
+        const retained = receipts?.filter(r => r.device !== this.deps.device());
         const pending = this.runs.pendingLog;
         const remaining = pending?.filter(p => p.device !== this.deps.device());
-        if (!removed.length && kept.length === history.length && remaining?.length === pending?.length) return;
+        if (!removed.length && kept.length === history.length && remaining?.length === pending?.length && retained?.length === receipts?.length) return;
+        if (retained?.length) this.runs.assignmentReceipts = retained;
+        else delete this.runs.assignmentReceipts;
         if (remaining?.length) this.runs.pendingLog = remaining;
         else delete this.runs.pendingLog;
         this.runs.changeSets = kept;
         this.runs.proposals = previous.filter(entry => entry.proposal.source !== 'bot');
         try { await this.deps.persist(); }
-        catch (error) { this.runs.pendingLog = pending; this.runs.proposals = previous; this.runs.changeSets = history; throw error; }
+        catch (error) { this.runs.assignmentReceipts = receipts; this.runs.pendingLog = pending; this.runs.proposals = previous; this.runs.changeSets = history; throw error; }
         for (const { proposal } of removed) {
           this.checked.delete(proposal.id);
           for (const change of proposal.changes) this.rejectedEdits.delete(editKey(proposal.id, change.id));
