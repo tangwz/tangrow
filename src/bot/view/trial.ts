@@ -16,7 +16,7 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   const automatic = briefs.consentChoice === true;
   const followAllowed = bot.followUps.choice === true;
   const work = bot.proactive.choices;
-  const enabled = !!(automatic || followAllowed || bot.piles.choice || work?.autoTag || work?.proactive);
+  const enabled = !!(grants?.autoMemory || automatic || followAllowed || bot.piles.choice || work?.autoTag || work?.proactive);
   check(master, t('Proactive help'), enabled && settings.active, active => {
     if (active && !enabled) actions.consent();
     else change({ active });
@@ -58,7 +58,8 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   const memory = row();
   memory.createEl('h4', { text: t('Memory') });
   note(memory, grants?.memory ? t('Approved memory') : t('Reading is off.'));
-  note(memory, t('Automatic memory is off. Edits need your confirmation.'));
+  note(memory, grants?.autoMemory ? t('Automatic memory is on. Up to five entries a day.') : t('Automatic memory is off. Edits need your confirmation.'));
+  button(memory, t('Change automatic memory'), actions.consent);
   button(memory, t('Open memory'), actions.memory);
   button(memory, t('Preview memory'), actions.consent);
 

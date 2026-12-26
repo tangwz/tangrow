@@ -1,3 +1,6 @@
+import { factNotice } from './fact';
+import { suggestRule } from '../facts';
+import type { Bot } from '../entry';
 import { firstCard } from './first';
 import { relayCard } from './relay';
 import type { Relays } from '../relay';
@@ -43,7 +46,7 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps, private relays?: Relays, private extra?: (parent: HTMLElement) => void, private settings?: import('../briefs').Briefs) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps, private relays?: Relays, private extra?: (parent: HTMLElement) => void, private settings?: import('../briefs').Briefs, private bot?: Bot) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -490,7 +493,22 @@ export class QuestionView {
     this.waiting = true;
     this.input.disabled = this.add.disabled = true;
     try {
+      const main = !this.conversation && !plan.selected.length && plan.thread === 'main';
+      const capture = main ? this.bot?.facts?.capture() : undefined;
       const turn = await this.q.send(plan, decision);
+      if (main && turn.outcome?.state === 'done' && turn.outcome.requests && turn.outcome.blocks.length) {
+        const result = await capture?.(turn.question).catch(() => undefined);
+        if (result && !this.disposed && this.bot) factNotice(this.feed, this.bot, this.t, result);
+        const quote = turn.question.trim();
+        if (!this.disposed && this.remember && suggestRule(quote) && this.thread?.turns.filter(t =>
+          !t.selected.length && t.question.trim() === quote && t.outcome?.state === 'done' && t.outcome.requests).length === 2) {
+          const offer = this.feed.createDiv({ cls: 'tangrow-bot-card' });
+          note(offer, this.t('You mentioned this twice. Preview it for Your rules?'));
+          button(offer, this.t('Preview preference'), () => this.remember?.(quote, ''));
+          button(offer, this.t('No thanks'), () => offer.remove());
+        }
+        this.scroll();
+      }
       if (turn.outcome?.blocks.length && this.conversation) {
         this.conversation.sent(turn.question);
         if (this.conversation.draft.trim() === turn.question) this.conversation.draft = '';

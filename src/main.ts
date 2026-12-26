@@ -414,6 +414,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         && !!this.bot?.allowsCompletion(path, consent, fields);
       this.engineHost.allowBriefPlan = (consent, edit) => edit.kind === 'date' && edit.marker === '⏳'
         && !!edit.date && !!this.bot?.allowsPlan(edit.date, consent);
+      this.engineHost.allowFact = change => !!this.bot?.facts.allows(change);
       this.engineHost.memoryUndoGrant = () => this.bot?.access(false);
       this.engineHost.journal = () => this.bot?.memory.logs.capture();
       this.engineHost.allowMemory = (path, content, grant, journal) => {
@@ -619,6 +620,28 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             return content;
           },
           log: row => this.engine.appendJournal(row),
+          settle,
+          sourceStamp: path => {
+            const file = this.app.vault.getAbstractFileByPath(path);
+            if (!(file instanceof TFile) || file.path !== path) return;
+            return JSON.stringify([file.stat.mtime, file.stat.size, this.bot?.questions.revision(path),
+              this.engineExclusions(), this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_ai]);
+          },
+          source: async row => {
+            if (!this.engineHost.allowMemory?.(row.path, null, row.grant, true)) return;
+            const raw = await this.engineHost.read(row.path);
+            if (!raw || !this.engineHost.allowMemory(row.path, raw, row.grant, true)) return;
+            const { body, fields } = this.engineHost.split(raw);
+            if (fields?.tangrow_bot_log === row.day) return body;
+          },
+          owned: grant => this.engine.changeSets().flatMap(entry => {
+            const change = entry.record.changes[0];
+            if (entry.source !== 'bot' || !this.engine.ownDevice(entry) || entry.record.state !== 'applied'
+              || change?.kind !== 'update-bot-memory' || !change.fact || !change.replacement
+              || this.bot?.access(false) !== grant || change.target !== this.bot.memory.path()
+              || entry.record.items[change.id]?.status !== 'done') return [];
+            return [{ section: change.section, line: change.line, raw: change.replacement, day: change.fact.day, id: change.fact.id }];
+          }),
           submit: async (path, grant, edit, snapshot) => {
             const { proposal } = await this.engine.submitMemory(path, grant, edit, snapshot);
             const result = await this.engine.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));

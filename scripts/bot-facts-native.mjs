@@ -1,0 +1,187 @@
+// Linux, Node 24 and OBSIDIAN_BIN. Runs headless. Never accept a vault as input.
+import { spawn } from 'node:child_process';
+import { copyFile, mkdir, mkdtemp, readFile, utimes, writeFile } from 'node:fs/promises';
+import { join, isAbsolute } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as wait } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { ownerBuildOptions, root } from './plugin-build.mjs';
+
+const bin = process.env.OBSIDIAN_BIN;
+assert(bin && isAbsolute(bin), 'Provide an absolute OBSIDIAN_BIN');
+const dir = await mkdtemp(join(tmpdir(), 'bot-facts-'));
+const vault = join(dir, 'vault');
+const profile = join(dir, 'profile');
+const plugin = join(vault, '.obsidian/plugins/tangrow');
+for (const path of [profile, plugin, join(vault, '20-Project/Demo'), join(vault, 'Work'), join(vault, 'Inbox')]) await mkdir(path, { recursive: true });
+await writeFile(join(profile, 'obsidian.json'), JSON.stringify({
+  vaults: { a111111111111111: { path: vault, ts: Date.now(), open: true, trust: true } }
+}));
+const files = {
+  '20-Project/Demo/Demo.md': '---\ntangrow_kind: project\ntangrow_status: open\n---\n# Project\n- [ ] Example task\n',
+  'Work/Launch.md': '- [ ] 测试拆小 📅 2026-12-26\n- [ ] 测试接力 #later\n',
+  'Work/Tasks.md': '# Tasks\n'
+};
+const saved = new Date('2026-12-25T09:00:00Z');
+for (const [path, text] of Object.entries(files)) {
+  await writeFile(join(vault, path), text);
+  await utimes(join(vault, path), saved, saved);
+}
+await build({ ...ownerBuildOptions, outfile: join(plugin, 'main.js') });
+for (const file of ['manifest.json', 'styles.css']) await copyFile(join(root, file), join(plugin, file));
+
+console.log('Synthetic profile', dir);
+const child = spawn(bin, ['--ozone-platform=headless','--disable-dev-shm-usage','--user-data-dir=' + profile, '--disable-gpu', '--remote-debugging-port=0',
+  '--remote-debugging-address=127.0.0.1', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'],
+{ env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: dir, TZ: 'UTC' }, stdio: 'inherit' });
+let ws, id = 0;
+async function until(check) {
+  for (let i = 0; i < 120; i++) {
+    if (child.exitCode !== null || child.signalCode) throw Error('Obsidian stopped');
+    const value = await check();
+    if (value) return value;
+    await wait(250);
+  }
+  throw Error('Timed out waiting for ' + check);
+}
+async function evaluate(code) {
+  const expression = `(async () => {
+    if (window.app?.vault?.adapter?.getBasePath?.() !== ${JSON.stringify(vault)}) return null;
+    ${code}
+  })()`;
+  const request = ++id;
+  const reply = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error('No response to ' + code)), 30000);
+    ws.onmessage = event => {
+      const message = JSON.parse(event.data);
+      if (message.id !== request) return;
+      clearTimeout(timer);
+      if (message.error) reject(Error(message.error.message));
+      else resolve(message.result);
+    };
+    ws.send(JSON.stringify({ id: request, method: 'Runtime.evaluate', params: {
+      expression, awaitPromise: true, returnByValue: true
+    } }));
+  });
+  if (reply.exceptionDetails) throw Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
+  return reply.result.value;
+}
+async function click(label) {
+  const result = await evaluate(`
+    const panel = document.querySelector('.tangrow-bot-view');
+    const label = ${JSON.stringify(label)};
+    const control = [...panel.querySelectorAll('button,input[type=checkbox]')].find(e =>
+      (e.tagName === 'BUTTON' ? e.innerText.trim() : e.parentElement.innerText.trim()).startsWith(label));
+    if (!control || control.disabled) return panel.innerText;
+    if (!control.checked) control.click();
+    return true;`);
+  assert.equal(result, true, label + ' ' + result);
+  await wait(400);
+}
+try {
+  const port = await until(async () => Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')).split('\n')[0]));
+  const target = await until(async () => (await (await fetch('http://127.0.0.1:' + port + '/json/list')).json())
+    .find(tab => tab.url === 'app://obsidian.md/index.html' && !tab.title.startsWith('Settings')));
+  const url = new URL(target.webSocketDebuggerUrl);
+  assert.equal(url.host, '127.0.0.1:' + port);
+  ws = new WebSocket(url);
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  await until(() => evaluate('return !!app.plugins && !!app.workspace.layoutReady'));
+  await evaluate(`
+    await app.plugins.setEnable(true);
+    await app.plugins.loadManifests();
+    await app.plugins.enablePlugin('tangrow');
+    window.p = app.plugins.plugins.tangrow;
+    window.h = p.bot.piles.host;
+    Object.assign(p.settings, { aiEnabled: true, taskOverviewPath: 'Work/Tasks.md', laterTag: 'later', cardFolder: 'Cards', inboxFolder: 'Inbox', language: 'zh-CN' });
+    p.connectionList = () => [{id:'custom',state:'ready',isDefault:true}];
+    p.aiProviderConfig = () => ({id:'custom',baseUrl:'https://synthetic.invalid',model:'test',apiKey:'fake'});
+    p.serviceLabel = () => 'Synthetic';
+    window.sent = [];
+    window.day9 = new Date('2026-12-26T11:00:00Z');
+    h.automatic.now = () => day9;
+    h.today = () => day9.toISOString().slice(0,10);
+    h.automatic.quiet = () => true;
+    h.automatic.watch = () => () => {};
+    p.providerFactory = () => ({id:'openai-compatible', async generate(req) {
+      sent.push(req.messages[0].content);
+      const json = {order:[1],planToday:[], firstTask:0,firstStep:'',action:'finish',complete:true,missing:'',blocks:[{text:'合成提纲草稿',evidence:[]}],nextOwner:'user',nextStep:'选择参数'};
+      return {json,usage:{input:1,output:1}};
+    }});
+    await p.bot.tab.open();`);
+  await until(() => evaluate("return h.index().ready && !!document.querySelector('.tangrow-bot-view')"));
+  for (const label of ['建立 Bot', '帮我准备今天的工作', 'Work ·','20-Project ·']) await click(label);
+  const panel = "document.querySelector('.tangrow-bot-view')";
+  const consent = await evaluate(`return [...${panel}.querySelectorAll('input[type=checkbox]')].map(e=>[e.parentElement.innerText,e.checked,e.disabled])`);
+  assert.deepEqual(consent.find(i => i[0].includes('自动记下')).slice(1),[false,true]);
+  for (const label of ['在本机为已确认','自动记下','同意并建立']) await click(label);
+  await wait(1300);
+  const send = async text => {
+    const n = await evaluate('return sent.length');
+    await evaluate(`
+      const box = ${panel}.querySelector('textarea[aria-label="给 Bot 留言…"]');
+      box.value=${JSON.stringify(text)};
+      box.dispatchEvent(new Event('input',{bubbles:true}));
+      ${panel}.querySelector('button[aria-label="发送问题"]').click();
+    `);
+    await wait(1700);
+    assert.equal(await evaluate('return sent.length'),n + 1);
+  };
+  const memory = () => evaluate("return h.memory.read(h.memory.path(),p.bot.access(false))");
+  await send('我习惯上午写作');
+  assert.match(await memory(),/我习惯上午写作/);
+  await click('撤销');
+  await wait(800);
+  assert.doesNotMatch(await memory(),/我习惯上午写作/);
+  await send('我通常下午阅读');
+  assert.doesNotMatch(await memory(),/我通常下午阅读/);
+  await evaluate("day9=new Date('2026-12-27T11:00:00Z')");
+  await click('成果');
+  await wait(800);
+  await click('准备今日简报');
+  await wait(2500);
+  assert.equal(await evaluate('return sent.length'),3);
+  assert.match(await memory(),/我通常下午阅读（你说的 · 2026-12-26）/);
+  assert.match(await evaluate('return sent[2]'), /明确了一项工作习惯/);
+  console.log('PASS main thread memory, undo and next-day brief');
+  await click('交办');
+  await click('交给 Bot');
+  await click('20-Project/Demo/Demo.md');
+  await click('加标签并开始');
+  await wait(1800);
+  const answer = async text => {
+    await evaluate(`const field = ${panel}.querySelector('textarea[aria-label="需要我准备什么？"]');field.value=${JSON.stringify(text)};field.dispatchEvent(new Event('input',{bubbles:true}));`);
+    await click('重新确认范围');
+    await click('开始');
+    await wait(1800);
+  };
+  await answer('例子用 12 月那次');
+  assert.match(await memory(),/项目 · Demo[\s\S]*例子用 12/);
+  await answer('例子换成 11 月那次');
+  assert.match(await evaluate(`return ${panel}.innerText`), /记下了 · 例子换成 11/);
+  assert.match(await memory(),/例子换成 11/);
+  assert.doesNotMatch(await memory(),/例子用 12/);
+  await click('会话');
+  const log = await readFile(join(vault, '99-Tangrow/Bot 日志/2026-12-27.md'), 'utf8');
+  assert.match(log, /顶掉 · 示例 · 11 月 · 原来是：示例 · 12 月/);
+  console.log('PASS assignment correction');
+  const initial = await memory();
+  await send('简报只列今天的任务');
+  assert.doesNotMatch(await evaluate(`return ${panel}.innerText`), /你提了两次/);
+  await send('简报只列今天的任务');
+  assert.match(await evaluate(`return ${panel}.innerText`), /你提了两次/);
+  await evaluate(`
+    const offer = [...${panel}.querySelectorAll('.tangrow-bot-card')].find(c => c.innerText.includes('你提了两次'));
+    offer.querySelector('button').click();
+  `);
+  await wait(650);
+  assert.equal(await memory(),initial);
+  await click('记住');
+  await until(async () => (await memory()).includes('简报只列今天的任务'));
+  assert.equal(await evaluate('return sent.length'),8);
+  console.log('PASS repeated mention and explicit confirmation');
+} finally {
+  ws?.close();
+  child.kill();
+}

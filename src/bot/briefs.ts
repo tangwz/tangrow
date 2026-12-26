@@ -28,7 +28,8 @@ export class Briefs extends EventTarget {
   private autoDispatched = false;
 
   constructor(private host: BotHost, private consent: () => string | undefined,
-    private capture?: () => import('./journal-log').JournalCapture) { super(); this.first = new FirstSteps(host, () => this.changed()); }
+    private capture?: () => import('./journal-log').JournalCapture,
+    private settle?: (brief: Brief) => Promise<void>) { super(); this.first = new FirstSteps(host, () => this.changed()); }
 
   get approved() {
     if (this.stopped || !this.consent()) return false;
@@ -51,6 +52,7 @@ export class Briefs extends EventTarget {
   private local() {
     return localSettings(this.host, () => this.stopped ? undefined : this.consent(), () => { this.restart(); this.changed(); });
   }
+  get factBatch() { return this.approved ? this.current?.factBatch : undefined; }
   get latestSetting() { return this.local().latest(); }
   undoSetting(expected?: Schedule['setting']) { return this.local().undo(expected); }
   propose(message: string) { return this.local().propose(message); }
@@ -179,6 +181,7 @@ export class Briefs extends EventTarget {
       this.current = result;
       this.loaded = day;
       if (result) await log?.flush().catch(() => {});
+      if (result?.factBatch && valid()) await this.settle?.(result).catch(() => {});
     } finally {
       this.polling = false;
       if (this.autoDispatched && driver === this.driver) {
@@ -230,6 +233,7 @@ export class Briefs extends EventTarget {
     const brief = read?.result;
     this.current = brief?.day === today && brief.consent === this.consent() && Array.isArray(brief.tasks) ? brief : undefined;
     this.loaded = today;
+    if (this.current?.factBatch && this.active) await this.settle?.(this.current).catch(() => {});
   }
 
   async answerCompletion(keyOfTask: string, raw: string, source: NonNullable<Brief['tasks'][number]['completed']>, done: boolean) {
@@ -292,6 +296,7 @@ export class Briefs extends EventTarget {
       this.current = result;
       this.loaded = day;
       if (result) await log?.flush().catch(() => {});
+      if (result?.factBatch && valid()) await this.settle?.(result).catch(() => {});
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {

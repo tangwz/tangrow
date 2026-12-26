@@ -212,6 +212,7 @@ export interface EngineHost {
   allowBriefPlan?(consent: string, edit: EditTaskChange['edit']): boolean;
   journal?(): import('./journal').JournalDelivery | undefined;
   memoryUndoGrant?(): string | undefined;
+  allowFact?(edit: MemoryChange): boolean;
   allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
   allowTaskEdit?(path: string, content: string): boolean;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */

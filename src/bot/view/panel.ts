@@ -323,7 +323,7 @@ export class BotPanel {
             if (!this.bot.briefs.active || this.bot.briefs.settings.questions === false) return;
             const task = this.bot.briefs.page(true)?.visible.find(item => item.completed);
             if (task) evidence(parent, this.bot.briefs, task, t, true);
-          }, this.bot.briefs);
+          }, this.bot.briefs, this.bot);
         break;
       case 'results': {
         const slot = body.createDiv();
@@ -339,7 +339,7 @@ export class BotPanel {
           });
           this.releasePiles = () => { disposed = true; release?.(); };
         }
-        this.results = results(body.createDiv(), this.bot, t, () => this.show('consent'), prepare);
+        this.results = results(body.createDiv(), this.bot, t, () => this.show('consent'), prepare, () => this.show('memory'));
         if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true);
         break;
       }

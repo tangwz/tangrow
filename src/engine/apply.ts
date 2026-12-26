@@ -136,7 +136,8 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   }
   if (change.kind === 'update-bot-memory') {
     ownerBot: {
-      const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false);
+      const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false)
+        && (!change.fact || !!host.allowFact?.(change));
       if (!allowed()) throw new WriteConflict();
       const next = checkedMemory(current, change);
       if (next === null) throw new WriteConflict();

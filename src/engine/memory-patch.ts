@@ -7,6 +7,7 @@ export interface MemoryEdit {
   replacement: string | null;
   ending: '' | '\n' | '\r\n';
   prefix: boolean;
+  fact?: { id: string; day: string; action: 'learned' | 'corrected' | 'retired'; heading: boolean };
 }
 
 export function plainEntry(value: unknown): value is string {
@@ -20,12 +21,21 @@ export function known(section: string) {
 
 export function readMemoryEdit(value: Record<string, unknown>): MemoryEdit | null {
   const { section, line, original, replacement, ending, prefix } = value;
+  const fact = value.fact as MemoryEdit['fact'];
+  if (fact !== undefined && (!fact || typeof fact.id !== 'string' || !/^[a-f0-9]{32}$/u.test(fact.id)
+    || typeof fact.day !== 'string' || !/^\d{4}-\d\d-\d\d$/u.test(fact.day) || typeof fact.heading !== 'boolean'
+    || typeof section !== 'string' || rules(section) || (fact.heading && (!/^(项目|Project) · /u.test(section) || original !== null))
+    || !(original === null ? fact.action === 'learned' : fact.action === 'corrected' || fact.action === 'retired')
+    || typeof replacement !== 'string' || !replacement.startsWith('- ')
+    || !(replacement.endsWith('（你说的 · ' + fact.day + '）') || replacement.endsWith(' (You said · ' + fact.day + ')')))) return null;
   if (!plainEntry(section) || !known(section) || typeof line !== 'number' || !Number.isSafeInteger(line) || line < 1
     || (original !== null && !plainEntry(original)) || (replacement !== null && !plainEntry(replacement))
     || original === replacement || typeof prefix !== 'boolean' || (ending !== '' && ending !== '\n' && ending !== '\r\n')
-    || (original === null && (!rules(section) || !replacement?.startsWith('- ') || (!ending && !prefix)))
+    || (original === null && ((!rules(section) && !fact) || !replacement?.startsWith('- ') || (!ending && !prefix)))
     || (prefix && (original !== null || ending !== ''))) return null;
-  return { section, line, original, replacement, ending, prefix };
+  return { section, line, original, replacement, ending, prefix, ...(fact ? {
+    fact: { day: fact.day, action: fact.action, id: fact.id, heading: fact.heading }
+  } : {}) };
 }
 
 export function template(path: string) {
@@ -48,12 +58,22 @@ export function sections(content: string) {
 }
 
 export function memoryContent(content: string, edit: MemoryEdit, undo = false): string | null {
+  const heading = '## ' + edit.section + edit.ending;
+  if (edit.fact?.heading && !undo) {
+    if (!content.endsWith('\n') || !edit.ending || !sections(content).length || content.split(/\r?\n/u).some(line => line.trimEnd() === heading.trimEnd())) return null;
+    content += heading;
+  }
   const group = sections(content).find(s => s.title === edit.section);
   if (!group) return null;
   const { rows, start, end } = group;
   const { line, ending, prefix } = edit;
   const before = undo ? edit.replacement : edit.original;
   const after = undo ? edit.original : edit.replacement;
+  if (undo && edit.fact && before !== null) {
+    const matches = rows.slice(start, end).flatMap((r, i) => r === before + ending ? [start + i] : []);
+    if (matches.length !== 1) return null;
+    if (line !== matches[0]) return memoryContent(content, { ...edit, line: matches[0]! }, true);
+  }
   if (line < start || line > end || (before !== null && (line >= end || rows[line] !== before + ending))) return null;
   if (before === null && !undo && line !== end) return null;
   if (prefix) {
@@ -74,6 +94,7 @@ export function memoryContent(content: string, edit: MemoryEdit, undo = false): 
   rows.splice(line, before === null ? 0 : 1, ...(after === null ? [] : [after + ending]));
   const next = rows.join('');
   if (after && sections(next).find(s => s.title === group.title)?.rows[line] !== after + ending) return null;
+  if (edit.fact?.heading && undo) return next.endsWith(heading) ? next.slice(0, -heading.length) : null;
   return next;
 }
 
