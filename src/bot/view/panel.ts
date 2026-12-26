@@ -67,6 +67,7 @@ export class BotPanel {
         this.show(this.page);
       } else if (this.page === 'ordinary') this.chat.refresh();
       else if ((this.page === 'main' || this.page === 'lookup' || this.page === 'settings') && this.connected !== this.bot.authorized()) this.show(this.page);
+      else if (this.page === 'main') this.question?.refreshTasks();
       else if (this.waiting && !this.bot.preview().loading) this.show(this.page);
     });
   }
@@ -84,6 +85,8 @@ export class BotPanel {
     this.root.empty();
     this.root.removeClass('tangrow-bot-view');
   }
+
+  showTasks() { if (this.bot.established) this.show('main'); }
 
   ask(source: ChatSource) {
     if (this.page !== 'ordinary') this.show('ordinary');

@@ -25,7 +25,7 @@ const common = {
 };
 
 type PayloadKeys<Kind extends ChangeKind> = Exclude<keyof Extract<Change, { kind: Kind }>, keyof typeof common | 'kind'>;
-type Payloads = { [Kind in ChangeKind]: { properties: Record<PayloadKeys<Kind>, JsonSchema>; required: readonly PayloadKeys<Kind>[] } };
+type Payloads = { [Kind in (typeof CHANGE_KINDS)[number]]: { properties: Record<PayloadKeys<Kind>, JsonSchema>; required: readonly PayloadKeys<Kind>[] } };
 
 function propertyValue(key: string): JsonSchema {
   const definition = AGENT_PROPERTIES[key];
@@ -67,7 +67,7 @@ const payloads: Payloads = {
   'mark-processed': { properties: { at: { ...dateTime, readOnly: true, description: 'Assigned by Tangrow.' } }, required: [] }
 };
 
-function changeSchema(kind: ChangeKind): JsonSchema {
+function changeSchema(kind: (typeof CHANGE_KINDS)[number]): JsonSchema {
   const payload = payloads[kind];
   return {
     type: 'object',

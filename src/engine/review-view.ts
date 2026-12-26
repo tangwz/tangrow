@@ -2,6 +2,7 @@
 // "needs your call" below, editable new notes and appended text, insertion previews, keyboard first.
 
 import { ItemView, Notice, type App, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
+import { taskDescription } from '../task-edit';
 import { describeError } from '../i18n';
 import type { Locale } from '../types';
 import { SidebarUI, icon } from '../ui';
@@ -34,6 +35,7 @@ export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
   'create-note': 'New note',
   'append-section': 'Append to section',
   'add-connection': 'Add connection',
+  'edit-task': 'Edit task',
   'add-task': 'Add task',
   'update-managed-block': 'Update managed block',
   'set-property': 'Set property',
@@ -41,6 +43,7 @@ export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
 };
 
 export const TASK_LABELS: Record<string, string> = {
+  'edit-task': 'Edit task',
   'daily-review': 'Daily review',
   'distill-cards': 'Distill cards',
   'para-file': 'PARA filing',
@@ -285,6 +288,10 @@ export class TangrowEngineReview extends ItemView {
     const generation = ++this.loadGeneration;
     const previews = new Map<string, InsertionPreview | null>();
     for (const change of stored.proposal.changes) {
+      if (change.kind === 'edit-task') {
+        previews.set(change.id, insertionPreview(change, '', this.host.settings.language));
+        continue;
+      }
       if (change.kind !== 'append-section' && change.kind !== 'add-connection' && change.kind !== 'add-task' && change.kind !== 'update-managed-block') continue;
       const creator = change.dependsOn ? stored.proposal.changes.find((item) => item.id === change.dependsOn) : undefined;
       const content = creator?.kind === 'create-note' ? creator.body : await this.host.engineHost.read(change.target);
@@ -572,7 +579,8 @@ export class TangrowEngineReview extends ItemView {
       return;
     }
     if (preview.protected) this.notice(row, 'file-warning', PAUSE_LABELS['managed-block-changed']);
-    const where = preview.position === 'managed-block' ? this.ui.t('Replace managed block')
+    const where = change.kind === 'edit-task' ? taskDescription(change, this.ui.t.bind(this.ui))
+      : preview.position === 'managed-block' ? this.ui.t('Replace managed block')
       : change.kind === 'add-task' ? this.ui.t('At the end of the note')
       : preview.position === 'section' ? this.ui.t('At the end of section “{heading}”', { heading: change.kind === 'append-section' || change.kind === 'add-connection' ? change.heading : '' })
         : this.ui.t('New section “{heading}” at the end', { heading: change.kind === 'append-section' || change.kind === 'add-connection' ? change.heading : '' });
@@ -751,6 +759,10 @@ export class TangrowEngineReview extends ItemView {
     if (outcome.kind === 'applied' || outcome.kind === 'retried') {
       const { done, paused } = outcome.summary;
       box.createEl('strong', { text: this.ui.t(paused.length ? 'Applied {done}, paused {paused}.' : 'Applied {done}.', { done: this.ui.number(done.length), paused: this.ui.number(paused.length) }) });
+      for (const id of done) {
+        const change = targets.get(id);
+        if (change?.kind === 'edit-task') box.createDiv({ text: taskDescription(change, this.ui.t.bind(this.ui)) });
+      }
       if (paused.length) {
         const list = box.createEl('ul', { cls: 'tangrow-engine-outcome-list' });
         for (const item of paused) list.createEl('li', { text: `${describe(item.id)} — ${this.ui.t(PAUSE_LABELS[item.reason])}` });

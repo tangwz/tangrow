@@ -30,7 +30,23 @@ export interface BotIndex {
   exclusions: ContextExclusions;
 }
 
+export interface TaskCards {
+  revision(): number;
+  list(): Array<{
+    id: string;
+    state: 'pending' | 'applied' | 'undone' | 'expired';
+    edits: Array<{ change: import('../engine/types').EditTaskChange; paused: boolean; skipped: boolean }>;
+    undoable: boolean;
+  }>;
+  submit(request: import('../task-edit').TaskLineRef & { path: string; edit: import('../task-edit').TaskEdit }): Promise<void>;
+  review(id: string): Promise<void>;
+  apply(id: string, selected: Set<string>): Promise<unknown>;
+  dismiss(id: string): Promise<void>;
+  undo(id: string): Promise<unknown>;
+}
+
 export interface ViewHost {
+  tasks?: TaskCards;
   ItemView: typeof ItemView;
   composition(input: HTMLTextAreaElement): DraftComposition;
   observeStatusBar(root: HTMLElement): ResizeObserver | undefined;

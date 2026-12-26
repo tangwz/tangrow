@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { EngineRuntime } from '../src/engine/runtime';
+import { prepareExternalProposal } from '../src/engine/external-proposal';
+import { DEFAULT_SETTINGS } from '../src/types';
+import { readChange } from '../src/engine/validate';
+import { taskPatch } from '../src/engine/task-patch';
+import { taskDescription, type TaskEdit } from '../src/task-edit';
+import { defaultSelected } from '../src/engine/risk';
+import type { EngineHost } from '../src/engine/types';
+import { insertionPreview } from '../src/engine/review-model';
+import type { ValidationHost } from '../src/engine/validate';
+
+const path = 'Work/Tasks.md';
+const label = 'Demo 📅 2026-12-21 ^x  ';
+const original = '# Title\r\n> 1. [/]  ' + label + '\r\n- [ ] Other\n';
+const plan = { kind: 'date', marker: '⏳', date: '2026-12-23' } as const;
+const request = (edit: TaskEdit = plan) => ({ path, line: 1, status: '/', label, edit });
+function fixture() {
+  const state = { text: original, allow: true, fail: false, race: false };
+  let serial = 0;
+  const host: EngineHost & ValidationHost = {
+    allowTaskEdit: () => state.allow,
+    read: async file => file === path ? state.text : 'Result',
+    replace: async (_, before, next) => {
+      if (state.race) state.text += 'Concurrent';
+      if (before !== state.text) return false;
+      state.text = next;
+      return true;
+    },
+    split: body => ({ body, fields: null }), serialize: (_, body) => body,
+    saveRecord: async record => runtime.saveRecord(record),
+    create: async () => assert.fail(), processFrontMatter: async () => assert.fail(), trash: async () => assert.fail(),
+    resolveLink: link => link, exists: () => true
+  };
+  const runtime = new EngineRuntime({ host, persist: async () => { if (state.fail) throw new Error('disk'); },
+    canUse: () => true, now: () => Date.UTC(2026, 11, 26), device: () => 'test', notify() {}, locale: () => 'en', id: () => 'c' + ++serial });
+  return { host, state, runtime };
+}
+
+for (const [edit, after] of [
+  [plan, 'Demo ⏳ 2026-12-23 📅 2026-12-21'],
+  [{ ...plan, marker: '📅' }, 'Demo 📅 2026-12-23'],
+  [{ ...plan, marker: '📅', date: null }, 'Demo ^x'],
+  [{ kind: 'tag', tag: '以后', present: true }, 'Demo #以后 📅'],
+  [{ kind: 'status', done: true }, '[x]  Demo'],
+  [{ kind: 'link', path: 'Results/Done.md' }, 'Demo [[Results/Done]] 📅']
+] as const) test('approved task edit and restart undo: ' + after, async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request(edit)]);
+  const change = proposal.changes[0]!;
+  assert.equal(defaultSelected(change, new Set()), false);
+  assert.ok(change.kind === 'edit-task');
+  assert.equal(insertionPreview(change, '', 'en')?.removed?.[0], change.original);
+  if (edit === plan) assert.match(taskDescription(change, k => k), /Unchanged.*overdue/);
+  assert.equal(state.text, original);
+  runtime.load(runtime.toJSON());
+  const result = await runtime.apply(proposal.id, new Set([change.id]));
+  assert.deepEqual(result.summary.done, [change.id]);
+  assert.ok(state.text.includes(after));
+  assert.equal(runtime.toJSON().changeSets[0]?.source, 'bot');
+  runtime.load(runtime.toJSON());
+  state.text += 'Unrelated';
+  await runtime.undo(result.changeSetId);
+  assert.equal(state.text, original + 'Unrelated');
+});
+
+test('one stale task pauses independently in one note, changed replacement is never undone', async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }]);
+  state.text = original.replace('Demo', 'Changed');
+  const result = await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  assert.equal(result.summary.paused[0]?.reason, 'conflict');
+  assert.equal(result.summary.done.length, 1);
+  const changed = state.text = state.text.replace('Other', 'Latest');
+  assert.deepEqual((await runtime.undo(result.changeSetId)).skipped, result.summary.done);
+  assert.equal(state.text, changed);
+});
+
+test('cancel, failed persistence, atomic races and revoked access never write', async () => {
+  for (const mode of ['cancel', 'fail', 'race', 'revoke', 'fenced']) {
+    const { runtime, state } = fixture();
+    const { proposal } = await runtime.submitBot([request()]);
+    if (mode === 'cancel') await runtime.dismiss(proposal.id);
+    if (mode === 'fail') state.fail = true;
+    if (mode === 'race') state.race = true;
+    if (mode === 'revoke') state.allow = false;
+    if (mode === 'fenced') state.text = original.replace('# Title', '```');
+    const before = state.text;
+    const apply = runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+    if (mode === 'cancel' || mode === 'fail') await assert.rejects(apply);
+    else assert.equal((await apply).summary.paused[0]?.reason, 'conflict');
+    assert.equal(state.text, before + (state.race ? 'Concurrent' : ''));
+  }
+});
+
+test('reject invalid operations, arbitrary replacements, external submissions and release recovery', async () => {
+  const { host, runtime, state } = fixture();
+  for (const edit of [{ ...plan, date: '2026-02-30' }, { ...plan, marker: '✅' },
+    { kind: 'link', path: 'x]]\nInjected.md' }, { kind: 'status', done: 'yes' }]) {
+    assert.equal(taskPatch(1, '- [ ] Task', edit), null);
+  }
+  const { proposal } = await runtime.submitBot([request()]);
+  assert.equal(readChange({ ...proposal.changes[0], replacement: '- [ ] Rewrite' }), null);
+  const intake = await prepareExternalProposal({ ...proposal, source: 'external' }, host, DEFAULT_SETTINGS,
+    { id: 'external', now: proposal.createdAt, newObjectId: () => 'new' });
+  assert.equal(intake.proposal.dropped[0]?.reason, 'kind-not-allowed');
+  const saved = runtime.toJSON();
+  await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  saved.changeSets = runtime.toJSON().changeSets;
+  delete host.allowTaskEdit;
+  runtime.load(saved);
+  assert.equal(runtime.proposals().length + runtime.changeSets().length, 0);
+  assert.deepEqual(await runtime.recover(), []);
+  assert.ok(state.text.includes(plan.date));
+});
+
+test('interruption after the host write recovers once, without repeating the edit', async () => {
+  const { runtime, state, host } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  let checkpoint = runtime.toJSON();
+  const save = host.saveRecord;
+  host.saveRecord = async record => {
+    if (Object.values(record.items).some(item => item.status === 'done')) throw new Error('interrupted');
+    await save(record);
+    checkpoint = runtime.toJSON();
+  };
+  await assert.rejects(runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id))), /interrupted/);
+  host.saveRecord = save;
+  runtime.load(checkpoint);
+  const [id] = await runtime.recover();
+  assert.ok(id);
+  assert.equal(state.text.split('⏳').length, 2);
+  await runtime.undo(id);
+  assert.equal(state.text, original);
+});
+
+test('reloading a forged edit cannot turn the original into freeform text on undo', async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  const saved = runtime.toJSON();
+  const change = saved.changeSets[0]!.record.changes[0]!;
+  assert.ok(change.kind === 'edit-task');
+  change.original = '- [ ] Rewrite';
+  runtime.load(saved);
+  assert.deepEqual(runtime.changeSets(), []);
+  assert.ok(state.text.includes(plan.date));
+});
