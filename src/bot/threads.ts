@@ -90,6 +90,7 @@ export class Threads {
   private questions = new Map<string, string>();
   private loading = new Map<string, Promise<Thread>>();
   private retrying = new Set<string>();
+  private retriesLoaded = false;
   private writes = Promise.resolve();
   private generation = 0;
   failed = false;
@@ -110,6 +111,7 @@ export class Threads {
 
   async parentSaved(id: string) {
     const key = 'chat/' + id;
+    if (!this.retriesLoaded && !this.retrying.has(key)) await this.retryChats();
     if (!this.retrying.delete(key)) return;
     const clear = () => withStore(this.host, 'readwrite', store => { store.delete(retryPrefix + key); });
     try {
@@ -121,26 +123,29 @@ export class Threads {
     }
   }
 
-  async missingChats(known: ReadonlySet<string>) {
-    const missing: { id: string; at: number }[] = [];
+  async retryChats() {
+    const ticket = this.generation;
+    const retries: { id: string; at: number }[] = [];
     await withStore(this.host, 'readonly', store => {
       const keys = store.getAllKeys();
       keys.onsuccess = () => {
         for (const key of keys.result) {
           if (typeof key !== 'string' || !key.startsWith(chatRetryPrefix)) continue;
           const id = key.slice(chatRetryPrefix.length);
-          if (!id || id.includes('/') || known.has(id)) continue;
+          if (!id || id.includes('/')) continue;
           const retry = store.get(key);
           const read = store.get('chat/' + id);
           read.onsuccess = () => {
             const at = lastDispatch(read.result);
-            if (at !== undefined && retry.result === at) missing.push({ id, at });
+            if (at !== undefined && retry.result === at) retries.push({ id, at });
           };
         }
       };
     });
-    for (const { id } of missing) this.retrying.add('chat/' + id);
-    return missing;
+    if (ticket !== this.generation) return [];
+    this.retriesLoaded = true;
+    for (const { id } of retries) this.retrying.add('chat/' + id);
+    return retries;
   }
 
   async searchQuestions(ids: string[]) {
@@ -249,6 +254,7 @@ export class Threads {
     this.questions = new Map();
     this.loading.clear();
     this.retrying.clear();
+    this.retriesLoaded = false;
     this.failed = false;
   }
 }

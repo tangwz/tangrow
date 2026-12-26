@@ -260,7 +260,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       forget: (id: string) => this.bot?.questions.forget(id),
       prepareDelete: (id: string) => this.bot?.questions.prepareDelete(id),
       parentSaved: (id: string) => this.bot?.questions.parentSaved(id),
-      missingChats: (known: ReadonlySet<string>) => this.bot?.questions.missingChats(known),
+      retryChats: () => this.bot?.questions.retryChats(),
       searchQuestions: (ids: string[]) => this.bot?.questions.searchQuestions(ids)
     } : {}),
     store: () => {

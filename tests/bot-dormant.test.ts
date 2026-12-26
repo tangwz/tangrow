@@ -480,6 +480,59 @@ for (const operation of ['remove', 'clear']) {
   });
 }
 
+for (const operation of ['remove', 'clear']) {
+  test('a stale retry marker cannot revive a saved parent after official ' + operation, async t => {
+    const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+    const owner = withLookups(undefined, device);
+    let id = '';
+    let aborts = 0;
+    const del = IDBObjectStore.prototype.delete;
+    const fault = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+      const request = del.call(this, key);
+      if (String(key).startsWith('retry/chat/')) { aborts++; this.transaction.abort(); }
+      return request;
+    });
+    const errors = t.mock.method(console, 'error', () => {});
+    await owner(async (plugin, host) => {
+      id = (await savedLookup(plugin, host, 'saved before restart')).id;
+    });
+    fault.mock.restore();
+    errors.mock.restore();
+    const marker = 'retry/chat/' + id;
+    const original = await rawRecords(device.db, 'bot');
+    assert.equal(aborts, 4);
+    assert.equal(typeof original.get(marker), 'number');
+    assert.ok((await rawRecords(device.db, 'chat')).has(id));
+    let reconciled = false;
+    await owner(async ({ chatSessions }) => {
+      if (operation === 'remove') {
+        await Promise.all([chatSessions.refreshHistory(), chatSessions.refreshHistory()]);
+        reconciled = !(await rawRecords(device.db, 'bot')).has(marker);
+      }
+      chatSessions.rename(chatSessions.get(id)!, 'Saved again');
+      await chatSessions.flush();
+      assert.equal(chatSessions.problem, null);
+    });
+    const opened = t.mock.method(device.db, 'open');
+    await boot(builds.buildOptions!, async ({ chatSessions }) => {
+      await chatSessions.load();
+      assert.equal(chatSessions.get(id)?.title, 'Saved again');
+      if (operation === 'remove') await chatSessions.remove(chatSessions.get(id)!);
+      else assert.equal(await chatSessions.clear(), 'deleted');
+    }, device);
+    assert.equal(opened.mock.calls.some(call => call.arguments[0].startsWith('tangrow:bot:')), false);
+    opened.mock.restore();
+    await owner(async ({ chatSessions }) => {
+      await chatSessions.refreshHistory();
+      assert.deepEqual(chatSessions.list().map(session => session.id), []);
+      assert.equal((await chatSessions.searchQuestions())?.has(id), false);
+    });
+    if (operation === 'remove') assert.ok(reconciled);
+    original.delete(marker);
+    assert.deepEqual(await rawRecords(device.db, 'bot'), original);
+  });
+}
+
 for (const operation of ['remove', 'clear', 'clear then rename']) {
   test('history offers a retry after restart when both lookup deletion and parent repair abort during ' + operation, async t => {
     const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
@@ -517,7 +570,8 @@ for (const operation of ['remove', 'clear', 'clear then rename']) {
         return request;
       });
       const errors = t.mock.method(console, 'error', () => {});
-      await assert.rejects(operation === 'remove' ? chatSessions.remove(parent) : chatSessions.clear());
+      const deleting = operation === 'remove' ? chatSessions.remove(parent) : chatSessions.clear();
+      await Promise.all([assert.rejects(deleting), chatSessions.refreshHistory()]);
       assert.deepEqual(faults, ['lookup', 'repair']);
       assert.equal(chatSessions.problem, 'save');
       await checkLookup(plugin, id, 'retained');
@@ -554,6 +608,8 @@ for (const operation of ['remove', 'clear', 'clear then rename']) {
       }
       await checkLookup(plugin, id, 'retained');
       await checkLookup(plugin, sibling);
+      await chatSessions.refreshHistory();
+      assert.equal((await rawRecords(device.db, 'bot')).get(retryKey), retained.get(retryKey));
       assert.ok(!chatSessions.get(preview));
       assert.doesNotMatch(chatSessions.get(id)!.title!, /retained|Meeting|draft/);
       const del = IDBObjectStore.prototype.delete;
@@ -622,6 +678,8 @@ test('a stopped first dispatch survives failed parent writes until a rename succ
     id = chatSessions.create().id;
     host.request = async (_, _req, dispatch) => { await dispatch(); bot.questions.stop(); throw Error(); };
     await bot.questions.send(await bot.questions.prepare({ thread: 'chat/' + id, goal, selected: [meeting] }));
+    await Promise.all([bot.questions.flush(), chatSessions.flush()]);
+    await chatSessions.refreshHistory();
   });
   assert.equal((await rawRecords(device.db, 'chat')).size, 0);
   const retryKey = 'retry/chat/' + id;
@@ -770,8 +828,12 @@ test('opening and clearing history leaves Bot storage untouched in the official 
     const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
     await boot(build, async ({ chatSessions }) => {
       await chatSessions.load();
+      const parent = chatSessions.create();
+      parent.stored = true;
+      chatSessions.rename(parent, 'Ordinary only');
+      await chatSessions.flush();
       await chatSessions.refreshHistory();
-      await chatSessions.clear(new Set());
+      assert.equal(await chatSessions.clear(new Set([parent.id])), 'deleted');
       assert.equal((await device.db.databases()).some(db => db.name?.startsWith('tangrow:bot:')), false);
     }, device);
   }
