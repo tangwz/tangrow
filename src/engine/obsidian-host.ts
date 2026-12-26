@@ -53,11 +53,60 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
   memoryUndoGrant?: EngineHost['memoryUndoGrant'];
   journal?: EngineHost['journal'];
   declare factUndo?: EngineHost['factUndo'];
+  declare factVersion?: (path: string) => string | undefined;
+  declare factWritten?: EngineHost['factWritten'];
+  declare writeFact?: EngineHost['writeFact'];
   declare allowFact?: EngineHost['allowFact'];
   allowMemory?: EngineHost['allowMemory'];
   allowTaskEdit?: EngineHost['allowTaskEdit'];
   declare saveTask?: EngineHost['saveTask'];
   constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {
+    ownerBot: this.writeFact = async (path, expected, next, valid, permitted) => {
+      if (!this.factVersion || !valid()) return;
+      let file = this.file(path);
+      const views = file ? this.views(file) : [];
+      let intact = () => !!file && this.views(file).length === 0;
+      if (expected === null) {
+        if (file) return;
+        await this.create(path, next, valid);
+        file = this.file(path);
+      } else if (file && views.length) {
+        // Bind the write to CodeMirror's immutable document, not just the
+        // resulting text. A manual edit followed by an identical copy loses it.
+        if (views.length !== 1) return;
+        const view = views[0]!;
+        const disk = await this.app.vault.read(file);
+        const editorState = () =>
+          (view.editor as Editor & { cm?: { state?: { doc?: object }; composing?: boolean } }).cm;
+        if (file.path !== path || this.file(path) !== file || !valid() || view.file !== file
+          || this.views(file).length !== 1 || this.views(file)[0] !== view || view.getViewData() !== expected
+          || editorState()?.composing || !editorState()?.state?.doc) return;
+        replaceEditorText(view.editor, expected, next);
+        const doc = editorState()?.state?.doc;
+        intact = () => {
+          const active = file && this.views(file);
+          return !!active && active.length === 1 && active[0] === view && !!doc
+            && editorState()?.state?.doc === doc && !editorState()?.composing && view.getViewData() === next;
+        };
+        if (!intact()) return;
+        // A failed save must not leave an unacknowledged change waiting for
+        // the next autosave. Never reverse a later edit, even an identical one.
+        let saved = false;
+        if (permitted()) {
+          try { await view.save(); saved = true; } catch { /* verify the disk below */ }
+        }
+        const stored = await this.app.vault.read(file);
+        if (!saved || stored !== next) {
+          if (stored === disk && this.file(path) === file && intact()) replaceEditorText(view.editor, next, expected);
+          return;
+        }
+      } else if (!file || !await this.replace(path, expected, next, () => valid() && intact())) return;
+      const version = this.factVersion(path);
+      if (!file || !version || !intact() || await this.app.vault.read(file) !== next
+        || this.file(path) !== file || file.path !== path || !intact() || !permitted()
+        || this.factVersion(path) !== version) return;
+      return version;
+    };
     ownerBot: this.saveTask = async (path, expected, valid) => {
       const file = this.file(path);
       if (!file || file.path !== path || !valid()) return false;

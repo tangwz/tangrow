@@ -143,7 +143,12 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
       if (next === null) throw new WriteConflict();
       return { predicted: revisionOf(host, next), run: async () => {
         if (!allowed()) throw new WriteConflict();
-        if (current === null) await host.create(change.target, next, allowed);
+        if (change.fact) {
+          const version = await host.writeFact?.(change.target, current, next, allowed,
+            () => !!host.allowMemory?.(change.target, next, change.grant, false)).catch(() => undefined);
+          if (!version) throw new WriteConflict();
+          host.factWritten?.(change.fact.id, version);
+        } else if (current === null) await host.create(change.target, next, allowed);
         else if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
       } };
     }
@@ -325,6 +330,11 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
     }
     if (item.status === 'writing') {
       if (item.predicted !== undefined && revision === item.predicted) {
+        ownerBot: if (change.kind === 'update-bot-memory' && change.fact
+          && (await host.readForWrite?.(change.target))?.fromEditor) {
+          await pause('conflict');
+          continue;
+        }
         item.status = 'done';
         item.seq = nextSeq(record);
         item.after = revision ?? undefined;
@@ -514,7 +524,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       ownerBot: {
         const from = revisionOf(host, current)!;
         if (resuming) {
-          if ((item.undoMemory?.to ?? item.before) === from) { await finish(); continue; }
+          if ((item.undoMemory?.to ?? item.before) === from) {
+            if (change.fact && (await host.readForWrite?.(change.target))?.fromEditor) await skip();
+            else await finish();
+            continue;
+          }
           if (item.undoMemory?.from !== from) { await skip(); continue; }
         }
         const proof = change.fact ? await host.factUndo?.(change.target, change.fact.id, from) : undefined;
@@ -526,9 +540,12 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         if (next === null) { await skip(); continue; }
         item.undoMemory = { from, to: revisionOf(host, next)! };
         run = async () => {
-          if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
-          // Losing the prior undo proof after a successful write only disables further undo.
-          await proof?.committed(item.undoMemory!.to).catch(() => {});
+          if (proof) {
+            const version = await host.writeFact?.(change.target, current, next, allowed,
+              () => !!host.allowMemory?.(change.target, next, change.grant, false));
+            if (!version) throw new WriteConflict();
+            await proof.committed(item.undoMemory!.to, version).catch(() => {});
+          } else if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
           return next;
         };
 

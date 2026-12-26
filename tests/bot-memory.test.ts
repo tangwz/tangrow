@@ -31,6 +31,13 @@ async function fixture() {
   const engine: EngineHost & ValidationHost = {
     factUndo: (...args) => bot.facts.undoGuard(...args),
     allowFact: edit => bot.facts.allows(edit),
+    factWritten: (id, version) => bot.facts.written(id, version),
+    writeFact: async (file, expected, next, valid, permitted) => {
+      const version = host.memory!.fileVersion?.(file);
+      if (expected === null) await engine.create(file, next, valid);
+      else if (!await engine.replace(file, expected, next, valid)) return;
+      return permitted() && files.get(file) === next ? version : undefined;
+    },
     memoryUndoGrant: () => bot.access(false),
     journal: () => bot.memory.logs.capture(),
     allowTaskEdit: () => false,
@@ -876,4 +883,28 @@ test('undoing a correction restores just its verified predecessor after the old 
   assert.ok(await f.restart().facts.capture()!('我习惯晚上写作'));
   assert.match(f.files.get(path)!, /我习惯晚上写作/);
   assert.doesNotMatch(f.files.get(path)!, /我习惯上午写作/);
+});
+
+test('a same-text edit during receipt storage cannot inherit the completed write stamp', async () => {
+  const f = await automatic();
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    await save(record);
+    if (Object.values(record.items).some(i => i.status === 'done')) f.host.memory!.fileVersion = () => 'manual';
+  };
+  assert.equal(await f.bot.facts.capture()!('我习惯上午写作'), undefined);
+  const before = f.files.get(path);
+  const page = (await f.bot.memory.page())!;
+  assert.equal(await page.undo(page.receipts[0]!), false);
+  assert.equal(await f.restart().facts.capture()!('我习惯下午写作'), undefined);
+  assert.equal(f.files.get(path), before);
+});
+
+test('a failed durable memory write never produces a done receipt or a recorded log entry', async () => {
+  const f = await automatic();
+  f.engine.writeFact = async () => undefined;
+  await assert.rejects(f.bot.facts.capture()!('我习惯上午写作'));
+  assert.equal(f.files.get(path), initial);
+  assert.ok(f.runtime.changeSets().every(e => Object.values(e.record.items).every(i => i.status !== 'done')));
+  assert.doesNotMatch(f.files.get(log(day))!, /Added memory/);
 });

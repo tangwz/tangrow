@@ -873,3 +873,31 @@ test('assignment task flush verifies every open buffer and the saved task before
   assert.equal(await host.saveTask!('Notes/Task.md', 'Restored', () => true), true);
   assert.equal(file.content, 'Restored');
 });
+
+test('fact writes bind to the exact saved document and leave concurrent edits alone', async () => {
+  for (const mode of ['ok', 'blocked', 'failed', 'copied', 'changed', 'composing', 'second-view']) {
+    const { app, host } = setup();
+    const file = app.vault.seedFile('Support/Bot memory.md', 'before');
+    const view = openEditor(app, file, 'before + manual');
+    const cm = { state: { doc: {} }, composing: mode === 'composing' };
+    Object.assign(view.editor, { cm });
+    host.factVersion = () => 'saved-version';
+    if (mode === 'second-view') openEditor(app, file, 'different');
+    const save = view.save.bind(view);
+    view.save = async () => {
+      if (mode === 'blocked') return;
+      if (mode === 'failed') throw Error('disk full');
+      if (mode === 'changed') view.editor.setValue('keep this edit');
+      if (mode === 'copied') cm.state.doc = {};
+      await save();
+    };
+    const version = await host.writeFact!(file.path, 'before + manual', 'after + manual', () => true, () => true);
+    assert.equal(version, mode === 'ok' ? 'saved-version' : undefined, mode);
+    if (mode === 'changed') assert.equal(view.getViewData(), 'keep this edit');
+    else if (mode === 'ok' || mode === 'copied') assert.equal(file.content, 'after + manual');
+    else {
+      assert.equal(file.content, 'before');
+      assert.equal(view.getViewData(), 'before + manual');
+    }
+  }
+});

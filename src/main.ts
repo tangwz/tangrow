@@ -428,6 +428,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.engineHost.allowRelaySchedule = original => !!this.bot?.relays.canScheduleLine(original);
       this.engineHost.allowBriefPlan = (consent, edit) => edit.kind === 'date' && edit.marker === '⏳'
         && !!edit.date && !!this.bot?.allowsPlan(edit.date, consent);
+      this.engineHost.factWritten = (id, version) => this.bot?.facts.written(id, version);
       this.engineHost.factUndo = async (...args) => this.bot?.facts.undoGuard(...args);
       this.engineHost.allowFact = change => !!this.bot?.facts.allows(change);
       this.engineHost.memoryUndoGrant = () => this.bot?.access(false);
@@ -514,6 +515,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       // Keep only a vault-local generation, never the edit or note path.
       const memoryGeneration = 'tangrow-bot-memory-generation-v1';
       let generationFailed = false;
+      this.engineHost.factVersion = path => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (generationFailed || !(file instanceof TFile) || file.path !== path) return;
+        const generation: unknown = this.app.loadLocalStorage(memoryGeneration);
+        if (generation != null && typeof generation !== 'string') return;
+        return JSON.stringify([file.stat.ctime, file.stat.mtime, file.stat.size, generation]);
+      };
       this.memoryEdited = path => {
         if (!this.bot?.established || path !== this.bot.memory.path()) return;
         try { this.app.saveLocalStorage(memoryGeneration, crypto.randomUUID()); }
@@ -645,13 +653,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           },
           log: row => this.engine.appendJournal(row),
           settle,
-          fileVersion: path => {
-            const file = this.app.vault.getAbstractFileByPath(path);
-            if (generationFailed || !(file instanceof TFile) || file.path !== path) return;
-            const generation: unknown = this.app.loadLocalStorage(memoryGeneration);
-            if (generation != null && typeof generation !== 'string') return;
-            return JSON.stringify([file.stat.ctime, file.stat.mtime, file.stat.size, generation]);
-          },
+          fileVersion: this.engineHost.factVersion,
           device: () => this.engineDevice(),
           persistSource: async (row, body, valid) => {
             const { path, grant, day } = row;

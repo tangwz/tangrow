@@ -216,8 +216,11 @@ export interface EngineHost {
   journal?(): import('./journal').JournalDelivery | undefined;
   memoryUndoGrant?(): string | undefined;
   factUndo?(path: string, id: string, revision: string): Promise<{
-    valid(): boolean; committed(next: string): Promise<void>;
+    valid(): boolean; committed(next: string, version: string): Promise<void>;
   } | undefined>;
+  writeFact?(path: string, expected: string | null, next: string, valid: () => boolean,
+    permitted: () => boolean): Promise<string | undefined>;
+  factWritten?(id: string, version: string): void;
   allowFact?(edit: MemoryChange): boolean;
   allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
   allowTaskEdit?(path: string, content: string): boolean;

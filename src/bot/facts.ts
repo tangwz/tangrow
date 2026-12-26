@@ -111,7 +111,7 @@ function serialize<T>(host: BotHost, run: () => Promise<T>) {
 
 export function facts(host: BotHost, consent: () => string | undefined, read: () => string | undefined,
   journal: () => JournalCapture) {
-  let permit: { edit: MemoryEdit; valid: () => boolean } | undefined;
+  let permit: { edit: MemoryEdit; valid: () => boolean; written?: string } | undefined;
   const port = host.memory;
   async function ledger() {
     let req!: IDBRequest<Ledger | undefined>;
@@ -184,23 +184,24 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
       const id = await port.submit(path, token, edit, current);
       await port.settle?.();
       if (!valid() || read() !== token) return;
-      const after = port.fileVersion?.(path);
+      const after = permit.written;
       const next = memoryContent(content, edit);
-      if (after && next) {
-        const remaining = positions.filter(p => edit.original === null || p.line !== edit.line);
-        if (edit.original === null) {
-          for (const p of remaining) if (p.line >= edit.line) p.line++;
-        }
-        const undo = [source.id, ...(continuous ? proof.undo ?? [] : [])].slice(0, 200);
-        const predecessors = continuous ? { ...proof.predecessors } : {};
-        for (const id of Object.keys(predecessors)) if (!undo.includes(id)) delete predecessors[id];
-        const prior = edit.original !== null && positions.find(p => p.line === edit.line);
-        if (prior && prior.digest) predecessors[source.id] = prior;
-        data.proof = { path, device, version: after, revision: revisionOfParts(null, next, next), undo, predecessors,
-          positions: [{ id: source.id, line: edit.line, day: source.day, inserted: edit.original === null,
-            digest: identity(edit.section, edit.replacement!, source.day) }, ...remaining] };
-        await save(data);
+      if (!after || !next || after !== port.fileVersion?.(path)
+        || await port.read(path, token) !== next || after !== port.fileVersion?.(path)
+        || !valid() || device !== port.device?.() || read() !== token) return;
+      const remaining = positions.filter(p => edit.original === null || p.line !== edit.line);
+      if (edit.original === null) {
+        for (const p of remaining) if (p.line >= edit.line) p.line++;
       }
+      const undo = [source.id, ...(continuous ? proof.undo ?? [] : [])].slice(0, 200);
+      const predecessors = continuous ? { ...proof.predecessors } : {};
+      for (const id of Object.keys(predecessors)) if (!undo.includes(id)) delete predecessors[id];
+      const prior = edit.original !== null && positions.find(p => p.line === edit.line);
+      if (prior && prior.digest) predecessors[source.id] = prior;
+      data.proof = { path, device, version: after, revision: revisionOfParts(null, next, next), undo, predecessors,
+        positions: [{ id: source.id, line: edit.line, day: source.day, inserted: edit.original === null,
+          digest: identity(edit.section, edit.replacement!, source.day) }, ...remaining] };
+      await save(data);
       if (valid() && read() === token) return { id, text: candidate.quote, previous: edit.original };
     } finally { permit = undefined; }
   }
@@ -271,16 +272,15 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     if (!version || !port || !matches((await ledger()).proof)) return;
     return {
       valid: () => version === port.fileVersion?.(path),
-      committed: async (next: string) => {
-        const after = port.fileVersion?.(path);
-        if (!after) return;
+      committed: async (next: string, after: string) => {
+        if (!after || after !== port.fileVersion?.(path)) return;
         // Only a successful exact inverse may restore the predecessor's
         // identity. Never infer it from text or create an undo receipt.
         await withStore(host, 'readwrite', store => {
           const request = store.get(key);
           request.onsuccess = () => {
             const data: Ledger | undefined = request.result;
-            if (!data?.proof || !matches(data.proof)) return;
+            if (!data?.proof || !matches(data.proof) || after !== port.fileVersion?.(path)) return;
             const removed = data.proof.positions.find(p => p.id === id);
             const positions = removed?.inserted === undefined ? [] : data.proof.positions.filter(p => p.id !== id);
             if (removed?.inserted) for (const p of positions) if (p.line > removed.line) p.line--;
@@ -294,7 +294,10 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
       }
     };
   }
-  return { capture, settle, count, undoGuard, allows(edit: MemoryEdit & { target: string }) {
+  function written(id: string, version: string) {
+    if (permit?.edit.fact?.id === id) permit.written = version;
+  }
+  return { capture, settle, count, undoGuard, written, allows(edit: MemoryEdit & { target: string }) {
     if (!permit || edit.target !== port?.path() || !permit.valid()) return false;
     const expected = permit.edit;
     return edit.section === expected.section && edit.line === expected.line && edit.original === expected.original
