@@ -1,0 +1,69 @@
+
+test('matrix 47/48/50/73: retry short D events and source+recorded pair together, preserve user edits', async () => {
+  const f = await automatic();
+  const q = f.bot.memory.logs.capture()!;
+  const prior = [q.make('ignored')!, q.make('returned')!];
+  for (const row of prior) await q.send(row);
+  const original = f.files.get(log(day))!.replace('Stopped following a task','HAND_EDIT');
+  f.files.set(log(day),original);
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    await save(record);
+    if (Object.values(record.items).some(i => i.status === 'done')) throw Error('crash');
+  };
+  await assert.rejects(f.bot.facts.capture()!('我习惯上午写作'), /crash/);
+  f.engine.saveRecord = save;
+  for (let i=0; i<2; i++) {
+    const b = f.restart();
+    await f.runtime.recover();
+    for (const row of prior) await b.memory.logs.capture()!.send(row);
+  }
+  const raw=f.files.get(log(day))!;
+  assert.match(raw,/HAND_EDIT/);
+  assert.doesNotMatch(raw,/Stopped following|我习惯/);
+  for(const row of prior) assert.equal(raw.split(row.id).length,2);
+  const key=raw.match(/Confirmed a work habit · ([a-f0-9]{32})/)![1]!;
+  assert.equal(raw.split(key).length,3);
+  assert.match(raw,new RegExp('## Recorded[\\s\\S]*Added memory · 写作 · 上午 · '+key));
+  assert.equal(raw.split('## Recorded').length,2);
+  assert.doesNotMatch(logFacts(raw).join('\n'),/写作|上午/);
+});
+
+test('matrix 50: after revoking logging, deferred evidence and immediate writes stop, existing files survive removal',async()=>{
+  const f=await automatic();
+  const capture=f.bot.facts.capture()!;
+  await capture('我通常下午阅读');
+  await capture('我习惯上午写作');
+  const before=[...f.files];
+  assert.ok(await f.bot.confirm(await f.bot.review(),{...f.enable,journal:false}));
+  assert.ok(f.bot.access(false));
+  assert.equal(f.bot.facts.capture(),undefined);
+  assert.equal(await capture('我习惯上午编程'),undefined);
+  await f.bot.remove();
+  assert.deepEqual([...f.files],before);
+});
+
+test('matrix 51/56: separate device ledger cannot claim another device’s memory even when file metadata match', async()=>{
+  const a=await automatic(), b=await automatic();
+  const saved=await a.bot.facts.capture()!('我习惯上午写作');
+  assert.ok(saved);
+  for(const [file,content] of a.files) b.files.set(file,content);
+  const text=b.files.get(path);
+  assert.equal(await b.bot.facts.capture()!('我习惯上午写作'),undefined);
+  assert.equal(await b.bot.facts.capture()!('我习惯下午写作'),undefined);
+  assert.equal(b.files.get(path),text);
+  assert.equal((await b.bot.memory.page())!.receipts.length,0);
+  assert.equal(b.files.get(log(day))!.split('## Recorded').length,2);
+});
+
+test('matrix 17/57: old owner settings cannot turn on memory or reuse partial proofs',async()=>{
+  for(const missing of ['factConsent','trialConsent','log','memory','journal']){
+    const f=await automatic();
+    const data=f.state.grant as Record<string,unknown>;
+    if (missing.endsWith('Consent')) delete data[missing]; else data[missing]=false;
+    const fresh=f.restart();
+    assert.equal(fresh.facts.capture(),undefined);
+    assert.equal(!!fresh.grants?.autoMemory,false);
+    assert.equal(f.files.has(log(day)),false);
+  }
+});
