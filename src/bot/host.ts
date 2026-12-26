@@ -53,6 +53,7 @@ export interface BotHost {
   databases(): IDBFactory | undefined;
   today(): string;
   index(): BotIndex;
+  note(path: string): { exclusions: ContextExclusions; fields?: Record<string, unknown> | null } | null;
   connections(): Connection[];
   read(path: string): Promise<{ fields: Record<string, unknown> | null; body: string } | null>;
 }

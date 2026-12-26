@@ -8,13 +8,25 @@ import { translator } from './labels';
 
 type Page = 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove';
 
+export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStatusBar']) {
+  let observer = observe(root);
+  const off = root.onWindowMigrated?.(() => {
+    observer?.disconnect();
+    observer = observe(root);
+  });
+  return () => {
+    off?.();
+    observer?.disconnect();
+  };
+}
+
 export class BotPanel {
   private readonly root: HTMLElement;
   private readonly chat: ReturnType<ViewHost['chat']>;
   private readonly t: ReturnType<typeof translator>;
   private page: Page;
   private unsubscribe?: () => void;
-  private statusBar?: ResizeObserver;
+  private unwatchStatusBar?: () => void;
   private revision = 0;
   private waiting = false;
   private mounted = false;
@@ -34,7 +46,7 @@ export class BotPanel {
   mount() {
     this.mounted = true;
     this.root.addClass('tangrow-bot-view');
-    this.statusBar = this.host.observeStatusBar(this.root);
+    this.unwatchStatusBar = watchStatusBar(this.root, this.host.observeStatusBar);
     this.root.addEventListener('keydown', this.onKey);
     this.removal.addEventListener('change', this.refreshIntro);
     this.show(this.page);
@@ -53,7 +65,7 @@ export class BotPanel {
     this.mounted = false;
     this.revision++;
     this.unsubscribe?.();
-    this.statusBar?.disconnect();
+    this.unwatchStatusBar?.();
     this.root.removeEventListener('keydown', this.onKey);
     this.removal.removeEventListener('change', this.refreshIntro);
     this.bot.cancel();

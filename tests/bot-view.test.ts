@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { translate } from '../src/i18n';
 import { singleTab } from '../src/bot/view/tab';
+import { registerTab } from '../src/bot/view';
+import { watchStatusBar } from '../src/bot/view/panel';
+import type { ViewHost } from '../src/bot/host';
+import type { Bot } from '../src/bot/entry';
 import { distinctFolders } from '../src/bot/setup';
 import { registerLabels } from '../src/bot/view/labels';
 import labels from '../src/locales/bot.zh-CN.json';
@@ -43,6 +47,47 @@ test('a failed view creation releases the next command', async () => {
   });
   await assert.rejects(open(), /interrupted/);
   assert.equal(await open(), 1);
+});
+
+test('plugin unload leaves workspace placement to Obsidian and ignores stale open requests', async () => {
+  const calls: string[] = [];
+  const host = {
+    ItemView: class {}, registerIcon() {}, registerView() {}, language: () => 'en',
+    leaves: () => [{ detach: () => calls.push('detach') }],
+    reveal: async () => { calls.push('reveal'); }
+  } as unknown as ViewHost;
+  const tab = registerTab(host, {} as Bot);
+  tab.dispose();
+  await tab.open();
+  assert.deepEqual(calls, []);
+});
+
+test('status bar observation follows a migrated view until close, including a window with no bar', () => {
+  let moved: (() => void) | undefined;
+  const root = {
+    onWindowMigrated(callback: () => void) {
+      moved = callback;
+      return () => { moved = undefined; };
+    }
+  } as unknown as HTMLElement;
+  const events: string[] = [];
+  let bar = 'left';
+  const observe = () => {
+    const name = bar;
+    events.push('visit ' + name);
+    if (!name) return;
+    return { disconnect: () => events.push('stop ' + name) } as unknown as ResizeObserver;
+  };
+  const stop = watchStatusBar(root, observe);
+  bar = '';
+  moved!();
+  bar = 'right';
+  moved!();
+  stop();
+  assert.equal(moved, undefined);
+  assert.deepEqual(events, ['visit left', 'stop left', 'visit ', 'visit right', 'stop right']);
+  watchStatusBar({} as HTMLElement, observe)();
+  assert.deepEqual(events.slice(-2), ['visit right', 'stop right']);
 });
 
 test('overlapping selections count a nested note only once', () => {

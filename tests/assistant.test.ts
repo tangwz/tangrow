@@ -3361,6 +3361,50 @@ test('stopping a suggested next step leaves the suggestion, and only a finished 
   assert.deepEqual(taken, ['p0']);
 });
 
+test('remounting the panel drops the old mention range without consuming Tab or editing the draft', () => {
+  const { host } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  const draft = 'Question @Ret with more text';
+  Object.assign(input, { value: draft, selectionStart: draft.indexOf(' with') });
+  input.dispatchEvent(new Event('input'));
+  assert.ok(root.byClass('tangrow-ai-menu').some(menu => !menu.hidden && menu.children.length));
+  panel.destroy();
+  const again = new Element();
+  panel.mount(again);
+  const current = again.querySelectorAll('textarea')[0]!;
+  Object.assign(current, { selectionStart: draft.length });
+  const tab = keyEvent('Tab');
+  current.dispatchEvent(tab);
+  assert.equal(current.value, draft);
+  assert.equal(tab.defaultPrevented, false);
+  assert.equal(byLabel(again, 'Remove Retry'), undefined);
+  panel.destroy();
+});
+
+test('remounting closes a temporary task menu but keeps an intentional command and its draft', async () => {
+  const { host } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Keep this draft';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  Object.assign(input, { value: '/fi Keep this draft', selectionStart: 3 });
+  input.dispatchEvent(new Event('input'));
+  panel.destroy();
+  const again = new Element();
+  panel.mount(again);
+  const current = again.querySelectorAll('textarea')[0]!;
+  assert.equal(current.value, 'Keep this draft');
+  current.value = '/file Deliberate command';
+  current.dispatchEvent(new Event('input'));
+  panel.destroy();
+  const last = new Element();
+  panel.mount(last);
+  assert.equal(last.querySelectorAll('textarea')[0]!.value, '/file Deliberate command');
+  panel.destroy();
+});
+
 test('leaving a conversation with the task menu open keeps its text as it was before /', async () => {
   const { host } = panelHost({ note: null });
   const { root, panel } = mountPanel(host);

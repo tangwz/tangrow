@@ -28,6 +28,8 @@ function fixture(vault = 'one', databases = new IDBFactory()) {
     { path: 'Private/Private.md', line: 0, text: 'Private ⏳ 2026-12-26', done: false }
   ];
   const excluded = ['Private'];
+  const exclusions = { supportFolder: 'Helper', archiveFolder: 'Archive', aiExcludedFolders: excluded };
+  const fields = (path: string) => path.endsWith('/Hidden.md') ? { tangrow_ai: false } : {};
   const host: BotHost = {
     loadLocal: key => structuredClone(local.get(key)),
     saveLocal: (key, value) => { effects.push('local'); if (value === null) local.delete(key); else local.set(key, structuredClone(value)); },
@@ -37,12 +39,13 @@ function fixture(vault = 'one', databases = new IDBFactory()) {
     today: () => '2026-12-26',
     index: () => ({
       tasks, ready: true, laterTag: 'later',
-      notes: [...files.keys()].map(path => ({ path, modified: 1798156800000, fields: path.endsWith('/Hidden.md') ? { tangrow_ai: false } : {} })),
-      exclusions: { supportFolder: 'Helper', archiveFolder: 'Archive', aiExcludedFolders: excluded },
+      notes: [...files.keys()].map(path => ({ path, modified: 1798156800000, fields: fields(path) })),
+      exclusions,
       projects: [{ name: 'Atlas', path: 'Projects/Atlas.md', notePath: 'Projects/Atlas.md', status: 'open',
         tasks: [tasks[0]!, tasks[2]!], notes: [{ path: 'Projects/Atlas.md' }] }],
       original: task => files.get(task.path)?.startsWith('- [') ? files.get(task.path) : undefined
     }),
+    note: path => files.has(path) ? { exclusions, fields: fields(path) } : null,
     read: async path => { reads.push(path); return { body: files.get(path)!, fields: null }; }
   };
   return { bot: createBot(host)!, host, files, local, reads, effects, connections, tasks, excluded };
@@ -159,18 +162,18 @@ test('manual scope never grants implicit sources and disabling memory also exclu
   const review = await bot.review();
   assert.deepEqual(review.log, ['- 08:10 Filed a draft']);
   assert.equal(await bot.confirm(review, { ...choice, folders: ['Projects'] }), true);
-  assert.equal(bot.permits(log), true);
-  assert.equal(bot.permits(memory), false);
-  assert.equal(bot.permits({ ...log, fromMemory: true, memoryPath: memory.path }), false);
-  assert.equal(bot.permits(log, ['Projects/Atlas.md']), false);
-  assert.equal(bot.permits({ kind: 'note', path: 'Projects/Notes/Plan.md' }, ['Projects/Atlas.md']), false);
-  assert.equal(bot.permits({ kind: 'note', path: 'Projects/Atlas.md' }, ['Projects/Atlas.md']), true);
-  assert.equal(bot.permits({ kind: 'note', path: 'Projects/Hidden.md' }), false);
-  assert.equal(bot.permits({ kind: 'note', path: 'Helper/Bot 记忆.md' }, ['Helper/Bot 记忆.md']), false);
+  assert.equal(await bot.permits(log), true);
+  assert.equal(await bot.permits(memory), false);
+  assert.equal(await bot.permits({ ...log, fromMemory: true, memoryPath: memory.path }), false);
+  assert.equal(await bot.permits(log, ['Projects/Atlas.md']), false);
+  assert.equal(await bot.permits({ kind: 'note', path: 'Projects/Notes/Plan.md' }, ['Projects/Atlas.md']), false);
+  assert.equal(await bot.permits({ kind: 'note', path: 'Projects/Atlas.md' }, ['Projects/Atlas.md']), true);
+  assert.equal(await bot.permits({ kind: 'note', path: 'Projects/Hidden.md' }), false);
+  assert.equal(await bot.permits({ kind: 'note', path: 'Helper/Bot 记忆.md' }, ['Helper/Bot 记忆.md']), false);
   assert.equal(await bot.confirm(await bot.review(), { ...choice, memory: true }), true);
-  assert.equal(bot.permits(memory, ['Projects/Atlas.md']), false);
-  assert.equal(bot.permits(memory), true);
-  assert.equal(bot.permits({ kind: 'note', path: 'Projects/Atlas.md' }), false);
+  assert.equal(await bot.permits(memory, ['Projects/Atlas.md']), false);
+  assert.equal(await bot.permits(memory), true);
+  assert.equal(await bot.permits({ kind: 'note', path: 'Projects/Atlas.md' }), false);
 });
 
 test('a corrupt grant or unavailable storage fails closed without affecting the panel', async () => {
@@ -198,29 +201,29 @@ test('previously previewed memory and log sources lose access on exclusion, opt-
   };
   const derived = { ...log, fromMemory: true, memoryPath: memory.path };
   assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: true }));
-  const check = (access: boolean[]) => {
+  const check = async (access: boolean[]) => {
     for (const active of [bot, createBot(host)!]) {
-      assert.deepEqual([memory, log, derived].map(source => active.permits(source)), access);
+      assert.deepEqual(await Promise.all([memory, log, derived].map(source => active.permits(source))), access);
     }
   };
-  check([true, true, true]);
+  await check([true, true, true]);
   excluded.push('Helper');
   const hidden = await bot.review();
   assert.deepEqual([hidden.memory, hidden.log], [[], []]);
-  check([false, false, false]);
+  await check([false, false, false]);
   excluded.pop();
   optOut.add(memory.path);
-  check([false, true, false]);
+  await check([false, true, false]);
   optOut.clear();
   optOut.add(log.path);
-  check([true, false, false]);
+  await check([true, false, false]);
   optOut.clear();
-  check([true, true, true]);
-  assert.equal(bot.permits({ ...memory, path: 'Helper/Other.md' }), false);
-  assert.equal(bot.permits({ ...log, path: 'Helper/Bot 日志/2026-12-26.md' }), false);
+  await check([true, true, true]);
+  assert.equal(await bot.permits({ ...memory, path: 'Helper/Other.md' }), false);
+  assert.equal(await bot.permits({ ...log, path: 'Helper/Bot 日志/2026-12-26.md' }), false);
   files.delete(memory.path);
   files.delete(log.path);
-  check([false, false, false]);
+  await check([false, false, false]);
 });
 
 test('confirmation persists only the exact grants at the time of the click', async () => {
@@ -260,7 +263,7 @@ test('a blocked removal revokes access through restart until the existing connec
     assert.ok(notified);
     for (const instance of [bot, createBot(host)!]) {
       assert.equal(instance.authorized(), false);
-      assert.equal(instance.permits(log), false);
+      assert.equal(await instance.permits(log), false);
       assert.equal(instance.grants, null);
       assert.equal(await instance.confirm(await instance.review(), choice), false);
     }
@@ -290,4 +293,82 @@ test('a failed removal stays revoked and can be retried on restart', async () =>
   await retry.remove();
   assert.equal(local.size, 0);
   assert.equal(createBot(host)!.removal, null);
+});
+
+test('live exclusions, missing files and failed reads block both sources and their dependencies', async () => {
+  const { bot, host, reads } = fixture();
+  const derived = { ...log, fromMemory: true, memoryPath: memory.path };
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: true }));
+  const original = host.read;
+  let blocked: string = memory.path;
+  host.read = async path => path === blocked || blocked === '*'
+    ? { fields: { tangrow_ai: false }, body: '## About you\n- Private' } : original(path);
+  assert.equal(await bot.permits(memory), false);
+  assert.equal(await bot.permits(log), true);
+  assert.equal(await bot.permits(derived), false);
+  blocked = log.path;
+  assert.equal(await bot.permits(memory), true);
+  assert.equal(await bot.permits(log), false);
+  assert.equal(await bot.permits(derived), false);
+  blocked = '*';
+  const preview = await bot.review();
+  assert.deepEqual([preview.memory, preview.log], [[], []]);
+  for (const source of [memory, log, derived]) assert.equal(await createBot(host)!.permits(source), false);
+  host.read = async () => null;
+  assert.equal(await bot.permits(derived), false);
+  host.read = async () => { throw new Error('read failed'); };
+  for (const source of [memory, log, derived]) assert.equal(await bot.permits(source), false);
+  host.read = original;
+  reads.length = 0;
+  assert.equal(await bot.permits(derived), true);
+  assert.deepEqual(reads.sort(), [memory.path, log.path].sort());
+});
+
+test('scope and both grants are checked before reading, and ordinary notes use only a direct lookup', async () => {
+  const { bot, host, reads } = fixture();
+  assert.ok(await bot.confirm(await bot.review(), choice));
+  reads.length = 0;
+  assert.equal(await bot.permits(memory), false);
+  assert.equal(await bot.permits({ ...log, fromMemory: true, memoryPath: memory.path }), false);
+  assert.equal(await bot.permits(log, ['Projects/Atlas.md']), false);
+  assert.equal(await bot.permits({ ...log, path: 'Helper/Other.md' }), false);
+  assert.deepEqual(reads, []);
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: true }));
+  reads.length = 0;
+  assert.equal(await bot.permits({ ...log, fromMemory: true }), false);
+  assert.equal(await bot.permits({ ...log, fromMemory: true, memoryPath: 'Helper/Other.md' }), false);
+  assert.equal(await bot.permits(memory, ['Projects/Atlas.md']), false);
+  assert.deepEqual(reads, []);
+  assert.equal(await bot.permits(log), true);
+  assert.deepEqual(reads, [log.path]);
+  reads.length = 0;
+  const path = 'Projects/Atlas.md';
+  let scans = 0;
+  const index = host.index;
+  host.index = () => { scans++; return index(); };
+  assert.equal(await bot.permits({ kind: 'note', path }), false);
+  assert.deepEqual(reads, []);
+  assert.equal(await bot.permits({ kind: 'note', path }, [path]), true);
+  assert.equal(scans, 0);
+  host.read = async () => ({ fields: { tangrow_ai: false }, body: '' });
+  assert.equal(await bot.permits({ kind: 'note', path }, [path]), false);
+});
+
+test('a read already in flight cannot outlive consent, its recipient or current exclusions', async () => {
+  for (const change of ['remove', 'stop', 'reconfirm', 'recipient', 'exclude']) {
+    const { bot, host, connections, excluded } = fixture();
+    assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: true }));
+    const read = host.read;
+    const barrier = Promise.withResolvers<void>();
+    host.read = async path => { await barrier.promise; return read(path); };
+    const pending = bot.permits(memory);
+    host.read = read;
+    if (change === 'remove') await bot.remove();
+    if (change === 'stop') bot.stop();
+    if (change === 'reconfirm') assert.ok(await bot.confirm(await bot.review(), choice));
+    if (change === 'recipient') connections[0]!.recipient = 'changed';
+    if (change === 'exclude') excluded.push('Helper');
+    barrier.resolve();
+    assert.equal(await pending, false, change);
+  }
 });

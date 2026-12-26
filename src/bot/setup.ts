@@ -1,4 +1,4 @@
-import { exclusionReason, folderExclusion } from '../engine/context';
+import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
 import { parseTaskDisplay } from '../task-display';
 import { isLater } from '../task-lists';
 import { dayKey } from '../model';
@@ -93,14 +93,15 @@ function specialPaths(index: BotIndex, today: string) {
   return { rules, memoryPath: memory?.path, logPath: logs[0]?.path, logDate: logs[0]?.date };
 }
 
+async function readAllowed(host: BotHost, rules: ContextExclusions, path?: string) {
+  if (!path) return null;
+  const note = await host.read(path);
+  return note && !exclusionReason(path, note.fields, rules) ? note.body : null;
+}
+
 async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>) {
   const { rules, memoryPath, logPath, logDate } = specialPaths(index, today);
-  const read = async (path?: string) => {
-    if (!path) return null;
-    const note = await host.read(path);
-    return note && !exclusionReason(path, note.fields, rules) ? note.body : null;
-  };
-  const [content, log] = await Promise.all([read(memoryPath), read(logPath)]);
+  const [content, log] = await Promise.all([readAllowed(host, rules, memoryPath), readAllowed(host, rules, logPath)]);
   return {
     memory: memoryPreview(content ?? '', relevant), memoryPath: content === null ? undefined : memoryPath,
     log: logFacts(log ?? ''), logPath: log === null ? undefined : logPath, logDate: log === null ? undefined : logDate
@@ -137,19 +138,31 @@ export type Review = Awaited<ReturnType<typeof review>>;
 export type Source = { kind: 'note'; path: string } | { kind: 'memory'; path: string }
   | { kind: 'log'; path: string; fromMemory?: boolean; memoryPath?: string };
 
-export function permitted(host: BotHost, grants: Grants, source: Source, selected?: readonly string[]) {
-  if (!source.path) return false;
-  const index = host.index();
-  if (!index.ready) return false;
-  if (source.kind !== 'note') {
-    if (selected) return false;
-    const { memoryPath, logPath } = specialPaths(index, host.today());
-    if (source.kind === 'memory') return grants.memory && source.path === memoryPath;
-    return source.kind === 'log' && grants.log && source.path === logPath
-      && (!source.fromMemory || (grants.memory && !!memoryPath && source.memoryPath === memoryPath));
+export async function permitted(host: BotHost, grants: Grants, source: Source, selected?: readonly string[]) {
+  const { kind, path } = source;
+  if (!path || (selected && kind !== 'note')) return false;
+  if (kind === 'memory' && !grants.memory) return false;
+  if (kind === 'log' && !grants.log) return false;
+  const dependency = kind === 'log' && source.fromMemory ? source.memoryPath : undefined;
+  if (kind === 'log' && source.fromMemory && (!grants.memory || !dependency)) return false;
+
+  function currentRules() {
+    if (kind === 'note') {
+      const inScope = selected ? selected.includes(path) : grants.folders.some(folder => path.startsWith(folder + '/'));
+      const note = inScope && host.note(path);
+      return note && !exclusionReason(path, note.fields, note.exclusions) ? note.exclusions : null;
+    }
+    const index = host.index();
+    if (!index.ready) return null;
+    const { rules, memoryPath, logPath } = specialPaths(index, host.today());
+    if (kind === 'memory') return path === memoryPath ? rules : null;
+    return kind === 'log' && path === logPath && (!dependency || dependency === memoryPath) ? rules : null;
   }
-  const allowed = selected ? selected.includes(source.path) : grants.folders.some(folder => source.path.startsWith(folder + '/'));
-  if (!allowed) return false;
-  const note = index.notes.find(n => n.path === source.path);
-  return !!note && !exclusionReason(note.path, note.fields, index.exclusions);
+  try {
+    const rules = currentRules();
+    if (!rules) return false;
+    const paths = dependency ? [path, dependency] : [path];
+    const contents = await Promise.all(paths.map(file => readAllowed(host, rules, file)));
+    return contents.every(content => content !== null) && !!currentRules();
+  } catch { return false; }
 }

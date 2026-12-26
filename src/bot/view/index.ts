@@ -40,7 +40,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
     reveal: async leaf => {
       if (disposed) return;
       await host.reveal(leaf);
-      if (leaf.isDeferred) await leaf.loadIfDeferred();
+      if (!disposed && leaf.isDeferred) await leaf.loadIfDeferred();
     }
   });
   return {
@@ -55,7 +55,6 @@ export function registerTab(host: ViewHost, bot: Bot) {
     },
     dispose() {
       disposed = true;
-      for (const leaf of host.leaves(TYPE)) leaf.detach();
     }
   };
 }

@@ -511,6 +511,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           })),
           original: task => this.taskLabels.get(task.path)?.lines.get(task.line)
         }),
+        note: path => {
+          const file = this.app.vault.getAbstractFileByPath(path);
+          if (!this.externalLinksReady || !(file instanceof TFile) || file.path !== path || file.extension !== 'md') return null;
+          return { exclusions: this.engineExclusions(), fields: this.app.metadataCache.getFileCache(file)?.frontmatter };
+        },
         read: async path => {
           const text = await this.engineHost.read(path);
           return text === null ? null : this.engineHost.split(text);

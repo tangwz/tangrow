@@ -36,8 +36,10 @@ function controller(host: BotHost) {
       return { connection, folders: [...folders], memory, log };
     },
     authorized,
-    permits(source: Source, selected?: readonly string[]) {
-      return !!saved && authorized() && permitted(host, saved, source, selected);
+    async permits(source: Source, selected?: readonly string[]) {
+      const grants = saved;
+      if (!grants || !authorized()) return false;
+      return await permitted(host, grants, source, selected) && saved === grants && authorized();
     },
     preview: () => preview(host),
     async review() {

@@ -211,6 +211,9 @@ export class AiPanel {
    * they show generating again (with Stop) when the panel comes back.
    */
   destroy(): void {
+    this.closeMenu();
+    this.composer = undefined;
+    this.reviewFocus = null;
     for (const key of this.keys) this.view.scope?.unregister(key);
     this.keys = [];
     this.stopTicker();
@@ -1331,6 +1334,8 @@ export class AiPanel {
   }
 
   private onInputKey(event: KeyboardEvent): void {
+    const input = this.composer?.input;
+    if (!input || event.currentTarget !== input) return;
     // Keys that finish an IME composition belong to the input method, not to the composer.
     if (event.isComposing || event.keyCode === 229) return;
     const menu = this.menu;
@@ -1344,7 +1349,6 @@ export class AiPanel {
       }
       if (menu.items.length && (event.key === 'Enter' || event.key === 'Tab')) { event.preventDefault(); this.choose(menu.index); return; }
     }
-    const input = this.composer!.input;
     if (event.key === 'ArrowUp' && !input.value && this.history.length) {
       event.preventDefault();
       input.value = this.history[this.history.length - 1]!;
