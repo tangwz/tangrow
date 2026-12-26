@@ -12,7 +12,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   const service = bot.delegate;
   let revision = 0;
   let listing = false;
-  const reset = () => { listing = false; parent.empty(); return ++revision; };
+  let waiting: { id: string; heading: HTMLElement } | undefined;
+  const reset = () => { waiting = undefined; listing = false; parent.empty(); return ++revision; };
   const fail = () => note(parent, t('Check the task, access and destination again. A created note may remain.')).setAttribute('role', 'alert');
   const show = (result: LoopOutcome) => {
     for (const block of result.blocks) {
@@ -132,9 +133,9 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   function detail(item: Draft) {
     reset();
     button(parent, t('Assignments'), list);
-    parent.createEl('h4', { text: status(item) });
+    const heading = parent.createEl('h4', { text: status(item) });
     if (item.preparation?.missing) note(parent, t('Choose folders before starting. No request has been sent.'));
-    if (item.state === 'returned') void service.mark(item).catch(fail);
+    if (item.state === 'returned' && !service.busy) void service.mark(item).catch(fail);
     note(parent, item.patch.path);
     if (item.patch.original && item.patch.original !== item.patch.after) parent.createEl('pre', { text: item.patch.original });
     parent.createEl('pre', { text: item.patch.after });
@@ -142,7 +143,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     disclosure(parent, t('Decisions and updates'), item.changes, t('No results yet.'));
     if (item.filed) { button(parent, item.filed, () => host.revealSource(item.filed!)); return; }
     if (service.busy) {
-      button(parent, t('Stop'), () => { service.cancel(); list(); });
+      waiting = { id: item.id, heading };
+      if (item.state === 'working') button(parent, t('Stop'), () => { service.cancel(); list(); });
       return;
     }
     if (item.starting || item.undoing) {
@@ -219,7 +221,19 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     void service.restore().then(() => { if (ticket === revision) list(); }).catch(fail);
   }
   const changed = () => {
-    if (!listing || !parent.isConnected) return;
+    if (!parent.isConnected) return;
+    // Only the read-only waiting screen follows progress. Once the editor
+    // or the approval form is open, unrelated updates cannot replace it.
+    if (waiting) {
+      const item = service.list.find(d => d.id === waiting?.id);
+      if (!item) return list();
+      if (service.busy) { waiting.heading.textContent = status(item); return; }
+      const focused = parent.contains(parent.ownerDocument.activeElement);
+      detail(item);
+      if (focused) parent.querySelector('button')?.focus({ preventScroll: true });
+      return;
+    }
+    if (!listing) return;
     const active = parent.ownerDocument.activeElement;
     const focus = active && parent.contains(active) ? active.closest('button') : null;
     const id = focus?.dataset.assignmentId;
