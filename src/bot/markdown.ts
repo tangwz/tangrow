@@ -106,15 +106,11 @@ function definitionAt(body: string, lines: Line[], row: number, inspect: (next: 
 
 type Fence = { marker: string; container?: Container };
 
-const htmlBlocks = new Set(('address article aside blockquote body caption center colgroup dd details dialog dir div dl dt ' +
-  'fieldset figcaption figure footer form frameset h1 h2 h3 h4 h5 h6 head header html iframe legend li main menu nav ' +
-  'noframes ol optgroup option p pre script search section style summary table tbody td textarea tfoot th thead title tr ul').split(' '));
 const voidTags = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
 
-function hiddenSectionLine(line: Line, stack: string[]) {
-  const { text } = line;
+function hiddenSectionLine(line: Line, stack: string[], text = line.text) {
   let hidden = stack.length > 0;
-  const tokens = /<!--|-->|%%|<!\[CDATA\[|\]\]>|<\?|\?>|<\/[a-z][\w-]*[ \t]*>|<([a-z][\w-]*)(?=[\s/>]|$)|`+/giu;
+  const tokens = /<!--|-->|%%|<!\[CDATA\[|\]\]>|<\?|\?>|<\/[a-z][\w-]*[ \t]*>|<([a-z][\w-]*)(?=[\s>]|\/>|$)|\/?>|["']|`+/giu;
   for (let match; (match = tokens.exec(text)); ) {
     const token = match[0].toLowerCase().replace(/[ \t]+>$/u, '>');
     const end = stack.at(-1);
@@ -127,6 +123,15 @@ function hiddenSectionLine(line: Line, stack: string[]) {
         tokens.lastIndex = match.index + 1;
         continue;
       }
+    }
+    if (end?.startsWith('<') && !end.startsWith('</')) {
+      if (token === '"' || token === "'") stack.push(token);
+      if (token === '>' || token === '/>') {
+        stack.pop();
+        const tag = end.slice(1);
+        if (token === '>' && !voidTags.has(tag)) stack.push('</' + tag + '>');
+      }
+      continue;
     }
     if (end && token === end) {
       stack.pop();
@@ -143,12 +148,8 @@ function hiddenSectionLine(line: Line, stack: string[]) {
     else if (token === '%%') stack.push('%%');
     else if (token === '<![cdata[') stack.push(']]>');
     else if (token === '<?') stack.push('?>');
-    else if (match[1]) {
-      const tag = token.slice(1);
-      if (voidTags.has(tag)) continue;
-      if (!htmlBlocks.has(tag) && !/^\s*<[\w-]+(?:[ \t][^<>]*)?>/u.test(text)) continue;
-      stack.push('</' + tag + '>');
-    } else continue;
+    else if (match[1]) stack.push(token);
+    else if (!token.startsWith('</')) continue;
     hidden = true;
   }
   return hidden;
@@ -157,8 +158,13 @@ function hiddenSectionLine(line: Line, stack: string[]) {
 function scanLine(line: Line, containers: Container[], paragraph: boolean, fence?: Fence, markup?: string[]) {
   const { text } = line;
   if (markup?.length) {
-    line.hidden = hiddenSectionLine(line, markup);
-    line.kind = 'code';
+    let content = text;
+    for (const parent of containers) if (parent.kind === 'quote') content = content.replace(/^[ \t]*>[ \t]?/u, '');
+    line.hidden = hiddenSectionLine(line, markup, content);
+    line.kind = 'text';
+    line.block = '';
+    line.container = containers.at(-1);
+    line.continues = paragraph;
     return { quoteEnd: 0, fence };
   }
   let block = text;
@@ -254,17 +260,17 @@ export function markdownBlocks(body: string, sections = false) {
         while (paragraphIn(lines[first - 1], container)) first--;
       }
       const start = lines[first]!;
-      const taskDivider = line.kind === 'rule' && first === row - 1 && start.kind === 'item' && indexedTaskLabel(start.text)?.trim();
+      const taskDivider = line.kind === 'rule' && first === row - 1 && !start.hidden && start.kind === 'item' && indexedTaskLabel(start.text)?.trim();
       if (!taskDivider) {
         for (let index = first; index <= row; index++) lines[index]!.kind = 'setext';
       }
     } else if (line.kind === 'text' && /^ {0,3}-[ \t]*$/u.test(block)) line.kind = 'blank';
 
-    const definition = definitionAt(quoted, lines, row, next => {
+    const definition = !line.hidden && definitionAt(quoted, lines, row, next => {
       scanLine(next, containers.slice(), true, undefined, markup?.slice());
     });
     if (definition) {
-      definition.valid &&= !line.hidden && (line.kind === 'item' || (line.kind === 'text' && !paragraph));
+      definition.valid &&= line.kind === 'item' || (line.kind === 'text' && !paragraph);
       definitions.push(definition);
       if (definition.valid) {
         for (let index = row; index <= definition.row; index++) {
