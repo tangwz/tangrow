@@ -372,6 +372,9 @@ for (const [name, text, kept] of [
   ['callout embed', '> [!note]\n> ![HiddenAlias\n> example](../Private/Client.md)', '> [!note]\n> […]'],
   ['continued destination', 'Call [HiddenAlias][team]\n\n> [team]:\n>   ../Private/Client.md', 'Call […]'],
   ['continued id', '> Call [HiddenAlias][the\n> team] on Friday.\n\n[the team]: ../Private/Client.md', '> Call […]\n>  on Friday.'],
+  ['lazy continuation', '> Call [HiddenAlias\ntoday](../Private/Client.md) on Friday.', '> Call […]\n on Friday.'],
+  ['interleaved quote markers', '> Call [HiddenAlias][the\nclient\n> team] on Friday.\n\n[the client team]: ../Private/Client.md', '> Call […]\n\n>  on Friday.'],
+  ['unmarked destination', 'Call [HiddenAlias][team]\n\n> [team]:\n../Private/Client.md', 'Call […]'],
   ['nested quotes', '>> Call [HiddenAlias][the\n>> team] on Friday.\n>>\n>> [the\n>> team]: ../Private/Client.md', '>> Call […]\n>>  on Friday.']
 ] as const) {
   test('quoted soft breaks preserve source positions for ' + name, async () => {
@@ -393,7 +396,19 @@ for (const [name, text, kept] of [
   });
 }
 
-test('blank quote lines and changes of depth separate independent paragraphs', async () => {
+test('a continued private definition title stays hidden without taking the neighboring quote', async () => {
+  const f = fixture();
+  f.files.set(agenda, ['Call [HiddenAlias][c] or [manual][m].', '', '> [c]: Hidden.md', '>   "HiddenTitle"',
+    '> Keep this sentence.', '>', '> [m]: Details.md', '>   "Public title"', '> More public text.'].join('\n'));
+  f.scope.selected = [agenda, 'Work/Details.md'];
+  await f.run(finish());
+  assert.doesNotMatch(f.sent[0]!, /Hidden/);
+  assert.match(f.sent[0]!, /Call \[…\] or \[manual\]\[m\]\./);
+  assert.ok(f.sent[0]!.includes('> Keep this sentence.'));
+  assert.ok(f.sent[0]!.includes('>   "Public title"\n> More public text.'));
+});
+
+test('blank quote lines and increases of depth separate independent paragraphs', async () => {
   const f = fixture();
   const text = '> Keep [one\n>\n> two](./Details.md) here\n> Also [three\n>> four](./Details.md) end';
   f.files.set(agenda, text);
