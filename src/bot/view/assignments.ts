@@ -199,7 +199,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     const heading = parent.createEl('h4', { text: status(item) });
     indicator(heading, item);
     if (item.preparation?.missing) note(parent, t('Choose folders before starting. No request has been sent.'));
-    if (item.state === 'returned' && !service.busy) void service.mark(item).catch(fail);
+    if (item.state === 'returned' && !item.opened) void service.mark(item).catch(fail);
     note(parent, item.patch.path);
     if (item.patch.original && item.patch.original !== item.patch.after) parent.createEl('pre', { text: item.patch.original });
     parent.createEl('pre', { text: item.patch.after });
