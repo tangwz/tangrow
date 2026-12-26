@@ -23,14 +23,17 @@ interface Owner extends obsidian.Plugin {
 }
 
 async function boot(options: BuildOptions, inspect?: (plugin: Owner, app: obsidian.MockApp) => Promise<void>,
-  device?: { db: IDBFactory; storage: Map<string, unknown> }) {
+  device?: { db: IDBFactory; storage: Map<string, unknown>; platform?: 'android' | 'ios' }) {
   const { outputFiles } = await build({ ...options, write: false });
   const effects: string[] = [];
   const reads: string[] = [];
   const module = { exports: {} as { default: new (app: obsidian.MockApp) => Owner } };
   const require = createRequire(import.meta.url);
   const request = () => { effects.push('request'); throw new Error('unexpected request'); };
-  const api = { ...obsidian, requestUrl: request };
+  const platform = device?.platform;
+  const api = { ...obsidian, requestUrl: request, Platform: platform ? {
+    isDesktopApp: false, isMacOS: false, isMobile: true, isMobileApp: true, isAndroidApp: platform === 'android', isIosApp: platform === 'ios'
+  } : obsidian.Platform };
   const timer = () => effects.push('timer');
   const database = { open: (name: string) => { effects.push('db:' + name); throw new Error('no database'); } };
   const win = { setTimeout: timer, setInterval: timer, clearInterval() {}, clearTimeout() {}, indexedDB: database, fetch: request };
@@ -106,36 +109,42 @@ test('Bot can start after the resolved event when layout and every note cache ar
   });
 });
 
-test('Bot keeps preedit text local across blur and remount, then accepts an untrusted composition end', async () => {
-  await boot(builds.ownerBuildOptions!, async plugin => {
-    const db = new IDBFactory();
-    const { bot } = plugin;
+async function mountComposer(bot: Bot, host: BotHost) {
+  const root = new ViewElement();
+  const view = new QuestionView(root as unknown as HTMLElement, host.ui!, bot.questions, key => key, () => {}, () => {});
+  const thread = await bot.questions.load('main');
+  const timers: Array<() => void> = [];
+  const input = Object.assign(root.all().find(el => el.tag === 'textarea')!, {
+    isConnected: true, setSelectionRange() {},
+    ownerDocument: Object.assign(new EventTarget(), { defaultView: { setTimeout: (callback: () => void) => timers.push(callback) } })
+  });
+  const send = root.all().find(el => el.attributes['aria-label'] === 'Send question')!;
+  const composingEnter = () => {
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', ...flags });
+      input.dispatchEvent(event);
+      assert.equal(event.defaultPrevented, false);
+    }
+  };
+  return { root, view, thread, input, send, composingEnter, settle: () => timers.splice(0).forEach(callback => callback()) };
+}
+
+for (const platform of [undefined, 'ios'] as const) test('Bot protects preedit across blur and remount, then accepts an untrusted composition end on ' + (platform ?? 'desktop'), async () => {
+  await withLookups(platform)(async ({ bot }, host) => {
     const q = bot.questions;
-    const host = (q as unknown as { host: BotHost }).host;
-    host.databases = () => db;
-    host.connections = () => [{ id: 'codex', label: 'Fake', recipient: 'test', model: 'fixture', isDefault: true }];
-    host.index = () => ({ ready: true, notes: [], projects: [], tasks: [], laterTag: '', exclusions: {}, original: () => undefined });
-    assert.ok(await bot.confirm(await bot.review(), { connection: 'codex', folders: [], memory: false, log: false }));
     const thread = await q.load('main');
     q.draft('main', '草稿', ['Work/A.md']);
     const mount = async () => {
-      const root = new ViewElement();
-      const view = new QuestionView(root as unknown as HTMLElement, host.ui!, q, key => key, () => {}, () => {});
-      await q.load('main');
-      const timers: Array<() => void> = [];
-      const input = Object.assign(root.all().find(el => el.tag === 'textarea')!, {
-        isConnected: true, setSelectionRange() {},
-        ownerDocument: { defaultView: { setTimeout: (callback: () => void) => timers.push(callback) } }
-      });
-      const send = root.all().find(el => el.attributes['aria-label'] === 'Send question')!;
+      const composer = await mountComposer(bot, host);
+      const { input, send } = composer;
       const start = () => {
         input.dispatchEvent(new Event('compositionstart'));
         input.value = '草稿ni';
         input.dispatchEvent(new Event('input'));
-        input.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Enter', isComposing: true }));
+        composer.composingEnter();
         send.click();
       };
-      return { view, input, send, start, settle: () => timers.splice(0).forEach(callback => callback()) };
+      return { ...composer, start };
     };
     const first = await mount();
     first.start();
@@ -170,8 +179,8 @@ test('Bot keeps preedit text local across blur and remount, then accepts an untr
 
 const meeting = 'Inbox/Meeting.md';
 
-function withLookups() {
-  const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+function withLookups(platform?: 'android' | 'ios') {
+  const device = { db: new IDBFactory(), storage: new Map<string, unknown>(), platform };
   return (inspect: (plugin: Owner, host: BotHost) => Promise<void>) => boot(builds.ownerBuildOptions!, async (plugin, app) => {
     const { bot, chatSessions } = plugin;
     await chatSessions.load();
@@ -186,6 +195,58 @@ function withLookups() {
     await Promise.all([chatSessions.flush(), bot.questions.flush()]);
   }, device);
 }
+
+test('Android saves the first composing word immediately and invalidates previews on input and final replacement', async () => {
+  await withLookups('android')(async ({ bot }, host) => {
+    const { root, view, thread, input, send, composingEnter } = await mountComposer(bot, host);
+    input.dispatchEvent(new Event('compositionstart'));
+    input.value = 'teh';
+    input.dispatchEvent(Object.assign(new Event('input'), { isComposing: true, inputType: 'insertCompositionText' }));
+    assert.deepEqual([thread.draft, send.disabled], ['teh', false]);
+    composingEnter();
+    const preview = () => root.all().some(el => el.textContent === 'Confirm and send');
+    bot.questions.draft('main', input.value, [meeting]);
+    send.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(preview(), true);
+    input.value = 'the';
+    input.dispatchEvent(new Event('compositionend'));
+    assert.equal(thread.draft, 'the');
+    assert.equal(preview(), false);
+    send.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(preview(), true);
+    input.value = 'the word';
+    input.dispatchEvent(Object.assign(new Event('input'), { isComposing: true }));
+    assert.equal(thread.draft, 'the word');
+    assert.equal(preview(), false);
+    assert.deepEqual(thread.turns, []);
+    view.destroy();
+  });
+});
+
+test('Android keeps the Gboard word through blur, compositionend and a fresh plugin load', async () => {
+  const run = withLookups('android');
+  await run(async ({ bot }, host) => {
+    const { view, thread, input, send, settle } = await mountComposer(bot, host);
+    input.value = 'Hello ';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new Event('compositionstart'));
+    input.value = 'Hello world';
+    input.dispatchEvent(Object.assign(new Event('input'), { isComposing: true, inputType: 'insertCompositionText' }));
+    input.dispatchEvent(new Event('blur'));
+    input.dispatchEvent(new Event('compositionend'));
+    settle();
+    assert.deepEqual([input.value, thread.draft, send.disabled], ['Hello world', 'Hello world', false]);
+    view.destroy();
+  });
+  await run(async ({ bot }, host) => {
+    const { view, thread, input, send } = await mountComposer(bot, host);
+    assert.deepEqual([input.value, thread.draft, send.disabled], ['Hello world', 'Hello world', false]);
+    assert.deepEqual(thread.turns, []);
+    view.destroy();
+  });
+});
 
 test('the first dispatched lookup has a recoverable parent before any answer, including stop and failure', async () => {
   const run = withLookups();

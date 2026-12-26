@@ -3,7 +3,7 @@ import { baseDefinitions, setupReadme, managedFileTranslations, matchingGenerate
 import { Platform, normalizePath, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
 import { AiPanel } from './ai-panel';
-import { DraftComposition } from './draft-composition';
+import { DraftComposition, tracksComposition } from './draft-composition';
 import { createBot } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
@@ -499,7 +499,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         },
         ui: {
           ItemView, setIcon, observeStatusBar,
-          composition: input => new DraftComposition(input),
+          composition: tracksComposition() ? input => new DraftComposition(input) : undefined,
           registerIcon: (id, svg) => { addIcon(id, svg); this.register(() => removeIcon(id)); },
           registerView: (type, make) => this.registerView(type, make),
           leaves: type => this.app.workspace.getLeavesOfType(type),

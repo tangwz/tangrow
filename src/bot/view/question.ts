@@ -1,5 +1,6 @@
 import type { ViewHost } from '../host';
 import { renderSafeReply } from '../../ai-chat-view';
+import type { DraftComposition } from '../../draft-composition';
 import type { Questions, Plan } from '../questions';
 import type { Thread, Turn } from '../threads';
 import { distinctFolders } from '../setup';
@@ -30,8 +31,8 @@ export class QuestionView {
   private waiting = false;
   private preview?: HTMLElement;
   private disposed = false;
-  private composition?: ReturnType<ViewHost['composition']>;
-  private cancelled?: ReturnType<ViewHost['composition']>;
+  private composition?: DraftComposition;
+  private cancelled?: DraftComposition;
   private revision = 0;
   private highlighted = 0;
 
@@ -56,7 +57,7 @@ export class QuestionView {
     this.input.addEventListener('compositionstart', () => this.beginComposition());
     this.input.addEventListener('compositionend', () => this.endComposition());
     this.input.addEventListener('input', event => {
-      if (!(event as InputEvent).isComposing) this.edit();
+      if (!host.composition || !(event as InputEvent).isComposing) this.edit();
     });
     this.input.addEventListener('keydown', e => this.keydown(e));
     this.unsubscribe = q.subscribe(() => this.refresh());
@@ -79,7 +80,7 @@ export class QuestionView {
   }
 
   private beginComposition() {
-    if (this.disposed || this.input.disabled) return;
+    if (this.disposed || this.input.disabled || !this.host.composition) return;
     this.composition?.flush();
     this.composition?.dispose();
     this.cancelled = undefined;
@@ -93,6 +94,10 @@ export class QuestionView {
 
   private endComposition() {
     if (this.disposed) return;
+    if (!this.host.composition) {
+      if (this.input.value !== this.thread?.draft) this.edit();
+      return;
+    }
     const pending = this.composition;
     if (!pending) {
       this.cancelled?.revertLateEnd(this.thread?.draft ?? '');

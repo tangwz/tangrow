@@ -1,0 +1,91 @@
+import { destinationAt } from '../markdown-links';
+
+interface Line {
+  text: string;
+  start: number;
+  end: number;
+  kind: 'blank' | 'code' | 'heading' | 'setext' | 'rule' | 'item' | 'text' | 'definition';
+}
+
+interface Definition {
+  start: number;
+  end: number;
+  label: string;
+  path: string;
+  valid: boolean;
+}
+
+export function labelAt(body: string, start: number) {
+  if (body[start] !== '[') return;
+  const match = /^\[((?:\\.|[^\[\]\\])*)\]/u.exec(body.slice(start, start + 1001));
+  if (!match || /\n[ \t]*\r?\n/u.test(match[1]!)) return;
+  return { label: match[1]!, after: start + match[0].length };
+}
+
+function definitionAt(body: string, start: number, lines: Line[], row: number) {
+  const label = labelAt(body, start);
+  if (!label?.label.trim() || body[label.after] !== ':') return;
+  const range = destinationAt(body, label.after + 1);
+  if (!range || range.after <= label.after + 1) return;
+  while (row + 1 < lines.length && lines[row]!.end < range.after) row++;
+  const tail = body.slice(range.after, lines[row]!.end);
+  const valid = !tail.trim() || /^[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))[ \t]*$/u.test(tail);
+  const end = valid ? lines[row]!.end : range.after;
+  const path = body.slice(range.start, range.end);
+  return { start, end, label: label.label, path, valid, row };
+}
+
+export function markdownBlocks(body: string) {
+  let offset = 0;
+  const lines: Line[] = body.split('\n').map(raw => {
+    const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    const start = offset;
+    offset += raw.length + 1;
+    return { start, end: start + text.length, text, kind: 'text' };
+  });
+  const definitions: Definition[] = [];
+  const blocks: { start: number; end: number }[] = [];
+  let fence: { marker: string; quotes: number } | undefined;
+  let paragraph = false;
+  for (let row = 0; row < lines.length; row++) {
+    const line = lines[row]!;
+    const text = line.text;
+    const prefix = /^(?: {0,3}(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])[ \t]+))*/u.exec(text)![0];
+    const content = text.slice(prefix.length);
+    const ordered = /^ {0,3}(\d{1,9})[.)]/u.exec(prefix);
+    const continuation = lines[row - 1]?.kind === 'text' && ordered && Number(ordered[1]) !== 1;
+    const marker = continuation ? null : /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(content);
+    const quotes = prefix.split('>').length - 1;
+    if (fence && quotes < fence.quotes) fence = undefined;
+    if (fence) {
+      line.kind = 'code';
+      if (marker?.[1]?.startsWith(fence.marker) && !marker[2]!.trim() && fence.quotes === quotes && !/[^> \t]/u.test(prefix)) fence = undefined;
+    } else if (marker && (marker[1]![0] !== '`' || !marker[2]!.includes('`'))) {
+      line.kind = 'code';
+      fence = { marker: marker[1]!, quotes };
+    } else if (!text.trim()) line.kind = 'blank';
+    else if (!paragraph && /^(?: {4}|\t)/u.test(content)) line.kind = 'code';
+    else if (/^ {0,3}#+(?:[ \t]|$)/u.test(text)) line.kind = 'heading';
+    else if (lines[row - 1]?.kind === 'text' && /^ {0,3}(?:=+|-+)[ \t]*$/u.test(text)) {
+      line.kind = 'setext';
+      for (let index = row - 1; lines[index]?.kind === 'text'; index--) lines[index]!.kind = 'setext';
+    } else if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u.test(text)) line.kind = 'rule';
+    else if (prefix && !continuation) line.kind = 'item';
+
+    const start = line.start + prefix.length + content.length - content.trimStart().length;
+    const definition = definitionAt(body, start, lines, row);
+    if (definition) {
+      definition.valid &&= line.kind === 'item' || (line.kind === 'text' && !paragraph);
+      definitions.push(definition);
+      if (definition.valid) {
+        for (let index = row; index <= definition.row; index++) lines[index]!.kind = 'definition';
+        row = definition.row;
+      }
+    }
+    const previous = blocks.at(-1);
+    if (line.kind === 'text' && paragraph && previous) previous.end = line.end;
+    else if (line.kind !== 'blank') blocks.push({ start: line.start, end: lines[row]!.end });
+    paragraph = line.kind === 'text' || line.kind === 'item';
+  }
+  return { lines, definitions, blocks };
+}

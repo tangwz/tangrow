@@ -32,7 +32,7 @@ export interface BotIndex {
 
 export interface ViewHost {
   ItemView: typeof ItemView;
-  composition(input: HTMLTextAreaElement): DraftComposition;
+  composition?(input: HTMLTextAreaElement): DraftComposition;
   observeStatusBar(root: HTMLElement): ResizeObserver | undefined;
   registerIcon(id: string, svg: string): void;
   setIcon(parent: HTMLElement, id: string): void;
