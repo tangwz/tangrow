@@ -3,7 +3,7 @@ import { budget, type Job, type Limit } from './budget';
 import type { BotHost } from './host';
 import { load, SCHEDULE_KEY } from './store';
 
-export interface Schedule { epoch?: string; briefEpoch?: string; active: boolean; brief: boolean; time: string; weekends: boolean; limit: Limit }
+export interface Schedule { setting?: import('./brief-settings').SettingReceipt; epoch?: string; briefEpoch?: string; active: boolean; brief: boolean; time: string; weekends: boolean; limit: Limit }
 const defaults: Schedule = { active: true, brief: true, time: '08:30', weekends: true, limit: 40 };
 
 function validate(value: Schedule) {
@@ -33,16 +33,18 @@ export function schedule(host: BotHost) {
   }
 }
 
-export function changeSchedule(host: BotHost, patch: Partial<Schedule>) {
+export function changeSchedule(host: BotHost, patch: Partial<Schedule>,
+  confirmed?: { record?: Omit<import('./brief-settings').SettingReceipt, 'epoch'> }) {
   const { active, brief, time, weekends, limit, epoch, briefEpoch } = schedule(host);
   const next: Schedule = validate({
     active: patch.active ?? active, limit: patch.limit ?? limit,
     brief: active ? patch.brief ?? brief : brief,
-    time: active && brief ? patch.time ?? time : time,
+    time: confirmed || (active && brief) ? patch.time ?? time : time,
     weekends: patch.weekends ?? weekends
   });
   next.epoch = active !== next.active ? crypto.randomUUID() : epoch;
   next.briefEpoch = brief !== next.brief || time !== next.time || weekends !== next.weekends ? crypto.randomUUID() : briefEpoch;
+  if (confirmed?.record && next.briefEpoch) next.setting = { ...confirmed.record, epoch: next.briefEpoch };
   host.saveLocal(SCHEDULE_KEY, next);
   return next;
 }

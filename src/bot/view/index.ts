@@ -31,6 +31,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       this.panel.mount();
     }
     delegate(row: Row, kind?: 'relay' | 'proactive') { this.panel?.delegateTask(row, kind); }
+    settings() { this.panel?.openSettings(); }
     results() { this.panel?.openResults(); }
     showTasks() { this.panel?.showTasks(); }
     ask(source: ChatSource) { this.panel?.ask(source); }
@@ -109,6 +110,11 @@ export function registerTab(host: ViewHost, bot: Bot) {
     async delegateTask(row: Row, kind?: 'relay' | 'proactive') {
       const leaf = await reveal();
       if (!disposed && leaf.view instanceof BotView && bot.established) leaf.view.delegate(row, kind);
+    },
+    async openSettings() {
+      if (disposed) return;
+      const leaf = await reveal();
+      if (!disposed && leaf.view instanceof BotView) leaf.view.settings();
     },
     async openTasks() {
       const leaf = await reveal();

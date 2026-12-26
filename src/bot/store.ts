@@ -16,6 +16,7 @@ export interface Authorization extends Grants {
   questions?: true;
   briefConsent?: string;
   automaticBrief?: true;
+  trialConsent?: string;
   memoryGrant?: string;
   journalGrant?: string;
   scopeChange?: string;
@@ -38,6 +39,11 @@ export function load(host: BotHost): Authorization | 'removing' | null {
       || (value.journal !== undefined && typeof value.journal !== 'boolean')
       || [value.memoryGrant, value.journalGrant].some(id => id !== undefined && (typeof id !== 'string' || !/^[a-z0-9-]{36}$/iu.test(id)))
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
+    // A synthetic build or an older installation never starts an owner trial.
+    if (host.ownerTrial && (!value.briefConsent || value.trialConsent !== value.briefConsent)) {
+      const { automaticBrief: _ignored, trialConsent: _old, ...manual } = value;
+      return manual as Authorization;
+    }
     return value as Authorization;
   } catch { return null; }
 }
@@ -50,8 +56,8 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
     && previous.recipient === connection.recipient && previous.model === connection.model ? previous : null;
   const data: Authorization = {
     briefConsent,
-    ...(host.automatic && (reviewed ? automatic : previous && previous !== 'removing' && previous.automaticBrief === true)
-      ? { automaticBrief: true as const } : {}),
+    ...(host.automatic && (reviewed ? automatic : !host.ownerTrial && previous && previous !== 'removing' && previous.automaticBrief === true)
+      ? { automaticBrief: true as const, ...(host.ownerTrial ? { trialConsent: briefConsent } : {}) } : {}),
     ...(host.memory && choice.memory ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),
     ...(host.memory && choice.journal === true ? { journal: true, journalGrant: prior?.journalGrant ?? crypto.randomUUID() } : {}),
     version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,

@@ -634,3 +634,39 @@ test('a synchronous outbox failure rolls back the saved brief in the same transa
   await withStore(host, 'readonly', store => { read = store.get(['brief', 'latest']); });
   assert.equal(read.result, undefined);
 });
+
+test('normal desktop trial ignores legacy harness authorization until explicitly reapproved', async () => {
+  const { host, authorize, sent, watchers } = await isolated();
+  await authorize();
+  host.ownerTrial = true;
+  const bot = createBot(host)!;
+  bot.start();
+  assert.equal(bot.briefs.consentChoice, false);
+  assert.equal(watchers.size, 0);
+  assert.equal(sent.length, 0);
+  await bot.confirm(await bot.review(), bot.grants!, true);
+  assert.equal(watchers.size, 1);
+  await bot.confirm(await bot.review(), bot.grants!, false);
+  assert.equal(watchers.size, 0);
+});
+
+test('local brief requests require confirmation and retain the off switch across undo and restart', async () => {
+  const { bot, host, sent } = await isolated();
+  bot.briefs.configure({ brief: false });
+  const time = bot.briefs.propose('简报改到 9 点')!;
+  assert.equal(bot.briefs.settings.time, '08:30');
+  assert.equal(time.confirm(), true);
+  const restarted = createBot(host)!;
+  assert.equal(restarted.briefs.settings.time, '09:00');
+  assert.equal(restarted.briefs.settings.brief, false);
+  assert.ok(restarted.briefs.undoSetting());
+  assert.equal(restarted.briefs.settings.time, '08:30');
+  assert.equal(restarted.briefs.settings.brief, false);
+  const stale = restarted.briefs.propose('Move the brief to 09:15')!;
+  assert.ok(restarted.briefs.propose('周末别准备简报')!.confirm());
+  assert.equal(stale.confirm(), false);
+  assert.equal(restarted.briefs.settings.weekends, false);
+  assert.ok(restarted.briefs.undoSetting());
+  assert.equal(restarted.briefs.settings.weekends, true);
+  assert.equal(sent.length, 0);
+});
