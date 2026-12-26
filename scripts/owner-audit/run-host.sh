@@ -15,9 +15,10 @@ run_mode() {
 }
 export -f run_mode
 case "${1:-core}" in
- core) printf '%s\n' 'c' 'quota' 'protect' 'choice' 'd journal' 'd badges' 'd logs' 'd breakdown strict' 'd week' 'd switch' 'd reopen' 'd peer' ;;
+ supplement) printf 'd %s\n' day project "project conflict" none prepare tag brief pile follow ;;
+ core) printf '%s\n' 'c' 'quota' 'privacy' 'protect' 'choice' 'd journal' 'd badges' 'd logs' 'd breakdown strict' 'd week' 'd switch' 'd reopen' 'd peer' ;;
  all|remaining)
- if [[ "$1" == all ]]; then printf '%s\n' 'c' 'quota' 'protect' 'choice' 'd breakdown strict' 'd week'; fi
+ if [[ "$1" == all ]]; then printf '%s\n' 'c' 'quota' 'privacy' 'protect' 'choice' 'd breakdown strict' 'd week'; fi
  printf '%s\n' 'd edit deleteConflict'
  printf 'd %s\n' none brief tag follow pile prepare reopen day reject apply failure peer badges journal edit append plan due complete snooze clearPlan clearDue later project relay finish split breakdown batch cardConflict fileNote fileTask first link logs single switch tagWrite taskDone taskDue taskPlan today
  printf 'd %s reject\n' fileNote fileTask link

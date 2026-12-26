@@ -1,0 +1,36 @@
+  const read = file=>readFile(join(vault,'99-Tangrow',file),'utf8');
+  const snapshot=()=>Promise.all(['Bot 记忆.md','Bot 日志/2026-12-25.md','Bot 日志/2026-12-24.md'].map(read));
+  const old=await snapshot();
+  const brief=async()=>{
+    await click('成果');
+    const count=await evaluate('return sent.length');
+    const label=await evaluate(`return ${panel}.innerText.includes('刷新简报')?'刷新简报':'准备今日简报'`);
+    await click(label);
+    await until(()=>evaluate(`return sent.length===${count+1}`));
+    await wait(1600);
+    return evaluate('return sent.at(-1)');
+  };
+  const toggle=async label=>{
+    await evaluate(`${panel}.querySelector('button[aria-label="Bot 设置"]').click();`);
+    await wait(550);
+    await click('管理读取范围');
+    await evaluate(`const c=[...${panel}.querySelectorAll('input[type=checkbox]')].find(e=>e.parentElement.innerText.includes(${JSON.stringify(label)}));c.click()`);
+    await click('保存授权');
+    await wait(900);
+  };
+  assert.deepEqual(await evaluate('return p.bot.grants.folders'),[]);
+  const both=await brief();
+  assert.match(both,/MEMORY_OK/);
+  assert.equal(both.match(/LOG_ROW_/g)?.length,60);
+  assert.doesNotMatch(both,/OLDER_LOG|RECORDED_PRIVATE|ORDINARY_PRIVATE|LOG_ROW_00[01]/);
+  console.log('PASS zero folders, memory and recent 60 facts, no recorded or ordinary body');
+  await toggle('允许使用已有 Bot 记忆');
+  const logs=await brief();
+  assert.equal(logs.match(/LOG_ROW_/g)?.length,60);
+  assert.doesNotMatch(logs,/MEMORY_OK|RECORDED_PRIVATE|OLDER_LOG|ORDINARY_PRIVATE/);
+  await toggle('允许使用日志');
+  const neither=await brief();
+  assert.doesNotMatch(neither,/LOG_ROW_|MEMORY_OK|RECORDED_PRIVATE|OLDER_LOG|ORDINARY_PRIVATE/);
+  assert.doesNotMatch(await evaluate(`return ${panel}.innerText`),/昨天的日志|上次的日志|打开今天的日志/);
+  assert.deepEqual(await snapshot(),old);
+  console.log('PASS revoke memory then logs, three real brief payloads and unchanged historical files');
