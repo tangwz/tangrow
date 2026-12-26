@@ -1,4 +1,5 @@
 import { destinationAt } from '../markdown-links';
+import { indexedTaskLabel } from '../task-tools';
 
 type Container = { kind: 'quote' } | { kind: 'list'; indent: number };
 
@@ -8,7 +9,7 @@ interface Line {
   container?: Container;
   start: number;
   end: number;
-  quotes: number;
+  continues: boolean;
   kind: 'blank' | 'code' | 'heading' | 'setext' | 'rule' | 'item' | 'text' | 'definition';
 }
 
@@ -39,8 +40,12 @@ function columns(prefix: string, start: number) {
   return column - start;
 }
 
+function paragraphLine(line: Line | undefined) {
+  return line?.kind === 'text' || line?.kind === 'item';
+}
+
 function paragraphIn(line: Line | undefined, container: Container | undefined) {
-  return line !== undefined && line.container === container && (line.kind === 'text' || line.kind === 'item');
+  return paragraphLine(line) && line?.container === container;
 }
 
 function titleEnd(body: string, lines: Line[], row: number, after: number, continues: (line: Line) => boolean) {
@@ -93,7 +98,7 @@ function definitionAt(body: string, lines: Line[], row: number) {
   return { start, end, label: label.label, path, valid, row };
 }
 
-function scanLines(body: string) {
+function scanLines(body: string, starts: ReadonlySet<number>) {
   const aligned = body.split('\n');
   const lines: Line[] = [];
   const containers: Container[] = [];
@@ -102,11 +107,11 @@ function scanLines(body: string) {
   for (const [row, raw] of aligned.entries()) {
     const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     let block = text;
-    let quotes = 0;
     let quoteEnd = 0;
     let depth = 0;
     let column = 0;
     let isItem = false;
+    let paragraph = !starts.has(row) && paragraphLine(lines.at(-1));
     for (;;) {
       block = block.replace(/^[ \t]*\t[ \t]*/u, spaces => ' '.repeat(columns(spaces, column)));
       const parent = containers[depth];
@@ -118,12 +123,13 @@ function scanLines(body: string) {
       }
       const quote = /^ {0,3}>[ \t]?/u.exec(block);
       if (parent?.kind !== 'quote' || !quote) {
-        containers.length = depth;
-        if (fence && fence.container !== containers.at(-1)) fence = undefined;
+        if (fence && fence.container !== containers[depth - 1]) fence = undefined;
         if (fence || underline.test(block) || rule.test(block)) break;
         if (!quote) {
           const marker = item.exec(block);
-          if (!marker || (marker[1] && Number(marker[1]) !== 1 && paragraphIn(lines.at(-1), containers.at(-1)))) break;
+          if (!marker || (marker[1] && Number(marker[1]) !== 1 && paragraph && parent?.kind !== 'list')) break;
+          paragraph = false;
+          containers.length = depth;
           const indent = columns(marker[0], column);
           containers.push({ kind: 'list', indent });
           column += indent;
@@ -132,16 +138,17 @@ function scanLines(body: string) {
           depth++;
           continue;
         }
+        paragraph = false;
+        containers.length = depth;
         containers.push({ kind: 'quote' });
       }
-      quotes++;
       depth++;
       column += columns(quote[0], column);
       block = block.slice(quote[0].length);
       quoteEnd = text.length - block.length;
     }
     if (quoteEnd) aligned[row] = ' '.repeat(quoteEnd) + raw.slice(quoteEnd);
-    const container = containers.at(-1);
+    const container = containers[depth - 1];
     const marker = fenceMarker.exec(block);
     let kind: Line['kind'] = 'text';
     if (fence) {
@@ -151,34 +158,50 @@ function scanLines(body: string) {
       kind = 'code';
       fence = { marker: marker[1]!, container };
     } else if (!block.trim()) kind = 'blank';
+    else if (!paragraph && block.startsWith('    ')) kind = 'code';
     else if (atx.test(block)) kind = 'heading';
     else if (rule.test(block)) kind = 'rule';
     else if (isItem) kind = 'item';
-    lines.push({ start: offset, end: offset + text.length, text, block, kind, quotes, container });
+    if (!paragraph || kind !== 'text') containers.length = depth;
+    lines.push({ start: offset, end: offset + text.length, text, block, kind, continues: paragraph, container });
     offset += raw.length + 1;
   }
   return { lines, aligned: aligned.join('\n') };
 }
 
 export function markdownBlocks(body: string) {
-  const { lines, aligned } = scanLines(body);
+  const starts = new Set<number>();
+  const parsed = classify(body, starts);
+  return starts.size ? classify(body, starts) : parsed;
+}
+
+function classify(body: string, starts: Set<number>) {
+  const { lines, aligned } = scanLines(body, starts);
   const definitions: Definition[] = [];
   const blocks: { start: number; end: number }[] = [];
-  let paragraphDepth = -1;
+  let paragraphStart = 0;
   for (let row = 0; row < lines.length; row++) {
     const line = lines[row]!;
-    const { block, quotes } = line;
-    const paragraph = quotes <= paragraphDepth;
-    if (line.kind !== 'code' && paragraphIn(lines[row - 1], line.container) && underline.test(block)) {
-      let first = row - 1;
-      while (paragraphIn(lines[first - 1], line.container)) first--;
+    const { block, container } = line;
+    const before = lines[row - 1];
+    const paragraph = line.continues && paragraphLine(before);
+    if (!paragraph) {
+      paragraphStart = row;
+      if (line.continues && (item.test(block) || block.startsWith('    '))) starts.add(row);
+    }
+    if (paragraph && underline.test(block) && (paragraphIn(before, container) || paragraphIn(lines[paragraphStart], container))) {
+      let first = paragraphStart;
+      if (lines[first]!.container !== container) {
+        first = row - 1;
+        while (paragraphIn(lines[first - 1], container)) first--;
+      }
       const start = lines[first]!;
-      const taskDivider = line.kind === 'rule' && start.kind === 'item' && /^\[.\](?:[ \t]|$)/u.test(start.block);
+      const taskDivider = line.kind === 'rule' && first === row - 1 && start.kind === 'item' && indexedTaskLabel(start.text)?.trim();
       if (!taskDivider) {
         for (let index = first; index <= row; index++) lines[index]!.kind = 'setext';
       }
     } else if (line.kind === 'text' && /^ {0,3}-[ \t]*$/u.test(block)) line.kind = 'blank';
-    else if ((!paragraph || line.kind === 'item') && block.startsWith('    ')) line.kind = 'code';
+    else if (!paragraph && block.startsWith('    ')) line.kind = 'code';
 
     const definition = definitionAt(aligned, lines, row);
     if (definition) {
@@ -191,10 +214,7 @@ export function markdownBlocks(body: string) {
     }
     const previous = blocks.at(-1);
     if (line.kind === 'text' && paragraph && previous) previous.end = line.end;
-    else {
-      paragraphDepth = line.kind === 'text' || line.kind === 'item' ? quotes : -1;
-      if (line.kind !== 'blank') blocks.push({ start: line.start, end: lines[row]!.end });
-    }
+    else if (line.kind !== 'blank') blocks.push({ start: line.start, end: lines[row]!.end });
   }
   return { lines, definitions, blocks, aligned };
 }

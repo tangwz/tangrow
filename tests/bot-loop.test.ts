@@ -742,6 +742,79 @@ for (const includeMemory of [false, true]) {
   });
 }
 
+for (const includeMemory of [false, true]) {
+  test('only a single nonempty task gets a list divider with memory ' + includeMemory, async () => {
+    for (const heading of ['[1]\n  Client details', '[ ] Do it\n  Client details', '[ ] Do it\nClient details',
+      '[ ]', '[ ] \t', '[1] Client', '[c] Client']) {
+      const f = fixture();
+      Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+      const body = ['## What happened today', '- [/] First action', '  ---', '- ' + heading, '  ---',
+        '  Confidential details', '  [[Work/Details]]', '## What happened today', '- [ ] Last action'].join('\n');
+      f.files.set(log, body);
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+      const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Confidential details' }));
+      assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /Confidential|Client|Do it|Work\/Details/);
+      assert.deepEqual([...source.links], []);
+      assert.equal(result.dropped, 1);
+      assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [2, body.split('\n').length]);
+    }
+  });
+}
+
+for (const [name, samples] of [
+  ['numbered lines continuing a quote', [
+    '> See [Alias\n2. Budget](target)',
+    '>> See [Alias\n> 3) Budget\n>> later](target)',
+    '> See [Alias\ncontinued\n> 2. Budget](target)',
+    '- Parent\n  > See [Alias\n  7. Budget](target)'
+  ]],
+  ['numbered references after closed blocks', [
+    'See [Alias][c]\n\n-     example\n  2. > [c]: target',
+    'See [Alias][c]\n\n> -     example\n>   3) > [c]: target',
+    'See [Alias][c]\n\n- Parent\n\n      example\n  2. > [c]: target',
+    'See [Alias][c]\n\n1.     example\n   7. > [c]: target',
+    'See [Alias][c]\n\n- Parent\n  ===\n  2. > [c]: target',
+    'See [Alias][c]\n\n- [x]: https://example.org\n  2. > [c]: target',
+    'See [Alias][c]\n\n- [x]: https://example.org\n      code\n  2. > [c]: target'
+  ]]
+] as const) {
+  test(name + ' respect access on the first request and follow-up', async () => {
+    for (const sample of samples) for (const restricted of [true, false]) {
+      const f = fixture();
+      f.scope.selected = [agenda, 'Work/Details.md'];
+      f.files.set('Private/Client.md', 'never read');
+      const text = sample.replace('Alias', restricted ? 'HiddenAlias' : 'Manual')
+        .replace('target', restricted ? '../Private/Client.md' : './Details.md');
+      const body = (text + '\n\n- [ ] confirm payment').replaceAll('\n', '\r\n');
+      f.files.set(agenda, body);
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+      const result = await f.run(look({ tool: 'tasks', query: 'payment' }), finish({ note: 'N1', quote: 'HiddenAlias' }));
+      assert.equal(result.requests, 2);
+      assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /HiddenAlias|Private|Client\.md/);
+      assert.deepEqual([...source.links], restricted ? [] : ['Work/Details.md']);
+      if (!restricted) assert.equal(source.body, body);
+      assert.ok(f.history.every(text => text.includes(restricted ? 'See […]' : 'See [Manual')));
+      assert.deepEqual(result.steps[1]!.sent[0]!.lines, [body.split('\n').length]);
+      assert.equal(result.dropped, 1);
+      assert.equal(f.reads.includes('Private/Client.md'), false);
+    }
+  });
+}
+
+test('a numbered reference after a quoted Setext heading cannot reopen the log section', async () => {
+  for (const memoryAllowed of [false, true]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: memoryAllowed, selected: memoryAllowed ? [log, memory] : [log] });
+    f.files.set(log, ['## What happened today', '- Keep this', '', '> - [ ] Do it', 'Client details',
+      '>   ===', '>   2. > [c]: ../../Private/Client.md', 'Confidential details',
+      '## What happened today', '- [ ] Visible action'].join('\r\n'));
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish());
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Do it|Client|Private|Confidential/);
+    assert.ok(f.history.every(text => text.includes('Keep this') && text.includes('Visible action')));
+    assert.deepEqual(result.steps[1]!.sent[0]!.lines, [10]);
+  }
+});
+
 test('a task divider in a nested list leaves both task rows and their public references available', async () => {
   const f = fixture();
   f.scope.log = true;
