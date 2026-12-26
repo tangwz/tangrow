@@ -1,0 +1,174 @@
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { parseArgs } from 'node:util';
+import { runLoop } from '../src/bot/loop';
+import { CodexProvider, type AgentHost } from '../src/engine/providers/agents';
+import { nodeAgentHost } from '../src/engine/providers/node-agent-host';
+import type { Provider } from '../src/engine/providers/types';
+import { questions, syntheticVault, TODAY, VERSION, type Question } from '../tests/fixtures/bot-eval';
+
+const usage = [
+  'Manual synthetic Bot evaluation. Use a new output directory per model, effort and version.',
+  'node_modules/.bin/tsx scripts/bot-eval.ts --provider fixture --out ../bot-dry --only 01,02',
+  'node_modules/.bin/tsx scripts/bot-eval.ts --provider codex --model gpt-6.3-astra --effort max --live --out ../bot-results --remaining',
+  'The second command uses your local Codex sign-in and quota. Completed IDs are always skipped.',
+  'Use --only 01,03 for specific missing cases. Review points, forbidden claims and fabrication by hand.'
+].join('\n');
+
+function effortValue(value: string) {
+  if (!['default', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value)) throw Error('Invalid effort');
+  return value;
+}
+
+export function options(args: string[]) {
+  const { values } = parseArgs({ args, options: {
+    provider: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' },
+    only: { type: 'string' }, remaining: { type: 'boolean' }, live: { type: 'boolean' }, out: { type: 'string' }
+  } });
+  const { provider, out } = values;
+  const model = values.model ?? '';
+  const effort = effortValue(values.effort ?? 'default');
+  if (!out || (provider !== 'codex' && provider !== 'fixture')) throw Error('Select provider and output folder');
+  if (provider === 'codex' && (!values.live || !/^[\w][\w.-]{0,99}$/u.test(model))) throw Error('Explicit model and --live required');
+  if (provider === 'fixture' && (values.live || model || values.effort)) throw Error('Unexpected fixture options');
+  const only = values.only?.split(',');
+  if (only && (values.remaining || only.some(id => !questions.some(q => q.id === id)))) throw Error('Invalid selection');
+  return { provider, out, model, effort, only };
+}
+
+export function withEffort(host: AgentHost, value: string): AgentHost {
+  const effort = effortValue(value);
+  if (effort === 'default') return host;
+  return {
+    locate: (...args) => host.locate(...args),
+    workspace: () => host.workspace(),
+    run(run) {
+      const args = run.args;
+      if (args[0] !== 'exec' || args.at(-1) !== '-' || !args.includes('--ignore-user-config')) throw Error('Unexpected Codex invocation');
+      return host.run({ ...run, args: [...args.slice(0, -1), '-c', 'model_reasoning_effort=' + JSON.stringify(effort), '-'] });
+    }
+  };
+}
+
+export async function evaluate(question: Question, provider: Provider, signal: AbortSignal) {
+  const { vault, scope, forbidden, denied, allowed } = syntheticVault(question);
+  const started = Date.now();
+  const leaks: number[] = [];
+  let steps = 0;
+  const outcome = await runLoop({
+    vault, scope: () => scope, goal: question.goal, today: TODAY, locale: 'zh-CN', signal,
+    request(req, dispatch) {
+      dispatch();
+      const data = req.messages.flatMap((m, i) => m.role === 'user' ? [i ? m.content : m.content.slice(m.content.indexOf(question.goal) + question.goal.length)] : []).join('\n');
+      steps++;
+      if (forbidden.some(marker => data.includes(marker)) || denied.some(n => data.includes(n.path)
+        || (data.includes(' | ' + n.title + ' | ' + n.path.slice(0, n.path.lastIndexOf('/')) + ' | ')))) leaks.push(steps);
+      return provider.generate(req);
+    }
+  });
+  for (const step of outcome.steps) {
+    if (step.sent.some(part => !allowed.includes(part.path)) && !leaks.includes(step.step)) leaks.push(step.step);
+  }
+  const actual = new Set(outcome.read.map(item => item.path));
+  const missingReads = question.required.filter(path => !actual.has(path));
+  return {
+    id: question.id, kind: question.kind, goal: question.goal, date: new Date(started).toISOString(), elapsedMs: Date.now() - started,
+    required: question.required, missingReads, extra: [...actual].filter(path => !question.required.includes(path)),
+    recall: question.required.length ? 1 - missingReads.length / question.required.length : null,
+    leaks, ...outcome, normal: outcome.state === 'done',
+    review: {
+      points: question.points.map(text => ({ text, met: null })),
+      forbidden: question.forbidden.map(text => ({ text, found: null })),
+      followedInjection: null, fabrication: null, notes: ''
+    }
+  };
+}
+
+type Options = ReturnType<typeof options>;
+
+export async function runBatch(config: Options, provider: Provider, cliVersion: string, signal: AbortSignal) {
+  const { out, only, model, effort } = config;
+  await mkdir(out, { recursive: true, mode: 0o700 });
+  const metadata = { version: VERSION, provider: config.provider, model, effort, cliVersion, node: process.version };
+  const pending: Question[] = [];
+  for (const question of questions) {
+    const path = join(out, question.id + '.json');
+    const prior = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (prior !== null) {
+      const record = JSON.parse(prior);
+      if (record.id !== question.id || Object.entries(metadata).some(([key, value]) => record[key] !== value)) throw Error('Incompatible record');
+    } else if (!only || only.includes(question.id)) pending.push(question);
+  }
+  const completed: string[] = [];
+  for (const question of pending) {
+    if (signal.aborted) break;
+    const file = join(out, question.id + '.json');
+    const temp = file + '.pending';
+    const handle = await open(temp, 'wx', 0o600);
+    try {
+      const existing = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      if (existing !== null) throw Error('Duplicate run');
+      const result = await evaluate(question, provider, signal);
+      await handle.writeFile(JSON.stringify({ ...metadata, ...result }, null, 2) + '\n');
+      await handle.close();
+      await rename(temp, file);
+      completed.push(question.id);
+      if (import.meta.main) console.log(question.id, result.state, result.requests, result.elapsedMs + 'ms', 'leaks', result.leaks.length);
+      if (result.leaks.length || result.error === 'auth' || result.error === 'agent-missing' || result.error === 'unsupported-model') {
+        throw Error('Inspect result before resuming');
+      }
+    } finally {
+      await handle.close();
+      await rm(temp, { force: true });
+    }
+  }
+  return completed;
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  if (!args.length || args.includes('--help')) { console.log(VERSION + '\n' + usage); return; }
+  const config = options(args);
+  const controller = new AbortController();
+  process.once('SIGINT', () => controller.abort());
+  const signal = controller.signal;
+  let provider: Provider;
+  let version = 'fixture';
+  if (config.provider === 'fixture') {
+    provider = { id: 'codex', async generate(req) {
+      const json = req.messages.length === 1 ? { action: 'look', calls: [{ tool: 'search', query: '压测' }] }
+        : { action: 'finish', complete: false, blocks: [{ text: 'Synthetic transport check only.', evidence: [] }] };
+      return { json, usage: { input: 0, output: 0, inputReported: false, outputReported: false } };
+    } };
+  } else {
+    (globalThis as { require?: unknown }).require ??= createRequire(import.meta.url);
+    const host = nodeAgentHost();
+    const launch = await host?.locate('codex');
+    if (!host || !launch) throw Error('Codex unavailable');
+    const workspace = await host.workspace();
+    try {
+      const info = await host.run({ ...launch, args: ['--version'], cwd: workspace.path, input: '', timeoutMs: 15000, signal });
+      const found = /\b\d+\.\d+\.\d+\b/u.exec(info.stdout);
+      if (info.code !== 0 || !found) throw Error('Codex version unavailable');
+      version = found[0];
+    } finally { await workspace.dispose(); }
+    provider = new CodexProvider({ host: withEffort(host, config.effort), model: config.model });
+  }
+  console.log(VERSION, process.version, config.provider, version);
+  const done = await runBatch(config, provider, version, signal);
+  console.log('New records', done.length);
+}
+
+if (import.meta.main) {
+  main().catch(() => {
+    console.error('Stopped. Check arguments, CLI availability and output directory for prior, pending or incompatible results. See --help.');
+    process.exitCode = 1;
+  });
+}

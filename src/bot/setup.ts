@@ -108,7 +108,7 @@ async function specialSources(host: BotHost, index: BotIndex, today: string, rel
   };
 }
 
-export function connections(host: BotHost) {
+export function connections(host: Pick<BotHost, 'connections'>) {
   return host.connections().filter(c => c.id && c.id !== 'doubao-cli' && c.recipient).map(c => ({ ...c }));
 }
 

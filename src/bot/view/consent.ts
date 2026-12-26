@@ -1,3 +1,4 @@
+import { untested } from '../connections';
 import { distinctFolders, type Review } from '../setup';
 import type { Grants } from '../store';
 import { button, check, disclosure, note, type Action } from './controls';
@@ -20,7 +21,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   recipient.createSpan({ text: t('AI connection') });
   const select = recipient.createEl('select', { attr: { 'aria-label': t('AI connection') } });
   select.createEl('option', { value: '', text: t('Choose a connection') });
-  for (const item of review.connections) select.createEl('option', { value: item.id, text: item.label });
+  for (const item of review.connections) select.createEl('option', { value: item.id, text: untested(item) ? t('{name} · Not tried yet', { name: item.label }) : item.label });
   select.value = choice.connection;
   select.disabled = !review.connections.length;
   const selected = note(parent, '');
