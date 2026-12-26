@@ -487,7 +487,7 @@ export class EngineRuntime {
     return Promise.reject(new Error(ACCESS_REQUIRED));
   }
 
-  submitMemory(path: string, grant: string, edit: MemoryEdit): Promise<StoredProposal> {
+  submitMemory(path: string, grant: string, edit: MemoryEdit, snapshot: string | null): Promise<StoredProposal> {
     ownerBot: {
       const request = clone(edit);
       return this.gated(async () => {
@@ -495,7 +495,7 @@ export class EngineRuntime {
         const kind = 'update-bot-memory';
         if (!host.allowMemory?.(path, null, grant, false)) throw new Error(ACCESS_REQUIRED);
         const current = await host.read(path);
-        if (!host.allowMemory?.(path, current, grant, false)) throw new Error(ACCESS_REQUIRED);
+        if (current !== snapshot || !host.allowMemory?.(path, current, grant, false)) throw new Error(ACCESS_REQUIRED);
         const revision = revisionOf(host, current);
         const result = validateChanges([{ ...request, kind, target: path, grant, id: this.deps.id(), confidence: 'high', reason: '', sources: [] }],
           { taskId: kind, taskVersion: 1, sources: [], createFolders: [], allowedChanges: [kind], targets: [{ path, revision }] }, host);
@@ -585,7 +585,7 @@ export class EngineRuntime {
 
   /** Fixes the selection into a change set and executes it (section 7). Needs access. */
   apply(proposalId: string, selected: ReadonlySet<string>): Promise<ApplyResult> {
-    return this.gated(async () => {
+    const operation = this.gated(async () => {
       const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);
       const stored = this.runs.proposals[index];
       if (!stored) throw new Error('This proposal is no longer available.');
@@ -642,11 +642,33 @@ export class EngineRuntime {
       await this.settle(proposalId, record);
       return { changeSetId: record.id, summary };
     });
+    ownerBot: {
+      if (this.runs.proposals.find(p => p.proposal.id === proposalId)?.proposal.source === 'bot') {
+        const journal = this.deps.host.journal?.();
+        // Logging itself queues an engine write. Wait for the exclusive operation to leave the queue first.
+        if (journal) return operation.then(async result => {
+          const record = this.runs.changeSets.find(entry => entry.record.id === result.changeSetId)?.record;
+          for (const change of record?.changes ?? []) {
+            if (!result.summary.done.includes(change.id)) continue;
+            if (change.kind === 'update-bot-memory') {
+              await journal(!change.original ? 'added' : !change.replacement ? 'removed' : 'edited').catch(() => {});
+            } else if (change.kind === 'edit-task') {
+              const edit = change.edit;
+              const event = edit.kind === 'date' ? edit.marker === '⏳' ? 'scheduled' : 'deadline'
+                : edit.kind === 'status' && edit.done ? 'completed' : edit.kind === 'tag' && edit.present ? 'later' : null;
+              if (event) await journal(event).catch(() => {});
+            }
+          }
+          return result;
+        });
+      }
+    }
+    return operation;
   }
 
   /** Reverts a change set. Always allowed, like finishing an operation already in flight (section 12). */
   undo(changeSetId: string): Promise<UndoSummary> {
-    return this.exclusive(async () => {
+    const operation = this.exclusive(async () => {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
       if (!entry) throw new Error('This change set is no longer available.');
       if (!this.ownDevice(entry)) throw new Error('Only the device that applied these changes can undo them.');
@@ -661,6 +683,15 @@ export class EngineRuntime {
       if (this.runs.external?.submissions.some(({ proposalId }) => proposalId === entry.proposalId)) await this.settle(entry.proposalId, entry.record);
       return undoChangeSet(clone(entry.record), this.deps.host, this.deps.now());
     });
+    ownerBot: {
+      const entry = this.runs.changeSets.find(item => item.record.id === changeSetId);
+      const journal = entry?.source === 'bot' && this.deps.host.journal?.();
+      if (journal) return operation.then(async result => {
+        if (result.undone.length) await journal(entry.record.taskId === 'edit-task' ? 'taskUndo' : 'undone').catch(() => {});
+        return result;
+      });
+    }
+    return operation;
   }
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */

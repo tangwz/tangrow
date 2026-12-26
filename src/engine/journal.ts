@@ -14,6 +14,7 @@ export const events = {
   brief: ['Prepared a brief', '准备简报']
 } as const;
 export interface JournalEvent {
+  id: string;
   path: string;
   grant: string;
   day: string;
@@ -24,11 +25,11 @@ export interface JournalEvent {
 /** No model output, conversation, note title, tag or arbitrary Markdown can enter a fact. */
 export async function writeJournal(host: EngineHost, input: JournalEvent) {
   const { path, grant, day, time, event } = input;
-  if (!/^\d{4}-\d\d-\d\d$/u.test(day) || new Date(day).toISOString().slice(0, 10) !== day
+  if (typeof input.id !== 'string' || !/^[a-f0-9]{8}$/u.test(input.id) || !/^\d{4}-\d\d-\d\d$/u.test(day) || new Date(day).toISOString().slice(0, 10) !== day
     || !path.endsWith('/' + day + '.md') || !/\/Bot (?:日志|log)\/[^/]+$/u.test(path)
     || !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}$/u.test(time) || !Object.hasOwn(events, event)) throw new WriteConflict();
   const en = path.includes('/Bot log/');
-  const fact = '- ' + time + ' ' + events[event][en ? 0 : 1];
+  const fact = '- ' + time + ' ' + events[event][en ? 0 : 1] + ' · ' + input.id;
   if (!host.allowMemory?.(path, null, grant, true)) throw new WriteConflict();
   const current = await host.read(path);
   const allowed = () => !!host.allowMemory?.(path, current, grant, true);
@@ -46,7 +47,8 @@ export async function writeJournal(host: EngineHost, input: JournalEvent) {
   if (headings.length !== 1) throw new WriteConflict();
   let end = headings[0]! + 1;
   while (end < rows.length && !/^ {0,3}#+(?:\s|$)/u.test(rows[end]!)) end++;
-  if (rows.slice(headings[0]! + 1, end).some(row => row.trimEnd() === fact)) return;
+  // The short visible receipt disambiguates separate events in one millisecond.
+  if (rows.slice(headings[0]! + 1, end).some(row => row.startsWith('- ' + time + ' ') && row.trimEnd().endsWith(' · ' + input.id))) return;
   while (end > headings[0]! + 1 && !rows[end - 1]!.trim()) end--;
   const eol = current.includes('\r\n') ? '\r\n' : '\n';
   rows.splice(end, 0, (rows[end - 1]!.endsWith('\n') ? '' : eol) + fact + eol);

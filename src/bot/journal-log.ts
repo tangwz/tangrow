@@ -35,11 +35,18 @@ export function journal(host: BotHost, grant: () => string | undefined) {
     const now = new Date();
     const time = now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0');
     const path = host.memory.path(day);
-    const row: JournalEvent = { path, grant: token, event, day, time };
+    const row: JournalEvent = { id: crypto.randomUUID().slice(0, 8), path, grant: token, event, day, time };
     await withStore(host, 'readwrite', store => {
-      if (grant() === token) store.put(row, prefix + day + '/' + time + '/' + crypto.randomUUID());
+      if (grant() === token) store.put(row, prefix + day + '/' + time + '/' + row.id);
     });
     await flush();
   }
-  return { record, flush };
+  function capture() {
+    const token = grant();
+    if (!token) return;
+    return async (event: JournalEvent['event']) => {
+      if (token === grant()) await record(event);
+    };
+  }
+  return { record, flush, capture };
 }

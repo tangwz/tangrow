@@ -187,5 +187,8 @@
   "Read access and logging are independent. Memory changes require your confirmation.": "读取授权和写日志分别控制。修改记忆需要你确认。",
   "What I know about you": "我对你的了解",
   "I work on {projects}.": "我在推进{projects}。",
-  "Recent focus · {count} current tasks. Only the preference above can be saved.": "你最近的重点 · 当前有 {count} 条任务。只有上方偏好可以记进记忆。"
+  "Recent focus · {count} current tasks. Only the preference above can be saved.": "你最近的重点 · 当前有 {count} 条任务。只有上方偏好可以记进记忆。",
+  "Open today’s log": "打开今天的日志",
+  "Open that day’s log": "看那天的日志",
+  "No accessible log for that day.": "没有可打开的当日日志。"
 }

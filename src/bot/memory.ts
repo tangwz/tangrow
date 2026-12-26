@@ -1,3 +1,5 @@
+import { exclusionReason } from '../engine/context';
+import { specialSource } from './access';
 import type { BotHost } from './host';
 import { journal } from './journal-log';
 import { memoryContent, plainEntry, rules, sections, template, type MemoryEdit } from '../engine/memory-patch';
@@ -6,7 +8,7 @@ export interface MemoryPort {
   path(day?: string): string;
   read(path: string, grant: string): Promise<string | null>;
   log(row: import('../engine/journal').JournalEvent): Promise<void>;
-  submit(path: string, grant: string, edit: MemoryEdit): Promise<string>;
+  submit(path: string, grant: string, edit: MemoryEdit, snapshot: string | null): Promise<string>;
   receipts(grant: string): string[];
   undo(id: string): Promise<boolean>;
   folder(path: string): Promise<void>;
@@ -44,19 +46,35 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       return { path, section: group.title, original, replacement, confirm: async () => {
         if (consumed || access(false) !== grant || path !== service.path()) throw new Error('Access changed');
         consumed = true;
-        const id = await service.submit(path, grant, edit);
-        if (access(false) === grant) await logs.record(!original ? 'added' : !replacement ? 'removed' : 'edited').catch(() => {});
+        const id = await service.submit(path, grant, edit, current);
         return id;
       } };
     }
     async function undo(id: string) {
       if (access(false) !== grant || !service.receipts(grant).includes(id) || !await service.undo(id)) return false;
-      if (access(false) === grant) await logs.record('undone').catch(() => {});
       return true;
     }
     return { path, exists: current !== null, groups, receipts, preview, undo };
   }
-  return { page, logs, folder: async () => {
+  async function logPath(date = host.today()) {
+    if (!port || !canOpen()) return;
+    const index = host.index();
+    if (!index.ready) return;
+    const { supportFolder, ...rules } = index.exclusions;
+    const candidates = index.notes.filter(note => {
+      const source = specialSource(note.path, index.exclusions);
+      return source?.kind === 'log' && (source.date === date || (date.length === 5 && source.date.endsWith('-' + date)))
+        && !exclusionReason(note.path, note.fields, rules);
+    });
+    if (candidates.length !== 1 || !supportFolder) return;
+    const path = candidates[0]!.path;
+    const current = await host.read(path);
+    const latest = host.note(path);
+    if (!current || !latest || !canOpen() || latest.exclusions.supportFolder !== supportFolder
+      || exclusionReason(path, current.fields, { ...latest.exclusions, supportFolder: undefined })) return;
+    return path;
+  }
+  return { page, logs, logPath, folder: async () => {
     if (!port || !canOpen()) throw new Error('Access changed');
     const path = port.path(host.today());
     await port.folder(path.slice(0, path.lastIndexOf('/')));

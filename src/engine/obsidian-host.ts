@@ -47,6 +47,7 @@ export function replaceEditorText(editor: Editor, current: string, next: string)
 }
 
 export class ObsidianEngineHost implements EngineHost, ValidationHost {
+  journal?: EngineHost['journal'];
   allowMemory?: EngineHost['allowMemory'];
   allowTaskEdit?: EngineHost['allowTaskEdit'];
   constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {}

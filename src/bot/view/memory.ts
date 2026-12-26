@@ -7,10 +7,19 @@ import type { Translate } from './labels';
 
 export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Translate, manage: () => void,
   seed = '', done?: () => void) {
-  const title = body.createEl('h3', { text: t('Memory') });
+  body.addClass('tangrow-bot-memory');
+  body.createEl('h3', { text: t('Memory') });
   const tools = body.createDiv({ cls: 'tangrow-bot-actions' });
   button(tools, t('Manage read access'), manage);
-  const warn = () => note(body, t('Check access and the current note. Nothing else was changed.')).setAttribute('role', 'alert');
+  const warn = () => { status.textContent = t('Check access and the current note. Nothing else was changed.'); };
+  async function openLog(day?: string) {
+    try {
+      const path = await bot.memory.logPath(day);
+      if (path) await host.revealSource(path);
+      else status.textContent = t('No accessible log for that day.');
+    } catch { warn(); }
+  }
+  if (bot.grants?.log) button(tools, t('Open today’s log'), () => openLog());
   if (bot.grants?.log) button(tools, t('Open log folder'), async () => { try { await bot.memory.folder(); } catch { warn(); } });
   const content = body.createDiv();
   const status = body.createDiv({ attr: { role: 'status' } });
@@ -30,6 +39,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     });
     const preview = content.createDiv();
     function review(text: string | null, row?: { line: number; title: string }) {
+      status.empty();
       preview.empty();
       const plan = page.preview(text, row);
       if (!plan) {
@@ -85,14 +95,16 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         const detail = list.createEl('details', { cls: 'tangrow-bot-details' });
         detail.createEl('summary', { text: raw.replace(/^- /u, '').replace(/[（(](?:你说的|我看到的|You said|I noticed).*$/u, '') });
         note(detail, raw);
+        const day = /(?:你说的|我看到的|You said|I noticed).*?((?:\d{4}-)?\d\d-\d\d)[）)]\s*$/u.exec(raw)?.[1];
+        if (day && !rules(title) && bot.grants?.log) button(detail, t('Open that day’s log'), () => openLog(day));
         const field = detail.createEl('input', { attr: { type: 'text', 'aria-label': t('Edit memory line') } });
         field.value = raw;
         field.addEventListener('input', () => preview.empty());
-        button(detail, t('Preview edit'), () => review(field.value, { title, line }));
-        button(detail, t('Delete entry'), () => review(null, { title, line }));
+        const actions = detail.createDiv({ cls: 'tangrow-bot-actions' });
+        button(actions, t('Preview edit'), () => review(field.value, { title, line }));
+        button(actions, t('Delete entry'), () => review(null, { title, line }));
       }
     }
   }
-  title.tabIndex = -1;
   void refresh();
 }

@@ -1,3 +1,6 @@
+import { QuestionView } from '../src/bot/view/question';
+import { ViewElement } from './fixtures/bot-view';
+import type { ViewHost } from '../src/bot/host';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
@@ -26,6 +29,7 @@ async function fixture() {
   const state = { grant: null as unknown, day, fail: false, race: false, logFail: false, saves: 0 };
   let bot: NonNullable<ReturnType<typeof createBot>>;
   const engine: EngineHost & ValidationHost = {
+    journal: () => bot.memory.logs.capture(),
     allowTaskEdit: () => false,
     allowMemory: (file, _, token, journal) => !!token && bot.access(journal) === token &&
       (journal ? !state.logFail && file.startsWith('Support/Bot log/') : file === path),
@@ -61,8 +65,8 @@ async function fixture() {
     request: async () => assert.fail('no model request'),
     memory: {
       path: date => date ? log(date) : path, read: file => engine.read(file), folder: async () => {},
-      submit: async (file, grant, edit) => {
-        const { proposal } = await runtime.submitMemory(file, grant, edit);
+      submit: async (file, grant, edit, snapshot) => {
+        const { proposal } = await runtime.submitMemory(file, grant, edit, snapshot);
         const result = await runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
         if (!result.summary.done.length) throw Error('conflict');
         return result.changeSetId;
@@ -174,7 +178,7 @@ test('external proposal, forged credentials and release recovery cannot apply me
   const f = await fixture();
   const edit = { section: 'Your rules', line: 2, original: null, replacement: '- Test', prefix: false, ending: '\r\n' } as const;
   assert.ok(memoryContent(initial, edit));
-  const { proposal } = await f.runtime.submitMemory(path, f.bot.access(false)!, edit);
+  const { proposal } = await f.runtime.submitMemory(path, f.bot.access(false)!, edit, initial);
   const change = proposal.changes[0]!;
   assert.equal(defaultSelected(change, new Set()), false);
   assert.equal(readChange({ ...change, target: 'Work/Secret.md' }), null);
@@ -189,4 +193,119 @@ test('external proposal, forged credentials and release recovery cannot apply me
   f.runtime.load(saved);
   assert.equal(f.runtime.proposals().length, 0);
   assert.deepEqual(await f.runtime.recover(), []);
+});
+
+test('never recreate a deleted file from an old preview or overwrite a new file at the same path', async () => {
+  for (const existed of [true, false]) {
+    const f = await fixture();
+    if (!existed) f.files.delete(path);
+    else f.files.set(path, template(path));
+    const preview = (await f.bot.memory.page())!.preview('New rule')!;
+    if (existed) f.files.delete(path);
+    else f.files.set(path, template(path));
+    await assert.rejects(preview.confirm());
+    assert.equal(f.files.has(path), !existed);
+    assert.equal(f.state.saves, 0);
+  }
+});
+
+test('disabling and re-enabling memory invalidates previous approvals, logs can be read without being written', async () => {
+  const f = await fixture();
+  const old = (await f.bot.memory.page())!.preview('Rule')!;
+  await f.bot.confirm(await f.bot.review(), { ...choice, memory: false, journal: false });
+  assert.equal(await f.bot.memory.page(), undefined);
+  await f.bot.confirm(await f.bot.review(), { ...choice, journal: false });
+  await assert.rejects(old.confirm());
+  await (await f.bot.memory.page())!.preview('Another rule')!.confirm();
+  assert.equal(f.files.size, 1);
+  assert.ok(f.files.get(path)?.includes('Another rule'));
+  assert.equal(f.bot.grants?.log, true);
+});
+
+test('interrupted memory write resumes only once, then exact undo preserves unrelated text', async () => {
+  const f = await fixture();
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    if (Object.values(record.items).some(i => i.status === 'done')) throw Error('crash');
+    await save(record);
+  };
+  await assert.rejects((await f.bot.memory.page())!.preview('Preference')!.confirm(), /crash/);
+  f.engine.saveRecord = save;
+  const bot = f.restart();
+  const [id] = await f.runtime.recover();
+  assert.ok(id);
+  assert.equal(f.files.get(path)!.split('Preference').length, 2);
+  f.files.set(path, f.files.get(path) + ' unrelated');
+  assert.ok(await (await bot.memory.page())!.undo(id));
+  assert.equal(f.files.get(path), initial + ' unrelated');
+});
+
+test('main composer routes /记住 to local review without dispatch or an implicit write', async () => {
+  const { bot, files } = await fixture();
+  const root = new ViewElement();
+  const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
+  let seed = '';
+  const view = new QuestionView(root as unknown as HTMLElement, host, bot.questions, key => key,
+    () => {}, () => {}, undefined, text => { seed = text; });
+  await bot.questions.load('main');
+  const input = root.all().find(el => el.tag === 'textarea')!;
+  input.value = '/记住 简报别列健康领域';
+  input.dispatchEvent(new Event('input'));
+  root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+  assert.equal(seed, '简报别列健康领域');
+  assert.equal(files.get(path), initial);
+  assert.equal((await bot.questions.load('main')).turns.length, 0);
+  view.destroy();
+});
+
+test('journal idempotence and path, date, grant, and event restrictions', async () => {
+  const f = await fixture();
+  const event = { id: 'abc123ef', day, path: log(day), grant: f.bot.access(true)!, time: '08:02:00.123', event: 'brief' as const };
+  await f.runtime.appendJournal(event);
+  const written = f.files.get(log(day))!;
+  await f.runtime.appendJournal(event);
+  assert.equal(f.files.get(log(day)), written);
+  for (const mutation of [{ path }, { path: 'Work/Bot log/' + day + '.md' }, { day: '2026-12-25' },
+    { time: '18:00:00.000\n# Bad' }, { event: '[[leak]]' as 'brief' }, { grant: 'old' }]) {
+    await assert.rejects(f.runtime.appendJournal({ ...event, ...mutation }));
+  }
+  assert.equal(f.files.get(log(day)), written);
+  assert.equal(f.files.get(path), initial);
+});
+
+test('host failure after memory deletion retains the completed undo receipt', async () => {
+  const f = await fixture();
+  const replace = f.engine.replace;
+  f.engine.replace = async (...args) => { await replace(...args); throw Error('after write'); };
+  const page = (await f.bot.memory.page())!;
+  const id = await page.preview(null, { title: 'Your rules', line: 1 })!.confirm();
+  assert.ok(!f.files.get(path)?.includes('Existing'));
+  f.engine.replace = replace;
+  assert.ok(await (await f.restart().memory.page())!.undo(id));
+  assert.equal(f.files.get(path), initial);
+});
+
+test('expanded engine review logs successful task changes and undo only with current journal permission', async () => {
+  const f = await fixture();
+  const task = 'Work/Tasks.md';
+  f.files.set(task, '- [ ] Task');
+  f.engine.allowTaskEdit = file => file === task;
+  const request = { path: task, line: 0, status: ' ', label: 'Task', edit: { kind: 'status', done: true } as const };
+  const { proposal } = await f.runtime.submitBot([request]);
+  const result = await f.runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
+  assert.match(f.files.get(log(day)) ?? '', /Completed a task/);
+  await f.runtime.undo(result.changeSetId);
+  assert.match(f.files.get(log(day)) ?? '', /Undid a task change/);
+  const before = f.files.get(log(day));
+  await f.bot.confirm(await f.bot.review(), { ...choice, journal: false });
+  const next = (await f.runtime.submitBot([request])).proposal;
+  await f.runtime.apply(next.id, new Set([next.changes[0]!.id]));
+  assert.equal(f.files.get(log(day)), before);
+});
+
+test('distinct same-millisecond events survive retries without duplication', async () => {
+  const f = await fixture();
+  const event = { id: '12345678', day, path: log(day), grant: f.bot.access(true)!, time: '08:02:00.123', event: 'brief' as const };
+  for (const id of ['12345678', 'abcd4321', '12345678', 'abcd4321']) await f.runtime.appendJournal({ ...event, id });
+  assert.equal(f.files.get(log(day))!.split('Prepared a brief').length, 3);
 });

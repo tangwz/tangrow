@@ -419,6 +419,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     this.editingActivity = normalizeActivityState(stored?.activity);
     ownerBot: if (OWNER_BUILD) {
+      this.engineHost.journal = () => this.bot?.memory.logs.capture();
       this.engineHost.allowMemory = (path, content, grant, journal) => {
         if (!this.alive || !grant || this.bot?.access(journal) !== grant || !hasValidSupportFolder(this.settings)) return false;
         const { supportFolder, ...rules } = this.engineExclusions();
@@ -518,8 +519,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             return content;
           },
           log: row => this.engine.appendJournal(row),
-          submit: async (path, grant, edit) => {
-            const { proposal } = await this.engine.submitMemory(path, grant, edit);
+          submit: async (path, grant, edit, snapshot) => {
+            const { proposal } = await this.engine.submitMemory(path, grant, edit, snapshot);
             const result = await this.engine.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
             if (!result.summary.done.length) throw new Error('Memory changed');
             return result.changeSetId;
@@ -571,27 +572,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
               await this.bot?.tab?.openTasks();
             },
             review: id => this.openEngineReview(id),
-            apply: async (id, selected) => {
-              const grant = this.bot?.access(true);
-              const result = await this.engine.apply(id, selected);
-              if (grant && grant === this.bot?.access(true)) {
-                const record = this.engine.changeSets().find(e => e.record.id === result.changeSetId)?.record;
-                for (const change of record?.changes ?? []) {
-                  if (change.kind !== 'edit-task' || !result.summary.done.includes(change.id) || grant !== this.bot?.access(true)) continue;
-                  const edit = change.edit;
-                  const event = edit.kind === 'date' ? edit.marker === '⏳' ? 'scheduled' : 'deadline'
-                    : edit.kind === 'status' && edit.done ? 'completed' : edit.kind === 'tag' && edit.present ? 'later' : null;
-                  if (event) await this.bot?.memory.logs.record(event).catch(() => {});
-                }
-              }
-              return result;
-            },
-            undo: async id => {
-              const grant = this.bot?.access(true);
-              const result = await this.engine.undo(id);
-              if (result.undone.length && grant && grant === this.bot?.access(true)) await this.bot?.memory.logs.record('taskUndo').catch(() => {});
-              return result;
-            },
+            apply: (id, selected) => this.engine.apply(id, selected),
+            undo: id => this.engine.undo(id),
             dismiss: id => this.engine.dismiss(id),
             list: () => [
               ...this.engine.changeSets().reverse().flatMap(entry => {

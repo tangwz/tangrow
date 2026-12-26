@@ -314,7 +314,7 @@ export class BotPanel {
               const projects = review.projects.slice(0, 2).map(project => project.name).join(' · ');
               const feed = this.root.querySelector<HTMLElement>('.tangrow-bot-body');
               if (first && choice.memory && projects && feed) {
-                const card = feed.createDiv({ cls: 'tangrow-bot-card' });
+                const card = feed.createDiv({ cls: 'tangrow-bot-card tangrow-bot-memory' });
                 feed.prepend(card);
                 note(card, this.t('What I know about you'));
                 const input = card.createEl('input', { attr: { type: 'text', 'aria-label': this.t('New preference') } });

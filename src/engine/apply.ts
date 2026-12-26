@@ -216,7 +216,8 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
 /** Recognizes a write that already happened, for recovery after an interruption (step 3). */
 function alreadyApplied(host: EngineHost, record: ChangeSetRecord, change: Change, current: string | null): boolean {
   if (current === null) return false;
-  if (change.kind === 'update-bot-memory') return false; // Only the exact predicted revision proves a deletion.
+  // A host error can arrive after the write landed. A deletion has no visible marker.
+  if (change.kind === 'update-bot-memory') return revisionOf(host, current) === record.items[change.id]?.predicted;
   if (change.kind === 'edit-task') return patchedContent(host, current, change, true) !== null;
   if (change.kind === 'create-note') {
     const fields = bodyOf(host, current).fields;
