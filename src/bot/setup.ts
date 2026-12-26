@@ -1,5 +1,4 @@
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
-import { commentAfter } from '../engine/markdown-edit';
 import { parseTaskDisplay } from '../task-display';
 import { isLater } from '../task-lists';
 import { dayKey } from '../model';
@@ -60,11 +59,16 @@ export function distinctFolders(folders: string[]): string[] {
 // Only visible headings may open an authorized section. Preserve the original
 // row numbers even when comments contain headings or apparent code fences.
 function* sectionRows(parsed: ReturnType<typeof markdownBlocks>) {
-  let comment: ReturnType<typeof commentAfter> = null;
+  let closing: '-->' | '%%' | undefined;
   for (const [row, line] of parsed.lines.entries()) {
-    if (!comment && line.kind === 'code') continue;
-    const hidden = !!comment || /<!--|%%/u.test(line.text);
-    if (hidden) comment = commentAfter(line.text, comment, row);
+    if (!closing && line.kind === 'code') continue;
+    let hidden = !!closing;
+    for (const [token] of line.text.matchAll(/<!--|-->|%%/gu)) {
+      hidden = true;
+      if (closing) {
+        if (token === closing) closing = undefined;
+      } else if (token !== '-->') closing = token === '<!--' ? '-->' : '%%';
+    }
     yield { row, line, hidden };
   }
 }

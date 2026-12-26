@@ -40,7 +40,7 @@ interface Heading { line: number; end: number; level: number; text: string }
 interface OpenComment { kind: '<!--' | '%%'; from: number }
 
 /** Comment state after `line`: HTML comments and Obsidian `%%` comments hide what they contain, across lines too. */
-export function commentAfter(line: string, open: OpenComment | null, index: number): OpenComment | null {
+function commentAfter(line: string, open: OpenComment | null, index: number): OpenComment | null {
   // Outside a comment, code spans are literal text: `<!--` inside backticks opens nothing.
   const text = open ? line : line.replace(/(`+)(?:(?!\1)[^`]|`(?!`))*?\1/gu, (span) => ' '.repeat(span.length));
   let state = open;
