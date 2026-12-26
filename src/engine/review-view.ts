@@ -35,6 +35,7 @@ export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
   'create-note': 'New note',
   'append-section': 'Append to section',
   'add-connection': 'Add connection',
+  'update-bot-memory': 'Update memory',
   'edit-task': 'Edit task',
   'add-task': 'Add task',
   'update-managed-block': 'Update managed block',
@@ -43,6 +44,7 @@ export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
 };
 
 export const TASK_LABELS: Record<string, string> = {
+  'update-bot-memory': 'Update memory',
   'edit-task': 'Edit task',
   'daily-review': 'Daily review',
   'distill-cards': 'Distill cards',
@@ -288,7 +290,7 @@ export class TangrowEngineReview extends ItemView {
     const generation = ++this.loadGeneration;
     const previews = new Map<string, InsertionPreview | null>();
     for (const change of stored.proposal.changes) {
-      if (change.kind === 'edit-task') {
+      if (change.kind === 'edit-task' || change.kind === 'update-bot-memory') {
         previews.set(change.id, insertionPreview(change, '', this.host.settings.language));
         continue;
       }
@@ -579,7 +581,8 @@ export class TangrowEngineReview extends ItemView {
       return;
     }
     if (preview.protected) this.notice(row, 'file-warning', PAUSE_LABELS['managed-block-changed']);
-    const where = change.kind === 'edit-task' ? taskDescription(change, this.ui.t.bind(this.ui))
+    const where = change.kind === 'update-bot-memory' ? change.section
+      : change.kind === 'edit-task' ? taskDescription(change, this.ui.t.bind(this.ui))
       : preview.position === 'managed-block' ? this.ui.t('Replace managed block')
       : change.kind === 'add-task' ? this.ui.t('At the end of the note')
       : preview.position === 'section' ? this.ui.t('At the end of section “{heading}”', { heading: change.kind === 'append-section' || change.kind === 'add-connection' ? change.heading : '' })

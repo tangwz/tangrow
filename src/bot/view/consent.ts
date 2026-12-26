@@ -47,6 +47,9 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   note(previous, t('A brief can include relevant memory and up to 60 facts from the latest log before today. Questions and assignments can use older logs.'));
   note(previous, t('Main thread questions include approved memory and can search older log facts. Ordinary conversations skip both. With @ only the confirmed sources are sent.'));
   note(previous, t('Unchecking a source excludes it until you allow it again. The files stay in your vault.'));
+  choice.journal = saved?.journal ?? false;
+  check(previous, t('Log confirmed changes locally. Logs have no undo and never include conversation text.'), choice.journal, value => { choice.journal = value; });
+  note(previous, t('Read access and logging are independent. Memory changes require your confirmation.'));
   const scope = parent.createDiv({ cls: 'tangrow-bot-card' });
   scope.createEl('h4', { text: t('Ordinary note folders') });
   const summary = note(scope, '');
@@ -74,7 +77,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   }
   summarize();
   note(scope, t('Archived and excluded notes and notes that opt out of AI stay excluded.'));
-  note(parent, t('Only questions you send use the connection. Bot can search allowed folders and the conversation’s project, send titles, text and task lines, and read approved memory and log facts. No background work or writing.'));
+  note(parent, t('Only questions you send use the connection. Bot can search allowed folders and the conversation’s project, send titles, text and task lines, and read approved memory and log facts. No automatic requests.'));
   const buttons = parent.createDiv({ cls: 'tangrow-bot-actions' });
   button(buttons, t('Back'), actions.cancel);
   const confirm = button(buttons, saved ? t('Save access') : t('Agree and set up'), async () => {

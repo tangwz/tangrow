@@ -1,3 +1,4 @@
+import { writeJournal, type JournalEvent } from './journal';
 // Engine runtime inside the plugin: run → proposal → confirm → write → recover → undo.
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
 
@@ -14,6 +15,7 @@ import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
+import { checkedMemory, type MemoryEdit } from './memory-patch';
 import { taskPatch, patchedContent } from './task-patch';
 import { editTaskLine, type TaskLineRef, type TaskEdit } from '../task-edit';
 import { validateChanges, type ValidationHost } from './validate';
@@ -477,6 +479,40 @@ export class EngineRuntime {
     return Promise.reject(new Error(ACCESS_REQUIRED));
   }
 
+  appendJournal(event: JournalEvent): Promise<void> {
+    ownerBot: {
+      const request = clone(event);
+      return this.gated(() => writeJournal(this.deps.host, request));
+    }
+    return Promise.reject(new Error(ACCESS_REQUIRED));
+  }
+
+  submitMemory(path: string, grant: string, edit: MemoryEdit): Promise<StoredProposal> {
+    ownerBot: {
+      const request = clone(edit);
+      return this.gated(async () => {
+        const { host } = this.deps;
+        const kind = 'update-bot-memory';
+        if (!host.allowMemory?.(path, null, grant, false)) throw new Error(ACCESS_REQUIRED);
+        const current = await host.read(path);
+        if (!host.allowMemory?.(path, current, grant, false)) throw new Error(ACCESS_REQUIRED);
+        const revision = revisionOf(host, current);
+        const result = validateChanges([{ ...request, kind, target: path, grant, id: this.deps.id(), confidence: 'high', reason: '', sources: [] }],
+          { taskId: kind, taskVersion: 1, sources: [], createFolders: [], allowedChanges: [kind], targets: [{ path, revision }] }, host);
+        const change = result.changes[0];
+        if (change?.kind !== kind || checkedMemory(current, change) === null) throw new Error('Stale memory edit');
+        this.requireAccess();
+        const stored: StoredProposal = { sources: [], usage: null, proposal: { ...result, id: this.deps.id(), source: 'bot',
+          createdAt: new Date(this.deps.now()).toISOString(), taskId: kind, taskVersion: 1, revisions: { [path]: revision } } };
+        this.runs.proposals.push(stored);
+        try { await this.deps.persist(); }
+        catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
+        return clone(stored);
+      });
+    }
+    return Promise.reject(new Error(ACCESS_REQUIRED));
+  }
+
   knowsExternal(key: string): boolean {
     const state = this.runs.external;
     return !!state && (state.archived.includes(key) || state.submissions.some((entry) => entry.key === key));
@@ -489,7 +525,7 @@ export class EngineRuntime {
     return this.exclusive(async () => {
       if (this.knowsExternal(input.key) || input.scope !== this.deps.externalScope?.()) return false;
       const stored: StoredProposal = { proposal: clone(proposal), sources: clone(sources), usage: null, ...(hints ? { hints: clone(hints) } : {}) };
-      if (proposal.source !== 'external' || proposal.changes.some(c => c.kind === 'edit-task') || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
+      if (proposal.source !== 'external' || proposal.changes.some(c => c.kind === 'edit-task' || c.kind === 'update-bot-memory') || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
         || this.runs.changeSets.some((entry) => entry.proposalId === proposal.id)) return false;
       const previous = this.runs.external;
       const open = proposalOpen(stored);
@@ -554,9 +590,15 @@ export class EngineRuntime {
       const stored = this.runs.proposals[index];
       if (!stored) throw new Error('This proposal is no longer available.');
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
+      if (stored.proposal.taskId === 'update-bot-memory') {
+        const change = stored.proposal.changes[0];
+        if (change?.kind !== 'update-bot-memory' || !this.deps.host.allowMemory?.(change.target, null, change.grant, false)) {
+          throw new Error(ACCESS_REQUIRED);
+        }
+      }
       // A stale approval card must not override a selection changed in expanded review.
       const checked = this.checkedItems(proposalId);
-      if (stored.proposal.taskId === 'edit-task' && checked &&
+      if (stored.proposal.source === 'bot' && checked &&
         (checked.size !== selected.size || [...selected].some(id => !checked.has(id)))) {
         throw new Error('This proposal changed elsewhere. Check the items again, then apply.');
       }
@@ -609,6 +651,12 @@ export class EngineRuntime {
       if (!entry) throw new Error('This change set is no longer available.');
       if (!this.ownDevice(entry)) throw new Error('Only the device that applied these changes can undo them.');
       if (!canUndo(entry.record, this.deps.now())) throw new Error('These changes can no longer be undone.');
+      if (entry.record.taskId === 'update-bot-memory') {
+        const change = entry.record.changes[0];
+        if (change?.kind !== 'update-bot-memory' || !this.deps.host.allowMemory?.(change.target, null, change.grant, false)) {
+          throw new Error(ACCESS_REQUIRED);
+        }
+      }
       // An apply that reached the vault before its result save failed still needs its decision recorded.
       if (this.runs.external?.submissions.some(({ proposalId }) => proposalId === entry.proposalId)) await this.settle(entry.proposalId, entry.record);
       return undoChangeSet(clone(entry.record), this.deps.host, this.deps.now());

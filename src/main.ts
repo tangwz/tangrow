@@ -419,6 +419,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     this.editingActivity = normalizeActivityState(stored?.activity);
     ownerBot: if (OWNER_BUILD) {
+      this.engineHost.allowMemory = (path, content, grant, journal) => {
+        if (!this.alive || !grant || this.bot?.access(journal) !== grant || !hasValidSupportFolder(this.settings)) return false;
+        const { supportFolder, ...rules } = this.engineExclusions();
+        if (!supportFolder || !path.startsWith(supportFolder + '/')) return false;
+        const name = path.slice(supportFolder.length + 1);
+        if (!(journal ? /^Bot (?:log|日志)\/\d{4}-\d\d-\d\d\.md$/u : /^Bot (?:memory|记忆)\.md$/u).test(name)) return false;
+        const { fields } = this.engineHost.split(content ?? '');
+        if (content && /^---[ \t]*\r?\n/u.test(content) && (!fields || !journal)) return false;
+        return !exclusionReason(path, fields, rules);
+      };
       this.engineHost.allowTaskEdit = (path, content) => {
         if (!this.alive || !this.bot?.taskAccess()) return false;
         const { fields } = this.engineHost.split(content);
@@ -494,6 +504,39 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return this.externalLinksReady || cache.resolved === true;
       };
       botHost = {
+        memory: {
+          path: day => {
+            const root = this.settings.supportFolder + '/';
+            const names = day ? ['Bot 日志/' + day + '.md', 'Bot log/' + day + '.md'] : ['Bot 记忆.md', 'Bot memory.md'];
+            if (this.settings.language === 'en') names.reverse();
+            return root + (names.find(name => this.app.vault.getAbstractFileByPath(root + name)) ?? names[0]!);
+          },
+          read: async (path, grant) => {
+            if (!this.engineHost.allowMemory?.(path, null, grant, false)) throw new Error('Access changed');
+            const content = await this.engineHost.read(path);
+            if (!this.engineHost.allowMemory(path, content, grant, false)) throw new Error('Access changed');
+            return content;
+          },
+          log: row => this.engine.appendJournal(row),
+          submit: async (path, grant, edit) => {
+            const { proposal } = await this.engine.submitMemory(path, grant, edit);
+            const result = await this.engine.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+            if (!result.summary.done.length) throw new Error('Memory changed');
+            return result.changeSetId;
+          },
+          receipts: grant => this.engine.changeSets().filter(entry => entry.source === 'bot' && this.engine.ownDevice(entry)
+            && this.engine.undoable(entry) && entry.record.changes.some(c => c.kind === 'update-bot-memory' && c.grant === grant))
+            .map(entry => entry.record.id),
+          undo: async id => !!(await this.engine.undo(id)).undone.length,
+          folder: async path => {
+            const folder = this.app.vault.getAbstractFileByPath(path);
+            if (!(folder instanceof TFolder)) throw new Error('Missing log folder');
+            const leaf = await this.app.workspace.ensureSideLeaf('file-explorer', 'left', { active: true });
+            const explorer = leaf.view as unknown as { revealInFolder?(folder: TFolder): void };
+            if (!explorer.revealInFolder) throw new Error('File explorer unavailable');
+            explorer.revealInFolder(folder);
+          }
+        },
         chats: {
           has: id => !!this.chatSessions.get(id),
           dispatched: (id, question) => {
@@ -528,8 +571,27 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
               await this.bot?.tab?.openTasks();
             },
             review: id => this.openEngineReview(id),
-            apply: (id, selected) => this.engine.apply(id, selected),
-            undo: id => this.engine.undo(id),
+            apply: async (id, selected) => {
+              const grant = this.bot?.access(true);
+              const result = await this.engine.apply(id, selected);
+              if (grant && grant === this.bot?.access(true)) {
+                const record = this.engine.changeSets().find(e => e.record.id === result.changeSetId)?.record;
+                for (const change of record?.changes ?? []) {
+                  if (change.kind !== 'edit-task' || !result.summary.done.includes(change.id) || grant !== this.bot?.access(true)) continue;
+                  const edit = change.edit;
+                  const event = edit.kind === 'date' ? edit.marker === '⏳' ? 'scheduled' : 'deadline'
+                    : edit.kind === 'status' && edit.done ? 'completed' : edit.kind === 'tag' && edit.present ? 'later' : null;
+                  if (event) await this.bot?.memory.logs.record(event).catch(() => {});
+                }
+              }
+              return result;
+            },
+            undo: async id => {
+              const grant = this.bot?.access(true);
+              const result = await this.engine.undo(id);
+              if (result.undone.length && grant && grant === this.bot?.access(true)) await this.bot?.memory.logs.record('taskUndo').catch(() => {});
+              return result;
+            },
             dismiss: id => this.engine.dismiss(id),
             list: () => [
               ...this.engine.changeSets().reverse().flatMap(entry => {

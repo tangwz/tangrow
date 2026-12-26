@@ -1,3 +1,4 @@
+import { memory } from './memory';
 import { Questions } from './questions';
 import { registerTab } from './view';
 import type { BotHost } from './host';
@@ -20,7 +21,7 @@ function controller(host: BotHost) {
   let stopped = false;
 
   const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
-    if (!saved || stopped || removal) throw new Error('Access changed');
+    if (!saved || stopped || removal || JSON.stringify(load(host)) !== JSON.stringify(saved)) throw new Error('Access changed');
     saved = save(host, connection, { ...saved, folders }, change);
     cancel();
     return saved;
@@ -36,22 +37,31 @@ function controller(host: BotHost) {
       c.id === saved?.connection && c.recipient === saved.recipient && c.model === saved.model);
   }
 
+  function access(log: boolean) {
+    if (!saved || !authorized() || !questions.ready() || JSON.stringify(load(host)) !== JSON.stringify(saved)) return;
+    return log ? saved.journal === true ? saved.journalGrant : undefined : saved.memory ? saved.memoryGrant : undefined;
+  }
+  const notes = memory(host, access, () => !!saved?.log && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved));
+  if (saved?.journalGrant && host.memory) void notes.logs.flush().catch(() => {});
+
   return {
+    memory: notes,
+    access,
     questions,
     get established() { return saved !== null; },
     get removal() { return removal; },
     get grants(): Grants | null {
       if (!saved) return null;
       const { connection, folders, memory, log } = saved;
-      return { connection, folders: [...folders], memory, log };
+      return { connection, folders: [...folders], memory, log, ...(saved.journal ? { journal: true } : {}) };
     },
     authorized,
     taskAccess: () => questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved),
     planToday: (day: string, rows: readonly BriefTaskRow[]) => planToday(host, day, rows),
     async permits(source: Source, selected?: readonly string[]) {
       const grants = saved;
-      if (!grants || !authorized()) return false;
-      return await permitted(host, grants, source, selected) && saved === grants && authorized();
+      if (!grants || !authorized() || JSON.stringify(load(host)) !== JSON.stringify(grants)) return false;
+      return await permitted(host, grants, source, selected) && saved === grants && authorized() && JSON.stringify(load(host)) === JSON.stringify(grants);
     },
     preview: () => preview(host),
     async review() {
