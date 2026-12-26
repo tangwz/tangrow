@@ -179,8 +179,8 @@ for (const platform of [undefined, 'ios'] as const) test('Bot protects preedit a
 
 const meeting = 'Inbox/Meeting.md';
 
-function withLookups(platform?: 'android' | 'ios') {
-  const device = { db: new IDBFactory(), storage: new Map<string, unknown>(), platform };
+function withLookups(platform?: 'android' | 'ios', shared = { db: new IDBFactory(), storage: new Map<string, unknown>() }) {
+  const device = { ...shared, platform };
   return (inspect: (plugin: Owner, host: BotHost) => Promise<void>) => boot(builds.ownerBuildOptions!, async (plugin, app) => {
     const { bot, chatSessions } = plugin;
     await chatSessions.load();
@@ -423,9 +423,65 @@ for (const operation of ['remove', 'clear']) {
   });
 }
 
+async function rawRecords(db: IDBFactory, prefix: string) {
+  const name = (await db.databases()).find(info => info.name?.startsWith('tangrow:' + prefix + ':'))?.name;
+  assert.ok(name);
+  return new Promise<Map<string, unknown>>((resolve, reject) => {
+    const open = db.open(name);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const store = open.result.transaction(open.result.objectStoreNames[0]!).objectStore(open.result.objectStoreNames[0]!);
+      const keys = store.getAllKeys();
+      const values = store.getAll();
+      store.transaction.onabort = () => reject(store.transaction.error);
+      store.transaction.oncomplete = () => resolve(new Map(keys.result.map((key, i) => [String(key), values.result[i]])));
+      open.result.close();
+    };
+  });
+}
+
 for (const operation of ['remove', 'clear']) {
+  test('returning to owner history after official ' + operation + ' leaves unrelated Bot records alone', async t => {
+    const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+    const owner = withLookups(undefined, device);
+    let first = '';
+    let second = '';
+    await owner(async (plugin, host) => {
+      first = (await savedLookup(plugin, host, 'deleted in official')).id;
+      second = (await savedLookup(plugin, host, 'second question')).id;
+    });
+    const threads = await rawRecords(device.db, 'bot');
+    const parents = await rawRecords(device.db, 'chat');
+    assert.equal(threads.size, 2);
+    assert.equal(parents.size, 2);
+    const expected = operation === 'remove' ? new Map([[second, parents.get(second)]]) : new Map();
+    const opened = t.mock.method(device.db, 'open');
+    await boot(builds.buildOptions!, async ({ chatSessions }) => {
+      await chatSessions.load();
+      if (operation === 'remove') await chatSessions.remove(chatSessions.get(first)!);
+      else await chatSessions.clear(new Set([first, second]));
+      assert.equal(chatSessions.searchQuestions(), undefined);
+    }, device);
+    assert.equal(opened.mock.calls.some(call => call.arguments[0].startsWith('tangrow:bot:')), false);
+    opened.mock.restore();
+    assert.deepEqual(await rawRecords(device.db, 'bot'), threads);
+    assert.deepEqual(await rawRecords(device.db, 'chat'), expected);
+    await owner(async ({ chatSessions }) => {
+      for (let i = 0; i < 2; i++) {
+        await chatSessions.refreshHistory();
+        assert.deepEqual(chatSessions.list().map(session => session.id), [...expected.keys()]);
+        const search = await chatSessions.searchQuestions();
+        assert.equal(search?.has(first), false);
+        assert.equal(search?.get(second), operation === 'remove' ? 'second question' : undefined);
+      }
+    });
+    assert.deepEqual(await rawRecords(device.db, 'bot'), threads);
+    assert.deepEqual(await rawRecords(device.db, 'chat'), expected);
+  });
+
   test('history offers a retry after restart when both lookup deletion and parent repair abort during ' + operation, async t => {
-    const run = withLookups();
+    const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+    const run = withLookups(undefined, device);
     let id = '';
     let sibling = '';
     let preview = '';
@@ -467,6 +523,10 @@ for (const operation of ['remove', 'clear']) {
       repair.mock.restore();
       errors.mock.restore();
     });
+    const retained = await rawRecords(device.db, 'bot');
+    const retryKey = 'retry/chat/' + id;
+    assert.deepEqual([...retained.keys()].filter(key => key.startsWith('retry/')), [retryKey]);
+    assert.equal(typeof retained.get(retryKey), 'number');
     await run(async (plugin, host) => {
       const { chatSessions } = plugin;
       assert.deepEqual(chatSessions.list(), []);
@@ -494,6 +554,16 @@ for (const operation of ['remove', 'clear']) {
       await checkLookup(plugin, sibling);
       assert.ok(!chatSessions.get(preview));
       assert.doesNotMatch(chatSessions.get(id)!.title!, /retained|Meeting|draft/);
+      const del = IDBObjectStore.prototype.delete;
+      const abort = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+        const request = del.call(this, key);
+        if (key === retryKey) this.transaction.abort();
+        return request;
+      });
+      await assert.rejects(plugin.bot.questions.forget(id));
+      abort.mock.restore();
+      const again = await rawRecords(device.db, 'bot');
+      for (const key of [retryKey, 'chat/' + id]) assert.deepEqual(again.get(key), retained.get(key));
     });
     await run(async plugin => {
       const { chatSessions } = plugin;
@@ -504,6 +574,7 @@ for (const operation of ['remove', 'clear']) {
       if (operation === 'remove') await chatSessions.remove(chatSessions.get(id)!);
       else assert.equal(await chatSessions.clear(new Set(chatSessions.list().map(s => s.id))), 'deleted');
     });
+    assert.equal((await rawRecords(device.db, 'bot')).has(retryKey), false);
     await run(async plugin => {
       await plugin.chatSessions.refreshHistory();
       assert.deepEqual(plugin.chatSessions.list(), []);

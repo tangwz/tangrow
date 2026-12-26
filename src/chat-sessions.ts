@@ -136,6 +136,7 @@ type MissingChat = { id: string; at: number; title: string };
 
 export interface ChatSessionsDeps {
   forget?(id: string): Promise<void> | undefined;
+  markDeleteRetry?(id: string): Promise<void> | undefined;
   missingChats?(known: ReadonlySet<string>): Promise<MissingChat[]> | undefined;
   searchQuestions?(ids: string[]): Promise<ReadonlyMap<string, string>> | undefined;
   /** Opens the store; null or an error leaves conversations in memory only, with a notice in the panel. */
@@ -709,8 +710,10 @@ export class ChatSessions {
   private async deleteRecord(session: ChatSession): Promise<boolean> {
     const { id } = session;
     let deleted = false;
+    let parentDeleted = false;
     const remove = async (store: ChatStore | null) => {
       await store?.delete(id);
+      parentDeleted = !!store;
       if (this.deps.forget && this.disposed) return false;
       await this.deps.forget?.(id);
       return true;
@@ -719,7 +722,12 @@ export class ChatSessions {
     if (session.stored && this.openStore() !== null) {
       saved = await this.enqueue(async store => {
         deleted = await remove(store).catch(() => false);
-        if (!deleted) await store.put(toRecord(session));
+        if (deleted) return;
+        try { await store.put(toRecord(session)); }
+        catch (error) {
+          if (parentDeleted) await this.deps.markDeleteRetry?.(id);
+          throw error;
+        }
       });
     } else deleted = await remove(null).catch(() => false);
     if (!deleted && !this.sessions.has(id)) this.sessions.set(id, session);

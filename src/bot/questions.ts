@@ -1,4 +1,5 @@
 import { looksLikeInstructions } from '../engine/injection';
+import { translate } from '../i18n';
 import { AccessChanged, accessibleProject, allowedSource, LookupAccess, type LookupScope } from './access';
 import type { BotHost, Connection } from './host';
 import { runLoop } from './loop';
@@ -54,9 +55,19 @@ export class Questions {
   }
   draft(key: string, text: string, selected?: string[]) { this.threads.draft(key, text, selected); }
   searchQuestions(ids: string[]) { return this.grants() ? this.threads.searchQuestions(ids) : undefined; }
+  markDeleteRetry(id: string) {
+    if (this.grants()) return this.threads.markDeleteRetry(id);
+  }
   missingChats(known: ReadonlySet<string>) {
     const access = this.grants();
-    if (access) return this.threads.missingChats(known).then(records => this.grants() === access ? records : []);
+    if (!access) return;
+    return this.threads.missingChats(known).then(records => {
+      if (this.grants() !== access) return [];
+      const language = this.host.ui?.language() ?? 'zh-CN';
+      return records.map(({ id, at }) => ({
+        id, at, title: translate(language, 'Recovered Bot lookup · {time}', { time: new Date(at).toLocaleString(language) })
+      }));
+    });
   }
   async forget(id: string) {
     if (!this.grants()) return;
