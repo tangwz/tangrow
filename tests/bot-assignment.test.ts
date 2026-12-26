@@ -1,3 +1,4 @@
+import { editTaskLabel } from '../src/task-edit';
 import { EngineRuntime } from "../src/engine/runtime";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -1365,4 +1366,97 @@ test('soak: a retained tag after collection is not a new handwritten assignment,
   assert.equal(state.calls, 1);
   assert.deepEqual([...files], after);
   reopened.stop();
+});
+
+test('split progress tracks approved child dates only with a complete, exact applied receipt chain', async () => {
+  const { bot, files, host, row } = await splitFixture();
+  const { group } = await (await bot.splits.preview(row)).approve();
+  const child = group.children[0]!;
+  const dateChange = (original: string, marker: '⏳' | '📅') => {
+    const edit = { kind: 'date', marker, date: '2026-12-27' } as const;
+    return { target: child.path, line: child.line, original, edit,
+      replacement: '- [ ] ' + editTaskLabel(original.slice(6), edit) };
+  };
+  const change = dateChange(child.original, '⏳');
+  const due = dateChange(change.replacement, '📅');
+  const receipt = { state: 'applied', edits: [{ change }] };
+  const restarted = createBot(host)!;
+  let records: unknown[] = [];
+  host.ui = { tasks: { list: () => records } } as unknown as BotHost['ui'];
+  const before = files.get(overview)!;
+  const check = (line: string) => files.set(overview, before.replace(child.original, line.replace('[ ]', '[x]')));
+  check(change.replacement);
+  assert.equal(bot.splits.progress(group), undefined);
+  for (const invalid of [
+    ...['pending', 'undone', 'expired'].map(state => ({ ...receipt, state })),
+    { edits: [{ change, paused: true }] }, { edits: [{ change, skipped: true }] },
+    ...[{ target: task }, { line: child.line + 1 }, { original: child.original + '!' },
+      { replacement: change.replacement + '!' }, { edit: { kind: 'status' } }]
+      .map(patch => ({ edits: [{ change: { ...change, ...patch } }] }))
+  ]) {
+    records = [{ ...receipt, ...invalid }];
+    assert.equal(bot.splits.progress(group), undefined);
+  }
+  records = [receipt];
+  assert.equal(bot.splits.progress(group), 1);
+  files.set(overview, before.replace(child.original, change.replacement));
+  const approvedChild = { ...child, original: change.replacement };
+  let preview: unknown;
+  host.splitPreview = async current => { preview = current; };
+  await bot.splits.handoff(group);
+  assert.deepEqual(preview, approvedChild);
+  files.set(overview, before.replace(child.original, change.replacement + ' manual'));
+  await assert.rejects(bot.splits.handoff(group));
+  check(change.replacement + ' manual');
+  assert.equal(bot.splits.progress(group), undefined);
+  check(due.replacement);
+  assert.equal(bot.splits.progress(group), undefined);
+  records.push({ state: 'applied', edits: [{ change: due }] });
+  assert.equal(bot.splits.progress(group), 1);
+  await restarted.splits.restore();
+  assert.equal(restarted.splits.progress(restarted.splits.group(row)!), 1);
+});
+
+test('user relay cannot schedule a Later task via either date shortcut even after a setting change', async () => {
+  const f = await fixture();
+  const row = { ...f.row, original: f.row.original.trimEnd() + ' #LaTeR' };
+  f.files.set(task, row.original);
+  const request = f.host.request!;
+  f.host.request = async (...args) => {
+    const answer = await request(...args);
+    Object.assign(answer.json as object, { nextOwner: 'user', nextStep: 'Select parameters' });
+    return answer;
+  };
+  const { draft } = await (await f.delegate.preview('outline', row)).decide('once', ['Work']);
+  await f.delegate.collection(draft!).approve();
+  const parent = f.bot.relays.list[0]!;
+  const proposed: unknown[] = [];
+  f.host.ui = { tasks: { list: () => [], submit: async (change: unknown) => { proposed.push(change); } } } as unknown as BotHost['ui'];
+  const index = f.host.index;
+  const before = [...f.files];
+  for (const when of ['today', 'tomorrow'] as const) {
+    await assert.rejects(f.bot.relays.plan(parent, when));
+    assert.equal(proposed.length, 0);
+  }
+  f.host.index = () => ({ ...index(), laterTag: 'other' });
+  await f.bot.relays.plan(parent, 'today');
+  assert.equal(proposed.length, 1);
+  f.host.index = index;
+  await assert.rejects(f.bot.relays.plan(parent, 'tomorrow'));
+  assert.equal(proposed.length, 1);
+  assert.deepEqual([...f.files], before);
+});
+
+test('an approved date on the tagged child counts without treating a manual date as approved', async () => {
+  const { bot, files, host, row } = await splitFixture();
+  const { group } = await (await bot.splits.preview(row)).approve();
+  const child = group.children[0]!;
+  const original = child.original + ' #' + group.tag;
+  const edit = { kind: 'date', marker: '⏳', date: '2026-12-27' } as const;
+  const replacement = '- [ ] ' + editTaskLabel(original.slice(6), edit);
+  files.set(overview, files.get(overview)!.replace(child.original, replacement.replace('[ ]', '[x]')));
+  assert.equal(bot.splits.progress(group), undefined);
+  const change = { target: child.path, line: child.line, original, replacement, edit };
+  host.ui = { tasks: { list: () => [{ state: 'applied', edits: [{ change }] }] } } as unknown as BotHost['ui'];
+  assert.equal(bot.splits.progress(group), 1);
 });

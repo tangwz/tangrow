@@ -46,11 +46,13 @@ export function relayCard(parent: HTMLElement, service: Relays, initial: Draft, 
     } else if (next.owner === 'user') {
       splitCard(card, service.splits, row, t, next.text);
       if (service.splits.group(row)) return;
-      const today = service.isToday(draft);
-      note(card, t(today ? 'Do it now?' : 'Plan for today?'));
-      if (today) button(card, t('Do it now'), () => run(() => service.change(draft, 'hide')));
-      else button(card, t('Plan for today'), () => run(() => service.plan(draft, 'today')));
-      button(card, t('Plan for tomorrow'), () => run(() => service.plan(draft, 'tomorrow')));
+      if (service.canSchedule(draft)) {
+        const today = service.isToday(draft);
+        note(card, t(today ? 'Do it now?' : 'Plan for today?'));
+        if (today) button(card, t('Do it now'), () => run(() => service.change(draft, 'hide')));
+        else button(card, t('Plan for today'), () => run(() => service.plan(draft, 'today')));
+        button(card, t('Plan for tomorrow'), () => run(() => service.plan(draft, 'tomorrow')));
+      }
       button(card, t('Leave it for now'), () => run(() => service.change(draft, 'hide')));
     } else {
       button(card, t('Mark complete'), () => run(() => service.plan(draft, 'done')));

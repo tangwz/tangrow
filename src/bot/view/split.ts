@@ -26,8 +26,10 @@ export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Tra
       if (!group.first) note(card, t('Is this task done?'));
       button(card, t('Mark complete'), () => run(() => service.edit(row, 'done')));
       button(card, t('Leave it for now'), dismiss);
-    } else if (!group.first && service.canHandoff(group)) {
-      note(card, group.children[0]!.original);
+    } else if (!group.first) {
+      const child = service.handoffRow(group);
+      if (!child) return;
+      note(card, child.original);
       button(card, t('Review first subtask with Bot'), () => run(() => service.handoff(group)));
       button(card, t('I will do it'), dismiss);
     }
