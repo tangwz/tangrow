@@ -941,6 +941,7 @@ test('memory and log grants follow the same visible heading boundaries through c
         assert.deepEqual(project(grant, 'before', open, fence, end, '## Private', 'secret', grant, 'after'), ['before', 'after']);
         assert.deepEqual(project('## Private', open, fence, grant, end, 'secret', grant, 'after'), ['after']);
         assert.deepEqual(project(grant, fence, open, fence, 'after'), ['after']);
+        assert.deepEqual(project(grant, 'before', open, fence, end, '## Private', fence, grant, 'secret', fence), ['before']);
       }
       assert.deepEqual(project(grant, open + ' hidden ' + end, 'after'), ['after']);
     }

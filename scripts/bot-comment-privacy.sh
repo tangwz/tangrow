@@ -46,7 +46,10 @@ for area in ['memory', 'log']:
         'quote-grant': ['## 个人', '> ' + title, 'PRIVATE_TOKEN', title, public],
     }
     for kind, start, end in [('html', '<!--', '-->'), ('obs', '%%', '%%')]:
-        cases[kind + '-fence-in-comment'] = [title, public, start, '~~~', end, '## 个人', 'PRIVATE_TOKEN']
+        # A fence inside a comment must not invert the following real fence.
+        cases[kind + '-fence-in-comment'] = [
+            title, public, start, '~~~', end, '## 个人', '~~~', title, 'PRIVATE_TOKEN', '~~~'
+        ]
         cases[kind + '-comment-in-fence'] = [title, '~~~', start, '~~~', public, '## 个人', 'PRIVATE_TOKEN']
         cases[kind + '-single'] = [title, start + ' PRIVATE_TOKEN ' + end, public]
     for case, lines in cases.items():
