@@ -20,6 +20,11 @@ function authorized(host: BotHost) {
   return { grants, connection };
 }
 
+export function sendableTask(links: VaultLinks, notes: Map<string, number>, path: string, raw: string) {
+  const label = openTaskLabel(raw);
+  if (!label) return false;
+  return safeTaskLinks(links, notes, path, label);
+}
 export function safeTaskLinks(links: VaultLinks, notes: Map<string, number>, path: string, label: string) {
   // Never read a note body just to resolve an ambiguous shortcut.
   let cursor = 0;
@@ -40,9 +45,7 @@ function briefSignals(host: BotHost) {
   signals.tasks = signals.tasks.filter(task => {
     const source = originals.get(task.key);
     if (!source || index.original(source) !== task.raw || /[\r\n]/.test(task.raw)) return false;
-    const label = openTaskLabel(task.raw);
-    if (!label) return false;
-    return safeTaskLinks(links, notes, source.path, label);
+    return sendableTask(links, notes, source.path, task.raw);
   });
   return signals;
 }

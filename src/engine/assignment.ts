@@ -1,0 +1,117 @@
+import { editTaskLine, normalizeTag, type TaskEdit } from '../task-edit';
+import { TASK_LINE } from '../task-tools';
+import type { EngineHost } from './types';
+import { taskLines, openTask } from './context-rules';
+import { WriteConflict } from './apply';
+
+export interface Row { path: string; line: number; original: string }
+export interface AssignmentPatch extends Row {
+  tag: string;
+  after: string;
+  unchanged?: true;
+  append?: { separator: string; ending: string; length: number };
+}
+export interface Collect {
+  path: string; body: string; sources: string[];
+  link: boolean; remove: boolean; done: boolean;
+}
+export type AssignmentAction =
+  | { kind: 'start' | 'undo' | 'verify'; patch: AssignmentPatch; snapshot?: string | null }
+  | { kind: 'collect' | 'check-collection'; patch: AssignmentPatch; output: Collect };
+export interface Destination { overview: string; inbox: string; tag: string }
+
+function safe(path: string) {
+  return path.endsWith('.md') && !/[\[\]#|^\\:\x00-\x1f]/u.test(path)
+    && path.split('/').every(part => part && !part.startsWith('.') && part.trim() === part);
+}
+
+function edit(raw: string, change: TaskEdit) {
+  const match = TASK_LINE.exec(raw);
+  if (!match || ![' ', '/'].includes(match[2]!) || /[\r\n]/u.test(raw)) throw new WriteConflict();
+  return editTaskLine(raw, { line: 0, status: match[2]!, label: match[4] ?? '' }, change).content;
+}
+export function tagged(raw: string, tag: string) {
+  return edit(raw, { kind: 'tag', present: true, tag });
+}
+export function collected(patch: AssignmentPatch, output: Collect) {
+  let text = patch.after;
+  if (output.link) text = edit(text, { kind: 'link', path: output.path });
+  if (output.remove) text = edit(text, { kind: 'tag', tag: patch.tag, present: false });
+  if (output.done) text = edit(text, { kind: 'status', done: true });
+  return text;
+}
+export function appendPatch(path: string, content: string | null, goal: string, tag: string): AssignmentPatch {
+  if (!goal.trim() || /[\x00-\x1f\u2028\u2029]|<!--|%%|!\[|<|>/u.test(goal)) throw new WriteConflict();
+  const separator = content && !content.endsWith('\n') ? (content.includes('\r\n') ? '\r\n' : '\n') : '';
+  const ending = content?.includes('\r\n') ? '\r\n' : '\n';
+  const line = ((content ?? '') + separator).split('\n').length - 1;
+  return { path, line, original: '', tag, after: tagged('- [ ] ' + goal, tag),
+    append: { separator, ending, length: content?.length ?? -1 } };
+}
+
+function visibleTask(host: EngineHost, text: string, line: number, done = false) {
+  const { body } = host.split(text);
+  if (!text.endsWith(body)) return false;
+  const offset = text.slice(0, text.length - body.length).split('\n').length - 1;
+  return taskLines(body).some(task => task.line + offset === line + 1 && (done ? task.status === 'x' : openTask(task)));
+}
+
+// Only a short-lived controller approval can reach this path. Never replay a
+// write on restart. File creation precedes linking so a race cannot leave a dangling link.
+export async function applyAssignment(host: EngineHost, action: AssignmentAction, dest: Destination, valid: () => boolean, settle?: () => Promise<void>) {
+  const { patch, kind } = action;
+  const { path, line, original, after, append, tag } = patch;
+  if (!valid() || !safe(path) || normalizeTag(tag) !== dest.tag || !Number.isSafeInteger(line) || line < 0
+    || (kind === 'verify' ? /[\r\n]/u.test(after) || !TASK_LINE.test(after) : append ? path !== dest.overview || original || !after.startsWith('- [ ] ') || tagged(after, tag) !== after
+      || !['', '\n', '\r\n'].includes(append.separator) || !['\n', '\r\n'].includes(append.ending)
+      : patch.unchanged ? original !== after || !TASK_LINE.test(original) || /[\r\n]/u.test(original)
+      : tagged(original, tag) !== after)) throw new WriteConflict();
+  const current = await host.read(path);
+  const allowed = () => valid() && !!host.allowTaskEdit?.(path, current ?? '');
+  if (!allowed()) throw new WriteConflict();
+  if (kind === 'start' && append) {
+    if (action.kind !== 'start' || current !== action.snapshot) throw new WriteConflict();
+    const next = (current ?? '') + append.separator + after + append.ending;
+    if (!visibleTask(host, next, line) || (current?.length ?? -1) !== append.length || next.split(/\r?\n/u)[line] !== after) throw new WriteConflict();
+    if (current === null) await host.create(path, next, allowed);
+    else if (!await host.replace(path, current, next, allowed)) throw new WriteConflict();
+    return;
+  }
+  const rows = current?.split('\n');
+  const row = rows?.[line];
+  const expected = action.kind === 'check-collection' ? collected(patch, action.output) : kind === 'start' ? original : after;
+  if (current == null || !visibleTask(host, current, line, action.kind === 'check-collection' && action.output.done)
+    || !rows || row === undefined || row.replace(/\r$/u, '') !== expected) throw new WriteConflict();
+  if (kind === 'verify') return;
+  if (kind === 'undo' && append) {
+    const suffix = append.separator + after + append.ending;
+    if (!current.endsWith(suffix) || current.length !== Math.max(append.length, 0) + suffix.length
+      || !await host.replace(path, current, current.slice(0, -suffix.length), allowed)) throw new WriteConflict();
+    return;
+  }
+  let replacement = kind === 'undo' ? original : after;
+  if (action.kind === 'collect' || action.kind === 'check-collection') {
+    const out = action.output;
+    if (!safe(out.path) || !out.path.startsWith(dest.inbox + '/')
+      || !/^Bot-[a-f0-9-]{36}\.md$/u.test(out.path.slice(dest.inbox.length + 1))
+      || !out.body.trim() || out.sources.some(source => !safe(source))) throw new WriteConflict();
+    replacement = collected(patch, out);
+    // Save untrusted output literally, including embeds, HTML and code fences.
+    const body = out.body.split(/\r\n?|\n/u).map(part => '    ' + part).join('\n');
+    const content = host.serialize({ tangrow_sources: out.sources.map(s => '[[' + s.slice(0, -3) + ']]') }, '\n' + body + '\n');
+    const canCreate = () => allowed() && !!host.allowTaskEdit?.(out.path, content);
+    const existing = await host.read(out.path);
+    if (!canCreate()) throw new WriteConflict();
+    if (action.kind === 'check-collection') {
+      if (existing !== content) throw new WriteConflict();
+      return;
+    }
+    if (existing === null) await host.create(out.path, content, canCreate);
+    else if (existing !== content) throw new WriteConflict();
+    await settle?.();
+    if (await host.read(out.path) !== content || !canCreate()) throw new WriteConflict();
+  }
+  rows[line] = replacement + (row.endsWith('\r') ? '\r' : '');
+  const next = rows.join('\n');
+  if (!allowed() || (next !== current && !await host.replace(path, current, next, allowed))) throw new WriteConflict();
+}

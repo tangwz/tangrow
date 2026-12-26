@@ -417,6 +417,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         && !!this.bot?.allowsCompletion(path, consent, fields);
       this.engineHost.allowBriefPlan = (consent, edit) => edit.kind === 'date' && edit.marker === '⏳'
         && !!edit.date && !!this.bot?.allowsPlan(edit.date, consent);
+      this.engineHost.memoryUndoGrant = () => this.bot?.access(false);
+      this.engineHost.journal = () => this.bot?.memory.logs.capture();
+      this.engineHost.allowMemory = (path, content, grant, journal) => {
+        if (!this.alive || !grant || this.bot?.access(journal) !== grant || !hasValidSupportFolder(this.settings)) return false;
+        const { supportFolder, ...rules } = this.engineExclusions();
+        if (!supportFolder || !path.startsWith(supportFolder + '/')) return false;
+        const name = path.slice(supportFolder.length + 1);
+        if (!(journal ? /^Bot (?:log|日志)\/\d{4}-\d\d-\d\d\.md$/u : /^Bot (?:memory|记忆)\.md$/u).test(name)) return false;
+        const { fields } = this.engineHost.split(content ?? '');
+        if (content && /^---[ \t]*\r?\n/u.test(content) && (!fields || !journal)) return false;
+        return !exclusionReason(path, fields, rules);
+      };
       this.engineHost.allowTaskEdit = (path, content) => {
         if (!this.alive || !this.bot?.taskAccess()) return false;
         const { fields } = this.engineHost.split(content);
@@ -492,6 +504,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return this.externalLinksReady || cache.resolved === true;
       };
       let lastInput = 0;
+      const settle = async () => {
+        for (let i = 0; i < 60 && this.alive && !botHost?.index().ready; i++) {
+          await new Promise(resolve => window.setTimeout(resolve, 50));
+        }
+      };
       const isolated = typeof __TANGROW_SYNTHETIC_VAULT__ === 'string' && !!__TANGROW_SYNTHETIC_VAULT__
         && (this.app.vault.adapter as { getBasePath?(): string }).getBasePath?.() === __TANGROW_SYNTHETIC_VAULT__;
       const localPile = (id: string) => {
@@ -537,6 +554,21 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           }
         } : undefined,
         taskItems: () => this.taskViewData().items,
+        handoffPreview: async (row, kind) => { await this.bot?.tab?.delegateTask(row, kind); },
+        splitPreview: async row => { await this.bot?.tab?.delegateTask(row); },
+        assignment: {
+          destination: tag => ({ overview: this.settings.taskOverviewPath, inbox: this.settings.inboxFolder, tag }),
+          overview: async path => {
+            if (path !== this.settings.taskOverviewPath) throw new Error('Task overview changed');
+            const current = await this.engineHost.read(path);
+            if (!this.engineHost.allowTaskEdit?.(path, current ?? '')) throw new Error('Access changed');
+            return current;
+          },
+          apply: async (action, dest, guard) => {
+            await this.engine.assignment(action, dest, guard, settle);
+            if (action.kind !== 'verify') await settle();
+          }
+        },
         automatic: isolated && Platform.isDesktopApp ? {
           now: () => new Date(),
           desktop: () => this.alive && Platform.isDesktopApp && botIndexReady(),
@@ -558,6 +590,39 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             };
           }
         } : undefined,
+        memory: {
+          path: day => {
+            const root = this.settings.supportFolder + '/';
+            const names = day ? ['Bot 日志/' + day + '.md', 'Bot log/' + day + '.md'] : ['Bot 记忆.md', 'Bot memory.md'];
+            if (this.settings.language === 'en') names.reverse();
+            return root + (names.find(name => this.app.vault.getAbstractFileByPath(root + name)) ?? names[0]!);
+          },
+          read: async (path, grant) => {
+            if (!this.engineHost.allowMemory?.(path, null, grant, false)) throw new Error('Access changed');
+            const content = await this.engineHost.read(path);
+            if (!this.engineHost.allowMemory(path, content, grant, false)) throw new Error('Access changed');
+            return content;
+          },
+          log: row => this.engine.appendJournal(row),
+          submit: async (path, grant, edit, snapshot) => {
+            const { proposal } = await this.engine.submitMemory(path, grant, edit, snapshot);
+            const result = await this.engine.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+            if (!result.summary.done.length) throw new Error('Memory changed');
+            return result.changeSetId;
+          },
+          receipts: grant => this.engine.changeSets().filter(entry => entry.source === 'bot' && this.engine.ownDevice(entry)
+            && this.engine.undoable(entry) && entry.record.changes.some(c => c.kind === 'update-bot-memory' && this.bot?.access(false) === grant && c.target === this.bot?.memory.path()))
+            .map(entry => entry.record.id),
+          undo: async id => !!(await this.engine.undo(id)).undone.length,
+          folder: async path => {
+            const folder = this.app.vault.getAbstractFileByPath(path);
+            if (!(folder instanceof TFolder)) throw new Error('Missing log folder');
+            const leaf = await this.app.workspace.ensureSideLeaf('file-explorer', 'left', { active: true });
+            const explorer = leaf.view as unknown as { revealInFolder?(folder: TFolder): void };
+            if (!explorer.revealInFolder) throw new Error('File explorer unavailable');
+            explorer.revealInFolder(folder);
+          }
+        },
         chats: {
           has: id => !!this.chatSessions.get(id),
           dispatched: (id, question) => {
@@ -1996,6 +2061,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * periodic review only open tasks due by `dueBy` count, plus checked tasks in notes edited since `doneSince` (a task
    * marked done in the period changed its note); the context sends only the lines that fall in the period.
    */
+  assignmentTag() {
+    ownerBot: if (this.bot?.established) return this.bot.delegate.tag;
+    return '';
+  }
+
   private taskNotePaths(period?: { dueBy: string; doneSince: number }): string[] {
     const counts = new Map<string, number>();
     for (const task of this.snapshot().tasks) {
@@ -3330,7 +3400,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   tagTree(scope: 'captures' | 'all'): TagNode[] {
     const state = this.snapshot();
-    const key = JSON.stringify([this.settings.laterTag, this.settings.archiveFolder, this.settings.supportFolder]);
+    const hidden = [this.settings.laterTag];
+    ownerBot: if (this.bot?.established) hidden.push(this.bot.delegate.tag);
+    const key = JSON.stringify([...hidden, this.settings.archiveFolder, this.settings.supportFolder]);
     const cached = this.tagTrees.get(scope);
     if (cached?.source === state.captures && cached.key === key) return cached.tree;
     const included = workbenchPathIncluded(this.settings);
@@ -3339,7 +3411,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         const cache = this.app.metadataCache.getFileCache(file);
         return cache ? getAllTags(cache) ?? [] : [];
       });
-    const tree = buildTagTree(sets, [this.settings.laterTag]);
+    const tree = buildTagTree(sets, hidden);
     this.tagTrees.set(scope, { source: state.captures, key, tree });
     return tree;
   }

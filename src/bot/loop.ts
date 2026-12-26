@@ -81,6 +81,7 @@ export interface LoopRequest {
   cache?: SearchCache;
   background?: boolean;
   confirmed?: readonly string[];
+  taskData?: string;
   authorized?(): boolean;
   onProgress?(step: StepRecord, history: DispatchHistory): void;
   onCalls?(step: number, calls: readonly ToolCall[]): void;
@@ -155,6 +156,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
     const access = new LookupAccess(input.vault, () => input.scope(), input.signal);
     const tools = new ReadTools(access, input.cache ?? new SearchCache());
     let pending = await tools.initial(input.confirmed);
+    if (input.taskData) pending.push({ label: 'Task line', text: input.taskData, fragments: [], suspicious: false });
     const messages: EngineMessage[] = [{ role: 'user', content: 'Today is ' + input.today + '.\nUser request:\n'
       + input.goal + '\n' + dataMessage(pending, input.locale) }];
     const system = systemPrompt(input.locale);

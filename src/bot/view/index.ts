@@ -3,6 +3,8 @@ import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
 import { registerLabels, translator } from './labels';
 import { followCard } from './follow-up';
+import { button } from './controls';
+import type { Row } from '../../engine/assignment';
 import { taskActions } from './tasks';
 import { BotPanel } from './panel';
 import { singleTab } from './tab';
@@ -29,6 +31,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       this.panel = new BotPanel(this, host, bot, removal);
       this.panel.mount();
     }
+    delegate(row: Row, kind?: 'relay' | 'proactive') { this.panel?.delegateTask(row, kind); }
     results() { this.panel?.openResults(); }
     showTasks() { this.panel?.showTasks(); }
     ask(source: ChatSource) { this.panel?.ask(source); }
@@ -65,7 +68,6 @@ export function registerTab(host: ViewHost, bot: Bot) {
       control.addEventListener('click', event => {
         if (!bot.established || disposed) return;
         if (!host.menu) { void openResults(); return; }
-        // Assignment decisions have no source yet. Never substitute brief totals.
         host.menu(event, [
           { label: t('Open Bot'), run: () => { if (!disposed && bot.established) void reveal(); } },
           { label: t('Results'), run: () => { void openResults(); } },
@@ -74,8 +76,14 @@ export function registerTab(host: ViewHost, bot: Bot) {
         ]);
       });
     }
+    if (status) {
+      let badge = status.querySelector<HTMLElement>('.tangrow-bot-decisions');
+      if (!badge) badge = status.createSpan({ cls: 'tangrow-bot-decisions' });
+      badge.textContent = bot.delegate?.count ? String(bot.delegate.count) : '';
+    }
     host.refresh?.();
   };
+  bot.delegate?.addEventListener('change', sync);
   bot.briefs?.addEventListener('change', sync);
   return {
     today() {
@@ -90,7 +98,20 @@ export function registerTab(host: ViewHost, bot: Bot) {
     taskActions(parent: HTMLElement, item: import('../../task-edit').TaskLineRef & { path: string }, later: string) {
       const follow = !disposed && bot.followUps?.find(item);
       if (follow) followCard(parent, bot.followUps, follow, t, true);
-      if (!disposed && host.tasks && bot.questions.ready()) taskActions(parent, t, host.tasks, item, later);
+      if (disposed || !host.tasks || !bot.questions.ready()) return;
+      taskActions(parent, t, host.tasks, item, later);
+      if (!bot.delegate?.enabled) return;
+      const row = bot.delegate.candidates('').find(r => r.path === item.path && r.line === item.line);
+      if (row) {
+        const current = bot.delegate.list.find(d => !d.starting && d.patch.tag === bot.delegate.tag && d.patch.path === row.path && d.patch.line === row.line && d.patch.after === row.original);
+        const label = current?.state === 'decision' ? t('Waiting for you') : current?.state === 'working'
+          ? t('Working') : current?.state === 'returned' ? t('Draft ready · Please review') : t('Assign to Bot…');
+        button(parent, label, () => this.delegateTask(row));
+      }
+    },
+    async delegateTask(row: Row, kind?: 'relay' | 'proactive') {
+      const leaf = await reveal();
+      if (!disposed && leaf.view instanceof BotView && bot.established) leaf.view.delegate(row, kind);
     },
     async openTasks() {
       const leaf = await reveal();
@@ -103,6 +124,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
     },
     dispose() {
       disposed = true;
+      bot.delegate?.removeEventListener('change', sync);
       bot.briefs?.removeEventListener('change', sync);
       status?.remove();
     }

@@ -1,3 +1,4 @@
+import { completionEvents, writeJournal, type JournalEvent } from './journal';
 // Engine runtime inside the plugin: run → proposal → confirm → write → recover → undo.
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
 
@@ -5,6 +6,7 @@ import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChange
 import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type EnginePrompt, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
 import { leavesBlockOpen } from './markdown-edit';
 import { scopeReport, type RunReport } from './run-report';
+import { applyAssignment, type AssignmentAction, type Destination } from './assignment';
 import { revisionOf } from './revision';
 import {
   compactRecord, emptyRuns, proposalActionable, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
@@ -15,6 +17,7 @@ import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
 import { reviewedChanges, type PileApproval } from './pile-approval';
+import { checkedMemory, type MemoryEdit } from './memory-patch';
 import { taskPatch, patchedContent } from './task-patch';
 import { editTaskLine, type TaskLineRef, type TaskEdit } from '../task-edit';
 import { validateChanges, type ValidationHost } from './validate';
@@ -312,6 +315,15 @@ export class EngineRuntime {
   async saveRecord(record: ChangeSetRecord): Promise<void> {
     const entry = this.runs.changeSets.find((item) => item.record.id === record.id);
     if (!entry) throw new Error('Tangrow could not complete this action.');
+    ownerBot: if (entry.source === 'bot' && entry.logging) {
+      const queue = this.deps.host.journal?.();
+      if (queue?.token === entry.logging) {
+        for (const event of completionEvents(record, entry.record)) {
+          const row = queue.make(event);
+          if (row) (this.runs.pendingLog ??= []).push({ device: entry.device, id: record.id, row });
+        }
+      }
+    }
     entry.record = compactRecord(clone(record));
     await this.deps.persist();
   }
@@ -524,6 +536,48 @@ export class EngineRuntime {
     return Promise.reject(new Error(ACCESS_REQUIRED));
   }
 
+  assignment(action: AssignmentAction, dest: Destination, allowed: () => boolean, settle?: () => Promise<void>): Promise<void> {
+    ownerBot: {
+      const request = clone(action);
+      return this.gated(() => applyAssignment(this.deps.host, request, dest, () => this.deps.canUse() && allowed(), settle));
+    }
+    return Promise.reject(new Error(ACCESS_REQUIRED));
+  }
+
+  appendJournal(event: JournalEvent): Promise<void> {
+    ownerBot: {
+      const request = clone(event);
+      return this.gated(() => writeJournal(this.deps.host, request));
+    }
+    return Promise.reject(new Error(ACCESS_REQUIRED));
+  }
+
+  submitMemory(path: string, grant: string, edit: MemoryEdit, snapshot: string | null): Promise<StoredProposal> {
+    ownerBot: {
+      const request = clone(edit);
+      return this.gated(async () => {
+        const { host } = this.deps;
+        const kind = 'update-bot-memory';
+        if (!host.allowMemory?.(path, null, grant, false)) throw new Error(ACCESS_REQUIRED);
+        const current = await host.read(path);
+        if (current !== snapshot || !host.allowMemory?.(path, current, grant, false)) throw new Error(ACCESS_REQUIRED);
+        const revision = revisionOf(host, current);
+        const result = validateChanges([{ ...request, kind, target: path, grant, id: this.deps.id(), confidence: 'high', reason: '', sources: [] }],
+          { taskId: kind, taskVersion: 1, sources: [], createFolders: [], allowedChanges: [kind], targets: [{ path, revision }] }, host);
+        const change = result.changes[0];
+        if (change?.kind !== kind || checkedMemory(current, change) === null) throw new Error('Stale memory edit');
+        this.requireAccess();
+        const stored: StoredProposal = { sources: [], usage: null, proposal: { ...result, id: this.deps.id(), source: 'bot',
+          createdAt: new Date(this.deps.now()).toISOString(), taskId: kind, taskVersion: 1, revisions: { [path]: revision } } };
+        this.runs.proposals.push(stored);
+        try { await this.deps.persist(); }
+        catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
+        return clone(stored);
+      });
+    }
+    return Promise.reject(new Error(ACCESS_REQUIRED));
+  }
+
   knowsExternal(key: string): boolean {
     const state = this.runs.external;
     return !!state && (state.archived.includes(key) || state.submissions.some((entry) => entry.key === key));
@@ -537,7 +591,7 @@ export class EngineRuntime {
       if (this.knowsExternal(input.key) || input.scope !== this.deps.externalScope?.()) return false;
       const stored: StoredProposal = { proposal: clone(proposal), sources: clone(sources), usage: null, ...(hints ? { hints: clone(hints) } : {}) };
       ownerBot: if (proposal.taskId === 'complete-project' || proposal.changes.some(c => c.kind === 'set-property' && c.projectConsent)) return false;
-      if (proposal.source !== 'external' || proposal.changes.some(c => c.kind === 'edit-task') || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
+      if (proposal.source !== 'external' || proposal.changes.some(c => c.kind === 'edit-task' || c.kind === 'update-bot-memory') || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
         || this.runs.changeSets.some((entry) => entry.proposalId === proposal.id)) return false;
       const previous = this.runs.external;
       const open = proposalOpen(stored);
@@ -622,11 +676,17 @@ export class EngineRuntime {
 
   /** Fixes the selection into a change set and executes it (section 7). Needs access. */
   apply(proposalId: string, selected: ReadonlySet<string>): Promise<ApplyResult> {
-    return this.gated(async () => {
+    const operation = this.gated(async () => {
       const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);
       const stored = this.runs.proposals[index];
       if (!stored) throw new Error('This proposal is no longer available.');
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
+      if (stored.proposal.taskId === 'update-bot-memory') {
+        const change = stored.proposal.changes[0];
+        if (change?.kind !== 'update-bot-memory' || !this.deps.host.allowMemory?.(change.target, null, change.grant, false)) {
+          throw new Error(ACCESS_REQUIRED);
+        }
+      }
       // A stale approval card must not override a selection changed in expanded review.
       const checked = this.checkedItems(proposalId);
       if (stored.proposal.source === 'bot' && checked &&
@@ -653,6 +713,7 @@ export class EngineRuntime {
       const edited = (stored.edited ?? []).filter((id) => record.changes.some((change) => change.id === id));
       const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record),
         ...(stored.proposal.source === 'bot' ? { source: 'bot' } : {}), ...(edited.length ? { edited } : {}) };
+      ownerBot: if (entry.source === 'bot') entry.logging = this.deps.host.journal?.()?.token;
       // Step 1: the credential and the trimmed proposal are saved together, before any file is touched,
       // so a recovered change set is never left applicable again. A failed save writes nothing.
       const applied = new Set(record.changes.map((change) => change.id));
@@ -673,19 +734,64 @@ export class EngineRuntime {
       await this.settle(proposalId, record);
       return { changeSetId: record.id, summary };
     });
+    ownerBot: if (this.runs.proposals.some(p => p.proposal.id === proposalId && p.proposal.source === 'bot')) return operation.then(async result => {
+      await this.deliver(result.changeSetId);
+      return result;
+    });
+    return operation;
+  }
+
+  private async deliver(id: string) {
+    ownerBot: {
+      if (!this.runs.pendingLog?.length) return;
+      const queue = this.deps.host.journal?.();
+      if (!queue) return;
+      for (const pending of [...this.runs.pendingLog]) {
+        if (pending.device !== this.deps.device() || pending.id !== id) continue;
+        const { row } = pending;
+        if (row.grant !== queue.token) continue;
+        try {
+          // Durable IndexedDB ownership before releasing the recovery copy.
+          await queue.send(row);
+          await this.exclusive(async () => {
+            this.runs.pendingLog = this.runs.pendingLog?.filter(p => p !== pending);
+            if (!this.runs.pendingLog?.length) delete this.runs.pendingLog;
+            await this.deps.persist();
+          });
+        } catch { /* The same event ID can be replayed after interruption. */ }
+      }
+    }
+  }
+
+  private withReceipt<T>(operation: Promise<T>, changeSetId: string): Promise<T> {
+    ownerBot: if (this.runs.changeSets.some(e => e.record.id === changeSetId && e.source === 'bot')) return operation.then(async result => {
+      await this.deliver(changeSetId);
+      return result;
+    });
+    return operation;
   }
 
   /** Reverts a change set. Always allowed, like finishing an operation already in flight (section 12). */
   undo(changeSetId: string): Promise<UndoSummary> {
-    return this.exclusive(async () => {
+    const operation = this.exclusive(async () => {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
       if (!entry) throw new Error('This change set is no longer available.');
       if (!this.ownDevice(entry)) throw new Error('Only the device that applied these changes can undo them.');
       if (!canUndo(entry.record, this.deps.now())) throw new Error('These changes can no longer be undone.');
+      const undo = clone(entry.record);
+      ownerBot: if (undo.taskId === 'update-bot-memory') {
+        const change = undo.changes[0];
+        const grant = this.deps.host.memoryUndoGrant?.();
+        if (entry.source !== 'bot' || change?.kind !== 'update-bot-memory' || !grant
+          || !this.deps.host.allowMemory?.(change.target, null, grant, false)) throw new Error(ACCESS_REQUIRED);
+        change.grant = grant;
+      }
+      ownerBot: if (entry.source === 'bot') entry.logging = this.deps.host.journal?.()?.token;
       // An apply that reached the vault before its result save failed still needs its decision recorded.
       if (this.runs.external?.submissions.some(({ proposalId }) => proposalId === entry.proposalId)) await this.settle(entry.proposalId, entry.record);
-      return undoChangeSet(clone(entry.record), this.deps.host, this.deps.now());
+      return undoChangeSet(undo, this.deps.host, this.deps.now());
     });
+    return this.withReceipt(operation, changeSetId);
   }
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
@@ -700,7 +806,7 @@ export class EngineRuntime {
    * Like recovery it finishes an operation already in flight, so it needs no access (section 12).
    */
   retry(changeSetId: string): Promise<ApplySummary> {
-    return this.exclusive(async () => {
+    const operation = this.exclusive(async () => {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
       if (!entry || !this.ownDevice(entry)) throw new Error('This change set is no longer available.');
       const record = clone(entry.record);
@@ -711,6 +817,7 @@ export class EngineRuntime {
       await this.settle(entry.proposalId, record);
       return summary;
     });
+    return this.withReceipt(operation, changeSetId);
   }
 
   /**
@@ -718,7 +825,7 @@ export class EngineRuntime {
    * no model call, no access check. Returns the ids that were resumed.
    */
   recover(): Promise<string[]> {
-    return this.exclusive(async () => {
+    const operation = this.exclusive(async () => {
       const resumed: string[] = [];
       for (const entry of [...this.runs.changeSets]) {
         if (!this.ownDevice(entry)) continue;
@@ -738,6 +845,11 @@ export class EngineRuntime {
       }
       return resumed;
     });
+    ownerBot: if (this.runs.pendingLog?.length || this.runs.changeSets.some(e => e.source === 'bot')) return operation.then(async resumed => {
+      for (const id of new Set(this.runs.pendingLog?.map(p => p.id))) await this.deliver(id);
+      return resumed;
+    });
+    return operation;
   }
 
   /** Updates what is left of the proposal after a change set made from it has run. */
@@ -805,11 +917,15 @@ export class EngineRuntime {
         const history = this.runs.changeSets;
         const kept = history.filter(entry => entry.source !== 'bot' || !this.ownDevice(entry)
           || (entry.record.state !== 'undone' && (entry.record.state !== 'applied' || this.undoable(entry))));
-        if (!removed.length && kept.length === history.length) return;
+        const pending = this.runs.pendingLog;
+        const remaining = pending?.filter(p => p.device !== this.deps.device());
+        if (!removed.length && kept.length === history.length && remaining?.length === pending?.length) return;
+        if (remaining?.length) this.runs.pendingLog = remaining;
+        else delete this.runs.pendingLog;
         this.runs.changeSets = kept;
         this.runs.proposals = previous.filter(entry => entry.proposal.source !== 'bot');
         try { await this.deps.persist(); }
-        catch (error) { this.runs.proposals = previous; this.runs.changeSets = history; throw error; }
+        catch (error) { this.runs.pendingLog = pending; this.runs.proposals = previous; this.runs.changeSets = history; throw error; }
         for (const { proposal } of removed) {
           this.checked.delete(proposal.id);
           for (const change of proposal.changes) this.rejectedEdits.delete(editKey(proposal.id, change.id));

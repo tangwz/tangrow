@@ -9,6 +9,7 @@ export interface Grants {
   folders: string[];
   memory: boolean;
   log: boolean;
+  journal?: boolean;
 }
 
 export interface Authorization extends Grants {
@@ -19,6 +20,8 @@ export interface Authorization extends Grants {
   automaticPile?: true;
   pileFrom?: string;
   followUps?: true;
+  memoryGrant?: string;
+  journalGrant?: string;
   scopeChange?: string;
   recipient: string;
   model: string;
@@ -36,6 +39,8 @@ export function load(host: BotHost): Authorization | 'removing' | null {
       || typeof value.recipient !== 'string' || !value.recipient || typeof value.model !== 'string'
       || !Array.isArray(value.folders) || !value.folders.every(validFolder)
       || (value.briefConsent !== undefined && typeof value.briefConsent !== 'string')
+      || (value.journal !== undefined && typeof value.journal !== 'boolean')
+      || [value.memoryGrant, value.journalGrant].some(id => id !== undefined && (typeof id !== 'string' || !/^[a-z0-9-]{36}$/iu.test(id)))
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
     return value as Authorization;
   } catch { return null; }
@@ -45,6 +50,8 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
   const previous = load(host);
   const briefConsent = !reviewed && (!previous || previous === 'removing' || !previous.briefConsent)
     ? undefined : crypto.randomUUID();
+  const prior = previous && previous !== 'removing' && previous.connection === connection.id
+    && previous.recipient === connection.recipient && previous.model === connection.model ? previous : null;
   const data: Authorization = {
     briefConsent,
     ...(reviewed && pile && choice.folders.length && host.pile && host.automatic ? { automaticPile: true as const, pileFrom: previousDayKey(host.today()) } : {}),
@@ -52,6 +59,8 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
       ? { followUps: true as const } : {}),
     ...(host.automatic && (reviewed ? automatic : previous && previous !== 'removing' && previous.automaticBrief === true)
       ? { automaticBrief: true as const } : {}),
+    ...(host.memory && choice.memory ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),
+    ...(host.memory && choice.journal === true ? { journal: true, journalGrant: prior?.journalGrant ?? crypto.randomUUID() } : {}),
     version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,
     folders: [...new Set(choice.folders)], memory: choice.memory, log: choice.log
   };

@@ -572,3 +572,65 @@ test('a failed proposal cleanup blocks re-establishment until removal is retried
   assert.equal(reloaded.removal, null);
   assert.equal(reloaded.established, false);
 });
+
+test('brief logs only a delivered result with separate logging permission, independently of source reads', async () => {
+  Object.assign(globalThis, { IDBKeyRange: (await import('fake-indexeddb')).IDBKeyRange });
+  const { host, sent } = await fixture();
+  const events: string[] = [];
+  host.memory = {
+    path: () => 'Helper/Bot log/2026-12-25.md', log: async row => { events.push(row.event); },
+    receipts: () => [], read: async () => null, submit: async () => assert.fail(), undo: async () => false, folder: async () => {}
+  };
+  const bot = createBot(host)!;
+  for (const journal of [true, false]) {
+    assert.ok(await bot.confirm(await bot.review(), { connection: 'custom', folders: [], memory: false, log: !journal, journal }));
+    await bot.briefs.refresh();
+    const data = JSON.parse(sent.at(-1)!);
+    assert.deepEqual(data.memory, []);
+    assert.equal(data.facts.length, journal ? 0 : 60);
+    assert.deepEqual(events, ['brief']);
+  }
+});
+
+test('manual brief and journal envelope share a strict transaction and retry the same event after reload', async () => {
+  const { IDBKeyRange, IDBObjectStore } = await import('fake-indexeddb');
+  Object.assign(globalThis, { IDBKeyRange });
+  const { host } = await fixture();
+  const events: string[] = [];
+  let reject = true;
+  host.memory = {
+    path: () => 'Helper/Bot log/2026-12-25.md',
+    log: async row => { events.push(row.id); if (reject) throw new Error('offline'); },
+    receipts: () => [], read: async () => null, submit: async () => assert.fail(), undo: async () => false, folder: async () => {}
+  };
+  const bot = createBot(host)!;
+  await bot.confirm(await bot.review(), { connection: 'custom', folders: [], memory: false, log: false, journal: true });
+  const put = IDBObjectStore.prototype.put;
+  const writes: IDBTransaction[] = [];
+  IDBObjectStore.prototype.put = function(value, key) {
+    if (String(key) === 'brief,latest' || String(key).startsWith('journal/')) writes.push(this.transaction);
+    return put.call(this, value, key);
+  };
+  try { await bot.briefs.refresh(); }
+  finally { IDBObjectStore.prototype.put = put; }
+  assert.equal(writes.length, 2);
+  assert.ok(writes[0] === writes[1]);
+  bot.stop();
+  reject = false;
+  const next = createBot(host)!;
+  await next.memory.logs.flush();
+  assert.equal(events.length, 2);
+  assert.equal(events[1], events[0]);
+});
+
+test('a synchronous outbox failure rolls back the saved brief in the same transaction', async () => {
+  const { withStore } = await import('../src/bot/threads');
+  const { host } = await fixture();
+  await assert.rejects(withStore(host, 'readwrite', store => {
+    store.put('brief', ['brief', 'latest']);
+    throw new Error('Unable to enqueue');
+  }, 'strict'));
+  let read!: IDBRequest;
+  await withStore(host, 'readonly', store => { read = store.get(['brief', 'latest']); });
+  assert.equal(read.result, undefined);
+});
