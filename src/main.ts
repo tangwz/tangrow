@@ -257,8 +257,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    */
   readonly chatSessions: ChatSessions = new ChatSessions({
     ...(OWNER_BUILD ? {
-      forget: (id: string) => this.bot?.questions.forget(id),
-      prepareDelete: (id: string) => this.bot?.questions.prepareDelete(id),
+      forget: (id: string, coordinated: boolean) => this.bot?.questions.forget(id, coordinated),
+      prepareDelete: (id: string, protect: () => Promise<void>) => this.bot?.questions.prepareDelete(id, protect),
       parentSaved: (id: string) => this.bot?.questions.parentSaved(id),
       retryWarning: () => {
         ownerBot: if (this.alive) new Notice(this.t('Bot lookup history could not be updated. Reopen the conversation list to try again.'));
@@ -720,6 +720,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           dispatched: (id, question) => {
             const session = this.chatSessions.get(id);
             if (!session) return;
+            if (!session.persisted) session.pendingParent = true;
             if (!session.stored) this.chatSessions.nameFirstQuestion(session, question);
             session.stored = true;
             this.chatSessions.touch(session);

@@ -64,9 +64,11 @@ export interface ChatRecord {
 
 export interface ChatStore {
   /** Every record of this vault; records that cannot be read are counted, not returned (and left in place). */
-  load(): Promise<{ records: ChatRecord[]; skipped: number }>;
-  put(record: ChatRecord): Promise<void>;
-  delete(id: string): Promise<void>;
+  load(): Promise<{ records: ChatRecord[]; skipped: number; savedParents?: string[] }>;
+  put(record: ChatRecord, rememberParent?: boolean): Promise<void>;
+  protectParent?(id: string): Promise<boolean>;
+  forgetParent?(id: string): Promise<void>;
+  delete(id: string, coordinated?: boolean): Promise<void>;
   clear(ids: ReadonlySet<string>): Promise<void>;
   close(): void;
 }
@@ -209,25 +211,48 @@ export function indexedDbChatStore(factory: IDBFactory, vault: string, options: 
       }
       const finished = done(tx);
       finished.catch(() => undefined);
-      const result = await work(tx.objectStore(STORE));
-      await finished;
-      return result;
+      try {
+        const result = await work(tx.objectStore(STORE));
+        await finished;
+        return result;
+      } catch (error) {
+        // A synchronous error scheduling the second request must not
+        // commit the first half of a paired write.
+        try { tx.abort(); } catch { /* Already aborted or finished. */ }
+        throw error;
+      }
     }
   };
 
-  return {
+  // Array keys are disjoint from string session ids. A parent write and its
+  // temporary proof must commit together, even if the second database fails.
+  const proof = (id: string) => ['saved-parent', id];
+  const result: ChatStore = {
     async load() {
       const values = await run('readonly', (store) => request(store.getAll()));
       const records: ChatRecord[] = [];
+      const savedParents: string[] = [];
       let skipped = 0;
       for (const value of values) {
+        if (Array.isArray(value?.id) && value.id.length === 2 && value.id[0] === 'saved-parent' && typeof value.id[1] === 'string') {
+          savedParents.push(value.id[1]);
+          continue;
+        }
         const record = readChatRecord(value);
         if (record) records.push(record); else skipped++;
       }
-      return { records, skipped };
+      return { records, skipped, ...(savedParents.length ? { savedParents } : {}) };
     },
-    put: (record) => run('readwrite', (store) => { store.put(record); }),
-    delete: (id) => run('readwrite', (store) => { store.delete(id); }),
+    put: (record, rememberParent) => run('readwrite', store => {
+      store.put(record);
+      ownerBot: if (rememberParent) store.put({ id: proof(record.id) });
+    }),
+    delete: (id, coordinated) => run('readwrite', store => {
+      store.delete(id);
+      // A coordinated deletion must remain recoverable if its second
+      // transaction and the subsequent parent repair both abort.
+      ownerBot: if (coordinated) store.delete(proof(id));
+    }),
     clear: ids => run('readwrite', store => { for (const id of ids) store.delete(id); }),
     close() {
       const current = connection;
@@ -235,6 +260,13 @@ export function indexedDbChatStore(factory: IDBFactory, vault: string, options: 
       void current?.then((db) => db.close(), () => undefined);
     }
   };
+  ownerBot: result.protectParent = id => run('readwrite', async store => {
+    if (await request(store.getKey(id)) === undefined) return false;
+    store.put({ id: proof(id) });
+    return true;
+  });
+  ownerBot: result.forgetParent = id => run('readwrite', store => { store.delete(proof(id)); });
+  return result;
 }
 
 /** A store that keeps nothing beyond memory; for tests and as the fallback when IndexedDB is missing. */

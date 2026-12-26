@@ -97,10 +97,14 @@ export class Threads {
 
   constructor(private host: BotHost) {}
 
-  async prepareDelete(id: string) {
+  async prepareDelete(id: string, protect: () => Promise<void>) {
     const key = 'chat/' + id;
     await this.loading.get(key);
     await this.flush();
+    // The parent can still be deleted in another build after this step.
+    // Never mark a retry until its existing ordinary parent is accounted for.
+    if (lastDispatch(await transaction(this.host, key)) === undefined) return;
+    await protect();
     let marked = false;
     await withStore(this.host, 'readwrite', store => {
       const read = store.get(key);

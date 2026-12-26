@@ -61,10 +61,10 @@ export class Questions {
   }
   draft(key: string, text: string, selected?: string[]) { this.threads.draft(key, text, selected); }
   searchQuestions(ids: string[]) { return this.grants() ? this.threads.searchQuestions(ids) : undefined; }
-  prepareDelete(id: string) {
+  prepareDelete(id: string, protect: () => Promise<void>) {
     if (!this.grants()) return;
     this.cancelChat(id);
-    return this.threads.prepareDelete(id);
+    return this.threads.prepareDelete(id, protect);
   }
   parentSaved(id: string) {
     if (this.grants()) return this.threads.parentSaved(id);
@@ -85,8 +85,11 @@ export class Questions {
     if (this.prepared?.plan.thread === key) this.prepared = undefined;
     if (this.active?.key === key) this.stop();
   }
-  async forget(id: string) {
-    if (!this.grants()) return;
+  async forget(id: string, coordinated = false) {
+    if (!this.grants()) {
+      if (coordinated) throw new AccessChanged();
+      return;
+    }
     this.cancelChat(id);
     await this.threads.forget(id);
   }

@@ -479,8 +479,8 @@ for (const operation of ['remove', 'clear']) {
   });
 }
 
-for (const operation of ['remove', 'clear']) {
-  test('a stale retry marker cannot revive a saved parent after official ' + operation, async t => {
+for (const direct of [true, false]) for (const operation of ['remove', 'clear']) {
+  test((direct ? 'direct switch: ' : '') + 'a stale retry marker cannot revive a saved parent after official ' + operation, async t => {
     const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
     const owner = withLookups(undefined, device);
     let id = '';
@@ -503,7 +503,7 @@ for (const operation of ['remove', 'clear']) {
     assert.equal(typeof original.get(marker), 'number');
     assert.ok((await rawRecords(device.db, 'chat')).has(id));
     let reconciled = false;
-    await owner(async ({ chatSessions }) => {
+    if (!direct) await owner(async ({ chatSessions }) => {
       if (operation === 'remove') {
         await Promise.all([chatSessions.refreshHistory(), chatSessions.refreshHistory()]);
         reconciled = !(await rawRecords(device.db, 'bot')).has(marker);
@@ -515,7 +515,8 @@ for (const operation of ['remove', 'clear']) {
     const opened = t.mock.method(device.db, 'open');
     await boot(builds.buildOptions!, async ({ chatSessions }) => {
       await chatSessions.load();
-      assert.equal(chatSessions.get(id)?.title, 'Saved again');
+      assert.ok(chatSessions.get(id));
+      if (!direct) assert.equal(chatSessions.get(id)?.title, 'Saved again');
       if (operation === 'remove') await chatSessions.remove(chatSessions.get(id)!);
       else assert.equal(await chatSessions.clear(), 'deleted');
     }, device);
@@ -526,7 +527,8 @@ for (const operation of ['remove', 'clear']) {
       assert.deepEqual(chatSessions.list().map(session => session.id), []);
       assert.equal((await chatSessions.searchQuestions())?.has(id), false);
     });
-    if (operation === 'remove') assert.ok(reconciled);
+    assert.equal((await rawRecords(device.db, 'chat')).size, 0);
+    if (!direct && operation === 'remove') assert.ok(reconciled);
     original.delete(marker);
     assert.deepEqual(await rawRecords(device.db, 'bot'), original);
   });
@@ -564,7 +566,8 @@ test('a failed marker cleanup cannot hide a later recovery or allow a partial cl
   write.mock.restore();
   const before = await rawRecords(device.db, 'bot');
   const parents = await rawRecords(device.db, 'chat');
-  assert.deepEqual([...parents.keys()], [saved]);
+  assert.deepEqual([...parents.keys()], [saved, 'saved-parent,' + saved]);
+  assert.deepEqual(parents.get('saved-parent,' + saved), { id: ['saved-parent', saved] });
   assert.deepEqual([...before.keys()].filter(k => k.startsWith('retry/')), [saved, missing].map(id => 'retry/chat/' + id));
   assert.equal(aborts, 4);
   await owner(async plugin => {
@@ -1232,4 +1235,50 @@ test('owner request bridge keeps foreground available during background generati
     await assert.rejects(send('scheduled', true), /busy/);
     await foreground;
   });
+});
+
+test('official deletion after an interrupted owner prepare suppresses recovery, aborted deletion keeps the parent', async t => {
+  const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+  const owner = withLookups(undefined, device);
+  let id = '';
+  t.mock.method(console, 'error', () => {});
+  await owner(async (plugin, host) => {
+    const parent = await savedLookup(plugin, host, 'ordinary deletion');
+    id = parent.id;
+    const q = plugin.bot.questions;
+    const prepare = q.prepareDelete.bind(q);
+    t.mock.method(q, 'prepareDelete', async (key: string, protect: () => Promise<void>) => {
+      await prepare(key, protect);
+      throw new Error('interrupted after preparation');
+    });
+    await assert.rejects(plugin.chatSessions.remove(parent));
+  });
+  const before = await rawRecords(device.db, 'chat');
+  assert.ok(before.has(id));
+  assert.deepEqual(before.get('saved-parent,' + id), { id: ['saved-parent', id] });
+  assert.ok((await rawRecords(device.db, 'bot')).has('retry/chat/' + id));
+  const opened = t.mock.method(device.db, 'open');
+  await boot(builds.buildOptions!, async ({ chatSessions }) => {
+    await chatSessions.load();
+    const del = IDBObjectStore.prototype.delete;
+    const blocked = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+      const request = del.call(this, key);
+      if (key === id) this.transaction.abort();
+      return request;
+    });
+    await assert.rejects(chatSessions.clear());
+    blocked.mock.restore();
+    assert.deepEqual(await rawRecords(device.db, 'chat'), before);
+    assert.ok(chatSessions.get(id));
+    await chatSessions.remove(chatSessions.get(id)!);
+  }, device);
+  assert.equal(opened.mock.calls.some(call => call.arguments[0].startsWith('tangrow:bot:')), false);
+  opened.mock.restore();
+  await owner(async ({ chatSessions }) => {
+    await chatSessions.refreshHistory();
+    assert.deepEqual(chatSessions.list(), []);
+    assert.equal((await chatSessions.searchQuestions())?.has(id), false);
+  });
+  assert.equal((await rawRecords(device.db, 'chat')).size, 0);
+  assert.equal((await rawRecords(device.db, 'bot')).has('retry/chat/' + id), false);
 });

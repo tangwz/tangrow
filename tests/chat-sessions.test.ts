@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { ChatSessions, matchesSearch, orderSessions, provisionalTitle, toRecord, type ChatSessionsDeps } from '../src/chat-sessions';
 import { chatDatabaseName, indexedDbChatStore, memoryChatStore, readChatRecord, type ChatStore } from '../src/chat-store';
 import { scopeKey, type ChatTurnOutcome, type ChatTurnRequest } from '../src/engine/chat';
@@ -757,4 +757,35 @@ test('a passage whose note is renamed while it is found again is read at the new
   const turn = await lost.manager.ask(lost.manager.get(session.id)!, 'Once more');
   assert.equal(turn?.state, 'error');
   assert.equal(lost.asked.length, 0);
+});
+
+
+test('failed paired requests cannot commit just the conversation or just its removal', async t => {
+  const store = indexedDbChatStore(new IDBFactory(), 'pair');
+  const { manager } = sessions();
+  const record = toRecord(manager.create());
+  const put = IDBObjectStore.prototype.put;
+  const blocked = t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, value: { id: unknown }) {
+    if (Array.isArray(value.id)) throw Error('proof unavailable');
+    return put.call(this, value);
+  });
+  await assert.rejects(store.put(record, true), /proof unavailable/);
+  blocked.mock.restore();
+  assert.deepEqual(await store.load(), { records: [], skipped: 0 });
+  await store.put(record, true);
+  const before = await store.load();
+  assert.deepEqual(before.savedParents, [record.id]);
+  assert.equal(before.records.length, 1);
+  const del = IDBObjectStore.prototype.delete;
+  const fault = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+    if (Array.isArray(key)) throw Error('proof retained');
+    return del.call(this, key);
+  });
+  await assert.rejects(store.delete(record.id, true), /proof retained/);
+  fault.mock.restore();
+  assert.deepEqual(await store.load(), before);
+  await store.delete(record.id, true);
+  assert.deepEqual(await store.load(), { records: [], skipped: 0 });
+  store.close();
+  manager.dispose();
 });
