@@ -3,6 +3,7 @@ import { openTaskLabel } from '../task-tools';
 import { markdownBlocks } from './markdown';
 import { AccessChanged, LookupAccess, allowedSource, type SourceText } from './access';
 import type { BotHost } from './host';
+import { suspiciousTask } from './task-safety';
 import { VaultLinks } from './links';
 import { schedule, type Permit } from './scheduler';
 import { connections, logFactLines, memoryPreview, reviewSignals, specialPaths, taskKey } from './setup';
@@ -46,7 +47,7 @@ function briefSignals(host: BotHost) {
   signals.tasks = signals.tasks.filter(task => {
     const source = originals.get(task.key);
     if (!source || index.original(source) !== task.raw || /[\r\n]/.test(task.raw)) return false;
-    return sendableTask(links, notes, source.path, task.raw);
+    return !suspiciousTask(task.raw) && sendableTask(links, notes, source.path, task.raw);
   });
   return signals;
 }
@@ -189,12 +190,15 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
   }, signal) : undefined;
   const proactive = grants.proactive === true && !!host.automatic && !!host.assignment && !!grants.folders.length;
   const evidence = proactive ? await collectEvidence(host, grants, signal) : undefined;
+  // An excluded task can also occur in yesterday's journal or a local fact.
+  // Keep the safe entries without changing the source notes or their grants.
+  const safe = (line: string) => !suspiciousTask(line);
   const input = {
     ...(evidence ? { statements: evidence.rows.map(({ quote }, i) => ({ source: i + 1, quote })) } : {}),
-    day, tasks: tasks.map(({ raw }, i) => ({ id: i + 1, raw })), projects,
-    memory: memory && access ? memoryPreview((await access.require(memory)).body, relevant, false) : [],
-    facts: log && access ? briefFacts(await access.require(log)) : [],
-    suggestions: journal && access ? suggestions((await access.require(journal)).body) : []
+    day, tasks: tasks.map(({ raw }, i) => ({ id: i + 1, raw })), projects: projects.filter(project => safe(project.name)),
+    memory: memory && access ? memoryPreview((await access.require(memory)).body, relevant, false).filter(safe) : [],
+    facts: log && access ? briefFacts(await access.require(log)).filter(safe) : [],
+    suggestions: journal && access ? suggestions((await access.require(journal)).body).filter(safe) : []
   };
   check();
   if (!host.request) throw new Error('Connection unavailable');
