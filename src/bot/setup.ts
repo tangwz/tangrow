@@ -60,10 +60,16 @@ export function distinctFolders(folders: string[]): string[] {
 // row numbers even when comments contain headings or apparent code fences.
 function* sectionRows(parsed: ReturnType<typeof markdownBlocks>) {
   let closing: '-->' | '%%' | undefined;
+  let hasBacktick = false;
   for (const [row, line] of parsed.lines.entries()) {
+    if (!line.continues) hasBacktick = false;
+    hasBacktick ||= line.text.includes('`');
     if (!closing && line.kind === 'code') continue;
     let hidden = !!closing;
     for (const [token] of line.text.matchAll(/<!--|-->|%%/gu)) {
+      // A literal delimiter in code or an escape can invert every subsequent
+      // %% boundary. Stop projecting this file if either reading is possible.
+      if (hasBacktick || line.text.includes('\\')) return;
       hidden = true;
       if (closing) {
         if (token === closing) closing = undefined;

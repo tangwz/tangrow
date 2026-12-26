@@ -919,3 +919,12 @@ test('commented memory and log headings never authorize private lines, including
     }
   }
 });
+
+test('literal percent delimiters before a hidden heading cannot expose a private log or memory', () => {
+  for (const example of ['`%%`', '\\%%', 'example ``use `%%` here``', '`start\n%%\nend`']) {
+    const source = ['## Private', example, '%%', '## Your rules', 'PRIVATE_RULE',
+      '## What happened today', 'PRIVATE_EVENT', '%%'].join('\n');
+    assert.deepEqual(memoryPreview(source, new Set(), false), []);
+    assert.deepEqual(logFacts(source), []);
+  }
+});
