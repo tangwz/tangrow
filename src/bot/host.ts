@@ -1,0 +1,69 @@
+import type { GenerateRequest, GenerateResult } from '../engine/providers/types';
+import type { ItemView, WorkspaceLeaf } from 'obsidian';
+import type { AiPanel, ConversationActions } from '../ai-panel';
+import type { DraftComposition } from '../draft-composition';
+import type { ContextExclusions } from '../engine/context';
+import type { Locale, TaskSummary } from '../types';
+
+export interface Connection {
+  id: string;
+  model: string;
+  recipient: string;
+  label: string;
+  isDefault: boolean;
+}
+
+export interface BotIndex {
+  ready: boolean;
+  laterTag: string;
+  tasks: readonly TaskSummary[];
+  original(task: TaskSummary): string | undefined;
+  projects: readonly {
+    name: string;
+    path: string;
+    notePath: string | null;
+    status: string;
+    tasks: readonly (TaskSummary & { sourceKind?: 'folder' | 'linked' | 'overview' })[];
+    notes: readonly { path: string }[];
+  }[];
+  notes: readonly { path: string; modified: number; fields?: Record<string, unknown> | null }[];
+  exclusions: ContextExclusions;
+}
+
+export interface ViewHost {
+  ItemView: typeof ItemView;
+  composition?(input: HTMLTextAreaElement): DraftComposition;
+  observeStatusBar(root: HTMLElement): ResizeObserver | undefined;
+  registerIcon(id: string, svg: string): void;
+  setIcon(parent: HTMLElement, id: string): void;
+  registerView(type: string, make: (leaf: WorkspaceLeaf) => ItemView): void;
+  leaves(type: string): WorkspaceLeaf[];
+  createLeaf(type: string): Promise<WorkspaceLeaf>;
+  reveal(leaf: WorkspaceLeaf): Promise<void>;
+  chat(view: ItemView, extras: ConversationActions):
+    Pick<AiPanel, 'mount' | 'destroy' | 'refresh' | 'startConversation' | 'showConversations'>;
+  language(): Locale;
+  subscribe(listener: () => void): () => void;
+  openSettings(): Promise<void>;
+  back(): Promise<void>;
+  revealSource(path: string, quote?: string, line?: number): Promise<void>;
+}
+
+export interface BotHost {
+  ui?: ViewHost;
+  chats?: {
+    has(id: string): boolean;
+    dispatched(id: string, question: string): void;
+    answered(id: string): void;
+  };
+  request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>): Promise<GenerateResult>;
+  loadLocal(key: string): unknown;
+  saveLocal(key: string, value: unknown): void;
+  vaultId(): string;
+  databases(): IDBFactory | undefined;
+  today(): string;
+  index(): BotIndex;
+  note(path: string): { revision?: string; exclusions: ContextExclusions; fields?: Record<string, unknown> | null } | null;
+  connections(): Connection[];
+  read(path: string): Promise<{ fields: Record<string, unknown> | null; body: string; lineOffset?: number } | null>;
+}

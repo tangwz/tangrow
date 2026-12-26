@@ -67,7 +67,7 @@ export interface ChatStore {
   load(): Promise<{ records: ChatRecord[]; skipped: number }>;
   put(record: ChatRecord): Promise<void>;
   delete(id: string): Promise<void>;
-  clear(): Promise<void>;
+  clear(ids: ReadonlySet<string>): Promise<void>;
   close(): void;
 }
 
@@ -228,7 +228,7 @@ export function indexedDbChatStore(factory: IDBFactory, vault: string, options: 
     },
     put: (record) => run('readwrite', (store) => { store.put(record); }),
     delete: (id) => run('readwrite', (store) => { store.delete(id); }),
-    clear: () => run('readwrite', (store) => { store.clear(); }),
+    clear: ids => run('readwrite', store => { for (const id of ids) store.delete(id); }),
     close() {
       const current = connection;
       connection = null;
@@ -246,7 +246,7 @@ export function memoryChatStore(): ChatStore & { records: Map<string, ChatRecord
     load: async () => ({ records: [...records.values()].map(copy), skipped: 0 }),
     put: async (record) => { records.set(record.id, copy(record)); },
     delete: async (id) => { records.delete(id); },
-    clear: async () => { records.clear(); },
+    clear: async ids => { for (const id of ids) records.delete(id); },
     close: () => undefined
   };
 }

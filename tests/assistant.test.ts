@@ -2782,6 +2782,78 @@ test('⋯ deletes this conversation or, after asking again, all of them; a resta
   } finally { again.panel.destroy(); }
 });
 
+async function showClearDialog(root: Element) {
+  await click(root, 'More actions');
+  harness.Menu.last!.items.find(item => item.title === 'Clear all conversations')!.click!();
+  await flush();
+}
+
+test('clearing after a failed startup read shows the recovered titles for a fresh confirmation', async t => {
+  const store = memoryChatStore();
+  const first = panelHost({ store }).host.chatSessions;
+  await first.ask(first.create(), 'Before restart');
+  await first.flush();
+  first.dispose();
+  const load = store.load;
+  let fail = true;
+  store.load = async () => {
+    if (fail) { fail = false; throw Error('aborted'); }
+    return load();
+  };
+  t.mock.method(console, 'error', () => {});
+  const { host, setAsk } = panelHost({ store });
+  setAsk(async () => answer('Later', 'Recent'));
+  const { root, panel } = mountPanel(host);
+  try {
+    await host.chatSessions.load();
+    await ask(root, 'After restart');
+    await host.chatSessions.flush();
+    await showClearDialog(root);
+    assert.ok(texts(root).some(text => text.startsWith('Delete all 1 ')));
+    const oldButton = byLabel(root, 'Delete all')!;
+    oldButton.dispatchEvent(new Event('click'));
+    oldButton.dispatchEvent(new Event('click'));
+    await flush();
+    assert.equal(store.records.size, 2);
+    assert.equal(host.chatSessions.list().length, 2);
+    const dialog = root.byClass('tangrow-ai-confirm')[0]!;
+    assert.ok(texts(dialog).some(text => text.startsWith('Delete all 2 ')));
+    assert.deepEqual(dialog.querySelectorAll('li').map(item => item.textContent).sort(), ['Recent', 'Seeds']);
+    assert.ok(texts(dialog).some(text => text.includes('list changed')));
+    await click(root, 'Cancel');
+    await showClearDialog(root);
+    oldButton.dispatchEvent(new Event('click'));
+    await flush();
+    assert.equal(store.records.size, 2);
+    await click(root, 'Delete all');
+    assert.equal(store.records.size, 0);
+  } finally { panel.destroy(); }
+});
+
+test('clear confirmation tracks IDs when another panel replaces a conversation or adds one', async () => {
+  const store = memoryChatStore();
+  const { host } = panelHost({ store });
+  const one = mountPanel(host);
+  const two = mountPanel(host);
+  try {
+    await ask(one.root, 'First');
+    await showClearDialog(one.root);
+    const original = host.chatSessions.list()[0]!;
+    await host.chatSessions.remove(original);
+    await ask(two.root, 'Replacement');
+    await click(one.root, 'Delete all');
+    assert.equal(store.records.size, 1);
+    assert.ok(texts(one.root).some(text => text.includes('list changed')));
+    await click(two.root, 'New conversation');
+    await ask(two.root, 'Another');
+    await click(one.root, 'Delete all');
+    assert.equal(store.records.size, 2);
+    assert.ok(texts(one.root).some(text => text.startsWith('Delete all 2 ')));
+    await click(one.root, 'Delete all');
+    assert.equal(store.records.size, 0);
+  } finally { one.panel.destroy(); two.panel.destroy(); }
+});
+
 test('after a restart a conversation whose sent note is now excluded stays read-only; storage trouble shows a notice', async () => {
   const store = memoryChatStore();
   const first = panelHost({ store, note: { path: 'Notes/Plan.md', name: 'Plan', kind: '' } });
@@ -3359,6 +3431,91 @@ test('stopping a suggested next step leaves the suggestion, and only a finished 
   setOrganize(async () => ({ state: 'empty', proposalId: null }));
   await host.chatSessions.runTask(session, { task: 'distill-cards', path: '00-Inbox/Idea.md', name: 'Idea', title: 'Distill', followUpOf: 'p0' });
   assert.deepEqual(taken, ['p0']);
+});
+
+test('remounting the panel drops the old mention range without consuming Tab or editing the draft', () => {
+  const { host } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  const draft = 'Question @Ret with more text';
+  Object.assign(input, { value: draft, selectionStart: draft.indexOf(' with') });
+  input.dispatchEvent(new Event('input'));
+  assert.ok(root.byClass('tangrow-ai-menu').some(menu => !menu.hidden && menu.children.length));
+  panel.destroy();
+  const again = new Element();
+  panel.mount(again);
+  const current = again.querySelectorAll('textarea')[0]!;
+  Object.assign(current, { selectionStart: draft.length });
+  const tab = keyEvent('Tab');
+  current.dispatchEvent(tab);
+  assert.equal(current.value, draft);
+  assert.equal(tab.defaultPrevented, false);
+  assert.equal(byLabel(again, 'Remove Retry'), undefined);
+  panel.destroy();
+});
+
+test('remounting closes a temporary task menu but keeps an intentional command and its draft', async () => {
+  const { host } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = 'Keep this draft';
+  input.dispatchEvent(new Event('input'));
+  await click(root, 'Open the task menu');
+  Object.assign(input, { value: '/fi Keep this draft', selectionStart: 3 });
+  input.dispatchEvent(new Event('input'));
+  panel.destroy();
+  const again = new Element();
+  panel.mount(again);
+  const current = again.querySelectorAll('textarea')[0]!;
+  assert.equal(current.value, 'Keep this draft');
+  current.value = '/file Deliberate command';
+  current.dispatchEvent(new Event('input'));
+  panel.destroy();
+  const last = new Element();
+  panel.mount(last);
+  assert.equal(last.querySelectorAll('textarea')[0]!.value, '/file Deliberate command');
+  panel.destroy();
+});
+
+test('remounting keeps the command and the target chosen with @ after opening the task menu', async () => {
+  const { host } = panelHost({ note: null });
+  const { root, panel } = mountPanel(host);
+  await click(root, 'Open the task menu');
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file @Old';
+  Object.assign(input, { selectionStart: input.value.length, selectionEnd: input.value.length });
+  input.dispatchEvent(new Event('input'));
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.equal(input.value, '/file ');
+  assert.ok(byLabel(root, 'Remove Old'));
+  panel.destroy();
+  const again = new Element();
+  panel.mount(again);
+  assert.equal(again.querySelectorAll('textarea')[0]!.value, '/file ');
+  assert.ok(byLabel(again, 'Remove Old'));
+  panel.destroy();
+});
+
+test('remounting keeps an accepted task correction with or without an existing draft', async () => {
+  const restored: string[] = [];
+  for (const draft of ['', 'Keep these notes']) {
+    const { host } = panelHost({ note: null });
+    const { root, panel } = mountPanel(host);
+    const input = root.querySelectorAll('textarea')[0]!;
+    input.value = draft;
+    input.dispatchEvent(new Event('input'));
+    await click(root, 'Open the task menu');
+    input.value = '/fiel' + input.value.slice(1);
+    input.dispatchEvent(new Event('input'));
+    await click(root, 'Use /file');
+    assert.equal(input.value, '/file ' + draft);
+    panel.destroy();
+    const again = new Element();
+    panel.mount(again);
+    restored.push(again.querySelectorAll('textarea')[0]!.value);
+    panel.destroy();
+  }
+  assert.deepEqual(restored, ['/file ', '/file Keep these notes']);
 });
 
 test('leaving a conversation with the task menu open keeps its text as it was before /', async () => {

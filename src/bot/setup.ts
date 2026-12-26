@@ -1,0 +1,183 @@
+import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
+import { parseTaskDisplay } from '../task-display';
+import { isLater } from '../task-lists';
+import { dayKey } from '../model';
+import type { BotHost, BotIndex } from './host';
+import { markdownBlocks } from './markdown';
+import { validFolder, type Grants } from './store';
+
+const day = (date: Date | null) => date?.toISOString().slice(0, 10) ?? null;
+const taskKey = (task: { path: string; line: number }) => JSON.stringify([task.path, task.line]);
+
+export function ordinaryNotes(index: BotIndex) {
+  return new Map(index.notes.filter(note => !exclusionReason(note.path, note.fields, index.exclusions))
+    .map(note => [note.path, note.modified]));
+}
+
+function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, preview: boolean) {
+  const now = Date.parse(today);
+  const next = day(new Date(now + 86400000))!;
+  const soon = day(new Date(now + 3 * 86400000))!;
+  let loading = !index.ready;
+  const tasks = index.tasks.flatMap(task => {
+    if (task.done || !notes.has(task.path)) return [];
+    if (task.labelPending) { loading = true; return []; }
+    const display = parseTaskDisplay(task.text);
+    if (isLater({ display }, index.laterTag)) return [];
+    const planned = day(display.scheduled);
+    const due = day(display.due);
+    const current = !!((planned && planned <= today) || (due && due <= today));
+    if (!current && (preview || (planned !== next && (!due || due > soon)))) return [];
+    return [{
+      key: taskKey(task), title: display.title || task.text, raw: index.original(task) ?? task.text,
+      planned, due, overdue: !!due && due < today, current
+    }];
+  });
+  return { loading, tasks };
+}
+
+export function preview(host: BotHost) {
+  const index = host.index();
+  return tasksFor(index, ordinaryNotes(index), host.today(), true);
+}
+
+export function folderOptions(notes: Map<string, number>) {
+  const counts = new Map<string, number>();
+  for (const path of notes.keys()) {
+    for (let end = path.indexOf('/'); end >= 0; end = path.indexOf('/', end + 1)) {
+      const folder = path.slice(0, end);
+      if (validFolder(folder)) counts.set(folder, (counts.get(folder) ?? 0) + 1);
+    }
+  }
+  return [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([path, count]) => ({ path, count }));
+}
+
+export function distinctFolders(folders: string[]): string[] {
+  return [...new Set(folders)].filter(path => !folders.some(parent => path.startsWith(parent + '/')));
+}
+
+export function memoryPreview(body: string, relevant: Set<string>) {
+  let include = false;
+  const lines: string[] = [];
+  for (const text of body.split(/\r?\n/)) {
+    const heading = /^#+\s+(.+)$/.exec(text)?.[1]?.trim();
+    if (heading) {
+      const project = /^(?:项目|Project)\s*·\s*(.+)$/.exec(heading)?.[1];
+      include = project ? relevant.has(project) : ['你定的', '关于你', 'Your rules', 'About you'].includes(heading);
+      if (include || project) lines.push(heading);
+    } else if (include && text.trim()) lines.push(text);
+  }
+  return lines;
+}
+
+export function logFactLines(source: string | ReturnType<typeof markdownBlocks>, includeMemory = false) {
+  const parsed = typeof source === 'string' ? markdownBlocks(source) : source;
+  let include = false;
+  const lines: { row: number; text: string }[] = [];
+  for (const [row, { text, kind, container }] of parsed.lines.entries()) {
+    if (kind === 'blank' || kind === 'code' || kind === 'rule') continue;
+    if (kind === 'setext') { include = false; continue; }
+    if (kind === 'heading') {
+      const title = container ? '' : text.trim().replace(/^##[ \t]+/u, '');
+      include = /^(今天发生的事|What happened today|Today's events)$/i.test(title)
+        || includeMemory && /^(记下的|Recorded)$/i.test(title);
+      if (include && includeMemory) lines.push({ row, text });
+      continue;
+    }
+    if (!include) continue;
+    if (!includeMemory && /你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) continue;
+    lines.push({ row, text });
+  }
+  return lines;
+}
+
+export function logFacts(body: string, limit = 60) {
+  return logFactLines(body).slice(-limit).map(line => line.text);
+}
+
+function specialPaths(index: BotIndex, today: string) {
+  const { supportFolder, ...rules } = index.exclusions;
+  const prefix = supportFolder + '/';
+  const candidates = index.notes.filter(note => supportFolder && note.path.startsWith(prefix)
+    && !exclusionReason(note.path, note.fields, rules));
+  const memory = candidates.find(note => ['Bot 记忆.md', 'Bot memory.md'].includes(note.path.slice(prefix.length)));
+  const logs = candidates.flatMap(note => {
+    const date = /^(?:Bot 日志|Bot log)\/(\d{4}-\d{2}-\d{2})\.md$/.exec(note.path.slice(prefix.length))?.[1];
+    return date && date < today ? [{ path: note.path, date }] : [];
+  }).sort((a, b) => b.date.localeCompare(a.date));
+  return { rules, memoryPath: memory?.path, logPath: logs[0]?.path, logDate: logs[0]?.date };
+}
+
+async function readAllowed(host: BotHost, rules: ContextExclusions, path?: string) {
+  if (!path) return null;
+  const note = await host.read(path);
+  return note && !exclusionReason(path, note.fields, rules) ? note.body : null;
+}
+
+async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>) {
+  const { rules, memoryPath, logPath, logDate } = specialPaths(index, today);
+  const [content, log] = await Promise.all([readAllowed(host, rules, memoryPath), readAllowed(host, rules, logPath)]);
+  return {
+    memory: memoryPreview(content ?? '', relevant), memoryPath: content === null ? undefined : memoryPath,
+    log: logFacts(log ?? ''), logPath: log === null ? undefined : logPath, logDate: log === null ? undefined : logDate
+  };
+}
+
+export function connections(host: Pick<BotHost, 'connections'>) {
+  return host.connections().filter(c => c.id && c.id !== 'doubao-cli' && c.recipient).map(c => ({ ...c }));
+}
+
+export async function review(host: BotHost) {
+  const index = host.index();
+  const today = host.today();
+  const notes = ordinaryNotes(index);
+  const { tasks, loading } = tasksFor(index, notes, today, false);
+  const current = new Set(tasks.filter(t => t.current).map(t => t.key));
+  const relevant = new Set<string>();
+  const projects = index.projects.flatMap(project => {
+    if (project.status !== 'open' || folderExclusion(project.path, index.exclusions)
+      || (project.notePath && !notes.has(project.notePath))) return [];
+    const modified = [project.notePath, ...project.notes.map(note => note.path)]
+      .reduce((latest, path) => path ? Math.max(latest, notes.get(path) ?? 0) : latest, 0);
+    if (!modified && project.notes.length) return [];
+    const open = project.tasks.filter(task => !task.done && notes.has(task.path));
+    if (open.some(task => current.has(taskKey(task)))) relevant.add(project.name);
+    return [{ name: project.name, open: open.length, modified: modified ? dayKey(modified) : null }];
+  });
+  const special = await specialSources(host, index, today, relevant);
+  return { today, loading, tasks, projects, folders: folderOptions(notes), connections: connections(host), ...special };
+}
+
+export type Review = Awaited<ReturnType<typeof review>>;
+
+export type Source = { kind: 'note'; path: string } | { kind: 'memory'; path: string }
+  | { kind: 'log'; path: string; fromMemory?: boolean; memoryPath?: string };
+
+export async function permitted(host: BotHost, grants: Grants, source: Source, selected?: readonly string[]) {
+  const { kind, path } = source;
+  if (!path || (selected && kind !== 'note')) return false;
+  if (kind === 'memory' && !grants.memory) return false;
+  if (kind === 'log' && !grants.log) return false;
+  const dependency = kind === 'log' && source.fromMemory ? source.memoryPath : undefined;
+  if (kind === 'log' && source.fromMemory && (!grants.memory || !dependency)) return false;
+
+  function currentRules() {
+    if (kind === 'note') {
+      const inScope = selected ? selected.includes(path) : grants.folders.some(folder => path.startsWith(folder + '/'));
+      const note = inScope && host.note(path);
+      return note && !exclusionReason(path, note.fields, note.exclusions) ? note.exclusions : null;
+    }
+    const index = host.index();
+    if (!index.ready) return null;
+    const { rules, memoryPath, logPath } = specialPaths(index, host.today());
+    if (kind === 'memory') return path === memoryPath ? rules : null;
+    return kind === 'log' && path === logPath && (!dependency || dependency === memoryPath) ? rules : null;
+  }
+  try {
+    const rules = currentRules();
+    if (!rules) return false;
+    const paths = dependency ? [path, dependency] : [path];
+    const contents = await Promise.all(paths.map(file => readAllowed(host, rules, file)));
+    return contents.every(content => content !== null) && !!currentRules();
+  } catch { return false; }
+}

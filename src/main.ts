@@ -1,7 +1,10 @@
-import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, addIcon, removeIcon, setIcon, FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
 import { baseDefinitions, setupReadme, managedFileTranslations, matchingGeneratedVersion, upgradedBaseContent } from './bases';
 import { Platform, normalizePath, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
+import { AiPanel } from './ai-panel';
+import { DraftComposition, tracksComposition } from './draft-composition';
+import { createBot } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
 import { TangrowSettings } from './settings/tab';
@@ -13,7 +16,7 @@ import { randomBytes } from './license/format';
 import { focusMinutes, pauseSession, remainingMs, resumeSession, startSession } from './focus';
 import { dayKey, inFolder, MODEL_WINDOW_RANGE, previousDayKey, readLaterTag, readModelWindows, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
 import { closeNativeSettings, openActivationSettings, openGlobalSearch, openNativeSettings, revealInFileList, runNativeCommand } from './compat';
-import { TangrowSidebar, VIEW_TYPE } from './sidebar';
+import { TangrowSidebar, VIEW_TYPE, observeStatusBar } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
 import { TangrowTasks, TASKS_VIEW_TYPE } from './task-view';
 import { buildTaskViewData, readTagPreferences, readTaskViewState, readTasksSince, stampedDailyDate } from './task-view-data';
@@ -251,6 +254,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private queuedTaskFiles: TaskLabelRead[] = [];
   private taskReadWorkers = 0;
   private taskLabelRefresh?: ReturnType<typeof setTimeout>;
+  private bot: ReturnType<typeof createBot> | null = null;
   private alive = true;
   private dataLoaded = false;
   private onboardingCompleted = false;
@@ -261,6 +265,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * device's IndexedDB per vault, never in data.json.
    */
   readonly chatSessions: ChatSessions = new ChatSessions({
+    ...(OWNER_BUILD ? {
+      forget: (id: string) => this.bot?.questions.forget(id),
+      markDeleteRetry: (id: string) => this.bot?.questions.markDeleteRetry(id),
+      missingChats: (known: ReadonlySet<string>) => this.bot?.questions.missingChats(known),
+      searchQuestions: (ids: string[]) => this.bot?.questions.searchQuestions(ids)
+    } : {}),
     store: () => {
       const factory = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
       return factory ? indexedDbChatStore(factory, this.vaultFingerprint(), { onRecreated: () => this.chatSessions.restore() }) : null;
@@ -469,6 +479,113 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (event.key === null || /^tangrow:(device|lease|trial):v1$/.test(event.key)) this.access.refresh(false, false);
     });
     this.registerDomEvent(window, 'online', () => this.access.onResume('online'));
+    let botHost: Parameters<typeof createBot>[0] = null;
+    ownerBot: if (OWNER_BUILD) {
+      const botIndexReady = () => {
+        const cache = this.app.metadataCache as typeof this.app.metadataCache & { resolved?: boolean; inProgressTaskCount?: number };
+        if (!this.app.workspace.layoutReady || cache.resolved === false) return false;
+        if (cache.inProgressTaskCount !== undefined) return cache.inProgressTaskCount === 0;
+        return this.externalLinksReady || cache.resolved === true;
+      };
+      botHost = {
+        chats: {
+          has: id => !!this.chatSessions.get(id),
+          dispatched: (id, question) => {
+            const session = this.chatSessions.get(id);
+            if (!session) return;
+            if (!session.stored) this.chatSessions.nameFirstQuestion(session, question);
+            session.stored = true;
+            this.chatSessions.touch(session);
+            this.chatSessions.changed(session);
+          },
+          answered: id => {
+            const session = this.chatSessions.get(id);
+            if (!session?.stored) return;
+            this.chatSessions.touch(session);
+            this.chatSessions.changed(session);
+          }
+        },
+        ui: {
+          ItemView, setIcon, observeStatusBar,
+          composition: tracksComposition() ? input => new DraftComposition(input) : undefined,
+          registerIcon: (id, svg) => { addIcon(id, svg); this.register(() => removeIcon(id)); },
+          registerView: (type, make) => this.registerView(type, make),
+          leaves: type => this.app.workspace.getLeavesOfType(type),
+          createLeaf: type => this.app.workspace.ensureSideLeaf(type, 'right', { active: true, reveal: false }),
+          reveal: leaf => this.app.workspace.revealLeaf(leaf),
+          chat: (view, extras) => new AiPanel(this, view, extras),
+          language: () => this.settings.language,
+          subscribe: listener => this.subscribe(listener),
+          openSettings: () => this.action('settings'),
+          back: () => this.openSidebar({ reveal: true }),
+          revealSource: async (path, quote, line) => {
+            if (quote) await this.revealChatQuote(path, quote, null, line);
+            else await this.openNote(path);
+          }
+        },
+        loadLocal: key => this.app.loadLocalStorage(key),
+        saveLocal: (key, value) => this.app.saveLocalStorage(key, value),
+        vaultId: () => this.vaultFingerprint(),
+        databases: () => globalThis.indexedDB,
+        today: () => dayKey(),
+        connections: () => !this.settings.aiEnabled ? [] : this.connectionList().flatMap(({ id, state, isDefault }) => {
+          if (state !== 'ready' || !(isAgentId(id) || isProviderPresetId(id))) return [];
+          try {
+            const config = this.aiProviderConfig('strong', undefined, id);
+            const route = isAgentConfig(config) ? config.workBuddyRoute ?? id : config.baseUrl;
+            const destination = !isAgentConfig(config) && id === 'custom' ? new URL(config.baseUrl).origin : '';
+            return [{ id, label: [this.serviceLabel(config), destination].filter(Boolean).join(' · '),
+              model: config.model, recipient: flomoFingerprint(route), isDefault: !!isDefault }];
+          } catch { return []; }
+        }),
+        request: async (connection, request, dispatch) => {
+          const { id } = connection;
+          if (!this.alive || !this.access.canUse() || !this.settings.aiEnabled || id === 'doubao-cli'
+            || !(isAgentId(id) || isProviderPresetId(id))) throw new Error('Connection unavailable');
+          if (this.chatInFlight || this.engine.generating) throw new Error('AI busy');
+          const config = this.aiProviderConfig('strong', undefined, id);
+          const provider = this.providerFactory(config);
+          const reply = await this.engine.chat({ ...request, messages: [...request.messages] }, {
+            id: provider.id,
+            generate: async input => {
+              await dispatch();
+              return provider.generate({ ...input, onUsage: usage => { input.onUsage?.(usage); request.onUsage?.(usage); } });
+            }
+          }, request.signal, { provider: id, tier: 'strong' }, 'bot');
+          return { json: reply.json, usage: reply.usage ?? { input: 0, output: 0, inputReported: false, outputReported: false } };
+        },
+        index: () => {
+          let ready = botIndexReady();
+          const notes = this.app.vault.getMarkdownFiles().map(file => {
+            const cached = this.app.metadataCache.getFileCache(file);
+            if (!cached) ready = false;
+            return { path: file.path, modified: file.stat.mtime, fields: cached?.frontmatter };
+          });
+          return {
+            ready, laterTag: this.settings.laterTag,
+            tasks: this.snapshot().tasks, projects: this.workbenchProjects(), exclusions: this.engineExclusions(), notes,
+            original: task => this.taskLabels.get(task.path)?.lines.get(task.line)
+          };
+        },
+        note: path => {
+          const file = this.app.vault.getAbstractFileByPath(path);
+          if (!botIndexReady() || !(file instanceof TFile) || file.path !== path || file.extension !== 'md') return null;
+          const cached = this.app.metadataCache.getFileCache(file);
+          if (!cached) return null;
+          return { exclusions: this.engineExclusions(), revision: file.stat.mtime + '/' + file.stat.size + '/' + this.bot?.questions.revision(path),
+            fields: cached.frontmatter };
+        },
+        read: async path => {
+          const text = await this.engineHost.read(path);
+          if (text === null) return null;
+          const parts = this.engineHost.split(text);
+          if (parts.fields === null && /^---[ \t]*\r?\n/u.test(text)) return null;
+          const header = text.slice(0, text.length - parts.body.length);
+          return { ...parts, lineOffset: header.split('\n').length - 1 };
+        }
+      };
+    }
+    this.bot = createBot(botHost);
     void this.chatSessions.load();
     this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowSidebar(leaf, this));
     this.registerView(REPORT_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowReport(leaf, this));
@@ -496,7 +613,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.lastActivityEvent = null;
       refresh();
     }));
-    this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => { this.lastEditorChange = Date.now(); this.recordEditingActivity(info); }));
+    this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
+      ownerBot: this.bot?.questions.invalidate(info.file?.path);
+      this.lastEditorChange = Date.now(); this.recordEditingActivity(info);
+    }));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu: Menu, editor, info) => {
       const selection = editor.getSelection().trim();
       const add = (title: string, iconName: string, run: () => void): void => {
@@ -605,6 +725,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
 
   onunload(): void {
+    this.bot?.tab?.dispose();
+    this.bot?.stop();
+    this.bot = null;
     this.agentShutdown.abort();
     this.chatSessions.dispose();
     this.wiki.dispose();
@@ -715,7 +838,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!checking) this.openQuickAdd('card');
       return true;
     } });
-    this.registerAccessCommand({ id: 'open-assistant', name: this.t('Open assistant'), callback: () => { void this.openAssistant().catch((error) => new Notice(this.error(error))); } });
+    this.registerAccessCommand({ id: 'open-assistant', name: this.bot?.tab?.command ?? this.t('Open assistant'), callback: () => { void this.openAssistant().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'open-report', name: this.t('Open report'), callback: () => { void this.openReport().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'open-tasks', name: this.t('Open tasks'), callback: () => { void this.openTasks().catch((error) => new Notice(this.error(error))); } });
     this.registerAccessCommand({ id: 'setup-bases', name: this.t('Set up companion Bases'), callback: () => { void this.setup().catch((error) => new Notice(this.error(error))); } });
@@ -873,12 +996,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     closeNativeSettings(this.app);
     this.app.workspace.setActiveLeaf(leaf, { focus: true });
   }
+  assistantEntry() { return this.bot?.tab ?? undefined; }
   async openAssistant(): Promise<void> {
+    if (this.bot?.tab) return this.bot.tab.open();
     const leaf = await this.app.workspace.ensureSideLeaf(VIEW_TYPE, 'right', { active: true });
     if (leaf.view instanceof TangrowSidebar) leaf.view.showSection('ai');
   }
   /** Opens the AI panel with a new conversation about a note or a selected passage (docs/AI-WORKSPACE.md 3.3). */
   async askAi(source: ChatSource): Promise<void> {
+    if (this.bot?.tab) return this.bot.tab.open(source);
     const leaf = await this.app.workspace.ensureSideLeaf(VIEW_TYPE, 'right', { active: true });
     if (leaf.view instanceof TangrowSidebar) leaf.view.askAi(source);
   }
@@ -1483,10 +1609,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * then scrolled to and selected. Nothing is written to the note. False when the note changed and the quote is
    * gone; the note then opens at the section, or at the top.
    */
-  async revealChatQuote(path: string, quote: string, section: string | null): Promise<boolean> {
+  async revealChatQuote(path: string, quote: string, section: string | null, preferredLine?: number): Promise<boolean> {
     const content = await this.engineHost.read(path);
     if (content === null) throw new Error('This note no longer exists.');
-    const at = locateQuoteIn(content, quote, section);
+    const at = locateQuoteIn(content, quote, section, preferredLine);
     if (!at) {
       const anchor = section ? stripHeadingForLink(section) : '';
       await this.openNote(path, undefined, anchor ? `#${anchor}` : undefined);
@@ -2396,6 +2522,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return { path: file.path, name: file.basename, folder: file.parent?.path ?? '', modified: file.stat.mtime, kind: String(frontmatter?.tangrow_kind ?? ''), status: String(frontmatter?.tangrow_status ?? '') };
   }
   private invalidateNoteData(path?: string): void {
+    ownerBot: this.bot?.questions.invalidate(path);
     this.wiki.invalidate(path);
     this.reportSource.invalidate(path);
     this.cachedSnapshot = null;
@@ -2429,7 +2556,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         const content = await this.app.vault.read(file);
         content.split(/\r?\n/).forEach((line, index) => {
           const label = indexedTaskLabel(line);
-          if (label !== null) lines.set(index, label);
+          if (label !== null) lines.set(index, line);
         });
       } catch { /* Keep the location label when the source cannot be read. */ }
       if (!this.alive) break;
@@ -2450,7 +2577,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   private indexedTaskText(file: TFile, line: number): string | undefined {
     const index = this.taskLabels.get(file.path);
-    return index && this.currentTaskRead(index, file) ? index.lines.get(line) : undefined;
+    const raw = index && this.currentTaskRead(index, file) ? index.lines.get(line) : undefined;
+    return raw === undefined ? undefined : indexedTaskLabel(raw) ?? undefined;
   }
   snapshot(origin?: WorkspaceLeaf): Snapshot {
     const active = this.activeFile(origin);
@@ -3028,7 +3156,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const note = this.app.vault.getAbstractFileByPath(path);
       if (!(note instanceof TFile) || note.extension !== 'md') throw new Error('This note no longer exists.');
       // The indexed label, when known, proves the line is still the task the user saw.
-      const label = expectedLabel ?? this.taskLabels.get(path)?.lines.get(line);
+      const label = expectedLabel ?? indexedTaskLabel(this.taskLabels.get(path)?.lines.get(line) ?? '') ?? undefined;
       await this.app.vault.process(note, (content) => completeTaskLine(content, line, label));
       this.invalidateNoteData(path);
     });

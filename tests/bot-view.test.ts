@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { translate } from '../src/i18n';
+import { singleTab } from '../src/bot/view/tab';
+import { registerTab } from '../src/bot/view';
+import { watchStatusBar } from '../src/bot/view/panel';
+import type { ViewHost } from '../src/bot/host';
+import type { Bot } from '../src/bot/entry';
+import { distinctFolders } from '../src/bot/setup';
+import { registerLabels } from '../src/bot/view/labels';
+import labels from '../src/locales/bot.zh-CN.json';
+
+test('Bot controls clear the status bar in their own window', () => {
+  const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  const root = styles.match(/\.workspace-leaf-content \.view-content\.tangrow-bot-view\s*\{([^}]+)\}/u);
+  assert.match(root?.[1] ?? '', /padding-bottom:\s*max\(var\(--safe-area-inset-bottom, 0px\), var\(--status-bar-scroll-padding, var\(--tangrow-status-bar-height, 0px\)\)\)/u);
+});
+
+test('the Bot input grows with wrapped text from one to four lines and then scrolls inside', () => {
+  const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  const input = styles.match(/\.tangrow-bot-view \.tangrow-bot-input textarea\s*\{([^}]+)\}/u)?.[1] ?? '';
+  assert.match(input, /field-sizing:\s*content;/u);
+  assert.match(input, /min-height:\s*calc\(1lh \+ 8px\)/u);
+  assert.match(input, /max-height:\s*calc\(4lh \+ 8px\)/u);
+  assert.match(input, /overflow-y:\s*auto;/u);
+});
+
+test('repeated commands share an opening leaf and reveal it wherever the user moved it', async () => {
+  let created = 0;
+  let revealed = 0;
+  let leaf: { side: string } | undefined;
+  const open = singleTab({
+    existing: () => leaf,
+    create: async () => { created++; await Promise.resolve(); return leaf = { side: 'right' }; },
+    reveal: async item => { assert.equal(item, leaf); revealed++; }
+  });
+  const [first, second] = await Promise.all([open(), open()]);
+  assert.equal(first, second);
+  assert.equal(created, 1);
+  first.side = 'left';
+  assert.equal((await open()).side, 'left');
+  assert.equal(created, 1);
+  assert.equal(revealed, 2);
+  leaf = undefined;
+  assert.notEqual(await open(), first);
+  assert.equal(created, 2);
+});
+
+test('a failed view creation releases the next command', async () => {
+  let attempted = false;
+  const open = singleTab({
+    existing: () => undefined,
+    create: async () => { if (attempted) return 1; attempted = true; throw new Error('interrupted'); },
+    reveal: async () => {}
+  });
+  await assert.rejects(open(), /interrupted/);
+  assert.equal(await open(), 1);
+});
+
+test('plugin unload leaves workspace placement to Obsidian and ignores stale open requests', async () => {
+  const calls: string[] = [];
+  const host = {
+    ItemView: class {}, registerIcon() {}, registerView() {}, language: () => 'en',
+    leaves: () => [{ detach: () => calls.push('detach') }],
+    reveal: async () => { calls.push('reveal'); }
+  } as unknown as ViewHost;
+  const tab = registerTab(host, {} as Bot);
+  tab.dispose();
+  await tab.open();
+  assert.deepEqual(calls, []);
+});
+
+test('status bar observation follows a migrated view until close, including a window with no bar', () => {
+  let moved: (() => void) | undefined;
+  const root = {
+    onWindowMigrated(callback: () => void) {
+      moved = callback;
+      return () => { moved = undefined; };
+    }
+  } as unknown as HTMLElement;
+  const events: string[] = [];
+  let bar = 'left';
+  const observe = () => {
+    const name = bar;
+    events.push('visit ' + name);
+    if (!name) return;
+    return { disconnect: () => events.push('stop ' + name) } as unknown as ResizeObserver;
+  };
+  const stop = watchStatusBar(root, observe);
+  bar = '';
+  moved!();
+  bar = 'right';
+  moved!();
+  stop();
+  assert.equal(moved, undefined);
+  assert.deepEqual(events, ['visit left', 'stop left', 'visit ', 'visit right', 'stop right']);
+  watchStatusBar({} as HTMLElement, observe)();
+  assert.deepEqual(events.slice(-2), ['visit right', 'stop right']);
+});
+
+test('overlapping selections count a nested note only once', () => {
+  assert.deepEqual(distinctFolders(['Work/Notes', 'Work', 'Workshop', 'Work']), ['Work', 'Workshop']);
+});
+
+test('owner labels follow language changes without losing values or overriding existing translations', () => {
+  registerLabels();
+  for (const [source, zh] of Object.entries(labels)) {
+    assert.equal(translate('zh-CN', source), zh, source);
+    assert.equal(translate('en', source), source);
+    assert.deepEqual(zh.match(/\{\w+\}/g)?.sort(), source.match(/\{\w+\}/g)?.sort(), source);
+  }
+  assert.equal(translate('zh-CN', 'Set up Bot'), '建立 Bot');
+  assert.equal(translate('zh-CN', 'Agree and set up'), '同意并建立');
+});

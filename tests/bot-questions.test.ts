@@ -1,0 +1,395 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { IDBFactory } from 'fake-indexeddb';
+import { createBot } from '../src/bot/entry';
+import type { BotHost, ViewHost } from '../src/bot/host';
+import { QuestionView, type Conversation } from '../src/bot/view/question';
+import type { Questions } from '../src/bot/questions';
+import { ViewElement } from './fixtures/bot-view';
+import { readUsageLedger, summarizeUsage } from '../src/engine/usage';
+
+const path = 'Projects/Atlas.md';
+const prompt = { thread: 'main', goal: 'query', selected: [] };
+
+async function setup() {
+  const db = new IDBFactory();
+  let local: unknown;
+  const recipient = { id: 'codex', label: 'Fixture', model: 'fixture', recipient: 'local', isDefault: true };
+  const files = new Map([[path, 'facts'], ['Work/Other.md', 'elsewhere'], ['Support/Bot memory.md', '## Your rules\nshort'],
+    ['Support/Bot log/2026-12-12.md', '## What happened today\n- facts']]);
+  const sent: string[] = [];
+  const exclusions = { supportFolder: 'Support' };
+  const host: BotHost = {
+    vaultId: () => 'test', databases: () => db, loadLocal: () => structuredClone(local),
+    saveLocal: (_, value) => { local = structuredClone(value); },
+    connections: () => [recipient], today: () => '2026-12-26',
+    index: () => ({
+      tasks: [], original: () => undefined, laterTag: '', ready: true, exclusions,
+      notes: [...files.keys()].map(path => ({ path, modified: 1 })),
+      projects: [{ path: 'Projects/Atlas', notePath: path, name: 'Atlas', status: 'open', tasks: [], notes: [{ path }] }]
+    }),
+    note: path => files.has(path) ? { exclusions, revision: files.get(path) } : null,
+    read: async path => files.has(path) ? { fields: null, body: files.get(path)! } : null,
+    request: async (_, req, dispatch) => {
+      await dispatch();
+      sent.push(req.messages.at(-1)!.content);
+      const json = req.messages.length === 1 ? { action: 'look', calls: [{ tool: 'search', query: 'facts' }] }
+        : { action: 'finish', complete: true, blocks: [{ text: 'answer' }] };
+      return { json, usage: { input: 7, output: 3 } };
+    }
+  };
+  const bot = createBot(host)!;
+  assert.ok(await bot.confirm(await bot.review(), { connection: 'codex', folders: [], memory: true, log: true }));
+  return { bot, host, recipient, files, sent };
+}
+
+async function mount(q: Questions, chat?: Conversation) {
+  const root = new ViewElement();
+  const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
+  const view = new QuestionView(root as unknown as HTMLElement, host, q, key => key, () => {}, () => {}, chat);
+  const thread = await q.load(chat ? 'chat/' + chat.id : 'main');
+  const input = root.all().find(item => item.tag === 'textarea')!;
+  assert.equal(input.disabled, false);
+  return { root, view, input, thread };
+}
+
+const conversation = (selected: string[], draft = '') => ({ id: 'A', title: 'A', draft, selected, sent() {} });
+
+test('remounting an ordinary lookup keeps the edited draft and narrowed sources, including an explicit empty selection', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  const other = 'Work/Other.md';
+  const chat = conversation([path, other], 'ordinary draft');
+  const first = await mount(q, chat);
+  first.input.value = 'edited question';
+  first.input.dispatchEvent(new Event('input'));
+  first.root.all().find(el => el.textContent === '@ ' + other + ' ×')!.click();
+  first.view.destroy();
+  const remount = await mount(q, chat);
+  assert.equal(remount.input.value, 'edited question');
+  assert.deepEqual(remount.thread.selected, [path]);
+  remount.root.all().find(el => el.textContent === '@ ' + path + ' ×')!.click();
+  remount.view.destroy();
+  await q.flush();
+  const restored = await mount(createBot(host)!.questions, chat);
+  assert.equal(restored.input.value, 'edited question');
+  assert.deepEqual(restored.thread.selected, []);
+  assert.deepEqual(chat.selected, [path, other]);
+});
+
+test('a selection-only lookup survives remount and clearing the last source does not re-import the ordinary draft', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  await q.load('chat/A');
+  q.draft('chat/A', '', [path]);
+  const chat = conversation(['Work/Other.md'], 'unrelated draft');
+  const first = await mount(q, chat);
+  assert.equal(first.input.value, '');
+  assert.deepEqual(first.thread.selected, [path]);
+  first.root.all().find(el => el.textContent === '@ ' + path + ' ×')!.click();
+  first.view.destroy();
+  await q.flush();
+  const restored = await mount(createBot(host)!.questions, chat);
+  assert.equal(restored.input.value, '');
+  assert.deepEqual(restored.thread.selected, []);
+});
+
+test('Bot renders structured replies as safe Markdown with only verified evidence and dispatched source controls', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  const text = [
+    '**Answer**', '- First', '- Second with `code`', '', '1. Third', '', '| A | B |', '| --- | --- |', '| One | Two |',
+    '', '```dataviewjs', 'window.run()', '```', '',
+    '[[Unknown|Other]] [[Projects/Atlas]] [go](obsidian://open) ![remote](https://example.invalid/bot.png)',
+    '<img src="https://example.invalid/test"><script>window.run()</script>'
+  ].join('\n');
+  host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    return { json: { action: 'finish', complete: true, blocks: [
+      { text, evidence: [{ note: 'N1', quote: 'facts' }, { note: 'N2', quote: 'invented' }] },
+      { text: '**Second block**' }
+    ] }, usage: { input: 1, output: 1 } };
+  };
+  await q.send(await q.prepare({ ...prompt, selected: [path] }));
+  const { root } = await mount(q);
+  const blocks = root.all().filter(el => el.attributes.class === 'tangrow-ai-answer-block');
+  assert.equal(blocks.length, 2);
+  const first = blocks[0]!;
+  for (const tag of ['strong', 'ul', 'ol', 'li', 'pre', 'code', 'table', 'th', 'td']) {
+    assert.ok(first.all().some(el => el.tag === tag), tag);
+  }
+  assert.ok(first.text.includes('window.run()'));
+  assert.ok(first.text.includes('Other'));
+  assert.equal(first.all().some(el => ['a', 'script', 'iframe', 'img', 'button', 'object', 'embed'].includes(el.tag)), false);
+  assert.deepEqual(first.all().filter(el => el.attributes.role === 'region').map(el =>
+    [el.attributes.tabindex, el.attributes['aria-label']]), [['0', 'Answer table'], ['0', 'Code block']]);
+  const buttons = root.all().filter(el => el.tag === 'button' && el.attributes.class?.includes('tangrow-bot-source'));
+  assert.deepEqual(buttons.map(el => el.text), ['“facts”', path + ' · Read']);
+});
+
+test('an untouched lookup and a fresh query after an answer can take the current ordinary sources', async () => {
+  const { bot } = await setup();
+  const q = bot.questions;
+  (await mount(q, conversation([path]))).view.destroy();
+  const second = await mount(q, conversation(['Work/Other.md'], 'new'));
+  assert.equal(second.input.value, 'new');
+  assert.deepEqual(second.thread.selected, ['Work/Other.md']);
+  q.draft('chat/A', 'edited', [path]);
+  await q.send(await q.prepare({ thread: 'chat/A', goal: 'edited', selected: [path] }));
+  second.view.destroy();
+  assert.deepEqual((await mount(q, conversation(['Work/Other.md']))).thread.selected, ['Work/Other.md']);
+});
+
+test('a one-off folder is never stored, permanent consent is undoable until a later access edit', async () => {
+  const { bot, sent } = await setup();
+  const q = bot.questions;
+  const first = await q.prepare(prompt);
+  assert.equal(first.kind, 'folders');
+  assert.equal(sent.length, 0);
+  await assert.rejects(q.send(first, { folders: [], remember: false }));
+  assert.equal(sent.length, 0);
+  const result = await q.send(await q.prepare(prompt), { folders: ['Projects'], remember: false });
+  assert.equal(result.outcome?.state, 'done');
+  assert.deepEqual(bot.grants?.folders, []);
+  assert.match(sent.join(''), /Atlas/);
+  const saved = await q.send(await q.prepare(prompt), { folders: ['Work'], remember: true });
+  assert.deepEqual(bot.grants?.folders, ['Work']);
+  assert.equal(q.undo(saved), true);
+  assert.deepEqual(bot.grants?.folders, []);
+  const again = await q.send(await q.prepare(prompt), { folders: ['Projects'], remember: true });
+  assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, folders: ['Work'] }));
+  assert.equal(q.undo(again), false);
+  assert.deepEqual(bot.grants?.folders, ['Work']);
+});
+
+test('index becoming incomplete during a provider wait prevents dispatch even with an empty first message context', async () => {
+  const { bot, host, sent } = await setup();
+  const index = host.index;
+  host.request = async (_, req, dispatch) => {
+    host.index = () => ({ ...index(), ready: false });
+    await dispatch();
+    sent.push(req.messages[0]!.content);
+    throw Error();
+  };
+  const plan = await bot.questions.prepare({ ...prompt, thread: 'chat/A' });
+  const result = await bot.questions.send(plan, { folders: ['Projects'], remember: false });
+  assert.equal(sent.length, 0);
+  assert.equal(result.outcome?.state, 'excluded');
+});
+
+test('old preview-only access and a changed recipient cannot send', async () => {
+  const { host, recipient, bot, sent } = await setup();
+  const q = bot.questions;
+  const plan = await q.prepare({ ...prompt, selected: [path] });
+  recipient.model = 'changed';
+  await assert.rejects(q.send(plan));
+  assert.equal(sent.length, 0);
+  recipient.model = 'fixture';
+  host.saveLocal('', { ...bot.grants, model: 'fixture', recipient: 'local', version: 1 });
+  assert.equal(createBot(host)!.questions.ready(), false);
+});
+
+test('selected content must match preview, and ordinary lookup is confined to its project without memory', async () => {
+  const { bot, files, sent } = await setup();
+  const q = bot.questions;
+  const first = await q.prepare({ ...prompt, selected: [path] });
+  assert.equal(first.kind, 'selected');
+  files.set(path, 'new facts');
+  await assert.rejects(q.send(first));
+  assert.equal(sent.length, 0);
+  const chat = await q.prepare({ ...prompt, thread: 'chat-1', anchor: path });
+  assert.equal(chat.kind, 'direct');
+  await q.send(chat);
+  assert.match(sent.join(''), /Atlas/);
+  assert.doesNotMatch(sent.join(''), /short|Support|Other/);
+});
+
+test('local questions, steps and drafts survive reload, and removal clears them', async () => {
+  const { host, bot } = await setup();
+  const q = bot.questions;
+  await q.load('main');
+  await q.send(await q.prepare({ ...prompt, selected: [path] }));
+  q.draft('main', 'unsubmitted');
+  await q.flush();
+  bot.stop();
+  const next = createBot(host)!;
+  const thread = await next.questions.load('main');
+  assert.equal(thread.draft, 'unsubmitted');
+  assert.equal(thread.turns[0]!.outcome!.read[0]!.path, path);
+  await next.remove();
+  assert.ok(await next.confirm(await next.review(), { connection: 'codex', folders: [], memory: false, log: false }));
+  assert.deepEqual((await next.questions.load('main')).turns, []);
+});
+
+test('Bot usage is separate from ordinary chat and manual organizing', () => {
+  const now = Date.now();
+  const ledger = readUsageLedger(['bot', 'chat'].map(taskId => ({ at: now, provider: 'codex', taskId, input: 3, output: 1 })));
+  const summary = summarizeUsage(ledger, null);
+  assert.deepEqual(summary.byKind.map(group => group.key).sort(), ['bot', 'chat']);
+  assert.deepEqual(summary.byTask, []);
+});
+test('changing a selected source after rechecking the card cannot substitute a different body', async () => {
+  const { bot, host, sent } = await setup();
+  const q = bot.questions;
+  const plan = await q.prepare({ ...prompt, selected: [path] });
+  const original = host.read;
+  let count = 0;
+  host.read = async file => ++count === 1 ? original(file) : { body: 'unreviewed body', fields: null };
+  const result = await q.send(plan);
+  assert.equal(result.outcome?.state, 'excluded');
+  assert.equal(sent.length, 0);
+});
+
+test('stop propagates to an in-flight request, retains draft and never resends earlier replies', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  const plan = await q.prepare({ ...prompt, selected: [path] });
+  let release!: () => void;
+  const running = new Promise<void>(resolve => { release = resolve; });
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    release();
+    await new Promise(resolve => req.signal.addEventListener('abort', resolve, { once: true }));
+    throw Error();
+  };
+  const result = q.send(plan);
+  await running;
+  q.stop();
+  assert.equal((await result).outcome?.state, 'stopped');
+  const saved = await q.load('main');
+  assert.deepEqual(saved.selected, [path]);
+  assert.equal(saved.draft, 'query');
+  assert.equal(q.busy, undefined);
+});
+
+async function interrupt(key: string) {
+  const context = await setup();
+  const { bot, host, sent } = context;
+  const q = bot.questions;
+  await bot.confirm(await bot.review(), { ...bot.grants!, folders: ['Work'] });
+  const plan = await q.prepare({ thread: key, selected: [path], goal: 'restricted question' });
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    sent.push(req.messages[0]!.content);
+    started();
+    await new Promise(resolve => req.signal.addEventListener('abort', resolve, { once: true }));
+    throw Error();
+  };
+  const answer = q.send(plan);
+  await waiting;
+  await q.flush();
+  return { ...context, async stop() { q.stop(); await answer; await q.flush(); } };
+}
+
+for (const key of ['main', 'chat/A']) {
+  test('restarting during an explicit question restores the original selection and preview in ' + key, async () => {
+    const { host, files, sent, stop } = await interrupt(key);
+    try {
+      const q = createBot(host)!.questions;
+      const { thread, root } = await mount(q, key === 'main' ? undefined : conversation(['Work/Other.md'], 'later ordinary draft'));
+      assert.equal(thread.draft, 'restricted question');
+      assert.deepEqual(thread.selected, [path]);
+      assert.equal(thread.turns.at(-1)?.outcome?.state, 'stopped');
+      assert.equal(thread.turns.at(-1)?.outcome?.requests, 1);
+      assert.deepEqual(thread.turns.at(-1)?.outcome?.read, [{ path, how: 'full' }]);
+      assert.equal(thread.turns.at(-1)?.outcome?.steps[0]?.sent[0]?.path, path);
+      root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+      await new Promise(resolve => setImmediate(resolve));
+      const confirm = root.all().find(el => el.textContent === 'Confirm and send');
+      assert.ok(confirm);
+      assert.equal(sent.length, 1);
+      files.delete(path);
+      confirm.click();
+      await new Promise(resolve => setImmediate(resolve));
+      await assert.rejects(q.prepare({ thread: key, selected: thread.selected, goal: thread.draft }));
+      assert.equal(sent.length, 1);
+      assert.deepEqual(thread.selected, [path]);
+      await q.flush();
+    } finally { await stop(); }
+  });
+}
+
+test('a restart recovers the cumulative dispatch history without retaining note or tool text', async () => {
+  const { bot, host, files } = await setup();
+  const q = bot.questions;
+  const log = 'Support/Bot log/2026-12-12.md';
+  files.set(path, 'facts body-private');
+  files.set('Work/Other.md', '- [ ] task-private');
+  files.set('Work/Unopened.md', 'facts unseen');
+  files.set(log, '## What happened today\n- facts log-private\n## Personal only\nunseen');
+  await bot.confirm(await bot.review(), { ...bot.grants!, folders: ['Work', 'Projects'] });
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    if (req.messages.length === 5) {
+      started();
+      await new Promise(resolve => req.signal.addEventListener('abort', resolve, { once: true }));
+      throw Error();
+    }
+    const calls = req.messages.length === 1 ? [{ tool: 'search', query: 'facts' }, { tool: 'tasks' }]
+      : [{ tool: 'read', note: 'N2' }, { tool: 'read', note: 'N3' }];
+    return { json: { action: 'look', calls }, usage: { input: 1, output: 1 } };
+  };
+  const pending = q.send(await q.prepare(prompt));
+  await waiting;
+  await q.flush();
+  try {
+    assert.doesNotMatch(JSON.stringify(await q.load('main')), /short|private|unseen|facts/);
+    const next = createBot(host)!.questions;
+    const thread = await next.load('main');
+    await next.flush();
+    const outcome = thread.turns[0]!.outcome!;
+    assert.equal(outcome.state, 'stopped');
+    assert.equal(outcome.requests, 3);
+    assert.deepEqual(outcome.steps.map(s => [s.step, s.calls]), [[1, ['search', 'tasks']], [2, ['read', 'read']], [3, []]]);
+    assert.deepEqual(outcome.read, [
+      { path: 'Support/Bot memory.md', how: 'part' }, { path, how: 'full' },
+      { path: log, how: 'part', date: '2026-12-12' }, { path: 'Work/Other.md', how: 'tasks', lines: [1] }
+    ]);
+    assert.deepEqual(outcome.listed, [{ path: 'Work/Unopened.md', how: 'title' }]);
+    assert.doesNotMatch(JSON.stringify(thread), /short|private|unseen|facts/);
+    assert.deepEqual((await createBot(host)!.questions.load('main')).turns[0]!.outcome, outcome);
+  } finally { q.stop(); await pending; await q.flush(); }
+});
+
+test('removing Bot during a dispatched question leaves no checkpoint to restore after setup', async () => {
+  const { bot, stop, host } = await interrupt('main');
+  await bot.remove();
+  await stop();
+  const next = createBot(host)!;
+  assert.ok(await next.confirm(await next.review(), { connection: 'codex', folders: ['Projects'], memory: true, log: true }));
+  const thread = await next.questions.load('main');
+  assert.equal(thread.draft, '');
+  assert.deepEqual(thread.turns, []);
+});
+
+test('an interrupt checkpoint or a stop cannot replace a more recent draft, even when only a source changed', async () => {
+  for (const [text, selected] of [['later text', []], ['', ['Work/Other.md']], ['', []]] as const) {
+    const { bot, host, stop } = await interrupt('main');
+    bot.questions.draft('main', text, [...selected]);
+    await bot.questions.flush();
+    const afterRestart = await createBot(host)!.questions.load('main');
+    await stop();
+    for (const thread of [afterRestart, await bot.questions.load('main')]) {
+      assert.equal(thread.draft, text);
+      assert.deepEqual(thread.selected, selected);
+    }
+  }
+});
+
+test('a failed explicit question saves the retry text and sources together', async () => {
+  const { bot, host } = await setup();
+  host.request = async (_, _req, dispatch) => { await dispatch(); throw Error(); };
+  const q = bot.questions;
+  const result = await q.send(await q.prepare({ ...prompt, selected: [path] }));
+  assert.equal(result.outcome?.state, 'error');
+  await q.flush();
+  const next = createBot(host)!.questions;
+  const thread = await next.load('main');
+  assert.equal(thread.draft, prompt.goal);
+  assert.deepEqual(thread.selected, [path]);
+  assert.equal((await next.prepare({ ...prompt, selected: thread.selected })).kind, 'selected');
+});

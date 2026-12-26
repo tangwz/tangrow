@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { IDBFactory } from 'fake-indexeddb';
+import { createBot } from '../src/bot/entry';
+import type { BotHost } from '../src/bot/host';
+
+function fixture(vault = 'one', databases = new IDBFactory()) {
+  const local = new Map<string, unknown>();
+  const reads: string[] = [];
+  const effects: string[] = [];
+  const files = new Map([
+    ['Projects/Atlas.md', '- [ ] Atlas 📅 2026-12-25 #bot'],
+    ['Projects/Notes/Plan.md', 'Never read the body'],
+    ['Private/Private.md', 'Private'],
+    ['Archive/Old.md', 'Archive'],
+    ['Projects/Hidden.md', 'Hidden'],
+    ['Helper/Bot 记忆.md', '## 你定的\n- My rule\n## 关于你\n- A fact\n## 项目 · Atlas\n- A detail\n## 项目 · Other\n- Unrelated detail'],
+    ['Helper/Bot 日志/2026-12-20.md', '## 今天发生的事\n- Older'],
+    ['Helper/Bot 日志/2026-12-25.md', '## 今天发生的事\n' + Array.from({ length: 64 }, (_, i) => '- fact ' + i).join('\n') + '\n## 记下的\n- not an event'],
+    ['Helper/Bot 日志/2026-12-26.md', '## 今天发生的事\n- From today']
+  ]);
+  const connection = { id: 'custom', model: 'local', label: 'My service', recipient: 'first', isDefault: true };
+  const connections = [connection];
+  const tasks = [
+    { path: 'Projects/Atlas.md', line: 0, text: 'Atlas 📅 2026-12-25 #bot', done: false },
+    { path: 'Projects/Notes/Plan.md', line: 0, text: 'Plan ⏳ 2026-12-27', done: false },
+    { path: 'Projects/Hidden.md', line: 0, text: 'Hidden 📅 2026-12-26', done: false },
+    { path: 'Private/Private.md', line: 0, text: 'Private ⏳ 2026-12-26', done: false }
+  ];
+  const excluded = ['Private'];
+  const exclusions = { supportFolder: 'Helper', archiveFolder: 'Archive', aiExcludedFolders: excluded };
+  const fields = (path: string) => path.endsWith('/Hidden.md') ? { tangrow_ai: false } : {};
+  const host: BotHost = {
+    loadLocal: key => structuredClone(local.get(key)),
+    saveLocal: (key, value) => { effects.push('local'); if (value === null) local.delete(key); else local.set(key, structuredClone(value)); },
+    vaultId: () => vault,
+    databases: () => { effects.push('database'); return databases; },
+    connections: () => connections,
+    today: () => '2026-12-26',
+    index: () => ({
+      tasks, ready: true, laterTag: 'later',
+      notes: [...files.keys()].map(path => ({ path, modified: 1798156800000, fields: fields(path) })),
+      exclusions,
+      projects: [{ name: 'Atlas', path: 'Projects/Atlas.md', notePath: 'Projects/Atlas.md', status: 'open',
+        tasks: [tasks[0]!, tasks[2]!], notes: [{ path: 'Projects/Atlas.md' }] }],
+      original: task => files.get(task.path)?.startsWith('- [') ? files.get(task.path) : undefined
+    }),
+    note: path => files.has(path) ? { exclusions, fields: fields(path) } : null,
+    read: async path => { reads.push(path); return { body: files.get(path)!, fields: null }; }
+  };
+  return { bot: createBot(host)!, host, files, local, reads, effects, connections, tasks, excluded };
+}
+
+const choice = { connection: 'custom', folders: [], memory: false, log: true };
+
+test('only a user opening setup reads the current task index and cancellation has no side effects', async () => {
+  const { bot, host, effects, reads, tasks, files } = fixture();
+  const before = [...files];
+  assert.equal(bot.established, false);
+  const index = host.index;
+  host.index = () => ({ ...index(), ready: false });
+  assert.equal(bot.preview().loading, true);
+  host.index = index;
+  const today = bot.preview();
+  assert.deepEqual(today.tasks.map(t => [t.raw, t.due, t.overdue]), [['- [ ] Atlas 📅 2026-12-25 #bot', '2026-12-25', true]]);
+  assert.deepEqual(reads, []);
+  const review = await bot.review();
+  assert.deepEqual(review.tasks.map(t => t.title), ['Atlas', 'Plan']);
+  assert.deepEqual(review.projects.map(p => [p.name, p.open]), [['Atlas', 1]]);
+  assert.deepEqual(review.folders.map(f => [f.path, f.count]), [['Projects', 2], ['Projects/Notes', 1]]);
+  assert.match(review.memory.join(' '), /My rule.*A fact.*A detail/);
+  assert.doesNotMatch(review.memory.join(' '), /Unrelated detail/);
+  assert.equal(review.log.length, 60);
+  assert.equal(review.log.at(-1), '- fact 63');
+  assert.deepEqual(reads.sort(), ['Helper/Bot 日志/2026-12-25.md', 'Helper/Bot 记忆.md'].sort());
+  bot.cancel();
+  assert.equal(await bot.confirm(review, choice), false);
+  tasks.length = 0;
+  assert.deepEqual(bot.preview(), { loading: false, tasks: [] });
+  assert.deepEqual(effects, []);
+  assert.deepEqual([...files], before);
+});
+
+test('missing or unsupported connections, stale recipients and widened folders cannot be confirmed', async () => {
+  const { bot, connections, local } = fixture();
+  const saved = connections.pop()!;
+  const none = await bot.review();
+  assert.deepEqual(none.connections, []);
+  assert.equal(await bot.confirm(none, choice), false);
+  connections.push({ ...saved, id: 'doubao-cli' }, { ...saved, isDefault: false });
+  const review = await bot.review();
+  assert.deepEqual(review.connections.map(c => c.id), ['custom']);
+  assert.equal(review.connections.some(c => c.isDefault), false);
+  connections[1]!.recipient = 'changed';
+  assert.equal(await bot.confirm(review, choice), false);
+  assert.equal(await bot.confirm(await bot.review(), { ...choice, folders: ['Private'] }), false);
+  assert.equal(local.size, 0);
+});
+
+test('zero folders and independent grants persist only in this vault, without caching titles or bodies', async () => {
+  const { bot, host, local, effects, connections } = fixture();
+  assert.equal(await bot.confirm(await bot.review(), choice), true);
+  assert.equal(bot.established, true);
+  assert.deepEqual(effects, ['local']);
+  assert.doesNotMatch(JSON.stringify([...local]), /Atlas|My rule|fact 63/);
+  bot.stop();
+  const restart = createBot(host)!;
+  assert.deepEqual(restart.grants, choice);
+  assert.equal(fixture('two').bot.established, false);
+  const update = { ...choice, folders: ['Projects'], memory: true, log: false };
+  assert.equal(await restart.confirm(await restart.review(), update), true);
+  assert.deepEqual(createBot(host)!.grants, update);
+  connections[0]!.recipient = 'different';
+  assert.equal(restart.authorized(), false);
+  assert.equal(createBot(host)!.authorized(), false);
+});
+
+test('other exclusions still win over Bot-specific exceptions and cancel wins during a slow confirmation', async () => {
+  const { host, bot, excluded, local, reads } = fixture();
+  excluded.push('Helper/Bot 日志');
+  host.read = async path => { reads.push(path); return { body: '## 你定的\n- Private', fields: { tangrow_ai: false } }; };
+  const review = await bot.review();
+  assert.deepEqual(review.memory, []);
+  assert.deepEqual(review.log, []);
+  assert.equal(review.memoryPath, undefined);
+  assert.equal(review.logPath, undefined);
+  assert.deepEqual(reads, ['Helper/Bot 记忆.md']);
+  const pending = bot.confirm(review, choice);
+  bot.cancel();
+  assert.equal(await pending, false);
+  assert.equal(local.size, 0);
+});
+
+test('remove clears only this vault’s Bot state, keeps ordinary chats and notes and requires fresh setup', async () => {
+  const databases = new IDBFactory();
+  for (const name of ['tangrow:bot:v1:one', 'tangrow:bot:v1:two', 'tangrow:chat:v1:one']) {
+    await new Promise<void>((resolve, reject) => {
+      const open = databases.open(name);
+      open.onsuccess = () => { open.result.close(); resolve(); };
+      open.onerror = () => reject(open.error);
+    });
+  }
+  const { bot, host, files, local } = fixture('one', databases);
+  const original = [...files];
+  const review = await bot.review();
+  assert.equal(await bot.confirm(review, choice), true);
+  await bot.remove();
+  assert.equal(local.size, 0);
+  assert.deepEqual((await databases.databases()).map(db => db.name).sort(), ['tangrow:bot:v1:two', 'tangrow:chat:v1:one']);
+  assert.deepEqual([...files], original);
+  assert.equal(createBot(host)!.established, false);
+  assert.equal(await bot.confirm(review, choice), false);
+  files.set('Helper/Bot 记忆.md', '## 你定的\n- Fresh');
+  const next = await bot.review();
+  assert.match(next.memory.join(' '), /Fresh/);
+  assert.equal(await bot.confirm(next, { ...choice, memory: true, log: false }), true);
+});
+
+test('manual scope never grants implicit sources and disabling memory also excludes its copies from logs and history', async () => {
+  const { bot, files } = fixture();
+  files.set('Helper/Bot 日志/2026-12-25.md', '## 今天发生的事\n- 08:10 Filed a draft\n- 09:12 「你定的」里加了一行：Old rule\n## 记下的\n- 顶掉 · 关于你：New rule。原来是：Old rule');
+  const review = await bot.review();
+  assert.deepEqual(review.log, ['- 08:10 Filed a draft']);
+  assert.equal(await bot.confirm(review, { ...choice, folders: ['Projects'] }), true);
+  assert.equal(await bot.permits(log), true);
+  assert.equal(await bot.permits(memory), false);
+  assert.equal(await bot.permits({ ...log, fromMemory: true, memoryPath: memory.path }), false);
+  assert.equal(await bot.permits(log, ['Projects/Atlas.md']), false);
+  assert.equal(await bot.permits({ kind: 'note', path: 'Projects/Notes/Plan.md' }, ['Projects/Atlas.md']), false);
+  assert.equal(await bot.permits({ kind: 'note', path: 'Projects/Atlas.md' }, ['Projects/Atlas.md']), true);
+  assert.equal(await bot.permits({ kind: 'note', path: 'Projects/Hidden.md' }), false);
+  assert.equal(await bot.permits({ kind: 'note', path: 'Helper/Bot 记忆.md' }, ['Helper/Bot 记忆.md']), false);
+  assert.equal(await bot.confirm(await bot.review(), { ...choice, memory: true }), true);
+  assert.equal(await bot.permits(memory, ['Projects/Atlas.md']), false);
+  assert.equal(await bot.permits(memory), true);
+  assert.equal(await bot.permits({ kind: 'note', path: 'Projects/Atlas.md' }), false);
+});
+
+test('a corrupt grant or unavailable storage fails closed without affecting the panel', async () => {
+  const { bot, local, host } = fixture();
+  const review = await bot.review();
+  host.saveLocal = () => { throw new Error('storage unavailable'); };
+  await assert.rejects(bot.confirm(review, choice));
+  assert.equal(bot.established, false);
+  local.set('tangrow-bot-v1', { ...choice, version: 1, folders: ['..'], recipient: 'first', model: 'local' });
+  assert.equal(createBot(host)!.established, false);
+  host.loadLocal = () => { throw new Error('storage unavailable'); };
+  assert.equal(createBot(host)!.established, false);
+});
+
+const memory = { kind: 'memory', path: 'Helper/Bot 记忆.md' } as const;
+const log = { kind: 'log', path: 'Helper/Bot 日志/2026-12-25.md' } as const;
+
+test('previously previewed memory and log sources lose access on exclusion, opt-out or disappearance', async () => {
+  const { host, bot, excluded, files } = fixture();
+  const optOut = new Set<string>();
+  const index = host.index;
+  host.index = () => {
+    const current = index();
+    return { ...current, notes: current.notes.map(n => optOut.has(n.path) ? { ...n, fields: { tangrow_ai: 'false' } } : n) };
+  };
+  const derived = { ...log, fromMemory: true, memoryPath: memory.path };
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: true }));
+  const check = async (access: boolean[]) => {
+    for (const active of [bot, createBot(host)!]) {
+      assert.deepEqual(await Promise.all([memory, log, derived].map(source => active.permits(source))), access);
+    }
+  };
+  await check([true, true, true]);
+  excluded.push('Helper');
+  const hidden = await bot.review();
+  assert.deepEqual([hidden.memory, hidden.log], [[], []]);
+  await check([false, false, false]);
+  excluded.pop();
+  optOut.add(memory.path);
+  await check([false, true, false]);
+  optOut.clear();
+  optOut.add(log.path);
+  await check([true, false, false]);
+  optOut.clear();
+  await check([true, true, true]);
+  assert.equal(await bot.permits({ ...memory, path: 'Helper/Other.md' }), false);
+  assert.equal(await bot.permits({ ...log, path: 'Helper/Bot 日志/2026-12-26.md' }), false);
+  files.delete(memory.path);
+  files.delete(log.path);
+  await check([false, false, false]);
+});
+
+test('confirmation persists only the exact grants at the time of the click', async () => {
+  const { bot, host } = fixture();
+  const offered = { ...choice, folders: [] as string[] };
+  const result = bot.confirm(await bot.review(), offered);
+  offered.memory = true;
+  offered.log = false;
+  offered.folders.push('NotOffered');
+  assert.equal(await result, true);
+  assert.deepEqual(bot.grants, choice);
+  bot.stop();
+  assert.deepEqual(createBot(host)!.grants, choice);
+});
+
+test('a blocked removal revokes access through restart until the existing connection closes', async () => {
+  const databases = new IDBFactory();
+  const { bot, host, local } = fixture('one', databases);
+  assert.ok(await bot.confirm(await bot.review(), choice));
+  const open = databases.open('tangrow:bot:v1:one');
+  const db = await new Promise<IDBDatabase>(resolve => { open.onsuccess = () => resolve(open.result); });
+  const blocked = Promise.withResolvers<void>();
+  const remove = databases.deleteDatabase.bind(databases);
+  databases.deleteDatabase = name => {
+    const request = remove(name);
+    request.addEventListener('blocked', () => blocked.resolve());
+    return request;
+  };
+  let outcome = 'pending';
+  let notified = false;
+  const removal = bot.remove(() => { notified = true; }).then(() => { outcome = 'done'; }, () => { outcome = 'failed'; });
+  try {
+    await blocked.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(outcome, 'pending');
+    assert.equal(bot.removal, 'blocked');
+    assert.ok(notified);
+    for (const instance of [bot, createBot(host)!]) {
+      assert.equal(instance.authorized(), false);
+      assert.equal(await instance.permits(log), false);
+      assert.equal(instance.grants, null);
+      assert.equal(await instance.confirm(await instance.review(), choice), false);
+    }
+  } finally {
+    db.close();
+    await removal;
+  }
+  assert.equal(outcome, 'done');
+  assert.equal(bot.removal, null);
+  assert.equal(local.size, 0);
+  assert.deepEqual(await databases.databases(), []);
+  assert.equal(createBot(host)!.established, false);
+});
+
+test('a failed removal stays revoked and can be retried on restart', async () => {
+  const { bot, host, local } = fixture();
+  assert.ok(await bot.confirm(await bot.review(), choice));
+  const factory = host.databases;
+  host.databases = () => { throw new Error('unavailable'); };
+  await assert.rejects(bot.remove(), /unavailable/);
+  assert.equal(bot.authorized(), false);
+  const retry = createBot(host)!;
+  assert.equal(retry.authorized(), false);
+  assert.equal(retry.removal, 'retry');
+  assert.equal(await retry.confirm(await retry.review(), choice), false);
+  host.databases = factory;
+  await retry.remove();
+  assert.equal(local.size, 0);
+  assert.equal(createBot(host)!.removal, null);
+});
+
+test('live exclusions, missing files and failed reads block both sources and their dependencies', async () => {
+  const { bot, host, reads } = fixture();
+  const derived = { ...log, fromMemory: true, memoryPath: memory.path };
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: true }));
+  const original = host.read;
+  let blocked: string = memory.path;
+  host.read = async path => path === blocked || blocked === '*'
+    ? { fields: { tangrow_ai: false }, body: '## About you\n- Private' } : original(path);
+  assert.equal(await bot.permits(memory), false);
+  assert.equal(await bot.permits(log), true);
+  assert.equal(await bot.permits(derived), false);
+  blocked = log.path;
+  assert.equal(await bot.permits(memory), true);
+  assert.equal(await bot.permits(log), false);
+  assert.equal(await bot.permits(derived), false);
+  blocked = '*';
+  const preview = await bot.review();
+  assert.deepEqual([preview.memory, preview.log], [[], []]);
+  for (const source of [memory, log, derived]) assert.equal(await createBot(host)!.permits(source), false);
+  host.read = async () => null;
+  assert.equal(await bot.permits(derived), false);
+  host.read = async () => { throw new Error('read failed'); };
+  for (const source of [memory, log, derived]) assert.equal(await bot.permits(source), false);
+  host.read = original;
+  reads.length = 0;
+  assert.equal(await bot.permits(derived), true);
+  assert.deepEqual(reads.sort(), [memory.path, log.path].sort());
+});
+
+test('scope and both grants are checked before reading, and ordinary notes use only a direct lookup', async () => {
+  const { bot, host, reads } = fixture();
+  assert.ok(await bot.confirm(await bot.review(), choice));
+  reads.length = 0;
+  assert.equal(await bot.permits(memory), false);
+  assert.equal(await bot.permits({ ...log, fromMemory: true, memoryPath: memory.path }), false);
+  assert.equal(await bot.permits(log, ['Projects/Atlas.md']), false);
+  assert.equal(await bot.permits({ ...log, path: 'Helper/Other.md' }), false);
+  assert.deepEqual(reads, []);
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: true }));
+  reads.length = 0;
+  assert.equal(await bot.permits({ ...log, fromMemory: true }), false);
+  assert.equal(await bot.permits({ ...log, fromMemory: true, memoryPath: 'Helper/Other.md' }), false);
+  assert.equal(await bot.permits(memory, ['Projects/Atlas.md']), false);
+  assert.deepEqual(reads, []);
+  assert.equal(await bot.permits(log), true);
+  assert.deepEqual(reads, [log.path]);
+  reads.length = 0;
+  const path = 'Projects/Atlas.md';
+  let scans = 0;
+  const index = host.index;
+  host.index = () => { scans++; return index(); };
+  assert.equal(await bot.permits({ kind: 'note', path }), false);
+  assert.deepEqual(reads, []);
+  assert.equal(await bot.permits({ kind: 'note', path }, [path]), true);
+  assert.equal(scans, 0);
+  host.read = async () => ({ fields: { tangrow_ai: false }, body: '' });
+  assert.equal(await bot.permits({ kind: 'note', path }, [path]), false);
+});
+
+test('a read already in flight cannot outlive consent, its recipient or current exclusions', async () => {
+  for (const change of ['remove', 'stop', 'reconfirm', 'recipient', 'exclude']) {
+    const { bot, host, connections, excluded } = fixture();
+    assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: true }));
+    const read = host.read;
+    const barrier = Promise.withResolvers<void>();
+    host.read = async path => { await barrier.promise; return read(path); };
+    const pending = bot.permits(memory);
+    host.read = read;
+    if (change === 'remove') await bot.remove();
+    if (change === 'stop') bot.stop();
+    if (change === 'reconfirm') assert.ok(await bot.confirm(await bot.review(), choice));
+    if (change === 'recipient') connections[0]!.recipient = 'changed';
+    if (change === 'exclude') excluded.push('Helper');
+    barrier.resolve();
+    assert.equal(await pending, false, change);
+  }
+});

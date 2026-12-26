@@ -83,6 +83,14 @@ export function activityTime(at: number, now: number, t: (source: string, values
   return then.toLocaleDateString(language, then.getFullYear() === today.getFullYear() ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+export interface ConversationActions {
+  sessions(parent: HTMLElement): void;
+  warning(): string;
+  lookup?(parent: HTMLElement, open: () => {
+    id: string; title: string; selected: string[]; draft: string; anchor?: string; sent(question: string): void;
+  }): void;
+}
+
 /**
  * The AI panel (docs/AI-WORKSPACE.md 3): one area, the conversation. Questions and organizing runs started here are
  * blocks of the open conversation, kept with it; every organizing task is in the composer's `/` menu, and an empty
@@ -110,7 +118,7 @@ export class AiPanel {
   private list: { open: boolean; query: string; note: string | null } = { open: false, query: '', note: null };
   private renaming = false;
   private renameInput?: HTMLInputElement;
-  private confirmingClear = false;
+  private confirmingClear?: { titles: Map<string, string>; changed: boolean; busy: boolean };
   private unsubscribe?: () => void;
   /** Evidence lists the user opened, per conversation, so they stay open when the feed is drawn again. */
   private readonly openEvidence = new Map<string, Set<string>>();
@@ -141,7 +149,8 @@ export class AiPanel {
   private readonly elapsed = new Map<string, HTMLElement>();
   private keys: KeymapEventHandler[] = [];
 
-  constructor(private readonly host: SidebarHost, private readonly view: ItemView) {
+  constructor(private readonly host: SidebarHost, private readonly view: ItemView,
+    private readonly extras?: ConversationActions) {
     this.ui = new SidebarUI(() => this.host.settings.language);
   }
 
@@ -210,6 +219,9 @@ export class AiPanel {
    * they show generating again (with Stop) when the panel comes back.
    */
   destroy(): void {
+    this.closeMenu();
+    this.composer = undefined;
+    this.reviewFocus = null;
     for (const key of this.keys) this.view.scope?.unregister(key);
     this.keys = [];
     this.stopTicker();
@@ -220,7 +232,7 @@ export class AiPanel {
     if (this.root) this.sessions.view(this, null);
     this.renaming = false;
     this.renameInput = undefined;
-    this.confirmingClear = false;
+    this.confirmingClear = undefined;
     this.root?.remove();
     this.root = undefined;
     this.top = undefined;
@@ -256,9 +268,8 @@ export class AiPanel {
     more.addEventListener('click', (event) => this.openActions(event as MouseEvent));
   }
 
-  /** Nothing to start over from: no turns, no sources, no runs. */
   private blank(session: ChatSession): boolean {
-    return !session.turns.length && !session.sources.length && !session.runs.length;
+    return !session.stored && !session.turns.length && !session.sources.length && !session.runs.length;
   }
 
   private renderRename(bar: HTMLElement, session: ChatSession): void {
@@ -291,7 +302,7 @@ export class AiPanel {
     const menu = new Menu();
     menu.addItem((item) => item.setTitle(this.t('Run records')).setIcon('history').onClick(() => { void this.host.openEngineReview(); }));
     if (session.stored) menu.addItem((item) => item.setTitle(this.t('Delete this conversation')).setIcon('trash-2').onClick(() => { void this.deleteSession(session); }));
-    if (this.sessions.list().length) menu.addItem((item) => item.setTitle(this.t('Clear all conversations')).setIcon('trash').onClick(() => { this.confirmingClear = true; this.renderFeed(); }));
+    if (this.sessions.list().length && !this.confirmingClear?.busy) menu.addItem((item) => item.setTitle(this.t('Clear all conversations')).setIcon('trash').onClick(() => this.confirmClear()));
     menu.showAtMouseEvent(event);
   }
 
@@ -307,9 +318,12 @@ export class AiPanel {
     new Notice(this.t('Conversation deleted.'));
   }
 
+  showConversations(): void { this.toggleList(true); }
+
   private renderSessionList(root: HTMLElement): void {
     const box = root.createDiv({ cls: 'tangrow-ai-sessions' });
     box.hidden = !this.list.open;
+    this.extras?.sessions(box);
     const heading = box.createDiv({ cls: 'tangrow-ai-sessions-heading' });
     const search = box.createEl('input', { cls: 'tangrow-ai-sessions-search', attr: { type: 'search', 'aria-label': this.t('Search conversations'), placeholder: this.t('Search titles, questions and notes') } });
     search.value = this.list.query;
@@ -325,6 +339,7 @@ export class AiPanel {
 
   /** Opens or closes the list; `note` narrows it to the conversations about that note. */
   private toggleList(open = !this.list.open, note: string | null = null): void {
+    if (open) void this.sessions.refreshHistory();
     this.list = { open, query: open ? this.list.query : '', note: open ? note : null };
     const list = this.sessionList;
     if (list) {
@@ -340,7 +355,7 @@ export class AiPanel {
    * One row per conversation: title, anchor icon and name with "+N" other notes, last activity, and at most one mark
    * (generating, or new answer). Related to the open note first, then newest first; no numbers.
    */
-  private renderSessionRows(): void {
+  private renderSessionRows(questions?: ReadonlyMap<string, string>): void {
     const list = this.sessionList;
     if (!list) return;
     list.box.hidden = !this.list.open;
@@ -357,7 +372,13 @@ export class AiPanel {
     const taskOnly = [...this.mine].map((id) => this.sessions.get(id))
       .filter((session): session is ChatSession => !!session && !session.stored && (!this.blank(session) || !!this.drafts.get(session.id)?.trim()));
     const stored = [...this.sessions.list(), ...taskOnly].filter((session) => !narrowed || session.involves(narrowed));
-    const shown = orderSessions(stored, note).filter((session) => matchesSearch(session, this.list.query));
+    const query = this.list.query;
+    if (!questions && query.trim()) {
+      void this.sessions.searchQuestions()?.then(result => {
+        if (this.sessionList === list && this.list.open && this.list.query === query) this.renderSessionRows(result);
+      });
+    }
+    const shown = orderSessions(stored, note).filter((session) => matchesSearch(session, query, questions?.get(session.id)));
     if (!shown.length) {
       list.rows.createDiv({ cls: 'tangrow-muted tangrow-ai-sessions-empty', text: this.t(stored.length ? 'No conversations match.' : 'No conversations yet.') });
       return;
@@ -393,7 +414,7 @@ export class AiPanel {
     const previous = this.sessionId === null ? undefined : this.sessions.get(this.sessionId);
     this.list = { open: false, query: '', note: null };
     this.renaming = false;
-    this.confirmingClear = false;
+    this.confirmingClear = undefined;
     if (previous !== session) {
       // Leaving with the task menu open and no task chosen: the conversation keeps the text it had before "/".
       const before = this.slashFrom;
@@ -406,9 +427,7 @@ export class AiPanel {
       if (this.root) this.sessions.view(this, session);
     }
     if (this.composer) this.composer.input.value = this.draft;
-    this.slashFrom = null;
-    this.menu = null;
-    this.renderMenu();
+    this.resetMenu();
     this.refresh();
     this.syncComposer();
     this.revealLatest();
@@ -439,7 +458,7 @@ export class AiPanel {
     this.elapsed.clear();
     this.turnElapsed.clear();
     this.renderStorageProblem(feed);
-    if (this.confirmingClear) this.renderClearConfirmation(feed);
+    if (this.confirmingClear && !this.confirmingClear.busy) this.renderClearConfirmation(feed);
     const entries = this.entries();
     // Earlier answers and results stay readable and copyable without a connection.
     if (!this.host.aiReady() && !this.chatReady()) this.renderConnect(feed);
@@ -469,21 +488,48 @@ export class AiPanel {
       : 'This conversation could not be saved on this device. It is kept until Obsidian closes.') });
   }
 
+  private confirmClear(changed = false): void {
+    const titles = new Map(orderSessions(this.sessions.list(), null).map(session => [session.id, this.sessionTitle(session)]));
+    this.confirmingClear = titles.size ? { titles, changed, busy: false } : undefined;
+    this.renderFeed();
+    if (this.feed) this.feed.scrollTop = 0;
+  }
+
   /** "Clear all conversations" asks once more, saying how many go and that notes and proposals stay. */
   private renderClearConfirmation(feed: HTMLElement): void {
-    const count = this.sessions.list().length;
+    const confirmation = this.confirmingClear!;
+    const count = confirmation.titles.size;
     const box = feed.createDiv({ cls: 'tangrow-ai-confirm', attr: { role: 'alertdialog', 'aria-label': this.t('Clear all conversations') } });
+    if (confirmation.changed) box.createEl('p', { text: this.t('The conversation list changed. Review the updated list before deleting.') });
     box.createEl('p', { text: this.t('Delete all {count} conversations on this device? This cannot be undone. Notes, proposals and change records are not affected.', { count }) });
+    const list = box.createEl('ul', { cls: 'tangrow-ai-clear-list' });
+    for (const title of confirmation.titles.values()) list.createEl('li', { text: title });
     const actions = box.createDiv({ cls: 'tangrow-ai-proposal-actions' });
     this.ui.button(actions, 'Delete all', async () => {
-      this.confirmingClear = false;
-      const removed = this.sessions.list().map((session) => session.id);
-      await this.sessions.clear();
+      if (this.confirmingClear !== confirmation || confirmation.busy) return;
+      confirmation.busy = true;
+      this.renderFeed();
+      const removed = new Set(confirmation.titles.keys());
       // Conversations not yet stored stay, with their unsent text.
-      for (const id of removed) { this.drafts.delete(id); this.openEvidence.delete(id); this.pickedBy.delete(id); this.dismissedBy.delete(id); this.heldBy.delete(id); }
-      new Notice(this.t('All conversations deleted.'));
+      try {
+        if (await this.sessions.clear(removed) === 'changed') {
+          if (this.confirmingClear === confirmation) this.confirmClear(true);
+          return;
+        }
+      } finally {
+        if (this.confirmingClear === confirmation) this.confirmingClear = undefined;
+        for (const id of removed) {
+          if (this.sessions.get(id)) continue;
+          this.drafts.delete(id); this.openEvidence.delete(id); this.pickedBy.delete(id); this.dismissedBy.delete(id); this.heldBy.delete(id);
+        }
+      }
+      new Notice(this.t(this.sessions.list().length ? 'The selected conversations were deleted.' : 'All conversations deleted.'));
     }, { level: 'primary', icon: 'trash', cls: 'mod-warning' });
-    this.ui.button(actions, 'Cancel', () => { this.confirmingClear = false; this.renderFeed(); }, { level: 'text' });
+    this.ui.button(actions, 'Cancel', () => {
+      if (this.confirmingClear !== confirmation || confirmation.busy) return;
+      this.confirmingClear = undefined;
+      this.renderFeed();
+    }, { level: 'text' });
   }
 
   private renderConnect(feed: HTMLElement): void {
@@ -874,6 +920,7 @@ export class AiPanel {
     const notes = box.createDiv({ cls: 'tangrow-ai-note-sessions' });
     const chips = box.createDiv({ cls: 'tangrow-ai-chips' });
     const scope = box.createDiv({ cls: 'tangrow-ai-scope tangrow-muted', attr: { role: 'status' } });
+    if (this.extras) box.createDiv({ cls: 'tangrow-muted', text: this.extras.warning() });
     const input = box.createEl('textarea', {
       cls: 'tangrow-ai-input',
       attr: { rows: '2', 'aria-label': this.t('Message to AI'), placeholder: this.t('Ask anything · / tasks · @ add notes') }
@@ -1071,6 +1118,7 @@ export class AiPanel {
     const rest = input.value.replace(/^\s*\/\S*\s*/u, '');
     input.value = `/${name} ${rest}`;
     this.draft = input.value;
+    this.resetMenu();
     if (this.composer) this.composer.error.textContent = '';
     this.syncComposer();
     input.focus();
@@ -1086,8 +1134,7 @@ export class AiPanel {
   private pickTarget(task: string, kind: 'inbox' | 'note' | 'card' | 'project', picked: { path: string; name: string }): void {
     this.picked = { task, target: { path: picked.path, name: picked.name, anchor: { path: picked.path, kind: kind === 'card' ? 'card' : 'note' } } };
     // The task is chosen once its object is: Enter now runs it instead of choosing the command again.
-    this.menu = null;
-    this.renderMenu();
+    this.resetMenu();
     if (this.composer) this.composer.error.textContent = '';
     this.syncComposer();
     this.composer?.input.focus();
@@ -1122,6 +1169,22 @@ export class AiPanel {
       const label = note.focus ? this.t('{name} · selection', { name: note.name }) : note.name;
       this.ui.userButton(chips, this.t('Add {name}', { name: label }), () => { conversation.addSource(suggestion); this.sessions.changed(conversation); },
         { level: 'text', icon: 'plus', cls: 'tangrow-ai-chip-suggestion', title: note.path });
+    }
+    if (!conversation.sources.some(source => source.focus !== undefined || source.excerpt)) {
+      this.extras?.lookup?.(chips, () => {
+        const draft = this.draft;
+        const title = this.sessionTitle(conversation);
+        return {
+          id: conversation.id, get title() { return conversation.title ?? title; }, draft,
+          selected: conversation.sources.map(source => source.path), anchor: conversation.anchor?.path,
+          sent: question => {
+            if (this.sessions.get(conversation.id) !== conversation) return;
+            if (draft.trim() !== question || this.drafts.get(conversation.id) !== draft) return;
+            this.drafts.delete(conversation.id);
+            if (this.sessionId === conversation.id && this.composer?.input.value === draft) this.composer.input.value = '';
+          }
+        };
+      });
     }
     this.ui.button(chips, 'Add source', () => this.openSourceMenu(), { level: 'text', icon: 'at-sign', cls: 'tangrow-ai-add-source' });
     // Earlier questions, answers and run results go out with every turn, also once the last source is removed: they
@@ -1283,7 +1346,6 @@ export class AiPanel {
       this.draft = input.value;
       this.picked = null;
       this.dismissed = null;
-      this.slashFrom = null;
       composer.error.textContent = '';
       this.syncComposer();
     } else {
@@ -1298,7 +1360,11 @@ export class AiPanel {
       if (menu.kind === 'target') {
         const state = this.commandState();
         const kind = state?.kind === 'command' ? commandAction(state.command.task)?.target : undefined;
-        if (state?.kind === 'command' && kind && kind !== 'none') this.pickTarget(state.command.task, kind, picked);
+        if (state?.kind === 'command' && kind && kind !== 'none') {
+          this.pickTarget(state.command.task, kind, picked);
+          this.renderTop();
+          return;
+        }
       } else {
         this.session.addSource({ path: picked.path, name: picked.name });
         this.sessions.changed(this.session);
@@ -1306,8 +1372,7 @@ export class AiPanel {
       this.syncComposer();
       this.renderTop();
     }
-    this.menu = null;
-    this.renderMenu();
+    this.resetMenu();
     input.focus();
   }
 
@@ -1320,12 +1385,18 @@ export class AiPanel {
       this.draft = input.value;
       this.syncComposer();
     }
+    this.resetMenu();
+  }
+
+  private resetMenu(): void {
     this.slashFrom = null;
     this.menu = null;
     this.renderMenu();
   }
 
   private onInputKey(event: KeyboardEvent): void {
+    const input = this.composer?.input;
+    if (!input || event.currentTarget !== input) return;
     // Keys that finish an IME composition belong to the input method, not to the composer.
     if (event.isComposing || event.keyCode === 229) return;
     const menu = this.menu;
@@ -1339,7 +1410,6 @@ export class AiPanel {
       }
       if (menu.items.length && (event.key === 'Enter' || event.key === 'Tab')) { event.preventDefault(); this.choose(menu.index); return; }
     }
-    const input = this.composer!.input;
     if (event.key === 'ArrowUp' && !input.value && this.history.length) {
       event.preventDefault();
       input.value = this.history[this.history.length - 1]!;
@@ -1696,7 +1766,7 @@ export class AiPanel {
     more.empty();
     const details = more.createEl('details', { cls: 'tangrow-ai-more-details' });
     if (wasOpen || this.host.agentRun()) details.setAttribute('open', '');
-    details.createEl('summary', { text: this.t('More · Claudian') });
+    details.createEl('summary', { text: this.t(this.extras ? 'More' : 'More · Claudian') });
     this.renderWorkflows(details);
   }
 

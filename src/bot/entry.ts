@@ -1,0 +1,93 @@
+import { Questions } from './questions';
+import { registerTab } from './view';
+import type { BotHost } from './host';
+import { connections, permitted, preview, review, type Review, type Source } from './setup';
+import { clear, load, save, type Grants } from './store';
+
+export function createBot(input: BotHost | null) {
+  if (!input) return null;
+  const bot = controller(input);
+  return Object.assign(bot, { tab: input.ui ? registerTab(input.ui, bot) : null });
+}
+
+function controller(host: BotHost) {
+  const initial = load(host);
+  let saved = initial === 'removing' ? null : initial;
+  let generation = 0;
+  let pending: { seen: Review; snapshot: string } | null = null;
+  let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
+  let stopped = false;
+
+  const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
+    if (!saved || stopped || removal) throw new Error('Access changed');
+    saved = save(host, connection, { ...saved, folders }, change);
+    cancel();
+    return saved;
+  });
+
+  function cancel() {
+    generation++;
+    pending = null;
+  }
+
+  function authorized() {
+    return !stopped && !removal && !!saved && connections(host).some(c =>
+      c.id === saved?.connection && c.recipient === saved.recipient && c.model === saved.model);
+  }
+
+  return {
+    questions,
+    get established() { return saved !== null; },
+    get removal() { return removal; },
+    get grants(): Grants | null {
+      if (!saved) return null;
+      const { connection, folders, memory, log } = saved;
+      return { connection, folders: [...folders], memory, log };
+    },
+    authorized,
+    async permits(source: Source, selected?: readonly string[]) {
+      const grants = saved;
+      if (!grants || !authorized()) return false;
+      return await permitted(host, grants, source, selected) && saved === grants && authorized();
+    },
+    preview: () => preview(host),
+    async review() {
+      cancel();
+      const ticket = generation;
+      const result = await review(host);
+      if (generation === ticket && !stopped && !removal) pending = { seen: result, snapshot: JSON.stringify(result) };
+      return result;
+    },
+    cancel,
+    async confirm(seen: Review, choice: Grants) {
+      if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
+      const grants = { ...choice, folders: [...choice.folders] };
+      const selected = seen.connections.find(c => c.id === grants.connection);
+      if (!selected || grants.folders.some(folder => !seen.folders.some(f => f.path === folder))) return false;
+      const connection = { ...selected };
+      const current = await review(host);
+      if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
+      saved = save(host, connection, grants);
+      questions.reset();
+      cancel();
+      return true;
+    },
+    async remove(onBlocked?: () => void) {
+      if (stopped || (!saved && removal !== 'retry')) return;
+      cancel();
+      saved = null;
+      removal = 'pending';
+      questions.reset(true);
+      try {
+        await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
+        removal = null;
+      } catch (error) {
+        removal = 'retry';
+        throw error;
+      }
+    },
+    stop() { questions.stop(); stopped = true; cancel(); saved = null; }
+  };
+}
+
+export type Bot = ReturnType<typeof controller>;
