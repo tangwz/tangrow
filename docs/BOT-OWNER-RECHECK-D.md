@@ -1,6 +1,6 @@
 # D 线复验 · #196
 
-[原始验收](BOT-OWNER-ACCEPTANCE-D.md)保留 #194 最初的两项失败。本轮将此处的 scripts/bot-soak-native.mjs 复制到 [#196](https://github.com/tangwz/tangrow/pull/196) 的独立检出，运行常规所有者包。只取 #196 的产品改动，不需要合入 #194。
+[原始验收](BOT-OWNER-ACCEPTANCE-D.md)保留 #194 最初的两项失败。本轮将此处的 scripts/bot-owner-recheck.mjs 复制到 [#196](https://github.com/tangwz/tangrow/pull/196) 的独立检出，运行常规所有者包。只取 #196 的产品改动，不需要合入 #194。
 
 - 受测源 `4a7f7aa800d8f723d413c45f8e14ffe7fdaa40ba`，基于 #189 `bfdee7140df94c831b8afa637eded7fec836852f`。与随后 #189 的 `027bc6e` 试合并无冲突，未执行合并。B 需要在最终组合上另跑。
 - 双构建通过，npm test 2089 项通过。UTC、洛杉矶、上海分别 171、8、8。[CI](https://github.com/tangwz/tangrow/actions/runs/51938812086) 和 [GitHub Codex 复审](https://github.com/tangwz/tangrow/pull/196#issuecomment-8091495150)通过。本地 autoreview 只读沙箱预检未通过。
@@ -44,10 +44,10 @@ npm run build:owner
 node scripts/bot-soak.mjs
 for mode in none brief tag follow pile prepare reopen day reject apply failure peer badges journal edit append plan due complete snooze clearPlan clearDue later project relay finish split breakdown batch
 do
-  xvfb-run -a node scripts/bot-soak-native.mjs "$mode"
+  xvfb-run -a node scripts/bot-owner-recheck.mjs "$mode"
 done
 for mode in plan due complete clearPlan clearDue later project relay finish split breakdown batch
 do
-  xvfb-run -a node scripts/bot-soak-native.mjs "$mode" conflict
+  xvfb-run -a node scripts/bot-owner-recheck.mjs "$mode" conflict
 done
 ~~~

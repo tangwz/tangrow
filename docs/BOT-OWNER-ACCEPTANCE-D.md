@@ -62,7 +62,7 @@ node scripts/bot-soak.mjs
 export OBSIDIAN_BIN=/absolute/path/to/obsidian
 for mode in none brief tag follow pile prepare reopen day reject apply failure peer badges journal
 do
-  xvfb-run -a node scripts/bot-soak-native.mjs "$mode" || echo "FAILED $mode"
+  xvfb-run -a node scripts/bot-owner-recheck.mjs "$mode" || echo "FAILED $mode"
 done
 ~~~
 
