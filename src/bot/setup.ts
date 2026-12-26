@@ -7,7 +7,7 @@ import { markdownBlocks } from './markdown';
 import { validFolder, type Grants } from './store';
 
 const day = (date: Date | null) => date?.toISOString().slice(0, 10) ?? null;
-const taskKey = (task: { path: string; line: number }) => JSON.stringify([task.path, task.line]);
+export const taskKey = (task: { path: string; line: number }) => JSON.stringify([task.path, task.line]);
 
 export function ordinaryNotes(index: BotIndex) {
   return new Map(index.notes.filter(note => !exclusionReason(note.path, note.fields, index.exclusions))
@@ -56,15 +56,19 @@ export function distinctFolders(folders: string[]): string[] {
   return [...new Set(folders)].filter(path => !folders.some(parent => path.startsWith(parent + '/')));
 }
 
-export function memoryPreview(body: string, relevant: Set<string>) {
+export function memoryPreview(body: string, relevant: Set<string>, allHeadings = true) {
   let include = false;
   const lines: string[] = [];
-  for (const text of body.split(/\r?\n/)) {
-    const heading = /^#+\s+(.+)$/.exec(text)?.[1]?.trim();
+  const rows = markdownBlocks(body).lines;
+  for (const { text, kind } of rows) {
+    if (kind === 'code' || kind === 'definition' || kind === 'rule') continue;
+    if (kind === 'setext') { include = false; continue; }
+    const heading = /^ {0,3}#{1,6}(?:[ \t]+(.*)|$)/.exec(text);
     if (heading) {
-      const project = /^(?:项目|Project)\s*·\s*(.+)$/.exec(heading)?.[1];
-      include = project ? relevant.has(project) : ['你定的', '关于你', 'Your rules', 'About you'].includes(heading);
-      if (include || project) lines.push(heading);
+      const title = heading[1]?.trim() ?? '';
+      const project = /^(?:项目|Project)\s*·\s*(.+)$/.exec(title)?.[1];
+      include = project ? relevant.has(project) : ['你定的', '关于你', 'Your rules', 'About you'].includes(title);
+      if (include || (allHeadings && project)) lines.push(title);
     } else if (include && text.trim()) lines.push(text);
   }
   return lines;
@@ -95,7 +99,7 @@ export function logFacts(body: string, limit = 60) {
   return logFactLines(body).slice(-limit).map(line => line.text);
 }
 
-function specialPaths(index: BotIndex, today: string) {
+export function specialPaths(index: BotIndex, today: string) {
   const { supportFolder, ...rules } = index.exclusions;
   const prefix = supportFolder + '/';
   const candidates = index.notes.filter(note => supportFolder && note.path.startsWith(prefix)
@@ -127,7 +131,7 @@ export function connections(host: Pick<BotHost, 'connections'>) {
   return host.connections().filter(c => c.id && c.id !== 'doubao-cli' && c.recipient).map(c => ({ ...c }));
 }
 
-export async function review(host: BotHost) {
+export function reviewSignals(host: BotHost) {
   const index = host.index();
   const today = host.today();
   const notes = ordinaryNotes(index);
@@ -144,6 +148,11 @@ export async function review(host: BotHost) {
     if (open.some(task => current.has(taskKey(task)))) relevant.add(project.name);
     return [{ name: project.name, open: open.length, modified: modified ? dayKey(modified) : null }];
   });
+  return { index, today, loading, tasks, projects, notes, relevant };
+}
+
+export async function review(host: BotHost) {
+  const { index, today, loading, tasks, projects, notes, relevant } = reviewSignals(host);
   const special = await specialSources(host, index, today, relevant);
   return { today, loading, tasks, projects, folders: folderOptions(notes), connections: connections(host), ...special };
 }

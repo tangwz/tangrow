@@ -77,6 +77,7 @@ export class EngineRuntime {
   private runs: EngineRuns = emptyRuns();
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
+  private background = false;
   private running = 0;
 
   constructor(private readonly deps: EngineRuntimeDeps) {}
@@ -84,7 +85,7 @@ export class EngineRuntime {
   load(value: unknown): void { this.runs = readEngineRuns(value, this.deps.now()); }
   toJSON(): EngineRuns { return clone(pruneRuns(this.runs, this.deps.now())); }
 
-  /** True while a model request (an organizing run or a conversation turn) is waiting for its reply. */
+  /** True while a foreground model request (an organizing run or a conversation turn) is waiting for its reply. */
   get generating(): boolean { return this.running > 0; }
   /** True while a run, apply, undo or recovery is in progress. */
   get working(): boolean { return this.busy > 0 || this.running > 0; }
@@ -286,9 +287,9 @@ export class EngineRuntime {
    * late or the request fails after reporting usage. Nothing is stored besides usage.
    */
   async chat(prompt: EnginePrompt, provider: Provider, signal: AbortSignal, usageContext?: RunInput['usageContext'],
-    kind: typeof CHAT_USAGE_ID | 'bot' = CHAT_USAGE_ID): Promise<{ json: unknown; usage: ProviderUsage | null }> {
+    kind: typeof CHAT_USAGE_ID | 'bot' = CHAT_USAGE_ID, background = false): Promise<{ json: unknown; usage: ProviderUsage | null }> {
     const usageRecord = this.usageRecord(kind, provider, usageContext);
-    const result = await this.generate(prompt, provider, signal, usageRecord);
+    const result = await this.generate(prompt, provider, signal, usageRecord, false, background);
     // Saved in the background: a slow save or a queued apply never delays showing the answer.
     void this.exclusive(async () => {
       this.runs.usageLedger.push(usageRecord(result.at, result.usage));
@@ -356,7 +357,7 @@ export class EngineRuntime {
    */
   private async generate(
     prompt: EnginePrompt, provider: Provider, signal: AbortSignal | undefined, record: (at: number, usage: ProviderUsage | null) => UsageRecord,
-    wiki = false
+    wiki = false, background = false
   ): Promise<{ json: unknown; at: number; usage: ProviderUsage | null }> {
     this.requireAccess();
     signal?.throwIfAborted();
@@ -373,8 +374,14 @@ export class EngineRuntime {
       report = { at: this.deps.now(), usage: readProposalUsage(usage) };
       if (rejected) void saveRejectedUsage(report.at, report.usage);
     };
-    this.running++;
-    this.changed();
+    // Background work yields to foreground work, never the reverse.
+    if (background) {
+      if (this.background || this.generating) throw new Error('AI busy');
+      this.background = true;
+    } else {
+      this.running++;
+      this.changed();
+    }
     let result: Awaited<ReturnType<Provider['generate']>>;
     try {
       result = await provider.generate({
@@ -385,7 +392,10 @@ export class EngineRuntime {
       rejected = true;
       if (report) await saveRejectedUsage(report.at, report.usage);
       throw error;
-    } finally { this.running--; this.changed(); }
+    } finally {
+      if (background) this.background = false;
+      else { this.running--; this.changed(); }
+    }
     const { at, usage } = report ?? { at: this.deps.now(), usage: readProposalUsage(result.usage) };
     return { json: result.json, at, usage };
   }

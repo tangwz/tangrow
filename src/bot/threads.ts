@@ -27,7 +27,7 @@ export function restoreDraft(thread: Thread, turn: Turn) {
   thread.edited = true;
 }
 
-function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void) {
+export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void, durability: IDBTransactionDurability = 'default') {
   return new Promise<void>((resolve, reject) => {
     const factory = host.databases();
     if (!factory) { reject(); return; }
@@ -37,7 +37,7 @@ function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObje
     request.onsuccess = () => {
       const db = request.result;
       try {
-        const tx = db.transaction('threads', mode);
+        const tx = db.transaction('threads', mode, { durability });
         tx.onabort = () => reject(tx.error);
         tx.oncomplete = () => resolve();
         run(tx.objectStore('threads'));

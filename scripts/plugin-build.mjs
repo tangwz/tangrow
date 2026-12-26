@@ -36,7 +36,7 @@ export const ownerBuildOptions = {
   ...buildOptions,
   plugins: [],
   dropLabels: [],
-  define: { __TANGROW_OWNER_BUILD__: 'true', __TANGROW_DEV_TASKS__: 'true' },
+  define: { __TANGROW_SYNTHETIC_VAULT__: 'null', __TANGROW_OWNER_BUILD__: 'true', __TANGROW_DEV_TASKS__: 'true' },
   banner: { js: `${ownerBanner} ${notice} */` }
 };
 

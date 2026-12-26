@@ -1,0 +1,105 @@
+import type { Bot } from '../entry';
+import { button, note } from './controls';
+import type { Translate } from './labels';
+
+export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean) {
+  const briefs = bot.briefs;
+  let expanded = false;
+  let loading = true;
+  let failed = false;
+  async function refresh() {
+    failed = false;
+    try { await briefs.refresh(); }
+    catch { failed = true; }
+    render();
+  }
+  let previous = '';
+  let disposed = false;
+  let visible = false;
+  const visibility = new parent.ownerDocument.defaultView!.IntersectionObserver(entries => {
+    visible = !!entries.at(-1)?.isIntersecting;
+    seen();
+  });
+  function seen() {
+    if (!disposed && visible && !parent.ownerDocument.hidden && parent.getClientRects().length
+      && parent.querySelector('h4') && briefs.unread) briefs.markRead();
+  }
+  visibility.observe(parent);
+  const doc = parent.ownerDocument;
+  doc.addEventListener('visibilitychange', seen);
+
+  function render() {
+    if (disposed) return;
+    const approved = briefs.approved;
+    const connected = bot.authorized();
+    const active = briefs.active;
+    const busy = briefs.busy;
+    const pending = bot.preview().loading;
+    const page = pending ? undefined : briefs.page(expanded);
+    const state = JSON.stringify([approved, connected, active, busy, pending, loading, failed, page, expanded]);
+    if (state === previous) return;
+    previous = state;
+    parent.empty();
+    parent.createEl('h3', { text: t('Results') });
+    if (!approved || !connected) {
+      note(parent, t('Review access before preparing a brief.'));
+      button(parent, t('Manage read access'), consent);
+      return;
+    }
+    if (loading || pending) {
+      note(parent, t('Loading the task index…')).setAttribute('role', 'status');
+      return;
+    }
+    if (page) {
+      queueMicrotask(seen);
+      parent.createEl('h4', { text: t('Today’s brief · {count} overdue', { count: page.overdue }) });
+      for (const [group, label] of [['urgent', 'Important'], ['ready', 'Ready for you'], ['later', 'Can wait']] as const) {
+        const rows = page.visible.filter(task => task.group === group);
+        if (!rows.length) continue;
+        const card = parent.createDiv({ cls: 'tangrow-bot-card' });
+        card.createEl('strong', { text: t(label) });
+        for (const task of rows) {
+          card.createEl('p', { text: task.raw });
+          if (task.overdue) note(card, t('Overdue'));
+          if (task.planToday) note(card, t('Suggested for today'));
+        }
+      }
+      if (page.hidden || expanded) {
+        const label = expanded ? t('Collapse') : page.hiddenOverdue
+          ? t('Show {count} more tasks · {overdue} overdue', { count: page.hidden, overdue: page.hiddenOverdue })
+          : t('Show {count} more tasks', { count: page.hidden });
+        const toggle = button(parent, label, () => {
+          expanded = !expanded;
+          render();
+          parent.querySelector<HTMLElement>('[aria-expanded]')?.focus();
+        });
+        toggle.setAttribute('aria-expanded', String(expanded));
+      }
+    } else if (!busy) note(parent, t('No results yet.'));
+    if (failed) note(parent, t('Could not prepare the brief. Check access and local storage.')).setAttribute('role', 'alert');
+    if (!active) {
+      note(parent, t('Briefs are paused. Resume in Bot settings.'));
+      return;
+    }
+    if (busy) note(parent, t('Preparing today’s brief…')).setAttribute('role', 'status');
+    else {
+      note(parent, t('Send task lines, project summaries and approved sources to your connection once. No changes to notes.'));
+      button(parent, page ? t('Refresh brief') : t('Prepare today’s brief'), refresh, true);
+    }
+  }
+
+  briefs.addEventListener('change', render);
+  render();
+  const requested = prepare && bot.authorized() && briefs.approved && briefs.active && !bot.preview().loading;
+  void briefs.restore().catch(() => { failed = true; }).finally(() => {
+    loading = false;
+    if (requested && !disposed && !failed) void refresh();
+    else render();
+  });
+  return { render, destroy() {
+    disposed = true;
+    visibility.disconnect();
+    doc.removeEventListener('visibilitychange', seen);
+    briefs.removeEventListener('change', render);
+  } };
+}

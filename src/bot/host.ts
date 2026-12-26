@@ -44,6 +44,9 @@ export interface ViewHost {
     Pick<AiPanel, 'mount' | 'destroy' | 'refresh' | 'startConversation' | 'showConversations'>;
   language(): Locale;
   subscribe(listener: () => void): () => void;
+  status?(): HTMLElement;
+  menu?(event: MouseEvent, items: { label: string; run(): void }[]): void;
+  refresh?(): void;
   openSettings(): Promise<void>;
   back(): Promise<void>;
   revealSource(path: string, quote?: string, line?: number): Promise<void>;
@@ -51,17 +54,24 @@ export interface ViewHost {
 
 export interface BotHost {
   ui?: ViewHost;
+  automatic?: {
+    now(): Date;
+    desktop(): boolean;
+    quiet(): boolean;
+    watch(tick: () => void): () => void;
+  };
   chats?: {
     has(id: string): boolean;
     dispatched(id: string, question: string): void;
     answered(id: string): void;
   };
-  request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>): Promise<GenerateResult>;
+  request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>, background?: boolean): Promise<GenerateResult>;
   loadLocal(key: string): unknown;
   saveLocal(key: string, value: unknown): void;
   vaultId(): string;
   databases(): IDBFactory | undefined;
   today(): string;
+  yesterdayJournal?(day: string): string;
   index(): BotIndex;
   note(path: string): { revision?: string; exclusions: ContextExclusions; fields?: Record<string, unknown> | null } | null;
   connections(): Connection[];
