@@ -73,7 +73,7 @@ function titleEnd(body: string, lines: Line[], row: number, after: number, conti
   }
 }
 
-function definitionAt(body: string, lines: Line[], row: number) {
+function definitionAt(body: string, lines: Line[], row: number, inspect: (next: Line) => void) {
   const line = lines[row]!;
   const marker = line.kind === 'text' ? item.exec(line.block) : null;
   const start = line.end - line.block.slice(marker?.[0].length).trimStart().length;
@@ -86,7 +86,10 @@ function definitionAt(body: string, lines: Line[], row: number) {
     const link = labelAt(body, first);
     if (body.startsWith('[[', first) || link && (body[link.after] === '(' || body[link.after] === '[')) return;
   }
-  const continues = (next: Line) => paragraphIn(next, line.container) && !underline.test(next.block);
+  const continues = (next: Line) => {
+    inspect(next);
+    return paragraphIn(next, line.container) && !underline.test(next.block);
+  };
   let sameBlock = true;
   while (row + 1 < lines.length && lines[row]!.end < range.after) {
     if (!continues(lines[++row]!)) sameBlock = false;
@@ -99,99 +102,94 @@ function definitionAt(body: string, lines: Line[], row: number) {
   return { start, end, label: label.label, path, valid, row };
 }
 
-function scanLines(body: string, starts: ReadonlySet<number>) {
-  const aligned = body.split('\n');
-  const lines: Line[] = [];
-  const containers: Container[] = [];
-  let offset = 0;
-  let fence: { marker: string; container?: Container } | undefined;
-  for (const [row, raw] of aligned.entries()) {
-    const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-    let block = text;
-    let quoteEnd = 0;
-    let depth = 0;
-    let column = 0;
-    let isItem = false;
-    let paragraph = !starts.has(row) && paragraphLine(lines.at(-1));
-    for (;;) {
-      block = block.replace(/^[ \t]*\t[ \t]*/u, spaces => ' '.repeat(columns(spaces, column)));
-      const parent = containers[depth];
-      if (parent?.kind === 'list' && (block.startsWith(' '.repeat(parent.indent)) || !block.trim())) {
-        block = block.slice(parent.indent);
-        column += parent.indent;
+type Fence = { marker: string; container?: Container };
+
+function scanLine(line: Line, containers: Container[], paragraph: boolean, fence?: Fence) {
+  const { text } = line;
+  let block = text;
+  let quoteEnd = 0;
+  let depth = 0;
+  let column = 0;
+  let isItem = false;
+  for (;;) {
+    block = block.replace(/^[ \t]*\t[ \t]*/u, spaces => ' '.repeat(columns(spaces, column)));
+    const parent = containers[depth];
+    if (parent?.kind === 'list' && (block.startsWith(' '.repeat(parent.indent)) || !block.trim())) {
+      block = block.slice(parent.indent);
+      column += parent.indent;
+      depth++;
+      continue;
+    }
+    const quote = /^ {0,3}>[ \t]?/u.exec(block);
+    if (parent?.kind !== 'quote' || !quote) {
+      if (fence && fence.container !== containers[depth - 1]) fence = undefined;
+      if (fence || underline.test(block) || rule.test(block)) break;
+      if (!quote) {
+        const marker = item.exec(block);
+        if (!marker || (marker[1] && Number(marker[1]) !== 1 && paragraph && parent?.kind !== 'list')) break;
+        paragraph = false;
+        containers.length = depth;
+        const indent = columns(marker[0], column);
+        containers.push({ kind: 'list', indent });
+        column += indent;
+        block = block.slice(marker[0].length);
+        isItem = true;
         depth++;
         continue;
       }
-      const quote = /^ {0,3}>[ \t]?/u.exec(block);
-      if (parent?.kind !== 'quote' || !quote) {
-        if (fence && fence.container !== containers[depth - 1]) fence = undefined;
-        if (fence || underline.test(block) || rule.test(block)) break;
-        if (!quote) {
-          const marker = item.exec(block);
-          if (!marker || (marker[1] && Number(marker[1]) !== 1 && paragraph && parent?.kind !== 'list')) break;
-          paragraph = false;
-          containers.length = depth;
-          const indent = columns(marker[0], column);
-          containers.push({ kind: 'list', indent });
-          column += indent;
-          block = block.slice(marker[0].length);
-          isItem = true;
-          depth++;
-          continue;
-        }
-        paragraph = false;
-        containers.length = depth;
-        containers.push({ kind: 'quote' });
-      }
-      depth++;
-      column += columns(quote[0], column);
-      block = block.slice(quote[0].length);
-      quoteEnd = text.length - block.length;
+      paragraph = false;
+      containers.length = depth;
+      containers.push({ kind: 'quote' });
     }
-    if (quoteEnd) aligned[row] = ' '.repeat(quoteEnd) + raw.slice(quoteEnd);
-    const container = containers[depth - 1];
-    const marker = fenceMarker.exec(block);
-    let kind: Line['kind'] = 'text';
-    if (fence) {
-      kind = 'code';
-      if (marker?.[1]?.startsWith(fence.marker) && !marker[2]!.trim()) fence = undefined;
-    } else if (marker && (marker[1]![0] !== '`' || !marker[2]!.includes('`'))) {
-      kind = 'code';
-      fence = { marker: marker[1]!, container };
-    } else if (!block.trim()) kind = 'blank';
-    else if (!paragraph && block.startsWith('    ')) kind = 'code';
-    else if (atx.test(block)) kind = 'heading';
-    else if (rule.test(block)) kind = 'rule';
-    else if (isItem) kind = 'item';
-    if (!paragraph || kind !== 'text') containers.length = depth;
-    // Lazy continuations can omit the quote prefix, including inside a list.
-    const quoted = quoteEnd > 0 || (paragraph && kind === 'text' && lines.at(-1)?.quoted === true);
-    lines.push({ start: offset, end: offset + text.length, text, block, kind, continues: paragraph, quoted, container });
-    offset += raw.length + 1;
+    depth++;
+    column += columns(quote[0], column);
+    block = block.slice(quote[0].length);
+    quoteEnd = text.length - block.length;
   }
-  return { lines, aligned: aligned.join('\n') };
+  const container = containers[depth - 1];
+  const marker = fenceMarker.exec(block);
+  let kind: Line['kind'] = 'text';
+  if (fence) {
+    kind = 'code';
+    if (marker?.[1]?.startsWith(fence.marker) && !marker[2]!.trim()) fence = undefined;
+  } else if (marker && (marker[1]![0] !== '`' || !marker[2]!.includes('`'))) {
+    kind = 'code';
+    fence = { marker: marker[1]!, container };
+  } else if (!block.trim()) kind = 'blank';
+  else if (!paragraph && block.startsWith('    ')) kind = 'code';
+  else if (atx.test(block)) kind = 'heading';
+  else if (rule.test(block)) kind = 'rule';
+  else if (isItem) kind = 'item';
+  if (!paragraph || kind !== 'text') containers.length = depth;
+  Object.assign(line, { block, kind, continues: paragraph, container });
+  return { quoteEnd, fence };
 }
 
 export function markdownBlocks(body: string) {
-  const starts = new Set<number>();
-  const parsed = classify(body, starts);
-  return starts.size ? classify(body, starts) : parsed;
-}
-
-function classify(body: string, starts: Set<number>) {
-  const { lines, aligned } = scanLines(body, starts);
+  const aligned = body.split('\n');
+  let offset = 0;
+  const lines = aligned.map((raw): Line => {
+    const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    const start = offset;
+    offset += raw.length + 1;
+    return { start, end: start + text.length, text, block: text, kind: 'blank', continues: false, quoted: false };
+  });
   const definitions: Definition[] = [];
   const blocks: { start: number; end: number }[] = [];
+  const containers: Container[] = [];
+  const quoted = body.replace(/^[ \t>]*>/gmu, prefix => ' '.repeat(prefix.length));
+  let fence: Fence | undefined;
   let paragraphStart = 0;
   for (let row = 0; row < lines.length; row++) {
     const line = lines[row]!;
-    const { block, container } = line;
     const before = lines[row - 1];
-    const paragraph = line.continues && paragraphLine(before);
-    if (!paragraph) {
-      paragraphStart = row;
-      if (line.continues && (item.test(block) || block.startsWith('    '))) starts.add(row);
-    }
+    const scanned = scanLine(line, containers, paragraphLine(before), fence);
+    fence = scanned.fence;
+    const { quoteEnd } = scanned;
+    line.quoted = quoteEnd > 0 || (line.continues && line.kind === 'text' && before?.quoted === true);
+    if (quoteEnd) aligned[row] = ' '.repeat(quoteEnd) + aligned[row]!.slice(quoteEnd);
+    const { block, container, continues: paragraph } = line;
+    if (!paragraph) paragraphStart = row;
     if (paragraph && underline.test(block) && (paragraphIn(before, container) || paragraphIn(lines[paragraphStart], container))) {
       let first = paragraphStart;
       if (lines[first]!.container !== container) {
@@ -204,14 +202,19 @@ function classify(body: string, starts: Set<number>) {
         for (let index = first; index <= row; index++) lines[index]!.kind = 'setext';
       }
     } else if (line.kind === 'text' && /^ {0,3}-[ \t]*$/u.test(block)) line.kind = 'blank';
-    else if (!paragraph && block.startsWith('    ')) line.kind = 'code';
 
-    const definition = definitionAt(aligned, lines, row);
+    const definition = definitionAt(quoted, lines, row, next => {
+      scanLine(next, containers.slice(), true);
+    });
     if (definition) {
       definition.valid &&= line.kind === 'item' || (line.kind === 'text' && !paragraph);
       definitions.push(definition);
       if (definition.valid) {
-        for (let index = row; index <= definition.row; index++) lines[index]!.kind = 'definition';
+        for (let index = row; index <= definition.row; index++) {
+          const part = lines[index]!;
+          part.kind = 'definition';
+          if (index > row) aligned[index] = quoted.slice(part.start, part.start + aligned[index]!.length);
+        }
         row = definition.row;
       }
     }
@@ -219,5 +222,5 @@ function classify(body: string, starts: Set<number>) {
     if (line.kind === 'text' && paragraph && previous) previous.end = line.end;
     else if (line.kind !== 'blank') blocks.push({ start: line.start, end: lines[row]!.end });
   }
-  return { lines, definitions, blocks, aligned };
+  return { lines, definitions, blocks, aligned: aligned.join('\n') };
 }
