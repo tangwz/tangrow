@@ -1,4 +1,11 @@
 {
+  "Use previous draft": "使用上一版草稿",
+  "Bot will choose and explain. This choice will not go into memory.": "由 Bot 代选并说明原因。这次选择不记入记忆。",
+  "Your selection · {text}": "你选择了 · {text}",
+  "Your answer · {text}": "你的回答 · {text}",
+  "I can only prepare content. I cannot use external services or send it for you.": "我只能备好内容，无法连接外部服务，也不会替你发出去。",
+  "Choose · {text}": "选 · {text}",
+  "You choose": "你来选",
   "Added {count} subtasks to {path}": "已将 {count} 条子任务加到 {path}",
   "Yesterday’s log · Open": "昨天的日志 · 打开",
   "Previous log · {date} · Open": "上次的日志 · {date} · 打开",
