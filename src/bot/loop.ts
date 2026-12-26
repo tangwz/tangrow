@@ -1,3 +1,4 @@
+import { suspiciousTask } from './task-safety';
 import { suggestion, type Step } from './relay';
 import { AccessChanged, LookupAccess } from './access';
 import { MAX_QUOTE_CHARS } from '../engine/chat';
@@ -165,7 +166,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
     input.onAccess?.(access);
     const tools = new ReadTools(access, input.cache ?? new SearchCache());
     let pending = await tools.initial(input.confirmed);
-    if (input.taskData) pending.push({ label: 'Task line', text: input.taskData, fragments: [], suspicious: false });
+    if (input.taskData) pending.push({ label: 'Task line', text: input.taskData, fragments: [], suspicious: suspiciousTask(input.taskData) });
     const messages: EngineMessage[] = [{ role: 'user', content: 'Today is ' + input.today + '.\nUser request:\n'
       + input.goal + '\n' + dataMessage(pending, input.locale) }];
     const limit = input.preparation ? 6 : MAX_STEPS;
