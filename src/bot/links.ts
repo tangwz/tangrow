@@ -1,5 +1,5 @@
 import { codeSpanEnd, destinationAt, inlineDestinationAt } from '../markdown-links';
-import { labelAt, markdownBlocks } from './markdown';
+import { labelAt, markdownBlocks, type MarkdownBlocks } from './markdown';
 
 interface Reference {
   start: number;
@@ -61,15 +61,19 @@ export class VaultLinks {
     return null;
   }
 
-  references(from: string, body: string, visible = (_start: number, _end: number) => true, parsed = markdownBlocks(body)) {
+  references(from: string, body: string, visible = (_start: number, _end: number) => true,
+    parsed: MarkdownBlocks = markdownBlocks(body), confirmed?: ReadonlyMap<number, string>, rows?: readonly number[]) {
     const refs: Reference[] = [];
     const definitions = new Map<string, string | null | undefined>();
     const uncertain = new Set<string>();
     const declared = new Set<number>();
-    for (const { start, end, path, label, valid } of parsed.definitions) {
+    for (const { first, start, end: parsedEnd, path, label, valid } of parsed.definitions) {
       const target = this.target(from, path, false);
       const id = referenceId(label);
-      if (valid) {
+      const original = rows ? confirmed?.get(rows[first]!)?.replace(/\r\n/gu, '\n') : confirmed?.get(first);
+      const intact = original !== undefined && parsedEnd <= start + original.length && body.startsWith(original, start);
+      const end = intact ? start + original.length : parsedEnd;
+      if (valid || intact) {
         declared.add(start);
         if (!definitions.has(id)) definitions.set(id, visible(start, end) ? target : null);
         if (target !== undefined) refs.push({ start, end, target });
@@ -82,7 +86,7 @@ export class VaultLinks {
     for (const { start, end } of parsed.blocks) {
       this.inline(from, parsed.aligned.slice(start, end), start, definitions, declared, refs);
     }
-    return refs.sort((a, b) => a.start - b.start || b.end - a.end);
+    return refs;
   }
 
   private inline(from: string, body: string, offset: number, definitions: Map<string, string | null | undefined>,
@@ -121,16 +125,17 @@ export class VaultLinks {
     }
   }
 
-  async filter(path: string, body: string, allowed: (target: string) => Promise<boolean>, rows?: readonly number[]) {
-    if (!rows) return this.mask(path, body, allowed);
-    if (!body.includes('[')) {
-      const lines = body.split(/\r?\n/u);
-      return { body: rows.map(row => lines[row]).join('\n'), links: new Set<string>() };
-    }
-    const parsed = markdownBlocks(body);
+  async filter(path: string, body: string, allowed: (target: string) => Promise<boolean>, rows?: readonly number[],
+    parsed = rows && markdownBlocks(body, true)) {
+    if (!rows || !parsed) return this.mask(path, body, allowed);
+    if (!parsed.plain) return { body: rows.map(row => parsed.lines[row]!.text).join('\n'), links: new Set<string>() };
     const included = new Uint8Array(body.length);
     for (const row of rows) included.fill(1, parsed.lines[row]!.start, parsed.lines[row + 1]?.start ?? body.length);
-    const original = await this.mask(path, body, allowed, (start, end) => !included.subarray(start, end).includes(0), parsed);
+    const visible = (start: number, end: number) => !included.subarray(start, end).includes(0);
+    const confirmed = new Map(parsed.definitions.filter(d => d.valid && visible(d.start, d.end))
+      .map(d => [d.first, body.slice(d.start, d.end)]));
+    const refs = this.references(path, body, visible, parsed).concat(this.references(path, body, visible, parsed.plain, confirmed));
+    const original = await this.mask(path, body, allowed, visible, refs);
     const lines = original.body.split(/\r?\n/u);
     const selected = rows.map(row => lines[row]!);
     const projected = selected.join('\n');
@@ -141,13 +146,15 @@ export class VaultLinks {
       if (rows[i] !== rows[i - 1]! + 1) gaps[offset] = 1;
       offset++;
     }
-    return this.mask(path, projected, async target => original.links.has(target), (start, end) => !gaps.subarray(start, end).includes(1));
+    const contiguous = (start: number, end: number) => !gaps.subarray(start, end).includes(1);
+    const joined = this.references(path, projected, contiguous, markdownBlocks(projected), confirmed, rows);
+    return this.mask(path, projected, async target => original.links.has(target), contiguous, joined);
   }
 
   private async mask(path: string, body: string, allowed: (target: string) => Promise<boolean>,
-    visible = (_start: number, _end: number) => true, parsed?: ReturnType<typeof markdownBlocks>) {
+    visible = (_start: number, _end: number) => true, refs = body.includes('[') ? this.references(path, body, visible) : []) {
     const links = new Set<string>();
-    const refs = body.includes('[') ? this.references(path, body, visible, parsed) : [];
+    refs.sort((a, b) => a.start - b.start || b.end - a.end || Number(!!a.target) - Number(!!b.target));
     let cursor = 0;
     let text = '';
     for (let i = 0; i < refs.length; i++) {

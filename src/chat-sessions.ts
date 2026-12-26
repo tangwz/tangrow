@@ -140,6 +140,7 @@ export interface ChatSessionsDeps {
   forget?(id: string): Promise<void> | undefined;
   prepareDelete?(id: string): Promise<void> | undefined;
   parentSaved?(id: string): Promise<void> | undefined;
+  retryWarning?(): void;
   retryChats?(): Promise<RetryChat[]> | undefined;
   searchQuestions?(ids: string[]): Promise<ReadonlyMap<string, string>> | undefined;
   /** Opens the store; null or an error leaves conversations in memory only, with a notice in the panel. */
@@ -342,12 +343,26 @@ export class ChatSessions {
     if (!this.unsaved.size && this.problem === 'save') { this.problem = null; this.notify(); }
   }
 
+  private warnedAboutRetries = false;
+
+  private async confirmParents(ids: string[]) {
+    if (!this.deps.parentSaved) return true;
+    let cleaned = true;
+    for (const id of ids) {
+      try { await this.deps.parentSaved(id); }
+      catch { cleaned = false; }
+    }
+    if (!cleaned && !this.warnedAboutRetries) this.deps.retryWarning?.();
+    this.warnedAboutRetries = !cleaned;
+    return cleaned;
+  }
+
   private async saveRecord(store: ChatStore, session: ChatSession) {
     try {
       await store.put(toRecord(session));
       session.persisted = true;
     } finally {
-      if (session.persisted) await this.deps.parentSaved?.(session.id);
+      if (session.persisted) await this.confirmParents([session.id]);
     }
   }
 
@@ -381,7 +396,7 @@ export class ChatSessions {
       let saved = this.problem === 'load' ? await this.completeHistory(store, known) : undefined;
       if (saved) this.notify();
       const retries = await this.deps.retryChats?.();
-      if (!retries?.length) return;
+      if (!retries?.length) { this.warnedAboutRetries = false; return; }
       saved ??= await this.completeHistory(store, known);
       await this.reconcileHistory(known, saved, retries);
       this.notify();
@@ -398,9 +413,10 @@ export class ChatSessions {
 
   private async reconcileHistory(ids: Set<string>, saved: Set<string>, retries: RetryChat[]) {
     let recovered = false;
+    const persisted: string[] = [];
     for (const { id, at, title } of retries) {
       if (saved.has(id)) {
-        await this.deps.parentSaved?.(id);
+        persisted.push(id);
         continue;
       }
       if (ids.has(id) || this.sessions.has(id)) continue;
@@ -412,7 +428,7 @@ export class ChatSessions {
       ids.add(id);
       recovered = true;
     }
-    return recovered;
+    return { recovered, cleaned: await this.confirmParents(persisted) };
   }
 
   get(id: string): ChatSession | undefined { return this.sessions.get(id); }
@@ -788,17 +804,19 @@ export class ChatSessions {
     const loading = this.load();
     const targets = new Set(this.list().map(session => session.id));
     let recovered = false;
+    let cleaned = true;
     const complete = await this.enqueue(async store => {
       const saved = await this.completeHistory(store, targets);
       const retries = await this.deps.retryChats?.() ?? [];
-      recovered = await this.reconcileHistory(targets, saved, retries);
+      ({ recovered, cleaned } = await this.reconcileHistory(targets, saved, retries));
     }, 'load', true);
     await loading;
-    if (!complete) throw new Error('The conversations could not be deleted on this device. Try again.');
-    if (recovered || confirmed && (confirmed.size !== targets.size || [...targets].some(id => !confirmed.has(id)))) {
+    const changed = confirmed && (confirmed.size !== targets.size || [...targets].some(id => !confirmed.has(id)));
+    if (complete && (recovered || changed)) {
       this.notify();
       return 'changed';
     }
+    if (!complete || !cleaned) throw new Error('The conversations could not be deleted on this device. Try again.');
     if (this.inFlight && targets.has(this.inFlight.session.id)) this.stop(this.inFlight.turn);
     if (this.running && targets.has(this.running.session.id)) this.stopRun(this.running.run);
     const removed = this.list().filter(session => targets.has(session.id));

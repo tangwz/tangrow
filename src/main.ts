@@ -260,6 +260,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       forget: (id: string) => this.bot?.questions.forget(id),
       prepareDelete: (id: string) => this.bot?.questions.prepareDelete(id),
       parentSaved: (id: string) => this.bot?.questions.parentSaved(id),
+      retryWarning: () => {
+        ownerBot: if (this.alive) new Notice(this.t('Bot lookup history could not be updated. Reopen the conversation list to try again.'));
+      },
       retryChats: () => this.bot?.questions.retryChats(),
       searchQuestions: (ids: string[]) => this.bot?.questions.searchQuestions(ids)
     } : {}),

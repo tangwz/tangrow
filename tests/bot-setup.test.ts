@@ -100,6 +100,21 @@ test('log review hides inline markup, split references and private sections with
   assert.ok(reads.every(path => path.startsWith('Helper/')));
 });
 
+test('log preview keeps public entries around hidden headings, comments and angle destinations', async () => {
+  const { bot, files, reads } = fixture();
+  files.set('Project Files/Agenda.md', 'Do not read');
+  files.set('Helper/Bot 日志/2026-12-25.md', ['## What happened today', 'Before', 'Done <em>today', '', '## Recorded',
+    'First item</em>', 'Confidential details', '## 今天发生的事', 'Done <!-- today', '', '## Personal', '-->',
+    'Confidential comment tail', '## 今天发生的事', '<!--', '~~~', '-->', 'Read [memory',
+    'plan](../../Private/Private.md)', 'Keep nearby', '', '[Agenda](<Project Files/Agenda.md>)', '',
+    '[Agenda]: <Project Files/Agenda.md>', '- [ ] First action', '## Personal', 'Confidential tail',
+    '## What happened today', '- [ ] Last action'].join('\r\n'));
+  const preview = (await bot.review()).log.join('\n');
+  assert.match(preview, /Before.*Keep nearby.*\[Agenda\]\(<Project Files\/Agenda.md>\).*\[Agenda\]: <Project Files\/Agenda.md>.*First action.*Last action/s);
+  assert.doesNotMatch(preview, /Confidential|Private|plan\]/);
+  assert.ok(reads.every(path => path.startsWith('Helper/')));
+});
+
 test('missing or unsupported connections, stale recipients and widened folders cannot be confirmed', async () => {
   const { bot, connections, local } = fixture();
   const saved = connections.pop()!;

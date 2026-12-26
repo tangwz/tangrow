@@ -351,8 +351,7 @@ test('deletion invalidates a prepared lookup and clearing during a request canno
   });
 });
 
-async function savedLookup({ bot, chatSessions }: Owner, host: BotHost, goal: string) {
-  const parent = chatSessions.create();
+async function savedLookup({ bot, chatSessions }: Owner, host: BotHost, goal: string, parent = chatSessions.create()) {
   const thread = 'chat/' + parent.id;
   const q = bot.questions;
   host.request = async (_, _req, dispatch) => {
@@ -532,6 +531,103 @@ for (const operation of ['remove', 'clear']) {
     assert.deepEqual(await rawRecords(device.db, 'bot'), original);
   });
 }
+
+test('a failed marker cleanup cannot hide a later recovery or allow a partial clear', async t => {
+  const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+  const owner = withLookups(undefined, device);
+  let saved = '';
+  let missing = '';
+  let aborts = 0;
+  const del = IDBObjectStore.prototype.delete;
+  const cleanup = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+    const request = del.call(this, key);
+    if (key === 'retry/chat/' + saved) { aborts++; this.transaction.abort(); }
+    return request;
+  });
+  const put = IDBObjectStore.prototype.put;
+  const write = t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, value: { id?: string }, key?: IDBValidKey) {
+    const request = put.call(this, value, key);
+    if (this.transaction.db.name.startsWith('tangrow:chat:') && value.id === missing) this.transaction.abort();
+    return request;
+  });
+  t.mock.method(console, 'error', () => {});
+  await owner(async (plugin, host) => {
+    const { chatSessions } = plugin;
+    const parents = [chatSessions.create(), chatSessions.create()].sort((a, b) => a.id < b.id ? -1 : 1);
+    saved = parents[0]!.id;
+    missing = parents[1]!.id;
+    await savedLookup(plugin, host, 'already saved', parents[0]);
+    assert.equal(chatSessions.problem, null);
+    await savedLookup(plugin, host, 'needs recovery', parents[1]);
+    assert.equal(chatSessions.problem, 'save');
+  });
+  write.mock.restore();
+  const before = await rawRecords(device.db, 'bot');
+  const parents = await rawRecords(device.db, 'chat');
+  assert.deepEqual([...parents.keys()], [saved]);
+  assert.deepEqual([...before.keys()].filter(k => k.startsWith('retry/')), [saved, missing].map(id => 'retry/chat/' + id));
+  assert.equal(aborts, 4);
+  await owner(async plugin => {
+    const { chatSessions } = plugin;
+    const notices = obsidian.notices.length;
+    await chatSessions.refreshHistory();
+    assert.equal(aborts, 6);
+    assert.deepEqual(chatSessions.list().map(s => s.id).sort(), [saved, missing]);
+    await checkLookup(plugin, saved, 'already saved');
+    await checkLookup(plugin, missing, 'needs recovery');
+    assert.equal(chatSessions.problem, null);
+    assert.match(obsidian.notices.slice(notices).join(''), /Bot 查找|Bot lookup/);
+    assert.equal(await chatSessions.clear(new Set([saved])), 'changed');
+    await assert.rejects(chatSessions.clear(new Set([saved, missing])), /could not be deleted/);
+    assert.equal(obsidian.notices.length, notices + 1);
+    assert.equal(chatSessions.problem, null);
+    assert.deepEqual(await rawRecords(device.db, 'bot'), before);
+    assert.deepEqual(await rawRecords(device.db, 'chat'), parents);
+    cleanup.mock.restore();
+    await chatSessions.refreshHistory();
+    assert.equal(chatSessions.problem, null);
+    assert.equal(chatSessions.list().length, 2);
+    before.delete('retry/chat/' + saved);
+    assert.deepEqual(await rawRecords(device.db, 'bot'), before);
+    assert.equal(await chatSessions.clear(new Set([saved, missing])), 'deleted');
+    assert.equal((await rawRecords(device.db, 'bot')).size, 0);
+  });
+});
+
+test('a cold marker scan failure does not mark a durable ordinary conversation unsaved', async t => {
+  const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+  const owner = withLookups(undefined, device);
+  await owner(async () => {});
+  let id = '';
+  let scans = 0;
+  const keys = IDBObjectStore.prototype.getAllKeys;
+  const fault = t.mock.method(IDBObjectStore.prototype, 'getAllKeys', function (this: IDBObjectStore) {
+    const request = keys.call(this);
+    if (this.transaction.db.name.startsWith('tangrow:bot:') && ++scans === 1) this.transaction.abort();
+    return request;
+  });
+  await owner(async ({ chatSessions }) => {
+    const session = chatSessions.create();
+    id = session.id;
+    session.stored = true;
+    chatSessions.rename(session, 'Ordinary saved');
+    await chatSessions.flush();
+    assert.equal(scans, 1);
+    assert.equal(session.persisted, true);
+    assert.ok((await rawRecords(device.db, 'chat')).has(id));
+    assert.equal(chatSessions.problem, null);
+    await chatSessions.refreshHistory();
+    assert.equal(scans, 2);
+    assert.equal(chatSessions.problem, null);
+  });
+  fault.mock.restore();
+  const opened = t.mock.method(device.db, 'open');
+  await boot(builds.buildOptions!, async ({ chatSessions }) => {
+    await chatSessions.load();
+    assert.equal(chatSessions.get(id)?.title, 'Ordinary saved');
+  }, device);
+  assert.equal(opened.mock.calls.some(call => call.arguments[0].startsWith('tangrow:bot:')), false);
+});
 
 for (const operation of ['remove', 'clear', 'clear then rename']) {
   test('history offers a retry after restart when both lookup deletion and parent repair abort during ' + operation, async t => {

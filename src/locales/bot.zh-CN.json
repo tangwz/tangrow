@@ -219,6 +219,7 @@
   "Review again": "重新核对",
   "Look up with Bot": "让 Bot 查找",
   "Recovered Bot lookup · {time}": "找回的 Bot 查找记录 · {time}",
+  "Bot lookup history could not be updated. Reopen the conversation list to try again.": "未能更新本机的 Bot 查找记录。请重新打开对话列表重试。",
   "Add a source": "添加来源",
   "Message Bot…": "给 Bot 留言…",
   "Send question": "发送问题",
