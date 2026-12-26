@@ -1521,3 +1521,36 @@ test('approved split child dates survive pruning without keeping an undo or trus
   files.set(overview, before.replace(child.original, replacement));
   assert.equal(undone.splits.progress(undone.splits.group(row)!), undefined);
 });
+
+test('a scheduled split parent retains its exact identity after receipt eviction and restart', async () => {
+  for (const edit of [
+    { kind: 'tag', tag: 'later', present: true },
+    { kind: 'date', marker: '⏳', date: '2026-12-27' }
+  ] as const) {
+    const { bot, host, files, row } = await splitFixture();
+    const { group } = await (await bot.splits.preview(row)).approve();
+    const replacement = '- [ ] ' + editTaskLabel(row.original.slice(6), edit);
+    const updated = { ...row, original: replacement };
+    const change = { target: row.path, line: row.line, original: row.original, replacement, edit };
+    const fresh = createBot(host)!;
+    const afterUndo = createBot(host)!;
+    const receipt = { id: 'parent', state: 'applied', edits: [{ change }] };
+    let records = [receipt];
+    host.ui = { tasks: { list: () => records } } as unknown as BotHost['ui'];
+    files.set(task, replacement);
+    await bot.splits.restore();
+    records = [];
+    await fresh.splits.restore();
+    assert.equal(fresh.splits.group(updated)?.id, group.id);
+    assert.equal(fresh.splits.progress(fresh.splits.group(updated)!), 0);
+    await assert.rejects(fresh.splits.preview(updated));
+    assert.equal(fresh.splits.group({ ...updated, original: replacement + ' manual' }), undefined);
+    records = [{ ...receipt, state: 'undone' }];
+    files.set(task, row.original);
+    await fresh.splits.restore();
+    records = [];
+    await afterUndo.splits.restore();
+    assert.equal(afterUndo.splits.group(updated), undefined);
+    assert.equal(afterUndo.splits.group(row)?.id, group.id);
+  }
+});

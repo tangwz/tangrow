@@ -53,6 +53,7 @@ function childSchedule(child: Row, start: string, dates: ChildDate[]) {
 export interface Group {
   id: string;
   parent: Row;
+  scheduledParent?: string;
   children: Row[];
   dates?: ChildDate[];
   tag: string;
@@ -137,7 +138,11 @@ export class Splits {
       if (!valid()) return;
       if (!group.phase) {
         const dates = datesFor(group, receipts);
-        if (!same(dates, group.dates ?? [])) await this.save(group, { ...group, dates }, valid);
+        const parent = this.currentParent(group).original;
+        const scheduledParent = parent === group.parent.original ? undefined : parent;
+        if (scheduledParent !== group.scheduledParent || !same(dates, group.dates ?? [])) {
+          await this.save(group, { ...group, scheduledParent, dates }, valid);
+        }
         continue;
       }
       const path = group.children[0]!.path;
@@ -153,9 +158,21 @@ export class Splits {
       }
     }
   }
-  private matches(parent: Row, row: Row) {
-    return sameRow(parent, row) || (taskKey(parent) === taskKey(row)
-      && sameRow(scheduledRow(this.host, parent, this.host.index().laterTag), scheduledRow(this.host, row, this.host.index().laterTag)));
+  // Advance only from the last reviewed original via local applied or undone
+  // edits. Never learn an identity from the line currently in the index.
+  private currentParent(group: Group) {
+    const row = group.scheduledParent ? { ...group.parent, original: group.scheduledParent } : group.parent;
+    return scheduledRow(this.host, row, this.host.index().laterTag);
+  }
+  private matches(group: Group, row: Row) {
+    return sameRow(group.parent, row) || (taskKey(group.parent) === taskKey(row)
+      && sameRow(this.currentParent(group), scheduledRow(this.host, row, this.host.index().laterTag)));
+  }
+  private latest(group: Group) {
+    const current = this.records.find(g => g.id === group.id);
+    if (!current || !same({ ...current, scheduledParent: undefined, dates: undefined },
+      { ...group, scheduledParent: undefined, dates: undefined })) return fail();
+    return current;
   }
   private async save(previous: Group | undefined, next: Group | undefined, valid: () => boolean) {
     const row = (previous ?? next)!.parent;
@@ -164,8 +181,8 @@ export class Splits {
       const read = store.get(key);
       read.onsuccess = () => {
         const all: Group[] = read.result ?? [];
-        if (!valid() || !same(previous, all.find(g => this.matches(g.parent, row)))) return;
-        saved = all.filter(g => !this.matches(g.parent, row));
+        if (!valid() || !same(previous, all.find(g => this.matches(g, row)))) return;
+        saved = all.filter(g => !this.matches(g, row));
         if (next) saved.unshift(next);
         store.put(saved, key);
       };
@@ -173,7 +190,7 @@ export class Splits {
     if (!saved || !valid()) return fail();
     this.records = saved;
   }
-  group(row: Row) { return this.grants() && this.records.find(g => this.matches(g.parent, row)); }
+  group(row: Row) { return this.grants() && this.records.find(g => this.matches(g, row)); }
   progress(group: Group) {
     const index = this.host.index();
     if (group.phase || !index.ready || !this.group(group.parent) || !ordinaryNotes(index).has(group.children[0]!.path)) return;
@@ -197,6 +214,7 @@ export class Splits {
     return done;
   }
   async dismiss(group: Group, completed: boolean) {
+    group = this.latest(group);
     const epoch = this.epoch;
     await this.save(group, { ...group, ...(completed ? { dismissed: true } : { self: true }) }, () => epoch === this.epoch && !!this.grants());
   }
@@ -208,6 +226,7 @@ export class Splits {
     if (this.service.candidates('').some(row => sameRow(row, current))) return current;
   }
   async handoff(group: Group) {
+    group = this.latest(group);
     const child = this.handoffRow(group);
     if (!child || !this.host.splitPreview || !same(this.group(group.parent), group)) return fail();
     await this.host.splitPreview(child);
@@ -324,7 +343,7 @@ export class Splits {
     return !group.phase && Date.now() >= group.at && Date.now() - group.at < 7 * 86400000
       && (this.host.assignment?.retained?.(group.id) ?? true);
   }
-  undo(group: Group) { return this.exclusive(() => this.undoLocked(group)); }
+  undo(group: Group) { return this.exclusive(() => this.undoLocked(this.latest(group))); }
   private async undoLocked(group: Group) {
     const { host, service } = this;
     const port = host.assignment ?? fail();
@@ -336,7 +355,7 @@ export class Splits {
     const current = await port.overview(destination.overview) ?? fail();
     const before = current.slice(0, group.length);
     if (revisionOfParts(null, before, before) !== group.before) return fail();
-    const parent = scheduledRow(host, group.parent, host.index().laterTag);
+    const parent = this.currentParent(group);
     const patch = { ...parent, after: parent.original, tag: group.tag };
     const undoing = { ...group, phase: 'undoing' as const };
     await this.save(group, undoing, valid);
