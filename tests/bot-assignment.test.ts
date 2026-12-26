@@ -1486,6 +1486,40 @@ test('edited relay keeps its causal parent on restart without inheriting model c
   await assert.rejects(reopened.delegate.unfile(source));
 });
 
+test('a skipped child-date inverse keeps its place in the schedule chain after restart and pruning', async () => {
+  const { bot, files, host, row } = await splitFixture();
+  const { group } = await (await bot.splits.preview(row)).approve();
+  const child = group.children[0]!;
+  function schedule(original: string, date: string) {
+    const edit = { kind: 'date', marker: '⏳', date } as const;
+    return { target: child.path, line: child.line, original, edit,
+      replacement: '- [ ] ' + editTaskLabel(original.slice(6), edit) };
+  }
+  const first = schedule(child.original, '2026-12-27');
+  const second = schedule(first.replacement, '2026-12-28');
+  const before = files.get(overview)!;
+  files.set(overview, before.replace(child.original, second.replacement));
+  const skipped = { id: 'first', state: 'undone', edits: [{ change: first, skipped: true }] };
+  const applied = { id: 'second', state: 'applied', edits: [{ change: second }] };
+  let receipts: unknown[] = [skipped, applied];
+  const fresh = createBot(host)!;
+  host.ui = { tasks: { list: () => receipts } } as unknown as BotHost['ui'];
+  assert.equal(bot.splits.handoffRow(group)?.original, second.replacement);
+  await bot.splits.restore();
+  receipts = [];
+  await fresh.splits.restore();
+  const restored = fresh.splits.group(row)!;
+  assert.equal(fresh.splits.progress(restored), 0);
+  files.set(overview, before.replace(child.original, second.replacement.replace('[ ]', '[x]')));
+  assert.equal(fresh.splits.progress(restored), 1);
+  receipts = [{ ...applied, state: 'undone' }];
+  assert.equal(fresh.splits.progress(restored), undefined);
+  files.set(overview, before.replace(child.original, first.replacement));
+  assert.equal(fresh.splits.progress(restored), 0);
+  receipts = [{ ...skipped, edits: [{ change: first, skipped: true, paused: true }] }, ...receipts];
+  assert.equal(fresh.splits.progress(restored), undefined);
+});
+
 test('approved split child dates survive pruning without keeping an undo or trusting a manual replacement', async () => {
   const { bot, files, host, row } = await splitFixture();
   const { group } = await (await bot.splits.preview(row)).approve();

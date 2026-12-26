@@ -29,9 +29,12 @@ function datesFor(group: Group, receipts: Receipts) {
   const live = new Set(receipts.map(r => r.id));
   const dates = (group.dates ?? []).filter(d => !live.has(d.id));
   for (const receipt of receipts) {
-    if (receipt.state !== 'applied' || (receipt.appliedAt !== undefined && !(receipt.appliedAt >= group.at))) continue;
+    if (receipt.appliedAt !== undefined && !(receipt.appliedAt >= group.at)) continue;
     for (const { change, paused, skipped } of receipt.edits) {
-      if (paused || skipped || change.edit.kind !== 'date'
+      // An undone batch can contain skipped inverses. Those individual
+      // edits still anchor later dates, without making them undoable again.
+      const retained = receipt.state === 'applied' ? !skipped : receipt.state === 'undone' && skipped === true;
+      if (paused || !retained || change.edit.kind !== 'date'
         || !group.children.some(child => change.target === child.path && change.line === child.line)
         || dated(change.original, change.edit) !== change.replacement) continue;
       dates.push({ id: receipt.id, line: change.line, before: revisionOfParts(null, change.original, change.original), edit: change.edit });
