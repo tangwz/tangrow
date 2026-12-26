@@ -235,6 +235,7 @@ test('interrupted memory write resumes only once, then exact undo preserves unre
   const [id] = await f.runtime.recover();
   assert.ok(id);
   assert.equal(f.files.get(path)!.split('Preference').length, 2);
+  assert.equal(f.files.get(log(day))?.split('Added a line').length, 2);
   f.files.set(path, f.files.get(path) + ' unrelated');
   assert.ok(await (await bot.memory.page())!.undo(id));
   assert.equal(f.files.get(path), initial + ' unrelated');
@@ -308,4 +309,45 @@ test('distinct same-millisecond events survive retries without duplication', asy
   const event = { id: '12345678', day, path: log(day), grant: f.bot.access(true)!, time: '08:02:00.123', event: 'brief' as const };
   for (const id of ['12345678', 'abcd4321', '12345678', 'abcd4321']) await f.runtime.appendJournal({ ...event, id });
   assert.equal(f.files.get(log(day))!.split('Prepared a brief').length, 3);
+});
+
+test('retry journals only the newly completed task, not the prior success', async () => {
+  const f = await fixture();
+  const task = 'Work/Tasks.md';
+  f.files.set(task, '- [ ] A\n- [ ] B');
+  f.engine.allowTaskEdit = file => file === task;
+  const replace = f.engine.replace;
+  let attempts = 0;
+  f.engine.replace = async (...args) => {
+    if (args[0] === task && ++attempts === 2) throw Error('transient');
+    return replace(...args);
+  };
+  const { proposal } = await f.runtime.submitBot(['A', 'B'].map((label, line) =>
+    ({ path: task, line, status: ' ', label, edit: { kind: 'status', done: true } })));
+  const result = await f.runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  const count = () => f.files.get(log(day))!.split('Completed a task').length - 1;
+  assert.equal(count(), 1);
+  const retried = await f.runtime.retry(result.changeSetId);
+  assert.equal(retried.done.length, 2);
+  assert.equal(count(), 2);
+});
+
+test('memory controls are locked while persistence is pending', async () => {
+  const { memoryPage } = await import('../src/bot/view/memory');
+  const f = await fixture();
+  const root = Object.assign(new ViewElement(), { isConnected: true });
+  let finish!: () => void;
+  const wait = new Promise<void>(resolve => { finish = resolve; });
+  const submit = f.host.memory!.submit;
+  f.host.memory!.submit = async (...args) => { await wait; return submit(...args); };
+  memoryPage(root as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {}, 'A rule');
+  await new Promise(resolve => setImmediate(resolve));
+  const button = root.all().find(el => el.text === 'Remember');
+  assert.ok(button);
+  button.click();
+  const inputs = root.all().filter(el => el.tag === 'input');
+  assert.ok(inputs.length > 1);
+  assert.ok(inputs.every(el => el.disabled));
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
 });

@@ -1,4 +1,4 @@
-import { writeJournal, type JournalEvent } from './journal';
+import { captureCompletion, writeJournal, type JournalEvent } from './journal';
 // Engine runtime inside the plugin: run → proposal → confirm → write → recover → undo.
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
 
@@ -644,21 +644,24 @@ export class EngineRuntime {
     });
     ownerBot: {
       if (this.runs.proposals.find(p => p.proposal.id === proposalId)?.proposal.source === 'bot') {
-        const journal = this.deps.host.journal?.();
-        // Logging itself queues an engine write. Wait for the exclusive operation to leave the queue first.
-        if (journal) return operation.then(async result => {
-          const record = this.runs.changeSets.find(entry => entry.record.id === result.changeSetId)?.record;
-          for (const change of record?.changes ?? []) {
-            if (!result.summary.done.includes(change.id)) continue;
-            if (change.kind === 'update-bot-memory') {
-              await journal(!change.original ? 'added' : !change.replacement ? 'removed' : 'edited').catch(() => {});
-            } else if (change.kind === 'edit-task') {
-              const edit = change.edit;
-              const event = edit.kind === 'date' ? edit.marker === '⏳' ? 'scheduled' : 'deadline'
-                : edit.kind === 'status' && edit.done ? 'completed' : edit.kind === 'tag' && edit.present ? 'later' : null;
-              if (event) await journal(event).catch(() => {});
-            }
-          }
+        const log = captureCompletion(this.deps.host);
+        if (log) return operation.then(async result => {
+          const entry = this.runs.changeSets.find(item => item.record.id === result.changeSetId);
+          if (entry) await log(entry.record);
+          return result;
+        });
+      }
+    }
+    return operation;
+  }
+
+  private withReceipt<T>(operation: Promise<T>, changeSetId: string): Promise<T> {
+    ownerBot: {
+      const entry = this.runs.changeSets.find(item => item.record.id === changeSetId);
+      if (entry?.source === 'bot') {
+        const log = captureCompletion(this.deps.host, entry.record);
+        if (log) return operation.then(async result => {
+          await log(entry.record);
           return result;
         });
       }
@@ -683,15 +686,7 @@ export class EngineRuntime {
       if (this.runs.external?.submissions.some(({ proposalId }) => proposalId === entry.proposalId)) await this.settle(entry.proposalId, entry.record);
       return undoChangeSet(clone(entry.record), this.deps.host, this.deps.now());
     });
-    ownerBot: {
-      const entry = this.runs.changeSets.find(item => item.record.id === changeSetId);
-      const journal = entry?.source === 'bot' && this.deps.host.journal?.();
-      if (journal) return operation.then(async result => {
-        if (result.undone.length) await journal(entry.record.taskId === 'edit-task' ? 'taskUndo' : 'undone').catch(() => {});
-        return result;
-      });
-    }
-    return operation;
+    return this.withReceipt(operation, changeSetId);
   }
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
@@ -705,7 +700,7 @@ export class EngineRuntime {
    * Like recovery it finishes an operation already in flight, so it needs no access (section 12).
    */
   retry(changeSetId: string): Promise<ApplySummary> {
-    return this.exclusive(async () => {
+    const operation = this.exclusive(async () => {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
       if (!entry || !this.ownDevice(entry)) throw new Error('This change set is no longer available.');
       const record = clone(entry.record);
@@ -715,6 +710,7 @@ export class EngineRuntime {
       await this.settle(entry.proposalId, record);
       return summary;
     });
+    return this.withReceipt(operation, changeSetId);
   }
 
   /**
@@ -722,7 +718,7 @@ export class EngineRuntime {
    * no model call, no access check. Returns the ids that were resumed.
    */
   recover(): Promise<string[]> {
-    return this.exclusive(async () => {
+    const operation = this.exclusive(async () => {
       const resumed: string[] = [];
       for (const entry of [...this.runs.changeSets]) {
         if (!this.ownDevice(entry)) continue;
@@ -738,6 +734,16 @@ export class EngineRuntime {
       }
       return resumed;
     });
+    ownerBot: {
+      const pending = this.runs.changeSets.filter(e => e.source === 'bot' && this.ownDevice(e)
+        && (e.record.state === 'applying' || e.record.state === 'undoing'))
+        .map(entry => ({ entry, log: captureCompletion(this.deps.host, entry.record) }));
+      if (pending.length) return operation.then(async resumed => {
+        for (const { entry, log } of pending) if (resumed.includes(entry.record.id)) await log?.(entry.record);
+        return resumed;
+      });
+    }
+    return operation;
   }
 
   /** Updates what is left of the proposal after a change set made from it has run. */

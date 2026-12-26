@@ -23,6 +23,9 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   if (bot.grants?.log) button(tools, t('Open log folder'), async () => { try { await bot.memory.folder(); } catch { warn(); } });
   const content = body.createDiv();
   const status = body.createDiv({ attr: { role: 'status' } });
+  function lock(disabled: boolean) {
+    content.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button').forEach(field => { field.disabled = disabled; });
+  }
   const refresh = async () => {
     content.empty();
     try {
@@ -52,8 +55,8 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         plan.replacement && '+ ' + plan.replacement].filter(Boolean).join('\n') });
       const bar = card.createDiv({ cls: 'tangrow-bot-actions' });
       button(bar, t('Cancel'), () => preview.empty());
-      const confirm = button(bar, t(row ? text === null ? 'Confirm deletion' : 'Confirm edit' : 'Remember'), async () => {
-        confirm.disabled = true;
+      button(bar, t(row ? text === null ? 'Confirm deletion' : 'Confirm edit' : 'Remember'), async () => {
+        lock(true);
         try {
           await plan.confirm();
           seed = '';
@@ -61,6 +64,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
           status.textContent = t('Memory updated.');
           await refresh();
         } catch { warn(); }
+        finally { lock(false); }
       }, true);
       card.focus();
     }
@@ -71,13 +75,14 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     if (seed) review(seed);
     const latest = page.receipts[0];
     if (latest) {
-      const action = button(content, t('Undo latest memory change'), async () => {
-        action.disabled = true;
+      button(content, t('Undo latest memory change'), async () => {
+        lock(true);
         try {
           if (!await page.undo(latest)) warn();
           else status.textContent = t('Memory change undone.');
           await refresh();
         } catch { warn(); }
+        finally { lock(false); }
       });
       note(content, t('Undo before switching to a release build. It may discard this undo record.'));
     }
