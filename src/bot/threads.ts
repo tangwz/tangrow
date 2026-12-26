@@ -151,8 +151,15 @@ export class Threads {
   async forget(id: string) {
     const key = 'chat/' + id;
     await this.loading.get(key);
+    await this.flush();
+    const thread = this.data.get(key);
+    const ticket = this.generation;
     this.data.delete(key);
-    await transaction(this.host, key, null);
+    try { await transaction(this.host, key, null); }
+    catch (error) {
+      if (thread && ticket === this.generation) this.data.set(key, thread);
+      throw error;
+    }
     this.questions.delete(id);
   }
 

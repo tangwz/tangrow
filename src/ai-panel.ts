@@ -496,9 +496,14 @@ export class AiPanel {
     this.ui.button(actions, 'Delete all', async () => {
       this.confirmingClear = false;
       const removed = this.sessions.list().map((session) => session.id);
-      await this.sessions.clear();
       // Conversations not yet stored stay, with their unsent text.
-      for (const id of removed) { this.drafts.delete(id); this.openEvidence.delete(id); this.pickedBy.delete(id); this.dismissedBy.delete(id); this.heldBy.delete(id); }
+      try { await this.sessions.clear(); }
+      finally {
+        for (const id of removed) {
+          if (this.sessions.get(id)) continue;
+          this.drafts.delete(id); this.openEvidence.delete(id); this.pickedBy.delete(id); this.dismissedBy.delete(id); this.heldBy.delete(id);
+        }
+      }
       new Notice(this.t('All conversations deleted.'));
     }, { level: 'primary', icon: 'trash', cls: 'mod-warning' });
     this.ui.button(actions, 'Cancel', () => { this.confirmingClear = false; this.renderFeed(); }, { level: 'text' });

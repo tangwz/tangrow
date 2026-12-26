@@ -16,11 +16,12 @@ function answered(text: string, title: string | null = null, sent: Array<{ path:
   };
 }
 
-function sessions(options: { store?: () => ChatStore | null; ask?: Answer; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; now?: () => number; contents?: Record<string, string>; read?: (path: string) => Promise<string | null> } = {}) {
+function sessions(options: { store?: () => ChatStore | null; forget?: ChatSessionsDeps['forget']; ask?: Answer; excluded?: Set<string>; missing?: Set<string>; kinds?: Record<string, string>; now?: () => number; contents?: Record<string, string>; read?: (path: string) => Promise<string | null> } = {}) {
   const asked: ChatTurnRequest[] = [];
   let clock = 1_000;
   const deps: ChatSessionsDeps = {
     store: options.store ?? (() => memoryChatStore()),
+    forget: options.forget,
     read: options.read ?? (async (path) => options.contents?.[path] ?? null),
     askChat: (request) => { asked.push(request); request.onGenerating?.('Svc'); return (options.ask ?? (async () => answered('An answer.', 'Suggested title')))(request); },
     allowed: () => (path) => !(options.excluded ?? new Set()).has(path),
@@ -355,6 +356,54 @@ test('a deletion that storage refuses is not reported done: the conversation com
   await bare.manager.ask(only, 'Q');
   await bare.manager.remove(only);
   assert.equal(bare.manager.get(only.id), undefined);
+});
+
+test('partial cleanup keeps only failed parents for retry without losing ordinary turns or newer conversations', async () => {
+  const memory = memoryChatStore();
+  const writes: string[] = [];
+  const store = () => ({ ...memory, put: async (record: Parameters<ChatStore['put']>[0]) => {
+    writes.push(record.id);
+    await memory.put(record);
+  } });
+  let start!: () => void;
+  const entered = new Promise<void>(resolve => { start = resolve; });
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let blocked = '';
+  const { manager } = sessions({ store, forget: async id => {
+    if (id === blocked) { start(); await wait; throw Error('temporary failure'); }
+  } });
+  await manager.load();
+  const before = manager.create();
+  const failed = manager.create([B]);
+  const after = manager.create();
+  for (const session of [before, failed, after]) await manager.ask(session, 'Question ' + session.id);
+  await manager.flush();
+  const original = structuredClone(memory.records.get(failed.id));
+  blocked = failed.id;
+  writes.length = 0;
+  const clearing = manager.clear();
+  await entered;
+  const newer = manager.create();
+  await manager.ask(newer, 'Later');
+  release();
+  await assert.rejects(clearing);
+  await manager.flush();
+  assert.equal(manager.get(failed.id), failed);
+  assert.deepEqual(memory.records.get(failed.id), original);
+  for (const deleted of [before, after]) {
+    assert.equal(manager.get(deleted.id), undefined);
+    assert.equal(memory.records.has(deleted.id), false);
+    assert.equal(writes.includes(deleted.id), false);
+  }
+  manager.dispose();
+  const retried: string[] = [];
+  const again = sessions({ store, forget: async id => { retried.push(id); } }).manager;
+  await again.load();
+  assert.deepEqual(again.get(failed.id)?.history(), failed.history());
+  await again.remove(again.get(failed.id)!);
+  assert.deepEqual(retried, [failed.id]);
+  assert.deepEqual([...memory.records.keys()], [newer.id]);
 });
 
 test('the save notice stays until the conversation that failed is saved, not when another write succeeds', async () => {

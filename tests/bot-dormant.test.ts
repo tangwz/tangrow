@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { build, type BuildOptions } from 'esbuild';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import * as obsidian from './obsidian-mock';
 import type { Bot } from '../src/bot/entry';
 import type { BotHost } from '../src/bot/host';
@@ -348,6 +348,79 @@ test('deletion invalidates a prepared lookup and clearing during a request canno
   await run(async ({ bot, chatSessions }) => {
     assert.deepEqual(chatSessions.list(), []);
     for (const key of keys) assert.deepEqual((await bot.questions.load(key)).turns, []);
+  });
+});
+
+test('a Bot database open failure leaves the parent, answer and sources discoverable after restart', async () => {
+  const run = withLookups();
+  let id = '';
+  await run(async ({ bot, chatSessions }, host) => {
+    const session = chatSessions.create();
+    id = session.id;
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      return { json: { action: 'finish', complete: true, blocks: [{ text: 'saved answer' }] }, usage: { input: 1, output: 1 } };
+    };
+    const q = bot.questions;
+    await q.send(await q.prepare({ thread: 'chat/' + id, selected: [meeting], goal: 'Remember' }));
+    await Promise.all([q.flush(), chatSessions.flush()]);
+    host.databases = () => undefined;
+    await assert.rejects(chatSessions.remove(session));
+    assert.ok(chatSessions.list().includes(session));
+    assert.equal((await q.load('chat/' + id)).turns[0]?.outcome?.blocks[0]?.text, 'saved answer');
+  });
+  await run(async ({ bot, chatSessions }) => {
+    const parent = chatSessions.get(id)!;
+    assert.ok(parent.stored);
+    const thread = await bot.questions.load('chat/' + id);
+    assert.equal(thread.turns[0]?.outcome?.blocks[0]?.text, 'saved answer');
+    assert.deepEqual(thread.turns[0]?.selected, [meeting]);
+    await chatSessions.remove(parent);
+  });
+  await run(async ({ bot, chatSessions }) => {
+    assert.equal(chatSessions.get(id), undefined);
+    assert.deepEqual((await bot.questions.load('chat/' + id)).turns, []);
+  });
+});
+
+test('an aborted Bot deletion during clear can be retried before a late answer arrives', async t => {
+  const run = withLookups();
+  let id = '';
+  await run(async ({ bot, chatSessions }, host) => {
+    const session = chatSessions.create();
+    id = session.id;
+    const q = bot.questions;
+    let start!: () => void;
+    const started = new Promise<void>(resolve => { start = resolve; });
+    let release!: () => void;
+    const late = new Promise<void>(resolve => { release = resolve; });
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      start();
+      await late;
+      return { json: { action: 'finish', complete: true, blocks: [{ text: 'late answer' }] }, usage: { input: 1, output: 1 } };
+    };
+    const pending = q.send(await q.prepare({ thread: 'chat/' + id, selected: [meeting], goal: 'Interrupted' }));
+    await Promise.race([started, pending]);
+    await Promise.all([q.flush(), chatSessions.flush()]);
+    const original = IDBObjectStore.prototype.delete;
+    const fault = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+      const request = original.call(this, key);
+      if (key === 'chat/' + id) this.transaction.abort();
+      return request;
+    });
+    await assert.rejects(chatSessions.clear());
+    fault.mock.restore();
+    assert.equal(chatSessions.get(id), session);
+    await chatSessions.clear();
+    release();
+    await pending;
+    assert.deepEqual(chatSessions.list(), []);
+  });
+  await run(async ({ bot, chatSessions }) => {
+    assert.deepEqual(chatSessions.list(), []);
+    const thread = await bot.questions.load('chat/' + id);
+    assert.deepEqual([thread.draft, thread.selected, thread.turns], ['', [], []]);
   });
 });
 
