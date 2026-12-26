@@ -275,3 +275,25 @@ test('an async quota check cannot carry a newly revoked pending task into the ne
   assert.equal(provider.requests.length, 1);
   assert.deepEqual(result.read, []);
 });
+
+test('empty success replies retry within the step limit without discarding useful partial answers', async () => {
+  const empty = finish([]);
+  const blank = finish([{ text: '  \n ', evidence: [] }, { text: 1 }]);
+  const retry = new ScriptedProvider([empty, blank, finish()]);
+  const recovered = await run(retry, { maxSteps: 3 });
+  assert.equal(recovered.state, 'done');
+  assert.equal(recovered.requests, 3);
+  assert.equal(recovered.blocks[0]?.text, '完成。');
+
+  const exhausted = await run(new ScriptedProvider([blank]), { maxSteps: 2 });
+  assert.equal(exhausted.state, 'step-limit');
+  assert.equal(exhausted.requests, 2);
+  assert.deepEqual(exhausted.blocks, []);
+
+  const partial = finish([{ text: '能确认的部分。' }], false, '还缺资料');
+  const answer = await run(new ScriptedProvider([partial]));
+  assert.equal(answer.state, 'done');
+  assert.equal(answer.requests, 1);
+  assert.equal(answer.missing, '还缺资料');
+  assert.equal(answer.blocks[0]?.text, '能确认的部分。');
+});

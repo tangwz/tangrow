@@ -123,7 +123,10 @@ type Step = { action: 'look'; calls: ToolCall[]; over: number } | { action: 'fin
 /** JSON-mode services do not enforce the schema, so every field is checked here; null means the reply is unusable. */
 function readStep(value: unknown): Step | null {
   if (!isRecord(value)) return null;
-  if (value.action === 'finish') return Array.isArray(value.blocks) ? { action: 'finish', complete: value.complete === true, blocks: value.blocks, missing: str(value.missing).trim() } : null;
+  if (value.action === 'finish') {
+    if (!Array.isArray(value.blocks) || !value.blocks.some(block => isRecord(block) && str(block.text).trim())) return null;
+    return { action: 'finish', complete: value.complete === true, blocks: value.blocks, missing: str(value.missing).trim() };
+  }
   if (value.action !== 'look' || !Array.isArray(value.calls)) return null;
   const calls: ToolCall[] = [];
   for (const raw of value.calls) {
