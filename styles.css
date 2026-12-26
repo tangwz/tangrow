@@ -2535,6 +2535,14 @@ button.tangrow-tag-tree-label {
   background: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-primary));
 }
 .tangrow-bot-view .tangrow-bot-bubble > * + * { margin-top: 8px; }
+.tangrow-bot-view .tangrow-ai-answer-block { white-space: normal; }
+.tangrow-bot-view .tangrow-ai-answer-block > * + * { margin-top: 6px; }
+.tangrow-bot-view .tangrow-ai-answer-block pre { white-space: pre; box-sizing: border-box; }
+.tangrow-bot-view .tangrow-ai-answer-block th { min-width: 5em; }
+.tangrow-bot-view .tangrow-ai-answer-block [tabindex]:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
 .tangrow-bot-view .tangrow-bot-sources,
 .tangrow-bot-view .tangrow-bot-chips {
   display: flex;

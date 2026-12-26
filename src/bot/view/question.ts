@@ -1,4 +1,5 @@
 import type { ViewHost } from '../host';
+import { renderSafeReply } from '../../ai-chat-view';
 import type { Questions, Plan } from '../questions';
 import type { Thread, Turn } from '../threads';
 import { distinctFolders } from '../setup';
@@ -191,7 +192,14 @@ export class QuestionView {
       return;
     }
     for (const block of outcome.blocks) {
-      bubble.createEl('p', { text: block.text });
+      const answer = bubble.createDiv({ cls: 'tangrow-ai-answer-block' });
+      renderSafeReply(answer, block.text);
+      for (const target of Array.from(answer.querySelectorAll('pre, .tangrow-ai-answer-table'))) {
+        target.setAttribute('role', 'region');
+        target.setAttribute('tabindex', '0');
+        target.setAttribute('aria-label', target.tagName === 'PRE' ? t('Code block') : t('Answer table'));
+      }
+      for (const header of Array.from(answer.querySelectorAll('th'))) header.setAttribute('scope', 'col');
       for (const item of block.evidence) this.source(bubble, item.path, '“' + item.quote + '”', item.quote, item.line);
     }
     if (outcome.missing) note(bubble, outcome.missing);

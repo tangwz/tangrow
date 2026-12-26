@@ -34,5 +34,10 @@ export class ViewElement extends EventTarget {
   focus() {}
   click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
   all(): ViewElement[] { return [this, ...this.children.flatMap(child => child.all())]; }
+  get tagName() { return this.tag.toUpperCase(); }
+  querySelectorAll(selector: string) {
+    const match = selector.split(', ');
+    return this.all().slice(1).filter(el => match.includes(el.tag) || match.includes('.' + el.attributes.class));
+  }
   get text(): string { return this.textContent + this.children.map(child => child.text).join(''); }
 }

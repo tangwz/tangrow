@@ -94,6 +94,39 @@ test('a selection-only lookup survives remount and clearing the last source does
   assert.deepEqual(restored.thread.selected, []);
 });
 
+test('Bot renders structured replies as safe Markdown with only verified evidence and dispatched source controls', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  const text = [
+    '**Answer**', '- First', '- Second with `code`', '', '1. Third', '', '| A | B |', '| --- | --- |', '| One | Two |',
+    '', '```dataviewjs', 'window.run()', '```', '',
+    '[[Unknown|Other]] [[Projects/Atlas]] [go](obsidian://open) ![remote](https://example.invalid/bot.png)',
+    '<img src="https://example.invalid/test"><script>window.run()</script>'
+  ].join('\n');
+  host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    return { json: { action: 'finish', complete: true, blocks: [
+      { text, evidence: [{ note: 'N1', quote: 'facts' }, { note: 'N2', quote: 'invented' }] },
+      { text: '**Second block**' }
+    ] }, usage: { input: 1, output: 1 } };
+  };
+  await q.send(await q.prepare({ ...prompt, selected: [path] }));
+  const { root } = await mount(q);
+  const blocks = root.all().filter(el => el.attributes.class === 'tangrow-ai-answer-block');
+  assert.equal(blocks.length, 2);
+  const first = blocks[0]!;
+  for (const tag of ['strong', 'ul', 'ol', 'li', 'pre', 'code', 'table', 'th', 'td']) {
+    assert.ok(first.all().some(el => el.tag === tag), tag);
+  }
+  assert.ok(first.text.includes('window.run()'));
+  assert.ok(first.text.includes('Other'));
+  assert.equal(first.all().some(el => ['a', 'script', 'iframe', 'img', 'button', 'object', 'embed'].includes(el.tag)), false);
+  assert.deepEqual(first.all().filter(el => el.attributes.role === 'region').map(el =>
+    [el.attributes.tabindex, el.attributes['aria-label']]), [['0', 'Answer table'], ['0', 'Code block']]);
+  const buttons = root.all().filter(el => el.tag === 'button' && el.attributes.class?.includes('tangrow-bot-source'));
+  assert.deepEqual(buttons.map(el => el.text), ['“facts”', path + ' · Read']);
+});
+
 test('an untouched lookup and a fresh query after an answer can take the current ordinary sources', async () => {
   const { bot } = await setup();
   const q = bot.questions;

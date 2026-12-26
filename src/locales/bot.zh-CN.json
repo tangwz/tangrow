@@ -114,6 +114,8 @@
   "Partly read": "读了部分",
   "Read": "已读",
   "Log for {date}": "{date} 的日志",
+  "Answer table": "回答中的表格",
+  "Code block": "代码块",
   "Titles only · {count}": "仅列出标题 · {count} 篇",
   "Request details": "查看步骤",
   "Search notes": "搜索笔记",
