@@ -652,6 +652,20 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             if (generation != null && typeof generation !== 'string') return;
             return JSON.stringify([file.stat.ctime, file.stat.mtime, file.stat.size, generation]);
           },
+          device: () => this.engineDevice(),
+          persistSource: async (row, body, valid) => {
+            const { path, grant, day } = row;
+            const allowed = () => valid() && !!this.engineHost.allowMemory?.(path, null, grant, true);
+            if (!allowed()) return false;
+            const raw = await this.engineHost.read(path);
+            if (!raw) return false;
+            const parts = this.engineHost.split(raw);
+            if (parts.body !== body || parts.fields?.tangrow_bot_log !== day) return false;
+            // A journal append may have changed only a dirty MarkdownView.
+            // Flush that exact version and verify every view and the disk.
+            return !!await this.engineHost.saveTask?.(path, raw, () =>
+              allowed() && !!this.engineHost.allowMemory?.(path, raw, grant, true));
+          },
           sourceStamp: path => {
             const file = this.app.vault.getAbstractFileByPath(path);
             if (!(file instanceof TFile) || file.path !== path) return;

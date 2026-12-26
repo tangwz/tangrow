@@ -14,6 +14,8 @@ export interface MemoryPort {
   owned?(grant: string): import('./facts').Owned[];
   settle?(): Promise<void>;
   fileVersion?(path: string): string | undefined;
+  device?(): string;
+  persistSource?(row: import('../engine/journal').JournalEvent, body: string, valid: () => boolean): Promise<boolean>;
   sourceStamp?(path: string): string | undefined;
   source?(row: import('../engine/journal').JournalEvent): Promise<string | undefined>;
   receipts(grant: string): string[];

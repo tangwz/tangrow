@@ -15,10 +15,27 @@ type Answer = { path: string; line: number; original: string };
 type Candidate = NonNullable<ReturnType<typeof statement>>;
 type Source = { day: string; time: string; id: string; event: 'statement' | 'decision' };
 interface Pending { consent: string; quote: string; source: Source }
+interface Position {
+  id: string;
+  line: number;
+  // Legacy positions need a current engine receipt. New positions keep
+  // only the source date and a digest, never a second copy of the note.
+  day?: string;
+  digest?: string;
+  inserted?: boolean;
+}
 interface Ledger {
   pending: Pending[];
   days: Record<string, string[]>;
-  proof?: { path: string; version: string; revision: string; undo?: string[]; positions: { id: string; line: number }[] };
+  proof?: {
+    path: string;
+    version: string;
+    revision: string;
+    device?: string;
+    positions: Position[];
+    undo?: string[];
+    predecessors?: Record<string, Position>;
+  };
 }
 export interface Owned { section: string; line: number; raw: string; day: string; id: string }
 
@@ -37,6 +54,11 @@ function projectFor(host: BotHost, row: Answer) {
     || index.projects.filter(p => p.name === project.name).length !== 1
     || suspiciousTask(project.name) || !/^[\p{L}0-9 _-]{1,48}$/u.test(project.name) || /健康|医疗|家庭|财务|证件|health|medical|family|finance|passport/iu.test(project.name)) return;
   return project.name;
+}
+
+function identity(section: string, raw: string, day: string) {
+  const data = JSON.stringify([section, raw, day]);
+  return revisionOfParts(null, data, data);
 }
 
 function plan(content: string, owned: Owned[], candidate: Candidate, source: Source, project?: string) {
@@ -109,20 +131,42 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     const current = await port.read(path, token);
     if (!valid() || path !== port.path()) return;
     const proof = data.proof;
+    const device = port.device?.();
     const continuous = current && version && proof?.path === path && proof.version === version
+      && (!proof.device || proof.device === device)
       && proof.revision === revisionOfParts(null, current, current);
     const positions = continuous ? proof.positions : [];
-    const owned = port.owned(token).flatMap(o => {
-      const position = positions.find(p => p.id === o.id);
-      return position ? [{ ...o, line: position.line }] : [];
-    });
     const content = current ?? template(path);
+    const groups = sections(content);
+    const receipts = new Map(port.owned(token).map(o => [o.id, o]));
+    const owned: Owned[] = [];
+    for (const position of positions) {
+      const { id, line, day, digest } = position;
+      const group = groups.find(g => g.start <= line && line < g.end);
+      const raw = group?.rows[line]?.trimEnd();
+      if (!raw || !group) continue;
+      const section = group.title;
+      if (digest && day && proof?.device && proof.device === device && device !== 'local') {
+        if (digest === identity(section, raw, day)) owned.push({ id, section, raw, line, day });
+      } else {
+        const entry = receipts.get(id);
+        if (entry?.section !== section || entry.raw !== raw) continue;
+        owned.push({ ...entry, line });
+        position.day = entry.day;
+        position.digest = identity(section, raw, entry.day);
+      }
+    }
     const edit = plan(content, owned, candidate, source, project);
     if (!edit) return;
     const row: JournalEvent = { ...source, grant: log.token, path: port.path(source.day) };
     const expected = '- ' + row.time + ' ' + events[row.event][row.path.includes('/Bot log/') ? 0 : 1] + ' · ' + row.id;
     const note = await port.source?.(row);
     if (!note || !logFactLines(note).some(l => l.text === expected) || !valid()) return;
+    const permitted = () => valid() && log.token === journal()?.token && row.path === port.path(source.day);
+    if (!await port.persistSource?.(row, note, permitted)) return;
+    await port.settle?.();
+    const stamp = port.sourceStamp?.(row.path);
+    if (!permitted() || !stamp || await port.source?.(row) !== note) return;
     // A durable reservation precedes the write. An ambiguous crash consumes
     // capacity instead of retrying a possibly applied or since undone change.
     const days = [...new Set([today, source.day])];
@@ -130,10 +174,10 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     for (const day of days) (data.days[day] ??= []).push(source.id);
     await save(data);
     if (!valid()) return;
-    const stamp = port.sourceStamp?.(row.path);
-    if (!stamp || await port.source?.(row) !== note) return;
-    const active = () => version === port.fileVersion?.(path) && stamp === port.sourceStamp?.(row.path) && valid() && path === port.path() && today === host.today() && read() === token
-      && log.token === journal()?.token && row.path === port.path(source.day);
+    if (stamp !== port.sourceStamp?.(row.path) || await port.source?.(row) !== note) return;
+    const active = () => device === port.device?.() && version === port.fileVersion?.(path)
+      && stamp === port.sourceStamp?.(row.path) && permitted() && path === port.path()
+      && today === host.today() && read() === token;
     if (!active()) return;
     permit = { edit, valid: active };
     try {
@@ -147,9 +191,14 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
         if (edit.original === null) {
           for (const p of remaining) if (p.line >= edit.line) p.line++;
         }
-        data.proof = { path, version: after, revision: revisionOfParts(null, next, next),
-          undo: [source.id, ...(continuous ? proof.undo ?? [] : [])].slice(0, 200),
-          positions: [{ id: source.id, line: edit.line }, ...remaining].slice(0, 200) };
+        const undo = [source.id, ...(continuous ? proof.undo ?? [] : [])].slice(0, 200);
+        const predecessors = continuous ? { ...proof.predecessors } : {};
+        for (const id of Object.keys(predecessors)) if (!undo.includes(id)) delete predecessors[id];
+        const prior = edit.original !== null && positions.find(p => p.line === edit.line);
+        if (prior && prior.digest) predecessors[source.id] = prior;
+        data.proof = { path, device, version: after, revision: revisionOfParts(null, next, next), undo, predecessors,
+          positions: [{ id: source.id, line: edit.line, day: source.day, inserted: edit.original === null,
+            digest: identity(edit.section, edit.replacement!, source.day) }, ...remaining] };
         await save(data);
       }
       if (valid() && read() === token) return { id, text: candidate.quote, previous: edit.original };
@@ -217,7 +266,7 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
   }
   async function undoGuard(path: string, id: string, revision: string) {
     const matches = (proof: Ledger['proof']) => proof?.path === path && proof.revision === revision
-      && proof.undo?.[0] === id && proof.version === version;
+      && proof.undo?.[0] === id && proof.version === version && (!proof.device || proof.device === port?.device?.());
     const version = port?.fileVersion?.(path);
     if (!version || !port || !matches((await ledger()).proof)) return;
     return {
@@ -225,14 +274,20 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
       committed: async (next: string) => {
         const after = port.fileVersion?.(path);
         if (!after) return;
-        // Preserve only the earlier undo chain, never re-adopt a replaced
-        // row. Do not overwrite concurrent reservations or pending facts.
+        // Only a successful exact inverse may restore the predecessor's
+        // identity. Never infer it from text or create an undo receipt.
         await withStore(host, 'readwrite', store => {
           const request = store.get(key);
           request.onsuccess = () => {
             const data: Ledger | undefined = request.result;
             if (!data?.proof || !matches(data.proof)) return;
-            data.proof = { path, revision: next, version: after, positions: [], undo: data.proof.undo?.slice(1) };
+            const removed = data.proof.positions.find(p => p.id === id);
+            const positions = removed?.inserted === undefined ? [] : data.proof.positions.filter(p => p.id !== id);
+            if (removed?.inserted) for (const p of positions) if (p.line > removed.line) p.line--;
+            const prior = data.proof.predecessors?.[id];
+            if (prior && removed?.inserted === false && prior.line === removed.line) positions.push(prior);
+            if (data.proof.predecessors) delete data.proof.predecessors[id];
+            data.proof = { ...data.proof, revision: next, version: after, positions, undo: data.proof.undo?.slice(1) };
             store.put(data, key);
           };
         }, 'strict');

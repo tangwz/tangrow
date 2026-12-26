@@ -516,6 +516,8 @@ async function automatic() {
     return record.state === 'applied' && c?.kind === 'update-bot-memory' && c.fact && c.replacement
       ? [{ id: c.fact.id, day: c.fact.day, raw: c.replacement, section: c.section, line: c.line }] : [];
   });
+  host.memory!.device = () => 'fixture-device';
+  host.memory!.persistSource = async (row, body, valid) => valid() && f.engine.split(files.get(row.path)!).body === body;
   host.memory!.fileVersion = () => 'same-stat';
   host.memory!.sourceStamp = file => files.get(file);
   host.memory!.source = async row => f.engine.split(files.get(row.path)!).body;
@@ -813,4 +815,65 @@ test('previous log skips excluded entries and refuses a changed scope while open
   assert.equal(prior.path, last);
   assert.equal(await bot.openLog(prior), false);
   bot.stop();
+});
+
+test('an editor-only source event cannot authorize a memory write until saved and rechecked', async () => {
+  for (const mode of ['blocked','changed','saved']) {
+    const f = await automatic();
+    let saved = false;
+    f.host.memory!.persistSource = async (row, body, valid) => {
+      assert.ok(valid());
+      assert.match(body, /Confirmed a work habit/);
+      assert.equal(f.files.get(path), initial);
+      if (mode === 'changed') f.files.set(row.path, 'manual');
+      saved = mode === 'saved';
+      return mode !== 'blocked';
+    };
+    const result = await f.bot.facts.capture()!('我习惯上午写作');
+    assert.equal(!!result, mode === 'saved');
+    assert.equal(f.files.get(path) !== initial, saved);
+  }
+});
+
+test('pruning undo history preserves continuous local ownership for correction and retirement', async () => {
+  for (const full of [false,true]) {
+    const f = await automatic();
+    if (full) f.files.set(path, '## Your rules\n- KEEP\n## About you\n- Handwritten (You said · 2025-01-01)\n' + 'a'.repeat(925) + '\n');
+    assert.ok(await f.bot.facts.capture()!('我习惯上午写作'));
+    const before = f.files.get(path);
+    f.runtime.load({ changeSets: [] });
+    const bot = f.restart();
+    assert.deepEqual((await bot.memory.page())!.receipts, []);
+    const change = await bot.facts.capture()!(full ? '我习惯下午开会' : '我习惯下午写作');
+    assert.ok(change);
+    assert.doesNotMatch(f.files.get(path)!, /我习惯上午写作/);
+    assert.ok(await (await bot.memory.page())!.undo(change.id));
+    assert.equal(f.files.get(path), before);
+    assert.deepEqual((await bot.memory.page())!.receipts, []);
+  }
+});
+
+test('pruned ownership cannot authorize another device or byte-identical handwritten replacement', async () => {
+  for (const device of [true,false]) {
+    const f = await automatic();
+    assert.ok(await f.bot.facts.capture()!('我习惯上午写作'));
+    f.runtime.load({ changeSets: [] });
+    const before = f.files.get(path);
+    if (device) f.host.memory!.device = () => 'different';
+    else f.host.memory!.fileVersion = () => 'changed';
+    assert.equal(await f.restart().facts.capture()!('我习惯下午写作'), undefined);
+    assert.equal(f.files.get(path), before);
+  }
+});
+
+test('undoing a correction restores just its verified predecessor after the old receipt was evicted', async () => {
+  const f = await automatic();
+  assert.ok(await f.bot.facts.capture()!('我习惯上午写作'));
+  f.runtime.load({ changeSets: [] });
+  const change = await f.bot.facts.capture()!('我习惯下午写作');
+  assert.ok(change);
+  assert.ok(await (await f.bot.memory.page())!.undo(change.id));
+  assert.ok(await f.restart().facts.capture()!('我习惯晚上写作'));
+  assert.match(f.files.get(path)!, /我习惯晚上写作/);
+  assert.doesNotMatch(f.files.get(path)!, /我习惯上午写作/);
 });
