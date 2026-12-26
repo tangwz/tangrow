@@ -120,7 +120,7 @@ export interface BotHost {
   };
   chats?: {
     has(id: string): boolean;
-    dispatched(id: string, question: string): void;
+    dispatched(id: string, question: string): { needsRetry: boolean } | undefined;
     answered(id: string): void;
   };
   request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>, background?: boolean): Promise<GenerateResult>;

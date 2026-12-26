@@ -61,8 +61,13 @@ export class Questions {
   }
   draft(key: string, text: string, selected?: string[]) { this.threads.draft(key, text, selected); }
   searchQuestions(ids: string[]) { return this.grants() ? this.threads.searchQuestions(ids) : undefined; }
-  markDeleteRetry(id: string) {
-    if (this.grants()) return this.threads.markDeleteRetry(id);
+  prepareDelete(id: string) {
+    if (!this.grants()) return;
+    this.cancelChat(id);
+    return this.threads.prepareDelete(id);
+  }
+  parentSaved(id: string) {
+    if (this.grants()) return this.threads.parentSaved(id);
   }
   missingChats(known: ReadonlySet<string>) {
     const access = this.grants();
@@ -75,11 +80,14 @@ export class Questions {
       }));
     });
   }
-  async forget(id: string) {
-    if (!this.grants()) return;
+  private cancelChat(id: string) {
     const key = 'chat/' + id;
     if (this.prepared?.plan.thread === key) this.prepared = undefined;
     if (this.active?.key === key) this.stop();
+  }
+  async forget(id: string) {
+    if (!this.grants()) return;
+    this.cancelChat(id);
     await this.threads.forget(id);
   }
   flush() { return this.threads.flush(); }
@@ -222,8 +230,8 @@ export class Questions {
         if (this.active !== active) return;
         turn.progress = progress;
         turn.history = history;
-        if (chat !== undefined && progress.step === 1) this.host.chats?.dispatched(chat, turn.question);
-        this.threads.save(plan.thread);
+        const parent = chat !== undefined && progress.step === 1 ? this.host.chats?.dispatched(chat, turn.question) : undefined;
+        this.threads.save(plan.thread, parent?.needsRetry);
         this.notify();
       }
     });

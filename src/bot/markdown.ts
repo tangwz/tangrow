@@ -118,6 +118,16 @@ function hiddenSectionLine(line: Line, stack: string[]) {
   for (let match; (match = tokens.exec(text)); ) {
     const token = match[0].toLowerCase().replace(/[ \t]+>$/u, '>');
     const end = stack.at(-1);
+    // In ordinary Markdown a backslash quotes one punctuation character.
+    // Count pairs so a literal backslash before a real opener stays literal.
+    if (!end && (token === '%%' || token === '<!--')) {
+      let start = match.index;
+      while (start > 0 && text[start - 1] === '\\') start--;
+      if ((match.index - start) % 2) {
+        tokens.lastIndex = match.index + 1;
+        continue;
+      }
+    }
     if (end && token === end) {
       stack.pop();
       continue;

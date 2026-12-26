@@ -478,7 +478,9 @@ for (const operation of ['remove', 'clear']) {
     assert.deepEqual(await rawRecords(device.db, 'bot'), threads);
     assert.deepEqual(await rawRecords(device.db, 'chat'), expected);
   });
+}
 
+for (const operation of ['remove', 'clear', 'clear then rename']) {
   test('history offers a retry after restart when both lookup deletion and parent repair abort during ' + operation, async t => {
     const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
     const run = withLookups(undefined, device);
@@ -564,7 +566,26 @@ for (const operation of ['remove', 'clear']) {
       abort.mock.restore();
       const again = await rawRecords(device.db, 'bot');
       for (const key of [retryKey, 'chat/' + id]) assert.deepEqual(again.get(key), retained.get(key));
+      if (operation === 'clear then rename') {
+        chatSessions.rename(chatSessions.get(id)!, 'Restored');
+        await chatSessions.flush();
+        assert.equal((await rawRecords(device.db, 'bot')).has(retryKey), false);
+      }
     });
+    if (operation === 'clear then rename') {
+      await boot(builds.buildOptions!, async ({ chatSessions }) => {
+        await chatSessions.load();
+        assert.equal(chatSessions.get(id)?.title, 'Restored');
+        assert.equal(await chatSessions.clear(), 'deleted');
+      }, device);
+      await run(async ({ chatSessions }) => {
+        await chatSessions.refreshHistory();
+        assert.deepEqual(chatSessions.list(), []);
+        assert.equal((await chatSessions.searchQuestions())?.has(id), false);
+      });
+      assert.deepEqual((await rawRecords(device.db, 'bot')).get('chat/' + id), retained.get('chat/' + id));
+      return;
+    }
     await run(async plugin => {
       const { chatSessions } = plugin;
       assert.equal(chatSessions.get(id), undefined);
@@ -584,6 +605,99 @@ for (const operation of ['remove', 'clear']) {
     });
   });
 }
+
+test('a stopped first dispatch survives failed parent writes until a rename succeeds', async t => {
+  const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+  const owner = withLookups(undefined, device);
+  let id = '';
+  const put = IDBObjectStore.prototype.put;
+  const blocked = t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, value: { id?: string }, key?: IDBValidKey) {
+    const request = put.call(this, value, key);
+    if (this.transaction.db.name.startsWith('tangrow:chat:') && value.id === id) this.transaction.abort();
+    return request;
+  });
+  t.mock.method(console, 'error', () => {});
+  const goal = 'stopped after dispatch';
+  await owner(async ({ chatSessions, bot }, host) => {
+    id = chatSessions.create().id;
+    host.request = async (_, _req, dispatch) => { await dispatch(); bot.questions.stop(); throw Error(); };
+    await bot.questions.send(await bot.questions.prepare({ thread: 'chat/' + id, goal, selected: [meeting] }));
+  });
+  assert.equal((await rawRecords(device.db, 'chat')).size, 0);
+  const retryKey = 'retry/chat/' + id;
+  const retry = (await rawRecords(device.db, 'bot')).get(retryKey);
+  assert.equal(typeof retry, 'number');
+  for (const fail of [true, false]) {
+    if (!fail) blocked.mock.restore();
+    await owner(async ({ chatSessions, bot }) => {
+      await chatSessions.refreshHistory();
+      assert.equal((await chatSessions.searchQuestions())?.get(id), goal);
+      const thread = await bot.questions.load('chat/' + id);
+      assert.deepEqual([thread.draft, thread.selected, thread.turns[0]?.outcome?.state], [goal, [meeting], 'stopped']);
+      const parent = chatSessions.get(id)!;
+      assert.deepEqual([parent.history(), parent.sources], [[], []]);
+      chatSessions.rename(parent, 'Restored');
+      await chatSessions.flush();
+      assert.equal(chatSessions.problem, fail ? 'save' : null);
+    });
+    assert.equal((await rawRecords(device.db, 'bot')).get(retryKey), fail ? retry : undefined);
+  }
+  await boot(builds.buildOptions!, async ({ chatSessions }) => {
+    await chatSessions.load();
+    assert.equal(chatSessions.get(id)?.title, 'Restored');
+    await chatSessions.remove(chatSessions.get(id)!);
+  }, device);
+  await owner(async ({ chatSessions }) => {
+    await chatSessions.refreshHistory();
+    assert.equal(chatSessions.get(id), undefined);
+    assert.equal((await chatSessions.searchQuestions())?.has(id), false);
+  });
+});
+
+test('an unavailable Bot store leaves the original parent intact before deletion', async t => {
+  const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+  const owner = withLookups(undefined, device);
+  let id = '';
+  await owner(async (plugin, host) => {
+    const parent = await savedLookup(plugin, host, 'still here');
+    id = parent.id;
+    const parents = await rawRecords(device.db, 'chat');
+    const open = device.db.open.bind(device.db);
+    const down = t.mock.method(device.db, 'open', (name: string, version?: number) => {
+      if (name.startsWith('tangrow:bot:')) throw Error('unavailable');
+      return open(name, version);
+    });
+    const del = t.mock.method(IDBObjectStore.prototype, 'delete');
+    const put = t.mock.method(IDBObjectStore.prototype, 'put');
+    t.mock.method(console, 'error', () => {});
+    await assert.rejects(plugin.chatSessions.remove(parent));
+    down.mock.restore();
+    assert.equal(del.mock.callCount(), 0);
+    assert.equal(put.mock.callCount(), 0);
+    assert.deepEqual(await rawRecords(device.db, 'chat'), parents);
+    assert.equal(plugin.chatSessions.get(id), parent);
+    del.mock.restore();
+    put.mock.restore();
+    const original = IDBObjectStore.prototype.delete;
+    let cleanup = 0;
+    const fault = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+      const request = original.call(this, key);
+      if (key === 'chat/' + id || key === 'retry/chat/' + id && ++cleanup === 1) this.transaction.abort();
+      return request;
+    });
+    await assert.rejects(plugin.chatSessions.remove(parent));
+    fault.mock.restore();
+    assert.equal(cleanup, 2);
+    assert.deepEqual(await rawRecords(device.db, 'chat'), parents);
+    assert.equal((await rawRecords(device.db, 'bot')).has('retry/chat/' + id), false);
+    assert.equal(plugin.chatSessions.problem, null);
+  });
+  await owner(async plugin => {
+    await checkLookup(plugin, id, 'still here');
+    await plugin.chatSessions.remove(plugin.chatSessions.get(id)!);
+  });
+  assert.equal((await rawRecords(device.db, 'bot')).size, 0);
+});
 
 test('history skips a failed send with no dispatch and keeps its draft outside the deletion scope', async () => {
   const run = withLookups();
@@ -606,12 +720,15 @@ for (const build of ['buildOptions', 'ownerBuildOptions']) {
   test(build + ' retries an aborted ordinary read on opening history without Bot or repeated full reads', async t => {
     const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
     const ids: string[] = [];
+    const previous = { connection: 'saved', model: 'previous', effort: null };
+    const chosen = { connection: 'current', model: 'new', effort: null };
     await boot(builds[build]!, async ({ chatSessions }) => {
       await chatSessions.load();
       for (const title of ['One', 'Two']) {
         const session = chatSessions.create();
         session.stored = true;
         chatSessions.nameFirstQuestion(session, title);
+        if (title === 'Two') chatSessions.choose(session, previous);
         chatSessions.changed(session);
         ids.push(session.id);
       }
@@ -630,8 +747,11 @@ for (const build of ['buildOptions', 'ownerBuildOptions']) {
       await chatSessions.load();
       assert.equal(chatSessions.problem, 'load');
       assert.deepEqual(chatSessions.list(), []);
+      assert.equal(chatSessions.lastChoice, null);
       const draft = chatSessions.create();
+      if (build === 'ownerBuildOptions') chatSessions.choose(draft, chosen);
       await Promise.all([chatSessions.refreshHistory(), chatSessions.refreshHistory()]);
+      assert.deepEqual(chatSessions.lastChoice, build === 'ownerBuildOptions' ? chosen : previous);
       assert.deepEqual(chatSessions.list().map(session => session.id).sort(), ids.sort());
       assert.equal(chatSessions.problem, null);
       assert.equal(chatSessions.get(draft.id), draft);

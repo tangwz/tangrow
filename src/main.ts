@@ -258,7 +258,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   readonly chatSessions: ChatSessions = new ChatSessions({
     ...(OWNER_BUILD ? {
       forget: (id: string) => this.bot?.questions.forget(id),
-      markDeleteRetry: (id: string) => this.bot?.questions.markDeleteRetry(id),
+      prepareDelete: (id: string) => this.bot?.questions.prepareDelete(id),
+      parentSaved: (id: string) => this.bot?.questions.parentSaved(id),
       missingChats: (known: ReadonlySet<string>) => this.bot?.questions.missingChats(known),
       searchQuestions: (ids: string[]) => this.bot?.questions.searchQuestions(ids)
     } : {}),
@@ -720,6 +721,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             session.stored = true;
             this.chatSessions.touch(session);
             this.chatSessions.changed(session);
+            return { needsRetry: !session.persisted };
           },
           answered: id => {
             const session = this.chatSessions.get(id);

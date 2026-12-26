@@ -46,6 +46,7 @@ for area in ['memory', 'log']:
         'quote-grant': ['## 个人', '> ' + title, 'PRIVATE_TOKEN', title, public],
     }
     for kind, start, end in [('html', '<!--', '-->'), ('obs', '%%', '%%')]:
+        cases[kind + '-escaped'] = [r'Example \\' + start, title, public, '## 个人', 'PRIVATE_TOKEN']
         # A fence inside a comment must not invert the following real fence.
         cases[kind + '-fence-in-comment'] = [
             title, public, start, '~~~', end, '## 个人', '~~~', title, 'PRIVATE_TOKEN', '~~~'
@@ -63,4 +64,4 @@ PY
 printf '%s\n' case-*.mjs | xargs -P 3 -n 1 bash -c '
   if timeout 180 node "$1" >"$1.log" 2>&1; then echo "$1 PASS"; else echo "$1 FAIL"; fi
 ' _ | tee result
-test "$(grep -c ' PASS$' result)" = 30
+test "$(grep -c ' PASS$' result)" = 34

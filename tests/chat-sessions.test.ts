@@ -127,6 +127,33 @@ test('a database this version cannot open, or one with damaged records, leaves t
   } finally { console.warn = warn; }
 });
 
+test('a history retry cannot restore a conversation deleted while its snapshot was loading', async t => {
+  const memory = memoryChatStore();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let reads = 0;
+  const store: ChatStore = { ...memory, load: async () => {
+    if (!reads++) throw Error('unavailable');
+    const snapshot = await memory.load();
+    started.resolve();
+    await release.promise;
+    return snapshot;
+  } };
+  t.mock.method(console, 'error', () => {});
+  const { manager } = sessions({ store: () => store });
+  await manager.load();
+  const session = manager.create();
+  await manager.ask(session, 'Remove me');
+  await manager.flush();
+  const refresh = manager.refreshHistory();
+  await started.promise;
+  const removed = manager.remove(session);
+  release.resolve();
+  await Promise.all([refresh, removed]);
+  assert.equal(memory.records.size, 0);
+  assert.deepEqual(manager.list(), []);
+});
+
 test('a failed write shows a notice that clears once a later write succeeds; a deleted database is written back', async () => {
   const memory = memoryChatStore();
   let failing = true;

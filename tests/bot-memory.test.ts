@@ -952,3 +952,12 @@ test('memory and log grants follow the same visible heading boundaries through c
     assert.deepEqual(project(grant, 'Example `%%`', 'after'), ['Example `%%`', 'after']);
   }
 });
+
+test('escaped punctuation in a Markdown example keeps later public memory and log headings visible', () => {
+  for (const marker of ['%%', '<!--', '-->']) {
+    const source = ['Example \\' + marker, '## Your rules', 'Public rule',
+      '## What happened today', 'Public event'].join('\n');
+    assert.deepEqual(memoryPreview(source, new Set(), false), ['Your rules', 'Public rule']);
+    assert.deepEqual(logFacts(source), ['Public event']);
+  }
+});
