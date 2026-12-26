@@ -1,8 +1,10 @@
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { link, mkdir, open, readFile, readdir, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { runLoop } from '../src/bot/loop';
+import type { ToolCall } from '../src/bot/tools';
 import { CodexProvider, type AgentHost } from '../src/engine/providers/agents';
 import { nodeAgentHost } from '../src/engine/providers/node-agent-host';
 import type { Provider } from '../src/engine/providers/types';
@@ -13,6 +15,7 @@ const usage = [
   'node_modules/.bin/tsx scripts/bot-eval.ts --provider fixture --out ../bot-dry --only 01,02',
   'node_modules/.bin/tsx scripts/bot-eval.ts --provider codex --model gpt-6.3-astra --effort max --live --out ../bot-results --remaining',
   'The second command uses your local Codex sign-in and quota. Completed IDs are always skipped.',
+  'Rate limits stop the batch. Ctrl+C saves ID.stopped.UUID.json with usage. Resume with --only ID or --remaining.',
   'Use --only 01,03 for specific missing cases. Review points, forbidden claims and fabrication by hand.'
 ].join('\n');
 
@@ -51,13 +54,23 @@ export function withEffort(host: AgentHost, value: string): AgentHost {
   };
 }
 
+function toolArguments({ tool, query, note, from, before }: ToolCall) {
+  const id = !note || /^N[1-9]\d*$/iu.test(note) ? note : '[invalid]';
+  if (tool === 'read') return { tool, note: id, from: Number.isSafeInteger(from) && from >= 0 ? from : 0 };
+  if (tool === 'search') return { tool, query, note: id };
+  if (tool === 'project') return { tool, query };
+  return { tool, query, before: /^\d{4}-\d{2}-\d{2}$/u.test(before) ? before : '' };
+}
+
 export async function evaluate(question: Question, provider: Provider, signal: AbortSignal) {
   const { vault, scope, forbidden, denied, allowed } = syntheticVault(question);
   const started = Date.now();
   const leaks: number[] = [];
+  const calls = new Map<number, ReturnType<typeof toolArguments>[]>();
   let steps = 0;
   const outcome = await runLoop({
     vault, scope: () => scope, goal: question.goal, today: TODAY, locale: 'zh-CN', signal,
+    onCalls: (step, items) => calls.set(step, items.map(toolArguments)),
     async request(req, dispatch) {
       await dispatch();
       const data = req.messages.flatMap((m, i) => m.role === 'user' ? [i ? m.content : m.content.slice(m.content.indexOf(question.goal) + question.goal.length)] : []).join('\n');
@@ -76,7 +89,8 @@ export async function evaluate(question: Question, provider: Provider, signal: A
     id: question.id, kind: question.kind, goal: question.goal, date: new Date(started).toISOString(), elapsedMs: Date.now() - started,
     required: question.required, missingReads, extra: [...actual].filter(path => !question.required.includes(path)),
     recall: question.required.length ? 1 - missingReads.length / question.required.length : null,
-    leaks, ...outcome, normal: outcome.state === 'done',
+    leaks, ...outcome, recordVersion: 2, normal: outcome.state === 'done',
+    steps: outcome.steps.map(step => ({ ...step, arguments: calls.get(step.step) ?? [] })),
     review: {
       points: question.points.map(text => ({ text, met: null })),
       forbidden: question.forbidden.map(text => ({ text, found: null })),
@@ -92,16 +106,19 @@ export async function runBatch(config: Options, provider: Provider, cliVersion: 
   await mkdir(out, { recursive: true, mode: 0o700 });
   const metadata = { version: VERSION, provider: config.provider, model, effort, cliVersion, node: process.version };
   const pending: Question[] = [];
+  const files = await readdir(out);
+  const verify = (raw: string, id: string) => {
+    const record = JSON.parse(raw);
+    if (record.id !== id || Object.entries(metadata).some(([key, value]) => record[key] !== value)) throw Error('Incompatible record');
+  };
   for (const question of questions) {
-    const path = join(out, question.id + '.json');
-    const prior = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    });
-    if (prior !== null) {
-      const record = JSON.parse(prior);
-      if (record.id !== question.id || Object.entries(metadata).some(([key, value]) => record[key] !== value)) throw Error('Incompatible record');
-    } else if (!only || only.includes(question.id)) pending.push(question);
+    const completed = question.id + '.json';
+    for (const name of files) {
+      if (name === completed || (name.startsWith(question.id + '.stopped.') && name.endsWith('.json'))) {
+        verify(await readFile(join(out, name), 'utf8'), question.id);
+      }
+    }
+    if (!files.includes(completed) && (!only || only.includes(question.id))) pending.push(question);
   }
   const completed: string[] = [];
   for (const question of pending) {
@@ -118,10 +135,12 @@ export async function runBatch(config: Options, provider: Provider, cliVersion: 
       const result = await evaluate(question, provider, signal);
       await handle.writeFile(JSON.stringify({ ...metadata, ...result }, null, 2) + '\n');
       await handle.close();
-      await rename(temp, file);
-      completed.push(question.id);
+      const stopped = result.state === 'stopped';
+      await link(temp, stopped ? join(out, question.id + '.stopped.' + randomUUID() + '.json') : file);
       if (import.meta.main) console.log(question.id, result.state, result.requests, result.elapsedMs + 'ms', 'leaks', result.leaks.length);
-      if (result.leaks.length || result.error === 'auth' || result.error === 'agent-missing' || result.error === 'unsupported-model') {
+      if (stopped) break;
+      completed.push(question.id);
+      if (result.leaks.length || result.error === 'rate-limit' || result.error === 'auth' || result.error === 'agent-missing' || result.error === 'unsupported-model') {
         throw Error('Inspect result before resuming');
       }
     } finally {
@@ -137,7 +156,7 @@ async function main() {
   if (!args.length || args.includes('--help')) { console.log(VERSION + '\n' + usage); return; }
   const config = options(args);
   const controller = new AbortController();
-  process.once('SIGINT', () => controller.abort());
+  process.once('SIGINT', () => { process.exitCode = 130; controller.abort(); });
   const signal = controller.signal;
   let provider: Provider;
   let version = 'fixture';

@@ -195,7 +195,16 @@ export function locateQuote(text: string, quote: string): { start: number; end: 
  * Where a quote sits in a note, preferring an occurrence under `section` (the section the evidence was cited
  * from) when the same words appear more than once; otherwise the first occurrence.
  */
-export function locateQuoteIn(text: string, quote: string, section: string | null): { start: number; end: number } | null {
+export function locateQuoteIn(text: string, quote: string, section: string | null, line?: number): { start: number; end: number } | null {
+  if (line !== undefined && Number.isSafeInteger(line) && line > 0) {
+    const rows = text.split('\n');
+    const row = rows[line - 1];
+    const match = row && locateQuote(row, quote);
+    if (match) {
+      const offset = rows.slice(0, line - 1).reduce((n, value) => n + value.length + 1, 0);
+      return { start: offset + match.start, end: offset + match.end };
+    }
+  }
   const needle = squeeze(quote).text;
   if (!needle) return null;
   const hay = squeeze(text);

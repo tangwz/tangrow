@@ -1,7 +1,7 @@
 import { VaultLinks } from './links';
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
 import type { BotHost, BotIndex } from './host';
-import { logFacts } from './setup';
+import { logFactLines } from './setup';
 import { validFolder } from './store';
 
 export type LookupVault = Pick<BotHost, 'index' | 'note' | 'read'>;
@@ -64,6 +64,7 @@ export interface SourceText {
   links: Set<string>;
   filtered: boolean;
   lineOffset: number;
+  rows?: number[];
   original: string;
   revision?: string;
 }
@@ -140,14 +141,15 @@ export class LookupAccess {
     const isLog = specialSource(path, now.exclusions)?.kind === 'log';
     const memory = isLog && this.scope.memory && [...this.entries.keys()].find(p => specialSource(p, now.exclusions)?.kind === 'memory');
     const fullLog = memory && await this.raw(memory);
-    const body = isLog && !fullLog ? logFacts(text.body, Infinity).join('\n') : text.body;
+    const facts = isLog && !fullLog ? logFactLines(text.body) : null;
+    const body = facts ? facts.map(line => line.text).join('\n') : text.body;
     const tags = isLog ? '' : String(text.fields?.tags ?? '');
     const visible = await this.links.filter(path, body, async target => target === path || !!await this.raw(target));
     this.check();
     const file = this.live(path);
     if (!file || file.revision !== now.revision) throw new AccessChanged();
     return { path, ...visible, filtered: visible.body !== text.body, tags, revision: now.revision,
-      lineOffset: text.lineOffset ?? 0, original: text.body };
+      lineOffset: text.lineOffset ?? 0, rows: facts?.map(line => line.row), original: text.body };
   }
 
   track(source: SourceText) {

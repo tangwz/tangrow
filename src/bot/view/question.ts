@@ -150,7 +150,7 @@ export class QuestionView {
     }
     for (const block of outcome.blocks) {
       bubble.createEl('p', { text: block.text });
-      for (const item of block.evidence) this.source(bubble, item.path, '“' + item.quote + '”', item.quote);
+      for (const item of block.evidence) this.source(bubble, item.path, '“' + item.quote + '”', item.quote, item.line);
     }
     if (outcome.missing) note(bubble, outcome.missing);
     const status = outcome.state === 'excluded' ? t('Access or content changed. I stopped before sending more.')
@@ -208,9 +208,9 @@ export class QuestionView {
     if (!outcome.read.length && outcome.state === 'done') note(this.feed, t('No note text was sent.'));
   }
 
-  private source(parent: HTMLElement, path: string, label: string, quote?: string) {
+  private source(parent: HTMLElement, path: string, label: string, quote?: string, line?: number) {
     const link = button(parent, label, async () => {
-      try { await this.host.revealSource(path, quote); }
+      try { await this.host.revealSource(path, quote, line); }
       catch { note(parent, this.t('The original note is no longer available.')).setAttribute('role', 'alert'); }
     });
     link.addClass('tangrow-bot-source');

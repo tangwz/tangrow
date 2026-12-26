@@ -44,7 +44,7 @@ export interface ViewHost {
   subscribe(listener: () => void): () => void;
   openSettings(): Promise<void>;
   back(): Promise<void>;
-  revealSource(path: string, quote?: string): Promise<void>;
+  revealSource(path: string, quote?: string, line?: number): Promise<void>;
 }
 
 export interface BotHost {

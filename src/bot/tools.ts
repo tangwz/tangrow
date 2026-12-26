@@ -1,4 +1,5 @@
 import { openTask, taskDate, taskLines } from '../engine/context-rules';
+import { locateQuote } from '../engine/chat';
 import { looksLikeInstructions } from '../engine/injection';
 import { searchTerms } from '../engine/knowledge-query';
 import { dayKey } from '../model';
@@ -30,6 +31,7 @@ export interface SentPart {
 interface Fragment extends SentPart {
   id: string;
   text: string;
+  original?: string;
   length?: number;
 }
 
@@ -118,7 +120,7 @@ export class ReadTools {
     const sent: SentPart[] = [];
     for (const { fragments } of results) {
       for (const fragment of fragments) {
-        const { id, text, length, ...part } = fragment;
+        const { id, text, original, length, ...part } = fragment;
         this.issued.set(id, part.path);
         const segments = this.segments.get(part.path) ?? [];
         segments.push(fragment);
@@ -144,9 +146,14 @@ export class ReadTools {
     });
   }
 
-  evidence(id: string) {
+  evidence(id: string, quote: string) {
     const path = this.issued.get(id.trim().toUpperCase());
-    return path ? { path, texts: this.segments.get(path)!.map(part => part.text).filter(Boolean) } : null;
+    if (!path) return;
+    for (const part of this.segments.get(path)!) {
+      if (!part.text || !locateQuote(part.text, quote)) continue;
+      if (part.how !== 'tasks') return { path, quote };
+      if (part.original && locateQuote(part.original, quote)) return { path, quote, line: part.lines![0]! };
+    }
   }
 
   async initial(confirmed?: readonly string[]) {
@@ -286,12 +293,13 @@ export class ReadTools {
       const source = await this.access.open(path);
       if (!source) continue;
       const rows = external.get(path);
-      const original = rows && source.original.split(/\r?\n/u);
+      const original = source.original.split(/\r?\n/u);
+      const rowOf = (line: number) => source.rows?.[line - 1] ?? line - 1;
       const tasks = taskLines(source.body).filter(line => {
         if (rows) {
-          const row = line.line - 1;
+          const row = rowOf(line.line);
           const expected = rows.get(row + source.lineOffset);
-          if (!expected || original?.[row] !== expected) return false;
+          if (!expected || original[row] !== expected) return false;
         }
         const due = taskDate(line.text, 'due');
         return openTask(line) && (!limit || (!!due && due <= limit)) &&
@@ -304,8 +312,12 @@ export class ReadTools {
       if (!tasks.length) parts.push(part);
       for (const task of tasks) {
         if (count >= TASK_LIMIT) break;
-        lines.push('- [' + task.status + '] ' + task.text);
-        parts.push({ ...this.fragment(path, 'tasks', task.text), lines: [task.line + source.lineOffset] });
+        const row = rowOf(task.line);
+        const raw = original[row] ?? '';
+        const marker = /^[ \t>]*(?:[-*+]|\d{1,9}[.)])[ \t]+\[.\]/u.exec(raw)?.[0].trim();
+        const text = (marker ?? '- [' + task.status + ']') + ' ' + task.text;
+        lines.push(text);
+        parts.push({ ...this.fragment(path, 'tasks', text), original: raw, lines: [row + 1 + source.lineOffset] });
         count++;
       }
       if (count >= TASK_LIMIT || parts.length >= 80) { lines.push('Result limit reached.'); break; }

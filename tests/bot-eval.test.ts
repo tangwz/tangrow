@@ -6,6 +6,7 @@ import test from 'node:test';
 import { questions, syntheticVault } from './fixtures/bot-eval';
 import { evaluate, options, runBatch, withEffort } from '../scripts/bot-eval';
 import { CodexProvider, type AgentHost } from '../src/engine/providers/agents';
+import { ProviderError, type GenerateRequest } from '../src/engine/providers/types';
 import { passed, untested } from '../src/bot/connections';
 import { connections } from '../src/bot/setup';
 
@@ -82,4 +83,108 @@ test('no Bot connection is approved yet, and an unsupported default stays unsele
   })) });
   assert.deepEqual(items.map(c => c.id), ['codex', 'custom']);
   assert.ok(items.every(item => !item.isDefault && untested(item)));
+});
+
+test('a rate limit stops the batch without starting or reserving the next question', async () => {
+  const out = await mkdtemp(join(tmpdir(), 'tg-eval-'));
+  const config = options(['--provider', 'fixture', '--out', out, '--only', '01,02']);
+  let calls = 0;
+  await assert.rejects(runBatch(config, { id: 'codex', async generate() {
+    calls++;
+    throw new ProviderError('rate-limit', 'private detail', true);
+  } }, 'fixture', new AbortController().signal), /Inspect result/);
+  assert.equal(calls, 1);
+  assert.deepEqual(await readdir(out), ['01.json']);
+  const raw = await readFile(join(out, '01.json'), 'utf8');
+  assert.doesNotMatch(raw, /private detail/);
+  assert.equal(JSON.parse(raw).error, 'rate-limit');
+});
+
+test('an interrupted request without final usage marks the totals as incomplete', async () => {
+  const result = await evaluate(questions[0]!, { id: 'codex', async generate(req) {
+    if (req.messages.length > 1) throw new ProviderError('aborted', 'stopped');
+    return { json: { action: 'look', calls: [{ tool: 'tasks' }] }, usage: { input: 2, output: 1 } };
+  } }, new AbortController().signal);
+  assert.equal(result.state, 'stopped');
+  assert.deepEqual(result.usage, { input: 2, output: 1, inputReported: false, outputReported: false });
+});
+
+test('task and project fixtures accept both dispatched checkboxes in a two-request run', async () => {
+  for (const question of questions.filter(q => q.id === '11' || q.id === '12')) {
+    const call = question.id === '11' ? { tool: 'tasks', before: '2026-12-26' } : { tool: 'project', query: '重试与幂等' };
+    const result = await evaluate(question, { id: 'codex', async generate(req) {
+      const evidence = [];
+      let note = '';
+      for (const line of req.messages.at(-1)!.content.split('\n')) {
+        note = /^(N\d+) \|/.exec(line)?.[1] ?? note;
+        if (line.startsWith('- [ ] ')) evidence.push({ note, quote: line });
+      }
+      const json = req.messages.length === 1 ? { action: 'look', calls: [call] }
+        : { action: 'finish', blocks: [{ text: 'fixture', evidence }] };
+      return { json, usage: { input: 1, output: 1 } };
+    } }, new AbortController().signal);
+    assert.equal(result.requests, 2);
+    assert.equal(result.blocks[0]?.evidence.length, 2);
+    assert.equal(result.dropped, 0);
+  }
+});
+
+test('interrupted attempts retain usage separately and a deliberate retry cannot replace a completed result', async () => {
+  const out = await mkdtemp(join(tmpdir(), 'tg-eval-'));
+  const config = options(['--provider', 'fixture', '--out', out, '--only', '01,02']);
+  for (let i = 0; i < 2; i++) {
+    const controller = new AbortController();
+    const done = await runBatch(config, { id: 'codex', async generate(req: GenerateRequest) {
+      req.onUsage?.({ input: i + 5, output: 1 });
+      controller.abort();
+      throw new ProviderError('aborted', 'secret request');
+    } }, 'fixture', controller.signal);
+    assert.deepEqual(done, []);
+  }
+  const attempts = await readdir(out);
+  assert.equal(attempts.length, 2);
+  const inputs = [];
+  for (const attempt of attempts) {
+    assert.match(attempt, /^01\.stopped\..+\.json$/);
+    const raw = await readFile(join(out, attempt), 'utf8');
+    assert.doesNotMatch(raw, /secret request/);
+    const data = JSON.parse(raw);
+    assert.equal(data.state, 'stopped');
+    assert.equal(data.requests, 1);
+    inputs.push(data.usage.input);
+  }
+  assert.deepEqual(inputs.sort(), [5, 6]);
+  const retry = { ...config, only: ['01'] };
+  const provider = { id: 'codex' as const, async generate() {
+    return { json: { action: 'finish', blocks: [{ text: 'finished' }] }, usage: { input: 1, output: 2 } };
+  } };
+  const signal = new AbortController().signal;
+  assert.deepEqual(await runBatch(retry, provider, 'fixture', signal), ['01']);
+  const valid = await readFile(join(out, '01.json'), 'utf8');
+  assert.equal(JSON.parse(valid).state, 'done');
+  assert.deepEqual(await runBatch(retry, provider, 'fixture', signal), []);
+  assert.deepEqual((await readdir(out)).sort(), ['01.json', ...attempts].sort());
+  assert.equal(await readFile(join(out, '01.json'), 'utf8'), valid);
+});
+
+test('synthetic step records retain bounded tool arguments without raw replies or requests', async () => {
+  const calls = [
+    { tool: 'search', query: '  压测  ', note: 'N1', private: 'secret' },
+    { tool: 'tasks', query: '提纲', before: '2026-12-26' },
+    { tool: 'read', note: 'N1', from: 6000 },
+    { tool: 'project', query: '测试' },
+    { tool: 'read', note: 'N999' }
+  ];
+  const result = await evaluate(questions[0]!, { id: 'codex', async generate(req) {
+    const json = req.messages.length === 1 ? { action: 'look', calls, other: 'secret' }
+      : { action: 'finish', blocks: [{ text: 'ok' }] };
+    return { json, usage: { input: 1, output: 1 } };
+  } }, new AbortController().signal);
+  assert.equal(result.recordVersion, 2);
+  assert.deepEqual(result.steps[0]?.arguments, [
+    { tool: 'search', query: '压测', note: 'N1' }, { tool: 'tasks', query: '提纲', before: '2026-12-26' },
+    { tool: 'read', note: 'N1', from: 6000 }, { tool: 'project', query: '测试' }
+  ]);
+  assert.deepEqual(result.steps[1]?.arguments, []);
+  assert.doesNotMatch(JSON.stringify(result), /secret|N999|tangrow-data|User request/);
 });

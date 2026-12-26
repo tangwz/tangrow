@@ -1,5 +1,5 @@
 import { AccessChanged, LookupAccess } from './access';
-import { MAX_QUOTE_CHARS, locateQuote } from '../engine/chat';
+import { MAX_QUOTE_CHARS } from '../engine/chat';
 import { renderContextData } from '../engine/context';
 import { ProviderError, type EngineMessage, type JsonSchema, type GenerateRequest, type GenerateResult, type ProviderUsage } from '../engine/providers/types';
 import { ReadTools, SearchCache, type LookupVault, type LookupScope, type SentPart, type ToolCall, type ToolResult } from './tools';
@@ -53,7 +53,7 @@ function stepSchema(last: boolean): JsonSchema {
   };
 }
 
-export interface ResultBlock { text: string; evidence: Array<{ path: string; quote: string }> }
+export interface ResultBlock { text: string; evidence: Array<{ path: string; quote: string; line?: number }> }
 export interface StepRecord { step: number; calls: string[]; sent: SentPart[]; suspicious: boolean }
 
 export interface LoopOutcome {
@@ -82,6 +82,7 @@ export interface LoopRequest {
   confirmed?: readonly string[];
   authorized?(): boolean;
   onProgress?(step: StepRecord): void;
+  onCalls?(step: number, calls: readonly ToolCall[]): void;
 }
 
 function systemPrompt(locale: LoopRequest['locale']) {
@@ -123,11 +124,10 @@ function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome) {
     if (!object(block) || !str(block.text)) continue;
     const evidence: ResultBlock['evidence'] = [];
     for (const item of Array.isArray(block.evidence) ? block.evidence : []) {
-      const source = object(item) && tools.evidence(str(item.note));
       const quote = object(item) ? str(item.quote) : '';
-      if (source && quote && Array.from(quote).length <= MAX_QUOTE_CHARS && source.texts.some(text => locateQuote(text, quote))) {
-        evidence.push({ path: source.path, quote });
-      } else outcome.dropped++;
+      const source = object(item) && quote && Array.from(quote).length <= MAX_QUOTE_CHARS && tools.evidence(str(item.note), quote);
+      if (source) evidence.push(source);
+      else outcome.dropped++;
     }
     outcome.blocks.push({ text: str(block.text), evidence });
   }
@@ -196,14 +196,15 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         onUsage(reply.usage);
         json = reply.json;
       } catch (error) {
+        if (dispatched && !counted) onUsage({ input: 0, output: 0, inputReported: false, outputReported: false });
         if (!dispatched || !(error instanceof ProviderError) || error.code !== 'invalid-output') throw error;
-        if (!counted) onUsage({ input: 0, output: 0, inputReported: false, outputReported: false });
       }
       access.verifyNow();
       if (answer(json, tools, outcome)) { record.calls = ['finish']; break; }
       const calls = callsFrom(json);
       record.calls = calls.length ? calls.map(c => c.tool) : ['invalid'];
       if (last) { if (calls.length) record.calls = ['refused']; break; }
+      input.onCalls?.(step, calls);
       pending = [];
       for (const call of calls) pending.push(await tools.run(call));
       const left = MAX_STEPS - step;

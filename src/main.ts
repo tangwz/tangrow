@@ -487,8 +487,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           subscribe: listener => this.subscribe(listener),
           openSettings: () => this.action('settings'),
           back: () => this.openSidebar({ reveal: true }),
-          revealSource: async (path, quote) => {
-            if (quote) await this.revealChatQuote(path, quote, null);
+          revealSource: async (path, quote, line) => {
+            if (quote) await this.revealChatQuote(path, quote, null, line);
             else await this.openNote(path);
           }
         },
@@ -1571,10 +1571,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * then scrolled to and selected. Nothing is written to the note. False when the note changed and the quote is
    * gone; the note then opens at the section, or at the top.
    */
-  async revealChatQuote(path: string, quote: string, section: string | null): Promise<boolean> {
+  async revealChatQuote(path: string, quote: string, section: string | null, preferredLine?: number): Promise<boolean> {
     const content = await this.engineHost.read(path);
     if (content === null) throw new Error('This note no longer exists.');
-    const at = locateQuoteIn(content, quote, section);
+    const at = locateQuoteIn(content, quote, section, preferredLine);
     if (!at) {
       const anchor = section ? stripHeadingForLink(section) : '';
       await this.openNote(path, undefined, anchor ? `#${anchor}` : undefined);

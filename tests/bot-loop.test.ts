@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ProviderError, type GenerateRequest } from '../src/engine/providers/types';
+import { locateQuoteIn } from '../src/engine/chat';
 import { runLoop, type LoopRequest } from '../src/bot/loop';
 import { SearchCache, type LookupScope } from '../src/bot/tools';
 import type { BotIndex } from '../src/bot/host';
@@ -76,6 +77,34 @@ test('ids must have been dispatched, search never quotes, same response cannot r
   assert.equal(result.requests, 3);
   assert.equal(result.usage.input, 9);
 });
+
+test('task quotes prefer the recorded row over matching prose, rechecking the current content', () => {
+  const text = 'send tomorrow\r\n- [ ] send tomorrow';
+  assert.deepEqual(locateQuoteIn(text, 'send tomorrow', null, 2), { start: 21, end: 34 });
+  assert.deepEqual(locateQuoteIn(text, 'send tomorrow', null, 5), { start: 0, end: 13 });
+  assert.equal(locateQuoteIn(text, '- [x] send tomorrow', null, 2), null);
+});
+
+for (const tool of ['tasks', 'project']) {
+  test(tool + ' accepts only quotes from the dispatched task and locates its original line', async () => {
+    const f = fixture();
+    f.files.set(agenda, 'send tomorrow\n- [ ] send tomorrow\n* [/] in progress %% private %%\n- [x] done\nother context');
+    const read = f.input.vault.read;
+    f.input.vault.read = async path => {
+      const source = await read(path);
+      return source && { ...source, lineOffset: 3 };
+    };
+    const quotes = ['- [ ] send tomorrow', 'send tomorrow', '* [/] in progress', '- [x] send tomorrow',
+      '- [/] send tomorrow', 'in progress %% private %%', 'other context', '- [x] done', 'tomorrow * [/]'];
+    const outcome = await f.run(look({ tool, query: tool === 'project' ? 'Atlas' : '' }),
+      finish(...quotes.map(quote => ({ note: 'N1', quote }))));
+    assert.deepEqual(outcome.blocks[0]?.evidence, quotes.slice(0, 3).map((quote, i) => ({ path: agenda, quote, line: i === 2 ? 6 : 5 })));
+    assert.equal(outcome.dropped, 6);
+    assert.match(f.sent[1]!, /- \[ \] send tomorrow\n\* \[\/\] in progress/);
+    assert.doesNotMatch(f.sent[1]!, /private|done|other context/);
+    assert.doesNotMatch(JSON.stringify(outcome.steps), /send tomorrow|private/);
+  });
+}
 
 test('tags, link neighbors, project notes and due lines honor the same scope', async () => {
   const f = fixture();
