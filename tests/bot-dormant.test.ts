@@ -6,7 +6,7 @@ import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import * as obsidian from './obsidian-mock';
 import type { Bot } from '../src/bot/entry';
 import type { BotHost } from '../src/bot/host';
-import { matchesSearch, provisionalTitle, type ChatSession, type ChatSessions } from '../src/chat-sessions';
+import { matchesSearch, orderSessions, provisionalTitle, type ChatSession, type ChatSessions } from '../src/chat-sessions';
 import type { ItemView } from 'obsidian';
 import { QuestionView } from '../src/bot/view/question';
 import { ViewElement } from './fixtures/bot-view';
@@ -421,6 +421,57 @@ test('an aborted Bot deletion during clear can be retried before a late answer a
     assert.deepEqual(chatSessions.list(), []);
     const thread = await bot.questions.load('chat/' + id);
     assert.deepEqual([thread.draft, thread.selected, thread.turns], ['', [], []]);
+  });
+});
+
+test('a successful lookup updates activity after dispatch and keeps its place after restart', async t => {
+  const run = withLookups();
+  let id = '';
+  let clock = Date.now();
+  let answered = 0;
+  await run(async ({ bot, chatSessions }, host) => {
+    const now = t.mock.method(Date, 'now', () => clock);
+    const parent = chatSessions.create();
+    id = parent.id;
+    const q = bot.questions;
+    const thread = 'chat/' + id;
+    const other = chatSessions.create();
+    let atDispatch = 0;
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      atDispatch = parent.updated;
+      clock += 1000;
+      other.stored = true;
+      chatSessions.touch(other);
+      chatSessions.changed(other);
+      q.draft(thread, 'newer input', [meeting]);
+      clock += 1000;
+      return { json: { action: 'finish', complete: true, blocks: [{ text: 'answer' }] }, usage: { input: 1, output: 1 } };
+    };
+    clock += 1000;
+    const turn = await q.send(await q.prepare({ thread, selected: [meeting], goal: 'Timed question' }));
+    answered = clock;
+    assert.equal(turn.outcome?.state, 'done');
+    assert.equal(atDispatch, clock - 2000);
+    assert.equal(parent.updated, clock);
+    assert.equal(orderSessions(chatSessions.list(), null)[0], parent);
+    assert.equal((await q.load(thread)).draft, 'newer input');
+    assert.deepEqual(parent.history(), []);
+    const failure = chatSessions.create();
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      clock += 1000;
+      throw Error('after dispatch');
+    };
+    const failed = await q.send(await q.prepare({ thread: 'chat/' + failure.id, selected: [meeting], goal: 'Failed' }));
+    now.mock.restore();
+    assert.equal(failed.outcome?.state, 'error');
+    assert.equal(failure.updated, clock - 1000);
+    await chatSessions.remove(failure);
+  });
+  await run(async ({ chatSessions }) => {
+    assert.equal(chatSessions.get(id)?.updated, answered);
+    assert.equal(orderSessions(chatSessions.list(), null)[0]?.id, id);
   });
 });
 

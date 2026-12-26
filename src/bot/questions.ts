@@ -206,6 +206,7 @@ export class Questions {
       this.changes.clear();
       this.active = undefined;
       if (!outcome.blocks.length) restoreDraft(thread, turn);
+      else if (chat !== undefined) this.host.chats?.answered(chat);
       this.threads.save(plan.thread);
       this.notify();
     }
