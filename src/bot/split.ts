@@ -132,8 +132,8 @@ export class Splits {
     const filed = this.service.list.filter(d => d.filedLine && d.state === 'filed').reverse();
     for (const child of group.children) {
       const task = index.tasks.find(r => taskKey(r) === taskKey(child));
-      const raw = task && index.original(task);
-      if (!task || !raw) return;
+      const raw = task ? index.original(task) : this.host.checkedChild?.(child.path, child.line);
+      if (!raw || (!task && !/^- \[[xX]\]/u.test(raw))) return;
       const open = raw.replace(/^- \[[xX]\]/u, '- [ ]');
       let expected = child.original;
       for (const d of filed) {
@@ -142,7 +142,7 @@ export class Splits {
         }
       }
       if (open !== expected && open !== tagged(expected, group.tag)) return;
-      if (task.done) done++;
+      if (!task || task.done) done++;
     }
     return done;
   }

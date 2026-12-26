@@ -86,6 +86,8 @@ export interface BotHost {
   assignment?: import('./delegate').AssignmentPort;
   memory?: import('./memory').MemoryPort;
   ui?: ViewHost;
+  /** Only resolve a recorded overview row. The main task snapshot omits completed rows. */
+  checkedChild?(path: string, line: number): string | undefined;
   taskItems?(): readonly import('../task-lists').TaskItem[];
   automatic?: {
     now(): Date;

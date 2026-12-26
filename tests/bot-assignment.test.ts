@@ -729,3 +729,16 @@ test('date approval and undo cannot duplicate subtasks in either operation order
     await assert.rejects(bot.splits.preview(updated));
   }
 });
+
+test('host with open-only snapshot counts only checked children with exact current text', async () => {
+  const { bot, files, host, row } = await splitFixture();
+  const group = (await (await bot.splits.preview(row)).approve()).group;
+  const index = host.index;
+  host.index = () => { const i = index(); return { ...i, tasks: i.tasks.filter(t => !t.done) }; };
+  files.set(overview, files.get(overview)!.replaceAll('[ ]', '[x]'));
+  assert.equal(bot.splits.progress(group), undefined);
+  host.checkedChild = (path, line) => files.get(path)?.split(/\r?\n/)[line];
+  assert.equal(bot.splits.progress(group), 2);
+  files.set(overview, files.get(overview)!.replace('Summarize', 'Other'));
+  assert.equal(bot.splits.progress(group), undefined);
+});
