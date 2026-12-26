@@ -1116,3 +1116,140 @@ test('undoing collection invalidates a relay preview, while a started relay keep
   assert.equal(second.delegate.canUndo(filed), false);
   await assert.rejects(second.delegate.unfile(filed));
 });
+
+async function firstFixture() {
+  const f = await splitFixture();
+  const index = f.host.index;
+  f.host.index = () => {
+    const snapshot = index();
+    return { ...snapshot, tasks: snapshot.tasks.map(t => t.path === task ? { ...t, text: 'Prepare 📅 2026-12-26' } : t) };
+  };
+  f.host.request = async (_, req, dispatch) => {
+    await dispatch();
+    f.sent.push(req.messages[0]!.content);
+    return { json: { order: [1], planToday: [], firstTask: 1, firstStep: 'List three metrics', nextOwner: 'bot' },
+      usage: { input: 1, output: 1 } };
+  };
+  const before = [...f.files];
+  await f.bot.briefs.refresh();
+  assert.deepEqual([...f.files], before);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.bot.delegate.list.length, 0);
+  const first = f.bot.relays.firstFor('Work')[0]!;
+  assert.equal(first.step.text, 'List three metrics');
+  assert.deepEqual(f.bot.relays.firstFor('Other'), []);
+  assert.equal(f.bot.relays.firstFor('Work/Topic.md')[0]?.step.version, first.step.version);
+  const preview = () => f.bot.splits.preview(first.row, first.step.text,
+    { version: first.step.version, valid: () => f.bot.relays.validFirst(first.step) });
+  return { ...f, first, preview };
+}
+
+test('brief first step is a local user action until approval, unique after restart, undoable with its project link', async () => {
+  const { first, files, sent, host, preview } = await firstFixture();
+  const before = [...files];
+  const plan = await preview();
+  assert.deepEqual(plan.lines, ['- [ ] List three metrics [[Work/Topic]]']);
+  assert.deepEqual([...files], before);
+  const other = await preview();
+  await plan.approve();
+  await assert.rejects(other.approve());
+  assert.equal(files.get(task), original);
+  const fresh = createBot(host)!;
+  await Promise.all([fresh.briefs.restore(), fresh.splits.restore()]);
+  assert.equal(fresh.relays.firstFor()[0]?.progress, 0);
+  await assert.rejects(fresh.splits.preview(first.row, first.step.text));
+  const prior = files.get(overview)!;
+  files.set(overview, prior.replace('[ ]', '[x]'));
+  assert.equal(fresh.relays.firstFor()[0]?.progress, 1);
+  await assert.rejects(fresh.splits.undo(fresh.splits.group(first.row)!));
+  files.set(overview, prior);
+  await fresh.splits.undo(fresh.splits.group(first.row)!);
+  assert.deepEqual([...files], before);
+  assert.equal(sent.length, 1);
+});
+
+test('brief refresh cannot overwrite a replaced or declined first step or revive an old preview', async () => {
+  const { bot, first, host, preview, files } = await firstFixture();
+  const plan = await preview();
+  const before = [...files];
+  await bot.relays.changeFirst(first.step, 'replace', 'Select thresholds');
+  await assert.rejects(plan.approve());
+  await bot.briefs.refresh();
+  const updated = bot.relays.firstFor()[0]!.step;
+  assert.equal(updated.text, 'Select thresholds');
+  await bot.relays.changeFirst(updated, 'remove');
+  const fresh = createBot(host)!;
+  await fresh.briefs.refresh();
+  const removed = fresh.relays.firstFor()[0]!.step;
+  assert.ok(removed.removed);
+  await fresh.relays.changeFirst(removed, 'undo');
+  assert.equal(fresh.relays.firstFor()[0]?.step.text, 'Select thresholds');
+  assert.deepEqual([...files], before);
+});
+
+test('first step approval rechecks access, exclusion, raw task and cross-window changes', async () => {
+  for (const reason of ['grant', 'exclude', 'line', 'window']) {
+    const { bot, host, preview, files, state, sent } = await firstFixture();
+    const plan = await preview();
+    if (reason === 'grant') await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] });
+    if (reason === 'exclude') state.deny = true;
+    if (reason === 'line') files.set(task, original + ' changed');
+    if (reason === 'window') {
+      const fresh = createBot(host)!;
+      await fresh.briefs.restore();
+      await fresh.relays.changeFirst(fresh.relays.firstFor()[0]!.step, 'remove');
+    } else assert.deepEqual(bot.relays.firstFor(), []);
+    await assert.rejects(plan.approve());
+    assert.equal(files.get(overview), '# Tasks\r\nTail');
+    assert.equal(sent.length, 1);
+  }
+});
+
+test('green completion follows the exact checked assignment, never opening, collecting or a different row', async () => {
+  const { bot, host, parent, next } = await collectedRelay();
+  assert.equal(bot.relays.completed(parent), false);
+  host.checkedChild = () => next.original.replace('[ ]', '[x]');
+  assert.equal(bot.relays.completed(parent), true);
+  host.checkedChild = () => '- [x] Other';
+  assert.equal(bot.relays.completed(parent), false);
+  host.checkedChild = () => undefined;
+  assert.equal(bot.relays.completed(parent), false);
+});
+
+test('unchanged version survives refresh and a different task reusing the line can receive its own suggestion', async () => {
+  const { bot, first, files } = await firstFixture();
+  await bot.briefs.refresh();
+  await bot.relays.changeFirst(first.step, 'remove');
+  files.set(task, '- [ ] Another task 📅 2026-12-26');
+  await bot.briefs.refresh();
+  const replacement = bot.relays.firstFor()[0]!.step;
+  assert.notEqual(replacement.version, first.step.version);
+  assert.equal(replacement.row.original, files.get(task));
+  assert.ok(!replacement.removed);
+});
+
+test('collection undo waits for the task index after unlink before checking access to trash', async () => {
+  const { delegate, parent, host, engine, files } = await collectedRelay();
+  let ready = true;
+  const replace = engine.replace;
+  engine.replace = async (...args) => {
+    const written = await replace(...args);
+    if (written && args[0] === task) ready = false;
+    return written;
+  };
+  host.assignment!.apply = (action, dest, valid) =>
+    applyAssignment(engine, action, dest, () => ready && valid(), async () => { ready = true; });
+  await delegate.unfile(parent);
+  assert.equal(files.has(parent.filed!), false);
+  assert.equal(files.get(task), parent.patch.after);
+});
+
+test('a child from the collected next step must be undone before its source result', async () => {
+  const { delegate, bot, parent, next } = await collectedRelay();
+  const child = await (await bot.splits.preview(next, 'Check example')).approve();
+  assert.equal(delegate.canUndo(parent), false);
+  await assert.rejects(delegate.unfile(parent));
+  await child.undo();
+  assert.equal(delegate.canUndo(parent), true);
+  await delegate.unfile(parent);
+});

@@ -60,7 +60,7 @@ function controller(host: BotHost) {
     questions.reset();
     cancel();
     return saved;
-  }, () => notes.logs.capture());
+  }, () => notes.logs.capture(), (row): boolean => !!splits.group(row));
   const proactive = new Proactive(host, briefs, delegate, piles);
   const splits = new Splits(host, delegate, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
   const followUps = new FollowUps(host, briefs, splits);
@@ -69,7 +69,7 @@ function controller(host: BotHost) {
 
   return {
     questions, briefs, proactive, piles, followUps, delegate, splits,
-    relays: new Relays(host, delegate, splits, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved)),
+    relays: new Relays(host, delegate, splits, briefs.first, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved)),
     start() { if (!stopped) { briefs.start(); piles.start(); proactive.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
     memory: notes,
     async openLog() {

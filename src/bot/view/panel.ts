@@ -42,7 +42,7 @@ export class BotPanel {
   private badge?: HTMLElement;
   private settingsKey = '';
   private releasePiles?: () => void;
-  private releaseAssignments?: () => void;
+  private releaseAssignments?: ReturnType<typeof assignments>;
   private decisions?: HTMLElement;
   delegateTask(row: Row, kind?: 'relay' | 'proactive') { this.show('assigned', false, '', undefined, row, kind); }
   private results?: ReturnType<typeof results>;
@@ -82,6 +82,7 @@ export class BotPanel {
     let locale = this.host.language();
     this.unsubscribe = this.host.subscribe(() => {
       this.updateBrief();
+      this.releaseAssignments?.refresh();
       if (locale !== this.host.language()) {
         locale = this.host.language();
         this.show(this.page);
@@ -137,7 +138,7 @@ export class BotPanel {
       this.show('settings');
       return;
     }
-    if (this.page === 'main') this.question?.refreshRelay();
+    if (this.page === 'main' || this.page === 'lookup') this.question?.refreshRelay();
     if (this.decisions) this.decisions.textContent = this.bot.delegate?.count ? String(this.bot.delegate.count) : '';
     const page = this.summary && briefs.page(false);
     if (this.summary) {

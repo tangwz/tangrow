@@ -1,3 +1,4 @@
+import { openTaskLabel } from '../../task-tools';
 import { relayCard, stepLabel } from './relay';
 import { collected, type Row } from '../../engine/assignment';
 import type { Draft } from '../drafts';
@@ -12,9 +13,10 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   parent.addClass('tangrow-bot-assignments');
   const service = bot.delegate;
   let revision = 0;
+  let indicators: (() => void)[] = [];
   let listing = false;
   let waiting: { id: string; heading: HTMLElement } | undefined;
-  const reset = () => { waiting = undefined; listing = false; parent.empty(); return ++revision; };
+  const reset = () => { indicators = []; waiting = undefined; listing = false; parent.empty(); return ++revision; };
   const fail = () => note(parent, t('Check the task, access and destination again. A created note may remain.')).setAttribute('role', 'alert');
   const show = (result: LoopOutcome) => {
     for (const block of result.blocks) {
@@ -135,6 +137,49 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     return item.state === 'working' ? t('Working') : item.state === 'decision' ? t('Waiting for you')
       : item.state === 'returned' ? t('Draft ready · Please review') : t('Saved to vault');
   }
+  function liveRelay(item: Draft, detail: boolean) {
+    const slot = parent.createDiv();
+    let previous = '';
+    const refresh = () => {
+      const current = bot.relays.list.find(d => d.id === item.id);
+      const next = current && bot.relays.displayStep(current);
+      const visible = current && (detail || next && !current.relay?.hidden);
+      const row = visible ? bot.relays.row(current) : undefined;
+      const group = row && bot.splits.group(row);
+      const key = visible ? JSON.stringify([current.relay, next, row, group?.id, group?.phase,
+        group && bot.splits.progress(group)]) : '';
+      if (previous === key) return;
+      previous = key;
+      slot.empty();
+      if (visible) relayCard(slot, bot.relays, current, t, detail);
+    };
+    indicators.push(refresh);
+    refresh();
+  }
+  function indicator(el: HTMLElement, item: Draft) {
+    let previous = '';
+    const refresh = () => {
+      const done = bot.relays.completed(item);
+      const current = service.list.find(d => d.id === item.id) ?? item;
+      const next = current.state === 'filed' ? bot.relays.displayStep(current) : current.outcome?.next;
+      const state = done ? t('Task completed') : status(item);
+      const raw = item.patch.original || item.patch.after;
+      const task = openTaskLabel(raw) || raw;
+      const label = [task, item.goal !== raw && item.goal !== task && item.goal, state, done ? t('No next step') : next && stepLabel(t, next)].filter(Boolean).join(' · ');
+      if (previous === label) return;
+      previous = label;
+      el.empty();
+      el.setAttribute('aria-label', label);
+      if (item.state === 'returned' || item.state === 'filed') {
+        const icon = el.createSpan({ attr: { 'aria-hidden': 'true' } });
+        if (done) icon.addClass('tangrow-bot-completed');
+        host.setIcon(icon, done ? 'circle-check' : 'file-text');
+      }
+      el.createSpan({ text: label });
+    };
+    indicators.push(refresh);
+    refresh();
+  }
   async function write(operation: () => Promise<void>, filed?: string) {
     const ticket = reset();
     note(parent, t('Working')).setAttribute('role', 'status');
@@ -152,6 +197,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     reset();
     button(parent, t('Assignments'), list);
     const heading = parent.createEl('h4', { text: status(item) });
+    indicator(heading, item);
     if (item.preparation?.missing) note(parent, t('Choose folders before starting. No request has been sent.'));
     if (item.state === 'returned' && !service.busy) void service.mark(item).catch(fail);
     note(parent, item.patch.path);
@@ -161,8 +207,9 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     disclosure(parent, t('Decisions and updates'), item.changes, t('No results yet.'));
     if (item.filed) {
       button(parent, item.filed, () => host.revealSource(item.filed!));
-      if (bot.relays.list.includes(item)) relayCard(parent, bot.relays, item, t, true);
-      if (item.collected && service.canUndo(item)) button(parent, t('Review undo'), () => {
+      liveRelay(item, true);
+      if (!item.collected) return;
+      const undo = button(parent, t('Review undo'), () => {
         reset();
         note(parent, t('Restore the task and move the unchanged result to trash. The draft stays here.'));
         note(parent, item.filed!);
@@ -171,9 +218,12 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         button(parent, t('Cancel'), () => detail(item));
         button(parent, t('Undo collection'), () => write(() => service.unfile(item)));
       });
+      const updateUndo = () => { undo.hidden = !service.canUndo(item); };
+      indicators.push(updateUndo);
+      updateUndo();
       return;
     }
-    if (item.outcome?.next) note(parent, stepLabel(t, item.outcome.next));
+
     if (service.busy) {
       waiting = { id: item.id, heading };
       if (item.state === 'working') button(parent, t('Stop'), () => { service.cancel(); list(); });
@@ -235,8 +285,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     listing = true;
     parent.createEl('h3', { text: showResults ? t('Assignment drafts') : t('Assignments') });
     if (!showResults) button(parent, t('Assign to Bot…'), () => choose(''));
-    if (showResults) for (const item of bot.relays.list) {
-      if (item.relay && bot.relays.displayStep(item) && !item.relay.hidden) relayCard(parent, bot.relays, item, t);
+    if (showResults) for (const item of service.list) {
+      if (item.relay) liveRelay(item, false);
     }
     const order = { decision: 0, working: 1, returned: 2, filed: 2 };
     const items = service.list.filter(item => !showResults || item.state === 'returned')
@@ -248,12 +298,9 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         group = order[item.state];
         parent.createEl('h4', { text: group === 0 ? t('Waiting for you') : group === 1 ? t('Working') : t('Returned') });
       }
-      const next = item.state === 'filed' ? bot.relays.displayStep(item) : item.outcome?.next;
-      const label = [item.goal, status(item), next && stepLabel(t, next)].filter(Boolean).join(' · ');
-      const el = button(parent, label, () => detail(item));
-      el.setAttribute('aria-label', label);
+      const el = button(parent, '', () => detail(item));
       el.dataset.assignmentId = item.id;
-      if (item.state === 'returned') host.setIcon(el.createSpan({ attr: { 'aria-hidden': 'true' } }), 'file-text');
+      indicator(el, item);
     }
   }
   const active = selected && service.list.find(d => !d.starting && d.patch.tag === service.tag && d.patch.path === selected.path && d.patch.line === selected.line
@@ -292,5 +339,5 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     }
   };
   service.addEventListener('change', changed);
-  return () => service.removeEventListener('change', changed);
+  return Object.assign(() => service.removeEventListener('change', changed), { refresh: () => { for (const update of indicators) update(); } });
 }

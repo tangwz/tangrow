@@ -39,7 +39,7 @@ export class Delegate extends EventTarget {
   private loading?: Promise<void>;
   constructor(private host: BotHost, private grants: () => Authorization | null,
     private extend: (connection: Connection, folders: string[]) => Authorization,
-    private capture: () => JournalCapture) { super(); }
+    private capture: () => JournalCapture, private hasChildren: (row: Row) => boolean) { super(); }
 
   get enabled() { return !!this.host.assignment; }
   get tag() {
@@ -87,6 +87,7 @@ export class Delegate extends EventTarget {
     if (clear) { this.items = []; this.loading = undefined; this.changed(); }
   }
   canUndo(item: Draft) {
+    if (item.relay && this.hasChildren(item.relay.row)) return false;
     if (item.filed && this.items.some(child => child.relaySource === item.id)) return false;
     const id = item.filed ? item.collectionId : item.id;
     const retained = this.host.assignment?.retained;

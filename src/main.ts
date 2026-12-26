@@ -567,7 +567,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           }
         },
         checkedChild: (path, line) => {
-          if (path !== this.settings.taskOverviewPath || !this.alive || !this.bot?.taskAccess() || !botIndexReady()) return;
+          if (!this.alive || !this.bot?.taskAccess() || !botIndexReady()) return;
+          if (path !== this.settings.taskOverviewPath && !this.bot.delegate.list.some(d =>
+            d.patch.path === path && d.patch.line === line && (d.state === 'returned' || d.state === 'filed'))) return;
           const file = this.app.vault.getAbstractFileByPath(path);
           if (!(file instanceof TFile)) return;
           const cache = this.app.metadataCache.getFileCache(file);

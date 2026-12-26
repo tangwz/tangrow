@@ -125,6 +125,8 @@ test('open waiting details deliver the draft and mark it read once idle without 
     kind = '';
     dataset = {};
     addClass() {}
+    setAttribute() {}
+    createSpan(opts?: { text?: string }) { return this.createEl('span', opts); }
     empty() { this.children = []; }
     contains() { return false; }
     createEl(kind: string, opts?: { text?: string }) {
@@ -142,7 +144,7 @@ test('open waiting details deliver the draft and mark it read once idle without 
       state: working ? 'working' : 'returned' };
     let reads = 0;
     const service = Object.assign(new EventTarget(), { tag: 'bot', busy: true, needsReview: () => false, list: [item], mark: async () => { reads++; } });
-    const release = assignments(root as unknown as HTMLElement, { delegate: service } as unknown as Bot, {} as ViewHost, s => s, '', row);
+    const release = assignments(root as unknown as HTMLElement, { delegate: service, relays: { completed: () => false } } as unknown as Bot, { setIcon() {} } as unknown as ViewHost, s => s, '', row);
     assert.equal(reads, 0);
     assert.equal(root.children.some(c => c.textContent === 'Stop'), working);
     item.state = 'returned';

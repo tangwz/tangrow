@@ -156,6 +156,8 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
       // Never leave a link dangling. A changed result or a late conflict
       // keeps the note and lets the user retry after checking both files.
       if (next !== current && !await host.replace(path, current, next, canCreate)) throw new WriteConflict();
+      // Updating an open task invalidates the index used by the access guard.
+      await settle?.();
       const safeToTrash = () => valid() && !!host.allowTaskEdit?.(path, next) && !!host.allowTaskEdit?.(out.path, content);
       if (host.saveTask && !await host.saveTask(path, next, safeToTrash)) throw new WriteConflict();
       if (await host.read(path) !== next || !safeToTrash() || !await host.trash(out.path, content, safeToTrash)) throw new WriteConflict();
