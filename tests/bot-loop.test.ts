@@ -339,6 +339,55 @@ test('the first definition wins and a valid multiline reference is preserved nex
   assert.doesNotMatch(f.sent[2]!, /Hidden|private/);
 });
 
+for (const [name, text, visible] of [
+  ['shortcut before punctuation', '- [ ] Call [HiddenAlias]: confirm payment\n\n[HiddenAlias]: ../Private/Client.md', 'Call […]: confirm payment'],
+  ['unpaired backtick', '[HiddenAlias press the ` key](../Private/Client.md)\n\n`Next` words', '`Next` words'],
+  ['multiline definition', 'Call [HiddenAlias][the client]\n\n[the\n client]: ../Private/Client.md', 'Call […]'],
+  ['indented example', '    [c]: https://example.org'],
+  ['fenced example', '~~~md\n[c]: https://example.org\n~~~'],
+  ['backtick example', '```\n[c]: https://example.org\n```'],
+  ['fenced list marker', '~~~\n- ~~~\n[c]: https://example.org\n~~~'],
+  ['paragraph continuation', 'An example\n[c]: https://example.org'],
+  ['ordered paragraph continuation', 'An example\n2. [c]: https://example.org'],
+  ['invalid trailing text', '[c]: https://example.org not a title'],
+  ['invalid local definition', '[c]: Details.md trailing text']
+] as const) {
+  test('outgoing Bot text follows Markdown blocks for ' + name, async () => {
+    const f = fixture();
+    f.files.set('Private/Client.md', 'never read');
+    const source = visible ? text : text + '\n\nCall [HiddenAlias][c]\n\n[c]: ../Private/Client.md';
+    f.files.set(agenda, source + '\n\nKeep [public](./Details.md) here');
+    f.scope.selected = [agenda, 'Work/Details.md'];
+    const outcome = await f.run(finish());
+    assert.equal(outcome.requests, 1);
+    assert.doesNotMatch(f.sent[0]! + JSON.stringify(outcome.steps), /HiddenAlias|Private|Client\.md/);
+    assert.ok(f.sent[0]!.includes(visible ?? 'Call […]'));
+    assert.ok(f.sent[0]!.includes('Keep [public](./Details.md) here'));
+    assert.equal(f.reads.includes('Private/Client.md'), false);
+  });
+}
+
+test('a shortcut followed by a colon keeps the task and its evidence on the original row', async () => {
+  const f = fixture();
+  f.files.set(agenda, 'Intro\n\n- [ ] Call [HiddenAlias]: confirm payment\n\n[HiddenAlias]: Hidden.md');
+  const result = await f.run(look({ tool: 'tasks', query: 'payment' }), finish({ note: 'N1', quote: 'confirm payment' }));
+  assert.match(f.sent[1]!, /Call \[…\]: confirm payment/);
+  assert.doesNotMatch(f.sent.join(''), /HiddenAlias|Hidden\.md/);
+  assert.equal(result.blocks[0]?.evidence[0]?.line, 3);
+});
+
+test('a valid first definition keeps its public reference, title and neighboring text across blocks', async () => {
+  const f = fixture();
+  f.files.set(agenda, ['Open [manual][doc] and [second][two].', '', '[doc]: Details.md "public"', '[doc]: Hidden.md',
+    '', '[two]:', '  <Details.md> (second title)', '', 'Same paragraph [code `]`\nlabel](./Details.md) after.'].join('\n'));
+  f.scope.selected = [agenda, 'Work/Details.md'];
+  await f.run(finish());
+  assert.ok(f.sent[0]!.includes('Open [manual][doc] and [second][two].'));
+  assert.ok(f.sent[0]!.includes('[doc]: Details.md "public"'));
+  assert.ok(f.sent[0]!.includes('Same paragraph [code `]`\nlabel](./Details.md) after.'));
+  assert.doesNotMatch(f.sent[0]!, /Hidden/);
+});
+
 test('a quote must occur both in the sent text and in the original note or memory', async () => {
   for (const path of [agenda, memory]) {
     const f = fixture();
