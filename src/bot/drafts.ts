@@ -10,6 +10,8 @@ export interface Draft {
   returnedAt?: number;
   kept?: boolean;
   goal: string;
+  reply?: import('./clarification').Reply;
+  questionConsent?: string;
   patch: AssignmentPatch;
   preparation?: { day: string; source: 'tag' | 'today' | 'tomorrow'; missing?: boolean; step?: number };
   opened?: boolean;

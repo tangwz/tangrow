@@ -1,3 +1,4 @@
+import { clarification, typedReply } from '../src/bot/clarification';
 import { editTaskLabel } from '../src/task-edit';
 import { EngineRuntime } from "../src/engine/runtime";
 import test from 'node:test';
@@ -1651,4 +1652,89 @@ test('main split receipts require exact local, current and undoable rows across 
   assert.deepEqual(restored.splits.receipts(), []);
   restored.stop();
   bot.stop();
+});
+
+async function asking() {
+  const f = await fixture();
+  const generate = f.host.request!;
+  f.host.request = async (_, req, dispatch) => {
+    await dispatch();
+    f.state.calls++;
+    assert.match(req.system, /Never send/);
+    return { usage: { input: 1, output: 2 }, json: { action: 'finish', complete: false, blocks: [],
+      nextOwner: 'user', nextStep: 'A different decision', missing: '用哪次示例？', options: ['例子用 12 月那次', '例子用 11 月那次'] } };
+  };
+  const plan = await f.delegate.preview('把提纲发给同事', f.row);
+  const item = (await plan.decide('once', ['Work'])).draft!;
+  assert.equal(f.state.calls, 1);
+  assert.equal(item.state, 'decision');
+  assert.equal(f.delegate.question(item)?.question, '用哪次示例？');
+  assert.equal(item.outcome?.next, undefined);
+  const sent: string[] = [];
+  f.host.request = (...args) => {
+    sent.push(args[1].messages[0]!.content);
+    return generate(...args);
+  };
+  return { ...f, item, sent };
+}
+test('clarification stops after one request and carries only the approved answer as data across reload', async () => {
+  for (const reply of [{ source: 'delegate' }, { source: 'option', text: '例子用 12 月那次' }, { source: 'typed', text: '例子换成 10 月那次' }] as const) {
+    const { bot, host, sent, files, state } = await asking();
+    bot.stop();
+    const fresh = createBot(host)!;
+    const service = fresh.delegate;
+    await service.restore();
+    const old = service.list[0]!;
+    const before = [...files];
+    const start = () => service.preview(old.goal, undefined, old, undefined, reply);
+    const plan = await start();
+    const stale = await start();
+    assert.deepEqual(plan.allowed, []);
+    await assert.rejects(plan.decide('once', []));
+    await assert.rejects((await start()).decide('once', ['Extra']));
+    assert.equal(sent.length, 0);
+    const item = (await plan.decide('once', ['Work'])).draft!;
+    assert.deepEqual(item.reply, reply);
+    assert.equal(item.goal, old.goal);
+    assert.equal(item.state, 'returned');
+    await assert.rejects(stale.decide('once', ['Work']));
+    await assert.rejects(plan.decide('once', ['Work']));
+    assert.equal(state.calls, 2);
+    assert.deepEqual([...files], before);
+    assert.deepEqual(fresh.grants?.folders, []);
+    assert.match(sent[0]!, new RegExp(reply.source));
+    if (reply.source !== 'delegate') {
+      assert.ok(sent[0]!.includes(reply.text));
+      assert.doesNotMatch(sent[0]!, /11 月/);
+    } else assert.match(sent[0]!, /11 月/);
+    fresh.stop();
+    const reopened = createBot(host)!.delegate;
+    await reopened.restore();
+    assert.deepEqual(reopened.list[0]?.reply, reply);
+    assert.equal(state.calls, 2);
+  }
+});
+test('unissued, revoked, stale, stopped or edited choices cannot dispatch', async () => {
+  for (const cause of ['stop', 'edit', 'revoke', 'changed source', 'recipient']) {
+    const { delegate, bot, host, item, files, sent } = await asking();
+    await assert.rejects(delegate.preview(item.goal, undefined, item, undefined, { source: 'option', text: 'Not shown' }));
+    const plan = await delegate.preview(item.goal, undefined, item, undefined, { source: 'delegate' });
+    if (cause === 'stop') delegate.cancel();
+    if (cause === 'edit') files.set(task, 'changed');
+    if (cause === 'revoke') {
+      await bot.confirm(await bot.review(), grants);
+      assert.equal(delegate.question(item), undefined);
+    }
+    if (cause === 'changed source') files.set('Work/Topic.md', 'Changed background');
+    if (cause === 'recipient') host.connections = () => [];
+    await assert.rejects(plan.decide('once', ['Work']));
+    assert.deepEqual(sent, []);
+  }
+});
+test('one plain question, at most two distinct model choices and no inferred user answer', () => {
+  assert.equal(typedReply(' '), undefined);
+  assert.deepEqual(typedReply('你来选。'), { source: 'delegate' });
+  assert.deepEqual(typedReply('You choose'), { source: 'delegate' });
+  assert.deepEqual(clarification('A? B?', ['Bad'], false).options, ['提纲', '要点']);
+  assert.deepEqual(clarification('Which?', ['[[private]]', 'A', 'A', 'You choose', 'B\nC', 'C', 'D'], true).options, ['A', 'C']);
 });

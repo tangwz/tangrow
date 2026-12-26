@@ -1,3 +1,4 @@
+import { typedReply, type Reply } from '../clarification';
 import { openTaskLabel } from '../../task-tools';
 import { factNotice } from './fact';
 import { relayCard, stepLabel } from './relay';
@@ -50,15 +51,29 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     button(parent, t('None of these · Add a new task'), () => card(field.value));
     button(parent, t('Cancel'), list);
   }
-  async function card(goal: string, row?: Row, resume?: Draft, typedAnswer?: string) {
+  function replyLabel(reply: Reply) {
+    if (reply.source === 'delegate') return t('Bot will choose and explain. This choice will not go into memory.');
+    return reply.source === 'option' ? t('Your selection · {text}', { text: reply.text }) : t('Your answer · {text}', { text: reply.text });
+  }
+  const boundary = () => note(parent, t('I can only prepare content. I cannot use external services or send it for you.'));
+  async function card(goal: string, row?: Row, resume?: Draft, reply?: Reply) {
     const ticket = reset();
     button(parent, t('Cancel'), list);
     if (!resume && !kind) button(parent, t('Choose another task'), () => choose(goal === row?.original ? '' : goal));
     try {
-      const plan = await service.preview(goal, row, resume, selected === row ? kind : undefined);
+      const plan = await service.preview(goal, row, resume, !resume && selected === row ? kind : undefined, reply);
       if (ticket !== revision) return;
       const { patch, folders, allowed, connection } = plan;
       parent.createEl('h4', { text: plan.step?.text ?? goal });
+      boundary();
+      if (reply) {
+        const question = resume && service.question(resume);
+        if (question) {
+          note(parent, question.question);
+          if (reply.source === 'delegate') for (const option of question.options) note(parent, option);
+        }
+        note(parent, replyLabel(reply));
+      }
       if (plan.priorRequired && plan.priorPaths.length) {
         note(parent, t('Check access again for these sources before starting.'));
         for (const path of plan.priorPaths) note(parent, path);
@@ -108,6 +123,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         note(parent, t('Working')).setAttribute('role', 'status');
         button(parent, t('Stop'), () => { service.cancel(); list(); });
         try {
+          const typedAnswer = reply?.source === 'typed' ? reply.text : undefined;
           const capture = !lookup && typedAnswer && resume ? bot.facts?.capture() : undefined;
           const result = await plan.decide(lookup ? 'lookup' : always ? 'always' : 'once', [...extra], includeDraft);
           if (draft && (result.draft || result.answer?.blocks.length) && bot.established) {
@@ -212,6 +228,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     note(parent, item.patch.path);
     if (item.patch.original && item.patch.original !== item.patch.after) parent.createEl('pre', { text: item.patch.original });
     parent.createEl('pre', { text: item.patch.after });
+    boundary();
+    if (item.reply) note(parent, replyLabel(item.reply));
     if (item.outcome) show(item.outcome);
     disclosure(parent, t('Decisions and updates'), item.changes, t('No results yet.'));
     if (item.filed) {
@@ -280,8 +298,18 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     if (item.state === 'decision' && item.outcome?.blocks.length) button(parent, t('Use what is ready'), async () => {
       try { await service.acceptPartial(item); list(); } catch { fail(); }
     });
+    const ticket = revision;
+    const proceed = (reply?: Reply) => {
+      if (ticket === revision) void card(item.goal, undefined, item, reply);
+    };
+    const question = item.outcome?.question && service.question(item);
+    if (question) {
+      for (const text of question.options)
+        button(parent, t('Choose · {text}', { text }), () => proceed({ source: 'option', text }));
+      button(parent, t('You choose'), () => proceed({ source: 'delegate' }));
+    }
     const field = input('');
-    button(parent, t('Continue with fresh access'), () => card(item.goal + ' ' + field.value, undefined, item, field.value));
+    button(parent, t('Continue with fresh access'), () => proceed(typedReply(field.value)));
     if (item.preparation) button(parent, t('Skip this task'), async () => {
       try { await service.mark(item, true); list(); } catch { fail(); }
     });
@@ -348,5 +376,5 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     }
   };
   service.addEventListener('change', changed);
-  return Object.assign(() => service.removeEventListener('change', changed), { refresh: () => { for (const update of indicators) update(); } });
+  return Object.assign(() => { revision++; service.removeEventListener('change', changed); }, { refresh: () => { for (const update of indicators) update(); } });
 }
