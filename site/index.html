@@ -375,48 +375,62 @@
           <a class="btn primary commerce-link" data-link="douyin" hidden>抖音店铺购买</a>
         </div>
         <p class="price-context" data-link-status="xiaohongshu douyin nowpay">店铺链接待公布</p>
-        <details id="nowpay" hidden>
-          <summary data-sale-label="支付宝购买与查单" data-lookup-label="支付宝订单查询">支付宝订单查询</summary>
-          <p>目前支持支付宝付款。先验证邮箱，付款确认后，兑换码和安装指引会自动发到该邮箱。</p>
-          <form data-email method="post" action="/nowpay/code" hidden>
-            <label>收件邮箱<input type="email" name="email" required autocomplete="email" maxlength="254"></label>
-            <button class="btn moss">发送验证码</button>
-          </form>
-          <form data-code method="post" action="/nowpay/verify" hidden>
-            <label>邮箱验证码<input name="code" inputmode="numeric" autocomplete="one-time-code" required pattern="[0-9]{6}" maxlength="6"></label>
-            <button class="btn moss">验证并查单</button>
-            <button type="button" data-reset>重新填写</button>
-          </form>
-          <p data-account hidden><span></span> <button data-logout>退出</button></p>
-          <p role="status" data-message></p>
-          <p class="price-context" data-order></p>
-          <div data-payment hidden>
-            <img width="192" height="192" alt="请用支付宝扫码付款" referrerpolicy="no-referrer">
-            <a class="btn moss" rel="noreferrer">打开支付宝</a>
+        <div id="nowpay" hidden>
+          <div class="checkout-actions">
+            <button type="button" class="btn" data-purchase aria-controls="nowpay-panel" aria-expanded="false" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M20 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V6"/><path d="M21 12h-5a2 2 0 0 0 0 4h5"/></svg>
+              用支付宝购买
+            </button>
+            <button type="button" class="btn" data-lookup aria-controls="nowpay-panel" aria-expanded="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+              查单
+            </button>
           </div>
-          <button class="btn moss" data-buy hidden>一次买断 · <span data-quote></span></button>
-          <button class="btn" data-check hidden>刷新订单状态</button>
-          <div hidden data-text>
-            <span data-key="loading">正在查询…</span>
-            <span data-key="login">购买请填写接收兑换码的邮箱，查单请用下单时的邮箱。</span>
-            <span data-key="code">验证码 10 分钟内有效，请勿转发。</span>
-            <span data-key="available">请确认收件邮箱和价格，再发起购买。</span>
-            <span data-key="pending">请用支付宝扫码或在手机上打开支付宝。付款后回到这里查单。</span>
-            <span data-key="expired">付款链接已过期，刷新状态后再购买。</span>
-            <span data-key="retry">付款链接未生成，再点购买将继续原订单。</span>
-            <span data-key="denied">暂时无法使用该权益，请联系卖家核实。</span>
-            <span data-key="closed">暂不接受新订单。如已付款，请稍后查单。</span>
-            <span data-key="confirming">还在确认订单与权益，请稍后刷新。请勿重复付款。</span>
-            <span data-key="review">已有权益，请联系卖家核对订单，无需再付。</span>
-            <span data-key="ready">付款已确认，正在把兑换码发到你的邮箱。可以关闭本页。</span>
-            <span data-key="assigned">正在把兑换码发到你的邮箱，可能需要几分钟。可以关闭本页。</span>
-            <span data-key="sent">兑换码已发出，请查看收件箱和垃圾邮件。</span>
-            <span data-key="invalid">请核对邮箱或验证码，失效后请重新获取。</span>
-            <span data-key="limit">操作太频繁，请稍后再试。</span>
-            <span data-key="error">暂时无法确认，请稍后重试。如已付款，请勿重复支付。</span>
-            <span data-key="order">订单号</span>
+          <div id="nowpay-panel" data-panel hidden>
+            <p role="status" data-message></p>
+            <form data-email method="post" action="/nowpay/code" hidden>
+              <label>邮箱<input type="email" name="email" required autocomplete="email" maxlength="254"></label>
+              <button class="btn moss">发送验证码</button>
+            </form>
+            <form data-code method="post" action="/nowpay/verify" hidden>
+              <label>邮箱验证码<input name="code" inputmode="numeric" autocomplete="one-time-code" required pattern="[0-9]{6}" maxlength="6"></label>
+              <button class="btn moss">验证并继续</button>
+              <button type="button" data-reset>重新填写</button>
+            </form>
+            <p data-account hidden><span></span> <button data-logout>退出</button></p>
+            <p class="price-context" data-order></p>
+            <div data-payment hidden>
+              <img width="192" height="192" alt="请用支付宝扫码付款" referrerpolicy="no-referrer">
+              <a class="btn moss" rel="noreferrer">打开支付宝</a>
+            </div>
+            <button class="btn moss" data-buy hidden>一次买断 · <span data-quote></span></button>
+            <button class="btn" data-check hidden>刷新订单状态</button>
+            <div hidden data-text>
+              <span data-key="loading">正在查询…</span>
+              <span data-key="login">先验证收件邮箱。付款确认后，兑换码和安装指引会发到该邮箱。</span>
+              <span data-key="lookup">请验证下单时使用的邮箱，查看订单状态。</span>
+              <span data-key="noOrder">该邮箱没有可查询的订单。</span>
+              <span data-key="unfinished">订单尚未完成，未生成付款链接。</span>
+              <span data-key="unpaid">订单待付款。如已付款，请等待确认，勿重复支付。</span>
+              <span data-key="code">验证码 10 分钟内有效，请勿转发。</span>
+              <span data-key="available">请确认收件邮箱和价格，再发起购买。</span>
+              <span data-key="pending">请用支付宝扫码或在手机上打开支付宝。付款后回到这里查单。</span>
+              <span data-key="expired">付款链接已过期，刷新状态后再购买。</span>
+              <span data-key="retry">付款链接未生成，再点购买将继续原订单。</span>
+              <span data-key="denied">暂时无法使用该权益，请联系卖家核实。</span>
+              <span data-key="closed">暂不接受新订单。如已付款，请稍后查单。</span>
+              <span data-key="confirming">还在确认订单与权益，请稍后刷新。请勿重复付款。</span>
+              <span data-key="review">已有权益，请联系卖家核对订单，无需再付。</span>
+              <span data-key="ready">付款已确认，正在把兑换码发到你的邮箱。可以关闭本页。</span>
+              <span data-key="assigned">正在把兑换码发到你的邮箱，可能需要几分钟。可以关闭本页。</span>
+              <span data-key="sent">兑换码已发出，请查看收件箱和垃圾邮件。</span>
+              <span data-key="invalid">请核对邮箱或验证码，失效后请重新获取。</span>
+              <span data-key="limit">操作太频繁，请稍后再试。</span>
+              <span data-key="error">暂时无法确认，请稍后重试。如已付款，请勿重复支付。</span>
+              <span data-key="order">订单号</span>
+            </div>
           </div>
-        </details>
+        </div>
       </div>
       <div class="price-steps">
         <h3>从购买到激活</h3>
