@@ -195,37 +195,55 @@ export function mountRewriteReminder(root: HTMLElement, locale: Locale, count: n
 }
 
 export function mountReviews(root: HTMLElement, piles: import('../piles').Piles, ui: import('../host').ViewHost, t: import('./labels').Translate, reviewAccess: () => void) {
-  const releases: (() => void)[] = [];
-  function reset() {
-    for (const release of releases.splice(0)) release();
-    root.empty();
-  }
+  // Inserting a new day's batch must not detach another day's focused textarea.
+  const mounted = new Map<Pile, { element: HTMLElement; release(): void }>();
+  const reminder = root.createDiv();
+  let dismiss: (() => void) | undefined;
   function render() {
-    reset();
-    for (const { day, pile, paths } of piles.screens) {
-      root.createEl('small', { text: day });
-      releases.push(mountPile(root, pile, ui.language));
-      const disclosure = root.createEl('details');
+    for (const [pile, view] of mounted) {
+      if (piles.screens.some(s => s.pile === pile)) continue;
+      view.release();
+      view.element.remove();
+      mounted.delete(pile);
+    }
+    let next: HTMLElement = reminder;
+    for (const { day, pile, paths } of [...piles.screens].reverse()) {
+      const existing = mounted.get(pile);
+      if (existing) { next = existing.element; continue; }
+      const element = root.createDiv();
+      root.insertBefore(element, next);
+      next = element;
+      element.createEl('small', { text: day });
+      mounted.set(pile, { element, release: mountPile(element, pile, ui.language) });
+      if (!paths.length) continue;
+      const disclosure = element.createEl('details');
       disclosure.createEl('summary', { text: t('Read for these proposals') });
       for (const path of paths) {
         const link = disclosure.createEl('button', { text: path });
         link.onclick = () => void ui.revealSource(path);
       }
     }
+    dismiss?.();
+    reminder.empty();
     if (piles.rewrite) {
       const cards = piles.rewrite.paths;
-      releases.push(mountRewriteReminder(root, ui.language(), piles.rewrite.count, () => {
+      dismiss = mountRewriteReminder(reminder, ui.language(), piles.rewrite.count, () => {
         if (!cards.length) return reviewAccess();
-        if (root.querySelector('.tangrow-bot-rewrite-links')) return;
-        const links = root.createDiv({ cls: 'tangrow-bot-rewrite-links' });
+        if (reminder.querySelector('.tangrow-bot-rewrite-links')) return;
+        const links = reminder.createDiv({ cls: 'tangrow-bot-rewrite-links' });
         for (const path of cards) {
           const button = links.createEl('button', { text: path });
           button.onclick = () => void ui.revealSource(path);
         }
-      }));
+      });
     }
   }
   piles.addEventListener('change', render);
   render();
-  return () => { piles.removeEventListener('change', render); reset(); };
+  return () => {
+    piles.removeEventListener('change', render);
+    for (const view of mounted.values()) view.release();
+    dismiss?.();
+    root.empty();
+  };
 }

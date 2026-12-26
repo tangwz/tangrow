@@ -85,6 +85,7 @@ export interface PilePort {
   checkpoint(id: string): { proposalId: string; result: import('./pile').DecisionResult; undo?: 'undone' | 'kept' } | undefined;
   canUndo(id: string): boolean;
   undo: import('./pile').PileHost['undo'];
+  preparing<T>(work: () => Promise<T>): Promise<T>;
   exclusive<T>(work: () => Promise<T>): Promise<T>;
   settings(): { cardFolder: string; inboxFolder: string; taskOverviewPath: string };
   destinations(): import('../engine/context-rules').ParaDestination[];

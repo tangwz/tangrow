@@ -25,6 +25,7 @@ export interface Decision {
  * reconcile the engine checkpoint before allowing another apply. */
 export interface PileHost {
   available(proposalId: string): boolean;
+  skip?(proposalId: string): Promise<void>;
   decide(decision: Decision): Promise<{
     changeSetId: string;
     summary: { done: string[]; paused: { id: string }[] };
@@ -111,12 +112,13 @@ export class Pile {
   private locked = false;
   private issue?: 'decision' | 'undo';
   private paused = false;
-  constructor(prepared: readonly Prepared[], private readonly host: PileHost) {
+  constructor(prepared: readonly Prepared[], private readonly host: PileHost, archived: Receipt[] = []) {
+    this.history.push(...structuredClone(archived));
     this.items = itemsOf(structuredClone(prepared));
   }
   get current() { return this.items[this.index]; }
   get position() { return this.index + 1; }
-  get total() { return this.items.length; }
+  get total() { return this.items.length || this.history.length; }
   get receipts(): readonly Readonly<Receipt>[] { return this.history; }
   get busy() { return this.locked; }
   get error() { return this.issue ?? (this.paused ? 'paused' : undefined); }
@@ -143,11 +145,15 @@ export class Pile {
   async decide(item: Item, accept: boolean, edits: Edit[] = []) {
     if (this.locked || item !== this.current) return;
     if (!this.available) {
-      // Expired proposals cannot be dismissed through the host. Skip only this
-      // unavailable proposal locally and re-check the next one on render.
+      // Persist the skip without exposing an expired proposal to the writer.
       if (!accept) {
-        while (this.current?.proposalId === item.proposalId) this.index++;
-        this.issue = undefined;
+        this.locked = true;
+        try {
+          await this.host.skip?.(item.proposalId);
+          this.skipUnavailable(item.proposalId);
+          this.issue = undefined;
+        } catch { this.issue = 'decision'; }
+        finally { this.locked = false; }
       }
       this.notify();
       return;
@@ -167,6 +173,11 @@ export class Pile {
       this.record(item, changes, rows, result);
     } catch { this.issue = 'decision'; }
     finally { this.locked = false; this.notify(); }
+  }
+
+  skipUnavailable(proposalId: string) {
+    if (this.current?.proposalId !== proposalId) throw new Error('Stale skip.');
+    while (this.current?.proposalId === proposalId) this.index++;
   }
 
   /** Read-only replay of the device journal. Never calls decide or applies an edit. */

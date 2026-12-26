@@ -501,6 +501,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         pile: isolated && Platform.isDesktopApp && globalThis.navigator?.locks ? {
           prepare: prepareBackgroundProposal,
           exclusions: () => this.engineExclusions(),
+          preparing: async work => await navigator.locks.request('tangrow:prepare:' + this.vaultFingerprint(), work),
           exclusive: async work => await navigator.locks.request('tangrow:pile:' + this.vaultFingerprint(), work),
           settings: () => ({ cardFolder: this.settings.cardFolder, inboxFolder: this.settings.inboxFolder,
             taskOverviewPath: this.settings.taskOverviewPath }),

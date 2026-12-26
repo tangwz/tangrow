@@ -50,7 +50,13 @@ async function fixture(grant = true) {
   }
   let runtime = boot();
   let lock = Promise.resolve();
+  let preparations = Promise.resolve();
   const port: PilePort = {
+    preparing(work) {
+      const next = preparations.then(work);
+      preparations = next.then(() => {}, () => {});
+      return next;
+    },
     exclusive(work) {
       const next = lock.then(work);
       lock = next.then(() => {}, () => {});
@@ -99,10 +105,11 @@ async function fixture(grant = true) {
   const start = async () => {
     const window = createBot(host)!;
     window.start();
+    await preparations;
     await lock;
     return window;
   };
-  return { start, host, port, now, sent, undone, local, engineHost, db, notes,
+  return { start, host, port, now, sent, undone, local, engineHost, db, notes, app,
     restart: () => { runtime = boot(); return runtime; }, intercept: (fn: () => void) => { beforeSave = fn; } };
 }
 
@@ -207,4 +214,84 @@ test('a crash after persisting approval intent cannot replay a pending write on 
   assert.equal(restored.piles.screens[0]?.pile.position, 2);
   assert.equal(restored.piles.screens[0]?.pile.error, 'paused');
   assert.equal(f.sent.length, 2);
+});
+
+test('undo follows the engine window after draft expiry or pausing the scheduler', async () => {
+  for (const pause of [false, true]) {
+    const f = await fixture();
+    const a = await f.start();
+    const old = a.piles.screens[0]!.pile;
+    f.now.setDate(f.now.getDate() + 6);
+    await old.decide(old.current!, true);
+    assert.ok(f.engineHost.exists('Cards/Alpha.md'));
+    a.stop();
+    if (pause) changeSchedule(f.host, { active: false });
+    else f.now.setDate(f.now.getDate() + 2);
+    f.restart();
+    const b = await f.start();
+    const restored = b.piles.screens[0]!.pile;
+    assert.equal(restored.current, undefined);
+    assert.equal(restored.receipts.length, 1);
+    assert.deepEqual(b.piles.screens[0]!.paths, []);
+    await restored.undo();
+    assert.equal(f.engineHost.exists('Cards/Alpha.md'), false);
+  }
+});
+
+test('a skipped opt-out advances the durable cursor without disclosing that source', async () => {
+  const f = await fixture();
+  const path = 'Inbox/Second.md';
+  f.app.vault.seedFile(path, '---\ntangrow_kind: capture\n---\nA second note');
+  f.notes.push({ ...f.notes[0]!, path });
+  const bot = await f.start();
+  const previous = f.host.note;
+  f.host.note = path => path === 'Inbox/Idea.md' ? null : previous(path);
+  await bot.piles.tick();
+  const screen = bot.piles.screens[0]!;
+  assert.deepEqual(screen.paths, [path]);
+  assert.equal(screen.pile.available, false);
+  await screen.pile.decide(screen.pile.current!, false);
+  assert.equal(screen.pile.position, 4);
+  bot.stop();
+  const next = (await f.start()).piles.screens[0]!.pile;
+  assert.equal(next.position, 4);
+  await next.decide(next.current!, true);
+  assert.ok(f.engineHost.exists('Cards/Alpha.md'));
+});
+
+test('a slow provider does not hold the review lock or overwrite concurrent decisions', async () => {
+  const f = await fixture();
+  const bot = await f.start();
+  const first = bot.piles.screens[0]!.pile;
+  const path = 'Inbox/Next.md';
+  f.app.vault.seedFile(path, '---\ntangrow_kind: capture\n---\nNext day');
+  f.notes.push({ ...f.notes[0]!, path, modified: f.now.getTime() });
+  f.now.setDate(f.now.getDate() + 1);
+  let ready!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>(resolve => { ready = resolve; });
+  const delay = new Promise<void>(resolve => { release = resolve; });
+  const request = f.host.request!;
+  f.host.request = async (...args) => { const response = await request(...args); ready(); await delay; return response; };
+  const tick = bot.piles.tick();
+  await started;
+  await first.decide(first.current!, false);
+  release();
+  await tick;
+  assert.equal(bot.piles.screens[1]?.pile, first);
+  const restored = await f.start();
+  assert.equal(restored.piles.screens[1]?.pile.position, 2);
+});
+
+test('a full twelve-call queue reserves the last call for filing', async () => {
+  const f = await fixture();
+  for (let i = 1; i < 12; i++) {
+    const path = 'Inbox/Extra' + i + '.md';
+    f.app.vault.seedFile(path, '---\ntangrow_kind: capture\n---\nItem ' + i);
+    f.notes.push({ ...f.notes[0]!, path });
+  }
+  const bot = await f.start();
+  assert.equal(f.sent.length, 12);
+  assert.match(f.sent.at(-1)!, /file quick captures/u);
+  assert.equal(bot.piles.screens[0]?.pile.total, 34);
 });
