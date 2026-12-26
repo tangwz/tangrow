@@ -3,6 +3,8 @@ import type { BotHost, Connection } from './host';
 
 export const SCHEDULE_KEY = 'tangrow-bot-schedule-v1';
 const KEY = 'tangrow-bot-v1';
+// A brief-only approval from an earlier trial cannot authorize later workers.
+const trialProof = (consent: string) => 'owner-v2:' + consent;
 
 export interface Grants {
   connection: string;
@@ -51,8 +53,15 @@ export function load(host: BotHost): Authorization | 'removing' | null {
       || [value.memoryGrant, value.journalGrant].some(id => id !== undefined && (typeof id !== 'string' || !/^[a-z0-9-]{36}$/iu.test(id)))
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
     // A synthetic build or an older installation never starts an owner trial.
-    if (host.ownerTrial && (!value.briefConsent || value.trialConsent !== value.briefConsent)) {
-      const { automaticBrief: _ignored, trialConsent: _old, proactive: _p, autoTag: _t, automaticPile: _a, followUps: _f, ...manual } = value;
+    if (host.ownerTrial && (!value.briefConsent || value.trialConsent !== trialProof(value.briefConsent))) {
+      const { automaticBrief, trialConsent, proactive, autoTag, automaticPile, followUps,
+        pileFrom, pileConsent, pileFolders, ...manual } = value;
+      if ([automaticBrief, trialConsent, proactive, autoTag, automaticPile, followUps,
+        pileFrom, pileConsent, pileFolders].some(field => field !== undefined)) {
+        // Persist the downgrade before any watcher starts. Storage errors fail
+        // closed via the outer catch. Never erase manual access or user notes.
+        host.saveLocal(KEY, manual);
+      }
       return manual as Authorization;
     }
     return value as Authorization;
@@ -72,7 +81,7 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
     && original?.length && original.every(folder => choice.folders.includes(folder));
   const data: Authorization = {
     briefConsent,
-    ...(host.ownerTrial && (reviewed || prior?.trialConsent) ? { trialConsent: briefConsent } : {}),
+    ...(host.ownerTrial && briefConsent && (reviewed || prior?.trialConsent) ? { trialConsent: trialProof(briefConsent) } : {}),
     ...(host.automatic && host.pile && host.assignment ? {
       ...(choice.folders.length && (reviewed ? work.proactive === true : !host.ownerTrial && prior?.proactive === true) ? { proactive: true as const } : {}),
       ...((reviewed ? work.autoTag === true : !host.ownerTrial && prior?.autoTag === true) ? { autoTag: true as const } : {})

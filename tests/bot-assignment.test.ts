@@ -1284,3 +1284,57 @@ test('split and undo retain a pending group when the editor cannot flush, never 
     assert.equal(files.get(overview), saved);
   }
 });
+
+test('migrate persisted #184 flags and #187 brief-only proof before owner startup, retaining only manual scope', async () => {
+  for (const legacyTrial of [false, true]) {
+    const { host, state } = await fixture();
+    const key = 'tangrow-bot-v1';
+    const manual = host.loadLocal(key) as Record<string, unknown>;
+    const old = { ...manual, folders: ['Work'], automaticBrief: true, followUps: true, automaticPile: true,
+      proactive: true, autoTag: true, pileFolders: ['Work'], pileFrom: '2026-12-25', pileConsent: manual.briefConsent,
+      ...(legacyTrial ? { trialConsent: manual.briefConsent } : {}) };
+    host.saveLocal(key, old);
+    host.ownerTrial = true;
+    let watchers = 0;
+    host.automatic = { now: () => new Date(), desktop: () => true, quiet: () => false, watch: () => { watchers++; return () => {}; } };
+    host.pile = {} as NonNullable<BotHost['pile']>;
+    const b = createBot(host)!;
+    assert.deepEqual(host.loadLocal(key), { ...manual, folders: ['Work'] });
+    b.start();
+    assert.equal(watchers, 0);
+    assert.equal(state.calls, 0);
+    b.stop();
+    const fresh = createBot(host)!;
+    assert.deepEqual(fresh.proactive.choices, { proactive: false, autoTag: false });
+    assert.equal(fresh.piles.choice, false);
+    assert.equal(fresh.briefs.consentChoice, false);
+    assert.equal(fresh.followUps.choice, false);
+    await fresh.confirm(await fresh.review(), { ...grants, folders: ['Work'] }, false, true);
+    const reopened = createBot(host)!;
+    assert.equal(reopened.followUps.choice, true);
+    assert.equal(reopened.briefs.consentChoice, false);
+    assert.equal(reopened.piles.choice, false);
+    assert.deepEqual(reopened.proactive.choices, { proactive: false, autoTag: false });
+    assert.equal(state.calls, 0);
+  }
+});
+
+test('owner storage failure during migration does not arm workers and retries on restart', async () => {
+  const { host, state } = await fixture();
+  const key = 'tangrow-bot-v1';
+  const manual = host.loadLocal(key) as object;
+  host.saveLocal(key, { ...manual, autoTag: true, automaticBrief: true, followUps: true });
+  host.ownerTrial = true;
+  host.automatic = { now: () => new Date(), desktop: () => true, quiet: () => false, watch: () => assert.fail('no watcher') };
+  host.pile = {} as NonNullable<BotHost['pile']>;
+  const write = host.saveLocal;
+  host.saveLocal = () => { throw Error('storage unavailable'); };
+  const blocked = createBot(host)!;
+  blocked.start();
+  assert.equal(blocked.established, false);
+  assert.equal(state.calls, 0);
+  blocked.stop();
+  host.saveLocal = write;
+  assert.equal(createBot(host)!.established, true);
+  assert.deepEqual(host.loadLocal(key), manual);
+});
