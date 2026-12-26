@@ -6,7 +6,8 @@
 import { Conversation, movePath, type ChatTurn } from './chat-conversation';
 import { CHAT_RECORD_VERSION, type ChatAnchor, type ChatRecord, type ChatStore, type StoredTurn } from './chat-store';
 import { nextOutcome, sameOutcome, storedRun, withEdits, type ChatRun, type RunRecordView, type RunResult, type RunTextLabels } from './chat-runs';
-import { digest, headingAt, MAX_QUOTE_CHARS, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
+import { headingTitle } from './markdown-blocks';
+import { digest, headingFinder, MAX_QUOTE_CHARS, type ChatSource, type ChatTurnOutcome, type ChatTurnRequest } from './engine/chat';
 import { isEffortLevel, type ModelChoice } from './engine/providers/models';
 
 /** Characters of the first question in a provisional title (docs/AI-WORKSPACE.md 3.2 item 1). */
@@ -95,7 +96,9 @@ export function resolveExcerpt(content: string, excerpt: NonNullable<ChatSource[
     const candidate = content.slice(at, at + excerpt.length);
     if (candidate.endsWith(excerpt.tail) && digest(candidate) === excerpt.digest) matches.push(at);
   }
-  const start = matches.find((at) => section !== undefined && headingAt(content, at) === section) ?? matches[0];
+  const under = section !== undefined && matches.length > 1 ? headingFinder(content) : null;
+  const wanted = headingTitle(section ?? '');
+  const start = (under && matches.find((at) => under(at) === wanted)) ?? matches[0];
   return start === undefined ? null : content.slice(start, start + excerpt.length);
 }
 

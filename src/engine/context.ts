@@ -2,6 +2,7 @@
 // content once and fixes the revision from that same read, applies exclusion rules, fits the token budget by
 // task priority (never silently truncating), and assembles the data region the prompt embeds.
 
+import { headingTitle, scanBlocks } from '../markdown-blocks';
 import { looksLikeInstructions } from './injection';
 import type { KnowledgeIndex } from './knowledge-query';
 import { sectionTitles } from './markdown-edit';
@@ -102,32 +103,16 @@ export function estimateTokens(text: string): number {
   return cjk + Math.ceil(rest / 4);
 }
 
-const HEADING = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/u;
-
 /** Text of the section under `heading` (case-insensitive), up to the next heading of the same or a higher level. */
 export function sectionText(body: string, heading: string): string | null {
   const lines = body.replace(/\r\n?/gu, '\n').split('\n');
-  const wanted = heading.trim().toLowerCase();
-  let fence = false;
-  let start = -1;
-  let level = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (/^\s*(?:```|~~~)/u.test(line)) fence = !fence;
-    if (fence) continue;
-    const match = HEADING.exec(line);
-    // A Setext heading: a plain text line underlined with `=` (level 1) or `-` (level 2), as Obsidian reads it.
-    const underline = /^ {0,3}(=+|-+)[ \t]*$/u.exec(lines[i + 1] ?? '');
-    const setext = !match && underline && line.trim() && !/^ {0,3}(?:[-*+>#]|\d{1,9}[.)]|`{3}|~{3})/u.test(line)
-      && /^ {0,3}\S/u.test(line);
-    if (!match && !setext) continue;
-    const depth = match ? match[1]!.length : underline![1]![0] === '=' ? 1 : 2;
-    const text = match ? match[2]! : line;
-    if (start >= 0 && depth <= level) return lines.slice(start, i).join('\n').trim();
-    if (start < 0 && text.trim().toLowerCase() === wanted) { start = i; level = depth; }
-    if (setext) i++;
-  }
-  return start >= 0 ? lines.slice(start).join('\n').trim() : null;
+  const wanted = headingTitle(heading).toLowerCase();
+  const { headings } = scanBlocks(lines);
+  const index = headings.findIndex(({ text }) => text.toLowerCase() === wanted);
+  const found = headings[index];
+  if (!found) return null;
+  const next = headings.slice(index + 1).find(({ level }) => level <= found.level);
+  return lines.slice(found.line, next?.line).join('\n').trim();
 }
 
 /** Leading paragraphs of the body after the title heading, up to about `maxChars` characters. Marked as an excerpt in the preview. */

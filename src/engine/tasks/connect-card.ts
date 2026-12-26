@@ -1,4 +1,5 @@
 // Connect one card to related cards, or suggest its inclusion in an existing hub (AI-ENGINE.md 8.4).
+import { maskCodeSpans, visibleLines } from '../../markdown-blocks';
 import { CONNECTION_HEADINGS, SOURCE_HEADINGS, type CardRelation } from '../../knowledge-index';
 import type { Locale } from '../../types';
 import {
@@ -28,20 +29,7 @@ interface ConnectCardInput {
 
 /** Markdown without fenced code, inline code and comments: links there are examples, not connections. */
 export function visibleMarkdown(body: string): string {
-  let fence: string | null = null;
-  const lines: string[] = [];
-  for (const line of body.split(/\r?\n/u)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
-    if (fence) {
-      if (marker && marker[0] === fence[0] && marker.length >= fence.length && !line.slice(line.indexOf(marker) + marker.length).trim()) fence = null;
-      lines.push('');
-      continue;
-    }
-    if (marker) { fence = marker; lines.push(''); continue; }
-    lines.push(line);
-  }
-  // Code spans first: a comment opener written as inline code is literal text and hides nothing after it.
-  return lines.join('\n').replace(/(`+)(?:(?!\1)[^`]|`(?!`))*?\1/gu, ' ').replace(/<!--[\s\S]*?(?:-->|$)|%%[\s\S]*?(?:%%|$)/gu, ' ');
+  return maskCodeSpans(visibleLines(body).map(({ text }) => text).join('\n'));
 }
 
 function outgoing(note: LoadedNote, resolve: ConnectCardInput['resolveLink']): Set<string> {

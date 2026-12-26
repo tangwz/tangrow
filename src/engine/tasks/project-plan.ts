@@ -2,6 +2,7 @@
 // `add-task` change the user checks on its own. Tasks go where the project workbench's own "add task" puts them: to
 // the task overview with a link to the project note, or to the end of the project note when there is no overview.
 
+import { withoutComments } from '../../markdown-blocks';
 import { renderContextData, type ContextSelection } from '../context';
 import { linksTo, taskLines } from '../context-rules';
 import type { TaskSpec } from '../registry';
@@ -32,9 +33,7 @@ const DATE_MARKERS = /[📅⏳🛫➕✅❌]\uFE0F?\s*\d{4}-\d{2}-\d{2}/gu;
  * Comments go with their content, links keep their visible text.
  */
 export function planTaskText(value: unknown): string {
-  const text = (typeof value === 'string' ? value : '')
-    .replace(/<!--[\s\S]*?(?:-->|$)/gu, ' ')
-    .replace(/%%[\s\S]*?(?:%%|$)/gu, ' ');
+  const text = withoutComments(typeof value === 'string' ? value : '');
   const line = oneLine(text, TASK_TEXT_LIMIT * 2)
     .replace(/^(?:[-*+]\s+)?\[.\]\s+/u, '')
     .replace(/!?\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/gu, (_match, target: string, alias?: string) => (alias ?? target).trim())
@@ -42,7 +41,7 @@ export function planTaskText(value: unknown): string {
     .replace(DATE_MARKERS, ' ')
     .replace(/\[\[|\]\]/gu, ' ')
     .replace(/\s+/gu, ' ').trim();
-  return Array.from(line).slice(0, TASK_TEXT_LIMIT).join('').trim();
+  return withoutComments(Array.from(line).slice(0, TASK_TEXT_LIMIT).join('')).trim();
 }
 
 /**

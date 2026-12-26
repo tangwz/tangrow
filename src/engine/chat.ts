@@ -6,6 +6,7 @@
 // Obsidian-free: the plugin reads notes and shows the send preview; this file builds the rule, the prompt and
 // the answer schema, and checks every piece of evidence against the text that was actually sent this turn.
 
+import { headingTitle, openingFence, scanBlocks } from '../markdown-blocks';
 import { hash } from 'fast-sha256';
 import { estimateTokens, renderContextData, type ContextRule, type ContextSelection, type LoadedNote } from './context';
 import { CHAT_FALLBACK_MAX_TOKENS } from './providers/models';
@@ -200,15 +201,15 @@ export function locateQuoteIn(text: string, quote: string, section: string | nul
   if (!needle) return null;
   const hay = squeeze(text);
   let first: { start: number; end: number } | null = null;
+  const under = section === null ? null : headingFinder(text);
+  const wanted = section === null ? null : headingTitle(section);
   for (let at = hay.text.indexOf(needle); at >= 0; at = hay.text.indexOf(needle, at + 1)) {
     const range = { start: hay.index[at]!, end: hay.index[at + needle.length - 1]! + 1 };
-    if (section === null || headingAt(text, range.start) === section) return range;
+    if (!under || under(range.start) === wanted) return range;
     first ??= range;
   }
   return first;
 }
-
-const ATX = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/u;
 
 /**
  * The heading a position sits under: the nearest heading above it, outside code fences. ATX headings and Setext
@@ -216,28 +217,27 @@ const ATX = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/u;
  * agrees with the one Obsidian shows. Leading frontmatter is skipped, so its closing `---` is not an underline.
  */
 export function headingAt(body: string, offset: number): string | null {
-  const all = body.split(/\r?\n/u);
-  // The whole line the position is on counts, so a quote of a heading line sits under that heading.
-  const last = body.slice(0, Math.max(0, Math.min(offset, body.length))).split(/\r?\n/u).length - 1;
-  let start = 0;
-  if (all[0] === '---') {
-    const close = all.findIndex((line, index) => index > 0 && (line === '---' || line === '...'));
-    if (close > 0) start = close + 1;
+  return headingFinder(body)(offset);
+}
+
+export function headingFinder(body: string): (offset: number) => string | null {
+  const lines = body.split('\n');
+  let first = 0;
+  if (lines[0]!.trimEnd() === '---') {
+    const close = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)\r?$/u.test(line));
+    if (close > 0) first = close + 1;
   }
-  let fence = false;
-  let heading: string | null = null;
-  for (let i = start; i <= last && i < all.length; i++) {
-    const line = all[i]!;
-    if (/^\s*(?:```|~~~)/u.test(line)) { fence = !fence; continue; }
-    if (fence) continue;
-    const match = ATX.exec(line);
-    if (match) { heading = match[2]!.trim(); continue; }
-    const underline = /^ {0,3}(?:=+|-+)[ \t]*$/u.test(all[i + 1] ?? '');
-    const setext = underline && line.trim() !== '' && /^ {0,3}\S/u.test(line)
-      && !/^ {0,3}(?:[-*+>#]|\d{1,9}[.)]|`{3}|~{3})/u.test(line);
-    if (setext) { heading = line.trim(); i++; }
-  }
-  return heading;
+  let at = 0;
+  const starts = lines.map((line) => { const start = at; at += line.length + 1; return start; });
+  const headings = scanBlocks(lines.slice(first)).headings.map(({ line, text }) => ({ start: starts[line + first]!, text }));
+  return (offset) => {
+    let current: string | null = null;
+    for (const { start, text } of headings) {
+      if (start > offset) break;
+      current = text;
+    }
+    return current;
+  };
 }
 
 /**
@@ -441,7 +441,8 @@ export function answerMarkdown(answer: Pick<ValidatedAnswer, 'blocks'>, heading:
     const text = blocksMarkdown(parseSafeMarkdown(block.text, resolve));
     const marks = letters.map((letter) => `〔${letter}〕`).join('');
     // After a code fence or a table row the marks go on their own line, so they do not break that block.
-    const own = /^\s*(?:`{3,}|~{3,}|\|)/u.test(text.split('\n').at(-1) ?? '');
+    const lastLine = (text.split('\n').at(-1) ?? '').trimStart();
+    const own = lastLine.startsWith('|') || openingFence(lastLine) !== null;
     parts.push(letters.length ? `${text}${own ? '\n\n' : ' '}${marks}` : text);
     for (const entry of block.evidence) {
       const key = `${entry.letter}\u0000${entry.quote}`;

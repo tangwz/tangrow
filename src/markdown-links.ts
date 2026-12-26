@@ -1,3 +1,4 @@
+import { closesFence, openingFence, type Fence } from './markdown-blocks';
 import type { MetadataCache, TFile } from 'obsidian';
 
 interface Destination { start: number; end: number; after: number }
@@ -101,7 +102,7 @@ export function rebaseMarkdownLinks(content: string, sourcePath: string, targetP
   const edits: { start: number; end: number; text: string }[] = [];
   const listIndents: number[] = [];
   let brackets = 0;
-  let fence: { character: string; length: number } | null = null;
+  let fence: Fence | null = null;
   const record = (destination: Destination): void => {
     const original = content.slice(destination.start, destination.end);
     const text = relativeSource && original.startsWith('#')
@@ -124,14 +125,13 @@ export function rebaseMarkdownLinks(content: string, sourcePath: string, targetP
       const list = /^ {0,3}(?:[-*+]|\d+[.)])[ \t]+/.exec(line.slice(blockOffset));
       if (list) { blockOffset += list[0].length; listIndents.push(blockOffset); }
       const block = line.slice(blockOffset);
-      const marker = /^ {0,3}(`{3,}|~{3,})(.*)/.exec(block);
       if (fence) {
-        if (marker?.[1]?.[0] === fence.character && marker[1].length >= fence.length && !marker[2]?.trim()) fence = null;
+        if (closesFence(block, fence)) fence = null;
         cursor = end;
         continue;
       }
-      if (marker?.[1] && (marker[1][0] !== '`' || !marker[2]?.includes('`'))) {
-        fence = { character: marker[1][0]!, length: marker[1].length };
+      fence = openingFence(block);
+      if (fence) {
         brackets = 0;
         cursor = end;
         continue;
