@@ -127,6 +127,13 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       button(parent, t('Stop'), () => { service.cancel(); list(); });
       return;
     }
+    if (item.starting) {
+      note(parent, t('Start interrupted. Check the task line before trying again.'));
+      button(parent, t('Discard local attempt · Leave notes unchanged'), async () => {
+        try { await service.discardStart(item); list(); } catch { fail(); }
+      });
+      return;
+    }
     if (item.state === 'returned') button(parent, t('Review before saving'), () => {
       try {
         const { output, approve } = service.collection(item);
@@ -169,7 +176,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       if (item.state === 'returned') host.setIcon(el.createSpan({ attr: { 'aria-hidden': 'true' } }), 'file-text');
     }
   }
-  const active = selected && service.list.find(d => d.patch.path === selected.path && d.patch.line === selected.line
+  const active = selected && service.list.find(d => !d.starting && d.patch.tag === service.tag && d.patch.path === selected.path && d.patch.line === selected.line
     && d.patch.after === selected.original && d.state !== 'filed');
   if (active && !kind) detail(active);
   else if (selected) void card(seed || selected.original, selected);

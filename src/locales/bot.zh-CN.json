@@ -1,4 +1,6 @@
 {
+  "Start interrupted. Check the task line before trying again.": "启动中断，请核对原行后重新交办。",
+  "Discard local attempt · Leave notes unchanged": "丢弃本次本机记录，保留笔记原样",
   "Previous draft and sources": "上一版草稿和来源",
   "Send this draft again after checking source access": "复核来源授权后，重新发送上一版草稿",
   "Approved memory": "已允许读取记忆",

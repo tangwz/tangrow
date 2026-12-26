@@ -8,6 +8,7 @@ export interface Draft {
   at: number;
   goal: string;
   patch: AssignmentPatch;
+  starting?: boolean;
   state: 'decision' | 'working' | 'returned' | 'filed';
   outcome?: LoopOutcome;
   filed?: string;

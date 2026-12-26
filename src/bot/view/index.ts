@@ -100,7 +100,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       if (!bot.delegate?.enabled) return;
       const row = bot.delegate.candidates('').find(r => r.path === item.path && r.line === item.line);
       if (row) {
-        const current = bot.delegate.list.find(d => d.patch.path === row.path && d.patch.line === row.line && d.patch.after === row.original);
+        const current = bot.delegate.list.find(d => !d.starting && d.patch.tag === bot.delegate.tag && d.patch.path === row.path && d.patch.line === row.line && d.patch.after === row.original);
         const label = current?.state === 'decision' ? t('Waiting for you') : current?.state === 'working'
           ? t('Working') : current?.state === 'returned' ? t('Draft ready · Please review') : t('Assign to Bot…');
         button(parent, label, () => this.delegateTask(row));

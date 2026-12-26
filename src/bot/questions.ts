@@ -66,7 +66,7 @@ export class Questions {
   invalidate(path?: string) {
     if (!this.grants()) return;
     this.cache.invalidate(path);
-    if (path && this.active) this.changes.set(path, this.revision(path) + 1);
+    if (path) this.changes.set(path, this.revision(path) + 1);
   }
   revision(path: string) { return this.changes.get(path) ?? 0; }
   subscribe(fn: () => void) {
@@ -203,7 +203,6 @@ export class Questions {
     delete turn.history;
     delete turn.progress;
     if (this.active === active) {
-      this.changes.clear();
       this.active = undefined;
       if (!outcome.blocks.length) restoreDraft(thread, turn);
       else if (chat !== undefined) this.host.chats?.answered(chat);

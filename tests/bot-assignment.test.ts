@@ -42,7 +42,7 @@ async function fixture() {
     index: () => ({ ready: true, projects: [], laterTag: 'later', notes: [...files.keys()].map(path => ({ path, modified: 0 })),
       tasks: [{ path: task, line: 0, done: false, text: 'Prepare' }], exclusions: state.deny ? { aiExcludedFolders: ['Work'] } : {},
       original: () => files.get(task) }),
-    note: () => ({ exclusions: {} }), read: async path => ({ fields: null, body: files.get(path)! }),
+    note: () => ({ exclusions: {}, revision: 'fixture' }), read: async path => ({ fields: null, body: files.get(path)! }),
     request: async (_, _req, dispatch) => {
       if (state.stop) files.set(task, 'changed');
       await dispatch();
@@ -201,4 +201,71 @@ test('never append a new task into an unclosed fence or comment', async () => {
     assert.equal(files.get(overview), tail);
     assert.equal(state.calls, 0);
   }
+});
+
+test('research and assignment never disclose task links beyond this round, including aliases', async () => {
+  for (const mode of ['lookup', 'once'] as const) {
+    const { delegate, files, host } = await fixture();
+    const text = '- [ ] Prepare [[Work/Topic|confidential buyout]]';
+    files.set(task, text);
+    let sent = '';
+    const request = host.request!;
+    host.request = async (c, req, d) => { sent = req.messages[0]!.content; return request(c, req, d); };
+    const card = await delegate.preview(text, delegate.candidates('')[0]);
+    await card.decide(mode, ['Extra']);
+    assert.doesNotMatch(sent, /Topic|confidential/u);
+    assert.match(sent, /Prepare/u);
+    assert.ok(files.get(task)!.includes('confidential buyout'));
+  }
+});
+
+test('renaming only affects future assignments and keeps old results and undo usable', async () => {
+  const { delegate, files, row, host } = await fixture();
+  await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  delegate.rename('next');
+  const service = createBot(host)!.delegate;
+  await service.restore();
+  assert.equal(service.list.length, 1);
+  const previous = service.list[0]!;
+  assert.equal(previous.patch.tag, 'bot');
+  const follow = await service.preview('Revise', undefined, previous);
+  const { draft } = await follow.decide('once', ['Work']);
+  assert.equal(draft?.state, 'returned');
+  await service.undo(draft!);
+  assert.equal(files.get(task), original);
+});
+
+test('interruption before the write never blocks starting the same assignment again', async () => {
+  const { delegate, files, row, host } = await fixture();
+  const apply = host.assignment!.apply;
+  host.assignment!.apply = async (a, d, check) => {
+    if (a.kind === 'start') delegate.cancel();
+    await apply(a, d, check);
+  };
+  await assert.rejects((await delegate.preview('outline', row)).decide('once', ['Work']));
+  host.assignment!.apply = apply;
+  const service = createBot(host)!.delegate;
+  await service.restore();
+  const result = await (await service.preview('outline', row)).decide('once', ['Work']);
+  assert.equal(result.draft?.state, 'returned');
+  assert.ok(files.get(task)?.includes('#bot'));
+  assert.equal(service.list.length, 1);
+});
+
+test('unsaved editor changes during an assignment invalidate delivery without a question running', async () => {
+  const { bot, delegate, host, files, row } = await fixture();
+  files.set('Helper/Bot memory.md', '## Your rules\n- Plan');
+  const index = host.index;
+  host.index = () => ({ ...index(), exclusions: { supportFolder: 'Helper' } });
+  host.note = path => ({ revision: String(bot.questions.revision(path)), exclusions: { supportFolder: 'Helper' } });
+  await bot.confirm(await bot.review(), { ...grants, memory: true });
+  const request = host.request!;
+  host.request = async (c, req, d) => {
+    const result = await request(c, req, d);
+    bot.questions.invalidate('Helper/Bot memory.md');
+    return result;
+  };
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  assert.equal(draft?.state, 'decision');
+  assert.equal(draft?.outcome?.blocks.length, 0);
 });
