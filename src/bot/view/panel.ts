@@ -8,7 +8,8 @@ import { assignments } from './assignments';
 import type { Row } from '../../engine/assignment';
 import { results } from './brief';
 import { consent } from './consent';
-import { button, check, note, type Action } from './controls';
+import { trialSettings } from './trial';
+import { button, note, type Action } from './controls';
 import { translator } from './labels';
 
 type Page = 'memory' | 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove';
@@ -104,6 +105,7 @@ export class BotPanel {
     this.root.removeClass('tangrow-bot-view');
   }
 
+  openSettings() { this.show(this.bot.established ? 'settings' : 'preview'); }
   openResults() { if (this.bot.established) this.show('results'); }
 
   private readonly updateBrief = () => {
@@ -261,21 +263,14 @@ export class BotPanel {
           });
         break;
       case 'settings':
-        button(body, t('Memory'), () => this.show('memory'));
         body.createEl('h3', { text: t('Bot settings') });
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
-        this.schedule(body);
-        if (this.bot.delegate?.enabled) {
-          const tag = body.createEl('input', { attr: { 'aria-label': t('Assignment tag') } });
-          tag.value = this.bot.delegate.tag;
-          button(body, t('Assignment tag'), () => {
-            try { this.bot.delegate.rename(tag.value); tag.value = this.bot.delegate.tag; }
-            catch { note(body, t('Choose a valid tag different from Later.')); }
-          });
-          note(body, t('Renaming only affects future assignments. Existing task lines stay unchanged.'));
-        }
-        button(body, t('Manage read access'), () => this.show('consent'));
+        this.settingsKey = JSON.stringify(this.bot.briefs.settings);
+        trialSettings(body, this.bot, t, {
+          consent: () => this.show('consent'), memory: () => this.show('memory'),
+          reload: () => this.show('settings'), failure: () => this.error(this.root)
+        });
         button(body, t('Connection settings'), () => this.host.openSettings());
         button(body, t('Remove Bot'), () => this.show('remove')).addClass('is-danger');
         break;
@@ -293,7 +288,7 @@ export class BotPanel {
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft),
-          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined);
+          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined, this.bot.briefs);
         break;
       case 'results':
         this.results = results(this.bot.delegate?.enabled ? body.createDiv() : body, this.bot, t, () => this.show('consent'), prepare);
@@ -307,32 +302,6 @@ export class BotPanel {
     if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results'].includes(page)) this.tabs();
     this.updateBrief();
     if (moveFocus) body.focus({ preventScroll: true });
-  }
-
-  private schedule(body: HTMLElement) {
-    const { briefs } = this.bot;
-    const state = briefs.settings;
-    this.settingsKey = JSON.stringify(state);
-    const t = this.t;
-    const change = (patch: Parameters<typeof briefs.configure>[0]) => {
-      try { briefs.configure(patch); }
-      catch { this.show('settings'); this.error(this.root); }
-    };
-    check(body, t('Proactive help'), state.active, active => change({ active }));
-    const card = body.createDiv({ cls: 'tangrow-bot-card' });
-    check(card, t('Daily brief'), state.brief, brief => change({ brief })).disabled = !state.active;
-    const label = card.createEl('label', { cls: 'tangrow-bot-field' });
-    label.createSpan({ text: t('Prepare at') });
-    const time = label.createEl('input', { attr: { type: 'time', required: '' } });
-    time.value = state.time;
-    time.disabled = !state.active || !state.brief;
-    time.addEventListener('change', () => {
-      if (time.value && time.validity.valid) change({ time: time.value });
-      else time.value = state.time;
-    });
-    if (!state.active) note(card, t('Paused'));
-    else if (!briefs.consentChoice) note(card, t('Briefs run only when you ask. Automatic work is off.'));
-    else if (!state.brief) note(card, t('Manual briefs are still available.'));
   }
 
   private preview(body: HTMLElement) {
