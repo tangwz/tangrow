@@ -1,3 +1,4 @@
+import { revisionOfParts } from '../engine/revision';
 import { VaultLinks } from './links';
 import { markdownBlocks } from './markdown';
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
@@ -71,6 +72,15 @@ export interface SourceText {
 }
 
 export class LookupAccess {
+  // The editor revision guards live reads. Only the fingerprint of the
+  // authorized source is stable across restarts.
+  fingerprint(path: string) {
+    const source = this.tracked.get(path);
+    if (!source) return;
+    const text = JSON.stringify([source.original, source.body, source.tags, source.lineOffset, source.rows]);
+    return revisionOfParts(null, text, text);
+  }
+
   readonly index: BotIndex;
   readonly entries: Map<string, BotIndex['notes'][number]>;
   readonly scope: LookupScope;

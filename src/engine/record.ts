@@ -65,6 +65,15 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
   for (const change of changes) {
     const item = readItem(value.items[change!.id]);
     if (!item) return null;
+    ownerBot: if (change?.kind === 'update-bot-memory') {
+      const raw = value.items[change.id];
+      if (isRecord(raw) && raw.undoMemory !== undefined) {
+        const pair = raw.undoMemory;
+        const revision = (v: unknown): v is string => typeof v === 'string' && /^[pr]:[a-f0-9]{64}$/u.test(v);
+        if (!isRecord(pair) || !revision(pair.from) || !revision(pair.to)) return null;
+        item.undoMemory = { from: pair.from, to: pair.to };
+      }
+    }
     items[change!.id] = item;
   }
   const chain: Record<string, string | null> = {};

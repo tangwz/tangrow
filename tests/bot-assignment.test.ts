@@ -362,3 +362,67 @@ test('a returned draft and its authorized journal receipt commit together', asyn
   await reload.restore();
   assert.equal(reload.list[0]?.state, 'decision');
 });
+
+test('a crash after undo retires the draft without repeating a task write', async () => {
+  for (const append of [true, false]) {
+    const { delegate, row, files, host } = await fixture();
+    const initial = [...files];
+    const { draft } = await (await delegate.preview('outline', append ? undefined : row)).decide('once', ['Work']);
+    const db = host.databases;
+    const apply = host.assignment!.apply;
+    let attempts = 0;
+    host.assignment!.apply = async (a, d, check) => {
+      await apply(a, d, check);
+      if (a.kind === 'undo') { attempts++; host.databases = () => undefined; }
+    };
+    await assert.rejects(delegate.undo(draft!));
+    host.databases = db;
+    const next = createBot(host)!.delegate;
+    await next.restore();
+    assert.equal(next.list.length, 0);
+    assert.equal(attempts, 1);
+    assert.deepEqual([...files], initial);
+  }
+});
+
+test('continuation after partial collection preserves the prior artifact at its own path', async () => {
+  const { delegate, row, files, state } = await fixture();
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const plan = delegate.collection(draft!);
+  state.fail = true;
+  await assert.rejects(plan.approve());
+  const first = files.get(plan.output.path);
+  state.fail = false;
+  const { draft: next } = await (await delegate.preview('more', undefined, draft)).decide('once', ['Work']);
+  next!.outcome!.blocks[0]!.text = 'Revised draft';
+  const revised = delegate.collection(next!);
+  assert.notEqual(revised.output.path, plan.output.path);
+  await revised.approve();
+  assert.equal(files.get(plan.output.path), first);
+  assert.match(files.get(revised.output.path)!, /Revised draft/);
+});
+
+test('explicit draft reuse checks stable content, not session counters', async () => {
+  const { delegate, row, files, host, state } = await fixture();
+  host.note = () => ({ revision: 'modified-3', exclusions: {} });
+  await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  host.note = () => ({ revision: 'modified-0', exclusions: {} });
+  const fresh = createBot(host)!.delegate;
+  await fresh.restore();
+  await (await fresh.preview('more', undefined, fresh.list[0])).decide('once', ['Work'], true);
+  files.set('Work/Topic.md', 'Changed');
+  await assert.rejects((await fresh.preview('more', undefined, fresh.list[0])).decide('once', ['Work'], true));
+  assert.equal(state.calls, 2);
+});
+
+test('changing overview keeps previously appended tasks collectable and undoable', async () => {
+  for (const undo of [true, false]) {
+    const { delegate, files, host } = await fixture();
+    const { draft } = await (await delegate.preview('outline')).decide('once', ['Work']);
+    host.assignment!.destination = tag => ({ overview: 'Work/New.md', inbox: 'Inbox', tag });
+    if (undo) await delegate.undo(draft!);
+    else await delegate.collection(draft!).approve();
+    assert.equal(files.has('Work/New.md'), false);
+    assert.equal(files.get(overview)?.includes('outline'), !undo);
+  }
+});

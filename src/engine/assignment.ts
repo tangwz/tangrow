@@ -1,3 +1,4 @@
+import { revisionOfParts } from './revision';
 import { editTaskLine, normalizeTag, type TaskEdit } from '../task-edit';
 import { TASK_LINE } from '../task-tools';
 import type { EngineHost } from './types';
@@ -9,14 +10,14 @@ export interface AssignmentPatch extends Row {
   tag: string;
   after: string;
   unchanged?: true;
-  append?: { separator: string; ending: string; length: number };
+  append?: { separator: string; ending: string; length: number; before?: string };
 }
 export interface Collect {
   path: string; body: string; sources: string[];
   link: boolean; remove: boolean; done: boolean;
 }
 export type AssignmentAction =
-  | { kind: 'start' | 'undo' | 'verify'; patch: AssignmentPatch; snapshot?: string | null }
+  | { kind: 'start' | 'undo' | 'verify' | 'check-undo'; patch: AssignmentPatch; snapshot?: string | null }
   | { kind: 'collect' | 'check-collection'; patch: AssignmentPatch; output: Collect };
 export interface Destination { overview: string; inbox: string; tag: string }
 
@@ -46,7 +47,7 @@ export function appendPatch(path: string, content: string | null, goal: string, 
   const ending = content?.includes('\r\n') ? '\r\n' : '\n';
   const line = ((content ?? '') + separator).split('\n').length - 1;
   return { path, line, original: '', tag, after: tagged('- [ ] ' + goal, tag),
-    append: { separator, ending, length: content?.length ?? -1 } };
+    append: { separator, ending, length: content?.length ?? -1, before: revisionOfParts(null, content ?? '', content ?? '') } };
 }
 
 function visibleTask(host: EngineHost, text: string, line: number, done = false) {
@@ -62,7 +63,7 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
   const { patch, kind } = action;
   const { path, line, original, after, append, tag } = patch;
   if (!valid() || !safe(path) || normalizeTag(tag) !== dest.tag || !Number.isSafeInteger(line) || line < 0
-    || (kind === 'verify' ? /[\r\n]/u.test(after) || !TASK_LINE.test(after) : append ? path !== dest.overview || original || !after.startsWith('- [ ] ') || tagged(after, tag) !== after
+    || (kind === 'verify' ? /[\r\n]/u.test(after) || !TASK_LINE.test(after) : append ? (kind === 'start' && path !== dest.overview) || original || !after.startsWith('- [ ] ') || tagged(after, tag) !== after
       || !['', '\n', '\r\n'].includes(append.separator) || !['\n', '\r\n'].includes(append.ending)
       : patch.unchanged ? original !== after || !TASK_LINE.test(original) || /[\r\n]/u.test(original)
       : tagged(original, tag) !== after)) throw new WriteConflict();
@@ -79,6 +80,11 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
   }
   const rows = current?.split('\n');
   const row = rows?.[line];
+  if (kind === 'check-undo') {
+    if (current === null || (append ? revisionOfParts(null, current, current) !== append.before
+      : !visibleTask(host, current, line) || row?.replace(/\r$/u, '') !== original)) throw new WriteConflict();
+    return;
+  }
   const expected = action.kind === 'check-collection' ? collected(patch, action.output) : kind === 'start' ? original : after;
   if (current == null || !visibleTask(host, current, line, action.kind === 'check-collection' && action.output.done)
     || !rows || row === undefined || row.replace(/\r$/u, '') !== expected) throw new WriteConflict();

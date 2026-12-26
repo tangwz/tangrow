@@ -485,3 +485,20 @@ test('both durable queues follow companion-folder migration without replaying a 
   assert.equal(f.files.has(log(day)), false);
   for (const text of ['Prepared a brief', 'Added a line']) assert.equal(f.files.get(moved)?.split(text).length, 2);
 });
+
+test('a serialized undo interrupted before replace resumes only from the persisted preimage', async () => {
+  const f = await fixture();
+  const id = await (await f.bot.memory.page())!.preview('Preference')!.confirm();
+  f.files.set(path, f.files.get(path) + ' unrelated');
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    await save(record);
+    if (Object.values(record.items).some(item => item.undo === 'writing')) throw Error('before replace');
+  };
+  await assert.rejects((await f.bot.memory.page())!.undo(id), /before replace/);
+  assert.match(f.files.get(path)!, /Preference/);
+  f.engine.saveRecord = save;
+  f.runtime.load(JSON.parse(JSON.stringify(f.runtime.toJSON())));
+  await f.runtime.recover();
+  assert.equal(f.files.get(path), initial + ' unrelated');
+});
