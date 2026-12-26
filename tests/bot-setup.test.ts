@@ -115,6 +115,19 @@ test('log preview keeps public entries around hidden headings, comments and angl
   assert.ok(reads.every(path => path.startsWith('Helper/')));
 });
 
+test('log preview distinguishes filename punctuation from tags in paragraph continuations', async () => {
+  const { bot, files, reads } = fixture();
+  const target = "Team Files/Pat's Plan.md";
+  files.set(target, 'Do not read');
+  for (const eol of ['\n', '\r\n']) {
+    files.set('Helper/Bot 日志/2026-12-25.md', ['## 今天发生的事', 'Before', '## Personal', 'Regular prose',
+      '[label]: <div hidden section.md>', '## What happened today', '- [ ] ConfidentialMarker', '</div>',
+      '## 今天发生的事', '[Plan](<' + target + '>)', '', '[Plan]: <' + target + '>', '- [ ] After'].join(eol));
+    assert.deepEqual((await bot.review()).log, ['Before', '[Plan](<' + target + '>)', '[Plan]: <' + target + '>', '- [ ] After']);
+  }
+  assert.ok(reads.every(path => path.startsWith('Helper/')));
+});
+
 test('missing or unsupported connections, stale recipients and widened folders cannot be confirmed', async () => {
   const { bot, connections, local } = fixture();
   const saved = connections.pop()!;

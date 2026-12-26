@@ -1138,9 +1138,60 @@ test('angle destinations with spaces preserve log sections and still require sou
   }
 });
 
+test('an angle definition continuing log prose cannot release a hidden heading or task', async () => {
+  for (const eol of ['\n', '\r\n']) for (const [paragraph, close] of [
+    ['Regular prose\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['Regular prose\n[label]: <div hidden section.md>', '</div>'],
+    ['<!--\n## Personal -->\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['%%\n## Personal %%\n[label]: <div hidden section.md>', '</div>'],
+    ["Regular prose\n[label]:\n  <Team Files/Pat's Plan.md>", '</Team>']
+  ]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, selected: [log] });
+    const body = ['## 今天发生的事', '- [ ] Before', '## Personal', paragraph, '## What happened today',
+      '- [ ] ConfidentialMarker', close, 'Confidential tail', '## 今天发生的事', '- [ ] After'].join('\n').replaceAll('\n', eol);
+    f.files.set(log, body);
+    const result = await f.run(look({ tool: 'tasks', query: '' }),
+      finish({ note: 'N1', quote: 'ConfidentialMarker' }, { note: 'N1', quote: 'After' }));
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential|Agenda|Plan\.md/);
+    assert.ok(f.history.every(text => /Before.*After/s.test(text)));
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [2, body.split('\n').length]);
+    assert.equal(result.dropped, 1);
+    assert.deepEqual([...new Set(f.reads)], [log]);
+  }
+});
+
+test('apostrophes in angle destinations preserve public log tasks and never grant the linked note', async () => {
+  const target = "Team Files/Pat's Plan.md";
+  for (const eol of ['\n', '\r\n']) for (const allowed of [false, true]) for (const link of [
+    '[Plan](<' + target + '>)', 'See [Plan]\n\n[Plan]: <' + target + '>',
+    '<!--\n~~~\n-->\n\n[Plan]: <' + target + '>', 'See [Plan]\n\n[Plan]:\n  <' + target + '> "title"'
+  ]) {
+    const f = fixture();
+    f.files.set(target, 'Allowed materials');
+    Object.assign(f.scope, { log: true, selected: allowed ? [log, target] : [log] });
+    const body = ['## What happened today', 'Before', '', link, 'Keep nearby', '- [ ] First action',
+      '## Personal', 'Confidential details', '## 今天发生的事', '- [ ] Last action'].join('\n').replaceAll('\n', eol);
+    f.files.set(log, body);
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }),
+      finish({ note: 'N1', quote: 'Last action' }, { note: 'N1', quote: 'Confidential details' }));
+    assert.deepEqual([...source.links], allowed ? [target] : []);
+    assert.equal(f.reads.includes(target), allowed);
+    assert.ok(f.history.every(text => /Before.*Keep nearby.*First action.*Last action/s.test(text)));
+    assert.ok(f.history.every(text => text.includes('<' + target + '>') === allowed));
+    if (!allowed) assert.doesNotMatch(f.history.join(''), /Team Files|Pat's|Plan/);
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential/);
+    assert.equal(result.dropped, 1);
+    const last = body.split('\n').length;
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [last - 4, last]);
+  }
+});
+
 test('real HTML and unfinished angle links cannot expose a hidden log heading', async () => {
   for (const [open, close] of [['[label](<span hidden>)', '</span>'], ['[label]: <div hidden>', '</div>'],
-    ['[label](<span title="Project Files/Agenda.md">)', '</span>'], ['[label](<Project Files/Agenda.md>', '</Project>'],
+    ['[label](<span title="Project Files/Agenda.md">)', '</span>'], ["[label]: <div title='Team Files/Plan.md'>", '</div>'],
+    ['[label](<Project Files/Agenda.md>', '</Project>'],
     ['[label]: <Project Files/Agenda.md> trailing text', '</Project>'], ['<Project Files/Agenda.md>', '</Project>']]) {
     const f = fixture();
     Object.assign(f.scope, { log: true, selected: [log] });
