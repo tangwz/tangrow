@@ -104,6 +104,9 @@ const CONNECTION_ALIASES = ['connection', 'connections', '关联', '观点连接
 
 /** Where a body change lands in the current text and what it adds, without the change marker. */
 export function insertionPreview(change: Change, body: string, locale: 'zh-CN' | 'en'): InsertionPreview | null {
+  if (change.kind === 'update-bot-memory') {
+    return { position: 'task', before: [], after: [], removed: change.original ? [change.original] : [], added: change.replacement ? [change.replacement] : [] };
+  }
   if (change.kind === 'edit-task') {
     return { position: 'task', before: [], after: [], removed: [change.original], added: [change.replacement] };
   }
