@@ -20,6 +20,20 @@ function authorized(host: BotHost) {
   return { grants, connection };
 }
 
+export function sendableTask(links: VaultLinks, notes: Map<string, number>, path: string, raw: string) {
+  const label = openTaskLabel(raw);
+  if (!label) return false;
+  // Reference definitions can live elsewhere in an unauthorized note.
+  // Only send self-contained, resolved local links. Never read the body
+  // to resolve an ambiguous shortcut or a multi-line destination.
+  let cursor = 0;
+  for (const ref of links.references(path, label)) {
+    if (!ref.target || !notes.has(ref.target) || /[\[\]]/.test(label.slice(cursor, ref.start))) return false;
+    cursor = Math.max(cursor, ref.end);
+  }
+  return !/[\[\]]/.test(label.slice(cursor));
+}
+
 // Preserve original rows verbatim. Omit rows with unresolved or excluded
 // links instead of sending their targets or rewriting the task text.
 function briefSignals(host: BotHost) {
@@ -30,17 +44,7 @@ function briefSignals(host: BotHost) {
   signals.tasks = signals.tasks.filter(task => {
     const source = originals.get(task.key);
     if (!source || index.original(source) !== task.raw || /[\r\n]/.test(task.raw)) return false;
-    const label = openTaskLabel(task.raw);
-    if (!label) return false;
-    // Reference definitions can live elsewhere in an unauthorized note.
-    // Only send self-contained, resolved local links. Never read the body
-    // to resolve an ambiguous shortcut or a multi-line destination.
-    let cursor = 0;
-    for (const ref of links.references(source.path, label)) {
-      if (!ref.target || !notes.has(ref.target) || /[\[\]]/.test(label.slice(cursor, ref.start))) return false;
-      cursor = Math.max(cursor, ref.end);
-    }
-    return !/[\[\]]/.test(label.slice(cursor));
+    return sendableTask(links, notes, source.path, task.raw);
   });
   return signals;
 }

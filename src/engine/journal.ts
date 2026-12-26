@@ -11,6 +11,9 @@ export const events = {
   completed: ['Completed a task', '完成任务'],
   later: ['Moved a task to Later', '任务移到以后'],
   taskUndo: ['Undid a task change', '撤销任务修改'],
+  returned: ['Prepared an assignment draft', '交回交办草稿'],
+  collected: ['Saved a draft to the vault', '收进成果草稿'],
+  assignmentUndo: ['Undid an assignment', '撤销交办'],
   brief: ['Prepared a brief', '准备简报']
 } as const;
 export interface JournalEvent {

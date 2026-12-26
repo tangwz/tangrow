@@ -11,7 +11,7 @@ const original = '- [ ] Prepare [[Topic]] 📅 2026-12-26  ';
 const overview = 'Work/Tasks.md';
 const grants = { connection: 'test', folders: [], memory: false, log: false };
 async function fixture() {
-  const files = new Map([[task, original], [overview, '# Tasks\r\nTail'], ['Extra/B.md', 'ExtraSecret']]);
+  const files = new Map([['Work/Topic.md', 'Background'], [task, original], [overview, '# Tasks\r\nTail'], ['Extra/B.md', 'ExtraSecret']]);
   const local = new Map<string, unknown>();
   const db = new IDBFactory();
   const state = { deny: false, stop: false, fail: false, calls: 0 };
@@ -143,4 +143,62 @@ test('proactive preparation is opt-in with no tag, relay requires the current ta
   const { draft } = await plan.decide('once', ['Extra']);
   assert.equal(files.get(task), original);
   assert.equal(delegate.collection(draft!).output.remove, false);
+});
+
+test('unresolved or newly excluded links cannot leave the assignment card', async () => {
+  const { files, delegate, state, row } = await fixture();
+  const plan = await delegate.preview('Summarize', row);
+  files.delete('Work/Topic.md');
+  await assert.rejects(plan.decide('once', ['Extra']));
+  assert.equal(state.calls, 0);
+  assert.equal(files.get(task), original);
+  assert.equal(delegate.candidates('').length, 0);
+});
+
+test('a failed write of the replacement draft leaves the previous result readable', async () => {
+  const { delegate, row, host } = await fixture();
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Extra']);
+  const plan = await delegate.preview('Revise', undefined, draft);
+  host.request = async () => { throw new Error('offline'); };
+  const { draft: interrupted } = await plan.decide('once', ['Work']);
+  assert.equal(interrupted?.state, 'decision');
+  assert.equal(interrupted?.outcome?.blocks[0]?.text, 'Draft');
+});
+
+test('two stale controllers cannot overwrite each other’s draft list or start a second task silently', async () => {
+  const { delegate, row, host, files } = await fixture();
+  const other = createBot(host)!.delegate;
+  const stale = await other.preview('new');
+  await (await delegate.preview('outline', row)).decide('once', ['Extra']);
+  await assert.rejects(stale.decide('once', ['Work']));
+  assert.equal(files.get(overview), '# Tasks\r\nTail');
+  const fresh = createBot(host)!.delegate;
+  await fresh.restore();
+  assert.equal(fresh.list[0]?.goal, 'outline');
+});
+
+test('previous draft is sent only on explicit selection and its receiver must still match', async () => {
+  const { delegate, row, host } = await fixture();
+  const sent: string[] = [];
+  const request = host.request!;
+  host.request = async (c, req, d) => { sent.push(req.messages[0]!.content); return request(c, req, d); };
+  const first = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const second = await (await delegate.preview('revise', undefined, first.draft)).decide('once', ['Work']);
+  assert.doesNotMatch(sent[1]!, /Previous draft/);
+  const third = await (await delegate.preview('expand', undefined, second.draft)).decide('once', ['Work'], true);
+  assert.match(sent[2]!, /Previous draft for revision/);
+  third.draft!.recipient = ['previous provider'];
+  await assert.rejects((await delegate.preview('expand', undefined, third.draft)).decide('once', ['Work'], true));
+  assert.equal(sent.length, 3);
+});
+
+test('never append a new task into an unclosed fence or comment', async () => {
+  for (const tail of ['~~~', '<!--', '%%']) {
+    const { delegate, files, state } = await fixture();
+    files.set(overview, tail);
+    const card = await delegate.preview('outline');
+    await assert.rejects(card.decide('once', ['Work']));
+    assert.equal(files.get(overview), tail);
+    assert.equal(state.calls, 0);
+  }
 });

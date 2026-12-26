@@ -52,7 +52,7 @@ function controller(host: BotHost) {
     questions.reset();
     cancel();
     return saved;
-  });
+  }, () => notes.logs.capture());
   const notes = memory(host, access, () => !!saved?.log && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved));
   if (saved?.journalGrant && host.memory) void notes.logs.flush().catch(() => {});
 

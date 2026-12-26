@@ -1,6 +1,7 @@
 import { editTaskLine, normalizeTag, type TaskEdit } from '../task-edit';
 import { TASK_LINE } from '../task-tools';
 import type { EngineHost } from './types';
+import { taskLines, openTask } from './context-rules';
 import { WriteConflict } from './apply';
 
 export interface Row { path: string; line: number; original: string }
@@ -48,6 +49,13 @@ export function appendPatch(path: string, content: string | null, goal: string, 
     append: { separator, ending, length: content?.length ?? -1 } };
 }
 
+function visibleTask(host: EngineHost, text: string, line: number) {
+  const { body } = host.split(text);
+  if (!text.endsWith(body)) return false;
+  const offset = text.slice(0, text.length - body.length).split('\n').length - 1;
+  return taskLines(body).some(task => task.line + offset === line + 1 && openTask(task));
+}
+
 // Only a short-lived controller approval can reach this path. Never replay a
 // write on restart. File creation precedes linking so a race cannot leave a dangling link.
 export async function applyAssignment(host: EngineHost, action: AssignmentAction, dest: Destination, valid: () => boolean, settle?: () => Promise<void>) {
@@ -64,14 +72,14 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
   if (kind === 'start' && append) {
     if (action.kind !== 'start' || current !== action.snapshot) throw new WriteConflict();
     const next = (current ?? '') + append.separator + after + append.ending;
-    if ((current?.length ?? -1) !== append.length || next.split(/\r?\n/u)[line] !== after) throw new WriteConflict();
+    if (!visibleTask(host, next, line) || (current?.length ?? -1) !== append.length || next.split(/\r?\n/u)[line] !== after) throw new WriteConflict();
     if (current === null) await host.create(path, next, allowed);
     else if (!await host.replace(path, current, next, allowed)) throw new WriteConflict();
     return;
   }
   const rows = current?.split('\n');
   const row = rows?.[line];
-  if (current == null || !rows || row === undefined || row.replace(/\r$/u, '') !== (kind === 'start' ? original : after)) throw new WriteConflict();
+  if (current == null || !visibleTask(host, current, line) || !rows || row === undefined || row.replace(/\r$/u, '') !== (kind === 'start' ? original : after)) throw new WriteConflict();
   if (kind === 'verify') return;
   if (kind === 'undo' && append) {
     const suffix = append.separator + after + append.ending;

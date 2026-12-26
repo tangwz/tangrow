@@ -499,8 +499,8 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       ownerBot: {
         const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false);
         if (resuming && item.before === revisionOf(host, current)) { await finish(); continue; }
-        // A deleted line has no remaining anchor. Only restore it against the exact post-image.
-        const next = allowed() && (change.replacement !== null || item.after === revisionOf(host, current))
+        // Edited lines can collide with a surviving duplicate. Only new, unique entries have a stable row anchor.
+        const next = allowed() && (change.original === null || item.after === revisionOf(host, current))
           ? memoryContent(current, change, true) : null;
         if (next === null) { await skip(); continue; }
         run = async () => {

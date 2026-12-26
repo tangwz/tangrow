@@ -11,27 +11,38 @@ export interface Draft {
   state: 'decision' | 'working' | 'returned' | 'filed';
   outcome?: LoopOutcome;
   filed?: string;
+  recipient?: string[];
+  revisions?: Record<string, string | undefined>;
   changes: string[];
 }
 
 const key = ['assignment', 'drafts'];
-export async function drafts(host: BotHost) {
-  let read!: IDBRequest<Draft[] | undefined>;
-  await withStore(host, 'readonly', store => { read = store.get(key); });
-  // A round may have been interrupted between preflight and delivery. A
-  // replacement round always needs a fresh permission card.
-  return (read.result ?? []).map(item => {
-    if (item.state === 'working') item.state = 'decision';
-    return item;
-  });
+interface Snapshot { version: string; items: Draft[] }
+function snapshot(data?: Snapshot | Draft[]): Snapshot {
+  if (!data || Array.isArray(data)) return { version: '', items: data ?? [] };
+  if (typeof data.version !== 'string' || !Array.isArray(data.items)) throw new Error('Unknown draft format');
+  return data;
 }
-export async function persist(host: BotHost, items: Draft[], valid: () => boolean) {
+export async function drafts(host: BotHost) {
+  let read!: IDBRequest<Snapshot | Draft[] | undefined>;
+  await withStore(host, 'readonly', store => { read = store.get(key); });
+  const result = snapshot(read.result);
+  // An interrupted round never restarts or reuses a temporary grant.
+  for (const item of result.items) if (item.state === 'working') item.state = 'decision';
+  return result;
+}
+export async function persist(host: BotHost, version: string, items: Draft[], valid: () => boolean) {
+  const next = crypto.randomUUID();
   let saved = false;
   await withStore(host, 'readwrite', store => {
-    if (valid()) {
-      store.put(items, key);
-      saved = true;
-    }
+    const read = store.get(key);
+    read.onsuccess = () => {
+      if (valid() && snapshot(read.result).version === version) {
+        store.put({ version: next, items }, key);
+        saved = true;
+      }
+    };
   }, 'strict');
-  if (!saved) throw new Error('Removed');
+  if (!saved) throw new Error('Drafts changed');
+  return next;
 }

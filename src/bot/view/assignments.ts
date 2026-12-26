@@ -21,7 +21,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     }
     if (result.missing) note(parent, result.missing);
     disclosure(parent, t('Steps'), result.steps.map(s => s.step + ' · ' + s.calls.join(', ')), t('No results yet.'));
-    for (const read of result.read) button(parent, read.path, () => host.revealSource(read.path));
+    for (const path of new Set(result.read.map(r => r.path))) button(parent, path, () => host.revealSource(path));
     disclosure(parent, t('Task lines and titles'), result.listed.map(r => r.path), t('No results yet.'));
   };
   function input(value: string) {
@@ -48,7 +48,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       if (ticket !== revision) return;
       const { patch, folders, allowed, connection } = plan;
       parent.createEl('h4', { text: goal });
-      note(parent, connection.label + ' · ' + connection.model + ' · ' + t('Up to 12 steps'));
+      note(parent, connection.label + ' · ' + t('Up to 12 steps'));
       if (bot.grants?.memory) note(parent, t('Approved memory'));
       if (bot.grants?.log) note(parent, t('Approved log facts'));
       const extra = new Set<string>();
@@ -61,18 +61,23 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
           refresh();
         });
       }
-      if (!allowed.length) note(parent, t('Select a folder first.'));
+      const hint = note(parent, t('Select a folder first.'));
       const term = parent.createDiv();
       const group = crypto.randomUUID();
       let always = false;
       for (const [text, save] of [[t('Just this once'), false], [t('Always allow'), true]] as const) {
-        const label = term.createEl('label');
+        const label = term.createEl('label', { cls: 'tangrow-bot-check' });
         const radio = label.createEl('input', { attr: { type: 'radio', name: group } });
         radio.checked = !save;
         radio.addEventListener('change', () => { if (radio.checked) always = save; });
         label.createSpan({ text });
       }
       note(term, t('Always allow changes read access for future questions, briefs and organizing. You can change it back.'));
+      let includeDraft = false;
+      if (plan.priorText) {
+        disclosure(parent, t('Previous draft and sources'), [plan.priorText, ...plan.priorPaths], '');
+        check(parent, t('Send this draft again after checking source access'), false, on => { includeDraft = on; });
+      }
       const before = resume ? patch.after : patch.original;
       note(parent, patch.path + ' · ' + (patch.append && !resume ? t('End of task overview') : patch.line + 1));
       if (before) parent.createEl('pre', { text: before });
@@ -86,7 +91,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         note(parent, t('Working')).setAttribute('role', 'status');
         button(parent, t('Stop'), () => { service.cancel(); list(); });
         try {
-          const result = await plan.decide(lookup ? 'lookup' : always ? 'always' : 'once', [...extra]);
+          const result = await plan.decide(lookup ? 'lookup' : always ? 'always' : 'once', [...extra], includeDraft);
           if (waiting !== revision) return;
           if (result.draft) detail(result.draft);
           else if (result.answer) { reset(); show(result.answer); button(parent, t('Assignments'), list); }
@@ -97,6 +102,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       const start = button(parent, before === patch.after ? t('Start') : patch.append ? t('Create and start') : t('Add tag and start'), () => submit(false), true);
       const find = button(parent, t('Research only · Once, no changes'), () => submit(true));
       function refresh() {
+        hint.hidden = !!allowed.length || !!extra.size;
         term.hidden = !extra.size;
         start.disabled = find.disabled = !allowed.length && !extra.size;
       }
