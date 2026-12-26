@@ -208,6 +208,7 @@ export class TangrowTasks extends ItemView {
     this.suggest = undefined;
     root.empty();
     const data = this.host.taskViewData();
+    ownerBot: this.taskHints = this.host.assistantEntry?.()?.taskHints?.();
     const today = new Date();
     const items = this.items(data);
     const laterTag = this.host.settings.laterTag;
@@ -385,6 +386,7 @@ export class TangrowTasks extends ItemView {
     return { text: taskDueLabel(date, today, language).text, late: false };
   }
 
+  private taskHints?: Map<string, string>;
   private renderRow(parent: HTMLElement, item: TaskItem, group: TaskGroup, today: Date): void {
     const done = item.status === 'x' || item.status === 'X';
     const row = parent.createDiv({ cls: 'tangrow-tasks-row', attr: { role: 'listitem', tabindex: '-1' } });
@@ -398,6 +400,10 @@ export class TangrowTasks extends ItemView {
     check.addEventListener('click', () => { void this.write(item, { kind: 'status', done: !done }); });
     const text = row.createEl('button', { cls: 'tangrow-tasks-text', attr: { type: 'button', 'aria-expanded': String(this.expanded === item.key) } });
     text.createSpan({ cls: 'tangrow-tasks-title', text: title });
+    ownerBot: {
+      const hint = !done && !item.pending && this.taskHints?.get(JSON.stringify([item.path, item.line]));
+      if (hint) text.createSpan({ cls: 'tangrow-task-meta', text: hint });
+    }
     this.renderMeta(text, item, group, today);
     text.addEventListener('click', () => { this.expanded = this.expanded === item.key ? null : item.key; this.focusKey = item.key; this.render(); });
     const source = row.createEl('button', { cls: 'tangrow-tasks-source', text: item.noteName, attr: { type: 'button', 'aria-label': this.t('Open {name} at this task', { name: item.noteName }) } });

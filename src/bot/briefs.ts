@@ -1,3 +1,4 @@
+import { FirstSteps } from './first';
 import type { BotHost } from './host';
 import { briefPage, prepareBrief, type Brief } from './brief';
 import { schedule, changeSchedule, Scheduler, type Schedule } from './scheduler';
@@ -9,6 +10,7 @@ const key = ['brief', 'latest'];
 // One controller per plugin, shared by all leaves. No timers or data access
 // during construction. A separate opt-in is required for automatic work.
 export class Briefs extends EventTarget {
+  readonly first: FirstSteps;
   private request?: AbortController;
   private revision = 0;
   private current?: Brief;
@@ -22,7 +24,7 @@ export class Briefs extends EventTarget {
   private autoDispatched = false;
 
   constructor(private host: BotHost, private consent: () => string | undefined,
-    private capture?: () => import('./journal-log').JournalCapture) { super(); }
+    private capture?: () => import('./journal-log').JournalCapture) { super(); this.first = new FirstSteps(host, () => this.changed()); }
 
   get approved() {
     if (this.stopped || !this.consent()) return false;
@@ -150,6 +152,7 @@ export class Briefs extends EventTarget {
         await withStore(this.host, 'readwrite', store => {
           if (valid() && !this.host.automatic?.quiet()) {
             store.put(result, key);
+            this.first.stage(store, result.first);
             log?.stage(store, 'brief');
             stored = true;
           }
@@ -157,6 +160,8 @@ export class Briefs extends EventTarget {
       }
       if (this.host.automatic?.quiet()) await verifyDelivery();
       if (!valid() || !briefPage(result, this.host)) return;
+      await this.first.restore();
+      if (!valid()) return;
       this.current = result;
       this.loaded = day;
       if (result) await log?.flush().catch(() => {});
@@ -188,6 +193,7 @@ export class Briefs extends EventTarget {
     this.revision++;
     this.request?.abort();
     this.request = undefined;
+    this.first.clear();
     this.current = this.loaded = undefined;
     this.restart();
     this.changed();
@@ -204,6 +210,8 @@ export class Briefs extends EventTarget {
     const today = this.host.today();
     let read: IDBRequest<Brief | undefined> | undefined;
     await withStore(this.host, 'readonly', store => { read = store.get(key); });
+    if (revision !== this.revision || !this.approved || today !== this.host.today()) return;
+    await this.first.restore();
     if (revision !== this.revision || !this.approved || today !== this.host.today()) return;
     const brief = read?.result;
     this.current = brief?.day === today && brief.consent === this.consent() && Array.isArray(brief.tasks) ? brief : undefined;
@@ -232,10 +240,13 @@ export class Briefs extends EventTarget {
         if (!valid()) return;
         if (result) {
           store.put(result, key);
+          this.first.stage(store, result.first);
           log?.stage(store, 'brief');
         }
         else store.delete(key);
       }, 'strict');
+      if (!valid()) return;
+      await this.first.restore();
       if (!valid()) return;
       this.current = result;
       this.loaded = day;

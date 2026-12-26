@@ -329,5 +329,10 @@
   "Add as task": "加为任务",
   "Keep as parent · No change": "留作总任务，原行不改",
   "Changes to the original task require separate approval.": "原任务如需改动，会另请你确认。",
-  "Added to task overview": "已加到任务总览"
+  "Added to task overview": "已加到任务总览",
+  "First step for {task}": "「{task}」有第一步了",
+  "Local suggestion from the authorized brief · {day} · {path} · line {line}": "本机建议 · 来自已授权的简报 · {day} · {path} · 第 {line} 行",
+  "Only “Add as task” appends a line to the task overview after review. No automatic work.": "已记成这条任务的下一步。选「加为任务」并确认后才会追加到任务总览，不会自动执行。",
+  "Task completed": "任务已完成",
+  "No next step": "暂无下一步"
 }

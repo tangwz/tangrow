@@ -2644,3 +2644,14 @@ button.tangrow-tag-tree-label {
   margin-block: var(--size-4-1);
 }
 .tangrow-bot-view .tangrow-bot-assignments textarea { width: 100%; }
+.tangrow-bot-view .tangrow-bot-assignments .tangrow-bot-completed {
+  color: var(--color-green);
+}
+.tangrow-bot-view .tangrow-bot-assignments :is(h4, button) > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tangrow-bot-view .tangrow-bot-assignments :is(h4, button) > [aria-hidden="true"] {
+  flex-shrink: 0;
+  margin-inline-end: var(--size-4-1);
+}

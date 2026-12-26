@@ -1,4 +1,6 @@
-import { collected, type Collect, type Row } from '../engine/assignment';
+import type { FirstStep, FirstSteps } from './first';
+import { taskKey } from './setup';
+import { collected, tagged, type Collect, type Row } from '../engine/assignment';
 import type { Draft } from './drafts';
 import type { BotHost } from './host';
 import type { Delegate } from './delegate';
@@ -64,7 +66,53 @@ export function available(items: Draft[], draft: Draft) {
 }
 
 export class Relays {
-  constructor(private host: BotHost, private delegate: Delegate, readonly splits: import('./split').Splits, private active: () => boolean) {}
+  constructor(private host: BotHost, private delegate: Delegate, readonly splits: import('./split').Splits,
+    readonly first: FirstSteps, private active: () => boolean) {}
+  firstFor(anchor?: string) {
+    if (!this.active() || !this.first.list.length) return [];
+    const index = this.host.index();
+    if (!index.ready) return [];
+    const project = anchor && index.projects.find(p => p.path === anchor && p.status === 'open');
+    if (anchor && !project) return [];
+    const live = new Map(this.delegate.candidates('').map(row => [taskKey(row), row]));
+    const assigned = new Set(this.delegate.list.flatMap(d => {
+      const current = live.get(taskKey(d.patch));
+      return current && [d.patch.after, d.filedLine].some(original => original
+        && sameRow(current, scheduledRow(this.host, { ...d.patch, original }))) ? [taskKey(current)] : [];
+    }));
+    return this.first.list.flatMap(step => {
+      const row = scheduledRow(this.host, step.row);
+      const key = taskKey(row);
+      const current = live.get(key);
+      if (!current || !sameRow(current, row) || assigned.has(key) || tagged(row.original, this.delegate.tag) === row.original
+        || (project && !project.tasks.some(r => taskKey(r) === key))) return [];
+      const group = this.splits.group(row);
+      if (group && (!group.first || group.dismissed)) return [];
+      const progress = group && this.splits.progress(group);
+      return [{ step, row, group, progress }];
+    });
+  }
+  changeFirst(step: FirstStep, action: 'remove' | 'replace' | 'undo', text?: string) {
+    if (!this.firstFor().some(s => s.step.version === step.version && !s.group)) throw new Error('Expired');
+    return this.splits.exclusive(async () => {
+      if (this.splits.group(step.row)) throw new Error('Expired');
+      return this.first.change(step, action, text);
+    });
+  }
+  async validFirst(step: FirstStep) {
+    return await this.first.current(step.version) && this.firstFor().some(s => s.step.version === step.version && !s.step.removed);
+  }
+  completed(d: Draft) {
+    if (!this.active() || (d.state !== 'returned' && d.state !== 'filed')) return false;
+    const original = d.state === 'filed' ? d.filedLine : d.patch.after;
+    if (!original) return false;
+    const row = scheduledRow(this.host, { ...d.patch, original });
+    const line = this.host.checkedChild?.(row.path, row.line);
+    const match = line && TASK_LINE.exec(line);
+    const expected = TASK_LINE.exec(row.original);
+    return !!match && !!expected && /^[xX]$/u.test(match[2]!) && match[1] === expected[1]
+      && line.slice(match[1]!.length + 1) === row.original.slice(expected[1]!.length + 1);
+  }
   row(d: Draft) { return scheduledRow(this.host, d.relay!.row); }
   get list() {
     if (!this.active()) return [];

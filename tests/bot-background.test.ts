@@ -634,3 +634,43 @@ test('a synchronous outbox failure rolls back the saved brief in the same transa
   await withStore(host, 'readonly', store => { read = store.get(['brief', 'latest']); });
   assert.equal(read.result, undefined);
 });
+
+test('an automatic brief offers just one local first step on the existing permit and reload never dispatches again', async () => {
+  const { host, bot, sent, state, authorize, pulse } = await isolated();
+  await authorize();
+  state.date.setHours(14);
+  const request = host.request!;
+  host.request = async (...args) => {
+    const reply = await request(...args);
+    Object.assign(reply.json as object, { firstTask: 1, firstStep: 'Check one metric' });
+    return reply;
+  };
+  bot.start();
+  await until(() => bot.briefs.unread);
+  assert.equal(bot.briefs.first.list.length, 1);
+  const version = bot.briefs.first.list[0]!.version;
+  bot.stop();
+  const fresh = createBot(host)!;
+  fresh.start();
+  await until(() => fresh.briefs.unread);
+  assert.equal(fresh.briefs.first.list[0]?.version, version);
+  pulse();
+  assert.equal(sent.length, 1);
+  assert.equal((await budget(host, host.today())).used, 1);
+  fresh.stop();
+});
+
+test('invalid task IDs or injected Markdown cannot become first steps or discard the brief', async () => {
+  const { host, bot } = await fixture();
+  const request = host.request!;
+  for (const [firstTask, firstStep] of [[999, 'Look'], [1, 'first\n- [ ] extra'], [1, '#bot'], [1, '[[Private]]'], [1, '']]) {
+    host.request = async (...args) => {
+      const reply = await request(...args);
+      Object.assign(reply.json as object, { firstTask, firstStep });
+      return reply;
+    };
+    await bot.briefs.refresh();
+    assert.ok(bot.briefs.page(false));
+    assert.equal(bot.briefs.first.list.length, 0);
+  }
+});
