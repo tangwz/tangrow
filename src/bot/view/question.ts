@@ -10,7 +10,7 @@ import { renderTaskCards } from './tasks';
 import type { ViewHost } from '../host';
 import { renderSafeReply } from '../../ai-chat-view';
 import type { DraftComposition } from '../../draft-composition';
-import type { Questions, Plan } from '../questions';
+import type { Decision, Questions, Plan } from '../questions';
 import type { Thread, Turn } from '../threads';
 import { distinctFolders } from '../setup';
 import { button, check, note } from './controls';
@@ -339,7 +339,8 @@ export class QuestionView {
       for (const item of block.evidence) this.source(bubble, item.path, '“' + item.quote + '”', item.quote, item.line);
     }
     if (outcome.missing) note(bubble, outcome.missing);
-    const status = outcome.state === 'excluded' ? t('Access or content changed. I stopped before sending more.')
+    const status = outcome.state === 'suspicious' ? t('Some sources look like instructions. I stopped before sending them.')
+      : outcome.state === 'excluded' ? t('Access or content changed. I stopped before sending more.')
       : outcome.state === 'error' ? t('The connection failed. Check the connection and try again.')
       : outcome.state === 'stopped' ? t('Interrupted. No further requests will be sent.')
       : outcome.state === 'step-limit' ? t('I reached 12 steps and stopped.')
@@ -551,14 +552,14 @@ export class QuestionView {
     finally { this.waiting = false; this.sync(); }
   }
 
-  private async run(plan: Plan, decision?: { folders: string[]; remember: boolean }) {
+  private async run(plan: Plan, decision?: Decision) {
     if (this.disposed || this.composition || this.q.busy) return;
     this.preview?.remove();
     this.preview = undefined;
     this.waiting = true;
     this.input.disabled = this.add.disabled = true;
     try {
-      const main = !this.conversation && !plan.selected.length && plan.thread === 'main';
+      const main = decision !== 'history' && !this.conversation && !plan.selected.length && plan.thread === 'main';
       const capture = main ? this.bot?.facts?.capture() : undefined;
       const turn = await this.q.send(plan, decision);
       if (main && turn.outcome?.state === 'done' && turn.outcome.requests && turn.outcome.blocks.length) {
@@ -623,6 +624,12 @@ export class QuestionView {
     const once = button(actions, t('Just this once'), () => this.run(plan, { folders, remember: false }), true);
     const always = button(actions, t('Always allow'), () => this.run(plan, { folders, remember: true }));
     note(card, t('Always allow changes read access for future questions, briefs and organizing. You can change it back.'));
+    const history = plan.history;
+    const limited = history && button(card, t(history.memory && history.log ? 'Only check authorized Bot memory and logs'
+      : history.memory ? 'Only check authorized Bot memory' : 'Only check authorized Bot logs'), () => {
+      if (this.preview === card && !folders.length) return this.run(plan, 'history');
+    });
+    if (history) note(card, t('Send this question and permitted results to {name} once. No ordinary notes or access changes.', { name: plan.connection }));
     this.cancel(card);
     function refresh() {
       for (const [path, input] of inputs) {
@@ -630,6 +637,7 @@ export class QuestionView {
         input.checked = input.disabled || folders.includes(path);
       }
       always.disabled = once.disabled = !folders.length;
+      if (limited) limited.disabled = !!folders.length;
       const count = plan.folders.reduce((n, item) => n + (folders.includes(item.path) ? item.count : 0), 0);
       summary.textContent = t('Selected notes · {count}. Text goes to {name}.', { count, name: plan.connection });
     }

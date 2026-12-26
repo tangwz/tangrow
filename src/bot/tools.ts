@@ -174,7 +174,7 @@ export class ReadTools {
       const source = path && await this.access.open(path);
       if (source) {
         const relevant = this.access.memoryProject ?? anchor;
-        const text = memoryPreview(source.body, new Set(relevant ? [relevant.name] : [])).join('\n');
+        const text = memoryPreview(source.body, new Set(relevant ? [relevant.name] : []), !scope.historyFolder).join('\n');
         if (text) {
           this.access.track(source);
           const part = this.fragment(source.path, 'part', text);
@@ -189,6 +189,11 @@ export class ReadTools {
   async run(call: ToolCall) {
     this.access.check();
     const path = this.issued.get(call.note.trim().toUpperCase());
+    if (this.access.scope.historyFolder) {
+      // Memory was already sent in the main-thread preview. Never expand it via a tool.
+      if (call.tool === 'tasks' || call.tool === 'project' || path && specialSource(path, this.access.index.exclusions)?.kind !== 'log')
+        return result(call.tool, 'Only permitted Bot log entries can be looked up.');
+    }
     if (call.tool === 'read') {
       if (!path) return result('read', 'This note cannot be read. Use an id supplied in a previous reply.');
       return this.excerpt(await this.access.require(path), call.from);
@@ -236,7 +241,8 @@ export class ReadTools {
         + (data.text.includes(term) || data.tags.some(t => t.includes(term)) ? 1 : 0), 0);
     };
     const hits: { path: string; score: number; modified: number }[] = [];
-    const entries = [...this.access.entries.values()];
+    const entries = [...this.access.entries.values()].filter(entry => !this.access.scope.historyFolder
+      || specialSource(entry.path, this.access.index.exclusions)?.kind === 'log');
     for (let i = 0; i < entries.length; i += 12) {
       this.access.check();
       await Promise.all(entries.slice(i, i + 12).map(async ({ path, modified }) => {
