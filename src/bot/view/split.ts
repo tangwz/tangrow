@@ -23,7 +23,7 @@ export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Tra
     };
     const dismiss = () => run(async () => { await service.dismiss(group, count === done); card.empty(); });
     if (count === done) {
-      note(card, t('Is this task done?'));
+      if (!group.first) note(card, t('Is this task done?'));
       button(card, t('Mark complete'), () => run(() => service.edit(row, 'done')));
       button(card, t('Leave it for now'), dismiss);
     } else if (!group.first && service.canHandoff(group)) {

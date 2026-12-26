@@ -313,6 +313,7 @@ test('restore recognizes the exact approved collection including optional comple
     };
     await assert.rejects(card.approve());
     const after = [...files];
+    if (done) host.assignment!.destination = tag => ({ overview, inbox: "New", tag });
     host.databases = db;
     host.assignment!.apply = apply;
     const fresh = createBot(host)!.delegate;
@@ -334,11 +335,11 @@ test('abandoning a command preview leaves the original request in the main compo
     undefined, undefined, undefined, goal => { preview = goal; });
   await bot.questions.load('main');
   const input = root.all().find(el => el.tag === 'textarea')!;
-  input.value = '/delegate Prepare a detailed outline';
+  input.value = '/delegate Prepare a detailed outline\nUse December notes';
   input.dispatchEvent(new Event('input'));
   root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
-  assert.equal(preview, 'Prepare a detailed outline');
-  assert.equal((await bot.questions.load('main')).draft, '/delegate Prepare a detailed outline');
+  assert.equal(preview, 'Prepare a detailed outline\nUse December notes');
+  assert.equal((await bot.questions.load('main')).draft, '/delegate Prepare a detailed outline\nUse December notes');
   view.destroy();
 });
 
@@ -425,6 +426,31 @@ test('changing overview keeps previously appended tasks collectable and undoable
     assert.equal(files.has('Work/New.md'), false);
     assert.equal(files.get(overview)?.includes('outline'), !undo);
   }
+});
+
+test('Stop while queued prevents collection and undo writes', async () => {
+  for (const undo of [true, false]) {
+    const { host, files, delegate, row } = await fixture();
+    const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+    const before = [...files];
+    const apply = host.assignment!.apply;
+    host.assignment!.apply = async (...args) => {
+      delegate.cancel();
+      await apply(...args);
+    };
+    await assert.rejects(undo ? delegate.undo(draft!) : delegate.collection(draft!).approve());
+    assert.deepEqual([...files], before);
+    assert.equal(delegate.list[0]?.state, 'returned');
+  }
+});
+
+test('unchanged redacted sources allow explicit reuse but a changed authorized view blocks it', async () => {
+  const { delegate, row, files, state } = await fixture();
+  files.set('Work/Topic.md', 'Background [[Extra/B]]');
+  const first = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const next = await (await delegate.preview('more', undefined, first.draft)).decide('once', ['Work'], true);
+  await assert.rejects((await delegate.preview('more', undefined, next.draft)).decide('once', ['Work', 'Extra'], true));
+  assert.equal(state.calls, 2);
 });
 
 async function collectedRelay() {

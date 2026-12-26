@@ -178,7 +178,7 @@ export class Delegate extends EventTarget {
         ...(kind === 'proactive' || parent ? { unchanged: true as const } : {}) };
     } else {
       snapshot = await port.overview(overview);
-      patch = appendPatch(overview, snapshot, goal.trim(), tag);
+      patch = appendPatch(overview, snapshot, goal.trim().replace(/[\r\n\u2028\u2029]+/gu, ' '), tag);
     }
     const started = Date.now();
     const generated = resume?.relaySource
@@ -215,10 +215,10 @@ export class Delegate extends EventTarget {
       if (history) for (const provenance of sources) {
         if (!same(provenance.recipient, [connection.id, connection.model, connection.recipient])) fail();
         for (const path of paths(provenance)) {
-          const source = await history.require(path);
+          await history.require(path);
           // A narrower scope cannot reuse a draft based on a now-hidden linked note.
           const fingerprint = history.fingerprint(path);
-          if (source.filtered || !fingerprint || fingerprint !== provenance.revisions?.[path]) fail();
+          if (!fingerprint || fingerprint !== provenance.revisions?.[path]) fail();
         }
       }
       const before = resume ? patch.after : patch.original;
@@ -330,13 +330,15 @@ export class Delegate extends EventTarget {
     });
   }
   async undo(item: Draft) {
-    await this.exclusive(async () => {
+    await this.exclusive(async signal => {
       const { destination, port, grants } = this.context();
       const log = this.capture();
       if (item.starting || !this.list.includes(item) || item.state === 'filed' || Date.now() - item.at > 7 * 86400000) fail();
       item.undoing = true;
       await this.save(this.items);
-      await port.apply({ kind: 'undo', patch: item.patch }, { ...destination, tag: item.patch.tag }, () => this.context().grants === grants && this.tag === destination.tag);
+      await port.apply({ kind: 'undo', patch: item.patch }, { ...destination, tag: item.patch.tag }, () => !signal.aborted
+        && this.context().grants === grants && this.tag === destination.tag && Date.now() - item.at <= 7 * 86400000);
+      if (signal.aborted) fail();
       await this.save(this.items.filter(d => d !== item), log, 'assignmentUndo');
     });
   }
@@ -351,8 +353,9 @@ export class Delegate extends EventTarget {
     const output: Collect = { path, sources, body: outcome.blocks.map(b => b.text).join('\n\n'), link: true, remove: !item.patch.unchanged, done: false };
     const start = Date.now();
     const approved = structuredClone(output);
-    return { output, approve: () => this.exclusive(async () => {
+    return { output, approve: () => this.exclusive(async signal => {
       const valid = () => {
+        if (signal.aborted) return false;
         const current = this.context();
         const notes = ordinaryNotes(this.host.index());
         return this.list.includes(item) && item.state === 'returned' && grants === current.grants && same(destination, current.destination)
@@ -369,6 +372,7 @@ export class Delegate extends EventTarget {
       item.collecting = exact;
       await this.save(this.items);
       await port.apply({ kind: 'collect', patch: item.patch, output: exact }, { ...destination, tag: item.patch.tag }, valid);
+      if (signal.aborted) fail();
       await this.save([{ ...item, state: 'filed', filed: path, filedLine: collected(item.patch, exact), collecting: undefined, relay: filedRelay(item, exact) }, ...this.items.filter(d => d !== item)], log, 'collected');
     }) };
   }
