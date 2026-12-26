@@ -25,7 +25,7 @@ export async function collectEvidence(host: BotHost, grants: Authorization, sign
     if (!source?.revision || source.filtered || looksLikeInstructions(source.body)) continue;
     for (const line of markdownBlocks(source.body).lines) {
       const quote = line.text.trim();
-      if (line.kind !== 'text' || line.quotes || quote.length > 180 || /[\[\]<>?？]|%%|还没|没有|未完成|打算|计划|\b(?:not|never|will)\b/iu.test(quote)
+      if (line.kind !== 'text' || line.quoted || quote.length > 180 || /[\[\]<>?？]|%%|还没|没有|未完成|打算|计划|\b(?:not|never|will)\b/iu.test(quote)
         || !/已(?:经)?(?:完成|交|发|付|提交|处理|办|结束)|(?:交|发|付|提交|完成|办好|做完|处理完)了|\b(?:submitted|sent|finished|completed|paid)\b/iu.test(quote)) continue;
       access.track(source);
       rows.push({ path: file.path, quote, revision: source.revision });

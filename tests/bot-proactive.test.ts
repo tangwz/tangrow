@@ -172,7 +172,7 @@ test('only an authorized, recent, verbatim completion statement can raise a ques
     return { ...index, notes: [...index.notes, ...[source, 'Private/Sensitive.md'].map(path =>
       ({ path, modified: state.now.getTime() - 120000, fields: { tangrow_kind: 'capture' } }))] };
   };
-  host.read = async path => { reads.push(path); return { body: '发票交了\n还没有付了\n~~~\n已提交别的东西\n~~~', fields: null }; };
+  host.read = async path => { reads.push(path); return { body: '> 引用他人\n已提交引用里的发票\n\n> - 转述\n已完成转述的工作\n\n发票交了\n还没有付了\n~~~\n已提交别的东西\n~~~', fields: null }; };
   host.request = async (_, req, dispatch) => {
     await dispatch();
     calls.push(req.messages[0]!.content);

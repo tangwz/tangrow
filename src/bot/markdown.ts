@@ -10,6 +10,7 @@ interface Line {
   start: number;
   end: number;
   continues: boolean;
+  quoted: boolean;
   kind: 'blank' | 'code' | 'heading' | 'setext' | 'rule' | 'item' | 'text' | 'definition';
 }
 
@@ -163,7 +164,9 @@ function scanLines(body: string, starts: ReadonlySet<number>) {
     else if (rule.test(block)) kind = 'rule';
     else if (isItem) kind = 'item';
     if (!paragraph || kind !== 'text') containers.length = depth;
-    lines.push({ start: offset, end: offset + text.length, text, block, kind, continues: paragraph, container });
+    // Lazy continuations can omit the quote prefix, including inside a list.
+    const quoted = quoteEnd > 0 || (paragraph && kind === 'text' && lines.at(-1)?.quoted === true);
+    lines.push({ start: offset, end: offset + text.length, text, block, kind, continues: paragraph, quoted, container });
     offset += raw.length + 1;
   }
   return { lines, aligned: aligned.join('\n') };
