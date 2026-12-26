@@ -160,3 +160,96 @@ test('no opt-in means no work even with an eligible tag and explicit brief refre
   assert.deepEqual(calls, ['brief']);
   assert.deepEqual(bot.delegate.list, []);
 });
+
+test('only an authorized, recent, verbatim completion statement can raise a question in the same brief', async () => {
+  const { host, bot, state, calls, reads, tick } = await fixture(['提交发票 ⏳ 2026-12-25', '30 days idle ⏳ 2026-12-25']);
+  const original = host.index;
+  const source = 'Work/Capture.md';
+  host.index = () => {
+    const index = original();
+    return { ...index, notes: [...index.notes, ...[source, 'Private/Sensitive.md'].map(path =>
+      ({ path, modified: state.now.getTime() - 120000, fields: { tangrow_kind: 'capture' } }))] };
+  };
+  host.read = async path => { reads.push(path); return { body: '发票交了\n还没有付了\n~~~\n已提交别的东西\n~~~', fields: null }; };
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    calls.push(req.messages[0]!.content);
+    return { usage: { input: 1, output: 1 }, json: { order: [1, 2], planToday: [], prepare: [1],
+      possibleDone: [{ task: 1, source: 1 }, { task: 2, source: 99 }] } };
+  };
+  await bot.briefs.refresh();
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(calls[0]!).statements, [{ source: 1, quote: '发票交了' }]);
+  assert.deepEqual([...new Set(reads)], [source]);
+  const page = bot.briefs.page(true)!;
+  const first = page.visible[0]!;
+  assert.equal(first.completed?.path, source);
+  assert.equal(first.completed?.quote, '发票交了');
+  assert.equal(page.visible[1]!.completed, undefined);
+  assert.equal(bot.delegate.list.length, 0);
+  await bot.briefs.answerCompletion(first.key, first.raw, first.completed!, false);
+  assert.equal(bot.briefs.page(true)?.visible[0]?.completed, undefined);
+});
+
+test('a full daily budget keeps the unstarted queue for the next day, the third slot returns to today after 15', async () => {
+  const { host, bot, calls, tick, state } = await fixture(['Summarize A', 'Research B', 'Outline C'].map(s => s + ' ⏳ 2026-12-25'));
+  bot.briefs.configure({ limit: 20 });
+  await bot.briefs.refresh();
+  for (let i = 0; i < 20; i++) await budget(host, host.today(), { job: 'other', limit: () => 20, active: () => true });
+  await tick();
+  assert.deepEqual(calls, ['brief']);
+  assert.equal(bot.delegate.list.length, 0);
+  state.now.setDate(26);
+  await bot.briefs.refresh();
+  await tick(3);
+  assert.equal(bot.delegate.list.length, 2);
+  state.now.setHours(15);
+  await tick(2);
+  assert.equal(bot.delegate.list.length, 3);
+  await bot.delegate.mark(bot.delegate.list[0]!, true);
+  await tick();
+  assert.equal(bot.delegate.list.length, 2);
+  assert.equal(calls.length, 5);
+});
+
+test('foreground lookup can interrupt an automatic assignment even when the provider ignores cancellation', async () => {
+  const { host, bot, tick } = await fixture(['Research #bot', 'Manual']);
+  let release!: () => void;
+  let started!: () => void;
+  const busy = new Promise<void>(resolve => { started = resolve; });
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  host.request = async (_, req, dispatch, background) => {
+    await dispatch();
+    if (background) {
+      started();
+      await waiting;
+      assert.equal(req.signal.aborted, true);
+    }
+    return { usage: { input: 1, output: 1 }, json: { action: 'finish', complete: true, blocks: [{ text: 'Draft', evidence: [] }], missing: '' } };
+  };
+  const work = tick();
+  await busy;
+  const manual = await bot.delegate.preview('Task', bot.delegate.candidates('').find(r => r.line === 1));
+  try { assert.equal((await manual.decide('lookup', [])).answer?.state, 'done'); }
+  finally { release(); }
+  await work;
+  assert.equal(bot.delegate.count, 1);
+  assert.equal(bot.delegate.unread, 0);
+  assert.equal((await drafts(host)).items[0]?.state, 'decision');
+});
+
+test('waiting decisions pause both producers, continue is local to the authorization and day', async () => {
+  const rows = Array.from({ length: 13 }, (_, i) => 'Task ' + i + ' #bot');
+  const { tick, bot, state, calls } = await fixture(rows, { autoTag: true, proactive: false }, []);
+  await tick(13);
+  assert.equal(bot.delegate.count, 11);
+  assert.equal(bot.piles.backlog?.count, 11);
+  await bot.piles.continueToday();
+  await tick();
+  assert.equal(bot.delegate.count, 12);
+  state.now.setDate(26);
+  await tick();
+  assert.equal(bot.delegate.count, 12);
+  assert.equal(calls.length, 0);
+});

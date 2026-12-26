@@ -58,7 +58,7 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
     briefConsent,
     ...(host.automatic && host.pile && host.assignment ? {
       ...(choice.folders.length && (reviewed ? work.proactive === true : prior?.proactive === true) ? { proactive: true as const } : {}),
-      ...(reviewed ? work.autoTag === true : prior?.autoTag === true ? true : false) && { autoTag: true as const }
+      ...((reviewed ? work.autoTag === true : prior?.autoTag === true) ? { autoTag: true as const } : {})
     } : {}),
     ...(reviewed && pile && choice.folders.length && host.pile && host.automatic ? { automaticPile: true as const, pileFrom: previousDayKey(host.today()) } : {}),
     ...(host.automatic && (reviewed ? followUps : previous && previous !== 'removing' && previous.followUps === true)

@@ -86,6 +86,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
     check(parent, t('Let the brief select up to three tasks a day. Send material from selected folders for drafts only, up to six requests each.'), work.proactive, value => { work.proactive = value; });
     check(parent, t('Start tasks with the current assignment tag after 60 seconds. Use selected folders only. Without access, ask me first.'), work.autoTag, value => { work.autoTag = value; });
   }
+  if (work) note(parent, t('The brief can send up to 20 recent completion statements from allowed captures, journals and project notes. You decide whether to mark anything complete.'));
   let pile = actions.pile ?? false;
   if (actions.pile !== undefined) check(parent, t('Prepare yesterday’s notes automatically on this computer. Send text, titles, project and task information in selected folders to this connection (up to 12 requests a day). Only approved changes are written.'), pile, value => { pile = value; });
   let follow = actions.follow ?? false;

@@ -1,4 +1,10 @@
 {
+  "Preparing draft · Step {step} of 6": "正在准备草稿 · 第 {step} 步，最多 6 步",
+  "Is this task finished?": "这件做完了吗？",
+  "Not yet": "还没",
+  "Yes, I finished it": "做完了",
+  "Ask later": "以后再说",
+  "The brief can send up to 20 recent completion statements from allowed captures, journals and project notes. You decide whether to mark anything complete.": "开启主动准备后，简报可从已授权的速记、日记和项目笔记发送最多 20 条近期完成记录，是否勾选由你决定。",
   "Choose folders before starting. No request has been sent.": "请先选择可读目录。还没有发出请求。",
   "Skip this task": "这件不用",
   "Returned": "已经交回",

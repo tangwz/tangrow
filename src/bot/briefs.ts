@@ -1,3 +1,5 @@
+import { TASK_LINE } from '../task-tools';
+import { taskKey } from './setup';
 import type { BotHost } from './host';
 import { briefPage, prepareBrief, type Brief } from './brief';
 import { schedule, changeSchedule, Scheduler, type Schedule } from './scheduler';
@@ -210,6 +212,33 @@ export class Briefs extends EventTarget {
     const brief = read?.result;
     this.current = brief?.day === today && brief.consent === this.consent() && Array.isArray(brief.tasks) ? brief : undefined;
     this.loaded = today;
+  }
+
+  async answerCompletion(keyOfTask: string, raw: string, source: NonNullable<Brief['tasks'][number]['completed']>, done: boolean) {
+    const current = this.current;
+    const task = this.page(true)?.visible.find(t => t.key === keyOfTask);
+    if (!current || task?.raw !== raw || task.completed !== source) throw new Error('Stale evidence');
+    if (done) {
+      const index = this.host.index();
+      const row = index.tasks.find(t => taskKey(t) === keyOfTask);
+      const match = TASK_LINE.exec(task.raw);
+      const cards = this.host.ui?.tasks;
+      if (!row || !cards || !match || index.original(row) !== task.raw) throw new Error('Task changed');
+      await cards.submit({ path: row.path, line: row.line, label: match[4] ?? '', status: match[2]!, edit: { kind: 'status', done: true } });
+    }
+    if (this.current !== current || !this.approved) return;
+    const original = current.tasks.find(t => t.key === keyOfTask);
+    if (original) delete original.completed;
+    await withStore(this.host, 'readwrite', store => {
+      const read: IDBRequest<Brief | undefined> = store.get(key);
+      read.onsuccess = () => {
+        const latest = read.result;
+        if (!latest || !this.approved || latest.consent !== current.consent || latest.preparedAt !== current.preparedAt) return;
+        const target = latest.tasks.find(t => t.key === keyOfTask && t.raw === task.raw);
+        if (target) { delete target.completed; store.put(latest, key); }
+      };
+    });
+    this.changed();
   }
 
   page(expanded: boolean) {

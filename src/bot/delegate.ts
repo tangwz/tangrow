@@ -32,6 +32,7 @@ export class Delegate extends EventTarget {
   private items: Draft[] = [];
   private version = '';
   private pending?: AbortController;
+  private background?: AbortController;
   private epoch = 0;
   private loading?: Promise<void>;
   constructor(private host: BotHost, private grants: () => Authorization | null,
@@ -54,10 +55,6 @@ export class Delegate extends EventTarget {
   private changed() { this.dispatchEvent(new Event('change')); }
   get list() { return this.items.filter(d => !d.dismissed); }
   get unread() { return this.list.filter(d => d.state === 'returned' && !d.opened).length; }
-  get waiting() {
-    return this.list.filter(d => d.state === 'decision' || d.state === 'returned' && !d.opened)
-      .map(d => ({ id: d.id, created: d.at, count: 1 }));
-  }
   async mark(item: Draft, dismiss = false) {
     if (!this.list.includes(item) || this.busy || (dismiss ? !item.preparation : item.state !== 'returned' || item.opened)) return;
     // Preserve the identity used by the open review and the daily reservation.
@@ -138,14 +135,24 @@ export class Delegate extends EventTarget {
     this.changed();
     if (event) await log?.flush().catch(() => {});
   }
-  private async exclusive<T>(job: (signal: AbortSignal) => Promise<T>) {
+  private async exclusive<T>(job: (signal: AbortSignal) => Promise<T>, background = false) {
+    // A foreground assignment need not wait for a provider to honor abort.
+    // The dispatched automatic round stays reserved and awaits review.
+    if (!background && this.background && this.background === this.pending) {
+      this.background.abort();
+      this.pending = this.background = undefined;
+      for (const d of this.items) if (d.state === 'working') d.state = 'decision';
+    }
     if (this.pending) fail();
     const active = this.pending = new AbortController();
+    if (background) this.background = active;
     try { return await job(active.signal); }
     finally {
-      this.pending = undefined;
-      for (const d of this.items) if (d.state === 'working') d.state = 'decision';
-      this.changed();
+      if (this.pending === active) {
+        this.pending = this.background = undefined;
+        for (const d of this.items) if (d.state === 'working') d.state = 'decision';
+        this.changed();
+      }
     }
   }
   candidates(goal: string) {
@@ -219,7 +226,7 @@ export class Delegate extends EventTarget {
     const fresh = () => valid() && Date.now() >= started && Date.now() - started < 300000
       && same(this.context().folders, folders);
     const decide = (mode: 'lookup' | 'once' | 'always', selection: string[], includeDraft = false) => this.exclusive(async signal => {
-      if (auto) signal = AbortSignal.any([signal, auto.signal]);
+      if (auto) signal = auto.signal = AbortSignal.any([signal, auto.signal]);
       const log = auto ? undefined : this.capture();
       const chosen = [...new Set(selection)];
       if (used || (resume && !this.list.includes(resume)) || !fresh() || !['lookup', 'once', 'always'].includes(mode)
@@ -306,6 +313,12 @@ export class Delegate extends EventTarget {
       let tools: LookupAccess | undefined;
       const outcome = await runLoop({
         onAccess: active => { tools = active; },
+        onProgress: auto ? record => {
+          if (!signal.aborted && valid() && item.preparation) {
+            item.preparation.step = record.step;
+            if (!host.automatic?.quiet()) this.changed();
+          }
+        } : undefined,
         vault: host, today: host.today(), locale: host.ui?.language() ?? 'zh-CN', signal, authorized: valid,
         goal: prompt, preparation: !!auto, background: !!auto,
         taskData: data + (history ? '\nPrevious draft for revision\n' + priorText : ''), scope: () => valid() ? scope : null,
@@ -323,6 +336,7 @@ export class Delegate extends EventTarget {
       await verify();
       await access.verify();
       await history?.verify();
+      if (auto) { await tools?.verify(); if (!valid() || signal.aborted) fail(); }
       for (const path of linked) outcome.listed.push({ path, how: 'title' });
       if (lookup) return { answer: outcome };
       if (outcome.blocks.length || !item.outcome) {
@@ -334,10 +348,11 @@ export class Delegate extends EventTarget {
         item.recipient = [connection.id, connection.model, connection.recipient];
         item.revisions = Object.fromEntries([...outcome.read, ...outcome.listed].map(part => [part.path, tools?.fingerprint(part.path) ?? access.fingerprint(part.path) ?? history?.fingerprint(part.path)]));
       }
+      if (auto && (signal.aborted || !valid())) fail();
       item.state = outcome.state === 'done' && !outcome.missing && outcome.blocks.length ? 'returned' : 'decision';
       await update(item.state === 'returned' ? 'returned' : undefined);
       return { draft: item };
-    });
+    }, !!auto);
     return { ...structuredClone({ patch, connection, folders, allowed, priorText, priorPaths }), decide };
   }
   async discardStart(item: Draft) {

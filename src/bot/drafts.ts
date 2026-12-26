@@ -8,7 +8,7 @@ export interface Draft {
   at: number;
   goal: string;
   patch: AssignmentPatch;
-  preparation?: { day: string; source: 'tag' | 'today' | 'tomorrow'; missing?: boolean };
+  preparation?: { day: string; source: 'tag' | 'today' | 'tomorrow'; missing?: boolean; step?: number };
   opened?: boolean;
   dismissed?: boolean;
   starting?: boolean;

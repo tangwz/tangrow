@@ -40,7 +40,7 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps, private extra?: (parent: HTMLElement) => void) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -135,6 +135,7 @@ export class QuestionView {
   refreshFollow() {
     if (!this.followSlot || !this.follow || this.disposed) return;
     this.followSlot.empty();
+    this.extra?.(this.followSlot);
     const row = this.follow.question;
     if (row) followCard(this.followSlot, this.follow, row, this.t);
     const project = this.follow.projectQuestion;

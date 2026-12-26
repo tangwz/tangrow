@@ -194,7 +194,7 @@ export function mountRewriteReminder(root: HTMLElement, locale: Locale, count: n
   return () => box.remove();
 }
 
-export function mountReviews(root: HTMLElement, piles: import('../piles').Piles, ui: import('../host').ViewHost, t: import('./labels').Translate, reviewAccess: () => void) {
+export function mountReviews(root: HTMLElement, piles: import('../piles').Piles, ui: import('../host').ViewHost, t: import('./labels').Translate, reviewAccess: () => void, openAssignment?: (id: string) => boolean) {
   // Inserting a new day's batch must not detach another day's focused textarea.
   const mounted = new Map<Pile, { element: HTMLElement; release(): void }>();
   const blocked = root.createDiv();
@@ -231,6 +231,7 @@ export function mountReviews(root: HTMLElement, piles: import('../piles').Piles,
       const bar = blocked.createDiv({ cls: 'tangrow-bot-pile-actions' });
       bar.createEl('button', { text: t('Continue today') }).onclick = () => void piles.continueToday();
       bar.createEl('button', { text: t('Review together') }).onclick = () => {
+        if (openAssignment?.(backlog.oldest)) return;
         const oldest = piles.screens.find(s => s.batch.id === backlog.oldest);
         if (!oldest) { void ui.tasks?.review(backlog.oldest); return; }
         const view = mounted.get(oldest.pile)?.element;

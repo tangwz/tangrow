@@ -1,3 +1,4 @@
+import { evidence } from './evidence';
 import { followCard, projectCard } from './follow-up';
 import type { Bot } from '../entry';
 import { button, note } from './controls';
@@ -74,6 +75,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         card.createEl('strong', { text: t(label) });
         for (const task of rows) {
           card.createEl('p', { text: task.raw });
+          evidence(card, briefs, task, t);
           if (task.overdue) note(card, t('Overdue'));
           const match = activeKeys.get(task.key);
           if (match?.raw === task.raw) {
@@ -141,6 +143,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     }
   }
 
+  bot.delegate?.addEventListener('change', render);
   briefs.addEventListener('change', render);
   bot.piles?.addEventListener('change', render);
   render();
@@ -154,6 +157,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     disposed = true;
     visibility.disconnect();
     doc.removeEventListener('visibilitychange', seen);
+    bot.delegate?.removeEventListener('change', render);
     briefs.removeEventListener('change', render);
     bot.piles?.removeEventListener('change', render);
   } };

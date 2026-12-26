@@ -11,7 +11,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   parent.addClass('tangrow-bot-assignments');
   const service = bot.delegate;
   let revision = 0;
-  const reset = () => { parent.empty(); return ++revision; };
+  let listing = false;
+  const reset = () => { listing = false; parent.empty(); return ++revision; };
   const fail = () => note(parent, t('Check the task, access and destination again. A created note may remain.')).setAttribute('role', 'alert');
   const show = (result: LoopOutcome) => {
     for (const block of result.blocks) {
@@ -117,6 +118,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     } catch { if (ticket === revision) fail(); }
   }
   function status(item: Draft) {
+    if (item.state === 'working' && item.preparation?.step) return t('Preparing draft · Step {step} of 6', { step: item.preparation.step });
     return item.state === 'working' ? t('Working') : item.state === 'decision' ? t('Waiting for you')
       : item.state === 'returned' ? t('Draft ready · Please review') : t('Saved to vault');
   }
@@ -127,7 +129,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     if (item.preparation?.missing) note(parent, t('Choose folders before starting. No request has been sent.'));
     if (item.state === 'returned') void service.mark(item).catch(fail);
     note(parent, item.patch.path);
-    if (item.patch.original) parent.createEl('pre', { text: item.patch.original });
+    if (item.patch.original && item.patch.original !== item.patch.after) parent.createEl('pre', { text: item.patch.original });
     parent.createEl('pre', { text: item.patch.after });
     if (item.outcome) show(item.outcome);
     disclosure(parent, t('Decisions and updates'), item.changes, t('No results yet.'));
@@ -179,6 +181,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   }
   function list() {
     reset();
+    listing = true;
     parent.createEl('h3', { text: showResults ? t('Assignment drafts') : t('Assignments') });
     if (!showResults) button(parent, t('Assign to Bot…'), () => choose(''));
     const order = { decision: 0, working: 1, returned: 2, filed: 2 };
@@ -197,7 +200,9 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   }
   const active = selected && service.list.find(d => !d.starting && d.patch.tag === service.tag && d.patch.path === selected.path && d.patch.line === selected.line
     && d.patch.after === selected.original && d.state !== 'filed');
-  if (active && !kind) detail(active);
+  const oldest = !selected && !seed && draft && service.list.find(d => d.id === draft);
+  if (oldest) { draft = undefined; detail(oldest); }
+  else if (active && !kind) detail(active);
   else if (selected) void card(seed || selected.original, selected);
   else if (seed) choose(seed);
   else {
@@ -205,4 +210,12 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     const ticket = revision;
     void service.restore().then(() => { if (ticket === revision) list(); }).catch(fail);
   }
+  const changed = () => {
+    if (!listing || !parent.isConnected) return;
+    const active = parent.ownerDocument.activeElement;
+    if (active && parent.contains(active)) return;
+    list();
+  };
+  service.addEventListener('change', changed);
+  return () => service.removeEventListener('change', changed);
 }

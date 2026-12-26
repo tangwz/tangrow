@@ -1,4 +1,5 @@
 import { tagged, type Row } from '../engine/assignment';
+import { VaultLinks } from './links';
 import { taskKey } from './setup';
 import type { BotHost } from './host';
 import type { Briefs } from './briefs';
@@ -33,7 +34,11 @@ export class Proactive {
   start() { this.started = true; this.invalidate(); }
   stop() { this.started = false; this.invalidate(); this.changes.clear(); }
   modified(path: string) {
-    if (this.driver) this.changes.set(path, this.host.automatic!.now().getTime());
+    if (this.driver) {
+      const now = this.host.automatic!.now().getTime();
+      for (const [file, time] of this.changes) if (now - time >= minute) this.changes.delete(file);
+      this.changes.set(path, now);
+    }
   }
   invalidate() {
     this.unwatch?.();
@@ -53,14 +58,17 @@ export class Proactive {
     const index = this.host.index();
     const modified = new Map(index.notes.map(n => [n.path, n.modified]));
     const rows = new Map<string, Row>();
+    const links = new VaultLinks(index.notes);
+    const allowed = (path: string) => folders.some(f => path.startsWith(f + '/'));
     for (const row of this.delegate.candidates('')) {
       if (row.original.length > 2000 || previous.some(d => matches(row, d))) continue;
       const saved = Math.max(this.changes.get(row.path) ?? 0, modified.get(row.path) ?? Infinity);
       if (!(now.getTime() - saved >= minute)) continue;
       try {
+        const missing = !allowed(row.path) || links.references(row.path, row.original).some(link => !link.target || !allowed(link.target));
         if (tagged(row.original, this.delegate.tag) === row.original) {
-          if (choice.autoTag) return { row, source: 'tag', missing: !folders.some(f => row.path.startsWith(f + '/')) };
-        } else if (folders.some(f => row.path.startsWith(f + '/'))) rows.set(taskKey(row), row);
+          if (choice.autoTag) return { row, source: 'tag', missing };
+        } else if (!missing) rows.set(taskKey(row), row);
       } catch { /* Unsupported task syntax. */ }
     }
     if (!choice.proactive || !rows.size) return;
@@ -101,6 +109,7 @@ export class Proactive {
         const next = this.pick(previous, now, auth.folders);
         if (!next) return;
         const { row, source, missing } = next;
+        const revision = this.host.note(row.path)?.revision;
         const valid = () => {
           const current = schedule(this.host);
           if (driver !== this.driver || !current.active || current.epoch !== initial.epoch || !clock.desktop()
@@ -108,7 +117,8 @@ export class Proactive {
             || JSON.stringify(load(this.host)) !== JSON.stringify(auth)) return false;
           const index = this.host.index();
           const task = index.tasks.find(t => taskKey(t) === taskKey(row));
-          return index.ready && !!task && !task.done && !task.labelPending && index.original(task) === row.original
+          const live = this.host.note(row.path);
+          return !!live && live.revision === revision && index.ready && !!task && !task.done && !task.labelPending && index.original(task) === row.original
             && clock.now().getTime() - (this.changes.get(row.path) ?? 0) >= minute;
         };
         if (!valid() || clock.quiet() || this.delegate.busy || pile.busy?.()) return;

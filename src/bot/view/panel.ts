@@ -6,6 +6,7 @@ import type { ViewHost } from '../host';
 import { QuestionView, type Conversation } from './question';
 import { assignments } from './assignments';
 import type { Row } from '../../engine/assignment';
+import { evidence } from './evidence';
 import { results } from './brief';
 import { consent } from './consent';
 import { button, check, note, type Action } from './controls';
@@ -40,6 +41,7 @@ export class BotPanel {
   private badge?: HTMLElement;
   private settingsKey = '';
   private releasePiles?: () => void;
+  private releaseAssignments?: () => void;
   private decisions?: HTMLElement;
   delegateTask(row: Row, kind?: 'relay' | 'proactive') { this.show('assigned', false, '', undefined, row, kind); }
   private results?: ReturnType<typeof results>;
@@ -72,6 +74,7 @@ export class BotPanel {
     this.bot.followUps.addEventListener('change', this.updateFollow);
     this.bot.delegate?.addEventListener('change', this.updateBrief);
     this.bot.briefs.addEventListener('change', this.updateBrief);
+    this.bot.briefs.addEventListener('change', this.updateFollow);
     this.bot.piles?.addEventListener('change', this.updateBrief);
     this.removal.addEventListener('change', this.refreshIntro);
     this.show(this.page);
@@ -91,6 +94,8 @@ export class BotPanel {
 
   destroy() {
     this.mounted = false;
+    this.releaseAssignments?.();
+    this.releaseAssignments = undefined;
     this.releasePiles?.();
     this.releasePiles = undefined;
     this.results?.destroy();
@@ -103,6 +108,7 @@ export class BotPanel {
     this.bot.followUps.removeEventListener('change', this.updateFollow);
     this.bot.delegate?.removeEventListener('change', this.updateBrief);
     this.bot.briefs.removeEventListener('change', this.updateBrief);
+    this.bot.briefs.removeEventListener('change', this.updateFollow);
     this.bot.piles?.removeEventListener('change', this.updateBrief);
     this.removal.removeEventListener('change', this.refreshIntro);
     this.bot.cancel();
@@ -243,6 +249,8 @@ export class BotPanel {
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
     this.bot.cancel();
     if (this.page === 'ordinary') this.chat.destroy();
+    this.releaseAssignments?.();
+    this.releaseAssignments = undefined;
     this.releasePiles?.();
     this.releasePiles = undefined;
     this.results?.destroy();
@@ -308,7 +316,11 @@ export class BotPanel {
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft),
-          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined, this.bot.followUps);
+          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined, this.bot.followUps, parent => {
+            if (!this.bot.briefs.active || this.bot.briefs.settings.questions === false) return;
+            const task = this.bot.briefs.page(true)?.visible.find(item => item.completed);
+            if (task) evidence(parent, this.bot.briefs, task, t, true);
+          });
         break;
       case 'results': {
         const slot = body.createDiv();
@@ -316,16 +328,20 @@ export class BotPanel {
           let disposed = false;
           let release: (() => void) | undefined;
           void import('./pile').then(({ mountReviews }) => {
-            if (!disposed) release = mountReviews(slot, this.bot.piles, this.host, t, () => this.show('consent'));
+            if (!disposed) release = mountReviews(slot, this.bot.piles, this.host, t, () => this.show('consent'), id => {
+              if (!this.bot.delegate?.list.some(d => d.id === id)) return false;
+              this.show('assigned', false, '', id);
+              return true;
+            });
           });
           this.releasePiles = () => { disposed = true; release?.(); };
         }
         this.results = results(body.createDiv(), this.bot, t, () => this.show('consent'), prepare);
-        if (this.bot.delegate?.enabled) assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true);
+        if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true);
         break;
       }
       case 'assigned':
-        if (this.bot.delegate?.enabled) assignments(body, this.bot, this.host, t, seed, row, false, kind, draft);
+        if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body, this.bot, this.host, t, seed, row, false, kind, draft);
         else note(body, t('No assignments yet.'));
         break;
     }
