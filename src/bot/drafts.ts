@@ -49,13 +49,44 @@ export async function drafts(host: BotHost) {
   for (const item of result.items) if (item.state === 'working') item.state = 'decision';
   return result;
 }
+// Read state is monotonic for one delivered revision. Do not advance the
+// content version here: an unrelated assignment may still be in flight.
+function sameDelivery(a: Draft, b: Draft) {
+  return a.id === b.id && a.returnedAt === b.returnedAt && a.changes.length === b.changes.length;
+}
+export async function markOpened(host: BotHost, item: Draft, valid: () => boolean) {
+  let opened = false;
+  await withStore(host, 'readwrite', store => {
+    const read = store.get(key);
+    read.onsuccess = () => {
+      const current = snapshot(read.result);
+      const match = current.items.find(d => d.state === 'returned' && sameDelivery(d, item));
+      if (!match || !valid()) return;
+      if (!match.opened) {
+        match.opened = true;
+        store.put(current, key);
+      }
+      opened = true;
+    };
+  }, 'strict');
+  return opened;
+}
+
 export async function persist(host: BotHost, version: string, items: Draft[], valid: () => boolean, stage?: (store: IDBObjectStore) => void) {
   const next = crypto.randomUUID();
   let saved = false;
   await withStore(host, 'readwrite', store => {
     const read = store.get(key);
     read.onsuccess = () => {
-      if (valid() && snapshot(read.result).version === version) {
+      const current = snapshot(read.result);
+      if (valid() && current.version === version) {
+        // Preserve an open recorded by another window after this writer
+        // took its snapshot. A revised delivery starts unread again.
+        const opened = new Map(current.items.filter(d => d.opened).map(d => [d.id, d]));
+        for (const item of items) {
+          const prior = opened.get(item.id);
+          if (prior && sameDelivery(prior, item)) item.opened = true;
+        }
         store.put({ version: next, items }, key);
         try { stage?.(store); saved = true; }
         catch { store.transaction.abort(); }
