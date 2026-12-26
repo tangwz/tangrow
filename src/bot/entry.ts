@@ -1,3 +1,4 @@
+import { Proactive } from './proactive';
 import { Piles } from './piles';
 import { allowsCompletion } from './project-completion';
 import { FollowUps } from './follow-up';
@@ -27,12 +28,12 @@ function controller(host: BotHost) {
 
   const briefs = new Briefs(host, () => stopped || removal ? undefined : saved?.briefConsent, () => notes.logs.capture());
   const piles = new Piles(host, () => authorized() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
-  briefs.addEventListener('active-change', () => piles.invalidate());
+  briefs.addEventListener('active-change', () => { piles.invalidate(); proactive.invalidate(); });
   const followUps = new FollowUps(host, briefs);
   const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
     if (!saved || stopped || removal || JSON.stringify(load(host)) !== JSON.stringify(saved)) throw new Error('Access changed');
     saved = save(host, connection, { ...saved, folders }, false, change);
-    briefs.invalidate(); piles.invalidate();
+    briefs.invalidate(); piles.invalidate(); proactive.invalidate();
     cancel();
     return saved;
   });
@@ -54,17 +55,18 @@ function controller(host: BotHost) {
   const delegate = new Delegate(host, () => authorized() && questions.ready() ? saved : null, (connection, folders) => {
     if (!saved || !authorized() || JSON.stringify(load(host)) !== JSON.stringify(saved)) throw new Error('Access changed');
     saved = save(host, connection, { ...saved, folders }, false);
-    briefs.invalidate();
+    briefs.invalidate(); piles.invalidate(); proactive.invalidate();
     questions.reset();
     cancel();
     return saved;
   }, () => notes.logs.capture());
+  const proactive = new Proactive(host, briefs, delegate, piles);
   const notes = memory(host, access, () => !!saved?.log && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved));
   if (saved?.journalGrant && host.memory) void notes.logs.flush().catch(() => {});
 
   return {
-    questions, briefs, piles, followUps, delegate,
-    start() { if (!stopped) { briefs.start(); piles.start(); void delegate.restore().catch(() => {}); } },
+    questions, briefs, piles, followUps, delegate, proactive,
+    start() { if (!stopped) { briefs.start(); piles.start(); proactive.start(); void delegate.restore().catch(() => {}); } },
     memory: notes,
     async openLog() {
       const path = await notes.logPath();
@@ -110,7 +112,7 @@ function controller(host: BotHost) {
       return result;
     },
     cancel,
-    async confirm(seen: Review, choice: Grants, automatic = false, follow = false, options: { pile?: boolean } = {}) {
+    async confirm(seen: Review, choice: Grants, automatic = false, follow = false, options: { pile?: boolean; proactive?: boolean; autoTag?: boolean } = {}) {
       if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
       const grants = { ...choice, folders: [...choice.folders] };
       const selected = seen.connections.find(c => c.id === grants.connection);
@@ -119,8 +121,8 @@ function controller(host: BotHost) {
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
       delegate.cancel();
-      saved = save(host, connection, grants, true, undefined, automatic, follow, options.pile === true);
-      briefs.invalidate(); piles.invalidate();
+      saved = save(host, connection, grants, true, undefined, automatic, follow, options.pile === true, options);
+      briefs.invalidate(); piles.invalidate(); proactive.invalidate();
       questions.reset();
       cancel();
       return true;
@@ -131,7 +133,7 @@ function controller(host: BotHost) {
       saved = null;
       removal = 'pending';
       delegate.cancel(true);
-      briefs.invalidate(); piles.invalidate();
+      briefs.invalidate(); piles.invalidate(); proactive.invalidate();
       questions.reset(true);
       try {
         await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
@@ -141,7 +143,7 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { delegate.cancel(); piles.stop(); briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
+    stop() { delegate.cancel(); proactive.stop(); piles.stop(); briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
   };
 }
 

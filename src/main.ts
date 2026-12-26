@@ -846,6 +846,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.scanExternalProposals();
     }));
     this.registerEvent(this.app.vault.on('modify', (file) => {
+      ownerBot: if (file instanceof TFile && file.extension === 'md') this.bot?.proactive.modified(file.path);
       if (file instanceof TFile && file.extension === 'md') { this.invalidateNoteData(file.path); refresh(); }
       this.scanExternalProposals(file.path);
     }));

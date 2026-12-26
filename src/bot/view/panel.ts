@@ -132,7 +132,8 @@ export class BotPanel {
       if (this.summary.textContent !== title) this.summary.textContent = title;
       this.summary.hidden = !title;
     }
-    if (this.badge) this.badge.textContent = briefs.unread ? '1' : '';
+    const count = Number(!!briefs.unread) + (this.bot.delegate?.unread ?? 0);
+    if (this.badge) this.badge.textContent = count ? String(count) : '';
   };
   showTasks() { if (this.bot.established) this.show('main'); }
 
@@ -416,11 +417,12 @@ export class BotPanel {
         refresh: () => this.show('consent'),
         automatic: this.bot.briefs.consentChoice,
         pile: this.bot.piles?.choice,
+        work: this.bot.proactive?.choices,
         follow: this.bot.followUps.choice,
-        submit: async (choice, automatic, follow, pile) => {
+        submit: async (choice, automatic, follow, pile, work) => {
           try {
             const first = !this.bot.established;
-            const saved = await this.bot.confirm(review, choice, automatic, follow, { pile });
+            const saved = await this.bot.confirm(review, choice, automatic, follow, { pile, ...work });
             if (revision !== this.revision) return;
             if (saved) {
               this.show('main');

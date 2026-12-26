@@ -23,6 +23,7 @@ export interface Permit {
   day: string;
   signal: AbortSignal;
   dispatch(): Promise<void>;
+  step?(): Promise<void>;
   beforeDelivery?(verify: () => Promise<void>): Promise<void>;
 }
 
@@ -119,6 +120,13 @@ export class Scheduler {
       return current.epoch === initial.epoch && (job !== 'brief' || current.briefEpoch === initial.briefEpoch);
     };
     const active = () => valid() && !this.clock.quiet();
+    let steps = 0;
+    const step = async () => {
+      if (job !== 'other' || steps >= 6 || !active()) throw new Deferred();
+      steps++;
+      granted = (await budget(this.host, day, { job, limit: () => this.settings().limit, active })).granted;
+      if (!granted || !active()) throw new Deferred();
+    };
     let attempted = false;
     let granted = false;
     const dispatch = async () => {
@@ -131,7 +139,7 @@ export class Scheduler {
       const usage = await budget(this.host, day);
       if (!active() || usage.used >= this.settings().limit || (job === 'brief' && usage.brief)
         || (job === 'knowledge' && usage.knowledge >= 12)) return;
-      const result = await prepare({ day, signal, dispatch });
+      const result = await prepare({ day, signal, dispatch, step: job === 'other' ? step : undefined });
       if (granted && valid()) return result;
     } catch (error) {
       if (!(error instanceof Deferred) && !signal.aborted) throw error;

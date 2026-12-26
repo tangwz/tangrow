@@ -124,6 +124,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     reset();
     button(parent, t('Assignments'), list);
     parent.createEl('h4', { text: status(item) });
+    if (item.preparation?.missing) note(parent, t('Choose folders before starting. No request has been sent.'));
+    if (item.state === 'returned') void service.mark(item).catch(fail);
     note(parent, item.patch.path);
     if (item.patch.original) parent.createEl('pre', { text: item.patch.original });
     parent.createEl('pre', { text: item.patch.after });
@@ -168,6 +170,9 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     });
     const field = input('');
     button(parent, t('Continue with fresh access'), () => card(item.goal + ' ' + field.value, undefined, item));
+    if (item.preparation) button(parent, t('Skip this task'), async () => {
+      try { await service.mark(item, true); list(); } catch { fail(); }
+    });
     if (item.patch.original !== item.patch.after) button(parent, t('Undo'), async () => {
       try { await service.undo(item); list(); } catch { fail(); }
     });
@@ -176,9 +181,16 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     reset();
     parent.createEl('h3', { text: showResults ? t('Assignment drafts') : t('Assignments') });
     if (!showResults) button(parent, t('Assign to Bot…'), () => choose(''));
-    const items = service.list.filter(item => !showResults || item.state === 'returned');
+    const order = { decision: 0, working: 1, returned: 2, filed: 2 };
+    const items = service.list.filter(item => !showResults || item.state === 'returned')
+      .sort((a, b) => order[a.state] - order[b.state] || a.at - b.at);
+    let group = -1;
     if (!items.length && !showResults) note(parent, t('No assignments yet.'));
     for (const item of items) {
+      if (!showResults && group !== order[item.state]) {
+        group = order[item.state];
+        parent.createEl('h4', { text: group === 0 ? t('Waiting for you') : group === 1 ? t('Working') : t('Returned') });
+      }
       const el = button(parent, item.goal + ' · ' + status(item), () => detail(item));
       if (item.state === 'returned') host.setIcon(el.createSpan({ attr: { 'aria-hidden': 'true' } }), 'file-text');
     }

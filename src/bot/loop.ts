@@ -71,6 +71,7 @@ export interface LoopOutcome {
 }
 
 export interface LoopRequest {
+  preparation?: boolean;
   request(req: GenerateRequest, dispatch: () => Promise<void>): Promise<GenerateResult>;
   vault: LookupVault;
   scope(): LookupScope | null;
@@ -88,10 +89,10 @@ export interface LoopRequest {
   onCalls?(step: number, calls: readonly ToolCall[]): void;
 }
 
-function systemPrompt(locale: LoopRequest['locale']) {
+function systemPrompt(locale: LoopRequest['locale'], limit: number) {
   return [
     'Help the user of a note-taking app with one request. Look things up only in the notes the user allowed. Never change anything, browse the web, contact anyone or run code.',
-    'Return one JSON object. Use action "look" with 1 to 4 calls, or "finish" with the answer. At most 12 replies including the last one. Batch calls and finish as soon as possible.',
+    'Return one JSON object. Use action "look" with 1 to 4 calls, or "finish" with the answer. At most ' + limit + ' replies including the last one. Batch calls and finish as soon as possible.',
     'search: use query for title/body keywords or #tag. Set note to a supplied id for its linked neighbors. Search returns titles, folders and dates only. read: use the supplied note id and from=0 or a continuation offset.',
     'project: query is the exact project name to list its notes and open tasks. tasks: query filters open task lines by keywords, before is an inclusive due date. Fill unused fields with "" or 0.',
     'Use only ids already supplied by the app. Search multiple keywords if needed. Do not infer facts from titles. If the notes do not settle the question, explain what is missing, set complete=false and fill missing. Never guess.',
@@ -121,7 +122,7 @@ function callsFrom(json: unknown) {
   return calls;
 }
 
-function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome) {
+function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: number) {
   if (!object(json) || json.action !== 'finish' || !Array.isArray(json.blocks)) return false;
   for (const block of json.blocks) {
     if (!object(block) || !str(block.text)) continue;
@@ -136,7 +137,7 @@ function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome) {
   }
   if (!outcome.blocks.length) return false;
   outcome.missing = str(json.missing);
-  if (outcome.requests < MAX_STEPS || json.complete === true) outcome.state = 'done';
+  if (outcome.requests < limit || json.complete === true) outcome.state = 'done';
   return true;
 }
 
@@ -161,12 +162,13 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
     if (input.taskData) pending.push({ label: 'Task line', text: input.taskData, fragments: [], suspicious: false });
     const messages: EngineMessage[] = [{ role: 'user', content: 'Today is ' + input.today + '.\nUser request:\n'
       + input.goal + '\n' + dataMessage(pending, input.locale) }];
-    const system = systemPrompt(input.locale);
-    for (let step = 1; step <= MAX_STEPS; step++) {
+    const limit = input.preparation ? 6 : MAX_STEPS;
+    const system = systemPrompt(input.locale, limit);
+    for (let step = 1; step <= limit; step++) {
       const suspicious = pending.some(r => r.suspicious);
       if (suspicious && input.background) { outcome.state = 'suspicious'; break; }
       await access.verify();
-      const last = step === MAX_STEPS;
+      const last = step === limit;
       const record: StepRecord = { step, sent: [], calls: [], suspicious };
       let dispatched = false;
       const dispatch = async () => {
@@ -205,14 +207,14 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         if (!dispatched || !(error instanceof ProviderError) || error.code !== 'invalid-output') throw error;
       }
       access.verifyNow();
-      if (answer(json, tools, outcome)) { record.calls = ['finish']; break; }
+      if (answer(json, tools, outcome, limit)) { record.calls = ['finish']; break; }
       const calls = callsFrom(json);
       record.calls = calls.length ? calls.map(c => c.tool) : ['invalid'];
       if (last) { if (calls.length) record.calls = ['refused']; break; }
       input.onCalls?.(step, calls);
       pending = [];
       for (const call of calls) pending.push(await tools.run(call));
-      const left = MAX_STEPS - step;
+      const left = limit - step;
       const footer = left === 1 ? 'Last reply. You must finish now with what you have and explain any gaps.' : left + ' replies left.';
       messages.push({ role: 'assistant', content: calls.length ? JSON.stringify({ action: 'look', calls }) : '{}' });
       messages.push({ role: 'user', content: (calls.length ? dataMessage(pending, input.locale)

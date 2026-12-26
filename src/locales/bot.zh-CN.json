@@ -1,4 +1,10 @@
 {
+  "Choose folders before starting. No request has been sent.": "请先选择可读目录。还没有发出请求。",
+  "Skip this task": "这件不用",
+  "Returned": "已经交回",
+  "Prepared for you": "已为你备好",
+  "Let the brief select up to three tasks a day. Send material from selected folders for drafts only, up to six requests each.": "由简报每天挑选最多 3 件事，用所选目录的材料准备本机草稿，每件最多请求 6 次。",
+  "Start tasks with the current assignment tag after 60 seconds. Use selected folders only. Without access, ask me first.": "保存 60 秒后自动开始带当前交办标签的任务。仅使用所选目录，缺少授权时等我决定。",
   "Organizing stays on when daily briefs are off.": "简报已关闭，仍会按授权自动整理笔记。",
   "Paused organizing while {count} items wait for you.": "有 {count} 件事在等你，我先停下，不再往上加。",
   "Continue today": "仍然继续",

@@ -6,6 +6,7 @@ import { candidates, prepare } from './pile-preparation';
 import { schedule, Scheduler } from './scheduler';
 import { load, type Authorization } from './store';
 import { consume, discover, pressure, renameQueued, queueKey, type Queue } from './pile-queue';
+import { drafts } from './drafts';
 import { budget } from './budget';
 import { withStore } from './threads';
 
@@ -51,6 +52,8 @@ export class Piles extends EventTarget {
   private override?: { day: string; scope: string };
   async continueToday() {
     if (!this.backlog || !this.host.pile) return;
+    const scope = this.authorization()?.briefConsent;
+    if (scope) this.host.saveLocal('tangrow-pause-override', [scope, this.host.today()]);
     this.override = { day: this.host.today(), scope: this.scope(this.host.pile) };
     await this.tick();
   }
@@ -206,12 +209,28 @@ export class Piles extends EventTarget {
     });
   }
 
-  private pressureOf(batches: Batch[], port: PilePort) {
+  async blocked() {
+    const port = this.host.pile;
+    if (!port || !this.installed()) return true;
+    const backlog = await this.pressureOf(await this.read(), port);
+    if (JSON.stringify(backlog) !== JSON.stringify(this.backlog)) {
+      this.backlog = backlog;
+      this.dispatchEvent(new Event('change'));
+    }
+    return !!backlog;
+  }
+
+  private async pressureOf(batches: Batch[], port: PilePort) {
+    const scope = this.authorization()?.briefConsent;
+    if (scope && JSON.stringify(this.host.loadLocal('tangrow-pause-override')) === JSON.stringify([scope, this.host.today()])) return;
+    const assignments = this.host.assignment ? (await drafts(this.host)).items
+      .filter(d => !d.dismissed && (d.state === 'decision' || d.state === 'returned' && !d.opened))
+      .map(d => ({ id: d.id, created: d.at, count: 1 })) : [];
     const pending = batches.filter(b => !b.archived && (b.complete || b.day !== this.host.today()) && this.valid(b, port)).map(b => {
       const pile = this.restore(b, port);
       return { id: b.id, created: b.created, count: Math.max(0, pile.total - pile.position + 1) };
     });
-    return pressure([...pending, ...port.waiting?.() ?? []], this.host.automatic!.now().getTime());
+    return pressure([...pending, ...assignments, ...port.waiting?.() ?? []], this.host.automatic!.now().getTime());
   }
 
   private present(batches: Batch[], rewrite?: Reminder, backlog?: ReturnType<typeof pressure>) {
@@ -253,7 +272,8 @@ export class Piles extends EventTarget {
         const day = this.host.today();
         const stored = await port.exclusive(() => this.read());
         if (scheduler !== this.scheduler || !this.installed() || renames !== this.renames) return;
-        if (!scope || !auth) return this.present(this.retained(stored, port));
+        if (!scope || !auth) return this.present(this.retained(stored, port), undefined,
+          auth && (auth.autoTag || auth.proactive) ? await this.pressureOf(stored, port) : undefined);
         if (!clock.desktop() || !this.host.index().ready) return;
         const batch: Batch = stored.find(b => b.scope === scope && b.day === day) ?? {
           day, scope, created: clock.now().getTime(), id: crypto.randomUUID(),
@@ -274,7 +294,7 @@ export class Piles extends EventTarget {
         });
         const now = clock.now();
         const due = (state.weekends || ![0, 6].includes(now.getDay())) && now.toTimeString().slice(0, 5) >= state.time;
-        const backlog = queue.continued !== day && this.pressureOf(stored, port);
+        const backlog = queue.continued !== day && await this.pressureOf(stored, port);
         const { jobs, rewrite } = candidates(this.host, port, auth, queue);
         const idle = () => !clock.quiet() && !port.busy?.();
         if (!batch.complete && !backlog && due && idle()) {
@@ -351,7 +371,7 @@ export class Piles extends EventTarget {
             await this.save(all, batch, port, [], queue);
           }
           if (!valid() || clock.quiet()) return;
-          const waiting = queue.continued === day ? undefined : this.pressureOf(all, port);
+          const waiting = queue.continued === day ? undefined : await this.pressureOf(all, port);
           this.present(all.filter(b => b.complete || b.day !== day), due ? rewrite : undefined, waiting);
         });
       });

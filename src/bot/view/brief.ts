@@ -42,7 +42,8 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const activeKeys = new Map(highlights.map(row => [JSON.stringify([row.path, row.line]), row]));
     const extra = highlights.filter(row => !inBrief.has(JSON.stringify([row.path, row.line])));
     const projects = bot.followUps.projects;
-    const state = JSON.stringify([projects, highlights, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+    const prepared = bot.delegate?.list.filter(d => d.preparation && d.state === 'returned') ?? [];
+    const state = JSON.stringify([prepared.map(d => d.id), projects, highlights, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -62,6 +63,10 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         if (!await bot.openLog().catch(() => false)) note(parent, t('No log available today.'));
       });
       parent.createEl('h4', { text: t('Today’s brief · {count} overdue', { count: page.overdue }) });
+      if (prepared.length) {
+        parent.createEl('strong', { text: t('Prepared for you') });
+        for (const item of prepared) note(parent, item.goal + ' · ' + t('Draft ready · Please review'));
+      }
       for (const [group, label] of [['urgent', 'Important'], ['ready', 'Ready for you'], ['later', 'Can wait']] as const) {
         const rows = page.visible.filter(task => task.group === group);
         if (!rows.length) continue;

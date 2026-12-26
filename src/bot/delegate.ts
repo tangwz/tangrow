@@ -17,6 +17,14 @@ export interface AssignmentPort {
   apply(action: AssignmentAction, destination: Destination, guard: () => boolean): Promise<void>;
 }
 
+interface Automatic {
+  preparation: NonNullable<Draft['preparation']>;
+  valid(): boolean;
+  signal: AbortSignal;
+  step(): Promise<void>;
+  now: number;
+}
+
 const tagKey = 'tangrow-assignment-tag-v1';
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const fail = (): never => { throw new AccessChanged(); };
@@ -44,7 +52,31 @@ export class Delegate extends EventTarget {
     this.changed();
   }
   private changed() { this.dispatchEvent(new Event('change')); }
-  get list() { return this.items.slice(); }
+  get list() { return this.items.filter(d => !d.dismissed); }
+  get unread() { return this.list.filter(d => d.state === 'returned' && !d.opened).length; }
+  get waiting() {
+    return this.list.filter(d => d.state === 'decision' || d.state === 'returned' && !d.opened)
+      .map(d => ({ id: d.id, created: d.at, count: 1 }));
+  }
+  async mark(item: Draft, dismiss = false) {
+    if (!this.list.includes(item) || this.busy || (dismiss ? !item.preparation : item.state !== 'returned' || item.opened)) return;
+    // Preserve the identity used by the open review and the daily reservation.
+    const prior = { ...item };
+    if (dismiss) item.dismissed = true;
+    else item.opened = true;
+    try { await this.save(this.items); }
+    catch (error) { item.dismissed = prior.dismissed; item.opened = prior.opened; throw error; }
+  }
+  async snapshot() {
+    await this.restore();
+    const latest = await drafts(this.host);
+    if (this.busy || !this.grants()) fail();
+    if (latest.version !== this.version) {
+      this.loading = undefined;
+      await this.restore();
+    }
+    return this.items.slice();
+  }
   get count() { return this.list.filter(item => item.patch.tag === this.tag && item.state === 'decision').length; }
   get busy() { return !!this.pending; }
   cancel(clear = false) {
@@ -96,9 +128,9 @@ export class Delegate extends EventTarget {
       if (epoch === this.epoch) { this.items = items; this.changed(); }
     }).catch(e => { this.loading = undefined; throw e; });
   }
-  private async save(items: Draft[], log?: JournalCapture, event?: 'returned' | 'collected' | 'assignmentUndo') {
+  private async save(items: Draft[], log?: JournalCapture, event?: 'returned' | 'collected' | 'assignmentUndo', guard?: () => boolean) {
     const epoch = this.epoch;
-    const valid = () => epoch === this.epoch && !!this.grants();
+    const valid = () => epoch === this.epoch && !!this.grants() && (!guard || guard());
     try { this.version = await persist(this.host, this.version, items, valid, event && log ? store => log.stage(store, event) : undefined); }
     catch (error) { this.loading = undefined; throw error; }
     if (!valid()) fail();
@@ -138,6 +170,14 @@ export class Delegate extends EventTarget {
     return { port, grants, connection, destination: port.destination(this.tag), folders: folderOptions(ordinaryNotes(index)) };
   }
   async preview(goal: string, row?: Row, resume?: Draft, kind?: 'relay' | 'proactive') {
+    return this.plan(goal, row, resume, kind);
+  }
+  async prepare(row: Row, auto: Automatic) {
+    if (!auto.valid()) fail();
+    const plan = await this.plan(row.original, row, undefined, auto.preparation.source === 'tag' ? 'relay' : 'proactive', auto);
+    return plan.decide('once', []);
+  }
+  private async plan(goal: string, row?: Row, resume?: Draft, kind?: 'relay' | 'proactive', auto?: Automatic) {
     await this.restore();
     const host = this.host;
     const epoch = this.epoch;
@@ -167,6 +207,7 @@ export class Delegate extends EventTarget {
     let used = false;
     const valid = () => {
       try {
+        if (auto && (!auto.valid() || auto.signal.aborted || (kind === 'relay' ? grants.autoTag : grants.proactive) !== true)) return false;
         const current = this.context();
         if (epoch !== this.epoch || !same(current.destination, destination) || current.grants !== grants) return false;
         const index = host.index();
@@ -178,10 +219,11 @@ export class Delegate extends EventTarget {
     const fresh = () => valid() && Date.now() >= started && Date.now() - started < 300000
       && same(this.context().folders, folders);
     const decide = (mode: 'lookup' | 'once' | 'always', selection: string[], includeDraft = false) => this.exclusive(async signal => {
-      const log = this.capture();
+      if (auto) signal = AbortSignal.any([signal, auto.signal]);
+      const log = auto ? undefined : this.capture();
       const chosen = [...new Set(selection)];
       if (used || (resume && !this.list.includes(resume)) || !fresh() || !['lookup', 'once', 'always'].includes(mode)
-        || (!chosen.length && !allowed.length) || chosen.some(path => !folders.some(f => f.path === path))) fail();
+        || (!auto && !chosen.length && !allowed.length) || chosen.some(path => !folders.some(f => f.path === path))) fail();
       used = true;
       const request = host.request ?? fail();
       const scope = { channel: 'main' as const, memory: grants.memory, log: grants.log, folders: [...new Set([...grants.folders, ...chosen])] };
@@ -196,6 +238,12 @@ export class Delegate extends EventTarget {
           if (source.filtered || !fingerprint || fingerprint !== resume?.revisions?.[path]) fail();
         }
       }
+      if (auto?.preparation.missing) {
+        if (!valid() || kind !== 'relay') fail();
+        const item: Draft = { id: crypto.randomUUID(), at: auto.now, goal, patch, state: 'decision', preparation: auto.preparation, changes: [] };
+        await this.save([item, ...this.items], undefined, undefined, valid);
+        return { draft: item };
+      }
       const before = resume ? patch.after : patch.original;
       if (snapshot !== undefined) {
         if (await port.overview(overview) !== snapshot) fail();
@@ -209,15 +257,16 @@ export class Delegate extends EventTarget {
         await port.apply({ kind: 'verify', patch: active.patch }, { ...destination, tag: active.patch.tag }, fresh);
         return { draft: active };
       }
-      const item: Draft = { id: resume?.id ?? crypto.randomUUID(), at: resume?.at ?? Date.now(), patch,
+      const item: Draft = { id: resume?.id ?? crypto.randomUUID(), at: resume?.at ?? auto?.now ?? Date.now(), patch,
         resultId: resume?.collecting ? crypto.randomUUID() : resume?.resultId,
-        state: 'working', starting: !resume, goal, outcome: previous, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + goal, ...(resume?.changes ?? [])] };
-      const update = (event?: 'returned') => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))], log, event);
+        preparation: auto?.preparation ?? (resume?.preparation && { ...resume.preparation, missing: false }),
+        state: 'working', starting: !resume && !auto, goal, outcome: previous, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + goal, ...(resume?.changes ?? [])] };
+      const update = (event?: 'returned') => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))], log, event, auto && valid);
       if (!lookup) {
         const prior = this.items;
         await update();
         try {
-          if (!resume) {
+          if (!resume && !auto) {
             if (snapshot !== undefined && await port.overview(overview) !== snapshot) fail();
             await port.apply({ kind: 'start', patch, snapshot }, destination, fresh);
           }
@@ -227,7 +276,7 @@ export class Delegate extends EventTarget {
         }
         if (!valid()) fail();
         item.starting = false;
-        await update();
+        if (!auto) await update();
         if (!valid()) fail();
         if (mode === 'always' && chosen.length) grants = this.extend(connection, scope.folders);
       }
@@ -258,7 +307,7 @@ export class Delegate extends EventTarget {
       const outcome = await runLoop({
         onAccess: active => { tools = active; },
         vault: host, today: host.today(), locale: host.ui?.language() ?? 'zh-CN', signal, authorized: valid,
-        goal: prompt,
+        goal: prompt, preparation: !!auto, background: !!auto,
         taskData: data + (history ? '\nPrevious draft for revision\n' + priorText : ''), scope: () => valid() ? scope : null,
         request: (req, dispatch) => request(connection, req, async () => {
           await access.verify();
@@ -266,8 +315,10 @@ export class Delegate extends EventTarget {
           await verify();
           access.verifyNow();
           history?.verifyNow();
+          await auto?.step();
+          if (auto) { await verify(); access.verifyNow(); }
           await dispatch();
-        })
+        }, !!auto)
       });
       await verify();
       await access.verify();
@@ -306,6 +357,7 @@ export class Delegate extends EventTarget {
   async undo(item: Draft) {
     await this.exclusive(async () => {
       const { destination, port, grants } = this.context();
+      if (item.preparation) fail();
       const log = this.capture();
       if (item.starting || !this.list.includes(item) || item.state === 'filed' || Date.now() - item.at > 7 * 86400000) fail();
       item.undoing = true;

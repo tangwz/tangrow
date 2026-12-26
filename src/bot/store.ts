@@ -18,6 +18,8 @@ export interface Authorization extends Grants {
   briefConsent?: string;
   automaticBrief?: true;
   automaticPile?: true;
+  proactive?: true;
+  autoTag?: true;
   pileFrom?: string;
   followUps?: true;
   memoryGrant?: string;
@@ -46,7 +48,7 @@ export function load(host: BotHost): Authorization | 'removing' | null {
   } catch { return null; }
 }
 
-export function save(host: BotHost, connection: Connection, choice: Grants, reviewed: boolean, scopeChange?: string, automatic = false, followUps = false, pile = false): Authorization {
+export function save(host: BotHost, connection: Connection, choice: Grants, reviewed: boolean, scopeChange?: string, automatic = false, followUps = false, pile = false, work: { proactive?: boolean; autoTag?: boolean } = {}): Authorization {
   const previous = load(host);
   const briefConsent = !reviewed && (!previous || previous === 'removing' || !previous.briefConsent)
     ? undefined : crypto.randomUUID();
@@ -54,6 +56,10 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
     && previous.recipient === connection.recipient && previous.model === connection.model ? previous : null;
   const data: Authorization = {
     briefConsent,
+    ...(host.automatic && host.pile && host.assignment ? {
+      ...(choice.folders.length && (reviewed ? work.proactive === true : prior?.proactive === true) ? { proactive: true as const } : {}),
+      ...(reviewed ? work.autoTag === true : prior?.autoTag === true ? true : false) && { autoTag: true as const }
+    } : {}),
     ...(reviewed && pile && choice.folders.length && host.pile && host.automatic ? { automaticPile: true as const, pileFrom: previousDayKey(host.today()) } : {}),
     ...(host.automatic && (reviewed ? followUps : previous && previous !== 'removing' && previous.followUps === true)
       ? { followUps: true as const } : {}),
@@ -80,6 +86,7 @@ export async function clear(host: BotHost, blocked: () => void): Promise<void> {
     request.onerror = () => reject(request.error);
     request.onblocked = blocked;
   });
+  host.saveLocal('tangrow-pause-override', null);
   host.saveLocal(SCHEDULE_KEY, null);
   host.saveLocal(KEY, null);
 }

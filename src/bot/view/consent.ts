@@ -7,8 +7,9 @@ import type { Translate } from './labels';
 export function consent(parent: HTMLElement, t: Translate, review: Review, saved: Grants | null, actions: {
   automatic?: boolean;
   pile?: boolean;
+  work?: { proactive: boolean; autoTag: boolean };
   follow?: boolean;
-  submit(grants: Grants, automatic: boolean, follow: boolean, pile: boolean): Promise<void>;
+  submit(grants: Grants, automatic: boolean, follow: boolean, pile: boolean, work?: { proactive: boolean; autoTag: boolean }): Promise<void>;
   cancel: Action;
   refresh: Action;
   settings: Action;
@@ -80,6 +81,11 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   }
   summarize();
   note(scope, t('Archived and excluded notes and notes that opt out of AI stay excluded.'));
+  const work = actions.work && { ...actions.work };
+  if (work) {
+    check(parent, t('Let the brief select up to three tasks a day. Send material from selected folders for drafts only, up to six requests each.'), work.proactive, value => { work.proactive = value; });
+    check(parent, t('Start tasks with the current assignment tag after 60 seconds. Use selected folders only. Without access, ask me first.'), work.autoTag, value => { work.autoTag = value; });
+  }
   let pile = actions.pile ?? false;
   if (actions.pile !== undefined) check(parent, t('Prepare yesterday’s notes automatically on this computer. Send text, titles, project and task information in selected folders to this connection (up to 12 requests a day). Only approved changes are written.'), pile, value => { pile = value; });
   let follow = actions.follow ?? false;
@@ -96,7 +102,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   button(buttons, t('Back'), actions.cancel);
   const confirm = button(buttons, saved ? t('Save access') : t('Agree and set up'), async () => {
     confirm.disabled = true;
-    try { await actions.submit({ ...choice, folders: [...choice.folders] }, automatic, follow, pile); }
+    try { await actions.submit({ ...choice, folders: [...choice.folders] }, automatic, follow, pile, work); }
     finally { if (confirm.isConnected) changed(); }
   }, true);
   function changed() {
