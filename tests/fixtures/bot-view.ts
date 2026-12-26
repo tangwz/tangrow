@@ -6,6 +6,7 @@ interface Options {
 
 export class ViewElement extends EventTarget {
   children: ViewElement[] = [];
+  parent?: ViewElement;
   attributes: Record<string, string>;
   textContent: string;
   value = '';
@@ -19,6 +20,7 @@ export class ViewElement extends EventTarget {
 
   createEl(tag: string, options?: Options) {
     const child = new ViewElement(tag, options);
+    child.parent = this;
     this.children.push(child);
     return child;
   }
@@ -28,6 +30,7 @@ export class ViewElement extends EventTarget {
   setAttribute(key: string, value: string) { this.attributes[key] = value; }
   addClass(name: string) { this.attributes.class += ' ' + name; }
   empty() { this.children = []; this.textContent = ''; }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(item => item !== this); }
   focus() {}
   click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
   all(): ViewElement[] { return [this, ...this.children.flatMap(child => child.all())]; }

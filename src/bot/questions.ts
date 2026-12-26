@@ -4,7 +4,7 @@ import type { BotHost, Connection } from './host';
 import { runLoop } from './loop';
 import { connections, distinctFolders, folderOptions, ordinaryNotes } from './setup';
 import { load, type Authorization } from './store';
-import { Threads, type Turn } from './threads';
+import { restoreDraft, Threads, type Turn } from './threads';
 import { SearchCache } from './tools';
 
 export interface Question {
@@ -177,6 +177,7 @@ export class Questions {
     thread.edited = false;
     this.threads.save(plan.thread);
     this.notify();
+    await this.threads.flush();
     const outcome = await runLoop({
       vault: this.host, confirmed: prepared.content, cache: this.cache, today: this.host.today(), goal: plan.goal, signal, locale: this.host.ui?.language() ?? 'zh-CN',
       scope: () => this.active === active && this.grants() === grants && this.connection(grants) ? scope : null,
@@ -195,11 +196,7 @@ export class Questions {
     if (this.active === active) {
       this.changes.clear();
       this.active = undefined;
-      if (!outcome.blocks.length && !thread.draft) {
-        thread.draft = turn.question;
-        thread.selected = [...turn.selected];
-        thread.edited = true;
-      }
+      if (!outcome.blocks.length) restoreDraft(thread, turn);
       this.threads.save(plan.thread);
       this.notify();
     }

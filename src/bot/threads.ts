@@ -19,6 +19,13 @@ export interface Thread {
   turns: Turn[];
 }
 
+export function restoreDraft(thread: Thread, turn: Turn) {
+  if (thread.edited || thread.draft || thread.selected.length || thread.turns.at(-1) !== turn) return;
+  thread.draft = turn.question;
+  thread.selected = turn.selected.slice();
+  thread.edited = true;
+}
+
 function transaction(host: BotHost, key: string, value?: Thread | null) {
   return new Promise<Thread | undefined>((resolve, reject) => {
     const factory = host.databases();
@@ -60,16 +67,19 @@ export class Threads {
     }).then(stored => {
       const thread: Thread = stored || { draft: '', selected: [], turns: [] };
       thread.edited ??= !!thread.draft || thread.selected.length > 0;
+      let interrupted = false;
       for (const turn of thread.turns) {
         if (!turn.outcome) {
+          interrupted = true;
           turn.outcome = { state: 'stopped', blocks: [], missing: '', read: [], listed: [], steps: [],
             requests: turn.progress?.step ?? 0, usage: { input: 0, output: 0 }, dropped: 0 };
-          if (!thread.draft) thread.draft = turn.question;
+          restoreDraft(thread, turn);
         }
       }
       if (this.generation === ticket) {
         this.loading.delete(key);
         this.data.set(key, thread);
+        if (interrupted) this.save(key);
       }
       return thread;
     });

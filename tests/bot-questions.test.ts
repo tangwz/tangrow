@@ -228,3 +228,78 @@ test('stop propagates to an in-flight request, retains draft and never resends e
   assert.equal(saved.draft, 'query');
   assert.equal(q.busy, undefined);
 });
+
+async function interrupt(key: string) {
+  const context = await setup();
+  const { bot, host, sent } = context;
+  const q = bot.questions;
+  await bot.confirm(await bot.review(), { ...bot.grants!, folders: ['Work'] });
+  const plan = await q.prepare({ thread: key, selected: [path], goal: 'restricted question' });
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    sent.push(req.messages[0]!.content);
+    started();
+    await new Promise(resolve => req.signal.addEventListener('abort', resolve, { once: true }));
+    throw Error();
+  };
+  const answer = q.send(plan);
+  await waiting;
+  await q.flush();
+  return { ...context, async stop() { q.stop(); await answer; await q.flush(); } };
+}
+
+for (const key of ['main', 'chat/A']) {
+  test('restarting during an explicit question restores the original selection and preview in ' + key, async () => {
+    const { host, files, sent, stop } = await interrupt(key);
+    try {
+      const q = createBot(host)!.questions;
+      const { thread, root } = await mount(q, key === 'main' ? undefined : conversation(['Work/Other.md'], 'later ordinary draft'));
+      assert.equal(thread.draft, 'restricted question');
+      assert.deepEqual(thread.selected, [path]);
+      assert.equal(thread.turns.at(-1)?.outcome?.state, 'stopped');
+      assert.equal(thread.turns.at(-1)?.outcome?.requests, 1);
+      root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+      await new Promise(resolve => setImmediate(resolve));
+      const confirm = root.all().find(el => el.textContent === 'Confirm and send');
+      assert.ok(confirm);
+      assert.equal(sent.length, 1);
+      files.delete(path);
+      confirm.click();
+      await new Promise(resolve => setImmediate(resolve));
+      await assert.rejects(q.prepare({ thread: key, selected: thread.selected, goal: thread.draft }));
+      assert.equal(sent.length, 1);
+      assert.deepEqual(thread.selected, [path]);
+      await q.flush();
+    } finally { await stop(); }
+  });
+}
+
+test('an interrupt checkpoint or a stop cannot replace a more recent draft, even when only a source changed', async () => {
+  for (const [text, selected] of [['later text', []], ['', ['Work/Other.md']], ['', []]] as const) {
+    const { bot, host, stop } = await interrupt('main');
+    bot.questions.draft('main', text, [...selected]);
+    await bot.questions.flush();
+    const afterRestart = await createBot(host)!.questions.load('main');
+    await stop();
+    for (const thread of [afterRestart, await bot.questions.load('main')]) {
+      assert.equal(thread.draft, text);
+      assert.deepEqual(thread.selected, selected);
+    }
+  }
+});
+
+test('a failed explicit question saves the retry text and sources together', async () => {
+  const { bot, host } = await setup();
+  host.request = async (_, _req, dispatch) => { await dispatch(); throw Error(); };
+  const q = bot.questions;
+  const result = await q.send(await q.prepare({ ...prompt, selected: [path] }));
+  assert.equal(result.outcome?.state, 'error');
+  await q.flush();
+  const next = createBot(host)!.questions;
+  const thread = await next.load('main');
+  assert.equal(thread.draft, prompt.goal);
+  assert.deepEqual(thread.selected, [path]);
+  assert.equal((await next.prepare({ ...prompt, selected: thread.selected })).kind, 'selected');
+});
