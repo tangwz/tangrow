@@ -75,10 +75,28 @@ export class LookupAccess {
   // The editor revision guards live reads. Only the fingerprint of the
   // authorized source is stable across restarts.
   fingerprint(path: string) {
-    const source = this.tracked.get(path);
+    return this.digest(this.tracked.get(path));
+  }
+
+  private digest(source?: SourceText) {
     if (!source) return;
     const text = JSON.stringify([source.original, source.body, source.tags, source.lineOffset, source.rows]);
     return revisionOfParts(null, text, text);
+  }
+
+  // Reconstruct only the receipted line in memory. Re-filter the old text
+  // under today's permissions, leaving the live source tracked for dispatch.
+  async beforeEdit(path: string, line: number, before: string, after: string) {
+    const source = this.tracked.get(path);
+    if (!source || source.rows || /[\r\n]/u.test(before)) return;
+    const lines = source.original.split('\n');
+    const index = line - source.lineOffset;
+    const current = lines[index];
+    if (current === undefined || current.replace(/\r$/u, '') !== after) return;
+    lines[index] = before + (current.endsWith('\r') ? '\r' : '');
+    const original = lines.join('\n');
+    const visible = await this.links.filter(path, original, async target => target === path || !!await this.raw(target));
+    return this.digest({ ...source, original, body: visible.body });
   }
 
   readonly index: BotIndex;

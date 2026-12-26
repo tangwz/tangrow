@@ -768,3 +768,49 @@ test('host with open-only snapshot counts only checked children with exact curre
   files.set(overview, files.get(overview)!.replace('Summarize', 'Other'));
   assert.equal(bot.splits.progress(group), undefined);
 });
+
+test('relay after tasks tool tolerates only the approved collection on its source, across restart', async () => {
+  for (const changed of [true, false]) {
+    const { host, delegate, state, files, row } = await fixture();
+    const index = host.index;
+    host.index = () => ({ ...index(), original: () => files.get(task)!.split('\r\n')[0] });
+    files.set(task, original + '\r\nOther line');
+    const request = host.request!;
+    host.request = async (...args) => {
+      const result = await request(...args);
+      result.json = state.calls === 1 ? { action: 'look', calls: [{ tool: 'tasks' }] }
+        : { ...result.json as object, nextOwner: 'bot', nextStep: 'Expand outline' };
+      return result;
+    };
+    const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+    assert.ok(draft?.revisions?.[task]);
+    await delegate.collection(draft!).approve();
+    const fresh = createBot(host)!;
+    await fresh.delegate.restore();
+    const next = fresh.relays.list[0]!.relay!.row;
+    if (changed) files.set(task, files.get(task)! + ' revised');
+    const relay = await fresh.delegate.preview(next.original, next, undefined, 'relay');
+    if (changed) await assert.rejects(relay.decide('once', ['Work']));
+    else assert.equal((await relay.decide('once', ['Work'])).draft?.state, 'returned');
+    assert.equal(state.calls, changed ? 2 : 3);
+  }
+});
+
+test('approved Move to Later preserves split progress and undo across reload without allowing a duplicate', async () => {
+  const { host, files, row, bot } = await splitFixture();
+  const { group } = await (await bot.splits.preview(row)).approve();
+  const moved = { ...row, original: row.original + ' #later' };
+  const receipt = { state: 'applied', edits: [{ change: { original: row.original, replacement: moved.original,
+    edit: { kind: 'tag', tag: 'later', present: true }, target: task, line: 0 } }] };
+  files.set(task, moved.original);
+  assert.equal(bot.splits.group(moved), undefined);
+  const fresh = createBot(host)!;
+  host.ui = { tasks: { list: () => [receipt] } } as unknown as BotHost['ui'];
+  await fresh.splits.restore();
+  assert.equal(fresh.splits.group(moved)?.id, group.id);
+  assert.equal(fresh.splits.progress(group), 0);
+  await assert.rejects(fresh.splits.preview(moved));
+  await fresh.splits.undo(group);
+  assert.equal(files.get(overview), '# Tasks\r\nTail');
+  assert.equal(files.get(task), moved.original);
+});

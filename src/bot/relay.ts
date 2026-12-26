@@ -28,22 +28,24 @@ export function filedRelay(item: Draft, output: Collect): Relay | undefined {
     next: item.outcome?.next ?? suggestion(null, null), version: crypto.randomUUID() };
 }
 
-// Only follow approved date edits with exact before/after receipts. A manual
+// Only follow approved date and optional Later edits with exact before/after receipts. A manual
 // replacement at the same coordinates must not inherit the next step.
-export function scheduledRow(host: BotHost, row: Row): Row {
+export function scheduledRow(host: BotHost, row: Row, later?: string): Row {
+  const accepted = (edit: import('../task-edit').TaskEdit) => edit.kind === 'date'
+    || (edit.kind === 'tag' && edit.tag === later && edit.present);
   let original = row.original;
   const receipts = host.ui?.tasks?.list() ?? [];
   for (const receipt of [...receipts].reverse()) {
     if (receipt.state !== 'undone') continue;
     for (const { change, paused, skipped } of receipt.edits) {
-      if (!paused && !skipped && change.edit.kind === 'date' && change.target === row.path
+      if (!paused && !skipped && accepted(change.edit) && change.target === row.path
         && change.line === row.line && change.replacement === original) original = change.original;
     }
   }
   for (const receipt of receipts) {
     if (receipt.state !== 'applied') continue;
     for (const { change, paused, skipped } of receipt.edits) {
-      if (!paused && !skipped && change.edit.kind === 'date' && change.target === row.path
+      if (!paused && !skipped && accepted(change.edit) && change.target === row.path
         && change.line === row.line && change.original === original) original = change.replacement;
     }
   }

@@ -218,7 +218,13 @@ export class Delegate extends EventTarget {
           await history.require(path);
           // A narrower scope cannot reuse a draft based on a now-hidden linked note.
           const fingerprint = history.fingerprint(path);
-          if (!fingerprint || fingerprint !== provenance.revisions?.[path]) fail();
+          const expected = provenance.revisions?.[path];
+          if (!fingerprint || !expected) fail();
+          if (fingerprint !== expected) {
+            const { patch: prior, filedLine, relay } = provenance;
+            if (provenance !== generated || path !== prior.path || !filedLine || filedLine !== relay?.row.original
+              || await history.beforeEdit(path, prior.line, prior.after, scheduledRow(host, relay.row).original) !== expected) fail();
+          }
         }
       }
       const before = resume ? patch.after : patch.original;

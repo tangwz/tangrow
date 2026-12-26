@@ -106,7 +106,7 @@ export class Splits {
   }
   private matches(parent: Row, row: Row) {
     return sameRow(parent, row) || (taskKey(parent) === taskKey(row)
-      && sameRow(scheduledRow(this.host, parent), scheduledRow(this.host, row)));
+      && sameRow(scheduledRow(this.host, parent, this.host.index().laterTag), scheduledRow(this.host, row, this.host.index().laterTag)));
   }
   private async save(previous: Group | undefined, next: Group | undefined, valid: () => boolean) {
     const row = (previous ?? next)!.parent;
@@ -278,7 +278,7 @@ export class Splits {
     const current = await port.overview(destination.overview) ?? fail();
     const before = current.slice(0, group.length);
     if (revisionOfParts(null, before, before) !== group.before) return fail();
-    const parent = scheduledRow(host, group.parent);
+    const parent = scheduledRow(host, group.parent, host.index().laterTag);
     const patch = { ...parent, after: parent.original, tag: group.tag };
     const undoing = { ...group, phase: 'undoing' as const };
     await this.save(group, undoing, valid);
