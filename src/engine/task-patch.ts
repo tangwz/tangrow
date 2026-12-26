@@ -1,0 +1,42 @@
+import { editTaskLine, normalizeTag, type TaskEdit } from '../task-edit';
+import { TASK_LINE } from '../task-tools';
+import { taskLines } from './context-rules';
+import type { EditTaskChange, EngineHost } from './types';
+
+/** Recompute on load too. Neither a stored replacement nor a model can supply arbitrary prose. */
+export function taskPatch(line: unknown, original: unknown, input: unknown) {
+  if (typeof line !== 'number' || !Number.isSafeInteger(line) || line < 0 ||
+    typeof original !== 'string' || /[\r\n]/u.test(original) || !input || typeof input !== 'object') return null;
+  const match = TASK_LINE.exec(original);
+  if (!match) return null;
+  const value = input as Record<string, unknown>;
+  let edit: TaskEdit;
+  try {
+    if (value.kind === 'date' && (value.marker === '⏳' || value.marker === '📅')
+      && (value.date === null || typeof value.date === 'string')) {
+      edit = { kind: 'date', marker: value.marker, date: value.date };
+    } else if (value.kind === 'tag' && typeof value.present === 'boolean' && typeof value.tag === 'string') {
+      edit = { kind: 'tag', tag: normalizeTag(value.tag), present: value.present };
+    } else if (value.kind === 'status' && typeof value.done === 'boolean') {
+      edit = { kind: 'status', done: value.done };
+    } else if (value.kind === 'link' && typeof value.path === 'string') {
+      edit = { kind: 'link', path: value.path };
+    } else return null;
+    const ref = { line: 0, status: match[2]!, label: match[4] ?? '' };
+    const replacement = editTaskLine(original, ref, edit).content;
+    if (original === replacement || !TASK_LINE.exec(replacement)?.[4]?.trim()) return null;
+    return { line, original, edit, replacement };
+  } catch { return null; }
+}
+
+/** Compare only the approved line, preserving all other text, including mixed newlines. */
+export function patchedContent(host: Pick<EngineHost, 'split'>, current: string, change: EditTaskChange, undo = false) {
+  const lines = current.split('\n');
+  const line = lines[change.line];
+  if (line === undefined || line.replace(/\r$/u, '') !== (undo ? change.replacement : change.original)) return null;
+  const { body } = host.split(current);
+  const offset = lines.length - body.split('\n').length;
+  if (!taskLines(body).some(task => task.line === change.line - offset + 1)) return null;
+  lines[change.line] = (undo ? change.original : change.replacement) + (line.endsWith('\r') ? '\r' : '');
+  return lines.join('\n');
+}

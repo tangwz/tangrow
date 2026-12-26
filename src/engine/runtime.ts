@@ -14,7 +14,9 @@ import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
-import type { ValidationHost } from './validate';
+import { taskPatch, patchedContent } from './task-patch';
+import { editTaskLine, type TaskLineRef, type TaskEdit } from '../task-edit';
+import { validateChanges, type ValidationHost } from './validate';
 import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState } from './wiki-state';
 
 export const ACCESS_REQUIRED = 'Activate Tangrow to use this feature.';
@@ -82,7 +84,14 @@ export class EngineRuntime {
 
   constructor(private readonly deps: EngineRuntimeDeps) {}
 
-  load(value: unknown): void { this.runs = readEngineRuns(value, this.deps.now()); }
+  load(value: unknown): void {
+    this.runs = readEngineRuns(value, this.deps.now());
+    // A release build has no owner task host. Never present or resume these records there.
+    if (!this.deps.host.allowTaskEdit) {
+      this.runs.proposals = this.runs.proposals.filter(entry => entry.proposal.source !== 'bot');
+      this.runs.changeSets = this.runs.changeSets.filter(entry => entry.source !== 'bot');
+    }
+  }
   toJSON(): EngineRuns { return clone(pruneRuns(this.runs, this.deps.now())); }
 
   /** True while a foreground model request (an organizing run or a conversation turn) is waiting for its reply. */
@@ -123,7 +132,11 @@ export class EngineRuntime {
    * has nothing to confirm, so it is not counted (docs/AI-ENGINE.md 8.6).
    */
   pendingCount(): number { return this.runs.proposals.filter((entry) => !this.expired(entry) && proposalActionable(entry)).length; }
-  expired(entry: StoredProposal): boolean { return proposalExpired(entry.proposal, this.deps.now()); }
+  expired(entry: StoredProposal): boolean {
+    ownerBot: if (entry.proposal.changes.some(change => change.kind === 'edit-task' && change.briefConsent
+      && !this.deps.host.allowBriefPlan?.(change.briefConsent, change.edit))) return true;
+    return proposalExpired(entry.proposal, this.deps.now());
+  }
   changeSets(): StoredChangeSet[] { return this.runs.changeSets.map(clone).reverse(); }
   changeSet(id: string): StoredChangeSet | undefined {
     const stored = this.runs.changeSets.find((entry) => entry.record.id === id);
@@ -434,6 +447,51 @@ export class EngineRuntime {
     });
   }
 
+  /** Local task requests only. The engine reads and fixes the two lines before approval. */
+  submitBot(requests: readonly (TaskLineRef & { path: string; edit: TaskEdit; original?: string })[], briefConsent?: string): Promise<StoredProposal> {
+    ownerBot: {
+      const input = clone(requests);
+      return this.gated(async () => {
+        const { host } = this.deps;
+        const targets = new Map<string, string>();
+        const rows = new Set<string>();
+        const raw = [];
+        const changed = 'This task changed in its note. Open the note to review it.';
+        for (const { path, line, status, label, edit, original: shown } of input) {
+          if (!path.endsWith('.md') || /[\\\r\n]/u.test(path) || path.split('/').some(part => !part || part.startsWith('.'))) throw new Error(changed);
+          const current = await host.read(path);
+          const key = JSON.stringify([path, line]);
+          if (current === null || !host.allowTaskEdit?.(path, current) || rows.has(key)) throw new Error(changed);
+          rows.add(key);
+          const original = current.split('\n')[line]?.replace(/\r$/u, '');
+          const patch = taskPatch(line, original, edit);
+          if (!patch || !original || (shown !== undefined && original !== shown) || editTaskLine(original, { line: 0, status, label }, patch.edit).content !== patch.replacement)
+            throw new Error(changed);
+          targets.set(path, revisionOf(host, current)!);
+          if (patch.edit.kind === 'link') {
+            const linked = await host.read(patch.edit.path);
+            if (linked === null || !host.allowTaskEdit(patch.edit.path, linked)) throw new Error('This note no longer exists.');
+            targets.set(patch.edit.path, revisionOf(host, linked)!);
+          }
+          if (briefConsent !== undefined && !host.allowBriefPlan?.(briefConsent, patch.edit)) throw new Error(changed);
+          raw.push({ ...patch, briefConsent, id: this.deps.id(), target: path, kind: 'edit-task', confidence: 'high', reason: '', sources: [] });
+        }
+        const plan: ContextPlan = { taskId: 'edit-task', taskVersion: 1, sources: [], createFolders: [], allowedChanges: ['edit-task'],
+          targets: [...targets].map(([path, revision]) => ({ path, revision })) };
+        const result = validateChanges(raw, plan, host);
+        if (!result.changes.length || result.dropped.length) throw new Error(changed);
+        this.requireAccess();
+        const stored: StoredProposal = { sources: [], usage: null, proposal: { ...result, id: this.deps.id(), source: 'bot',
+          createdAt: new Date(this.deps.now()).toISOString(), taskId: plan.taskId, taskVersion: 1, revisions: Object.fromEntries(targets) } };
+        this.runs.proposals.push(stored);
+        try { await this.deps.persist(); }
+        catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
+        return clone(stored);
+      });
+    }
+    return Promise.reject(new Error(ACCESS_REQUIRED));
+  }
+
   knowsExternal(key: string): boolean {
     const state = this.runs.external;
     return !!state && (state.archived.includes(key) || state.submissions.some((entry) => entry.key === key));
@@ -446,7 +504,7 @@ export class EngineRuntime {
     return this.exclusive(async () => {
       if (this.knowsExternal(input.key) || input.scope !== this.deps.externalScope?.()) return false;
       const stored: StoredProposal = { proposal: clone(proposal), sources: clone(sources), usage: null, ...(hints ? { hints: clone(hints) } : {}) };
-      if (proposal.source !== 'external' || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
+      if (proposal.source !== 'external' || proposal.changes.some(c => c.kind === 'edit-task') || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
         || this.runs.changeSets.some((entry) => entry.proposalId === proposal.id)) return false;
       const previous = this.runs.external;
       const open = proposalOpen(stored);
@@ -511,6 +569,12 @@ export class EngineRuntime {
       const stored = this.runs.proposals[index];
       if (!stored) throw new Error('This proposal is no longer available.');
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
+      // A stale approval card must not override a selection changed in expanded review.
+      const checked = this.checkedItems(proposalId);
+      if (stored.proposal.taskId === 'edit-task' && checked &&
+        (checked.size !== selected.size || [...selected].some(id => !checked.has(id)))) {
+        throw new Error('This proposal changed elsewhere. Check the items again, then apply.');
+      }
       const refused = this.refusedEdits(proposalId, selected);
       if (refused.length) {
         throw new Error(refused.every((id) => this.editUnsaved(proposalId, id))
@@ -529,7 +593,8 @@ export class EngineRuntime {
       // Sources edited since the context was read make their suggestions outdated: those items pause, the rest go ahead.
       // Source revisions travel in the record: the executor pauses items whose source changed, now and on recovery.
       const edited = (stored.edited ?? []).filter((id) => record.changes.some((change) => change.id === id));
-      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record), ...(edited.length ? { edited } : {}) };
+      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record),
+        ...(stored.proposal.source === 'bot' ? { source: 'bot' } : {}), ...(edited.length ? { edited } : {}) };
       // Step 1: the credential and the trimmed proposal are saved together, before any file is touched,
       // so a recovered change set is never left applicable again. A failed save writes nothing.
       const applied = new Set(record.changes.map((change) => change.id));
@@ -781,7 +846,12 @@ export class EngineRuntime {
     const stale = await this.changedSources(proposal, proposal.changes.flatMap((change) => change.sources));
     for (const change of proposal.changes) {
       if (stale.has(change.target)) continue;
-      const current = revisionOf(this.deps.host, await this.deps.host.read(change.target));
+      const content = await this.deps.host.read(change.target);
+      if (change.kind === 'edit-task') {
+        if (content === null || !patchedContent(this.deps.host, content, change)) stale.add(change.target);
+        continue;
+      }
+      const current = revisionOf(this.deps.host, content);
       const expected = change.dependsOn || change.kind === 'create-note' ? null : proposal.revisions[change.target] ?? null;
       if (current !== expected) stale.add(change.target);
     }

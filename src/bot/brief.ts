@@ -128,11 +128,14 @@ export function briefPage(brief: Brief, host: BotHost, expanded = false) {
   const rows = new Map(live.tasks.map(t => [t.key, t.raw]));
   const priority = (task: Brief['tasks'][number]) => task.overdue ? 0 : task.due === brief.day ? 1
     : task.group === 'urgent' ? 2 : task.group === 'ready' ? 3 : 4;
-  const tasks = brief.tasks.filter(t => t && typeof t.raw === 'string' && rows.get(t.key) === t.raw).sort((a, b) => priority(a) - priority(b));
+  const tasks = brief.tasks.filter(t => t && typeof t.raw === 'string' && rows.get(t.key) === t.raw)
+    .map(task => task.planToday && task.planned === brief.day ? { ...task, planToday: false } : task)
+    .sort((a, b) => priority(a) - priority(b));
   if (!tasks.length) return;
   const shown = expanded ? tasks.length : 5;
   const hidden = tasks.slice(shown);
   return {
+    day: brief.day, consent: brief.consent,
     visible: tasks.slice(0, shown), hidden: hidden.length, hiddenOverdue: hidden.filter(t => t.overdue).length,
     overdue: tasks.filter(t => t.overdue).length, urgent: tasks.filter(t => t.group === 'urgent').length,
     // A proposal only. There is deliberately no commit capability here.

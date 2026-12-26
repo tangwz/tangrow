@@ -1,10 +1,11 @@
-import { TASK_TOKENS } from './task-display';
+import { parseTaskDisplay, TASK_TOKENS } from './task-display';
 import { TASK_LINE, parseTaskDate } from './task-tools';
 
 /** The task view's only writes. Each one changes a single verified line and never inserts or removes lines. */
 export type TaskEdit =
   | { kind: 'status'; done: boolean }
   | { kind: 'date'; marker: TaskDateMarker; date: string | null }
+  | { kind: 'link'; path: string }
   | { kind: 'tag'; tag: string; present: boolean };
 
 export type TaskDateMarker = '⏳' | '📅';
@@ -82,6 +83,15 @@ function editLabelBody(label: string, edit: Exclude<TaskEdit, { kind: 'status' }
     const rank = FIELD_RANK[edit.marker] ?? 0;
     return insert(next, `${edit.marker} ${edit.date}`, (token) => token.rank !== undefined && token.rank > rank);
   }
+  if (edit.kind === 'link') {
+    if (!edit.path.endsWith('.md') || /[\[\]#|^\\:\x00-\x1f]/u.test(edit.path)
+      || edit.path.split('/').some(part => !part || part.startsWith('.'))) throw new Error(CHANGED);
+    const link = `[[${edit.path.slice(0, -3)}]]`;
+    if (label.includes(link)) return label;
+    const at = tokens(label).find(t => t.rank !== undefined)?.start ?? BLOCK_ID.exec(label)?.index ?? label.length;
+    const left = label.slice(0, at);
+    return left.trimEnd() + ' ' + link + left.slice(left.trimEnd().length) + label.slice(at);
+  }
   const name = normalizeTag(edit.tag);
   // Match as the tag index and list classification do: canonically equal spellings are one tag.
   const key = name.normalize('NFC').toLowerCase();
@@ -110,4 +120,17 @@ export function editTaskLine(content: string, ref: TaskLineRef, edit: TaskEdit):
   const spacing = match[3]!.slice(1, match[3]!.length - label.length) || ' ';
   lines[ref.line] = `${match[1]}${status}]${next ? `${spacing}${next}` : ''}${carriage}`;
   return { content: lines.join('\n'), status, label: next };
+}
+
+export function taskDescription(change: { target: string; line: number; replacement: string; edit: TaskEdit },
+  t: (text: 'Unchanged' | 'The plan is after the deadline. This will still be overdue.') => string): string {
+  const { scheduled, due } = parseTaskDisplay(change.replacement);
+  const day = (date: Date | null) => date?.toISOString().slice(0, 10) ?? '—';
+  const { edit } = change;
+  const unchanged = edit.kind === 'date' ? t('Unchanged') : '';
+  return [change.target + ' · ' + (change.line + 1),
+    ['⏳', day(scheduled), edit.kind === 'date' && edit.marker === '📅' ? unchanged : ''].join(' ').trim(),
+    ['📅', day(due), edit.kind === 'date' && edit.marker === '⏳' ? unchanged : ''].join(' ').trim(),
+    scheduled && due && scheduled > due ? t('The plan is after the deadline. This will still be overdue.') : ''
+  ].filter(Boolean).join(' · ');
 }

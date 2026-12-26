@@ -6,7 +6,17 @@ import type { CardRelation } from '../knowledge-index';
 export const CHANGE_KINDS = [
   'create-note', 'append-section', 'add-connection', 'add-task', 'update-managed-block', 'set-property', 'mark-processed'
 ] as const;
-export type ChangeKind = (typeof CHANGE_KINDS)[number];
+// The collaboration schema intentionally enumerates only the public kinds above.
+export type ChangeKind = (typeof CHANGE_KINDS)[number] | 'edit-task';
+export interface EditTaskChange extends ChangeBase {
+  kind: 'edit-task';
+  /** Only brief suggestions expire on day or consent changes. */
+  briefConsent?: string;
+  line: number;
+  original: string;
+  edit: import('../task-edit').TaskEdit;
+  replacement: string;
+}
 
 export type Confidence = 'high' | 'medium' | 'low';
 export type PropertyKey = `tangrow_${string}`;
@@ -50,7 +60,7 @@ export interface SetPropertyChange extends ChangeBase {
 export interface MarkProcessedChange extends ChangeBase { kind: 'mark-processed'; at: string }
 
 export type Change =
-  | CreateNoteChange | AppendSectionChange | AddConnectionChange | AddTaskChange
+  | EditTaskChange | CreateNoteChange | AppendSectionChange | AddConnectionChange | AddTaskChange
   | UpdateManagedBlockChange | SetPropertyChange | MarkProcessedChange;
 
 export interface ContextSource {
@@ -96,8 +106,8 @@ export interface Proposal {
   id: string;
   taskId: string;
   taskVersion: number;
-  /** Present on proposals admitted from the external collaboration inbox. */
-  source?: 'external';
+  /** Origin assigned by the submission entry point. Absent on legacy and manual runs. */
+  source?: 'external' | 'bot';
   createdAt: string;
   changes: Change[];
   /** Revisions of every source and target, fixed at context selection. */
@@ -191,13 +201,15 @@ export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
 export interface EngineHost {
+  allowBriefPlan?(consent: string, edit: EditTaskChange['edit']): boolean;
+  allowTaskEdit?(path: string, content: string): boolean;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;
   /** Same current content, including whether an edit will use the editor and need a read-back revision. */
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
   create(path: string, content: string): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
-  replace(path: string, expected: string, next: string): Promise<boolean>;
+  replace(path: string, expected: string, next: string, taskGuard?: () => boolean): Promise<boolean>;
   /**
    * Update properties through the host's properties API in one atomic step. When `unchanged` is given, the update
    * runs only if it holds for the note's content at that moment (unsaved editor text included); returns false,

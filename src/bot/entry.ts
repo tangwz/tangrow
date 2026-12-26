@@ -4,6 +4,7 @@ import { registerTab } from './view';
 import type { BotHost } from './host';
 import { connections, permitted, preview, review, type Review, type Source } from './setup';
 import { clear, load, save, type Grants } from './store';
+import { planToday, type BriefTaskRow } from './task-approval';
 
 export function createBot(input: BotHost | null) {
   if (!input) return null;
@@ -49,6 +50,16 @@ function controller(host: BotHost) {
       return { connection, folders: [...folders], memory, log };
     },
     authorized,
+    taskAccess: () => questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved),
+    allowsPlan(day: string, consent: string) {
+      return day === host.today() && briefs.approved && saved?.briefConsent === consent && authorized();
+    },
+    async planToday(day: string, rows: readonly BriefTaskRow[]) {
+      const page = briefs.page(true);
+      if (!page || !authorized() || briefs.busy || day !== page.day || !rows.length
+        || JSON.stringify(rows) !== JSON.stringify(page.planToday)) return null;
+      return planToday(host, day, rows, page.consent);
+    },
     async permits(source: Source, selected?: readonly string[]) {
       const grants = saved;
       if (!grants || !authorized()) return false;

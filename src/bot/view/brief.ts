@@ -64,6 +64,19 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
           if (task.planToday) note(card, t('Suggested for today'));
         }
       }
+      if (page.planToday.length && !busy) {
+        const review = button(parent, t('Review plans for today · {count}', { count: page.planToday.length }), async () => {
+          if (disposed || review.disabled) return;
+          review.disabled = true;
+          try {
+            if (briefs.page(true)?.consent === page.consent && await bot.planToday(page.day, page.planToday)) return;
+          } catch { /* Report stale data and storage failures without exposing note contents. */ }
+          if (!disposed) {
+            review.disabled = false;
+            note(parent, t('No change prepared. Check the task, date and access.')).setAttribute('role', 'alert');
+          }
+        });
+      }
       if (page.hidden || expanded) {
         const label = expanded ? t('Collapse') : page.hiddenOverdue
           ? t('Show {count} more tasks · {overdue} overdue', { count: page.hidden, overdue: page.hiddenOverdue })

@@ -32,7 +32,7 @@ export class Briefs extends EventTarget {
   get consentChoice() {
     if (!this.host.automatic) return undefined;
     const grants = load(this.host);
-    return grants && grants !== 'removing' ? grants.automaticBrief === true : true;
+    return grants && grants !== 'removing' ? grants.automaticBrief === true : false;
   }
 
   get busy() { return !!this.request || this.autoDispatched; }
