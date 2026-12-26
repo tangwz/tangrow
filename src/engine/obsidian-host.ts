@@ -111,14 +111,18 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
         || this.factVersion(path) !== version) return;
       return version;
     };
-    ownerBot: this.saveTask = async (path, expected, valid) => {
+    ownerBot: this.saveTask = async (path, expected, valid, options) => {
       const file = this.file(path);
       if (!file || file.path !== path || !valid()) return false;
       const matches = () => valid() && file.path === path && this.file(path) === file && this.views(file).every(view =>
         !(view.editor as Editor & { cm?: { composing?: boolean } }).cm?.composing && view.getViewData() === expected);
       const state = await this.unsaved(file);
-      if (!matches()) return false;
-      if (state.view) await state.view.save();
+      if (!matches() || (options?.verifyOnly && state.view)) return false;
+      if (state.view) {
+        await state.view.save();
+        // Saving can temporarily invalidate the task index used by valid().
+        await options?.settle?.();
+      }
       return await this.app.vault.read(file) === expected && matches();
     };
   }

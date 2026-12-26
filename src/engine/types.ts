@@ -226,8 +226,9 @@ export interface EngineHost {
   allowTaskEdit?(path: string, content: string): boolean;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;
+  /** Flush the expected buffer and check every view and disk. Recovery only verifies. */
+  saveTask?(path: string, expected: string, valid: () => boolean, options?: { verifyOnly?: boolean; settle?: () => Promise<void> }): Promise<boolean>;
   /** Same current content, including whether an edit will use the editor and need a read-back revision. */
-  saveTask?(path: string, expected: string, valid: () => boolean): Promise<boolean>;
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
   create(path: string, content: string, guard?: () => boolean): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */

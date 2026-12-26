@@ -922,3 +922,27 @@ test('a closed memory file opened, edited and closed during replace cannot suppl
   assert.equal(await host.writeFact!(file.path, 'before', 'after', () => true, () => true), undefined);
   assert.equal(file.content, 'after');
 });
+
+test('collection verifies recovery without saving and rechecks the editor after index settlement', async () => {
+  for (const mode of ['ok', 'manual', 'other view', 'revoked']) {
+    const { app, host } = setup();
+    const file = app.vault.seedFile('Notes/Task.md', 'Draft');
+    const view = openEditor(app, file, 'Linked');
+    let allowed = true;
+    const valid = () => allowed;
+    assert.equal(await host.saveTask!(file.path, 'Linked', valid, { verifyOnly: true }), false);
+    assert.equal(file.content, 'Draft');
+    let settled = false;
+    const settle = async () => {
+      settled = true;
+      assert.equal(file.content, 'Linked');
+      if (mode === 'manual') view.editor.setValue('Handwritten');
+      if (mode === 'other view') openEditor(app, file, 'Other');
+      if (mode === 'revoked') allowed = false;
+    };
+    assert.equal(await host.saveTask!(file.path, 'Linked', valid, { settle }), mode === 'ok');
+    assert.equal(settled, true);
+    assert.equal(file.content, 'Linked');
+    assert.equal(view.getViewData(), mode === 'manual' ? 'Handwritten' : 'Linked');
+  }
+});

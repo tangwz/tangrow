@@ -1844,3 +1844,32 @@ test('an interrupted clarification can be answered again manually after reload u
     }
   }
 });
+
+test('collection waits for the exact task on disk and recovery never saves an open buffer', async () => {
+  const { host, delegate, row, engine, files } = await fixture();
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const plan = delegate.collection(draft!);
+  let disk = files.get(task);
+  const saves: boolean[] = [];
+  engine.saveTask = async (file, expected, valid, options) => {
+    assert.ok(valid());
+    assert.equal(files.get(file), expected);
+    if (file !== task) return true;
+    saves.push(!!options?.verifyOnly);
+    return disk === expected;
+  };
+  await assert.rejects(plan.approve());
+  assert.equal(delegate.list[0]?.state, 'returned');
+  assert.ok(delegate.list[0]?.collecting);
+  const restore = async () => {
+    const next = createBot(host)!.delegate;
+    await next.restore();
+    return next.list[0]!;
+  };
+  assert.ok((await restore()).collecting);
+  assert.equal(disk, draft!.patch.after);
+  disk = files.get(task);
+  assert.ok(disk?.includes(plan.output.path.slice(0, -3)));
+  assert.equal((await restore()).state, 'filed');
+  assert.deepEqual(saves, [false, true, true]);
+});

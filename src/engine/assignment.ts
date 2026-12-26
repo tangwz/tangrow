@@ -85,7 +85,7 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     // until the overview is saved and every buffer agrees with disk.
     await settle?.();
     const permitted = () => valid() && !!host.allowTaskEdit?.(path, next);
-    if (host.saveTask && !await host.saveTask(path, next, permitted)) throw new WriteConflict();
+    if (host.saveTask && !await host.saveTask(path, next, permitted, { settle })) throw new WriteConflict();
     return;
   }
   const { patch, kind } = action;
@@ -146,7 +146,10 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     const existing = await host.read(out.path);
     if (!canCreate()) throw new WriteConflict();
     if (action.kind === 'check-collection') {
-      if (existing !== content) throw new WriteConflict();
+      // A restored draft must not turn an unsaved link into a filed result.
+      // Recovery checks both files without saving or replaying either change.
+      if (existing !== content || (host.saveTask && (!await host.saveTask(out.path, content, canCreate, { verifyOnly: true })
+        || !await host.saveTask(path, current, canCreate, { verifyOnly: true }))) || !canCreate()) throw new WriteConflict();
       return;
     }
     if (action.kind === 'check-unfile') {
@@ -165,7 +168,7 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
       // Updating an open task invalidates the index used by the access guard.
       await settle?.();
       const safeToTrash = () => valid() && !!host.allowTaskEdit?.(path, next) && !!host.allowTaskEdit?.(out.path, content);
-      if (host.saveTask && !await host.saveTask(path, next, safeToTrash)) throw new WriteConflict();
+      if (host.saveTask && !await host.saveTask(path, next, safeToTrash, { settle })) throw new WriteConflict();
       if (await host.read(path) !== next || !safeToTrash() || !await host.trash(out.path, content, safeToTrash)) throw new WriteConflict();
       return;
     }
@@ -175,9 +178,15 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     await authorize?.(action, existing === null);
     if (existing === null) await host.create(out.path, content, canCreate);
     await settle?.();
-    if (await host.read(out.path) !== content || !canCreate()) throw new WriteConflict();
+    if (await host.read(out.path) !== content || !canCreate()
+      || (host.saveTask && !await host.saveTask(out.path, content, canCreate, { verifyOnly: true }))) throw new WriteConflict();
   }
   rows[line] = replacement + (row.endsWith('\r') ? '\r' : '');
   const next = rows.join('\n');
   if (!allowed() || (next !== current && !await host.replace(path, current, next, allowed))) throw new WriteConflict();
+  if (action.kind === 'collect' && host.saveTask) {
+    await settle?.();
+    const permitted = () => valid() && !!host.allowTaskEdit?.(path, next);
+    if (!await host.saveTask(path, next, permitted, { verifyOnly: next === current, settle }) || !permitted()) throw new WriteConflict();
+  }
 }

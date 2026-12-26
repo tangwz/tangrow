@@ -961,3 +961,38 @@ test('escaped punctuation in a Markdown example keeps later public memory and lo
     assert.deepEqual(logFacts(source), ['Public event']);
   }
 });
+
+test('journal flush retains the delivery until a new, appended or duplicate event is saved', async () => {
+  for (const existing of [false, true]) {
+    const f = await fixture();
+    const file = log(day);
+    if (existing) await f.bot.memory.logs.record('deadline');
+    const disk = f.files.get(file);
+    let saves = 0;
+    f.engine.saveTask = async (target, expected, valid) => {
+      assert.equal(target, file);
+      assert.equal(f.files.get(file), expected);
+      assert.ok(valid());
+      saves++;
+      return false;
+    };
+    await f.bot.memory.logs.record('brief');
+    assert.ok(saves > 0);
+    const written = f.files.get(file)!;
+    await f.bot.memory.logs.flush();
+    assert.ok(saves >= 2);
+    assert.equal(f.files.get(file), written);
+    if (disk === undefined) f.files.delete(file);
+    else f.files.set(file, disk + '\nPersonal\n');
+    let durable: string | undefined;
+    f.engine.saveTask = async (_, value, valid) => { durable = value; return valid(); };
+    const bot = f.restart();
+    await bot.memory.logs.flush();
+    assert.equal(durable, f.files.get(file));
+    assert.equal(durable!.split('Prepared a brief').length, 2);
+    if (existing) assert.match(durable!, /Personal/);
+    durable = undefined;
+    await bot.memory.logs.flush();
+    assert.equal(durable, undefined);
+  }
+});

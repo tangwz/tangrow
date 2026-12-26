@@ -51,12 +51,19 @@ export async function writeJournal(host: EngineHost, input: JournalEvent) {
   const current = await host.read(path);
   const allowed = () => !!host.allowMemory?.(path, current, grant, true);
   if (!allowed()) throw new WriteConflict();
+  // Delivery also covers retries where only a dirty editor contains the event.
+  // Do not release the durable queue entry until every view agrees with disk.
+  const persist = async (expected: string) => {
+    const permitted = () => !!host.allowMemory?.(path, expected, grant, true);
+    if ((host.saveTask && !await host.saveTask(path, expected, permitted)) || !permitted()) throw new WriteConflict();
+  };
   if (current === null) {
     const heading = en ? 'What happened today' : '今天发生的事';
     const recorded = en ? 'Recorded' : '记下的';
-    await host.create(path, '---\ntangrow_bot_log: ' + day + '\n---\n## ' + heading + '\n'
-      + (recordedEvent ? '' : fact + '\n') + '\n## ' + recorded + '\n' + (recordedEvent ? fact + '\n' : ''), allowed);
-    return;
+    const created = '---\ntangrow_bot_log: ' + day + '\n---\n## ' + heading + '\n'
+      + (recordedEvent ? '' : fact + '\n') + '\n## ' + recorded + '\n' + (recordedEvent ? fact + '\n' : '');
+    await host.create(path, created, allowed);
+    return persist(created);
   }
   const { fields, body } = host.split(current);
   if (String(fields?.tangrow_bot_log) !== day || !current.endsWith(body) || /<!--|%%|^\s*(?:~~~|```)|^ {0,3}(?:=+|-+)[ \t]*\r?$/mu.test(body)) throw new WriteConflict();
@@ -67,11 +74,13 @@ export async function writeJournal(host: EngineHost, input: JournalEvent) {
   let end = headings[0]! + 1;
   while (end < rows.length && !/^ {0,3}#+(?:\s|$)/u.test(rows[end]!)) end++;
   // The short visible receipt disambiguates separate events in one millisecond.
-  if (rows.slice(headings[0]! + 1, end).some(row => row.startsWith('- ' + time + ' ') && row.trimEnd().endsWith(' · ' + input.id))) return;
+  if (rows.slice(headings[0]! + 1, end).some(row => row.startsWith('- ' + time + ' ') && row.trimEnd().endsWith(' · ' + input.id))) return persist(current);
   while (end > headings[0]! + 1 && !rows[end - 1]!.trim()) end--;
   const eol = current.includes('\r\n') ? '\r\n' : '\n';
   rows.splice(end, 0, (rows[end - 1]!.endsWith('\n') ? '' : eol) + fact + eol);
-  if (!await host.replace(path, current, current.slice(0, current.length - body.length) + rows.join(''), allowed)) throw new WriteConflict();
+  const next = current.slice(0, current.length - body.length) + rows.join('');
+  if (!await host.replace(path, current, next, allowed)) throw new WriteConflict();
+  await persist(next);
 }
 
 export interface JournalDelivery {
