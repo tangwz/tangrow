@@ -81,6 +81,14 @@ test('only a user opening setup reads the current task index and cancellation ha
   assert.deepEqual([...files], before);
 });
 
+test('setup previews the same visible log sections as lookup', async () => {
+  const { bot, files } = fixture();
+  files.set('Helper/Bot 日志/2026-12-25.md', ['## Private notes', '', '<!--', '## What happened today', '-->', '',
+    'Confidential details', '## 今天发生的事', '%% 私有 %%', '<pre>私有</pre>', '<span>私有</span>', '示例 `<!--`', '~~~', '%%', '~~~',
+    '- [ ] 公开任务', '## Private %% note %%', 'Confidential details', '<div>', '## 今天发生的事', 'Confidential details'].join('\n'));
+  assert.deepEqual((await bot.review()).log, ['示例 `<!--`', '- [ ] 公开任务']);
+});
+
 test('missing or unsupported connections, stale recipients and widened folders cannot be confirmed', async () => {
   const { bot, connections, local } = fixture();
   const saved = connections.pop()!;

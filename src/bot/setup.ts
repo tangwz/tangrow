@@ -56,39 +56,33 @@ export function distinctFolders(folders: string[]): string[] {
   return [...new Set(folders)].filter(path => !folders.some(parent => path.startsWith(parent + '/')));
 }
 
-// Only visible headings may open an authorized section. Preserve the original
-// row numbers even when comments contain headings or apparent code fences.
+// A nested or hidden heading may end the current grant but cannot open one.
+// The scanner has already distinguished comments from literal code. Ignore
+// complete comment rows without discarding the following visible contents.
 function* sectionRows(parsed: ReturnType<typeof markdownBlocks>) {
-  let closing: '-->' | '%%' | undefined;
-  let hasBacktick = false;
+  let uncertainSpan = false;
   for (const [row, line] of parsed.lines.entries()) {
-    if (!line.continues) hasBacktick = false;
-    hasBacktick ||= line.text.includes('`');
-    if (!closing && line.kind === 'code') continue;
-    let hidden = !!closing;
-    for (const [token] of line.text.matchAll(/<!--|-->|%%/gu)) {
-      // A literal delimiter in code or an escape can invert every subsequent
-      // %% boundary. Stop projecting this file if either reading is possible.
-      if (hasBacktick || line.text.includes('\\')) return;
-      hidden = true;
-      if (closing) {
-        if (token === closing) closing = undefined;
-      } else if (token !== '-->') closing = token === '<!--' ? '-->' : '%%';
+    const { text, kind, container, hidden } = line;
+    // An escaped delimiter or a possible multiline code span can reverse
+    // subsequent comment boundaries. Never infer a grant past that point.
+    uncertainSpan = !!line.uncertainSpan || (line.continues && uncertainSpan);
+    if (hidden && (uncertainSpan || /\\(?:%%|<!--|-->)/u.test(text))) return;
+    if (kind === 'heading' || kind === 'setext') {
+      const heading = kind === 'heading' && !container && !hidden
+        ? /^ {0,3}##[ \t]+(.*)$/u.exec(text)?.[1]?.trim() ?? '' : '';
+      yield { row, text, kind, heading };
+    } else if (!hidden && kind !== 'blank' && kind !== 'code' && kind !== 'rule') {
+      yield { row, text, kind, heading: undefined };
     }
-    yield { row, line, hidden };
   }
 }
 
 export function memoryPreview(body: string, relevant: Set<string>, allHeadings = true) {
   let include = false;
   const lines: string[] = [];
-  for (const { line: { text, kind }, hidden } of sectionRows(markdownBlocks(body))) {
-    if (hidden) { include = false; continue; }
-    if (kind === 'code' || kind === 'definition' || kind === 'rule') continue;
-    if (kind === 'setext') { include = false; continue; }
-    const heading = /^ {0,3}#{1,6}(?:[ \t]+(.*)|$)/.exec(text);
-    if (heading) {
-      const title = heading[1]?.trim() ?? '';
+  for (const { text, kind, heading: title } of sectionRows(markdownBlocks(body, true))) {
+    if (kind === 'definition') continue;
+    if (title !== undefined) {
       const project = /^(?:项目|Project)\s*·\s*(.+)$/.exec(title)?.[1];
       include = project ? relevant.has(project) : ['你定的', '关于你', 'Your rules', 'About you'].includes(title);
       if (include || (allHeadings && project)) lines.push(title);
@@ -98,15 +92,11 @@ export function memoryPreview(body: string, relevant: Set<string>, allHeadings =
 }
 
 export function logFactLines(source: string | ReturnType<typeof markdownBlocks>, includeMemory = false) {
-  const parsed = typeof source === 'string' ? markdownBlocks(source) : source;
+  const parsed = typeof source === 'string' ? markdownBlocks(source, true) : source;
   let include = false;
   const lines: { row: number; text: string }[] = [];
-  for (const { row, line: { text, kind, container }, hidden } of sectionRows(parsed)) {
-    if (hidden) { include = false; continue; }
-    if (kind === 'blank' || kind === 'code' || kind === 'rule') continue;
-    if (kind === 'setext') { include = false; continue; }
-    if (kind === 'heading') {
-      const title = container ? '' : text.trim().replace(/^##[ \t]+/u, '');
+  for (const { row, text, heading: title } of sectionRows(parsed)) {
+    if (title !== undefined) {
       include = /^(今天发生的事|What happened today|Today's events)$/i.test(title)
         || includeMemory && /^(记下的|Recorded)$/i.test(title);
       if (include && includeMemory) lines.push({ row, text });

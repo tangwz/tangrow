@@ -928,3 +928,26 @@ test('literal percent delimiters before a hidden heading cannot expose a private
     assert.deepEqual(logFacts(source), []);
   }
 });
+
+test('memory and log grants follow the same visible heading boundaries through comments, blocks and lists', () => {
+  for (const [name, read] of [
+    ['Your rules', (s: string) => memoryPreview(s, new Set(), false).filter(x => x !== 'Your rules')],
+    ['What happened today', logFacts]
+  ] as const) {
+    const grant = '## ' + name;
+    const project = (...lines: string[]) => read(lines.join('\r\n'));
+    for (const [open, end] of [['<!--', '-->'], ['%%', '%%'], ['<pre>', '</pre>'], ['<div>', '</div>']] as const) {
+      for (const fence of ['~~~', '```']) {
+        assert.deepEqual(project(grant, 'before', open, fence, end, '## Private', 'secret', grant, 'after'), ['before', 'after']);
+        assert.deepEqual(project('## Private', open, fence, grant, end, 'secret', grant, 'after'), ['after']);
+        assert.deepEqual(project(grant, fence, open, fence, 'after'), ['after']);
+      }
+      assert.deepEqual(project(grant, open + ' hidden ' + end, 'after'), ['after']);
+    }
+    for (const spaces of ['  ', '    ']) {
+      assert.deepEqual(project(grant, '- item', '', spaces + '## Private', 'secret', grant, 'after'), ['- item', 'after']);
+      assert.deepEqual(project('## Private', '- item', '', spaces + grant, 'secret', grant, 'after'), ['after']);
+    }
+    assert.deepEqual(project(grant, 'Example `%%`', 'after'), ['Example `%%`', 'after']);
+  }
+});

@@ -1,4 +1,4 @@
-import { destinationAt } from '../markdown-links';
+import { codeSpanEnd, destinationAt } from '../markdown-links';
 import { indexedTaskLabel } from '../task-tools';
 
 type Container = { kind: 'quote' } | { kind: 'list'; indent: number };
@@ -11,6 +11,8 @@ interface Line {
   end: number;
   continues: boolean;
   quoted: boolean;
+  hidden?: boolean;
+  uncertainSpan?: boolean;
   kind: 'blank' | 'code' | 'heading' | 'setext' | 'rule' | 'item' | 'text' | 'definition';
 }
 
@@ -88,7 +90,7 @@ function definitionAt(body: string, lines: Line[], row: number, inspect: (next: 
   }
   const continues = (next: Line) => {
     inspect(next);
-    return paragraphIn(next, line.container) && !underline.test(next.block);
+    return !next.hidden && paragraphIn(next, line.container) && !underline.test(next.block);
   };
   let sameBlock = true;
   while (row + 1 < lines.length && lines[row]!.end < range.after) {
@@ -104,8 +106,51 @@ function definitionAt(body: string, lines: Line[], row: number, inspect: (next: 
 
 type Fence = { marker: string; container?: Container };
 
-function scanLine(line: Line, containers: Container[], paragraph: boolean, fence?: Fence) {
+const htmlBlocks = new Set(('address article aside blockquote body caption center colgroup dd details dialog dir div dl dt ' +
+  'fieldset figcaption figure footer form frameset h1 h2 h3 h4 h5 h6 head header html iframe legend li main menu nav ' +
+  'noframes ol optgroup option p pre script search section style summary table tbody td textarea tfoot th thead title tr ul').split(' '));
+const voidTags = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
+
+function hiddenSectionLine(line: Line, stack: string[]) {
   const { text } = line;
+  let hidden = stack.length > 0;
+  const tokens = /<!--|-->|%%|<!\[CDATA\[|\]\]>|<\?|\?>|<\/[a-z][\w-]*[ \t]*>|<([a-z][\w-]*)(?=[\s/>]|$)|`+/giu;
+  for (let match; (match = tokens.exec(text)); ) {
+    const token = match[0].toLowerCase().replace(/[ \t]+>$/u, '>');
+    const end = stack.at(-1);
+    if (end && token === end) {
+      stack.pop();
+      continue;
+    }
+    if (end && (!end.startsWith('</') || ['</pre>', '</script>', '</style>', '</textarea>'].includes(end))) continue;
+    if (!end && token[0] === '`') {
+      const after = codeSpanEnd(text, match.index);
+      if (after === tokens.lastIndex || text[match.index - 1] === '\\') line.uncertainSpan = true;
+      tokens.lastIndex = after;
+      continue;
+    }
+    if (token === '<!--') stack.push('-->');
+    else if (token === '%%') stack.push('%%');
+    else if (token === '<![cdata[') stack.push(']]>');
+    else if (token === '<?') stack.push('?>');
+    else if (match[1]) {
+      const tag = token.slice(1);
+      if (voidTags.has(tag)) continue;
+      if (!htmlBlocks.has(tag) && !/^\s*<[\w-]+(?:[ \t][^<>]*)?>/u.test(text)) continue;
+      stack.push('</' + tag + '>');
+    } else continue;
+    hidden = true;
+  }
+  return hidden;
+}
+
+function scanLine(line: Line, containers: Container[], paragraph: boolean, fence?: Fence, markup?: string[]) {
+  const { text } = line;
+  if (markup?.length) {
+    line.hidden = hiddenSectionLine(line, markup);
+    line.kind = 'code';
+    return { quoteEnd: 0, fence };
+  }
   let block = text;
   let quoteEnd = 0;
   let depth = 0;
@@ -160,12 +205,13 @@ function scanLine(line: Line, containers: Container[], paragraph: boolean, fence
   else if (atx.test(block)) kind = 'heading';
   else if (rule.test(block)) kind = 'rule';
   else if (isItem) kind = 'item';
+  line.hidden = !!markup && kind !== 'code' && hiddenSectionLine(line, markup);
   if (!paragraph || kind !== 'text') containers.length = depth;
   Object.assign(line, { block, kind, continues: paragraph, container });
   return { quoteEnd, fence };
 }
 
-export function markdownBlocks(body: string) {
+export function markdownBlocks(body: string, sections = false) {
   const aligned = body.split('\n');
   let offset = 0;
   const lines = aligned.map((raw): Line => {
@@ -177,13 +223,14 @@ export function markdownBlocks(body: string) {
   const definitions: Definition[] = [];
   const blocks: { start: number; end: number }[] = [];
   const containers: Container[] = [];
+  const markup: string[] | undefined = sections ? [] : undefined;
   const quoted = body.replace(/^[ \t>]*>/gmu, prefix => ' '.repeat(prefix.length));
   let fence: Fence | undefined;
   let paragraphStart = 0;
   for (let row = 0; row < lines.length; row++) {
     const line = lines[row]!;
     const before = lines[row - 1];
-    const scanned = scanLine(line, containers, paragraphLine(before), fence);
+    const scanned = scanLine(line, containers, paragraphLine(before), fence, markup);
     fence = scanned.fence;
     const { quoteEnd } = scanned;
     line.quoted = quoteEnd > 0 || (line.continues && line.kind === 'text' && before?.quoted === true);
@@ -204,10 +251,10 @@ export function markdownBlocks(body: string) {
     } else if (line.kind === 'text' && /^ {0,3}-[ \t]*$/u.test(block)) line.kind = 'blank';
 
     const definition = definitionAt(quoted, lines, row, next => {
-      scanLine(next, containers.slice(), true);
+      scanLine(next, containers.slice(), true, undefined, markup?.slice());
     });
     if (definition) {
-      definition.valid &&= line.kind === 'item' || (line.kind === 'text' && !paragraph);
+      definition.valid &&= !line.hidden && (line.kind === 'item' || (line.kind === 'text' && !paragraph));
       definitions.push(definition);
       if (definition.valid) {
         for (let index = row; index <= definition.row; index++) {

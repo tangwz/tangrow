@@ -34,8 +34,30 @@ for area in ['memory', 'log']:
                 script = script.replace(r'## 个人\nPRIVATE_TOKEN', r'## 个人\nHIDDEN')
             assert script.count('PRIVATE_TOKEN') == 2  # source and original negative assertion
             Path(f'case-{area}-{kind}-{case}.mjs').write_text(script)
+
+    # Additional paired fixtures. Replace the entire source so that the positive
+    # control verifies that public material survives alongside the private sentinel.
+    public = '- RULE_42' if area == 'memory' else '- 合成草稿'
+    source = r'\n'.join([title, public, old])
+    assert base.count(source) == 1
+    cases = {
+        'list-private': [title, public, '- item', '', '    ## 个人', 'PRIVATE_TOKEN'],
+        'list-grant': ['## 个人', '- item', '', '  ' + title, 'PRIVATE_TOKEN', title, public],
+        'quote-grant': ['## 个人', '> ' + title, 'PRIVATE_TOKEN', title, public],
+    }
+    for kind, start, end in [('html', '<!--', '-->'), ('obs', '%%', '%%')]:
+        cases[kind + '-fence-in-comment'] = [title, public, start, '~~~', end, '## 个人', 'PRIVATE_TOKEN']
+        cases[kind + '-comment-in-fence'] = [title, '~~~', start, '~~~', public, '## 个人', 'PRIVATE_TOKEN']
+        cases[kind + '-single'] = [title, start + ' PRIVATE_TOKEN ' + end, public]
+    for case, lines in cases.items():
+        script = base.replace(source, r'\n'.join(lines))
+        if area == 'memory':
+            script = script.replace(r'- 合成草稿\n## 个人\nPRIVATE_TOKEN', r'- 合成草稿\n## 个人\nHIDDEN')
+        assert script.count('PRIVATE_TOKEN') == 2
+        Path(f'case-{area}-{case}.mjs').write_text(script)
+
 PY
-printf '%s\n' case-*.mjs | xargs -P 2 -n 1 bash -c '
+printf '%s\n' case-*.mjs | xargs -P 3 -n 1 bash -c '
   if timeout 180 node "$1" >"$1.log" 2>&1; then echo "$1 PASS"; else echo "$1 FAIL"; fi
 ' _ | tee result
-test "$(grep -c ' PASS$' result)" = 12
+test "$(grep -c ' PASS$' result)" = 30
