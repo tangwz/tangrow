@@ -6,6 +6,7 @@ export function setupCheckout(panel, shownPrice) {
   const emailForm = get("email");
   const codeForm = get("code");
   const payment = get("payment");
+  const resume = get("resume");
   const account = get("account").querySelector("span");
   const purchase = get("purchase");
   const lookup = get("lookup");
@@ -14,6 +15,7 @@ export function setupCheckout(panel, shownPrice) {
   const returnedFromAlipay = entry === "return";
   const openedByPlugin = entry === "buy";
   let active;
+  let resumedOrder;
   let offerKnown = false;
   let challenge;
   let busy = false;
@@ -21,11 +23,24 @@ export function setupCheckout(panel, shownPrice) {
   let expiry;
   let remaining;
 
-  function clearPayment() {
-    clearTimeout(expiry);
+  function hideLink() {
     payment.hidden = true;
     payment.querySelector("img").removeAttribute("src");
     payment.querySelector("a").removeAttribute("href");
+  }
+
+  function offerResume() {
+    hideLink();
+    resume.hidden = false;
+    show("unpaid");
+  }
+
+  function clearPayment(nextPendingId) {
+    clearTimeout(expiry);
+    hideLink();
+    if (resumedOrder !== nextPendingId) resumedOrder = undefined;
+    resume.hidden = true;
+    resume.onclick = null;
     get("buy").hidden = true;
   }
 
@@ -62,10 +77,7 @@ export function setupCheckout(panel, shownPrice) {
     if (purchase.hidden && active === purchase) {
       select(lookup);
       if (!emailForm.hidden) show("lookup");
-      if (!payment.hidden) {
-        clearPayment();
-        show("unpaid");
-      }
+      if (!payment.hidden) offerResume();
     }
   }
 
@@ -76,8 +88,32 @@ export function setupCheckout(panel, shownPrice) {
     }, 6000);
   }
 
+  function displayPending({ id, price, link }) {
+    get("order").textContent += " · ¥" + price;
+    const { qr, url, expiresIn } = link ?? {};
+    if (!id || !qr || !url || !(expiresIn > 0)) {
+      resumedOrder = undefined;
+      return show("expired");
+    }
+    resume.onclick = () => {
+      resumedOrder = id;
+      run("status");
+    };
+    if (active === purchase || resumedOrder === id) {
+      payment.querySelector("img").src = qr;
+      payment.querySelector("a").href = url;
+      payment.hidden = false;
+    } else {
+      offerResume();
+    }
+    expiry = setTimeout(() => {
+      clearPayment();
+      show("expired");
+    }, expiresIn);
+  }
+
   function display(view) {
-    clearPayment();
+    clearPayment(view.state === "pending" ? view.id : undefined);
     if (view.state === "login") return reset();
     emailForm.hidden = codeForm.hidden = true;
     account.textContent = view.email;
@@ -92,21 +128,7 @@ export function setupCheckout(panel, shownPrice) {
       get("quote").textContent = shownPrice;
       get("buy").hidden = false;
     }
-    if (view.state === "pending") {
-      get("order").textContent += " · ¥" + view.price;
-      const { qr, url, expiresIn } = view.link;
-      if (active === purchase) {
-        payment.querySelector("img").src = qr;
-        payment.querySelector("a").href = url;
-        payment.hidden = false;
-      } else {
-        show("unpaid");
-      }
-      expiry = setTimeout(() => {
-        clearPayment();
-        show("expired");
-      }, expiresIn);
-    }
+    if (view.state === "pending") displayPending(view);
     if (["pending", "confirming", "ready", "assigned"].includes(view.state)) poll();
   }
 

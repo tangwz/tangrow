@@ -276,3 +276,62 @@ test('a late matching preview restores the purchase toggle for an existing order
   await view.open();
   assert.equal(view.part('panel').hidden, true);
 });
+
+test('paused sales allow resuming the verified pending order without making a purchase', async context => {
+  const view = fakePage(context, Date.now(), '', null);
+  view.replies.push(pending, pending, pending, { state: 'ready', id: pending.id, email: pending.email });
+  await view.open('lookup');
+  assert.equal(view.part('purchase').hidden, true);
+  assert.equal(view.part('buy').hidden, true);
+  assert.equal(view.part('resume').hidden, false);
+  assert.equal(view.payment.hidden, true);
+  assert.equal(view.payment.querySelector('a').href, undefined);
+  await view.open('resume');
+  assert.equal(view.part('resume').hidden, true);
+  assert.equal(view.payment.querySelector('a').href, link.url);
+  assert.equal(view.payment.querySelector('img').src, link.qr);
+  await view.wait(6000);
+  assert.equal(view.payment.hidden, false);
+  await view.wait(6000);
+  assert.equal(view.message(), 'ready');
+  assert.equal(view.part('resume').hidden, true);
+  assert.equal(view.payment.hidden, true);
+  assert.deepEqual(view.requests, ['/nowpay/product', ...Array(4).fill('/nowpay/status')]);
+});
+
+test('resuming rechecks the original order and does not expose a replacement or expired link', async context => {
+  const view = fakePage(context, Date.now(), '?nowpay=return', null);
+  const replacement = { ...pending, id: 'other', link: { ...link, expiresIn: 2000 } };
+  view.replies.push(pending, replacement, { ...pending, link: { ...link, expiresIn: 0 } }, { state: 'ready', id: pending.id, email: pending.email });
+  await view.settle();
+  await view.open('resume');
+  assert.equal(view.message(), 'unpaid');
+  assert.equal(view.payment.hidden, true);
+  assert.equal(view.part('resume').hidden, false);
+  await view.wait(2000);
+  assert.equal(view.part('resume').hidden, true);
+  await view.open('check');
+  assert.equal(view.message(), 'expired');
+  assert.equal(view.part('resume').hidden, true);
+  assert.equal(view.payment.hidden, true);
+  await view.wait(6000);
+  assert.equal(view.message(), 'ready');
+  assert.ok(!view.requests.includes('/nowpay/buy'));
+});
+
+test('a late pause retains the old order and its original expiration in lookup', async context => {
+  const offer = Promise.withResolvers<null>();
+  const view = fakePage(context, Date.now(), '?nowpay=buy', offer.promise);
+  view.replies.push({ ...pending, link: { ...link, expiresIn: 2000 } });
+  await view.settle();
+  assert.equal(view.payment.hidden, false);
+  await view.wait(1000);
+  offer.resolve(null);
+  await view.settle();
+  assert.equal(view.part('lookup').attributes['aria-expanded'], 'true');
+  assert.equal(view.payment.hidden, true);
+  assert.equal(view.part('resume').hidden, false);
+  await view.wait(1000);
+  assert.equal(view.part('resume').hidden, true);
+  assert.equal(view.message(), 'expired');
+});
