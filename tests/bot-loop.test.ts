@@ -1043,6 +1043,64 @@ test('a real ordered list may start after a blank or interrupt a paragraph at on
   assert.deepEqual((await access.require(log)).rows, [1, 2, 4, 6, 8]);
 });
 
+test('hidden continuations preserve private Setext boundaries in logs', async () => {
+  for (const includeMemory of [false, true]) for (const heading of [
+    'Private notes <!--\ninternal -->\n---', '私人记录 %%\n说明 %%\n===', '- Private <span hidden>\n  note</span>\n  ===',
+    '> Private notes %%\n> internal %%\n> ---'
+  ]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+    const body = ['## What happened today', '- Before', '', heading, 'Confidential details', '[[Work/Details]]',
+      '## 今天发生的事', '- [ ] Visible action'].join('\r\n');
+    f.files.set(log, body);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Confidential details' }));
+    assert.equal(result.dropped, 1);
+    assert.ok(f.history.every(text => text.includes('Before') && text.includes('Visible action')));
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential|Private|私人记录|Work\/Details/);
+    assert.deepEqual(result.steps[1]!.sent[0]!.lines, [body.split('\n').length]);
+  }
+});
+
+test('log links must be safe in the original paragraph and across gaps in the projected rows', async () => {
+  for (const includeMemory of [false, true]) for (const omitted of ['%% annotation\n%%', '<!--\n\n## Hidden\n-->', '<div>\n~~~\n</div>']) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: includeMemory });
+    f.files.set('Private/Client.md', 'excluded');
+    const body = ['## What happened today', 'Read [HiddenAlias', omitted, 'plan](../../Private/Client.md)', '',
+      'See [HiddenNeighbor', omitted, 'plan](../../Work/Agenda.md)', '', 'Keep [public](../../Work/Details.md)',
+      '- [ ] Visible action'].join('\n');
+    f.files.set(log, body);
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+    assert.deepEqual([...source.links], ['Work/Details.md']);
+    assert.equal(f.reads.includes(agenda), false);
+    const note = includeMemory ? 'N2' : 'N1';
+    const result = await f.run(look({ tool: 'tasks', query: 'Visible action' }), look(read(note), search('', note)),
+      finish({ note, quote: 'Visible action' }, { note, quote: 'HiddenAlias' }));
+    assert.equal(result.dropped, 1);
+    assert.deepEqual(result.blocks[0]?.evidence, [{ path: log, quote: 'Visible action', line: body.split('\n').length }]);
+    assert.match(f.sent.at(-1)!, /Keep \[public\].*Details/s);
+    assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /HiddenAlias|HiddenNeighbor|Client\.md|Agenda\.md/);
+  }
+});
+
+test('HTML in prose, containers, tasks and standalone void elements cannot become log facts', async () => {
+  for (const includeMemory of [false, true]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+    const body = ['## What happened today', '<input type="hidden" value="Confidential details">', '> <span hidden>Confidential details</span>',
+      '- [ ] Prepare <span hidden>Confidential details</span>', 'Normal <span hidden>Confidential details</span>',
+      '正文 <custom-tag value="Confidential details" />', '<widget', ' value="Confidential > details" />',
+      '> <input', '> type="hidden"', '> value="Confidential details">', 'Keep ordinary prose', '- [ ] First action', '## Private notes',
+      'Confidential details', '## 今天发生的事', '- [ ] Last action'].join('\n');
+    f.files.set(log, body);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Confidential details' }));
+    assert.equal(result.dropped, 1);
+    assert.ok(f.history.every(text => text.includes('Keep ordinary prose')));
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential|Prepare|<input|<span|custom-tag/);
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [13, 17]);
+  }
+});
+
 test('only visible standard log headings can grant access through comments and raw HTML', async () => {
   for (const includeMemory of [false, true]) {
     for (const [open, close] of [['<!--', '-->'], ['%%', '%%'], ['<pre>', '</pre>'], ['<DIV class="note">', '</div>'],

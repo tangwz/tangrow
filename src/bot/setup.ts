@@ -3,6 +3,7 @@ import { parseTaskDisplay } from '../task-display';
 import { isLater } from '../task-lists';
 import { dayKey } from '../model';
 import type { BotHost, BotIndex } from './host';
+import { VaultLinks } from './links';
 import { markdownBlocks } from './markdown';
 import { validFolder, type Grants } from './store';
 
@@ -70,8 +71,8 @@ export function memoryPreview(body: string, relevant: Set<string>) {
   return lines;
 }
 
-export function logFactLines(source: string | ReturnType<typeof markdownBlocks>, includeMemory = false) {
-  const parsed = typeof source === 'string' ? markdownBlocks(source, true) : source;
+export function logFactLines(body: string, includeMemory = false) {
+  const parsed = markdownBlocks(body, true);
   let include = false;
   const lines: { row: number; text: string }[] = [];
   for (const [row, { text, kind, container, hidden }] of parsed.lines.entries()) {
@@ -89,10 +90,6 @@ export function logFactLines(source: string | ReturnType<typeof markdownBlocks>,
     lines.push({ row, text });
   }
   return lines;
-}
-
-export function logFacts(body: string, limit = 60) {
-  return logFactLines(body).slice(-limit).map(line => line.text);
 }
 
 function specialPaths(index: BotIndex, today: string) {
@@ -114,12 +111,21 @@ async function readAllowed(host: BotHost, rules: ContextExclusions, path?: strin
   return note && !exclusionReason(path, note.fields, rules) ? note.body : null;
 }
 
-async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>) {
+async function logPreview(index: BotIndex, notes: ReadonlyMap<string, number>, path: string, body: string) {
+  const facts = logFactLines(body);
+  if (!body.includes('[')) return facts.slice(-60).map(line => line.text);
+  const links = new VaultLinks(index.notes);
+  const preview = await links.filter(path, body, async target => notes.has(target), facts.map(line => line.row));
+  return preview.body ? preview.body.split('\n').slice(-60) : [];
+}
+
+async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>, notes: ReadonlyMap<string, number>) {
   const { rules, memoryPath, logPath, logDate } = specialPaths(index, today);
   const [content, log] = await Promise.all([readAllowed(host, rules, memoryPath), readAllowed(host, rules, logPath)]);
   return {
     memory: memoryPreview(content ?? '', relevant), memoryPath: content === null ? undefined : memoryPath,
-    log: logFacts(log ?? ''), logPath: log === null ? undefined : logPath, logDate: log === null ? undefined : logDate
+    log: log && logPath ? await logPreview(index, notes, logPath, log) : [],
+    logPath: log === null ? undefined : logPath, logDate: log === null ? undefined : logDate
   };
 }
 
@@ -144,7 +150,7 @@ export async function review(host: BotHost) {
     if (open.some(task => current.has(taskKey(task)))) relevant.add(project.name);
     return [{ name: project.name, open: open.length, modified: modified ? dayKey(modified) : null }];
   });
-  const special = await specialSources(host, index, today, relevant);
+  const special = await specialSources(host, index, today, relevant, notes);
   return { today, loading, tasks, projects, folders: folderOptions(notes), connections: connections(host), ...special };
 }
 

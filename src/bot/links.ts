@@ -121,15 +121,32 @@ export class VaultLinks {
     }
   }
 
-  async filter(path: string, body: string, allowed: (target: string) => Promise<boolean>, rows?: readonly number[],
-    parsed?: ReturnType<typeof markdownBlocks>) {
-    const links = new Set<string>();
-    const included = rows && new Uint8Array(body.length);
-    if (included && rows) {
-      parsed ??= markdownBlocks(body);
-      for (const row of rows) included.fill(1, parsed.lines[row]!.start, parsed.lines[row + 1]?.start ?? body.length);
+  async filter(path: string, body: string, allowed: (target: string) => Promise<boolean>, rows?: readonly number[]) {
+    if (!rows) return this.mask(path, body, allowed);
+    if (!body.includes('[')) {
+      const lines = body.split(/\r?\n/u);
+      return { body: rows.map(row => lines[row]).join('\n'), links: new Set<string>() };
     }
-    const visible = (start: number, end: number) => !included || !included.subarray(start, end).includes(0);
+    const parsed = markdownBlocks(body);
+    const included = new Uint8Array(body.length);
+    for (const row of rows) included.fill(1, parsed.lines[row]!.start, parsed.lines[row + 1]?.start ?? body.length);
+    const original = await this.mask(path, body, allowed, (start, end) => !included.subarray(start, end).includes(0), parsed);
+    const lines = original.body.split(/\r?\n/u);
+    const selected = rows.map(row => lines[row]!);
+    const projected = selected.join('\n');
+    const gaps = new Uint8Array(projected.length);
+    let offset = 0;
+    for (let i = 1; i < rows.length; i++) {
+      offset += selected[i - 1]!.length;
+      if (rows[i] !== rows[i - 1]! + 1) gaps[offset] = 1;
+      offset++;
+    }
+    return this.mask(path, projected, async target => original.links.has(target), (start, end) => !gaps.subarray(start, end).includes(1));
+  }
+
+  private async mask(path: string, body: string, allowed: (target: string) => Promise<boolean>,
+    visible = (_start: number, _end: number) => true, parsed?: ReturnType<typeof markdownBlocks>) {
+    const links = new Set<string>();
     const refs = body.includes('[') ? this.references(path, body, visible, parsed) : [];
     let cursor = 0;
     let text = '';
@@ -146,8 +163,6 @@ export class VaultLinks {
       cursor = end;
     }
     text += body.slice(cursor);
-    if (!rows) return { body: text, links };
-    const lines = text.split(/\r?\n/u);
-    return { body: rows.map(row => lines[row]).join('\n'), links };
+    return { body: text, links };
   }
 }

@@ -89,6 +89,17 @@ test('setup previews the same visible log sections as lookup', async () => {
   assert.deepEqual((await bot.review()).log, ['示例 `<!--`', '- [ ] 公开任务']);
 });
 
+test('log review hides inline markup, split references and private sections without reading linked notes', async () => {
+  const { bot, files, reads } = fixture();
+  files.set('Helper/Bot 日志/2026-12-25.md', ['## What happened today', 'Read [HiddenAlias', '%% annotation', '%%',
+    'plan](../../Private/Client.md)', '- [ ] Prepare <span hidden>Confidential</span>', 'Keep [public](../../Projects/Atlas.md)',
+    '', 'Private notes <!--', 'internal -->', '---', 'Confidential details', '## 今天发生的事', '- [ ] Visible action'].join('\n'));
+  const { log } = await bot.review();
+  assert.match(log.join(' '), /Keep \[public\].*Visible action/);
+  assert.doesNotMatch(log.join(' '), /HiddenAlias|Client\.md|Confidential|Prepare/);
+  assert.ok(reads.every(path => path.startsWith('Helper/')));
+});
+
 test('missing or unsupported connections, stale recipients and widened folders cannot be confirmed', async () => {
   const { bot, connections, local } = fixture();
   const saved = connections.pop()!;
