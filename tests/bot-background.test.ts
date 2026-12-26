@@ -299,3 +299,223 @@ test('invalid schedule fails closed without blocking removal', async () => {
   await bot.remove();
   assert.equal(bot.established, false);
 });
+
+async function until(condition: () => boolean) {
+  for (let i = 0; i < 150; i++) {
+    if (condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 3));
+  }
+  assert.fail('condition not reached');
+}
+
+async function isolated() {
+  const f = await fixture();
+  const { host, state, bot } = f;
+  const watchers = new Set<() => void>();
+  host.automatic = {
+    now: () => state.date, desktop: () => state.desktop, quiet: () => state.quiet,
+    watch(tick) { watchers.add(tick); return () => { watchers.delete(tick); }; }
+  };
+  const pulse = () => watchers.forEach(tick => tick());
+  const authorize = async (auto = true) => assert.ok(await bot.confirm(await bot.review(), bot.grants!, auto));
+  return { ...f, watchers, pulse, authorize };
+}
+
+test('automatic lifecycle requires opt-in, layout and index, deduplicates wake, restores unread once, and releases watchers', async () => {
+  const { bot, host, state, watchers, pulse, sent, authorize } = await isolated();
+  await authorize();
+  assert.equal(watchers.size, 0);
+  state.ready = false;
+  bot.start();
+  bot.start();
+  assert.equal(watchers.size, 1);
+  await bot.briefs.restore();
+  assert.equal(sent.length, 0);
+  state.ready = true;
+  state.date.setHours(14);
+  pulse();
+  pulse();
+  await until(() => bot.briefs.unread);
+  assert.equal(bot.briefs.page(false)?.urgent, 7);
+  assert.equal(sent.length, 1);
+  bot.stop();
+  assert.equal(watchers.size, 0);
+  const next = createBot(host)!;
+  next.start();
+  await until(() => next.briefs.unread);
+  next.briefs.markRead();
+  pulse();
+  assert.equal(next.briefs.unread, false);
+  assert.equal(sent.length, 1);
+  state.date.setDate(28);
+  pulse();
+  await until(() => next.briefs.unread);
+  assert.equal(sent.length, 2);
+  assert.equal((await budget(host, host.today())).used, 1);
+  await next.remove();
+  assert.equal(watchers.size, 0);
+  pulse();
+  assert.equal(sent.length, 2);
+});
+
+test('legacy manual consent never enables automatic work, independent switch survives restart and master pause', async () => {
+  const { bot, host, watchers, state, authorize, sent } = await isolated();
+  bot.start();
+  assert.equal(watchers.size, 0);
+  state.date.setHours(7);
+  await authorize();
+  bot.briefs.configure({ time: '09:00', brief: false });
+  bot.stop();
+  state.date.setHours(11);
+  const next = createBot(host)!;
+  next.start();
+  assert.equal(watchers.size, 0);
+  next.briefs.setActive(false);
+  next.briefs.configure({ time: '10:00', brief: true });
+  next.briefs.setActive(true);
+  assert.equal(next.briefs.settings.time, '09:00');
+  assert.equal(next.briefs.settings.brief, false);
+  assert.deepEqual(sent, []);
+  next.briefs.configure({ brief: true });
+  await until(() => next.briefs.unread);
+  assert.equal(sent.length, 1);
+  next.stop();
+});
+
+test('quiet on reply defers one delivery until wake, rechecking access, pause and day', async () => {
+  for (const action of ['resume', 'pause', 'revoke', 'midnight', 'edit']) {
+    const { bot, host, state, authorize, sent, pulse, tasks } = await isolated();
+    const request = host.request!;
+    host.request = async (...args) => {
+      const result = await request(...args);
+      state.quiet = true;
+      return result;
+    };
+    await authorize();
+    bot.start();
+    await until(() => sent.length === 1);
+    assert.equal(bot.briefs.page(false), undefined);
+    if (action === 'pause') bot.briefs.setActive(false);
+    if (action === 'revoke') await authorize(false);
+    if (action === 'midnight') state.date = new Date(2026, 11, 26, 0, 1);
+    if (action === 'edit') tasks[0]!.text += ' changed';
+    state.quiet = false;
+    pulse();
+    await until(() => !bot.briefs.busy);
+    assert.equal(bot.briefs.unread, action === 'resume', action);
+    assert.equal(sent.length, 1);
+    bot.stop();
+  }
+});
+
+test('manual refresh cannot double dispatch a pending automatic brief', async () => {
+  const { bot, host, authorize, sent } = await isolated();
+  const request = host.request!;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  host.request = async (...args) => {
+    const result = await request(...args);
+    await held;
+    return result;
+  };
+  await authorize();
+  bot.start();
+  await until(() => sent.length === 1);
+  await bot.briefs.refresh();
+  release();
+  await until(() => bot.briefs.unread);
+  assert.equal(sent.length, 1);
+  bot.stop();
+});
+
+test('brief follows Markdown block boundaries for multi-line Setext, fenced and excluded linked sources', async () => {
+  const { files, sent, tick } = await fixture(true);
+  files.set('Helper/Bot 记忆.md', '## 你定的\n- public\n\nsecret title\nline two\n===\n- secret');
+  files.set('Journal/24.md', '## Review\n**Three things for tomorrow**\n- [[Private/No|secret]]\n- public\n## Notes\n- secret');
+  files.set('Helper/Bot 日志/2026-12-24.md', '## 今天发生的事\n- fact\n\nsecret title\nline two\n---\n- secret');
+  await tick();
+  assert.match(sent[0]!, /public/);
+  assert.doesNotMatch(sent[0]!, /secret|Private|line two/);
+});
+
+test('an isolated task row cannot disclose unresolved reference labels or split links, even with folder grants', async () => {
+  for (const allow of [false, true]) {
+    const { host, tasks, sent, reads, tick, files, bot } = await fixture(allow);
+    tasks[0]!.text += ' [SecretAlias][team]';
+    tasks[1]!.text += ' [SecretShortcut]';
+    tasks[2]!.text += ' [SecretSplit](';
+    tasks[3]!.text += ' [[Private/No|SecretWiki]]';
+    tasks[4]!.text += ' [[Journal/24|Allowed]]';
+    files.set('Work/List.md', '> [team]: ../Private/No.md\n[SecretShortcut]: ../Private/No.md');
+    if (allow) assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, folders: ['Work', 'Journal'] }));
+    reads.length = 0;
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(sent[0]!, /Secret|Private/);
+    assert.match(sent[0]!, /Allowed/);
+    assert.ok(!reads.includes('Work/List.md'));
+    assert.equal((await budget(host, host.today())).used, 1);
+  }
+});
+
+test('quiet beginning in final source verification still delivers once on wake without another provider call', async () => {
+  const { bot, host, sent, state, pulse } = await isolated();
+  assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, log: true }, true));
+  const read = host.read;
+  let delayed = false;
+  host.read = async path => {
+    if (sent.length && !delayed) { delayed = true; state.quiet = true; }
+    return read(path);
+  };
+  bot.start();
+  await until(() => delayed);
+  assert.equal(bot.briefs.page(false), undefined);
+  state.quiet = false;
+  pulse();
+  await until(() => bot.briefs.unread);
+  assert.equal(sent.length, 1);
+  bot.stop();
+});
+
+test('quiet entering during brief storage is rechecked and pause releases the old poll', async () => {
+  for (const pause of [false, true]) {
+    const { bot, host, state, pulse, sent, authorize } = await isolated();
+    await authorize();
+    const databases = host.databases;
+    let during = false;
+    host.databases = () => {
+      if (sent.length && !during) { during = true; state.quiet = true; }
+      return databases();
+    };
+    bot.start();
+    await until(() => during);
+    assert.equal(bot.briefs.page(false), undefined);
+    if (pause) {
+      bot.briefs.setActive(false);
+      state.date.setDate(26);
+      bot.briefs.setActive(true);
+    }
+    state.quiet = false;
+    pulse();
+    await until(() => bot.briefs.unread);
+    assert.equal(sent.length, pause ? 2 : 1);
+    bot.stop();
+  }
+});
+
+test('existing question-only grants can pause but never opt in through schedule controls', async () => {
+  const { host, watchers, sent } = await isolated();
+  const key = 'tangrow-bot-v1';
+  const grants = host.loadLocal(key) as { briefConsent?: string };
+  delete grants.briefConsent;
+  host.saveLocal(key, grants);
+  const bot = createBot(host)!;
+  bot.start();
+  bot.briefs.setActive(false);
+  assert.equal(bot.briefs.active, false);
+  bot.briefs.setActive(true);
+  assert.equal(bot.briefs.approved, false);
+  assert.equal(watchers.size, 0);
+  assert.equal(sent.length, 0);
+  bot.stop();
+});

@@ -1,44 +1,191 @@
 import type { BotHost } from './host';
 import { briefPage, prepareBrief, type Brief } from './brief';
-import { schedule, changeSchedule } from './scheduler';
+import { schedule, changeSchedule, Scheduler, type Schedule } from './scheduler';
 import { load } from './store';
 import { withStore } from './threads';
 
 const key = ['brief', 'latest'];
 
 // One controller per plugin, shared by all leaves. No timers or data access
-// during construction. Only an explicit Results action can dispatch.
+// during construction. A separate opt-in is required for automatic work.
 export class Briefs extends EventTarget {
   private request?: AbortController;
   private revision = 0;
   private current?: Brief;
   private loaded?: string;
   private stopped = false;
+  private ready = false;
+  private driver?: Scheduler;
+  private unwatch?: () => void;
+  private wake?: () => void;
+  private polling = false;
+  private autoDispatched = false;
 
   constructor(private host: BotHost, private consent: () => string | undefined) { super(); }
 
   get approved() {
+    if (this.stopped || !this.consent()) return false;
     const grants = load(this.host);
-    return !this.stopped && !!grants && grants !== 'removing' && !!grants.briefConsent && grants.briefConsent === this.consent();
+    return !!grants && grants !== 'removing' && !!grants.briefConsent && grants.briefConsent === this.consent();
   }
 
-  get busy() { return !!this.request; }
-  get active() { return schedule(this.host).active; }
+  get consentChoice() {
+    if (!this.host.automatic) return undefined;
+    const grants = load(this.host);
+    return grants && grants !== 'removing' ? grants.automaticBrief === true : true;
+  }
 
-  setActive(active: boolean) {
-    if (this.stopped) return;
-    changeSchedule(this.host, { active });
-    if (!active) this.request?.abort();
+  get busy() { return !!this.request || this.autoDispatched; }
+  get settings() { return schedule(this.host); }
+  get active() { return this.settings.active; }
+  get started() { return this.ready && !this.stopped; }
+  get unread() { return !!this.current?.unread && !!this.page(false); }
+
+  setActive(active: boolean) { this.configure({ active }); }
+
+  configure(patch: Partial<Schedule>) {
+    const auth = load(this.host);
+    if (this.stopped || !auth || auth === 'removing') return;
+    const next = changeSchedule(this.host, patch);
+    if (!next.active) this.request?.abort();
+    this.restart();
     this.changed();
   }
 
   private changed() { this.dispatchEvent(new Event('change')); }
+
+  start() {
+    if (this.started || this.stopped) return;
+    this.ready = true;
+    if (this.consent()) {
+      this.restart();
+      this.changed();
+    }
+  }
+
+  private restart() {
+    this.unwatch?.();
+    this.unwatch = undefined;
+    this.driver?.stop();
+    this.autoDispatched = false;
+    this.driver = undefined;
+    this.wake?.();
+    if (!this.started || !this.approved) return;
+    const clock = this.host.automatic;
+    if (clock && this.consentChoice && this.active && this.settings.brief) {
+      this.driver = new Scheduler(this.host, clock);
+      this.unwatch = clock.watch(this.pulse);
+    }
+    this.pulse();
+  }
+
+  private pulse = () => {
+    this.wake?.();
+    void this.poll().catch(() => { /* An unavailable provider or index can recover on the next tick. */ });
+  };
+
+  // A provider may finish while the user is busy. Keep the result private
+  // until a new clock signal, then revalidate grants, sources and task rows.
+  private async waitToDeliver(signal: AbortSignal, valid: () => boolean) {
+    while (!signal.aborted && valid() && this.host.automatic?.quiet()) {
+      await new Promise<void>(resolve => {
+        const wake = () => {
+          this.wake = undefined;
+          signal.removeEventListener('abort', wake);
+          resolve();
+        };
+        this.wake = wake;
+        signal.addEventListener('abort', wake, { once: true });
+      });
+    }
+    signal.throwIfAborted();
+  }
+
+  private async poll() {
+    if (this.polling || !this.started || !this.approved || this.busy) return;
+    this.polling = true;
+    const driver = this.driver;
+    const revision = this.revision;
+    const day = this.host.today();
+    const settings = this.settings;
+    const valid = () => this.driver === driver && revision === this.revision && this.started && this.approved
+      && this.consentChoice === true && day === this.host.today() && this.active && this.settings.brief
+      && settings.epoch === this.settings.epoch && settings.briefEpoch === this.settings.briefEpoch;
+    try {
+      if (this.loaded !== day) {
+        await this.restore();
+        if (this.loaded === day) this.changed();
+      }
+      if (!driver || !valid() || this.current?.day === day || this.busy) return;
+      let verifyDelivery: (() => Promise<void>) | undefined;
+      const result = await driver.tick('brief', permit => prepareBrief(this.host, {
+        ...permit,
+        dispatch: async () => {
+          if (!valid()) throw new Error('Brief superseded');
+          this.autoDispatched = true;
+          await permit.dispatch();
+        },
+        beforeDelivery: async verify => {
+          verifyDelivery = async () => {
+            while (valid()) {
+              await this.waitToDeliver(permit.signal, valid);
+              if (!valid()) return;
+              await verify();
+              if (!this.host.automatic?.quiet()) return;
+            }
+          };
+          await verifyDelivery();
+        }
+      }));
+      if (!result || !valid() || !verifyDelivery) return;
+      if (this.host.automatic?.quiet()) await verifyDelivery();
+      if (!valid() || !briefPage(result, this.host)) return;
+      result.preparedAt = this.host.automatic!.now().getTime();
+      result.unread = true;
+      let stored = false;
+      while (valid() && !stored) {
+        if (this.host.automatic?.quiet()) await verifyDelivery();
+        await withStore(this.host, 'readwrite', store => {
+          if (valid() && !this.host.automatic?.quiet()) {
+            store.put(result, key);
+            stored = true;
+          }
+        }, 'strict');
+      }
+      if (this.host.automatic?.quiet()) await verifyDelivery();
+      if (!valid() || !briefPage(result, this.host)) return;
+      this.current = result;
+      this.loaded = day;
+    } finally {
+      this.polling = false;
+      if (this.autoDispatched && driver === this.driver) {
+        this.autoDispatched = false;
+        if (!this.host.automatic?.quiet()) this.changed();
+      }
+      if (this.driver && driver !== this.driver) this.pulse();
+    }
+  }
+
+  markRead() {
+    const current = this.current;
+    if (!current?.unread || !this.approved) return;
+    current.unread = false;
+    void withStore(this.host, 'readwrite', store => {
+      const read = store.get(key);
+      read.onsuccess = () => {
+        if (this.current === current && this.approved && read.result?.consent === current.consent
+          && read.result.preparedAt === current.preparedAt) store.put(current, key);
+      };
+    }).catch(() => { /* An unavailable store can leave the badge unread after restart. */ });
+    this.changed();
+  }
 
   invalidate() {
     this.revision++;
     this.request?.abort();
     this.request = undefined;
     this.current = this.loaded = undefined;
+    this.restart();
     this.changed();
   }
 
@@ -60,7 +207,7 @@ export class Briefs extends EventTarget {
   }
 
   page(expanded: boolean) {
-    return this.approved && this.current ? briefPage(this.current, this.host, expanded) : undefined;
+    return this.current && this.approved ? briefPage(this.current, this.host, expanded) : undefined;
   }
 
   async refresh() {
@@ -68,13 +215,14 @@ export class Briefs extends EventTarget {
     const revision = ++this.revision;
     const controller = this.request = new AbortController();
     const day = this.host.today();
-    const epoch = schedule(this.host).epoch;
+    const epoch = this.settings.epoch;
     const valid = () => revision === this.revision && !controller.signal.aborted && this.approved
-      && day === this.host.today() && this.active && schedule(this.host).epoch === epoch;
+      && day === this.host.today() && this.active && this.settings.epoch === epoch;
     try {
       this.changed();
       const result = await prepareBrief(this.host, { day, signal: controller.signal });
       if (!valid() || !this.host.index().ready) return;
+      if (result) result.preparedAt = this.host.automatic?.now().getTime() ?? Date.now();
       await withStore(this.host, 'readwrite', store => {
         if (!valid()) return;
         if (result) store.put(result, key);

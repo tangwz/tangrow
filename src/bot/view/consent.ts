@@ -5,7 +5,8 @@ import { button, check, disclosure, note, type Action } from './controls';
 import type { Translate } from './labels';
 
 export function consent(parent: HTMLElement, t: Translate, review: Review, saved: Grants | null, actions: {
-  submit(grants: Grants): Promise<void>;
+  automatic?: boolean;
+  submit(grants: Grants, automatic: boolean): Promise<void>;
   cancel: Action;
   refresh: Action;
   settings: Action;
@@ -74,12 +75,17 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   }
   summarize();
   note(scope, t('Archived and excluded notes and notes that opt out of AI stay excluded.'));
-  note(parent, t('Only your questions and manual briefs use your connection. Questions can search allowed folders and the conversation’s project and send titles, text and task lines. Briefs can include task lines, project summaries, approved memory and log facts, and yesterday’s review priorities if Journal is allowed. No background work or writing.'));
+  let automatic = actions.automatic ?? false;
+  if (actions.automatic !== undefined) {
+    check(parent, t('Allow one automatic brief per day on this computer using the selected connection and sources. This uses your AI quota.'), automatic, value => { automatic = value; });
+    note(parent, t('Default time: 08:30. You can change it or pause in Bot settings. Nothing is written to notes.'));
+  }
+  note(parent, t('Your questions and briefs use your connection. Questions can search allowed folders and the conversation’s project and send titles, text and task lines. Briefs can include task lines, project summaries, approved memory and log facts, and yesterday’s review priorities if Journal is allowed. No changes to notes.'));
   const buttons = parent.createDiv({ cls: 'tangrow-bot-actions' });
   button(buttons, t('Back'), actions.cancel);
   const confirm = button(buttons, saved ? t('Save access') : t('Agree and set up'), async () => {
     confirm.disabled = true;
-    try { await actions.submit({ ...choice, folders: [...choice.folders] }); }
+    try { await actions.submit({ ...choice, folders: [...choice.folders] }, automatic); }
     finally { if (confirm.isConnected) changed(); }
   }, true);
   function changed() {

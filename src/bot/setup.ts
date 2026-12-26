@@ -59,16 +59,10 @@ export function distinctFolders(folders: string[]): string[] {
 export function memoryPreview(body: string, relevant: Set<string>, allHeadings = true) {
   let include = false;
   const lines: string[] = [];
-  let fence = '';
-  const rows = body.split(/\r?\n/);
-  for (const [row, text] of rows.entries()) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
-    if (fence) {
-      if (marker?.[1]?.startsWith(fence) && !marker[2]!.trim()) fence = '';
-      continue;
-    }
-    if (marker) { fence = marker[1]!; continue; }
-    if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(rows[row + 1] ?? '')) { include = false; continue; }
+  const rows = markdownBlocks(body).lines;
+  for (const { text, kind } of rows) {
+    if (kind === 'code' || kind === 'definition' || kind === 'rule') continue;
+    if (kind === 'setext') { include = false; continue; }
     const heading = /^ {0,3}#{1,6}(?:[ \t]+(.*)|$)/.exec(text);
     if (heading) {
       const title = heading[1]?.trim() ?? '';

@@ -522,9 +522,10 @@ export class TangrowSidebar extends ItemView {
             const pending = snapshot.captures.filter((capture) => !capture.processed);
             const activity = this.workbenchCards.todayActivity;
             const wiki = this.host.settings.aiEnabled ? { count: wikiCount, ...this.host.wikiStatus() } : null;
-            const next = JSON.stringify([snapshot.tasks, pending.length, pending.at(-1)?.created, snapshot.captures.length,
+            let next = JSON.stringify([snapshot.tasks, pending.length, pending.at(-1)?.created, snapshot.captures.length,
               projects, today.toDateString(), this.taskDraft.saving, this.host.settings.language, this.host.settings.knowledgeEnabled,
               this.host.settings.showComingSoon, activity, this.host.engine.pendingCount(), wiki]);
+            ownerBot: next += this.host.assistantEntry?.()?.today?.()?.label ?? '';
             if (next === signature) return;
             signature = next;
             this.preserveFocus(() => this.renderToday(header, content, snapshot, projects, today, wiki));
@@ -767,6 +768,10 @@ export class TangrowSidebar extends ItemView {
       open.setAttribute('aria-label', this.ui.t(JOURNAL_LABELS[period]));
     }
 
+    ownerBot: {
+      const brief = this.host.assistantEntry?.()?.today?.();
+      if (brief) this.ui.userButton(content, brief.label, () => { void brief.open(); }, { level: 'text' });
+    }
     const loop = content.createEl('section', { cls: 'tangrow-today-loop' });
     this.ui.sectionHeading(loop, 'Next steps');
     const row = (step: string, title: string, detail: string, open: () => void) => {

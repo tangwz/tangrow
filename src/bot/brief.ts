@@ -1,3 +1,5 @@
+import { openTaskLabel } from '../task-tools';
+import { markdownBlocks } from './markdown';
 import { AccessChanged, LookupAccess, allowedSource, type SourceText } from './access';
 import type { BotHost } from './host';
 import { VaultLinks } from './links';
@@ -27,8 +29,18 @@ function briefSignals(host: BotHost) {
   const originals = new Map(index.tasks.map(task => [taskKey(task), task]));
   signals.tasks = signals.tasks.filter(task => {
     const source = originals.get(task.key);
-    return source && index.original(source) === task.raw && !/[\r\n]/.test(task.raw)
-      && links.references(source.path, task.raw).every(ref => ref.target && notes.has(ref.target));
+    if (!source || index.original(source) !== task.raw || /[\r\n]/.test(task.raw)) return false;
+    const label = openTaskLabel(task.raw);
+    if (!label) return false;
+    // Reference definitions can live elsewhere in an unauthorized note.
+    // Only send self-contained, resolved local links. Never read the body
+    // to resolve an ambiguous shortcut or a multi-line destination.
+    let cursor = 0;
+    for (const ref of links.references(source.path, label)) {
+      if (!ref.target || !notes.has(ref.target) || /[\[\]]/.test(label.slice(cursor, ref.start))) return false;
+      cursor = Math.max(cursor, ref.end);
+    }
+    return !/[\[\]]/.test(label.slice(cursor));
   });
   return signals;
 }
@@ -45,20 +57,18 @@ export function suggestions(body: string) {
   const items: string[] = [];
   let review = false;
   let collecting = false;
-  let fence = '';
-  for (const line of body.split(/\r?\n/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (marker?.[1]?.startsWith(fence) && !marker[2]!.trim()) fence = '';
+  for (const { text: line, kind } of markdownBlocks(body).lines) {
+    if (kind === 'code' || kind === 'definition' || kind === 'rule') {
+      if (collecting) break;
       continue;
     }
+    if (kind === 'setext') { review = false; collecting = false; continue; }
     if (collecting && line.trim()) {
       if (!/^ {0,3}(?:[-*+]|\d+\.)[ \t]+/.test(line)) break;
       items.push(line);
       if (items.length === 3) break;
       continue;
     }
-    if (marker) { fence = marker[1]!; continue; }
     if (/^ {0,3}(?:#{1,6}(?:\s|$)|(?:=+|-+)\s*$)/.test(line)) {
       review = /^## (?:回顾|Review)\s*$/.test(line);
     }
@@ -103,6 +113,8 @@ function ranked(tasks: Task[], json: unknown) {
 export interface Brief {
   day: string;
   consent: string;
+  preparedAt?: number;
+  unread?: boolean;
   tasks: ReturnType<typeof ranked>;
 }
 
@@ -128,7 +140,7 @@ export function briefPage(brief: Brief, host: BotHost, expanded = false) {
   };
 }
 
-export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | 'signal'> & Partial<Pick<Permit, 'dispatch'>>): Promise<Brief | undefined> {
+export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | 'signal'> & Partial<Pick<Permit, 'dispatch' | 'beforeDelivery'>>): Promise<Brief | undefined> {
   const { day, signal, dispatch } = permit;
   signal.throwIfAborted();
   const { grants, connection } = authorized(host);
@@ -174,7 +186,11 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
     access?.verifyNow();
     check();
   }, !!dispatch);
-  await access?.verify();
-  check();
+  const verify = async () => {
+    await access?.verify();
+    check();
+  };
+  if (permit.beforeDelivery) await permit.beforeDelivery(verify);
+  else await verify();
   return { day, consent: grants.briefConsent!, tasks: ranked(tasks, reply.json) };
 }

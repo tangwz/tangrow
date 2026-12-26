@@ -22,6 +22,7 @@ export interface Permit {
   day: string;
   signal: AbortSignal;
   dispatch(): Promise<void>;
+  beforeDelivery?(verify: () => Promise<void>): Promise<void>;
 }
 
 export function schedule(host: BotHost) {
@@ -91,11 +92,12 @@ export class Scheduler {
     const { signal } = controller;
     const initial = this.settings();
     const auth = JSON.stringify(load(this.host));
-    const active = () => {
-      if (signal.aborted || this.clock.quiet() || !this.eligible(job, day) || JSON.stringify(load(this.host)) !== auth) return false;
+    const valid = () => {
+      if (signal.aborted || !this.eligible(job, day) || JSON.stringify(load(this.host)) !== auth) return false;
       const current = this.settings();
       return current.epoch === initial.epoch && (job !== 'brief' || current.briefEpoch === initial.briefEpoch);
     };
+    const active = () => valid() && !this.clock.quiet();
     let attempted = false;
     let granted = false;
     const dispatch = async () => {
@@ -109,7 +111,7 @@ export class Scheduler {
       if (!active() || usage.used >= this.settings().limit || (job === 'brief' && usage.brief)
         || (job === 'knowledge' && usage.knowledge >= 12)) return;
       const result = await prepare({ day, signal, dispatch });
-      if (granted && active()) return result;
+      if (granted && valid()) return result;
     } catch (error) {
       if (!(error instanceof Deferred) && !signal.aborted) throw error;
     } finally {

@@ -44,6 +44,9 @@ export interface ViewHost {
     Pick<AiPanel, 'mount' | 'destroy' | 'refresh' | 'startConversation' | 'showConversations'>;
   language(): Locale;
   subscribe(listener: () => void): () => void;
+  status?(): HTMLElement;
+  menu?(event: MouseEvent, items: { label: string; run(): void }[]): void;
+  refresh?(): void;
   openSettings(): Promise<void>;
   back(): Promise<void>;
   revealSource(path: string, quote?: string, line?: number): Promise<void>;
@@ -51,6 +54,12 @@ export interface ViewHost {
 
 export interface BotHost {
   ui?: ViewHost;
+  automatic?: {
+    now(): Date;
+    desktop(): boolean;
+    quiet(): boolean;
+    watch(tick: () => void): () => void;
+  };
   chats?: {
     has(id: string): boolean;
     dispatched(id: string, question: string): void;

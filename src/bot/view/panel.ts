@@ -5,7 +5,7 @@ import type { ViewHost } from '../host';
 import { QuestionView, type Conversation } from './question';
 import { results } from './brief';
 import { consent } from './consent';
-import { button, note, type Action } from './controls';
+import { button, check, note, type Action } from './controls';
 import { translator } from './labels';
 
 type Page = 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove';
@@ -33,6 +33,9 @@ export class BotPanel {
   private waiting = false;
   private mounted = false;
   private connected = false;
+  private summary?: HTMLElement;
+  private badge?: HTMLElement;
+  private settingsKey = '';
   private results?: ReturnType<typeof results>;
   private question?: QuestionView;
   private conversation?: Conversation;
@@ -60,10 +63,12 @@ export class BotPanel {
     this.root.addClass('tangrow-bot-view');
     this.unwatchStatusBar = watchStatusBar(this.root, this.host.observeStatusBar);
     this.root.addEventListener('keydown', this.onKey);
+    this.bot.briefs.addEventListener('change', this.updateBrief);
     this.removal.addEventListener('change', this.refreshIntro);
     this.show(this.page);
     let locale = this.host.language();
     this.unsubscribe = this.host.subscribe(() => {
+      this.updateBrief();
       if (locale !== this.host.language()) {
         locale = this.host.language();
         this.show(this.page);
@@ -83,12 +88,31 @@ export class BotPanel {
     this.unsubscribe?.();
     this.unwatchStatusBar?.();
     this.root.removeEventListener('keydown', this.onKey);
+    this.bot.briefs.removeEventListener('change', this.updateBrief);
     this.removal.removeEventListener('change', this.refreshIntro);
     this.bot.cancel();
     this.chat.destroy();
     this.root.empty();
     this.root.removeClass('tangrow-bot-view');
   }
+
+  openResults() { if (this.bot.established) this.show('results'); }
+
+  private readonly updateBrief = () => {
+    if (!this.mounted || !this.bot.established) return;
+    const briefs = this.bot.briefs;
+    if (this.page === 'settings' && this.settingsKey !== JSON.stringify(briefs.settings)) {
+      this.show('settings');
+      return;
+    }
+    const page = this.summary && briefs.page(false);
+    if (this.summary) {
+      const title = page ? this.t('Today’s brief · {count} important', { count: page.urgent }) : '';
+      if (this.summary.textContent !== title) this.summary.textContent = title;
+      this.summary.hidden = !page;
+    }
+    if (this.badge) this.badge.textContent = briefs.unread ? '1' : '';
+  };
 
   ask(source: ChatSource) {
     if (this.page !== 'ordinary') this.show('ordinary');
@@ -183,6 +207,7 @@ export class BotPanel {
       this.host.setIcon(symbol, icon);
       item.createSpan({ text: this.t(label) });
       item.setAttribute('aria-pressed', String(active));
+      if (page === 'results') this.badge = item.createSpan();
     }
   }
 
@@ -195,6 +220,7 @@ export class BotPanel {
     this.results = undefined;
     this.question?.destroy();
     this.question = undefined;
+    this.summary = this.badge = undefined;
     this.page = page;
     this.waiting = false;
     const revision = ++this.revision;
@@ -216,11 +242,7 @@ export class BotPanel {
         body.createEl('h3', { text: t('Bot settings') });
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
-        note(body, t('Briefs run only when you ask. Automatic work is off.'));
-        button(body, this.bot.briefs.active ? t('Pause proactive help') : t('Resume proactive help'), () => {
-          try { this.bot.briefs.setActive(!this.bot.briefs.active); this.show('settings'); }
-          catch { this.error(body); }
-        });
+        this.schedule(body);
         button(body, t('Manage read access'), () => this.show('consent'));
         button(body, t('Connection settings'), () => this.host.openSettings());
         button(body, t('Remove Bot'), () => this.show('remove')).addClass('is-danger');
@@ -236,6 +258,7 @@ export class BotPanel {
       case 'lookup':
       case 'main':
         this.connected = this.bot.authorized();
+        if (page === 'main') this.summary = button(body, '', () => this.show('results'));
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true));
         break;
@@ -248,7 +271,34 @@ export class BotPanel {
         break;
     }
     if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results'].includes(page)) this.tabs();
+    this.updateBrief();
     if (moveFocus) body.focus({ preventScroll: true });
+  }
+
+  private schedule(body: HTMLElement) {
+    const { briefs } = this.bot;
+    const state = briefs.settings;
+    this.settingsKey = JSON.stringify(state);
+    const t = this.t;
+    const change = (patch: Parameters<typeof briefs.configure>[0]) => {
+      try { briefs.configure(patch); }
+      catch { this.show('settings'); this.error(this.root); }
+    };
+    check(body, t('Proactive help'), state.active, active => change({ active }));
+    const card = body.createDiv({ cls: 'tangrow-bot-card' });
+    check(card, t('Daily brief'), state.brief, brief => change({ brief })).disabled = !state.active;
+    const label = card.createEl('label', { cls: 'tangrow-bot-field' });
+    label.createSpan({ text: t('Prepare at') });
+    const time = label.createEl('input', { attr: { type: 'time', required: '' } });
+    time.value = state.time;
+    time.disabled = !state.active || !state.brief;
+    time.addEventListener('change', () => {
+      if (time.value && time.validity.valid) change({ time: time.value });
+      else time.value = state.time;
+    });
+    if (!state.active) note(card, t('Paused'));
+    else if (!briefs.consentChoice) note(card, t('Briefs run only when you ask. Automatic work is off.'));
+    else if (!state.brief) note(card, t('Manual briefs are still available.'));
   }
 
   private preview(body: HTMLElement) {
@@ -301,9 +351,10 @@ export class BotPanel {
         settings: () => this.host.openSettings(),
         cancel: () => this.back(),
         refresh: () => this.show('consent'),
-        submit: async choice => {
+        automatic: this.bot.briefs.consentChoice,
+        submit: async (choice, automatic) => {
           try {
-            const saved = await this.bot.confirm(review, choice);
+            const saved = await this.bot.confirm(review, choice, automatic);
             if (revision !== this.revision) return;
             if (saved) this.show('main');
             else {

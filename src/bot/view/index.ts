@@ -27,6 +27,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       this.panel = new BotPanel(this, host, bot, removal);
       this.panel.mount();
     }
+    results() { this.panel?.openResults(); }
     ask(source: ChatSource) { this.panel?.ask(source); }
     async onClose() {
       this.panel?.destroy();
@@ -43,7 +44,42 @@ export function registerTab(host: ViewHost, bot: Bot) {
       if (!disposed && leaf.isDeferred) await leaf.loadIfDeferred();
     }
   });
+  const openResults = async () => {
+    if (disposed || !bot.established) return;
+    const leaf = await reveal();
+    if (!disposed && leaf.view instanceof BotView && bot.established) leaf.view.results();
+  };
+  let status: HTMLElement | undefined;
+  const sync = () => {
+    if (disposed) return;
+    if (!bot.established || !bot.briefs.started) {
+      status?.remove();
+      status = undefined;
+    } else if (host.status && !status) {
+      status = host.status();
+      const control = status.createEl('button', { cls: 'clickable-icon', attr: { type: 'button', 'aria-label': t('Open Bot') } });
+      host.setIcon(control, ICON);
+      control.addEventListener('click', event => {
+        if (!bot.established || disposed) return;
+        if (!host.menu) { void openResults(); return; }
+        // Assignment decisions have no source yet. Never substitute brief totals.
+        host.menu(event, [
+          { label: t('Open Bot'), run: () => { if (!disposed && bot.established) void reveal(); } },
+          { label: t('Results'), run: () => { void openResults(); } },
+          { label: bot.briefs.active ? t('Pause proactive help') : t('Resume proactive help'),
+            run: () => { if (!disposed && bot.established) bot.briefs.setActive(!bot.briefs.active); } }
+        ]);
+      });
+    }
+    host.refresh?.();
+  };
+  bot.briefs?.addEventListener('change', sync);
   return {
+    today() {
+      if (disposed || !bot.established) return;
+      const page = bot.briefs.page(false);
+      if (page) return { label: t('Today’s brief · {count} important', { count: page.urgent }), open: openResults };
+    },
     icon: ICON,
     get label() { return t('Bot'); },
     get detail() { return t('Open alongside'); },
@@ -55,6 +91,8 @@ export function registerTab(host: ViewHost, bot: Bot) {
     },
     dispose() {
       disposed = true;
+      bot.briefs?.removeEventListener('change', sync);
+      status?.remove();
     }
   };
 }

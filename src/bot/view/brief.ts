@@ -15,6 +15,18 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   }
   let previous = '';
   let disposed = false;
+  let visible = false;
+  const visibility = new parent.ownerDocument.defaultView!.IntersectionObserver(entries => {
+    visible = !!entries.at(-1)?.isIntersecting;
+    seen();
+  });
+  function seen() {
+    if (!disposed && visible && !parent.ownerDocument.hidden && parent.getClientRects().length
+      && parent.querySelector('h4') && briefs.unread) briefs.markRead();
+  }
+  visibility.observe(parent);
+  const doc = parent.ownerDocument;
+  doc.addEventListener('visibilitychange', seen);
 
   function render() {
     if (disposed) return;
@@ -39,6 +51,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       return;
     }
     if (page) {
+      queueMicrotask(seen);
       parent.createEl('h4', { text: t('Today’s brief · {count} overdue', { count: page.overdue }) });
       for (const [group, label] of [['urgent', 'Important'], ['ready', 'Ready for you'], ['later', 'Can wait']] as const) {
         const rows = page.visible.filter(task => task.group === group);
@@ -83,5 +96,10 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     if (requested && !disposed && !failed) void refresh();
     else render();
   });
-  return { render, destroy() { disposed = true; briefs.removeEventListener('change', render); } };
+  return { render, destroy() {
+    disposed = true;
+    visibility.disconnect();
+    doc.removeEventListener('visibilitychange', seen);
+    briefs.removeEventListener('change', render);
+  } };
 }

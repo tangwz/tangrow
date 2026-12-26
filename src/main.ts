@@ -131,6 +131,9 @@ export interface OrganizeFocus {
 export type OrganizeOutcome = ({ state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null }) & { deferred?: number };
 
 /** How long after the last keystroke in a note the user still counts as typing. */
+// Only the isolated host harness overrides this define. All shipped and
+// normal owner bundles omit the automatic driver.
+declare const __TANGROW_SYNTHETIC_VAULT__: string | null;
 const EDITING_QUIET_MS = 5_000;
 /** Local agents ship in every build; like API keys, they run only through access-checked features (docs/AI-ENGINE.md 16.6). */
 const LOCAL_AGENT_KIT = { ...localAgentKit, renderAgentDetail, workBuddyRoute };
@@ -485,7 +488,31 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         if (cache.inProgressTaskCount !== undefined) return cache.inProgressTaskCount === 0;
         return this.externalLinksReady || cache.resolved === true;
       };
+      let lastInput = 0;
+      const isolated = typeof __TANGROW_SYNTHETIC_VAULT__ === 'string' && !!__TANGROW_SYNTHETIC_VAULT__
+        && (this.app.vault.adapter as { getBasePath?(): string }).getBasePath?.() === __TANGROW_SYNTHETIC_VAULT__;
       botHost = {
+        automatic: isolated && Platform.isDesktopApp ? {
+          now: () => new Date(),
+          desktop: () => this.alive && Platform.isDesktopApp && botIndexReady(),
+          quiet: () => !!this.immersiveCapture || !!this.noteImmersion || !!this.focus && this.focus.endsAt !== null
+            || Date.now() - Math.max(lastInput, this.lastEditorChange) < EDITING_QUIET_MS,
+          watch: tick => {
+            const typing = () => { lastInput = Date.now(); };
+            const timer = window.setInterval(tick, 15000);
+            const ready = this.app.metadataCache.on('resolved', tick);
+            window.addEventListener('focus', tick);
+            document.addEventListener('visibilitychange', tick);
+            document.addEventListener('input', typing, true);
+            return () => {
+              window.clearInterval(timer);
+              this.app.metadataCache.offref(ready);
+              window.removeEventListener('focus', tick);
+              document.removeEventListener('visibilitychange', tick);
+              document.removeEventListener('input', typing, true);
+            };
+          }
+        } : undefined,
         chats: {
           has: id => !!this.chatSessions.get(id),
           dispatched: (id, question) => {
@@ -499,6 +526,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         },
         ui: {
           ItemView, setIcon, observeStatusBar,
+          status: Platform.isDesktopApp ? () => this.addStatusBarItem() : undefined,
+          menu: (event, items) => {
+            const menu = new Menu();
+            for (const item of items) menu.addItem(row => row.setTitle(item.label).onClick(item.run));
+            menu.showAtMouseEvent(event);
+          },
+          refresh: () => this.notify(),
           composition: tracksComposition() ? input => new DraftComposition(input) : undefined,
           registerIcon: (id, svg) => { addIcon(id, svg); this.register(() => removeIcon(id)); },
           registerView: (type, make) => this.registerView(type, make),
@@ -714,6 +748,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         this.discoverLocalAgents();
         this.openOnboarding(true);
       } else if (this.settings.autoOpen) void this.openSidebar().catch((error) => new Notice(this.error(error)));
+      ownerBot: this.bot?.start();
       this.prepareTodaysReview();
       this.scheduleFlomoSync();
     });

@@ -40,6 +40,7 @@ function controller(host: BotHost) {
 
   return {
     questions, briefs,
+    start() { if (!stopped) briefs.start(); },
     get established() { return saved !== null; },
     get removal() { return removal; },
     get grants(): Grants | null {
@@ -62,7 +63,7 @@ function controller(host: BotHost) {
       return result;
     },
     cancel,
-    async confirm(seen: Review, choice: Grants) {
+    async confirm(seen: Review, choice: Grants, automatic = false) {
       if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
       const grants = { ...choice, folders: [...choice.folders] };
       const selected = seen.connections.find(c => c.id === grants.connection);
@@ -70,7 +71,7 @@ function controller(host: BotHost) {
       const connection = { ...selected };
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
-      saved = save(host, connection, grants, true);
+      saved = save(host, connection, grants, true, undefined, automatic);
       briefs.invalidate();
       questions.reset();
       cancel();
