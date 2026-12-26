@@ -6,7 +6,8 @@ import type { Translate } from './labels';
 
 export function consent(parent: HTMLElement, t: Translate, review: Review, saved: Grants | null, actions: {
   automatic?: boolean;
-  submit(grants: Grants, automatic: boolean): Promise<void>;
+  pile?: boolean;
+  submit(grants: Grants, automatic: boolean, pile: boolean): Promise<void>;
   cancel: Action;
   refresh: Action;
   settings: Action;
@@ -75,6 +76,8 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   }
   summarize();
   note(scope, t('Archived and excluded notes and notes that opt out of AI stay excluded.'));
+  let pile = actions.pile ?? false;
+  if (actions.pile !== undefined) check(parent, t('Prepare yesterday’s notes automatically on this computer. Send text, titles, project and task information in selected folders to this connection (up to 12 requests a day). Only approved changes are written.'), pile, value => { pile = value; });
   let automatic = actions.automatic ?? false;
   if (actions.automatic !== undefined) {
     check(parent, t('Allow one automatic brief per day on this computer using the selected connection and sources. This uses your AI quota.'), automatic, value => { automatic = value; });
@@ -85,7 +88,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   button(buttons, t('Back'), actions.cancel);
   const confirm = button(buttons, saved ? t('Save access') : t('Agree and set up'), async () => {
     confirm.disabled = true;
-    try { await actions.submit({ ...choice, folders: [...choice.folders] }, automatic); }
+    try { await actions.submit({ ...choice, folders: [...choice.folders] }, automatic, pile); }
     finally { if (confirm.isConnected) changed(); }
   }, true);
   function changed() {

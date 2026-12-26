@@ -1,4 +1,8 @@
 {
+  "Only organizing runs automatically. Briefs run when you ask.": "只自动整理笔记，简报由你手动准备。",
+  "Go through yesterday’s notes": "过一遍昨天的笔记",
+  "Prepare yesterday’s notes automatically on this computer. Send text, titles, project and task information in selected folders to this connection (up to 12 requests a day). Only approved changes are written.": "在本机自动整理昨天的笔记。会向此连接发送所选文件夹中的正文、标题、项目和任务信息，每天最多请求 12 次。只有你批准后才写入。",
+  "Read for these proposals": "整理时读过的笔记",
   "Undo before switching to a release build. It may discard this undo record.": "切换正式版前，请先撤销需要恢复的改动。正式版可能丢弃此撤销记录。",
   "Review with Bot": "让 Bot 预览修改",
   "Change plan": "改计划日期",

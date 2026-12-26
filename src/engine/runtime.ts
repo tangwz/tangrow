@@ -14,6 +14,7 @@ import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
+import { reviewedChanges, type PileApproval } from './pile-approval';
 import { taskPatch, patchedContent } from './task-patch';
 import { editTaskLine, type TaskLineRef, type TaskEdit } from '../task-edit';
 import { validateChanges, type ValidationHost } from './validate';
@@ -562,6 +563,31 @@ export class EngineRuntime {
     });
   }
 
+  /** No pending Bot note text is published into the foreground proposal list. */
+  applyPile(input: PileApproval): Promise<ApplyResult> {
+    ownerBot: {
+      return this.gated(async () => {
+        const { proposal } = input.prepared;
+        const valid = () => this.deps.canUse() && input.valid() && !proposalExpired(proposal, this.deps.now());
+        if (!valid() || this.runs.changeSets.some(entry => entry.record.id === input.checkpoint
+          || (entry.proposalId === proposal.id && entry.record.changes.some(c => input.selected.includes(c.id))))) {
+          throw new Error('This proposal is no longer available.');
+        }
+        const fixed = reviewedChanges(input, this.deps.host);
+        const record = prepareChangeSet(fixed, new Set(input.selected), { id: input.checkpoint,
+          now: new Date(this.deps.now()).toISOString(), locale: this.deps.locale() });
+        const entry: StoredChangeSet = { source: 'bot', device: this.deps.device(), proposalId: proposal.id,
+          record: clone(record), edited: input.edits.map(edit => edit.id) };
+        this.runs.changeSets.push(entry);
+        try { await this.deps.persist(); }
+        catch (error) { this.runs.changeSets.splice(this.runs.changeSets.indexOf(entry), 1); throw error; }
+        const summary = await applyChangeSet(record, this.deps.host, valid);
+        return { changeSetId: record.id, summary };
+      });
+    }
+    return Promise.reject(new Error(ACCESS_REQUIRED));
+  }
+
   /** Fixes the selection into a change set and executes it (section 7). Needs access. */
   apply(proposalId: string, selected: ReadonlySet<string>): Promise<ApplyResult> {
     return this.gated(async () => {
@@ -632,6 +658,7 @@ export class EngineRuntime {
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
   retryable(entry: StoredChangeSet): boolean {
+    ownerBot: if (entry.source === 'bot' && entry.record.taskId !== 'edit-task') return false;
     return this.ownDevice(entry) && entry.record.state === 'applied'
       && Object.values(entry.record.items).some((item) => item.status === 'paused' && item.pause === 'error');
   }
@@ -645,6 +672,7 @@ export class EngineRuntime {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
       if (!entry || !this.ownDevice(entry)) throw new Error('This change set is no longer available.');
       const record = clone(entry.record);
+      ownerBot: if (entry.source === 'bot' && record.taskId !== 'edit-task') throw new Error(ACCESS_REQUIRED);
       if (!retryFailedItems(record)) throw new Error('Nothing here can be retried.');
       await this.saveRecord(record);
       const summary = await applyChangeSet(record, this.deps.host);
@@ -665,7 +693,11 @@ export class EngineRuntime {
         const record = clone(entry.record);
         try {
           if (record.state === 'applying') {
-            await applyChangeSet(record, this.deps.host);
+            // A restarted pile may have lost consent. Recognize completed writes
+            // for undo, but never replay an interrupted write without fresh approval.
+            let guard: (() => boolean) | undefined;
+            ownerBot: if (entry.source === 'bot' && record.taskId !== 'edit-task') guard = () => false;
+            await applyChangeSet(record, this.deps.host, guard);
             resumed.push(record.id);
           }
           if (record.state === 'applied') await this.settle(entry.proposalId, record);

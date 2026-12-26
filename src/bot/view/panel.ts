@@ -36,6 +36,7 @@ export class BotPanel {
   private summary?: HTMLElement;
   private badge?: HTMLElement;
   private settingsKey = '';
+  private releasePiles?: () => void;
   private results?: ReturnType<typeof results>;
   private question?: QuestionView;
   private conversation?: Conversation;
@@ -64,6 +65,7 @@ export class BotPanel {
     this.unwatchStatusBar = watchStatusBar(this.root, this.host.observeStatusBar);
     this.root.addEventListener('keydown', this.onKey);
     this.bot.briefs.addEventListener('change', this.updateBrief);
+    this.bot.piles?.addEventListener('change', this.updateBrief);
     this.removal.addEventListener('change', this.refreshIntro);
     this.show(this.page);
     let locale = this.host.language();
@@ -82,6 +84,8 @@ export class BotPanel {
 
   destroy() {
     this.mounted = false;
+    this.releasePiles?.();
+    this.releasePiles = undefined;
     this.results?.destroy();
     this.results = undefined;
     this.question?.destroy();
@@ -90,6 +94,7 @@ export class BotPanel {
     this.unwatchStatusBar?.();
     this.root.removeEventListener('keydown', this.onKey);
     this.bot.briefs.removeEventListener('change', this.updateBrief);
+    this.bot.piles?.removeEventListener('change', this.updateBrief);
     this.removal.removeEventListener('change', this.refreshIntro);
     this.bot.cancel();
     this.chat.destroy();
@@ -108,9 +113,9 @@ export class BotPanel {
     }
     const page = this.summary && briefs.page(false);
     if (this.summary) {
-      const title = page ? this.t('Today’s brief · {count} important', { count: page.urgent }) : '';
+      const title = this.bot.piles?.screens.some(s => s.pile.available) ? this.t('Go through yesterday’s notes') : page ? this.t('Today’s brief · {count} important', { count: page.urgent }) : '';
       if (this.summary.textContent !== title) this.summary.textContent = title;
-      this.summary.hidden = !page;
+      this.summary.hidden = !title;
     }
     if (this.badge) this.badge.textContent = briefs.unread ? '1' : '';
   };
@@ -218,6 +223,8 @@ export class BotPanel {
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
     this.bot.cancel();
     if (this.page === 'ordinary') this.chat.destroy();
+    this.releasePiles?.();
+    this.releasePiles = undefined;
     this.results?.destroy();
     this.results = undefined;
     this.question?.destroy();
@@ -264,9 +271,19 @@ export class BotPanel {
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true));
         break;
-      case 'results':
-        this.results = results(body, this.bot, t, () => this.show('consent'), prepare);
+      case 'results': {
+        const slot = body.createDiv();
+        if (this.bot.piles?.choice !== undefined) {
+          let disposed = false;
+          let release: (() => void) | undefined;
+          void import('./pile').then(({ mountReviews }) => {
+            if (!disposed) release = mountReviews(slot, this.bot.piles, this.host, t);
+          });
+          this.releasePiles = () => { disposed = true; release?.(); };
+        }
+        this.results = results(body.createDiv(), this.bot, t, () => this.show('consent'), prepare);
         break;
+      }
       case 'assigned':
         body.createEl('h3', { text: t('Assignments') });
         note(body, t('No assignments yet.'));
@@ -283,7 +300,7 @@ export class BotPanel {
     this.settingsKey = JSON.stringify(state);
     const t = this.t;
     const change = (patch: Parameters<typeof briefs.configure>[0]) => {
-      try { briefs.configure(patch); }
+      try { briefs.configure(patch); this.bot.piles?.invalidate(); }
       catch { this.show('settings'); this.error(this.root); }
     };
     check(body, t('Proactive help'), state.active, active => change({ active }));
@@ -299,7 +316,8 @@ export class BotPanel {
       else time.value = state.time;
     });
     if (!state.active) note(card, t('Paused'));
-    else if (!briefs.consentChoice) note(card, t('Briefs run only when you ask. Automatic work is off.'));
+    else if (!briefs.consentChoice) note(card, t(this.bot.piles?.choice
+      ? 'Only organizing runs automatically. Briefs run when you ask.' : 'Briefs run only when you ask. Automatic work is off.'));
     else if (!state.brief) note(card, t('Manual briefs are still available.'));
   }
 
@@ -355,9 +373,10 @@ export class BotPanel {
         cancel: () => this.back(),
         refresh: () => this.show('consent'),
         automatic: this.bot.briefs.consentChoice,
-        submit: async (choice, automatic) => {
+        pile: this.bot.piles?.choice,
+        submit: async (choice, automatic, pile) => {
           try {
-            const saved = await this.bot.confirm(review, choice, automatic);
+            const saved = await this.bot.confirm(review, choice, automatic, pile);
             if (revision !== this.revision) return;
             if (saved) this.show('main');
             else {

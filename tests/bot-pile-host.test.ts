@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { build } from 'esbuild';
+import { IDBFactory } from 'fake-indexeddb';
+import type { App } from 'obsidian';
+import { dayKey } from '../src/model';
+import { createBot } from '../src/bot/entry';
+import type { BotHost, PilePort } from '../src/bot/host';
+import { budget } from '../src/bot/budget';
+import { changeSchedule } from '../src/bot/scheduler';
+
+const bundle = await build({
+  stdin: { contents: `
+    export { createMockApp } from './tests/obsidian-mock';
+    export { EngineRuntime } from './src/engine/runtime';
+    export { ObsidianEngineHost } from './src/engine/obsidian-host';
+    export { prepareBackgroundProposal } from './src/engine/background-organize';
+  `, resolveDir: process.cwd() },
+  bundle: true, write: false, format: 'cjs', platform: 'node', alias: { obsidian: './tests/obsidian-mock.ts' },
+  define: { __TANGROW_OWNER_BUILD__: 'true' }
+});
+const owner = { exports: {} as typeof import('./obsidian-mock') & typeof import('../src/engine/runtime')
+  & typeof import('../src/engine/obsidian-host') & typeof import('../src/engine/background-organize') };
+new Function('module', bundle.outputFiles[0]!.text)(owner);
+
+async function fixture(grant = true) {
+  const app = owner.exports.createMockApp();
+  app.metadataCache.getFirstLinkpathDest = link => app.vault.getMarkdownFiles().find(file => file.path === link || file.path === link + ".md" || file.basename === link) ?? null;
+  const source = 'Inbox/Idea.md';
+  app.vault.seedFile(source, '---\ntangrow_kind: capture\n---\nExample [[Private]]');
+  app.vault.seedFile('Inbox/Private.md', '---\ntangrow_ai: false\n---\nSensitive');
+  const db = new IDBFactory();
+  const local = new Map<string, unknown>();
+  const now = new Date();
+  now.setHours(11);
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const sent: string[] = [];
+  const undone: string[] = [];
+  let persisted: unknown;
+  let beforeSave: (() => void) | undefined;
+  const engineHost = new owner.exports.ObsidianEngineHost(app as unknown as App, record => runtime.saveRecord(record));
+  engineHost.allowTaskEdit = () => true;
+  function boot(): import('../src/engine/runtime').EngineRuntime {
+    const engine = new owner.exports.EngineRuntime({ host: engineHost, canUse: () => true,
+      persist: async () => { persisted = structuredClone(engine.toJSON()); beforeSave?.(); },
+      now: Date.now, id: () => crypto.randomUUID(), locale: () => 'en', device: () => 'local', notify() {} });
+    engine.load(persisted);
+    return engine;
+  }
+  let runtime = boot();
+  let lock = Promise.resolve();
+  const port: PilePort = {
+    exclusive(work) {
+      const next = lock.then(work);
+      lock = next.then(() => {}, () => {});
+      return next;
+    },
+    settings: () => ({ cardFolder: 'Cards', inboxFolder: 'Inbox', taskOverviewPath: '' }),
+    exclusions: () => ({}), destinations: () => [], avoidNames: () => [], language: () => 'en',
+    exists: path => engineHost.exists(path), resolveLink: (link, from) => engineHost.resolveLink(link, from),
+    prepare: owner.exports.prepareBackgroundProposal,
+    apply: input => runtime.applyPile(input),
+    checkpoint(id) {
+      const entry = runtime.changeSet(id);
+      if (entry) return { proposalId: entry.proposalId, result: { changeSetId: id,
+        summary: { done: entry.record.changes.map(c => c.id), paused: [] } } };
+    },
+    canUndo: id => !!runtime.changeSet(id) && runtime.undoable(runtime.changeSet(id)!),
+    undo: id => { undone.push(id); return runtime.undo(id); }
+  };
+  const exclusions = {};
+  const notes = [{ path: source, modified: yesterday.getTime(), fields: { tangrow_kind: 'capture' } },
+    { path: 'Inbox/Private.md', modified: yesterday.getTime(), fields: { tangrow_ai: false } }];
+  const host: BotHost = {
+    automatic: { now: () => now, desktop: () => true, quiet: () => false, watch: () => () => {} },
+    pile: port, databases: () => db, vaultId: () => 'test', today: () => dayKey(now.getTime()),
+    connections: () => [{ id: 'custom', recipient: 'test', model: 'fixture', label: 'test', isDefault: true }],
+    loadLocal: k => structuredClone(local.get(k)), saveLocal: (k, v) => local.set(k, structuredClone(v)),
+    index: () => ({ ready: true, laterTag: 'later', exclusions, notes, tasks: [], projects: [], original: () => undefined }),
+    note: path => ({ exclusions, fields: notes.find(n => n.path === path)?.fields }),
+    read: async path => engineHost.split((await engineHost.read(path))!),
+    request: async (_, req, dispatch, background) => {
+      assert.ok(background);
+      await dispatch();
+      sent.push(JSON.stringify(req));
+      const common = { reason: 'Useful', confidence: 'high' };
+      return { usage: { input: 1, output: 1 }, json: {
+        cards: ['Alpha', 'Beta', 'Gamma'].map(title => ({ ...common, title, body: 'Original.' })),
+        items: [{ ...common, path: source, action: 'processed' }]
+      } };
+    }
+  };
+  const bot = createBot(host)!;
+  assert.ok(await bot.confirm(await bot.review(), { connection: 'custom', folders: ['Inbox'], memory: false, log: false }, false, grant));
+  const start = async () => {
+    const window = createBot(host)!;
+    window.start();
+    await lock;
+    return window;
+  };
+  return { start, host, port, now, sent, undone, local, engineHost, db,
+    restart: () => { runtime = boot(); }, intercept: (fn: () => void) => { beforeSave = fn; } };
+}
+
+test('owner Bot requires independent consent, shares one budget and one decision journal across two windows and restart', async () => {
+  const off = await fixture(false);
+  await off.start();
+  assert.equal(off.sent.length, 0);
+  const f = await fixture();
+  const [a, b] = await Promise.all([f.start(), f.start()]);
+  assert.equal(f.sent.length, 2);
+  assert.equal((await budget(f.host, f.host.today())).knowledge, 2);
+  assert.doesNotMatch(f.sent.join(''), /Private|Sensitive/u);
+  assert.equal(await f.engineHost.read('Cards/Alpha.md'), null);
+  const [one, two] = [a, b].map(bot => bot.piles.screens[0]!.pile) as [import('../src/bot/pile').Pile, import('../src/bot/pile').Pile];
+  assert.equal(one.total, 4);
+  const first = one.current!;
+  assert.equal(first.kind, 'card');
+  await Promise.all([one.decide(first, true, [{ id: first.card.id, body: 'Mine' }]), two.decide(two.current!, true)]);
+  assert.equal(two.error, 'decision');
+  assert.match((await f.engineHost.read('Cards/Alpha.md'))!, /Mine/u);
+  await one.decide(one.current!, false);
+  a.stop(); b.stop();
+  f.restart();
+  const restored = await f.start();
+  const pile = restored.piles.screens[0]!.pile;
+  assert.equal(pile.position, 3);
+  assert.equal(f.sent.length, 2);
+  await pile.decide(pile.current!, true);
+  const filing = pile.current!;
+  assert.equal(filing.kind, 'filing');
+  pile.choose(filing, filing.rows[0]!, true);
+  await pile.decide(filing, true);
+  assert.equal(pile.receipts.length, 3);
+  await pile.undo(pile.receipts[0]);
+  await pile.undo();
+  assert.deepEqual(f.undone, [0, 2, 1].map(i => pile.receipts[i]!.id));
+  assert.equal(await f.engineHost.read('Cards/Alpha.md'), null);
+  assert.equal(await f.engineHost.read('Cards/Gamma.md'), null);
+  await restored.remove();
+  assert.deepEqual(await f.db.databases(), []);
+});
+
+test('pause, expiry and revocation after the first engine checkpoint prevent writes', async () => {
+  for (const mode of ['pause', 'expiry', 'revoke']) {
+    const f = await fixture();
+    const bot = await f.start();
+    const pile = bot.piles.screens[0]!.pile;
+    if (mode === 'pause') changeSchedule(f.host, { active: false });
+    if (mode === 'expiry') f.now.setDate(f.now.getDate() + 8);
+    if (mode === 'revoke') f.intercept(() => f.local.clear());
+    await pile.decide(pile.current!, true);
+    assert.equal(await f.engineHost.read('Cards/Alpha.md'), null);
+    assert.equal(pile.available, false);
+  }
+});

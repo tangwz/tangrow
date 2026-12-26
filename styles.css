@@ -2309,6 +2309,47 @@ button.tangrow-tag-tree-label {
   .tangrow-engine-badges { flex-basis: 100%; }
 }
 
+/* Owner Bot review slot. Keep long vault paths readable at the narrowest sidebar width. */
+.tangrow-bot-pile {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  color: var(--text-normal);
+  background: var(--background-primary);
+  overflow-wrap: anywhere;
+  font-size: var(--font-ui-small);
+  line-height: 1.55;
+}
+.tangrow-bot-pile h4 { margin: 0; font-size: var(--font-ui-medium); }
+.tangrow-bot-pile .tangrow-bot-pile-note { color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.tangrow-bot-pile .tangrow-bot-pile-note:empty { display: none; }
+.tangrow-bot-pile .tangrow-bot-pile-text { white-space: pre-wrap; }
+.tangrow-bot-pile .tangrow-bot-pile-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding-block: 10px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+.tangrow-bot-pile .tangrow-bot-pile-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.tangrow-bot-pile .tangrow-bot-pile-actions button { flex: 1 1 auto; }
+.tangrow-bot-pile button {
+  height: auto;
+  min-height: var(--input-height);
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  padding: 6px 10px;
+}
+.tangrow-bot-pile button.is-primary { color: var(--background-primary); background: var(--text-normal); }
+.tangrow-bot-pile button.is-primary:not(:disabled):hover { background: var(--text-muted); }
+.tangrow-bot-pile button:disabled { opacity: 0.55; }
+.tangrow-bot-pile textarea { width: 100%; min-width: 0; resize: vertical; font: inherit; }
+.tangrow-bot-pile :is(button, input, textarea):focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
+
 /* Send preview before an organizing run (docs/AI-ENGINE.md section 9.1). */
 .tangrow-send-preview .tangrow-send-preview-list {
   margin: 0 0 var(--size-4-3);

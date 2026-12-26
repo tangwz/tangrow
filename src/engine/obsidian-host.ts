@@ -86,20 +86,22 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     return state.view ? { content: state.content, fromEditor: true } : { content: state.disk, fromEditor: false };
   }
 
-  async create(path: string, content: string): Promise<void> {
+  async create(path: string, content: string, guard?: () => boolean): Promise<void> {
     const target = normalizePath(path);
     const slash = target.lastIndexOf('/');
-    if (slash > 0) await this.ensureFolder(target.slice(0, slash));
+    if (slash > 0) await this.ensureFolder(target.slice(0, slash), guard);
+    if (guard && !guard()) throw new WriteConflict();
     await this.app.vault.create(target, content);
   }
 
-  private async ensureFolder(folder: string): Promise<void> {
+  private async ensureFolder(folder: string, guard?: () => boolean): Promise<void> {
     let current = '';
     for (const part of folder.split('/')) {
       current = current ? `${current}/${part}` : part;
       const existing = this.app.vault.getAbstractFileByPath(current);
       if (existing instanceof TFolder) continue;
       if (existing) throw new WriteConflict();
+      if (guard && !guard()) throw new WriteConflict();
       await this.app.vault.createFolder(current);
     }
   }
