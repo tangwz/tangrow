@@ -166,7 +166,7 @@ export class Splits {
           expected = childSchedule(child, d.filedLine!.replace(/^- \[[xX]\]/u, '- [ ]'), receipts);
         }
       }
-      if (open !== expected && open !== tagged(expected, group.tag)) return;
+      if (open !== expected && open !== childSchedule(child, tagged(expected, group.tag), receipts)) return;
       if (!task || task.done) done++;
     }
     return done;
@@ -175,13 +175,16 @@ export class Splits {
     const epoch = this.epoch;
     await this.save(group, { ...group, ...(completed ? { dismissed: true } : { self: true }) }, () => epoch === this.epoch && !!this.grants());
   }
-  canHandoff(group: Group) {
-    return !group.self && group.tag === this.service.tag && !group.phase
-      && this.service.candidates('').some(row => sameRow(row, group.children[0]!));
+  handoffRow(group: Group) {
+    if (group.self || group.tag !== this.service.tag || group.phase) return;
+    const first = group.children[0]!;
+    const original = childSchedule(first, first.original, this.host.ui?.tasks?.list() ?? []);
+    const current = { ...first, original };
+    if (this.service.candidates('').some(row => sameRow(row, current))) return current;
   }
   async handoff(group: Group) {
-    const child = group.children[0]!;
-    if (!this.host.splitPreview || !same(this.group(group.parent), group) || !this.canHandoff(group)) return fail();
+    const child = this.handoffRow(group);
+    if (!child || !this.host.splitPreview || !same(this.group(group.parent), group)) return fail();
     await this.host.splitPreview(child);
   }
   private membership(row: Row) {

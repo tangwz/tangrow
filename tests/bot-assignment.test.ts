@@ -1399,6 +1399,14 @@ test('split progress tracks approved child dates only with a complete, exact app
   }
   records = [receipt];
   assert.equal(bot.splits.progress(group), 1);
+  files.set(overview, before.replace(child.original, change.replacement));
+  const approvedChild = { ...child, original: change.replacement };
+  let preview: unknown;
+  host.splitPreview = async current => { preview = current; };
+  await bot.splits.handoff(group);
+  assert.deepEqual(preview, approvedChild);
+  files.set(overview, before.replace(child.original, change.replacement + ' manual'));
+  await assert.rejects(bot.splits.handoff(group));
   check(change.replacement + ' manual');
   assert.equal(bot.splits.progress(group), undefined);
   check(due.replacement);
@@ -1437,4 +1445,18 @@ test('user relay cannot schedule a Later task via either date shortcut even afte
   await assert.rejects(f.bot.relays.plan(parent, 'tomorrow'));
   assert.equal(proposed.length, 1);
   assert.deepEqual([...f.files], before);
+});
+
+test('an approved date on the tagged child counts without treating a manual date as approved', async () => {
+  const { bot, files, host, row } = await splitFixture();
+  const { group } = await (await bot.splits.preview(row)).approve();
+  const child = group.children[0]!;
+  const original = child.original + ' #' + group.tag;
+  const edit = { kind: 'date', marker: '⏳', date: '2026-12-27' } as const;
+  const replacement = '- [ ] ' + editTaskLabel(original.slice(6), edit);
+  files.set(overview, files.get(overview)!.replace(child.original, replacement.replace('[ ]', '[x]')));
+  assert.equal(bot.splits.progress(group), undefined);
+  const change = { target: child.path, line: child.line, original, replacement, edit };
+  host.ui = { tasks: { list: () => [{ state: 'applied', edits: [{ change }] }] } } as unknown as BotHost['ui'];
+  assert.equal(bot.splits.progress(group), 1);
 });
