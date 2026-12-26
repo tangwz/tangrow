@@ -18,7 +18,7 @@ interface Pending { consent: string; quote: string; source: Source }
 interface Ledger {
   pending: Pending[];
   days: Record<string, string[]>;
-  proof?: { path: string; version: string; revision: string; positions: { id: string; line: number }[] };
+  proof?: { path: string; version: string; revision: string; undo?: string[]; positions: { id: string; line: number }[] };
 }
 export interface Owned { section: string; line: number; raw: string; day: string; id: string }
 
@@ -109,8 +109,9 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     const current = await port.read(path, token);
     if (!valid() || path !== port.path()) return;
     const proof = data.proof;
-    const positions = current && version && proof?.path === path && proof.version === version
-      && proof.revision === revisionOfParts(null, current, current) ? proof.positions : [];
+    const continuous = current && version && proof?.path === path && proof.version === version
+      && proof.revision === revisionOfParts(null, current, current);
+    const positions = continuous ? proof.positions : [];
     const owned = port.owned(token).flatMap(o => {
       const position = positions.find(p => p.id === o.id);
       return position ? [{ ...o, line: position.line }] : [];
@@ -147,6 +148,7 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
           for (const p of remaining) if (p.line >= edit.line) p.line++;
         }
         data.proof = { path, version: after, revision: revisionOfParts(null, next, next),
+          undo: [source.id, ...(continuous ? proof.undo ?? [] : [])].slice(0, 200),
           positions: [{ id: source.id, line: edit.line }, ...remaining].slice(0, 200) };
         await save(data);
       }
@@ -213,7 +215,31 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     if (!batch || !token || !consent()) return 0;
     return port?.owned?.(token).filter(o => o.day === batch.day && batch.ids.includes(o.id)).length ?? 0;
   }
-  return { capture, settle, count, allows(edit: MemoryEdit & { target: string }) {
+  async function undoGuard(path: string, id: string, revision: string) {
+    const matches = (proof: Ledger['proof']) => proof?.path === path && proof.revision === revision
+      && proof.undo?.[0] === id && proof.version === version;
+    const version = port?.fileVersion?.(path);
+    if (!version || !port || !matches((await ledger()).proof)) return;
+    return {
+      valid: () => version === port.fileVersion?.(path),
+      committed: async (next: string) => {
+        const after = port.fileVersion?.(path);
+        if (!after) return;
+        // Preserve only the earlier undo chain, never re-adopt a replaced
+        // row. Do not overwrite concurrent reservations or pending facts.
+        await withStore(host, 'readwrite', store => {
+          const request = store.get(key);
+          request.onsuccess = () => {
+            const data: Ledger | undefined = request.result;
+            if (!data?.proof || !matches(data.proof)) return;
+            data.proof = { path, revision: next, version: after, positions: [], undo: data.proof.undo?.slice(1) };
+            store.put(data, key);
+          };
+        }, 'strict');
+      }
+    };
+  }
+  return { capture, settle, count, undoGuard, allows(edit: MemoryEdit & { target: string }) {
     if (!permit || edit.target !== port?.path() || !permit.valid()) return false;
     const expected = permit.edit;
     return edit.section === expected.section && edit.line === expected.line && edit.original === expected.original

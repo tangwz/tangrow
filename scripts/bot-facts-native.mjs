@@ -170,6 +170,14 @@ try {
   const original = await memory();
   const row = original.split('\n').find(r => r.includes('我习惯上午写作'));
   assert.ok(row);
+  for (const content of [original.replace(row, row + '\n' + row), original]) {
+    await evaluate(`await app.vault.modify(app.vault.getAbstractFileByPath(h.memory.path()), ${JSON.stringify(content)})`);
+    await wait(650);
+  }
+  await click('撤销');
+  await wait(800);
+  assert.equal(await memory(), original);
+  console.log('PASS same-position handwritten copy survived undo');
   const copied = original.replace('## 关于你\n', '## 关于你\n' + row + '\n');
   const index = copied.lastIndexOf(row);
   assert.ok(index > copied.indexOf(row));

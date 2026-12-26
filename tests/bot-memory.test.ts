@@ -29,6 +29,7 @@ async function fixture() {
   const state = { grant: null as unknown, day, fail: false, race: false, logFail: false, saves: 0 };
   let bot: NonNullable<ReturnType<typeof createBot>>;
   const engine: EngineHost & ValidationHost = {
+    factUndo: (...args) => bot.facts.undoGuard(...args),
     allowFact: edit => bot.facts.allows(edit),
     memoryUndoGrant: () => bot.access(false),
     journal: () => bot.memory.logs.capture(),
@@ -747,4 +748,20 @@ test('even a byte-identical recreation loses ownership and later inserts cannot 
   assert.equal(await save('我习惯下午写作'), undefined);
   assert.ok(await save('我习惯下午开会'));
   assert.match(f.files.get(path)!, /我习惯上午写作/);
+});
+
+test('a same-position handwritten copy with identical bytes but a new file version blocks automatic undo', async () => {
+  for (const duringReplace of [false, true]) {
+    const f = await automatic();
+    const result = await f.bot.facts.capture()!('我习惯上午写作');
+    assert.ok(result);
+    const original = f.files.get(path)!;
+    const replace = f.engine.replace;
+    const recreate = () => { f.host.memory!.fileVersion = () => 'new-version'; };
+    if (duringReplace) f.engine.replace = (...args) => { recreate(); return replace(...args); };
+    else recreate();
+    const page = (await f.restart().memory.page())!;
+    assert.equal(await page.undo(result.id), false);
+    assert.equal(f.files.get(path), original);
+  }
 });

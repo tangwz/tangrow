@@ -414,6 +414,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         && !!this.bot?.allowsCompletion(path, consent, fields);
       this.engineHost.allowBriefPlan = (consent, edit) => edit.kind === 'date' && edit.marker === '⏳'
         && !!edit.date && !!this.bot?.allowsPlan(edit.date, consent);
+      this.engineHost.factUndo = async (...args) => this.bot?.facts.undoGuard(...args);
       this.engineHost.allowFact = change => !!this.bot?.facts.allows(change);
       this.engineHost.memoryUndoGrant = () => this.bot?.access(false);
       this.engineHost.journal = () => this.bot?.memory.logs.capture();
