@@ -1,3 +1,5 @@
+import { relayCard } from './relay';
+import type { Relays } from '../relay';
 import { followCard, projectCard } from './follow-up';
 import type { FollowUps } from '../follow-up';
 import { renderTaskCards } from './tasks';
@@ -40,7 +42,7 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps, private extra?: (parent: HTMLElement) => void) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps, private relays?: Relays, private extra?: (parent: HTMLElement) => void) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -131,6 +133,17 @@ export class QuestionView {
     this.scroll();
   }
 
+  private relaySlot?: HTMLElement;
+  private relayKey = '';
+  refreshRelay() {
+    if (!this.relaySlot || !this.relays || this.disposed) return;
+    const drafts = this.relays.list.filter(d => d.relay && !d.relay.hidden && this.relays!.displayStep(d));
+    const key = JSON.stringify(drafts.map(d => [d.id, d.relay?.version, this.relays!.row(d).original, this.relays!.displayStep(d), this.relays!.splits.group(d.relay!.row)?.id]));
+    if (this.relayKey === key) return;
+    this.relayKey = key;
+    this.relaySlot.empty();
+    for (const d of drafts) relayCard(this.relaySlot, this.relays, d, this.t);
+  }
   private followSlot?: HTMLElement;
   refreshFollow() {
     if (!this.followSlot || !this.follow || this.disposed) return;
@@ -186,6 +199,9 @@ export class QuestionView {
     if (this.q.failed) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     for (const turn of this.thread.turns) this.renderTurn(turn);
     if (!conversation && this.host.tasks) {
+      this.relaySlot = this.feed.createDiv();
+      this.relayKey = '';
+      this.refreshRelay();
       this.followSlot = this.feed.createDiv();
       this.refreshFollow();
       this.taskList = this.feed.createDiv();
