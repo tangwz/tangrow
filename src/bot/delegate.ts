@@ -151,7 +151,7 @@ export class Delegate extends EventTarget {
               continue;
             }
             await port.apply(collecting ? { kind: 'check-collection', patch, output: collecting }
-              : { kind: 'verify', patch }, { ...destination, tag: patch.tag }, valid);
+              : { kind: 'verify', patch, verifySaved: true }, { ...destination, tag: patch.tag }, valid);
             if (!valid()) return;
             if (collecting) {
               draft.state = 'filed';

@@ -1873,3 +1873,39 @@ test('collection waits for the exact task on disk and recovery never saves an op
   assert.equal((await restore()).state, 'filed');
   assert.deepEqual(saves, [false, true, true]);
 });
+
+test('assignment start and undo require disk confirmation for an existing task and an appended row', async () => {
+  for (const append of [false, true]) for (const undo of [false, true]) {
+    const { delegate, host, files, row, state, engine, bot } = await fixture();
+    const path = append ? overview : task;
+    let disk = files.get(path);
+    let blocked = !undo;
+    const checks: boolean[] = [];
+    engine.saveTask = async (file, expected, valid, options) => {
+      assert.equal(file, path);
+      assert.equal(expected, files.get(file));
+      assert.ok(valid());
+      checks.push(!!options?.verifyOnly);
+      if (!blocked && !options?.verifyOnly) disk = expected;
+      return disk === expected;
+    };
+    const card = await delegate.preview('outline', append ? undefined : row);
+    if (undo) {
+      const { draft } = await card.decide('once', ['Extra']);
+      blocked = true;
+      await assert.rejects(delegate.undo(draft!));
+    } else await assert.rejects(card.decide('once', ['Extra']));
+    assert.notEqual(disk, files.get(path));
+    assert.equal(state.calls, undo ? 1 : 0);
+    bot.stop();
+    const restarted = createBot(host)!.delegate;
+    await restarted.restore();
+    assert.ok(undo ? restarted.list[0]?.undoing : restarted.list[0]?.starting);
+    assert.deepEqual(checks, [...(undo ? [false] : []), false, true]);
+    disk = files.get(path);
+    const saved = createBot(host)!.delegate;
+    await saved.restore();
+    if (undo) assert.equal(saved.list.length, 0);
+    else assert.equal(saved.list[0]?.starting, false);
+  }
+});

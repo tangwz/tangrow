@@ -18,7 +18,7 @@ export interface Collect {
 }
 export type AssignmentAction = { receipt?: string } & (
   | { kind: 'split' | 'undo-split'; overview: string; patch: AssignmentPatch; snapshot: string | null; lines: string[] }
-  | { kind: 'start' | 'undo' | 'verify' | 'check-undo'; patch: AssignmentPatch; snapshot?: string | null }
+  | { kind: 'start' | 'undo' | 'verify' | 'check-undo'; patch: AssignmentPatch; snapshot?: string | null; verifySaved?: boolean }
   | { kind: 'collect' | 'check-collection' | 'unfile' | 'check-unfile'; patch: AssignmentPatch; output: Collect });
 export interface Destination { overview: string; inbox: string; tag: string }
 
@@ -98,6 +98,12 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
   const current = await host.read(path);
   const allowed = () => valid() && !!host.allowTaskEdit?.(path, current ?? '');
   if (!allowed()) throw new WriteConflict();
+  const confirm = async (expected: string, verifyOnly = false) => {
+    if (!host.saveTask) return;
+    if (!verifyOnly) await settle?.();
+    const permitted = () => valid() && !!host.allowTaskEdit?.(path, expected);
+    if (!await host.saveTask(path, expected, permitted, { verifyOnly, settle }) || !permitted()) throw new WriteConflict();
+  };
   if (kind === 'start' && append) {
     if (action.kind !== 'start' || current !== action.snapshot) throw new WriteConflict();
     const next = (current ?? '') + append.separator + after + append.ending;
@@ -105,14 +111,14 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     await authorize?.(action);
     if (current === null) await host.create(path, next, allowed);
     else if (!await host.replace(path, current, next, allowed)) throw new WriteConflict();
-    return;
+    return confirm(next);
   }
   const rows = current?.split('\n');
   const row = rows?.[line];
   if (kind === 'check-undo') {
     if (current === null || (append ? revisionOfParts(null, current, current) !== append.before
       : !visibleTask(host, current, line) || row?.replace(/\r$/u, '') !== original)) throw new WriteConflict();
-    return;
+    return confirm(current, true);
   }
   const restoring = action.kind === 'unfile';
   const expected = action.kind === 'check-collection' || action.kind === 'unfile' ? collected(patch, action.output) : kind === 'start' ? original : after;
@@ -122,13 +128,13 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
   if (current == null || !visibleTask(host, current, line, done)
     || !rows || row === undefined || (!restored && actual !== expected)
     || (kind !== 'start' && rows.filter(r => r.replace(/\r$/u, '') === actual).length !== 1)) throw new WriteConflict();
-  if (kind === 'verify') return;
+  if (kind === 'verify') return action.verifySaved ? confirm(current, true) : undefined;
   if (kind === 'undo' || (kind === 'start' && original !== after)) await authorize?.(action);
   if (kind === 'undo' && append) {
     const suffix = append.separator + after + append.ending;
     if (!current.endsWith(suffix) || current.length !== Math.max(append.length, 0) + suffix.length
       || !await host.replace(path, current, current.slice(0, -suffix.length), allowed)) throw new WriteConflict();
-    return;
+    return confirm(current.slice(0, -suffix.length));
   }
   let replacement = kind === 'undo' ? original : after;
   if ('output' in action) {
@@ -184,9 +190,5 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
   rows[line] = replacement + (row.endsWith('\r') ? '\r' : '');
   const next = rows.join('\n');
   if (!allowed() || (next !== current && !await host.replace(path, current, next, allowed))) throw new WriteConflict();
-  if (action.kind === 'collect' && host.saveTask) {
-    await settle?.();
-    const permitted = () => valid() && !!host.allowTaskEdit?.(path, next);
-    if (!await host.saveTask(path, next, permitted, { verifyOnly: next === current, settle }) || !permitted()) throw new WriteConflict();
-  }
+  await confirm(next, next === current);
 }

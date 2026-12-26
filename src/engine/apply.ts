@@ -128,6 +128,14 @@ function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown
   return list;
 }
 
+// Keep the writing receipt on a save failure. Recovery may recognize a
+// persisted row, but must never flush unrelated edits to prove an old write.
+async function confirmTask(host: EngineHost, path: string, expected: string, verifyOnly: boolean) {
+  if (!host.saveTask) return;
+  const permitted = () => !!host.allowTaskEdit?.(path, expected);
+  if (!await host.saveTask(path, expected, permitted, { verifyOnly }) || !permitted()) throw new WriteConflict();
+}
+
 function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null, fromEditor: boolean, guard?: () => boolean): WritePlan {
   if (change.kind === 'create-note') {
     if (current !== null) throw new WriteConflict();
@@ -329,6 +337,9 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       expected = originalIntact ? revision : item.before;
     }
     if (item.status === 'writing') {
+      ownerBot: if (change.kind === 'edit-task' && current !== null && patchedContent(host, current, change, true) !== null) {
+        await confirmTask(host, change.target, current, true);
+      }
       if (item.predicted !== undefined && revision === item.predicted) {
         ownerBot: if (change.kind === 'update-bot-memory' && change.fact
           && (await host.readForWrite?.(change.target))?.fromEditor) {
@@ -390,6 +401,11 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
         await pause(error instanceof WriteConflict ? 'conflict' : 'error');
         continue;
       }
+    }
+    ownerBot: if (change.kind === 'edit-task' && current !== null) {
+      const expectedTask = patchedContent(host, current, change);
+      if (expectedTask === null) throw new WriteConflict();
+      await confirmTask(host, change.target, expectedTask, false);
     }
     const actual = await host.read(change.target);
     const after = revisionOf(host, actual);
@@ -501,7 +517,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     if (item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped') continue;
     const current = await host.read(change.target);
     const skip = async (): Promise<void> => { item.undo = 'skipped'; await host.saveRecord(record); };
-    const finish = async (): Promise<void> => { item.undo = 'done'; await host.saveRecord(record); };
+    const finish = async (): Promise<void> => {
+      ownerBot: if (change.kind === 'edit-task' && current !== null) await confirmTask(host, change.target, current, true);
+      item.undo = 'done';
+      await host.saveRecord(record);
+    };
     const resuming = item.undo === 'writing';
     const property = propertyTarget(change);
     // Each write gives the note's new text when it knows it.
@@ -652,6 +672,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     let written: string | null;
     try { written = await run(); }
     catch { await skip(); continue; }
+    ownerBot: if (change.kind === 'edit-task' && written !== null) await confirmTask(host, change.target, written, false);
     if (index !== undefined) {
       const after = written ?? await host.read(change.target);
       carried.set(change.target, after === null ? null : carriedIndex(host, index, current, after));

@@ -418,3 +418,40 @@ test('only a relay date proposal expires when the task becomes Later, even durin
   assert.equal(ok.summary.done.length, 1);
   assert.ok(state.text.includes(plan.date));
 });
+
+test('task apply and undo keep writing receipts until disk confirmation, recovery only verifies', async t => {
+  for (const undo of [false, true]) {
+    const { host, runtime, state } = fixture();
+    let blocked = !undo;
+    let disk = original;
+    const checks: boolean[] = [];
+    host.saveTask = async (file, expected, valid, options) => {
+      assert.equal(file, path);
+      assert.equal(expected, state.text);
+      assert.ok(valid());
+      checks.push(!!options?.verifyOnly);
+      if (!blocked && !options?.verifyOnly) disk = expected;
+      return disk === expected;
+    };
+    const { proposal } = await runtime.submitBot([request()]);
+    const id = proposal.changes[0]!.id;
+    const apply = () => runtime.apply(proposal.id, new Set([id]));
+    if (undo) {
+      const applied = await apply();
+      blocked = true;
+      await assert.rejects(runtime.undo(applied.changeSetId));
+    } else await assert.rejects(apply());
+    assert.notEqual(disk, state.text);
+    const receipt = () => runtime.toJSON().changeSets[0]!.record.items[id]!;
+    assert.equal(undo ? receipt().undo : receipt().status, 'writing');
+    runtime.load(runtime.toJSON());
+    const errors = t.mock.method(console, 'error', () => {});
+    try { assert.deepEqual(await runtime.recover(), []); }
+    finally { errors.mock.restore(); }
+    assert.equal(undo ? receipt().undo : receipt().status, 'writing');
+    disk = state.text;
+    assert.equal((await runtime.recover()).length, 1);
+    assert.equal(undo ? receipt().undo : receipt().status, 'done');
+    assert.deepEqual(checks, [...(undo ? [false] : []), false, true, true]);
+  }
+});
