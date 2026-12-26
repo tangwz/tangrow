@@ -1,5 +1,6 @@
 import type { BotHost, Connection } from './host';
 
+export const SCHEDULE_KEY = 'tangrow-bot-schedule-v1';
 const KEY = 'tangrow-bot-v1';
 
 export interface Grants {
@@ -52,5 +53,6 @@ export async function clear(host: BotHost, blocked: () => void): Promise<void> {
     request.onerror = () => reject(request.error);
     request.onblocked = blocked;
   });
+  host.saveLocal(SCHEDULE_KEY, null);
   host.saveLocal(KEY, null);
 }

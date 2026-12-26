@@ -6,7 +6,7 @@ import type { BotHost, BotIndex } from './host';
 import { validFolder, type Grants } from './store';
 
 const day = (date: Date | null) => date?.toISOString().slice(0, 10) ?? null;
-const taskKey = (task: { path: string; line: number }) => JSON.stringify([task.path, task.line]);
+export const taskKey = (task: { path: string; line: number }) => JSON.stringify([task.path, task.line]);
 
 export function ordinaryNotes(index: BotIndex) {
   return new Map(index.notes.filter(note => !exclusionReason(note.path, note.fields, index.exclusions))
@@ -102,7 +102,7 @@ export function logFacts(body: string, limit = 60) {
   return logFactLines(body).slice(-limit).map(line => line.text);
 }
 
-function specialPaths(index: BotIndex, today: string) {
+export function specialPaths(index: BotIndex, today: string) {
   const { supportFolder, ...rules } = index.exclusions;
   const prefix = supportFolder + '/';
   const candidates = index.notes.filter(note => supportFolder && note.path.startsWith(prefix)
@@ -134,7 +134,7 @@ export function connections(host: Pick<BotHost, 'connections'>) {
   return host.connections().filter(c => c.id && c.id !== 'doubao-cli' && c.recipient).map(c => ({ ...c }));
 }
 
-export async function review(host: BotHost) {
+export function reviewSignals(host: BotHost) {
   const index = host.index();
   const today = host.today();
   const notes = ordinaryNotes(index);
@@ -151,6 +151,11 @@ export async function review(host: BotHost) {
     if (open.some(task => current.has(taskKey(task)))) relevant.add(project.name);
     return [{ name: project.name, open: open.length, modified: modified ? dayKey(modified) : null }];
   });
+  return { index, today, loading, tasks, projects, notes, relevant };
+}
+
+export async function review(host: BotHost) {
+  const { index, today, loading, tasks, projects, notes, relevant } = reviewSignals(host);
   const special = await specialSources(host, index, today, relevant);
   return { today, loading, tasks, projects, folders: folderOptions(notes), connections: connections(host), ...special };
 }

@@ -530,7 +530,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
               model: config.model, recipient: flomoFingerprint(route), isDefault: !!isDefault }];
           } catch { return []; }
         }),
-        request: async (connection, request, dispatch) => {
+        request: async (connection, request, dispatch, background = false) => {
           const { id } = connection;
           if (!this.alive || !this.access.canUse() || !this.settings.aiEnabled || id === 'doubao-cli'
             || !(isAgentId(id) || isProviderPresetId(id))) throw new Error('Connection unavailable');
@@ -541,9 +541,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             id: provider.id,
             generate: async input => {
               await dispatch();
+              request.signal.throwIfAborted();
               return provider.generate({ ...input, onUsage: usage => { input.onUsage?.(usage); request.onUsage?.(usage); } });
             }
-          }, request.signal, { provider: id, tier: 'strong' }, 'bot');
+          }, request.signal, { provider: id, tier: 'strong' }, 'bot', background);
           return { json: reply.json, usage: reply.usage ?? { input: 0, output: 0, inputReported: false, outputReported: false } };
         },
         index: () => {

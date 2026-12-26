@@ -380,3 +380,39 @@ test('unconfigured owner startup reads one vault marker and adds no work over th
   assert.deepEqual(owner.effects, stub.effects);
   assert.equal(owner.effects.filter(effect => /^(db:|request|save)/.test(effect)).length, 0);
 });
+
+test('owner request bridge keeps foreground available during background generation and releases failures', async () => {
+  await boot(builds.ownerBuildOptions!, async plugin => {
+    const host = (plugin.bot.questions as unknown as { host: BotHost }).host;
+    plugin.settings.aiEnabled = true;
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    Object.assign((plugin as unknown as { access: object }).access, { canUse: () => true });
+    Object.assign(plugin, {
+      persistEngine: async () => {},
+      aiProviderConfig: () => ({ agent: 'codex', model: 'fixture' }),
+      providerFactory: () => ({ id: 'codex', async generate({ system }: { system: string }) {
+        if (system === 'slow') { entered(); await hold; }
+        if (system === 'fail') throw new Error('offline');
+        return { json: system, usage: { input: 1, output: 1 } };
+      } })
+    });
+    const send = (system: string, background = false) => host.request!(
+      { id: 'codex', label: 'Fake', recipient: 'test', model: 'fixture', isDefault: true },
+      { system, messages: [], maxTokens: 10, schema: {}, signal: new AbortController().signal },
+      async () => {}, background);
+    const pending = send('slow', true);
+    await started;
+    await assert.rejects(send('second', true), /busy/);
+    assert.equal((await send('foreground')).json, 'foreground');
+    release();
+    await pending;
+    await assert.rejects(send('fail', true), /offline/);
+    assert.equal((await send('after', true)).json, 'after');
+    const foreground = send('user');
+    await assert.rejects(send('scheduled', true), /busy/);
+    await foreground;
+  });
+});
