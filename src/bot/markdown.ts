@@ -33,6 +33,11 @@ function definitionAt(body: string, start: number, lines: Line[], row: number) {
   if (!label?.label.trim() || body[label.after] !== ':') return;
   const range = destinationAt(body, label.after + 1);
   if (!range || range.after <= label.after + 1) return;
+  if (label.label.startsWith('^') && body[range.start - 1] !== '<') {
+    const first = body[range.start] === '!' ? range.start + 1 : range.start;
+    const link = labelAt(body, first);
+    if (body.startsWith('[[', first) || link && (body[link.after] === '(' || body[link.after] === '[')) return;
+  }
   const depth = lines[row]!.quotes;
   let sameBlock = true;
   while (row + 1 < lines.length && lines[row]!.end < range.after) {

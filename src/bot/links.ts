@@ -128,9 +128,14 @@ export class VaultLinks {
     const refs = body.includes('[') ? this.references(path, body, visible, parsed) : [];
     let cursor = 0;
     let text = '';
-    for (const { start, end, target } of refs) {
-      if (start < cursor) continue;
+    for (let i = 0; i < refs.length; i++) {
+      const { start, target } = refs[i]!;
+      let end = refs[i]!.end;
       if (target && visible(start, end) && (links.has(target) || await allowed(target))) { links.add(target); continue; }
+      while (i + 1 < refs.length && refs[i + 1]!.start < end) {
+        i++;
+        end = Math.max(end, refs[i]!.end);
+      }
       const breaks = body.slice(start, end).match(/\r?\n(?: {0,3}>[ \t]?)*/gu);
       text += body.slice(cursor, start) + '[…]' + (breaks?.join('') ?? '');
       cursor = end;

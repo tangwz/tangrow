@@ -29,6 +29,7 @@ function fixture() {
   const controller = new AbortController();
   const scope: LookupScope = { folders: ['Work'], memory: false, log: false, channel: 'main' };
   const sent: string[] = [];
+  const history: string[] = [];
   const reads: string[] = [];
   const index: BotIndex = {
     ready: true, laterTag: '', tasks: [], original: () => undefined,
@@ -55,12 +56,13 @@ function fixture() {
     request: async (req, dispatch) => {
       await dispatch();
       sent.push(req.messages.at(-1)!.content);
+      history.push(req.messages.map(message => message.content).join('\n'));
       const next = steps.shift();
       const json = typeof next === 'function' ? next(req) : next;
       return { json, usage: { input: 3, output: 1 } };
     }
   });
-  return { files, denied, reads, sent, input, scope, run, controller, index };
+  return { files, denied, reads, sent, history, input, scope, run, controller, index };
 }
 
 test('ids must have been dispatched, search never quotes, same response cannot read a guessed id', async () => {
@@ -329,6 +331,45 @@ for (const [name, link, definitions = ''] of [
     assert.equal(f.files.get(agenda), text);
   });
 }
+
+test('footnote links keep public labels and withhold the entire private span on every dispatch', async () => {
+  const f = fixture();
+  const body = ['Intro', '', '[^1]: [Dr. Smith](../Private/Client.md)', '', '[^2]: [Dr. Lee](./Details.md)',
+    '', '[^3]: [[Details]]', '', '- [ ] confirm payment', '', '[^4]: <[internal]/Client.md>'].join('\r\n');
+  f.files.set('Private/Client.md', 'never read');
+  f.files.set(agenda, body);
+  f.scope.selected = [agenda, 'Work/Details.md'];
+  const result = await f.run(look({ tool: 'tasks', query: 'payment' }), look(read('N1', 1)),
+    finish(...['Smith', 'Client.md', 'Dr. Lee'].map(quote => ({ note: 'N1', quote }))));
+  assert.equal(result.requests, 3);
+  assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Smith|Client\.md|Private/);
+  assert.deepEqual(result.blocks[0]!.evidence, [{ path: agenda, quote: 'Dr. Lee' }]);
+  assert.equal(result.dropped, 2);
+  assert.ok(f.sent[0]!.includes('[^2]: [Dr. Lee](./Details.md)'));
+  assert.ok(f.sent[0]!.includes('[^3]: [[Details]]'));
+  assert.deepEqual(result.steps[1]!.sent[0]!.lines, [9]);
+  assert.equal(f.reads.includes('Private/Client.md'), false);
+  assert.equal(f.files.get(agenda), body);
+});
+
+test('crossing references extend each mask through the last overlap without following a hidden neighbor', async () => {
+  const f = fixture();
+  const text = ['Before [one][deny][two](./Stray.md) after [public](./Details.md)',
+    '> Check [one][deny](../Private/Client.md "Dr.', '> Smith") today', '',
+    '[deny]: ../Private/Client.md', '[two]: ../Private/Client.md', '', '- [ ] confirm payment'].join('\r\n');
+  f.files.set(agenda, text);
+  f.files.set('Private/Client.md', 'never read');
+  f.files.set('Work/Stray.md', 'unrelated');
+  const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+  assert.equal(source.body, 'Before […] after [public](./Details.md)\r\n> Check […]\r\n>  today\r\n\r\n[…]\r\n[…]\r\n\r\n- [ ] confirm payment');
+  assert.deepEqual([...source.links], ['Work/Details.md']);
+  assert.deepEqual([...new Set(f.reads)], [agenda, 'Work/Details.md']);
+  const result = await f.run(look({ tool: 'tasks', query: 'payment' }), look(read('N1'), search('', 'N1')),
+    finish({ note: 'N1', quote: 'confirm payment' }, { note: 'N1', quote: 'Smith' }));
+  assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Stray|Smith|Client|Private|deny/);
+  assert.match(f.sent.at(-1)!, /N2 \| Details/);
+  assert.deepEqual(result.blocks[0]!.evidence, [{ path: agenda, quote: 'confirm payment', line: 8 }]);
+});
 
 test('the first definition wins and a valid multiline reference is preserved next to a masked one', async () => {
   const f = fixture();
