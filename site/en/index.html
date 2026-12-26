@@ -375,48 +375,63 @@
           <a class="btn primary commerce-link" data-link="douyin" hidden>Buy on Douyin</a>
         </div>
         <p class="price-context" data-link-status="xiaohongshu douyin nowpay">Shop links coming soon.</p>
-        <details id="nowpay" hidden>
-          <summary data-sale-label="Alipay checkout and order status" data-lookup-label="Alipay order lookup">Alipay order lookup</summary>
-          <p>Payment is by Alipay for now. Verify your email first. Once payment is confirmed, your redemption code and setup instructions are emailed to you automatically.</p>
-          <form data-email method="post" action="/nowpay/code" hidden>
-            <label>Delivery email<input type="email" name="email" required autocomplete="email" maxlength="254"></label>
-            <button class="btn moss">Email me a code</button>
-          </form>
-          <form data-code method="post" action="/nowpay/verify" hidden>
-            <label>Email code<input name="code" inputmode="numeric" autocomplete="one-time-code" required pattern="[0-9]{6}" maxlength="6"></label>
-            <button class="btn moss">Verify and check</button>
-            <button type="button" data-reset>Start over</button>
-          </form>
-          <p data-account hidden><span></span> <button data-logout>Sign out</button></p>
-          <p role="status" data-message></p>
-          <p class="price-context" data-order></p>
-          <div data-payment hidden>
-            <img width="192" height="192" alt="Scan in Alipay to pay" referrerpolicy="no-referrer">
-            <a class="btn moss" rel="noreferrer">Open Alipay</a>
+        <div id="nowpay" hidden>
+          <div class="checkout-actions">
+            <button type="button" class="btn" data-purchase aria-controls="nowpay-panel" aria-expanded="false" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M20 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V6"/><path d="M21 12h-5a2 2 0 0 0 0 4h5"/></svg>
+              Buy with Alipay
+            </button>
+            <button type="button" class="btn" data-lookup aria-controls="nowpay-panel" aria-expanded="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+              Check order
+            </button>
           </div>
-          <button class="btn moss" data-buy hidden>Buy once · <span data-quote></span></button>
-          <button class="btn" data-check hidden>Refresh status</button>
-          <div hidden data-text>
-            <span data-key="loading">Checking…</span>
-            <span data-key="login">Enter the email that should receive your code. To look up an order, use the same email.</span>
-            <span data-key="code">Your code expires in 10 minutes. Never share it.</span>
-            <span data-key="available">Check your email address and price before you pay.</span>
-            <span data-key="pending">Scan in Alipay or open Alipay on your phone. Return here after paying.</span>
-            <span data-key="expired">The link expired. Refresh to check before buying again.</span>
-            <span data-key="retry">The link is unavailable. Buy again to resume the same order.</span>
-            <span data-key="denied">Access is unavailable. Please contact the seller.</span>
-            <span data-key="closed">New purchases are paused. If you paid, check again later.</span>
-            <span data-key="confirming">Still confirming payment and access. Refresh shortly. Do not pay again.</span>
-            <span data-key="review">You already have access. Contact the seller to locate your order. Do not pay again.</span>
-            <span data-key="ready">Payment confirmed. Your code is on its way by email. You can close this page.</span>
-            <span data-key="assigned">Your code is being emailed. This can take a few minutes. You can close this page.</span>
-            <span data-key="sent">Code sent. Check your inbox and spam folder.</span>
-            <span data-key="invalid">Check your email or code. Request another if it expired.</span>
-            <span data-key="limit">Too many attempts. Try again later.</span>
-            <span data-key="error">Unable to confirm. Try again later. If you paid, do not pay again.</span>
-            <span data-key="order">Order</span>
+          <div id="nowpay-panel" data-panel hidden>
+            <p role="status" data-message></p>
+            <form data-email method="post" action="/nowpay/code" hidden>
+              <label>Email address<input type="email" name="email" required autocomplete="email" maxlength="254"></label>
+              <button class="btn moss">Email me a code</button>
+            </form>
+            <form data-code method="post" action="/nowpay/verify" hidden>
+              <label>Email code<input name="code" inputmode="numeric" autocomplete="one-time-code" required pattern="[0-9]{6}" maxlength="6"></label>
+              <button class="btn moss">Verify and continue</button>
+              <button type="button" data-reset>Start over</button>
+            </form>
+            <p data-account hidden><span></span> <button data-logout>Sign out</button></p>
+            <p class="price-context" data-order></p>
+            <div data-payment hidden>
+              <img width="192" height="192" alt="Scan in Alipay to pay" referrerpolicy="no-referrer">
+              <a class="btn moss" rel="noreferrer">Open Alipay</a>
+            </div>
+            <button class="btn moss" data-buy hidden>Buy once · <span data-quote></span></button>
+            <button type="button" class="btn" data-resume hidden>Resume payment</button>
+            <button class="btn" data-check hidden>Refresh status</button>
+            <div hidden data-text>
+              <span data-key="loading">Checking…</span>
+              <span data-key="login">Verify your email first. We’ll send your redemption code and setup instructions there after payment.</span>
+              <span data-key="lookup">Verify the email address you used for your order to check its status.</span>
+              <span data-key="noOrder">No order found for this email address.</span>
+              <span data-key="unfinished">This order is incomplete. No payment link was issued.</span>
+              <span data-key="unpaid">Payment is pending. If you’ve already paid, wait for confirmation and do not pay again.</span>
+              <span data-key="code">Your code expires in 10 minutes. Never share it.</span>
+              <span data-key="available">Check your email address and price before you pay.</span>
+              <span data-key="pending">Scan in Alipay or open Alipay on your phone. Return here after paying.</span>
+              <span data-key="expired">The link expired. Refresh to check before buying again.</span>
+              <span data-key="retry">The link is unavailable. Buy again to resume the same order.</span>
+              <span data-key="denied">Access is unavailable. Please contact the seller.</span>
+              <span data-key="closed">New purchases are paused. If you paid, check again later.</span>
+              <span data-key="confirming">Still confirming payment and access. Refresh shortly. Do not pay again.</span>
+              <span data-key="review">You already have access. Contact the seller to locate your order. Do not pay again.</span>
+              <span data-key="ready">Payment confirmed. Your code is on its way by email. You can close this page.</span>
+              <span data-key="assigned">Your code is being emailed. This can take a few minutes. You can close this page.</span>
+              <span data-key="sent">Code sent. Check your inbox and spam folder.</span>
+              <span data-key="invalid">Check your email or code. Request another if it expired.</span>
+              <span data-key="limit">Too many attempts. Try again later.</span>
+              <span data-key="error">Unable to confirm. Try again later. If you paid, do not pay again.</span>
+              <span data-key="order">Order</span>
+            </div>
           </div>
-        </details>
+        </div>
       </div>
       <div class="price-steps">
         <h3>From purchase to activation</h3>
