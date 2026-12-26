@@ -1,3 +1,4 @@
+import { revisionOfParts } from '../engine/revision';
 import { TASK_LINE } from '../task-tools';
 import { type Row, tagged } from '../engine/assignment';
 import { AccessChanged, LookupAccess } from './access';
@@ -16,6 +17,9 @@ export interface Group {
   tag: string;
   at: number;
   first?: boolean;
+  before: string;
+  missing: boolean;
+  phase?: 'adding' | 'undoing';
   dismissed?: boolean;
 }
 const key = ['task-splits', 'v1'];
@@ -47,7 +51,22 @@ export class Splits {
     const epoch = this.epoch;
     let read!: IDBRequest<Group[] | undefined>;
     await withStore(this.host, 'readonly', store => { read = store.get(key); });
-    if (epoch === this.epoch) this.records = read.result ?? [];
+    if (epoch !== this.epoch) return;
+    this.records = read.result ?? [];
+    const valid = () => epoch === this.epoch && !!this.grants();
+    for (const group of this.records) {
+      if (!group.phase || !valid()) continue;
+      const path = group.children[0]!.path;
+      if (this.host.assignment.destination(this.service.tag).overview !== path) continue;
+      const current = await this.host.assignment.overview(path);
+      const prior = current ?? '';
+      if (!valid()) return;
+      if (revisionOfParts(null, prior, prior) === group.before && (group.phase === 'undoing' || group.missing === (current === null))) {
+        await this.save(group, undefined, valid);
+      } else if (current && group.children.every(c => current.split(/\r?\n/)[c.line] === c.original)) {
+        await this.save(group, { ...group, phase: undefined }, valid);
+      }
+    }
   }
   private async save(previous: Group | undefined, next: Group | undefined, valid: () => boolean) {
     const row = (previous ?? next)!.parent;
@@ -68,7 +87,7 @@ export class Splits {
   group(row: Row) { return this.grants() && this.records.find(g => sameRow(g.parent, row)); }
   progress(group: Group) {
     const index = this.host.index();
-    if (!index.ready || !this.group(group.parent) || !ordinaryNotes(index).has(group.children[0]!.path)) return;
+    if (group.phase || !index.ready || !this.group(group.parent) || !ordinaryNotes(index).has(group.children[0]!.path)) return;
     let done = 0;
     for (const child of group.children) {
       const task = index.tasks.find(r => taskKey(r) === taskKey(child));
@@ -134,7 +153,11 @@ export class Splits {
         const scope = { channel: 'main' as const, folders: grants.folders, memory: false, log: false };
         if (scope.folders.length) access = new LookupAccess(host, () => valid() ? scope : null, abort.signal);
         const links = new VaultLinks(host.index().notes);
-        const source = await links.filter(row.path, row.original, async path => !!access?.entries.has(path));
+        const source = await links.filter(row.path, row.original, async path => {
+          if (!access?.entries.has(path)) return false;
+          await access.require(path);
+          return true;
+        });
         const direct = [...source.links][0];
         const context = direct && access ? (await access.require(direct)).body.slice(0, 6000) : '';
         const others: string[] = [];
@@ -143,6 +166,8 @@ export class Splits {
           access.watchProject(project);
           for (const sibling of service.candidates('')) {
             if (!related.has(taskKey(sibling)) || sameRow(row, sibling) || !access.entries.has(sibling.path)) continue;
+            const note = await access.require(sibling.path);
+            if (note.original.split(/\r?\n/)[sibling.line - note.lineOffset] !== sibling.original) return fail();
             others.push((await links.filter(sibling.path, sibling.original, async () => false)).body.slice(0, 500));
             if (others.length === 20) break;
           }
@@ -165,7 +190,7 @@ export class Splits {
       }
       const lines = tasks.map(text => '- [ ] ' + text + link);
       const at = snapshot ? snapshot.split('\n').length - (snapshot.endsWith('\n') ? 1 : 0) : 0;
-      const group: Group = { id: crypto.randomUUID(), parent: row, tag, at: start, first: first !== undefined,
+      const group: Group = { before: revisionOfParts(null, snapshot ?? '', snapshot ?? ''), missing: snapshot === null, id: crypto.randomUUID(), parent: row, tag, at: start, first: first !== undefined,
         children: lines.map((original, i) => ({ path: overview, original, line: at + i })) };
       let used = false;
       return { lines: lines.slice(), overview, later, approve: async () => {
@@ -174,18 +199,23 @@ export class Splits {
         await access?.verify();
         await verify();
         if (await port.overview(overview) !== snapshot) return fail();
-        await this.save(undefined, group, valid);
+        const pending = { ...group, phase: 'adding' as const };
+        await this.save(undefined, pending, valid);
         try {
+          await access?.verify();
           await port.apply({ kind: 'split', patch, snapshot, lines }, destination, valid);
+          await this.save(pending, group, valid);
         } catch (err) {
           // A host error may follow a successful append. Never replay it.
-          if (valid() && await port.overview(overview) === snapshot) await this.save(group, undefined, valid);
+          if (valid() && await port.overview(overview) === snapshot) await this.save(pending, undefined, valid);
           throw err;
         }
         return { group, undo: async () => {
           if (epoch !== this.epoch || !this.grants() || this.group(row)?.id !== group.id) return fail();
+          const undoing = { ...group, phase: 'undoing' as const };
+          await this.save(group, undoing, valid);
           await port.apply({ kind: 'undo-split', patch, snapshot, lines }, destination, valid);
-          await this.save(group, undefined, valid);
+          await this.save(undoing, undefined, valid);
         } };
       } };
     } finally { this.busy = undefined; }

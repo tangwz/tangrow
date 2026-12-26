@@ -88,6 +88,7 @@ export interface LoopRequest {
   background?: boolean;
   confirmed?: readonly string[];
   taskData?: string;
+  onAccess?(access: LookupAccess): void;
   authorized?(): boolean;
   onProgress?(step: StepRecord, history: DispatchHistory): void;
   onCalls?(step: number, calls: readonly ToolCall[]): void;
@@ -160,6 +161,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
     missing: '', dropped: 0, usage: { input: 0, output: 0 } };
   try {
     const access = new LookupAccess(input.vault, () => input.scope(), input.signal);
+    input.onAccess?.(access);
     const tools = new ReadTools(access, input.cache ?? new SearchCache());
     let pending = await tools.initial(input.confirmed);
     if (input.taskData) pending.push({ label: 'Task line', text: input.taskData, fragments: [], suspicious: false });

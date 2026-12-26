@@ -363,6 +363,70 @@ test('a returned draft and its authorized journal receipt commit together', asyn
   assert.equal(reload.list[0]?.state, 'decision');
 });
 
+test('a crash after undo retires the draft without repeating a task write', async () => {
+  for (const append of [true, false]) {
+    const { delegate, row, files, host } = await fixture();
+    const initial = [...files];
+    const { draft } = await (await delegate.preview('outline', append ? undefined : row)).decide('once', ['Work']);
+    const db = host.databases;
+    const apply = host.assignment!.apply;
+    let attempts = 0;
+    host.assignment!.apply = async (a, d, check) => {
+      await apply(a, d, check);
+      if (a.kind === 'undo') { attempts++; host.databases = () => undefined; }
+    };
+    await assert.rejects(delegate.undo(draft!));
+    host.databases = db;
+    const next = createBot(host)!.delegate;
+    await next.restore();
+    assert.equal(next.list.length, 0);
+    assert.equal(attempts, 1);
+    assert.deepEqual([...files], initial);
+  }
+});
+
+test('continuation after partial collection preserves the prior artifact at its own path', async () => {
+  const { delegate, row, files, state } = await fixture();
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const plan = delegate.collection(draft!);
+  state.fail = true;
+  await assert.rejects(plan.approve());
+  const first = files.get(plan.output.path);
+  state.fail = false;
+  const { draft: next } = await (await delegate.preview('more', undefined, draft)).decide('once', ['Work']);
+  next!.outcome!.blocks[0]!.text = 'Revised draft';
+  const revised = delegate.collection(next!);
+  assert.notEqual(revised.output.path, plan.output.path);
+  await revised.approve();
+  assert.equal(files.get(plan.output.path), first);
+  assert.match(files.get(revised.output.path)!, /Revised draft/);
+});
+
+test('explicit draft reuse checks stable content, not session counters', async () => {
+  const { delegate, row, files, host, state } = await fixture();
+  host.note = () => ({ revision: 'modified-3', exclusions: {} });
+  await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  host.note = () => ({ revision: 'modified-0', exclusions: {} });
+  const fresh = createBot(host)!.delegate;
+  await fresh.restore();
+  await (await fresh.preview('more', undefined, fresh.list[0])).decide('once', ['Work'], true);
+  files.set('Work/Topic.md', 'Changed');
+  await assert.rejects((await fresh.preview('more', undefined, fresh.list[0])).decide('once', ['Work'], true));
+  assert.equal(state.calls, 2);
+});
+
+test('changing overview keeps previously appended tasks collectable and undoable', async () => {
+  for (const undo of [true, false]) {
+    const { delegate, files, host } = await fixture();
+    const { draft } = await (await delegate.preview('outline')).decide('once', ['Work']);
+    host.assignment!.destination = tag => ({ overview: 'Work/New.md', inbox: 'Inbox', tag });
+    if (undo) await delegate.undo(draft!);
+    else await delegate.collection(draft!).approve();
+    assert.equal(files.has('Work/New.md'), false);
+    assert.equal(files.get(overview)?.includes('outline'), !undo);
+  }
+});
+
 async function collectedRelay() {
   const f = await fixture();
   const request = f.host.request!;
@@ -432,5 +496,82 @@ test('old relay previews fail after changed permission, row, step, tag, or expir
     try { await assert.rejects(plan.decide('once', ['Work'])); }
     finally { test.mock.restoreAll(); }
     assert.equal(state.calls, 1);
+  }
+});
+
+async function splitFixture() {
+  const f = await fixture();
+  const { host, state, files } = f;
+  const index = host.index;
+  const sent: string[] = [];
+  host.index = () => {
+    const source = index();
+    const tasks = files.get(overview)!.split(/\r?\n/).flatMap((raw, line) => raw.startsWith('- [')
+      ? [{ path: overview, line, text: raw.slice(6), done: raw.startsWith('- [x]') }] : []);
+    return { ...source, tasks: [...source.tasks, ...tasks], projects: [{ path: 'Work', notePath: 'Work/Topic.md',
+      name: 'Work', status: 'open', notes: [], tasks: source.tasks }],
+      original: row => files.get(row.path)?.split(/\r?\n/)[row.line] };
+  };
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    sent.push(req.messages[0]!.content);
+    state.calls++;
+    return { json: { tasks: ['Collect notes', 'Summarize'] }, usage: { input: 1, output: 1 } };
+  };
+  return { ...f, sent };
+}
+
+test('split sends one request without expanding access, appends at the end once and separately previews the first child', async () => {
+  const { bot, files, state, host, row, sent } = await splitFixture();
+  const before = [...files];
+  const plan = await bot.splits.preview(row);
+  assert.equal(state.calls, 1);
+  assert.doesNotMatch(sent[0]!, /Topic|Background|ExtraSecret/);
+  assert.deepEqual([...files], before);
+  const approved = await plan.approve();
+  assert.equal(files.get(task), original);
+  assert.equal(files.get(overview), '# Tasks\r\nTail\r\n- [ ] Collect notes [[Work/Topic]]\r\n- [ ] Summarize [[Work/Topic]]\r\n');
+  await assert.rejects(plan.approve());
+  await assert.rejects(bot.splits.preview(row));
+  const restarted = createBot(host)!;
+  await restarted.splits.restore();
+  const group = restarted.splits.group(row)!;
+  assert.equal(restarted.splits.progress(group), 0);
+  let preview = false;
+  host.splitPreview = async child => {
+    assert.equal(child.line, 2);
+    const card = await restarted.delegate.preview(child.original, child);
+    assert.match(card.patch.after, /#bot/);
+    assert.deepEqual(card.allowed, []);
+    preview = true;
+  };
+  await restarted.splits.handoff(group);
+  assert.ok(preview);
+  assert.equal(state.calls, 1);
+  assert.doesNotMatch(files.get(overview)!, /#bot/);
+  files.set(overview, files.get(overview)!.replaceAll('[ ]', '[x]'));
+  assert.equal(restarted.splits.progress(group), 2);
+  await assert.rejects(approved.undo());
+});
+
+test('split rechecks the current source, access, destination and overview, and rejects model markup', async () => {
+  for (const reason of ['source', 'overview', 'tag', 'revoke', 'markup', 'valid']) {
+    const { bot, row, host, files, sent } = await splitFixture();
+    assert.ok(await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] }));
+    if (reason === 'markup') {
+      host.request = async () => ({ json: { tasks: ['x\n- [ ] bad', 'second'] }, usage: { input: 1, output: 1 } });
+      await assert.rejects(bot.splits.preview(row));
+      continue;
+    }
+    const plan = await bot.splits.preview(row);
+    assert.match(sent[0]!, /Background/);
+    if (reason === 'source') files.set(task, '- [ ] Manual');
+    if (reason === 'overview') files.set(overview, 'Manual');
+    if (reason === 'tag') bot.delegate.rename('renamed');
+    if (reason === 'revoke') await bot.confirm(await bot.review(), grants);
+    const before = [...files];
+    if (reason === 'valid') await (await plan.approve()).undo();
+    else await assert.rejects(plan.approve());
+    assert.deepEqual([...files], before);
   }
 });
