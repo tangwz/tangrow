@@ -61,6 +61,7 @@ export interface BotHost {
   vaultId(): string;
   databases(): IDBFactory | undefined;
   today(): string;
+  yesterdayJournal?(day: string): string;
   index(): BotIndex;
   note(path: string): { revision?: string; exclusions: ContextExclusions; fields?: Record<string, unknown> | null } | null;
   connections(): Connection[];

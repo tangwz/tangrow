@@ -13,6 +13,7 @@ export interface Grants {
 export interface Authorization extends Grants {
   version: 1;
   questions?: true;
+  briefConsent?: string;
   scopeChange?: string;
   recipient: string;
   model: string;
@@ -35,7 +36,11 @@ export function load(host: BotHost): Authorization | 'removing' | null {
 }
 
 export function save(host: BotHost, connection: Connection, choice: Grants, scopeChange?: string): Authorization {
+  const previous = load(host);
+  const briefConsent = scopeChange && (!previous || previous === 'removing' || !previous.briefConsent)
+    ? undefined : crypto.randomUUID();
   const data: Authorization = {
+    briefConsent,
     version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,
     folders: [...new Set(choice.folders)], memory: choice.memory, log: choice.log
   };

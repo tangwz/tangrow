@@ -5,8 +5,7 @@ import { createBot } from '../src/bot/entry';
 import type { BotHost } from '../src/bot/host';
 import { Scheduler } from '../src/bot/scheduler';
 import { budget } from '../src/bot/budget';
-import { briefPage, prepareBrief } from '../src/bot/brief';
-import { reviewSignals } from '../src/bot/setup';
+import { briefPage, prepareBrief, suggestions } from '../src/bot/brief';
 import { dayKey } from '../src/model';
 import { AccessChanged } from '../src/bot/access';
 
@@ -23,13 +22,13 @@ async function fixture(allow = false) {
     ['Work/List.md', 'secret body'], ['Private/No.md', 'secret'],
     ['Helper/Bot 记忆.md', '## 你定的\n- preference\n## 项目 · Other\n- unrelated'],
     ['Helper/Bot 日志/2026-12-24.md', '## 今天发生的事\n' + tasks.flatMap(t => Array(8).fill('- event ' + t.line)).join('\n')],
-    [journal, '## 建议的三件事\n- write\n## Private\n- secret']
+    [journal, '## 回顾\n**明天的三件事**\n- write\n## Private\n- secret']
   ]);
   const reads: string[] = [];
   const sent: string[] = [];
   const exclusions = { supportFolder: 'Helper', aiExcludedFolders: ['Private'] };
   const host: BotHost = {
-    databases: () => db, vaultId: () => 'synthetic', today: () => dayKey(state.date.getTime()),
+    yesterdayJournal: () => journal, databases: () => db, vaultId: () => 'synthetic', today: () => dayKey(state.date.getTime()),
     connections: () => [{ id: 'custom', recipient: 'test', model: 'fixture', label: 'test', isDefault: true }],
     loadLocal: k => structuredClone(local.get(k)), saveLocal: (k, v) => local.set(k, structuredClone(v)),
     index: () => ({ ready: state.ready, laterTag: 'later', exclusions,
@@ -52,7 +51,7 @@ async function fixture(allow = false) {
   reads.length = 0;
   const restart = () => new Scheduler(host, clock);
   const scheduler = restart();
-  const tick = (s = scheduler) => s.tick('brief', permit => prepareBrief(host, permit, journal));
+  const tick = (s = scheduler) => s.tick('brief', permit => prepareBrief(host, permit));
   return { host, state, reads, sent, tasks, restart, scheduler, tick, confirm, bot, exclusions };
 }
 
@@ -66,12 +65,12 @@ test('two windows and a restart dispatch only once, no ordinary bodies, live ove
   assert.doesNotMatch(sent[0]!, /secret|Helper|Work|preference|event|write/);
   assert.match(sent[0]!, /Project/);
   assert.equal(brief.tasks.length, 9);
-  const page = () => briefPage(brief, reviewSignals(host))!;
+  const page = () => briefPage(brief, host)!;
   assert.deepEqual(page().visible.map(t => t.raw), tasks.slice(0, 5).map(t => '- [ ] ' + t.text));
   assert.deepEqual([page().overdue, page().hidden, page().hiddenOverdue, page().planToday.length], [7, 4, 2, 1]);
   tasks[0]!.done = true;
   assert.deepEqual([page().overdue, page().hidden, page().hiddenOverdue], [6, 3, 1]);
-  assert.equal(briefPage(brief, reviewSignals(host), true)?.visible.length, 8);
+  assert.equal(briefPage(brief, host, true)?.visible.length, 8);
 });
 
 test('clock, desktop, quiet, index, missed days and time survive both pause states', async () => {
@@ -89,7 +88,7 @@ test('clock, desktop, quiet, index, missed days and time survive both pause stat
   s.change({ brief: true, weekends: false });
   s.change({ active: false });
   assert.equal(await tick(), undefined);
-  assert.ok(await prepareBrief(host, { day: host.today(), signal: new AbortController().signal }));
+  await assert.rejects(prepareBrief(host, { day: host.today(), signal: new AbortController().signal }), AccessChanged);
   s.change({ active: true });
   assert.equal(s.settings().time, '09:00');
   state.date.setDate(26);
@@ -104,7 +103,7 @@ test('clock, desktop, quiet, index, missed days and time survive both pause stat
     state[flag] = !state[flag];
   }
   assert.equal((await tick())?.day, '2026-12-28');
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 1);
   assert.equal((await budget(host, host.today())).used, 1);
 });
 
@@ -119,7 +118,7 @@ test('granted special sources and Journal section only, revoke before dispatch o
   await assert.rejects(tick(), AccessChanged);
   assert.equal(JSON.parse(sent[0]!).facts.length, 60);
   assert.match(sent[0]!, /preference.*write/);
-  assert.doesNotMatch(sent[0]!, /secret|unrelated/);
+  assert.doesNotMatch(sent[0]!, /secret|Other|unrelated/);
 });
 
 test('empty signals, failure after dispatch, pause in flight and midnight never publish stale results', async () => {
@@ -146,7 +145,7 @@ test('empty signals, failure after dispatch, pause in flight and midnight never 
 test('atomic daily and knowledge caps, removal clears usage and schedule', async () => {
   const { host, bot, scheduler, restart } = await fixture();
   scheduler.change({ limit: 20 });
-  const spend = (job: 'knowledge' | 'other') => budget(host, host.today(), { job, limit: 20, active: () => true });
+  const spend = (job: 'knowledge' | 'other') => budget(host, host.today(), { job, limit: () => 20, active: () => true });
   await Promise.all(Array.from({ length: 14 }, () => spend('knowledge')));
   await Promise.all(Array.from({ length: 12 }, () => spend('other')));
   const today = await budget(host, host.today());
@@ -166,7 +165,7 @@ test('excluded links, no completion inference without ordinary evidence and reci
   };
   const brief = await tick();
   assert.equal(brief?.tasks.length, 8);
-  assert.equal(brief?.tasks.some(t => t.possibleDone), false);
+  assert.equal(brief?.tasks.some(t => 'possibleDone' in t), false);
   assert.doesNotMatch(sent[0]!, /Private/);
   host.request = async (...args) => {
     const connection = host.connections()[0]!;
@@ -175,4 +174,37 @@ test('excluded links, no completion inference without ordinary evidence and reci
   };
   await assert.rejects(prepareBrief(host, { day: host.today(), signal: new AbortController().signal }), AccessChanged);
   assert.equal(sent.length, 1);
+});
+
+test('review suggestions use the generated section and ignore fences and adjacent private sections', () => {
+  const body = ['~~~', '## Review', '**Three things for tomorrow**', '- secret', '~~~',
+    '## Review', '**Three things for tomorrow**', '- write', 'Private', '===', '- secret'];
+  assert.deepEqual(suggestions(body.join('\n')), ['- write']);
+});
+
+test('another window pausing then resuming or entering quiet mode before dispatch cancels work', async () => {
+  const { host, state, tick, restart, sent } = await fixture();
+  const request = host.request!;
+  host.request = async (...args) => {
+    const other = restart();
+    other.change({ active: false });
+    other.change({ active: true });
+    return request(...args);
+  };
+  await assert.rejects(tick(), AccessChanged);
+  host.request = async (...args) => { state.quiet = true; return request(...args); };
+  assert.equal(await tick(), undefined);
+  assert.deepEqual(sent, []);
+  assert.equal((await budget(host, host.today())).used, 0);
+});
+
+test('a cached brief drops newly excluded links and disappears on consent renewal', async () => {
+  const { host, tick, exclusions, tasks, confirm } = await fixture();
+  tasks[0]!.text += ' [[Journal/24]]';
+  const brief = (await tick())!;
+  assert.equal(briefPage(brief, host)?.overdue, 7);
+  exclusions.aiExcludedFolders.push('Journal');
+  assert.equal(briefPage(brief, host)?.overdue, 6);
+  await confirm(false);
+  assert.equal(briefPage(brief, host), undefined);
 });

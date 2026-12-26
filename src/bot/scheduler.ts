@@ -3,7 +3,7 @@ import { budget, type Job, type Limit } from './budget';
 import type { BotHost } from './host';
 import { load, SCHEDULE_KEY } from './store';
 
-export interface Schedule { active: boolean; brief: boolean; time: string; weekends: boolean; limit: Limit }
+export interface Schedule { epoch?: string; briefEpoch?: string; active: boolean; brief: boolean; time: string; weekends: boolean; limit: Limit }
 const defaults: Schedule = { active: true, brief: true, time: '08:30', weekends: true, limit: 40 };
 
 function validate(value: Schedule) {
@@ -24,6 +24,10 @@ export interface Permit {
   dispatch(): Promise<void>;
 }
 
+export function schedule(host: BotHost) {
+  return validate((host.loadLocal(SCHEDULE_KEY) ?? { ...defaults }) as Schedule);
+}
+
 export class Scheduler {
   private running?: { job: Job; controller: AbortController };
   private stopped = false;
@@ -31,18 +35,20 @@ export class Scheduler {
   constructor(private host: BotHost, private clock: Clock) {}
 
   settings() {
-    const value = validate((this.host.loadLocal(SCHEDULE_KEY) ?? { ...defaults }) as Schedule);
+    const value = schedule(this.host);
     return { ...value, briefDisabled: !value.active, timeDisabled: !value.active || !value.brief };
   }
 
   change(patch: Partial<Schedule>) {
-    const { active, brief, time, weekends, limit } = this.settings();
-    const next = validate({
+    const { active, brief, time, weekends, limit, epoch, briefEpoch } = this.settings();
+    const next: Schedule = validate({
       active: patch.active ?? active, limit: patch.limit ?? limit,
       brief: active ? patch.brief ?? brief : brief,
       time: active && brief ? patch.time ?? time : time,
       weekends: patch.weekends ?? weekends
     });
+    next.epoch = active !== next.active ? crypto.randomUUID() : epoch;
+    next.briefEpoch = brief !== next.brief || time !== next.time || weekends !== next.weekends ? crypto.randomUUID() : briefEpoch;
     this.host.saveLocal(SCHEDULE_KEY, next);
     if (!next.active || (this.running?.job === 'brief' && (!next.brief || time !== next.time || weekends !== next.weekends))) {
       this.running?.controller.abort();
@@ -73,13 +79,19 @@ export class Scheduler {
     const controller = new AbortController();
     this.running = { job, controller };
     const { signal } = controller;
-    const active = () => !signal.aborted && this.eligible(job, day);
+    const initial = this.settings();
+    const auth = JSON.stringify(load(this.host));
+    const active = () => {
+      if (signal.aborted || this.clock.quiet() || !this.eligible(job, day) || JSON.stringify(load(this.host)) !== auth) return false;
+      const current = this.settings();
+      return current.epoch === initial.epoch && (job !== 'brief' || current.briefEpoch === initial.briefEpoch);
+    };
     let attempted = false;
     let granted = false;
     const dispatch = async () => {
       if (attempted || !active()) throw new Deferred();
       attempted = true;
-      granted = (await budget(this.host, day, { job, limit: this.settings().limit, active })).granted;
+      granted = (await budget(this.host, day, { job, limit: () => this.settings().limit, active })).granted;
       if (!granted || !active()) throw new Deferred();
     };
     try {

@@ -55,7 +55,7 @@ export function distinctFolders(folders: string[]): string[] {
   return [...new Set(folders)].filter(path => !folders.some(parent => path.startsWith(parent + '/')));
 }
 
-export function memoryPreview(body: string, relevant: Set<string>) {
+export function memoryPreview(body: string, relevant: Set<string>, allHeadings = true) {
   let include = false;
   const lines: string[] = [];
   for (const text of body.split(/\r?\n/)) {
@@ -63,7 +63,7 @@ export function memoryPreview(body: string, relevant: Set<string>) {
     if (heading) {
       const project = /^(?:项目|Project)\s*·\s*(.+)$/.exec(heading)?.[1];
       include = project ? relevant.has(project) : ['你定的', '关于你', 'Your rules', 'About you'].includes(heading);
-      if (include || project) lines.push(heading);
+      if (include || (allHeadings && project)) lines.push(heading);
     } else if (include && text.trim()) lines.push(text);
   }
   return lines;

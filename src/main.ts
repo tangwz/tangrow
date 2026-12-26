@@ -520,6 +520,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         vaultId: () => this.vaultFingerprint(),
         databases: () => globalThis.indexedDB,
         today: () => dayKey(),
+        yesterdayJournal: day => journalPath(this.settings, 'daily', previousDayKey(day),
+          (value, pattern) => dateTime(value).format(pattern)),
         connections: () => !this.settings.aiEnabled ? [] : this.connectionList().flatMap(({ id, state, isDefault }) => {
           if (state !== 'ready' || !(isAgentId(id) || isProviderPresetId(id))) return [];
           try {
