@@ -5,6 +5,8 @@ import { registerLabels, translator } from './labels';
 import { followCard } from './follow-up';
 import { button } from './controls';
 import type { Row } from '../../engine/assignment';
+import { splitCard } from './split';
+import { relayCard } from './relay';
 import { taskActions } from './tasks';
 import { BotPanel } from './panel';
 import { singleTab } from './tab';
@@ -96,6 +98,8 @@ export function registerTab(host: ViewHost, bot: Bot) {
     get detail() { return t('Open alongside'); },
     get command() { return t('Open Bot'); },
     taskActions(parent: HTMLElement, item: import('../../task-edit').TaskLineRef & { path: string }, later: string) {
+      const relay = !disposed && bot.relays?.list.find(d => d.patch.path === item.path && d.patch.line === item.line);
+      if (relay) relayCard(parent, bot.relays, relay, t, true);
       const follow = !disposed && bot.followUps?.find(item);
       if (follow) followCard(parent, bot.followUps, follow, t, true);
       if (disposed || !host.tasks || !bot.questions.ready()) return;
@@ -103,6 +107,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       if (!bot.delegate?.enabled) return;
       const row = bot.delegate.candidates('').find(r => r.path === item.path && r.line === item.line);
       if (row) {
+        if (!relay && (!follow || follow.moves < 3)) splitCard(parent, bot.splits, row, t);
         const current = bot.delegate.list.find(d => !d.starting && d.patch.tag === bot.delegate.tag && d.patch.path === row.path && d.patch.line === row.line && d.patch.after === row.original);
         const label = current?.state === 'decision' ? t('Waiting for you') : current?.state === 'working'
           ? t('Working') : current?.state === 'returned' ? t('Draft ready · Please review') : t('Assign to Bot…');

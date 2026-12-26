@@ -11,6 +11,8 @@ export interface Draft {
   preparation?: { day: string; source: 'tag' | 'today' | 'tomorrow'; missing?: boolean; step?: number };
   opened?: boolean;
   dismissed?: boolean;
+  relaySource?: string;
+  relay?: import('./relay').Relay;
   starting?: boolean;
   undoing?: boolean;
   resultId?: string;
@@ -18,6 +20,7 @@ export interface Draft {
   state: 'decision' | 'working' | 'returned' | 'filed';
   outcome?: LoopOutcome;
   filed?: string;
+  filedLine?: string;
   recipient?: string[];
   revisions?: Record<string, string | undefined>;
   changes: string[];

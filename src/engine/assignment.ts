@@ -17,6 +17,7 @@ export interface Collect {
   link: boolean; remove: boolean; done: boolean;
 }
 export type AssignmentAction =
+  | { kind: 'split' | 'undo-split'; patch: AssignmentPatch; snapshot: string | null; lines: string[] }
   | { kind: 'start' | 'undo' | 'verify' | 'check-undo'; patch: AssignmentPatch; snapshot?: string | null }
   | { kind: 'collect' | 'check-collection'; patch: AssignmentPatch; output: Collect };
 export interface Destination { overview: string; inbox: string; tag: string }
@@ -60,6 +61,25 @@ function visibleTask(host: EngineHost, text: string, line: number, done = false)
 // Only a short-lived controller approval can reach this path. Never replay a
 // write on restart. File creation precedes linking so a race cannot leave a dangling link.
 export async function applyAssignment(host: EngineHost, action: AssignmentAction, dest: Destination, valid: () => boolean, settle?: () => Promise<void>) {
+  if (action.kind === 'split' || action.kind === 'undo-split') {
+    const { patch, lines, snapshot } = action;
+    // The clicked parent is a precondition, never a destination for child rows.
+    await applyAssignment(host, { kind: 'verify', patch }, dest, valid);
+    const path = dest.overview;
+    if (!safe(path) || !lines.length || lines.length > 5 || lines.some(line =>
+      !line.startsWith('- [ ] ') || /[\x00-\x1f<>#]|%%|!\[/u.test(line))) throw new WriteConflict();
+    const ending = snapshot?.includes('\r\n') ? '\r\n' : '\n';
+    const head = (snapshot ?? '') + (snapshot && !snapshot.endsWith('\n') ? ending : '');
+    const offset = head.split('\n').length - 1;
+    const text = head + lines.join(ending) + ending;
+    const current = await host.read(path);
+    const allowed = () => valid() && !!host.allowTaskEdit?.(path, current ?? '');
+    if (!allowed() || current !== (action.kind === 'split' ? snapshot : text)
+      || lines.some((_, i) => !visibleTask(host, text, offset + i))) throw new WriteConflict();
+    if (current === null) await host.create(path, text, allowed);
+    else if (!await host.replace(path, current, action.kind === 'split' ? text : snapshot ?? '', allowed)) throw new WriteConflict();
+    return;
+  }
   const { patch, kind } = action;
   const { path, line, original, after, append, tag } = patch;
   if (!valid() || !safe(path) || normalizeTag(tag) !== dest.tag || !Number.isSafeInteger(line) || line < 0
