@@ -253,3 +253,40 @@ test('waiting decisions pause both producers, continue is local to the authoriza
   assert.equal(bot.delegate.count, 12);
   assert.equal(calls.length, 0);
 });
+
+test('soak: a window opened during a pause resumes tagged work when another window unpauses then closes', async () => {
+  const { bot, host, calls, state } = await fixture(['Research #bot']);
+  state.quiet = true;
+  bot.briefs.setActive(false);
+  const other = createBot(host)!;
+  other.start();
+  await other.delegate.restore();
+  bot.briefs.setActive(true);
+  bot.stop();
+  state.quiet = false;
+  await other.proactive.tick();
+  assert.equal(calls.length, 1);
+  assert.equal(other.delegate.unread, 1);
+  other.stop();
+});
+
+test('soak: approved date changes and undo preserve assignment identity while a new tagged line starts', async () => {
+  const rows = ['Outline #bot'];
+  const { host, tick, calls, bot } = await fixture(rows);
+  const original = '- [ ] ' + rows[0];
+  const replacement = original + ' ⏳ 2026-12-26';
+  const receipt = { state: 'applied', edits: [{ change: { original, replacement, edit: { kind: 'date' }, target: path, line: 0 } }] };
+  host.ui = { language: () => 'zh-CN', tasks: { list: () => [receipt] } } as unknown as BotHost['ui'];
+  await tick();
+  rows[0] += ' ⏳ 2026-12-26';
+  await tick();
+  assert.equal(calls.length, 1);
+  receipt.state = 'undone';
+  rows[0] = 'Outline #bot';
+  await tick();
+  assert.equal(calls.length, 1);
+  rows[0] = 'Research #bot';
+  await tick();
+  assert.equal(calls.length, 2);
+  bot.stop();
+});

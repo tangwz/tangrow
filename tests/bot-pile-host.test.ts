@@ -501,3 +501,163 @@ test('queued file and folder renames preserve only pending work and recheck auth
     if (!moveOutside) assert.ok(f.sent.every(prompt => prompt.includes('Inbox/Moved/Idea.md')));
   }
 });
+
+// Drive both producers through a confirmed owner host. Each window has its
+// own controller but shares the local database, locks, clock and vault.
+async function combinedQueue() {
+  const f = await fixture(false);
+  const { host, now } = f;
+  const task = 'Inbox/Tasks.md';
+  f.app.vault.seedFile('Inbox/Anchor.md', 'Anchor');
+  const rows: string[] = [];
+  const read = host.read;
+  host.read = async path => path === task ? { fields: null, body: rows.map(s => '- [ ] ' + s).join('\n') } : read(path);
+  const note = host.note;
+  host.note = path => path === task ? { exclusions: {}, fields: { tangrow_ai: !state.excluded }, revision: rows.join('|') } : note(path);
+  const sent: string[] = [];
+  const index = host.index;
+  const request = host.request!;
+  const clock = host.automatic!;
+  const state = { quiet: true, excluded: false, slow: false, waiting: 0 };
+  clock.quiet = () => state.quiet;
+  f.port.waiting = () => [{ id: 'manual', created: now.getTime(), count: state.waiting }];
+  host.index = () => ({
+    ...index(), notes: [...f.notes, { path: 'Inbox/Anchor.md', modified: 0 }, { path: task, modified: 0, fields: state.excluded ? { tangrow_ai: false } : {} }],
+    tasks: rows.map((text, line) => ({ text, line, path: task, done: false })),
+    original: row => '- [ ] ' + rows[row.line]
+  });
+  host.assignment = {
+    destination: tag => ({ tag, inbox: 'Inbox', overview: task }),
+    overview: async () => assert.fail('No append'),
+    apply: async (action, _, valid) => {
+      assert.equal(action.kind, 'verify');
+      assert.equal(action.patch.after, '- [ ] ' + rows[action.patch.line]);
+      assert.ok(valid());
+    }
+  };
+  host.request = async (connection, input, dispatch, background) => {
+    if (!input.system.startsWith('Help the user')) return request(connection, input, dispatch, background);
+    assert.equal(background, true);
+    await dispatch();
+    sent.push(input.messages[0]!.content);
+    return { usage: { input: 1, output: 1 }, json: state.slow
+      ? { action: 'look', calls: [{ tool: 'tasks', query: 'check' }] }
+      : { action: 'finish', complete: true, blocks: [{ text: 'Prepared', evidence: [] }], missing: '' } };
+  };
+  const bot = createBot(host)!;
+  const grant = async (enabled: boolean) => {
+    assert.ok(await bot.confirm(await bot.review(), { connection: 'custom', folders: enabled ? ['Inbox'] : [], memory: false, log: false },
+      false, false, { pile: enabled, autoTag: enabled }));
+  };
+  await grant(true);
+  changeSchedule(host, { brief: false, limit: 20 });
+  return { ...f, rows, tasksSent: sent, state, grant, bot };
+}
+
+test('soak: fourteen local days, two windows, four repeated wakes per day, shared pause, backlog and restart', async () => {
+  const f = await combinedQueue();
+  const { host, rows, now, state, tasksSent, sent } = f;
+  // Cross a daylight saving boundary in America/Los_Angeles. Day changes are
+  // calendar operations, never a fixed 24-hour interval.
+  now.setFullYear(2026, 2, 2);
+  now.setHours(11, 0, 0, 0);
+  await f.grant(true);
+  for (let i = 0; i < 14; i++) {
+    const yesterday = new Date(now);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const note = f.notes[0]!;
+    note.modified = yesterday.getTime();
+    const body = '---\ntangrow_kind: capture\n---\nVersion ' + i;
+    await f.app.vault.process(f.app.vault.getMarkdownFiles().find(file => file.path === note.path)!, () => body);
+    state.quiet = true;
+    rows.push('Outline ' + i + ' #bot');
+    const [a, b] = await Promise.all([f.start(), f.start()]);
+    const wake = async () => {
+      await Promise.all([a.proactive.tick(), b.piles.tick(), b.proactive.tick(), a.piles.tick()]);
+      await f.drain();
+    };
+    await wake();
+    assert.equal((await budget(host, host.today())).used, 0);
+    a.briefs.setActive(false);
+    state.quiet = false;
+    await wake();
+    assert.equal((await budget(host, host.today())).used, 0);
+    state.waiting = 11;
+    a.briefs.setActive(true);
+    await wake();
+    assert.ok(a.piles.backlog);
+    assert.equal((await budget(host, host.today())).used, 0);
+    await a.piles.continueToday();
+    await wake();
+    await wake();
+    const ledger = await budget(host, host.today());
+    assert.equal(ledger.used, 3, host.today());
+    assert.equal(ledger.knowledge, 2);
+    assert.equal(tasksSent.length, i + 1);
+    assert.equal(sent.length, 2 * (i + 1));
+    assert.ok(tasksSent[i]!.includes(rows[i]!));
+    assert.equal(await f.engineHost.read(note.path), body);
+    assert.equal(await f.engineHost.read('Cards/Alpha.md'), null);
+    a.stop(); b.stop(); f.restart();
+    now.setDate(now.getDate() + 1);
+  }
+  assert.doesNotMatch([...tasksSent, ...sent].join(''), /Private|Sensitive/u);
+});
+
+for (const limit of [20, 40, 60] as const) test(`soak: six-step assignments, cards and filing share the last twenty slots of ${limit}, no replay tomorrow`, async () => {
+  const f = await combinedQueue();
+  changeSchedule(f.host, { limit });
+  for (let i = 0; i < limit - 20; i++) {
+    const usage = await budget(f.host, f.host.today(), { job: 'other', limit: () => limit, active: () => true });
+    assert.equal(usage.granted, true);
+  }
+  f.state.slow = true;
+  f.rows.push(...Array.from({ length: 4 }, (_, i) => 'Outline ' + i + ' #bot'));
+  const a = await f.start();
+  f.state.quiet = false;
+  await a.piles.tick();
+  for (let i = 0; i < 6; i++) await a.proactive.tick();
+  assert.equal(f.tasksSent.length, 18);
+  assert.equal(f.sent.length, 2);
+  assert.equal((await budget(f.host, f.host.today())).used, limit);
+  assert.equal(a.delegate.count, 3);
+  a.stop();
+  f.now.setDate(f.now.getDate() + 1);
+  f.state.slow = false;
+  const b = await f.start();
+  await b.proactive.tick();
+  assert.equal(f.tasksSent.length, 19);
+  assert.match(f.tasksSent[18]!, /Outline 3/u);
+  assert.equal((await budget(f.host, f.host.today())).used, 1);
+  assert.equal(b.delegate.count, 3);
+  assert.equal(f.sent.length, 2);
+  b.stop();
+});
+
+test('soak: regrant after a folder move cannot revive stale windows or send now-excluded titles', async () => {
+  const f = await combinedQueue();
+  const old = await f.start();
+  f.rows.push('Restricted #bot');
+  await f.grant(false);
+  f.state.quiet = false;
+  await Promise.all([old.proactive.tick(), old.piles.tick()]);
+  assert.equal(f.sent.length + f.tasksSent.length, 0);
+  const source = f.notes[0]!;
+  const before = source.path;
+  source.path = 'Other/Restricted.md';
+  await f.app.vault.rename(f.app.vault.getAbstractFileByPath(before)!, source.path);
+  await old.piles.renamed(before, source.path);
+  f.state.excluded = true;
+  await f.grant(true);
+  const current = await f.start();
+  await Promise.all([old.proactive.tick(), current.proactive.tick(), current.piles.tick()]);
+  assert.equal(f.sent.length + f.tasksSent.length, 0);
+  f.rows[0] = 'Authorized #bot';
+  f.state.excluded = false;
+  await old.proactive.tick();
+  assert.equal(f.tasksSent.length, 0);
+  await current.proactive.tick();
+  assert.equal(f.tasksSent.length, 1);
+  assert.doesNotMatch(f.tasksSent[0]!, /Restricted/u);
+  current.stop(); old.stop();
+});
