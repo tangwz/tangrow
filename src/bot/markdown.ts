@@ -11,6 +11,7 @@ interface Line {
   end: number;
   continues: boolean;
   hidden?: boolean;
+  standaloneComment?: boolean;
   kind: 'blank' | 'code' | 'heading' | 'setext' | 'rule' | 'item' | 'text' | 'definition';
 }
 
@@ -41,6 +42,7 @@ const atx = /^ {0,3}#+(?:[ \t]|$)/u;
 const underline = /^ {0,3}(?:=+|-+)[ \t]*$/u;
 const rule = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u;
 const fenceMarker = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
+const commentBlock = /^[ \t]*<!--(?!-?>)(?:[^-\r\n]|-(?!-))*-->[ \t]*$/u;
 const item = /^ {0,3}(?:[-*+]|(\d{1,9})[.)])(?:[ \t]{1,4}(?![ \t])|[ \t])/u;
 
 function columns(prefix: string, start: number) {
@@ -119,7 +121,9 @@ function definitionAt(body: string, lines: Line[], row: number, inspect: (next: 
   const complete = sameBlock && (title !== undefined || !body.slice(range.after, lines[row]!.end).trim());
   if (title !== undefined) row = title;
   const end = complete ? lines[row]!.end : range.after;
-  const valid = complete && (line.kind === 'item' || (line.kind === 'text' && !line.continues));
+  const afterComment = lines[first - 1]?.standaloneComment === true && /^ {0,3}\[/u.test(line.text)
+    && angle !== undefined && /\/\S/u.test(path);
+  const valid = complete && (line.kind === 'item' || (line.kind === 'text' && (!line.continues || afterComment)));
   return { start, end, label: label.label, path, valid, row, first, angle: valid ? angle : undefined };
 }
 
@@ -304,6 +308,7 @@ function scanBlocks(body: string, markup?: Markup): MarkdownBlocks {
     });
     if (markup && !line.hidden && line.kind !== 'code') {
       line.hidden = hiddenLogLine(line.text, line.start, markup, definition?.angle);
+      if (line.hidden && !paragraph && !markup.stack.length && commentBlock.test(line.text)) line.standaloneComment = true;
     }
     if (definition && !line.hidden) {
       definitions.push(definition);

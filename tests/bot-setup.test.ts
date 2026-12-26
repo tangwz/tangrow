@@ -115,6 +115,23 @@ test('log preview keeps public entries around hidden headings, comments and angl
   assert.ok(reads.every(path => path.startsWith('Helper/')));
 });
 
+test('log preview accepts definitions after standalone HTML comments and still filters private targets and headings', async () => {
+  const { bot, files, reads, excluded } = fixture();
+  files.set('Team Files/Plan.md', 'Do not read');
+  for (const eol of ['\n', '\r\n']) for (const comment of ['<!-- references -->', '  <!-- references --> \t']) {
+    files.set('Helper/Bot 日志/2026-12-25.md', ['# Log', '## What happened today', '- [ ] Before task', '', comment,
+      '[plan]: <Team Files/Plan.md>', '', '- [ ] Middle task [Work plan][plan]', '## Personal', '- [ ] Confidential task',
+      '', '## 今天发生的事', '- [ ] After task', '## Personal', '<!--', '## Private -->', '[label]: <Project Files/Agenda.md>',
+      '## What happened today', '- [ ] Confidential tail', '</Project>'].join(eol));
+    assert.deepEqual((await bot.review()).log, ['- [ ] Before task', '[plan]: <Team Files/Plan.md>',
+      '- [ ] Middle task [Work plan][plan]', '- [ ] After task']);
+    excluded.push('Team Files');
+    assert.deepEqual((await bot.review()).log, ['- [ ] Before task', '[…]', '- [ ] Middle task […]', '- [ ] After task']);
+    excluded.pop();
+  }
+  assert.ok(reads.every(path => path.startsWith('Helper/')));
+});
+
 test('log preview distinguishes filename punctuation from tags in paragraph continuations', async () => {
   const { bot, files, reads } = fixture();
   const target = "Team Files/Pat's Plan.md";

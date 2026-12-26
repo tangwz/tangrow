@@ -1138,10 +1138,52 @@ test('angle destinations with spaces preserve log sections and still require sou
   }
 });
 
+test('a standalone HTML comment before a log definition preserves public task rows and target scope', async () => {
+  const target = 'Team Files/Plan.md';
+  for (const eol of ['\n', '\r\n']) for (const comment of ['<!-- references -->', '  <!-- references --> \t']) {
+    for (const mode of ['log', 'both', 'tasks']) {
+      const f = fixture();
+      f.files.set(target, 'Plan body');
+      f.scope.log = true;
+      if (mode !== 'tasks') f.scope.selected = mode === 'both' ? [log, target] : [log];
+      f.files.set(log, ['# Log', '## What happened today', '- [ ] Before task', '', comment, '[plan]: <Team Files/Plan.md>',
+        '', '- [ ] Middle task [Work plan][plan]', '## Personal', '- [ ] Confidential task', '', '## 今天发生的事',
+        '- [ ] After task'].join(eol));
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+      const result = await f.run(look({ tool: 'tasks', query: 'task' }),
+        finish(...['Before task', 'Middle task', 'Confidential task', 'After task'].map(quote => ({ note: 'N1', quote }))));
+      assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [3, 8, 13]);
+      assert.match(f.sent[1]!, /Before task.*Middle task.*After task/s);
+      assert.equal(result.dropped, 1);
+      if (mode === 'tasks') assert.deepEqual(result.blocks[0]?.evidence.map(e => e.line), [3, 8, 13]);
+      else assert.match(f.sent[0]!, /Before task.*Middle task.*After task/s);
+      const visible = source.body + f.history.join('') + JSON.stringify(result);
+      assert.doesNotMatch(visible, /Confidential|<!-- references/);
+      assert.deepEqual([...source.links], mode === 'both' ? [target] : []);
+      assert.equal(f.reads.includes(target), mode === 'both');
+      if (mode === 'both') assert.match(f.sent[0]!, /\[plan\]: <Team Files\/Plan\.md>.*\[Work plan\]\[plan\]/s);
+      else assert.doesNotMatch(visible, /Team Files|Work plan|Plan body/);
+    }
+  }
+});
+
 test('an angle definition continuing log prose cannot release a hidden heading or task', async () => {
   for (const eol of ['\n', '\r\n']) for (const [paragraph, close] of [
     ['Regular prose\n[label]: <Project Files/Agenda.md>', '</Project>'],
     ['Regular prose\n[label]: <div hidden section.md>', '</div>'],
+    ['Regular prose <!-- references -->\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['Regular prose\n<!-- references -->\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<!-- references --> trailing prose\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<!-- one --> text <!-- two -->\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['%% references %%\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<span hidden>text</span>\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<!-- references -->\n    [label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<!-- references -->\n[label]: <Project Files/Agenda.md> trailing text', '</Project>'],
+    ['<!-- references -->\n[label]: <div hidden section.md>', '</div>'],
+    ['<!-- references -->\n[label]: <span hidden>', '</span>'],
+    ['<!-- references -->\n[label]: <div title="Team Files/Plan.md">', '</div>'],
+    ['Regular prose <!--\n\n<!-- references -->\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<!--\n-->\n[label]: <Project Files/Agenda.md>', '</Project>'],
     ['<!--\n## Personal -->\n[label]: <Project Files/Agenda.md>', '</Project>'],
     ['%%\n## Personal %%\n[label]: <div hidden section.md>', '</div>'],
     ["Regular prose\n[label]:\n  <Team Files/Pat's Plan.md>", '</Team>']
