@@ -21,7 +21,6 @@ interface Definition {
   label: string;
   path: string;
   valid: boolean;
-  angle?: number;
 }
 
 export interface MarkdownBlocks {
@@ -82,7 +81,17 @@ function titleEnd(body: string, lines: Line[], row: number, after: number, conti
   }
 }
 
-function definitionAt(body: string, lines: Line[], row: number, inspect: (next: Line) => void) {
+function apostrophe(text: string, index: number) {
+  return text[index] === "'" && /[\p{L}\p{N}]/u.test(text[index - 1] ?? '');
+}
+
+function notePath(path: string) {
+  if (!/\/\S|\.md(?:#|$)/iu.test(path) || /[="<>]|%%/u.test(path)) return false;
+  for (const match of path.matchAll(/'/gu)) if (!apostrophe(path, match.index)) return false;
+  return true;
+}
+
+function definitionAt(body: string, lines: Line[], row: number, inspect: (next: Line, angle?: number) => void) {
   const first = row;
   const line = lines[row]!;
   const marker = line.kind === 'text' ? item.exec(line.block) : null;
@@ -96,8 +105,10 @@ function definitionAt(body: string, lines: Line[], row: number, inspect: (next: 
     const link = labelAt(body, first);
     if (body.startsWith('[[', first) || link && (body[link.after] === '(' || body[link.after] === '[')) return;
   }
+  const path = body.slice(range.start, range.end);
+  const angle = body[range.start - 1] === '<' && notePath(path) ? range.start - 1 : undefined;
   const continues = (next: Line) => {
-    inspect(next);
+    inspect(next, angle);
     return !next.hidden && paragraphIn(next, line.container) && !underline.test(next.block);
   };
   let sameBlock = true;
@@ -105,12 +116,11 @@ function definitionAt(body: string, lines: Line[], row: number, inspect: (next: 
     if (!continues(lines[++row]!)) sameBlock = false;
   }
   const title = sameBlock ? titleEnd(body, lines, row, range.after, continues) : undefined;
-  const valid = sameBlock && (title !== undefined || !body.slice(range.after, lines[row]!.end).trim());
+  const complete = sameBlock && (title !== undefined || !body.slice(range.after, lines[row]!.end).trim());
   if (title !== undefined) row = title;
-  const end = valid ? lines[row]!.end : range.after;
-  const path = body.slice(range.start, range.end);
-  const angle = valid && body[range.start - 1] === '<' ? range.start - 1 : undefined;
-  return { start, end, label: label.label, path, valid, row, first, angle };
+  const end = complete ? lines[row]!.end : range.after;
+  const valid = complete && (line.kind === 'item' || (line.kind === 'text' && !line.continues));
+  return { start, end, label: label.label, path, valid, row, first, angle: valid ? angle : undefined };
 }
 
 type Fence = { marker: string; container?: Container };
@@ -120,10 +130,6 @@ const voidTags = new Set('area base br col embed hr img input link meta param so
 function angleDestinations(plain?: MarkdownBlocks) {
   const positions = new Set<number>();
   if (!plain?.aligned.includes('<')) return positions;
-  const notePath = (path: string) => /\/\S|\.md(?:#|$)/iu.test(path) && !/[="'<>]|%%/u.test(path);
-  for (const { angle, path } of plain.definitions) {
-    if (angle !== undefined && notePath(path)) positions.add(angle);
-  }
   for (const { start, end } of plain.blocks) {
     const block = plain.aligned.slice(start, end);
     if (!block.includes('<')) continue;
@@ -141,7 +147,7 @@ function angleDestinations(plain?: MarkdownBlocks) {
 
 type Markup = { stack: string[]; destinations: Set<number>; comment?: boolean };
 
-function hiddenLogLine(text: string, offset: number, markup: Markup) {
+function hiddenLogLine(text: string, offset: number, markup: Markup, definitionAngle?: number) {
   const { stack, destinations } = markup;
   let hidden = stack.length > 0;
   const tokens = /<!--|-->|%%|<!\[CDATA\[|\]\]>|<\?|\?>|<\/[a-z][\w-]*[ \t]*>|<([a-z][\w-]*)(?=[\s>]|\/>|$)|\/?>|["']|`+/giu;
@@ -149,7 +155,7 @@ function hiddenLogLine(text: string, offset: number, markup: Markup) {
     const token = match[0].toLowerCase().replace(/[ \t]+>$/u, '>');
     const end = stack.at(-1);
     if (end?.startsWith('<') && !end.startsWith('</')) {
-      if (token === '"' || token === "'") stack.push(token);
+      if (token === '"' || token === "'" && !apostrophe(text, match.index)) stack.push(token);
       if (token === '>' || token === '/>') {
         stack.pop();
         const tag = end.slice(1);
@@ -162,7 +168,7 @@ function hiddenLogLine(text: string, offset: number, markup: Markup) {
       continue;
     }
     if (end && (!end.startsWith('</') || ['</pre>', '</script>', '</style>', '</textarea>'].includes(end))) continue;
-    if (!end && match[1] && destinations.has(offset + match.index)) continue;
+    if (!end && match[1] && (definitionAngle === offset + match.index || destinations.has(offset + match.index))) continue;
     if (!end && token[0] === '`') {
       tokens.lastIndex = codeSpanEnd(text, match.index);
       continue;
@@ -249,7 +255,7 @@ function scanLine(line: Line, containers: Container[], paragraph: boolean, fence
   else if (atx.test(block)) kind = 'heading';
   else if (rule.test(block)) kind = 'rule';
   else if (isItem) kind = 'item';
-  if (!inside) line.hidden = !!markup && kind !== 'code' && hiddenLogLine(text, line.start, markup);
+  if (!inside) line.hidden = false;
   if (!paragraph || kind !== 'text') containers.length = depth;
   Object.assign(line, { block, kind, continues: paragraph, container });
   return { quoteEnd, fence };
@@ -292,11 +298,14 @@ function scanBlocks(body: string, markup?: Markup): MarkdownBlocks {
       }
     } else if (line.kind === 'text' && /^ {0,3}-[ \t]*$/u.test(block)) line.kind = 'blank';
 
-    const definition = !line.hidden && definitionAt(quoted, lines, row, next => {
-      scanLine(next, containers.slice(), true, undefined, markup && { ...markup, stack: markup.stack.slice() });
+    const definition = line.hidden ? undefined : definitionAt(quoted, lines, row, (next, angle) => {
+      scanLine(next, containers.slice(), true);
+      if (markup && next.kind !== 'code') next.hidden = hiddenLogLine(next.text, next.start, { ...markup, stack: [] }, angle);
     });
-    if (definition) {
-      definition.valid &&= line.kind === 'item' || (line.kind === 'text' && !paragraph);
+    if (markup && !line.hidden && line.kind !== 'code') {
+      line.hidden = hiddenLogLine(line.text, line.start, markup, definition?.angle);
+    }
+    if (definition && !line.hidden) {
       definitions.push(definition);
       if (definition.valid) {
         for (let index = row; index <= definition.row; index++) {
