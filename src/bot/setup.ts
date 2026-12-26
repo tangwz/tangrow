@@ -74,11 +74,11 @@ export function logFactLines(source: string | ReturnType<typeof markdownBlocks>,
   const parsed = typeof source === 'string' ? markdownBlocks(source) : source;
   let include = false;
   const lines: { row: number; text: string }[] = [];
-  for (const [row, { text, kind }] of parsed.lines.entries()) {
+  for (const [row, { text, kind, container }] of parsed.lines.entries()) {
     if (kind === 'blank' || kind === 'code' || kind === 'rule') continue;
     if (kind === 'setext') { include = false; continue; }
     if (kind === 'heading') {
-      const title = text.trim().replace(/^##[ \t]+/u, '');
+      const title = container ? '' : text.trim().replace(/^##[ \t]+/u, '');
       include = /^(今天发生的事|What happened today|Today's events)$/i.test(title)
         || includeMemory && /^(记下的|Recorded)$/i.test(title);
       if (include && includeMemory) lines.push({ row, text });
