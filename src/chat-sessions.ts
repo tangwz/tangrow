@@ -653,22 +653,38 @@ export class ChatSessions {
     if (changed) this.notify();
   }
 
+  private async deleteRecord(session: ChatSession): Promise<boolean> {
+    if (this.deps.forget) {
+      try { await this.deps.forget(session.id); }
+      catch {
+        if (!this.sessions.has(session.id)) {
+          this.sessions.set(session.id, session);
+          this.save(session);
+          await this.flush();
+        }
+        return false;
+      }
+    }
+    if (!session.stored || await this.enqueue(store => store.delete(session.id), 'save', true)) {
+      this.saved(session.id, true);
+      return true;
+    }
+    if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
+    return false;
+  }
+
   /** Deletes a conversation: its record leaves the store. Notes, proposals, change sets and receipts are untouched. */
   /**
    * Throws when the record could not be removed: the conversation comes back to the list so deleting can be tried
    * again, instead of seeming gone and reappearing after a restart. Without any store it only lived in memory.
    */
   async remove(session: ChatSession): Promise<void> {
+    if (this.sessions.get(session.id) !== session) return;
     if (this.inFlight?.session === session) this.stop(this.inFlight.turn);
     if (this.running?.session === session) this.stopRun(this.running.run);
     this.sessions.delete(session.id);
     this.notify();
-    if (!session.stored || await this.enqueue((store) => store.delete(session.id), 'save', true)) {
-      this.saved(session.id, true);
-      await this.deps.forget?.(session.id);
-      return;
-    }
-    if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
+    if (await this.deleteRecord(session)) return;
     this.notify();
     throw new Error('The conversation could not be deleted on this device. Try again.');
   }
@@ -682,12 +698,16 @@ export class ChatSessions {
     const removed = [...this.sessions.values()].filter((session) => session.stored);
     for (const session of removed) this.sessions.delete(session.id);
     this.notify();
-    if (await this.enqueue((store) => store.clear(), 'save', true)) {
-      for (const session of removed) this.saved(session.id, true);
-      if (this.deps.forget) await Promise.all(removed.map(session => this.deps.forget!(session.id)));
-      return;
+    if (this.deps.forget) {
+      const deleted = await Promise.all(removed.map(session => this.deleteRecord(session)));
+      if (deleted.every(Boolean)) return;
+    } else {
+      if (await this.enqueue((store) => store.clear(), 'save', true)) {
+        for (const session of removed) this.saved(session.id, true);
+        return;
+      }
+      for (const session of removed) if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
     }
-    for (const session of removed) if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
     this.notify();
     throw new Error('The conversations could not be deleted on this device. Try again.');
   }
