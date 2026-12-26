@@ -174,6 +174,7 @@ export class Questions {
     thread.turns.push(turn);
     thread.draft = '';
     thread.selected = [];
+    thread.edited = false;
     this.threads.save(plan.thread);
     this.notify();
     const outcome = await runLoop({
@@ -197,6 +198,7 @@ export class Questions {
       if (!outcome.blocks.length && !thread.draft) {
         thread.draft = turn.question;
         thread.selected = [...turn.selected];
+        thread.edited = true;
       }
       this.threads.save(plan.thread);
       this.notify();

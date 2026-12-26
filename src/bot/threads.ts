@@ -15,6 +15,7 @@ export interface Turn {
 export interface Thread {
   draft: string;
   selected: string[];
+  edited?: boolean;
   turns: Turn[];
 }
 
@@ -58,6 +59,7 @@ export class Threads {
       if (this.generation === ticket) this.failed = true;
     }).then(stored => {
       const thread: Thread = stored || { draft: '', selected: [], turns: [] };
+      thread.edited ??= !!thread.draft || thread.selected.length > 0;
       for (const turn of thread.turns) {
         if (!turn.outcome) {
           turn.outcome = { state: 'stopped', blocks: [], missing: '', read: [], listed: [], steps: [],
@@ -86,6 +88,7 @@ export class Threads {
   draft(key: string, text: string, selected?: string[]) {
     const thread = this.data.get(key);
     if (!thread) return;
+    thread.edited = true;
     thread.draft = text;
     if (selected) thread.selected = [...selected];
     this.save(key);

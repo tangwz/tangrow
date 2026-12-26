@@ -11,7 +11,7 @@ export interface Conversation {
   selected: string[];
   title: string;
   draft: string;
-  sent(): void;
+  sent(question: string): void;
 }
 
 export class QuestionView {
@@ -58,8 +58,8 @@ export class QuestionView {
     void q.load(this.key).then(thread => {
       if (this.disposed) return;
       this.thread = thread;
-      if (conversation) {
-        if (!thread.draft) thread.draft = conversation.draft;
+      if (conversation && !thread.edited && this.q.busy !== this.key) {
+        thread.draft = conversation.draft;
         thread.selected = conversation.selected.slice();
       }
       this.refresh();
@@ -325,7 +325,10 @@ export class QuestionView {
     this.input.disabled = this.add.disabled = true;
     try {
       const turn = await this.q.send(plan, decision);
-      if (turn.outcome?.blocks.length) this.conversation?.sent();
+      if (turn.outcome?.blocks.length && this.conversation) {
+        this.conversation.sent(turn.question);
+        this.conversation.draft = '';
+      }
     } catch { if (!this.disposed) { this.refresh(); this.error(); } }
     finally { this.waiting = false; this.sync(); }
   }

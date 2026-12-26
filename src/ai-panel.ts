@@ -87,7 +87,7 @@ export interface ConversationActions {
   sessions(parent: HTMLElement): void;
   warning(): string;
   lookup?(parent: HTMLElement, open: () => {
-    id: string; title: string; selected: string[]; draft: string; anchor?: string; sent(): void;
+    id: string; title: string; selected: string[]; draft: string; anchor?: string; sent(question: string): void;
   }): void;
   forget?(id: string): Promise<void>;
 }
@@ -1145,9 +1145,9 @@ export class AiPanel {
         return {
           id: conversation.id, title: this.sessionTitle(conversation), draft,
           selected: conversation.sources.map(source => source.path), anchor: conversation.anchor?.path,
-          sent: () => {
+          sent: question => {
             if (this.sessions.get(conversation.id) !== conversation) return;
-            if (draft && this.drafts.get(conversation.id) === draft) this.drafts.delete(conversation.id);
+            if (draft.trim() === question && this.drafts.get(conversation.id) === draft) this.drafts.delete(conversation.id);
             if (!conversation.stored) {
               conversation.title ??= this.sessionTitle(conversation);
               conversation.stored = true;

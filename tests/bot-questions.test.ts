@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
-import type { BotHost } from '../src/bot/host';
+import type { BotHost, ViewHost } from '../src/bot/host';
+import { QuestionView, type Conversation } from '../src/bot/view/question';
+import type { Questions } from '../src/bot/questions';
+import { ViewElement } from './fixtures/bot-view';
 import { readUsageLedger, summarizeUsage } from '../src/engine/usage';
 
 const path = 'Projects/Atlas.md';
@@ -39,6 +42,70 @@ async function setup() {
   assert.ok(await bot.confirm(await bot.review(), { connection: 'codex', folders: [], memory: true, log: true }));
   return { bot, host, recipient, files, sent };
 }
+
+async function mount(q: Questions, chat?: Conversation) {
+  const root = new ViewElement();
+  const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
+  const view = new QuestionView(root as unknown as HTMLElement, host, q, key => key, () => {}, () => {}, chat);
+  const thread = await q.load(chat ? 'chat/' + chat.id : 'main');
+  const input = root.all().find(item => item.tag === 'textarea')!;
+  assert.equal(input.disabled, false);
+  return { root, view, input, thread };
+}
+
+const conversation = (selected: string[], draft = '') => ({ id: 'A', title: 'A', draft, selected, sent() {} });
+
+test('remounting an ordinary lookup keeps the edited draft and narrowed sources, including an explicit empty selection', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  const other = 'Work/Other.md';
+  const chat = conversation([path, other], 'ordinary draft');
+  const first = await mount(q, chat);
+  first.input.value = 'edited question';
+  first.input.dispatchEvent(new Event('input'));
+  first.root.all().find(el => el.textContent === '@ ' + other + ' ×')!.click();
+  first.view.destroy();
+  const remount = await mount(q, chat);
+  assert.equal(remount.input.value, 'edited question');
+  assert.deepEqual(remount.thread.selected, [path]);
+  remount.root.all().find(el => el.textContent === '@ ' + path + ' ×')!.click();
+  remount.view.destroy();
+  await q.flush();
+  const restored = await mount(createBot(host)!.questions, chat);
+  assert.equal(restored.input.value, 'edited question');
+  assert.deepEqual(restored.thread.selected, []);
+  assert.deepEqual(chat.selected, [path, other]);
+});
+
+test('a selection-only lookup survives remount and clearing the last source does not re-import the ordinary draft', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  await q.load('chat/A');
+  q.draft('chat/A', '', [path]);
+  const chat = conversation(['Work/Other.md'], 'unrelated draft');
+  const first = await mount(q, chat);
+  assert.equal(first.input.value, '');
+  assert.deepEqual(first.thread.selected, [path]);
+  first.root.all().find(el => el.textContent === '@ ' + path + ' ×')!.click();
+  first.view.destroy();
+  await q.flush();
+  const restored = await mount(createBot(host)!.questions, chat);
+  assert.equal(restored.input.value, '');
+  assert.deepEqual(restored.thread.selected, []);
+});
+
+test('an untouched lookup and a fresh query after an answer can take the current ordinary sources', async () => {
+  const { bot } = await setup();
+  const q = bot.questions;
+  (await mount(q, conversation([path]))).view.destroy();
+  const second = await mount(q, conversation(['Work/Other.md'], 'new'));
+  assert.equal(second.input.value, 'new');
+  assert.deepEqual(second.thread.selected, ['Work/Other.md']);
+  q.draft('chat/A', 'edited', [path]);
+  await q.send(await q.prepare({ thread: 'chat/A', goal: 'edited', selected: [path] }));
+  second.view.destroy();
+  assert.deepEqual((await mount(q, conversation(['Work/Other.md']))).thread.selected, ['Work/Other.md']);
+});
 
 test('a one-off folder is never stored, permanent consent is undoable until a later access edit', async () => {
   const { bot, sent } = await setup();
