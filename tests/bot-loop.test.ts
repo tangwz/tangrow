@@ -458,6 +458,29 @@ test('memory and logs are not an alternative to a required folder choice', async
   assert.equal(f.sent.length, 0);
 });
 
+test('a thematic break after a log task preserves both tasks and their original line numbers', async () => {
+  const f = fixture();
+  f.scope.log = true;
+  f.files.set(log, '## What happened today\n- [ ] Send invoice\n---\n- [ ] Call Pat');
+  const result = await f.run(look({ tool: 'tasks', query: 'invoice Pat' }),
+    finish({ note: 'N1', quote: 'Send invoice' }, { note: 'N1', quote: 'Call Pat' }));
+  assert.match(f.sent[1]!, /Send invoice.*Call Pat/s);
+  assert.deepEqual(result.blocks[0]!.evidence.map(item => item.line), [2, 4]);
+  assert.deepEqual(result.read, [{ path: log, date: '2026-12-19', how: 'tasks', lines: [2, 4] }]);
+});
+
+test('real Setext headings end the granted section for log facts and memory records', async () => {
+  for (const underline of ['---', '===']) {
+    const f = fixture();
+    f.files.set(log, ['## 今天发生的事', '- 会议', 'Personal only', underline, '- [ ] offlimits',
+      '## 记下的', '- 记录', 'Private section', underline, 'offlimits'].join('\n'));
+    Object.assign(f.scope, { log: true, memory: true, selected: [log, memory] });
+    await f.run(finish());
+    assert.match(f.sent[0]!, /会议.*记录/s);
+    assert.doesNotMatch(f.sent[0]!, /Personal only|Private section|offlimits/);
+  }
+});
+
 test('log projection resolves references in the original document without exposing or following hidden sections', async () => {
   const f = fixture();
   f.scope.log = true;

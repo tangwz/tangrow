@@ -89,8 +89,9 @@ export function logFactLines(body: string, includeMemory = false) {
       if (include && includeMemory) lines.push({ row, text });
       continue;
     }
-    if (!include || !text.trim()) continue;
-    if (/^ {0,3}(?:=+|-+)[ \t]*$/u.test(rows[row + 1] ?? '')) { include = false; continue; }
+    if (!include || !text.trim() || /^ {0,3}-{3,}[ \t]*$/u.test(text)) continue;
+    const listItem = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/u.test(text);
+    if (!listItem && /^ {0,3}(?:=+|-+)[ \t]*$/u.test(rows[row + 1] ?? '')) { include = false; continue; }
     if (!includeMemory && /你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) continue;
     lines.push({ row, text });
   }
