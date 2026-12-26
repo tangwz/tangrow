@@ -180,7 +180,7 @@ export class Questions {
     const outcome = await runLoop({
       vault: this.host, confirmed: prepared.content, cache: this.cache, today: this.host.today(), goal: plan.goal, signal, locale: this.host.ui?.language() ?? 'zh-CN',
       scope: () => this.active === active && this.grants() === grants && this.connection(grants) ? scope : null,
-      authorized: () => this.current(grants),
+      authorized: () => this.current(grants) && this.host.index().ready,
       request: (req, dispatch) => {
         if (!this.current(grants)) throw new AccessChanged();
         return this.host.request!(connection, req, dispatch);

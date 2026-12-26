@@ -474,6 +474,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerDomEvent(window, 'online', () => this.access.onResume('online'));
     let botHost: Parameters<typeof createBot>[0] = null;
     ownerBot: if (OWNER_BUILD) {
+      const botIndexReady = () => {
+        const cache = this.app.metadataCache as typeof this.app.metadataCache & { resolved?: boolean; inProgressTaskCount?: number };
+        if (!this.app.workspace.layoutReady || cache.resolved === false) return false;
+        if (cache.inProgressTaskCount !== undefined) return cache.inProgressTaskCount === 0;
+        return this.externalLinksReady || cache.resolved === true;
+      };
       botHost = {
         ui: {
           ItemView, setIcon, observeStatusBar,
@@ -523,19 +529,26 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           }, request.signal, { provider: id, tier: 'strong' }, 'bot');
           return { json: reply.json, usage: reply.usage ?? { input: 0, output: 0, inputReported: false, outputReported: false } };
         },
-        index: () => ({
-          ready: this.externalLinksReady, laterTag: this.settings.laterTag,
-          tasks: this.snapshot().tasks, projects: this.workbenchProjects(), exclusions: this.engineExclusions(),
-          notes: this.app.vault.getMarkdownFiles().map(file => ({
-            path: file.path, modified: file.stat.mtime, fields: this.app.metadataCache.getFileCache(file)?.frontmatter
-          })),
-          original: task => this.taskLabels.get(task.path)?.lines.get(task.line)
-        }),
+        index: () => {
+          let ready = botIndexReady();
+          const notes = this.app.vault.getMarkdownFiles().map(file => {
+            const cached = this.app.metadataCache.getFileCache(file);
+            if (!cached) ready = false;
+            return { path: file.path, modified: file.stat.mtime, fields: cached?.frontmatter };
+          });
+          return {
+            ready, laterTag: this.settings.laterTag,
+            tasks: this.snapshot().tasks, projects: this.workbenchProjects(), exclusions: this.engineExclusions(), notes,
+            original: task => this.taskLabels.get(task.path)?.lines.get(task.line)
+          };
+        },
         note: path => {
           const file = this.app.vault.getAbstractFileByPath(path);
-          if (!this.externalLinksReady || !(file instanceof TFile) || file.path !== path || file.extension !== 'md') return null;
+          if (!botIndexReady() || !(file instanceof TFile) || file.path !== path || file.extension !== 'md') return null;
+          const cached = this.app.metadataCache.getFileCache(file);
+          if (!cached) return null;
           return { exclusions: this.engineExclusions(), revision: file.stat.mtime + '/' + file.stat.size + '/' + this.bot?.questions.revision(path),
-            fields: this.app.metadataCache.getFileCache(file)?.frontmatter };
+            fields: cached.frontmatter };
         },
         read: async path => {
           const text = await this.engineHost.read(path);

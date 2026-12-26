@@ -3,16 +3,24 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { build, type BuildOptions } from 'esbuild';
 import * as obsidian from './obsidian-mock';
+import type { Bot } from '../src/bot/entry';
 
 const builds: Record<string, BuildOptions> = await import(new URL('../scripts/plugin-build.mjs', import.meta.url).href);
 
-async function boot(options: BuildOptions) {
+interface Owner extends obsidian.Plugin {
+  onload(): Promise<void>;
+  onunload(): void;
+  chatSessions: unknown;
+  bot: Bot;
+  externalLinksReady: boolean;
+  settings: { aiEnabled: boolean };
+}
+
+async function boot(options: BuildOptions, inspect?: (plugin: Owner, app: obsidian.MockApp) => Promise<void>) {
   const { outputFiles } = await build({ ...options, write: false });
   const effects: string[] = [];
   const reads: string[] = [];
-  const module = { exports: {} as { default: new (app: obsidian.MockApp) => obsidian.Plugin & {
-    onload(): Promise<void>; onunload(): void; chatSessions: unknown;
-  } } };
+  const module = { exports: {} as { default: new (app: obsidian.MockApp) => Owner } };
   const require = createRequire(import.meta.url);
   const request = () => { effects.push('request'); throw new Error('unexpected request'); };
   const api = { ...obsidian, requestUrl: request };
@@ -21,9 +29,10 @@ async function boot(options: BuildOptions) {
   const win = { setTimeout: timer, setInterval: timer, clearInterval() {}, clearTimeout() {}, indexedDB: database, fetch: request };
   new Function('module', 'exports', 'require', 'window', 'indexedDB', 'setTimeout', 'setInterval', 'fetch', outputFiles[0]!.text)(
     module, module.exports, (id: string) => id === 'obsidian' ? api : require(id), win, database, timer, timer, request);
+  const storage = new Map<string, unknown>();
   const app = Object.assign(obsidian.createMockApp(), {
-    loadLocalStorage(key: string) { reads.push(key); return null; },
-    saveLocalStorage() { effects.push('save'); }
+    loadLocalStorage(key: string) { reads.push(key); return storage.get(key) ?? null; },
+    saveLocalStorage(key: string, value: unknown) { effects.push('save'); storage.set(key, structuredClone(value)); }
   });
   for (const emitter of [app.vault, app.workspace, app.metadataCache]) {
     const original = emitter.on;
@@ -38,9 +47,56 @@ async function boot(options: BuildOptions) {
   });
   await plugin.onload();
   assert.ok(plugin.chatSessions);
-  plugin.onunload();
+  try { await inspect?.(plugin, app); } finally { plugin.onunload(); }
   return { effects, reads, views, commands };
 }
+
+test('Bot can start after the resolved event when layout and every note cache are ready, without enabling external proposals', async () => {
+  await boot(builds.ownerBuildOptions!, async (plugin, app) => {
+    const { bot } = plugin;
+    const file = app.vault.seedFile('Work/Target.md', 'text');
+    app.vault.seedFile('Work/Denied.md', '---\ntangrow_ai: false\n---\nexcluded');
+    for (let i = 0; i < 4; i++) app.vault.seedFile('Work/Note' + i + '.md', 'sample');
+    const workspace = Object.assign(app.workspace, { layoutReady: false });
+    const cache = Object.assign(app.metadataCache, { resolved: undefined as boolean | undefined, inProgressTaskCount: 0 as number | undefined });
+    const get = cache.getFileCache;
+    let missing = false;
+    Object.assign(cache, { getFileCache: (note: obsidian.TFile) => missing && note === file ? null : get(note) });
+    plugin.settings.aiEnabled = true;
+    Object.assign(plugin, {
+      connectionList: () => [{ id: 'codex', state: 'ready', isDefault: true }],
+      aiProviderConfig: () => ({ agent: 'codex', model: 'fixture' })
+    });
+    assert.equal(bot.preview().loading, true);
+    workspace.layoutReady = true;
+    cache.inProgressTaskCount = undefined;
+    assert.equal(bot.preview().loading, true);
+    cache.inProgressTaskCount = 1;
+    assert.equal(bot.preview().loading, true);
+    cache.inProgressTaskCount = 0;
+    cache.resolved = false;
+    assert.equal(bot.preview().loading, true);
+    cache.resolved = undefined;
+    missing = true;
+    assert.equal(bot.preview().loading, true);
+    missing = false;
+    assert.equal(bot.preview().loading, false);
+    assert.equal(plugin.externalLinksReady, false);
+    assert.equal(await bot.confirm(await bot.review(), { connection: 'codex', folders: ['Work'], memory: false, log: false }), true);
+    const target = { kind: 'note' as const, path: file.path };
+    assert.equal(await bot.permits(target), true);
+    assert.equal((await bot.questions.prepare({ thread: 'main', goal: 'query', selected: [file.path] })).kind, 'selected');
+    assert.equal(await bot.permits({ kind: 'note', path: 'Work/Denied.md' }), false);
+    missing = true;
+    assert.equal(await bot.permits(target), false);
+    assert.equal(bot.questions.candidates('Target').length, 0);
+    plugin.externalLinksReady = true;
+    assert.equal(bot.preview().loading, true);
+    assert.equal(await bot.permits(target), false);
+    missing = false;
+    assert.equal(bot.preview().loading, false);
+  });
+});
 
 test('unconfigured owner startup reads one vault marker and adds no work over the same build with the stub', async () => {
   const stub = await boot({ ...builds.buildOptions, define: builds.ownerBuildOptions!.define });

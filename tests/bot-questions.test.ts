@@ -129,6 +129,21 @@ test('a one-off folder is never stored, permanent consent is undoable until a la
   assert.deepEqual(bot.grants?.folders, ['Work']);
 });
 
+test('index becoming incomplete during a provider wait prevents dispatch even with an empty first message context', async () => {
+  const { bot, host, sent } = await setup();
+  const index = host.index;
+  host.request = async (_, req, dispatch) => {
+    host.index = () => ({ ...index(), ready: false });
+    await dispatch();
+    sent.push(req.messages[0]!.content);
+    throw Error();
+  };
+  const plan = await bot.questions.prepare({ ...prompt, thread: 'chat/A' });
+  const result = await bot.questions.send(plan, { folders: ['Projects'], remember: false });
+  assert.equal(sent.length, 0);
+  assert.equal(result.outcome?.state, 'excluded');
+});
+
 test('old preview-only access and a changed recipient cannot send', async () => {
   const { host, recipient, bot, sent } = await setup();
   const q = bot.questions;
