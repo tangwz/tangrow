@@ -40,7 +40,7 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private follow?: FollowUps) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps, private extra?: (parent: HTMLElement) => void) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -135,6 +135,7 @@ export class QuestionView {
   refreshFollow() {
     if (!this.followSlot || !this.follow || this.disposed) return;
     this.followSlot.empty();
+    this.extra?.(this.followSlot);
     const row = this.follow.question;
     if (row) followCard(this.followSlot, this.follow, row, this.t);
     const project = this.follow.projectQuestion;
@@ -393,6 +394,18 @@ export class QuestionView {
     if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
     const revision = this.revision;
     const draft = this.thread.draft;
+    const assign = /^(?:\/(?:交办|delegate)(?:\s+|$)|交给\s*Bot[：:,，\s]*|请帮我准备)(.*)$/isu.exec(draft.trim());
+    if (assign) {
+      if (this.delegate && !this.conversation && !this.thread.selected.length) this.delegate(assign[1]!.trim(), draft);
+      else note(this.feed, this.t('Use /delegate in the main thread without selected sources.'));
+      return;
+    }
+    const local = /^\/(?:记住|remember)(?:\s+|$)/iu.exec(draft.trim());
+    if (local || (!this.conversation && !this.thread.selected.length && preference(draft.trim()))) {
+      if (!this.conversation && !this.thread.selected.length && this.remember) this.remember(draft.trim().slice(local?.[0].length ?? 0), draft);
+      else note(this.feed, this.t('Use /remember in the main thread without selected sources.'));
+      return;
+    }
     const selected = [...this.thread.selected];
     if (!this.conversation && !selected.length && this.brief && /^\/(?:简报|brief)$/iu.test(draft.trim())) {
       this.q.draft(this.key, '', []);
@@ -484,4 +497,9 @@ export class QuestionView {
     }
     refresh();
   }
+}
+
+export function preference(text: string) {
+  return /^以后.{0,60}?(?:别|不要|都(?:用|按|给我|请|写|改成|跳过)).+/u.test(text)
+    && !/[?？]|哪些|什么|怎么|为什么|是否|哪天|几[个条件]|吗|呢/u.test(text);
 }

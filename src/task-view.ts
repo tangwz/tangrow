@@ -323,7 +323,7 @@ export class TangrowTasks extends ItemView {
 
   private renderTagBar(main: HTMLElement, scope: TaskItem[]): void {
     const laterTag = this.host.settings.laterTag;
-    const top = taskTagFacets(scope, null, laterTag);
+    const top = taskTagFacets(scope, null, laterTag, this.host.assignmentTag?.());
     if (!top.length && !this.tagFilter) return;
     const bar = main.createDiv({ cls: 'tangrow-tasks-tags', attr: { role: 'group', 'aria-label': this.t('Tag filter') } });
     const chip = (label: string, pressed: boolean, onClick: () => void, count?: number) => {
@@ -335,7 +335,7 @@ export class TangrowTasks extends ItemView {
     chip(this.t('All tags'), this.tagFilter === null, () => { this.tagFilter = null; this.render(); });
     const filter = this.tagFilter?.normalize('NFC').toLowerCase() ?? '';
     const chain = filter ? filter.split('/').map((_, index, parts) => parts.slice(0, index + 1).join('/')) : [];
-    const levels = [top, ...chain.map((tag) => taskTagFacets(scope, tag, laterTag))];
+    const levels = [top, ...chain.map((tag) => taskTagFacets(scope, tag, laterTag, this.host.assignmentTag?.()))];
     levels.forEach((facets, depth) => {
       for (const facet of facets) {
         const key = facet.tag.normalize('NFC').toLowerCase();

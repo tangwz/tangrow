@@ -113,3 +113,48 @@ test('owner labels follow language changes without losing values or overriding e
   assert.equal(translate('zh-CN', 'Set up Bot'), '建立 Bot');
   assert.equal(translate('zh-CN', 'Agree and set up'), '同意并建立');
 });
+
+test('open waiting details deliver the draft and mark it read once idle without replacing later edits', async () => {
+  const { assignments } = await import('../src/bot/view/assignments');
+  class Element extends EventTarget {
+    isConnected = true;
+    ownerDocument = { activeElement: null };
+    children: Element[] = [];
+    textContent = '';
+    value = '';
+    kind = '';
+    dataset = {};
+    addClass() {}
+    empty() { this.children = []; }
+    contains() { return false; }
+    createEl(kind: string, opts?: { text?: string }) {
+      const child = new Element();
+      child.kind = kind;
+      child.textContent = opts?.text ?? '';
+      this.children.push(child);
+      return child;
+    }
+  }
+  for (const working of [true, false]) {
+    const root = new Element();
+    const row = { path: 'Work/Plan.md', line: 1, original: '- [ ] Research #bot' };
+    const item = { id: 'draft', patch: { ...row, after: row.original, tag: 'bot' }, changes: [],
+      state: working ? 'working' : 'returned' };
+    let reads = 0;
+    const service = Object.assign(new EventTarget(), { tag: 'bot', busy: true, list: [item], mark: async () => { reads++; } });
+    const release = assignments(root as unknown as HTMLElement, { delegate: service } as unknown as Bot, {} as ViewHost, s => s, '', row);
+    assert.equal(reads, 0);
+    assert.equal(root.children.some(c => c.textContent === 'Stop'), working);
+    item.state = 'returned';
+    service.busy = false;
+    service.dispatchEvent(new Event('change'));
+    assert.equal(reads, 1);
+    assert.ok(root.children.some(c => c.textContent === 'Review before saving'));
+    const input = root.children.find(c => c.kind === 'textarea')!;
+    input.value = 'Preserve my edits';
+    service.dispatchEvent(new Event('change'));
+    assert.equal(root.children.find(c => c.kind === 'textarea'), input);
+    assert.equal(input.value, 'Preserve my edits');
+    release();
+  }
+});

@@ -1,3 +1,5 @@
+import { TASK_LINE } from '../task-tools';
+import { taskKey } from './setup';
 import type { BotHost } from './host';
 import { briefPage, prepareBrief, type Brief } from './brief';
 import { schedule, changeSchedule, Scheduler, type Schedule } from './scheduler';
@@ -21,7 +23,8 @@ export class Briefs extends EventTarget {
   private polling = false;
   private autoDispatched = false;
 
-  constructor(private host: BotHost, private consent: () => string | undefined) { super(); }
+  constructor(private host: BotHost, private consent: () => string | undefined,
+    private capture?: () => import('./journal-log').JournalCapture) { super(); }
 
   get approved() {
     if (this.stopped || !this.consent()) return false;
@@ -120,6 +123,7 @@ export class Briefs extends EventTarget {
       }
       if (!driver || !valid() || this.current?.day === day || this.busy) return;
       let verifyDelivery: (() => Promise<void>) | undefined;
+      const log = this.capture?.();
       const result = await driver.tick('brief', permit => prepareBrief(this.host, {
         ...permit,
         dispatch: async () => {
@@ -150,6 +154,7 @@ export class Briefs extends EventTarget {
         await withStore(this.host, 'readwrite', store => {
           if (valid() && !this.host.automatic?.quiet()) {
             store.put(result, key);
+            log?.stage(store, 'brief');
             stored = true;
           }
         }, 'strict');
@@ -158,6 +163,7 @@ export class Briefs extends EventTarget {
       if (!valid() || !briefPage(result, this.host)) return;
       this.current = result;
       this.loaded = day;
+      if (result) await log?.flush().catch(() => {});
     } finally {
       this.polling = false;
       if (this.autoDispatched && driver === this.driver) {
@@ -208,6 +214,33 @@ export class Briefs extends EventTarget {
     this.loaded = today;
   }
 
+  async answerCompletion(keyOfTask: string, raw: string, source: NonNullable<Brief['tasks'][number]['completed']>, done: boolean) {
+    const current = this.current;
+    const task = this.page(true)?.visible.find(t => t.key === keyOfTask);
+    if (!current || task?.raw !== raw || task.completed !== source) throw new Error('Stale evidence');
+    if (done) {
+      const index = this.host.index();
+      const row = index.tasks.find(t => taskKey(t) === keyOfTask);
+      const match = TASK_LINE.exec(task.raw);
+      const cards = this.host.ui?.tasks;
+      if (!row || !cards || !match || index.original(row) !== task.raw) throw new Error('Task changed');
+      await cards.submit({ path: row.path, line: row.line, label: match[4] ?? '', status: match[2]!, edit: { kind: 'status', done: true } });
+    }
+    if (this.current !== current || !this.approved) return;
+    const original = current.tasks.find(t => t.key === keyOfTask);
+    if (original) delete original.completed;
+    await withStore(this.host, 'readwrite', store => {
+      const read: IDBRequest<Brief | undefined> = store.get(key);
+      read.onsuccess = () => {
+        const latest = read.result;
+        if (!latest || !this.approved || latest.consent !== current.consent || latest.preparedAt !== current.preparedAt) return;
+        const target = latest.tasks.find(t => t.key === keyOfTask && t.raw === task.raw);
+        if (target) { delete target.completed; store.put(latest, key); }
+      };
+    });
+    this.changed();
+  }
+
   page(expanded: boolean) {
     return this.current && this.approved ? briefPage(this.current, this.host, expanded) : undefined;
   }
@@ -222,17 +255,22 @@ export class Briefs extends EventTarget {
       && day === this.host.today() && this.active && this.settings.epoch === epoch;
     try {
       this.changed();
+      const log = this.capture?.();
       const result = await prepareBrief(this.host, { day, signal: controller.signal });
       if (!valid() || !this.host.index().ready) return;
       if (result) result.preparedAt = this.host.automatic?.now().getTime() ?? Date.now();
       await withStore(this.host, 'readwrite', store => {
         if (!valid()) return;
-        if (result) store.put(result, key);
+        if (result) {
+          store.put(result, key);
+          log?.stage(store, 'brief');
+        }
         else store.delete(key);
       }, 'strict');
       if (!valid()) return;
       this.current = result;
       this.loaded = day;
+      if (result) await log?.flush().catch(() => {});
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {

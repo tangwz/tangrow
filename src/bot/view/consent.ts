@@ -7,8 +7,9 @@ import type { Translate } from './labels';
 export function consent(parent: HTMLElement, t: Translate, review: Review, saved: Grants | null, actions: {
   automatic?: boolean;
   pile?: boolean;
+  work?: { proactive: boolean; autoTag: boolean };
   follow?: boolean;
-  submit(grants: Grants, automatic: boolean, follow: boolean, pile: boolean): Promise<void>;
+  submit(grants: Grants, automatic: boolean, follow: boolean, pile: boolean, work?: { proactive: boolean; autoTag: boolean }): Promise<void>;
   cancel: Action;
   refresh: Action;
   settings: Action;
@@ -50,6 +51,9 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   note(previous, t('A brief can include relevant memory and up to 60 facts from the latest log before today. Questions and assignments can use older logs.'));
   note(previous, t('Main thread questions include approved memory and can search older log facts. Ordinary conversations skip both. With @ only the confirmed sources are sent.'));
   note(previous, t('Unchecking a source excludes it until you allow it again. The files stay in your vault.'));
+  choice.journal = saved?.journal ?? false;
+  check(previous, t('Log confirmed changes and prepared briefs locally. Logs have no undo and never include conversation text.'), choice.journal, value => { choice.journal = value; });
+  note(previous, t('Read access and logging are independent. Memory changes require your confirmation.'));
   const scope = parent.createDiv({ cls: 'tangrow-bot-card' });
   scope.createEl('h4', { text: t('Ordinary note folders') });
   const summary = note(scope, '');
@@ -77,6 +81,12 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   }
   summarize();
   note(scope, t('Archived and excluded notes and notes that opt out of AI stay excluded.'));
+  const work = actions.work && { ...actions.work };
+  if (work) {
+    check(parent, t('Let the brief select up to three tasks a day. Send material from selected folders for drafts only, up to six requests each.'), work.proactive, value => { work.proactive = value; });
+    check(parent, t('Start tasks with the current assignment tag after 60 seconds. Use selected folders only. Without access, ask me first.'), work.autoTag, value => { work.autoTag = value; });
+  }
+  if (work) note(parent, t('The brief can send up to 20 recent completion statements from allowed captures, journals and project notes. You decide whether to mark anything complete.'));
   let pile = actions.pile ?? false;
   if (actions.pile !== undefined) check(parent, t('Prepare yesterday’s notes automatically on this computer. Send text, titles, project and task information in selected folders to this connection (up to 12 requests a day). Only approved changes are written.'), pile, value => { pile = value; });
   let follow = actions.follow ?? false;
@@ -86,14 +96,14 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   let automatic = actions.automatic ?? false;
   if (actions.automatic !== undefined) {
     check(parent, t('Allow one automatic brief per day on this computer using the selected connection and sources. This uses your AI quota.'), automatic, value => { automatic = value; });
-    note(parent, t('Default time: 08:30. You can change it or pause in Bot settings. Nothing is written to notes.'));
+    note(parent, t('Default time: 08:30. You can change it or pause in Bot settings. If logging is enabled, preparing a brief records a local event.'));
   }
-  note(parent, t('Your questions and briefs use your connection. Questions can search allowed folders and the conversation’s project and send titles, text and task lines. Briefs can include task lines, project summaries, approved memory and log facts, and yesterday’s review priorities if Journal is allowed. No changes to notes.'));
+  note(parent, t('Your questions and briefs use your connection. Questions can search allowed folders and the conversation’s project and send titles, text and task lines. Briefs can include task lines, project summaries, approved memory and log facts, and yesterday’s review priorities if Journal is allowed. If logging is enabled, preparing a brief records a local event.'));
   const buttons = parent.createDiv({ cls: 'tangrow-bot-actions' });
   button(buttons, t('Back'), actions.cancel);
   const confirm = button(buttons, saved ? t('Save access') : t('Agree and set up'), async () => {
     confirm.disabled = true;
-    try { await actions.submit({ ...choice, folders: [...choice.folders] }, automatic, follow, pile); }
+    try { await actions.submit({ ...choice, folders: [...choice.folders] }, automatic, follow, pile, work); }
     finally { if (confirm.isConnected) changed(); }
   }, true);
   function changed() {

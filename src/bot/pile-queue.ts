@@ -74,7 +74,7 @@ export async function renameQueued(host: BotHost, consent: string, from: string,
         if (!matches(item.path)) return true;
         item.path = to + item.path.slice(from.length);
         return allowedSource(item.path, host.note(item.path)?.fields, exclusions,
-          { folders: auth.folders, channel: 'main', memory: false, log: false });
+          { folders: auth.pileFolders ?? auth.folders, channel: 'main', memory: false, log: false });
       });
       store.put(queue, queueKey);
     };

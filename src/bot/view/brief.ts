@@ -1,3 +1,4 @@
+import { evidence } from './evidence';
 import { followCard, projectCard } from './follow-up';
 import type { Bot } from '../entry';
 import { button, note } from './controls';
@@ -42,7 +43,8 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const activeKeys = new Map(highlights.map(row => [JSON.stringify([row.path, row.line]), row]));
     const extra = highlights.filter(row => !inBrief.has(JSON.stringify([row.path, row.line])));
     const projects = bot.followUps.projects;
-    const state = JSON.stringify([projects, highlights, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+    const prepared = bot.delegate?.list.filter(d => d.preparation && d.state === 'returned') ?? [];
+    const state = JSON.stringify([prepared.map(d => d.id), projects, highlights, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -58,7 +60,14 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     }
     if (page) {
       queueMicrotask(seen);
+      if (bot.grants?.log) button(parent, t('Open today’s log'), async () => {
+        if (!await bot.openLog().catch(() => false)) note(parent, t('No log available today.'));
+      });
       parent.createEl('h4', { text: t('Today’s brief · {count} overdue', { count: page.overdue }) });
+      if (prepared.length) {
+        parent.createEl('strong', { text: t('Prepared for you') });
+        for (const item of prepared) note(parent, item.goal + ' · ' + t('Draft ready · Please review'));
+      }
       for (const [group, label] of [['urgent', 'Important'], ['ready', 'Ready for you'], ['later', 'Can wait']] as const) {
         const rows = page.visible.filter(task => task.group === group);
         if (!rows.length) continue;
@@ -66,6 +75,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         card.createEl('strong', { text: t(label) });
         for (const task of rows) {
           card.createEl('p', { text: task.raw });
+          evidence(card, briefs, task, t);
           if (task.overdue) note(card, t('Overdue'));
           const match = activeKeys.get(task.key);
           if (match?.raw === task.raw) {
@@ -128,11 +138,12 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     }
     if (busy) note(parent, t('Preparing today’s brief…')).setAttribute('role', 'status');
     else {
-      note(parent, t('Send task lines, project summaries and approved sources to your connection once. No changes to notes.'));
+      note(parent, t('Send task lines, project summaries and approved sources to your connection once. If logging is enabled, preparing a brief records a local event.'));
       button(parent, page ? t('Refresh brief') : t('Prepare today’s brief'), refresh, true);
     }
   }
 
+  bot.delegate?.addEventListener('change', render);
   briefs.addEventListener('change', render);
   bot.piles?.addEventListener('change', render);
   render();
@@ -146,6 +157,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     disposed = true;
     visibility.disconnect();
     doc.removeEventListener('visibilitychange', seen);
+    bot.delegate?.removeEventListener('change', render);
     briefs.removeEventListener('change', render);
     bot.piles?.removeEventListener('change', render);
   } };

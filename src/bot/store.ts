@@ -9,6 +9,7 @@ export interface Grants {
   folders: string[];
   memory: boolean;
   log: boolean;
+  journal?: boolean;
 }
 
 export interface Authorization extends Grants {
@@ -17,8 +18,14 @@ export interface Authorization extends Grants {
   briefConsent?: string;
   automaticBrief?: true;
   automaticPile?: true;
+  proactive?: true;
+  autoTag?: true;
   pileFrom?: string;
+  pileConsent?: string;
+  pileFolders?: string[];
   followUps?: true;
+  memoryGrant?: string;
+  journalGrant?: string;
   scopeChange?: string;
   recipient: string;
   model: string;
@@ -35,23 +42,44 @@ export function load(host: BotHost): Authorization | 'removing' | null {
     if (value?.version !== 1 || typeof value.connection !== 'string' || !value.connection
       || typeof value.recipient !== 'string' || !value.recipient || typeof value.model !== 'string'
       || !Array.isArray(value.folders) || !value.folders.every(validFolder)
+      || (value.pileFolders !== undefined && (!Array.isArray(value.pileFolders) || !value.pileFolders.every(validFolder)
+        || !value.pileFolders.every(folder => value.folders!.includes(folder))))
+      || (value.pileConsent !== undefined && typeof value.pileConsent !== 'string')
       || (value.briefConsent !== undefined && typeof value.briefConsent !== 'string')
+      || (value.journal !== undefined && typeof value.journal !== 'boolean')
+      || [value.memoryGrant, value.journalGrant].some(id => id !== undefined && (typeof id !== 'string' || !/^[a-z0-9-]{36}$/iu.test(id)))
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
     return value as Authorization;
   } catch { return null; }
 }
 
-export function save(host: BotHost, connection: Connection, choice: Grants, reviewed: boolean, scopeChange?: string, automatic = false, followUps = false, pile = false): Authorization {
+export function save(host: BotHost, connection: Connection, choice: Grants, reviewed: boolean, scopeChange?: string, automatic = false, followUps = false, pile = false, work: { proactive?: boolean; autoTag?: boolean } = {}): Authorization {
   const previous = load(host);
   const briefConsent = !reviewed && (!previous || previous === 'removing' || !previous.briefConsent)
     ? undefined : crypto.randomUUID();
+  const prior = previous && previous !== 'removing' && previous.connection === connection.id
+    && previous.recipient === connection.recipient && previous.model === connection.model ? previous : null;
+  // Extending lookup access is neither revocation nor consent to organize
+  // additional folders. Keep the reviewed queue and its original boundary.
+  const original = prior?.pileFolders ?? prior?.folders;
+  const retain = !reviewed && prior?.automaticPile === true && prior.briefConsent
+    && original?.length && original.every(folder => choice.folders.includes(folder));
   const data: Authorization = {
     briefConsent,
-    ...(reviewed && pile && choice.folders.length && host.pile && host.automatic ? { automaticPile: true as const, pileFrom: previousDayKey(host.today()) } : {}),
+    ...(host.automatic && host.pile && host.assignment ? {
+      ...(choice.folders.length && (reviewed ? work.proactive === true : prior?.proactive === true) ? { proactive: true as const } : {}),
+      ...((reviewed ? work.autoTag === true : prior?.autoTag === true) ? { autoTag: true as const } : {})
+    } : {}),
+    ...(host.pile && host.automatic && choice.folders.length && reviewed && pile
+      ? { automaticPile: true as const, pileFrom: previousDayKey(host.today()) }
+      : retain ? { automaticPile: true as const, pileFrom: prior.pileFrom, pileFolders: original,
+        pileConsent: prior.pileConsent ?? prior.briefConsent } : {}),
     ...(host.automatic && (reviewed ? followUps : previous && previous !== 'removing' && previous.followUps === true)
       ? { followUps: true as const } : {}),
     ...(host.automatic && (reviewed ? automatic : previous && previous !== 'removing' && previous.automaticBrief === true)
       ? { automaticBrief: true as const } : {}),
+    ...(host.memory && choice.memory ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),
+    ...(host.memory && choice.journal === true ? { journal: true, journalGrant: prior?.journalGrant ?? crypto.randomUUID() } : {}),
     version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,
     folders: [...new Set(choice.folders)], memory: choice.memory, log: choice.log
   };
@@ -71,6 +99,7 @@ export async function clear(host: BotHost, blocked: () => void): Promise<void> {
     request.onerror = () => reject(request.error);
     request.onblocked = blocked;
   });
+  host.saveLocal('tangrow-pause-override', null);
   host.saveLocal(SCHEDULE_KEY, null);
   host.saveLocal(KEY, null);
 }

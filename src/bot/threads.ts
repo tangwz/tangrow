@@ -40,7 +40,8 @@ export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: 
         const tx = db.transaction('threads', mode, { durability });
         tx.onabort = () => reject(tx.error);
         tx.oncomplete = () => resolve();
-        run(tx.objectStore('threads'));
+        try { run(tx.objectStore('threads')); }
+        catch (error) { tx.abort(); reject(error); }
       } catch (error) { reject(error); }
       finally { db.close(); }
     };

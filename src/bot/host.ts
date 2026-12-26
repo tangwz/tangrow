@@ -102,6 +102,9 @@ export interface PilePort {
 
 export interface BotHost {
   pile?: PilePort;
+  handoffPreview?(row: import('../engine/assignment').Row, kind: 'relay' | 'proactive'): Promise<void>;
+  assignment?: import('./delegate').AssignmentPort;
+  memory?: import('./memory').MemoryPort;
   ui?: ViewHost;
   taskItems?(): readonly import('../task-lists').TaskItem[];
   /** Step 6 will provide the interactive preview. No automatic delegation. */

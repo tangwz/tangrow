@@ -7,7 +7,11 @@ export const CHANGE_KINDS = [
   'create-note', 'append-section', 'add-connection', 'add-task', 'update-managed-block', 'set-property', 'mark-processed'
 ] as const;
 // The collaboration schema intentionally enumerates only the public kinds above.
-export type ChangeKind = (typeof CHANGE_KINDS)[number] | 'edit-task';
+export type ChangeKind = (typeof CHANGE_KINDS)[number] | 'edit-task' | 'update-bot-memory';
+export type MemoryChange = ChangeBase & import('./memory-patch').MemoryEdit & {
+  kind: 'update-bot-memory';
+  grant: string;
+};
 export interface EditTaskChange extends ChangeBase {
   kind: 'edit-task';
   /** Only brief suggestions expire on day or consent changes. */
@@ -61,7 +65,7 @@ export interface SetPropertyChange extends ChangeBase {
 export interface MarkProcessedChange extends ChangeBase { kind: 'mark-processed'; at: string }
 
 export type Change =
-  | EditTaskChange | CreateNoteChange | AppendSectionChange | AddConnectionChange | AddTaskChange
+  | MemoryChange | EditTaskChange | CreateNoteChange | AppendSectionChange | AddConnectionChange | AddTaskChange
   | UpdateManagedBlockChange | SetPropertyChange | MarkProcessedChange;
 
 export interface ContextSource {
@@ -153,6 +157,8 @@ export interface ItemState {
   /** Applied wiki content digest, retained in place of the new text after a completed write. */
   managedRevision?: string;
   undo?: UndoStatus;
+  /** Actual memory revisions bracketing undo, including any intervening user edits. */
+  undoMemory?: { from: string; to: string };
 }
 
 export type ChangeSetState = 'applying' | 'applied' | 'undoing' | 'undone';
@@ -204,6 +210,9 @@ export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 export interface EngineHost {
   allowProjectCompletion?(path: string, consent: string, fields?: Record<string, unknown> | null): boolean;
   allowBriefPlan?(consent: string, edit: EditTaskChange['edit']): boolean;
+  journal?(): import('./journal').JournalDelivery | undefined;
+  memoryUndoGrant?(): string | undefined;
+  allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
   allowTaskEdit?(path: string, content: string): boolean;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;

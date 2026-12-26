@@ -60,6 +60,8 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
     const project = changes.some(c => c?.kind === 'set-property' && c.projectConsent);
     if (project !== (value.taskId === 'complete-project') || (project && changes.length !== 1)) return null;
   }
+  if ((value.taskId === 'update-bot-memory' || changes.some(c => c?.kind === 'update-bot-memory'))
+    && (value.taskId !== 'update-bot-memory' || changes.length !== 1 || changes[0]?.kind !== 'update-bot-memory')) return null;
   if (changes.some(change => change?.kind === 'edit-task') &&
     (value.taskId !== 'edit-task' || changes.some(change => change?.kind !== 'edit-task')
       || new Set(changes.map(change => change!.id)).size !== changes.length)) return null;
@@ -67,6 +69,15 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
   for (const change of changes) {
     const item = readItem(value.items[change!.id]);
     if (!item) return null;
+    ownerBot: if (change?.kind === 'update-bot-memory') {
+      const raw = value.items[change.id];
+      if (isRecord(raw) && raw.undoMemory !== undefined) {
+        const pair = raw.undoMemory;
+        const revision = (v: unknown): v is string => typeof v === 'string' && /^[pr]:[a-f0-9]{64}$/u.test(v);
+        if (!isRecord(pair) || !revision(pair.from) || !revision(pair.to)) return null;
+        item.undoMemory = { from: pair.from, to: pair.to };
+      }
+    }
     items[change!.id] = item;
   }
   const chain: Record<string, string | null> = {};

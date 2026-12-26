@@ -37,6 +37,7 @@ export interface StoredProposal {
 }
 
 export interface StoredChangeSet {
+  logging?: string;
   source?: 'bot';
   /** Device that applied it: only that device resumes or undoes it (section 7, step 5). */
   device: string;
@@ -75,6 +76,8 @@ interface ExternalState {
 }
 
 export interface EngineRuns {
+  /** Durable handoff to local IndexedDB. No task text or undo credentials. */
+  pendingLog?: { device: string; id: string; row: import('./journal').JournalEvent }[];
   version: typeof ENGINE_RUNS_VERSION;
   proposals: StoredProposal[];
   changeSets: StoredChangeSet[];
@@ -154,6 +157,8 @@ export function readProposal(value: unknown): Proposal | null {
     const project = changes.some(c => c?.kind === 'set-property' && c.projectConsent);
     if (project !== (value.taskId === 'complete-project') || (project && changes.length !== 1)) return null;
   }
+  if ((value.taskId === 'update-bot-memory' || changes.some(c => c?.kind === 'update-bot-memory'))
+    && (value.source !== 'bot' || value.taskId !== 'update-bot-memory' || changes.length !== 1 || changes[0]?.kind !== 'update-bot-memory')) return null;
   if (changes.some(change => change?.kind === 'edit-task') &&
     (value.source !== 'bot' || value.taskId !== 'edit-task' || changes.some(change => change?.kind !== 'edit-task')
       || new Set(changes.map(change => change!.id)).size !== changes.length)) return null;
@@ -242,9 +247,10 @@ function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
   const record = readChangeSetRecord(value.record);
   ownerBot: if (record?.taskId === 'complete-project' && value.source !== 'bot') return null;
-  if (value.source !== 'bot' && record?.changes.some(c => c.kind === 'edit-task')) return null;
+  if (value.source !== 'bot' && record?.changes.some(c => c.kind === 'edit-task' || c.kind === 'update-bot-memory')) return null;
   const edited = readEdited(value.edited, record?.changes.map((change) => change.id) ?? []);
   return record ? { device: value.device, proposalId: value.proposalId, record,
+    ...(value.source === 'bot' && typeof value.logging === 'string' ? { logging: value.logging } : {}),
     ...(value.source === 'bot' ? { source: value.source } : {}), ...(edited.length ? { edited } : {}) } : null;
 }
 
@@ -264,6 +270,10 @@ export function readEngineRuns(value: unknown, now: number): EngineRuns {
       const stored = readStoredChangeSet(entry);
       if (stored && !runs.changeSets.some((item) => item.record.id === stored.record.id)) runs.changeSets.push(stored);
     }
+  }
+  ownerBot: if (Array.isArray(value.pendingLog)) {
+    runs.pendingLog = value.pendingLog.filter(p => isRecord(p) && typeof p.device === 'string' && typeof p.id === 'string'
+      && isRecord(p.row) && ['grant', 'id', 'path', 'day', 'time', 'event'].every(k => typeof (p.row as Record<string, unknown>)[k] === 'string'));
   }
   runs.usage = readLegacyUsage(value.usage);
   runs.usageLedger = readUsageLedger(value.usageLedger);
