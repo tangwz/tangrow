@@ -765,3 +765,52 @@ test('a same-position handwritten copy with identical bytes but a new file versi
     assert.equal(f.files.get(path), original);
   }
 });
+
+test('previous log uses actual earlier dates and independent read access, never indexes after opt-out', async () => {
+  const { bot, host, files, state } = await fixture();
+  const opened: string[] = [];
+  host.ui = { revealSource: async (p: string) => { opened.push(p); } } as unknown as ViewHost;
+  host.note = () => ({ exclusions: { supportFolder: 'Support' } });
+  const last = log('2026-12-23');
+  files.set(last, 'Previous');
+  files.set(log(day), 'Today');
+  files.set(log('2026-12-27'), 'Future');
+  files.set(log('2026-12-00'), 'Invalid');
+  state.day = '2026-12-24';
+  assert.equal(bot.memory.previousLog()?.yesterday, true);
+  state.day = day;
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, journal: false }));
+  const prior = bot.memory.previousLog()!;
+  assert.deepEqual(prior, { date: '2026-12-23', path: last, yesterday: false });
+  assert.ok(await bot.openLog(prior));
+  files.set(log('2026-12-24'), 'Newer');
+  assert.equal(await bot.openLog(prior), false);
+  files.delete(log('2026-12-24'));
+  files.set('Support/Bot 日志/2026-12-23.md', 'Duplicate date');
+  assert.equal(bot.memory.previousLog(), undefined);
+  files.delete('Support/Bot 日志/2026-12-23.md');
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, log: false }));
+  host.index = () => assert.fail('must not scan');
+  assert.equal(bot.memory.previousLog(), undefined);
+  assert.equal(await bot.openLog(prior), false);
+  assert.deepEqual(opened, [last]);
+  bot.stop();
+});
+
+test('previous log skips excluded entries and refuses a changed scope while opening', async () => {
+  const { bot, host, files } = await fixture();
+  const index = host.index;
+  const last = log('2026-12-23');
+  files.set(last, 'OK');
+  files.set(log('2026-12-25'), 'Private');
+  host.index = () => {
+    const current = index();
+    return { ...current, notes: current.notes.map(n => n.path.endsWith('25.md') ? { ...n, fields: { tangrow_ai: false } } : n) };
+  };
+  host.ui = { revealSource: async () => assert.fail('stale scope') } as unknown as ViewHost;
+  host.note = () => ({ exclusions: { supportFolder: 'Moved' } });
+  const prior = bot.memory.previousLog()!;
+  assert.equal(prior.path, last);
+  assert.equal(await bot.openLog(prior), false);
+  bot.stop();
+});

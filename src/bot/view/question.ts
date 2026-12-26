@@ -5,7 +5,7 @@ import { firstCard } from './first';
 import { relayCard } from './relay';
 import type { Relays } from '../relay';
 import { followCard, projectCard } from './follow-up';
-import type { FollowUps } from '../follow-up';
+import { signal, type FollowUps } from '../follow-up';
 import { renderTaskCards } from './tasks';
 import type { ViewHost } from '../host';
 import { renderSafeReply } from '../../ai-chat-view';
@@ -185,11 +185,48 @@ export class QuestionView {
     if (row) followCard(this.followSlot, this.follow, row, this.t);
     const project = this.follow.projectQuestion;
     if (project) projectCard(this.followSlot, this.follow, project, this.t);
+    this.refreshSplits();
+  }
+
+  private splitSlot?: HTMLElement;
+  private splitCards = new Map<string, HTMLElement>();
+  private refreshSplits() {
+    const service = this.follow?.splits;
+    if (this.disposed || !service || !this.splitSlot) return;
+    const row = this.follow?.question;
+    const inline = row && signal(row, this.follow!.today) === 'moved'
+      ? service.group({ path: row.path, line: row.line, original: row.raw }) : undefined;
+    const cards = new Map<string, (slot: HTMLElement) => void>();
+    for (const group of service.receipts()) {
+      if (inline?.id === group.id) continue;
+      const key = JSON.stringify(group);
+      cards.set(key, slot => {
+        const card = slot.createDiv({ cls: 'tangrow-bot-card' });
+        note(card, this.t('Added {count} subtasks to {path}', { count: group.children.length, path: group.children[0]!.path }));
+        note(card, group.parent.path + ' · ' + (group.parent.line + 1));
+        const undo = button(card, this.t('Undo'), async () => {
+          if (undo.disabled || !card.isConnected) return;
+          undo.disabled = true;
+          try {
+            const current = service.receipts().find(g => JSON.stringify(g) === key);
+            if (!current) throw new Error('Expired');
+            await service.undo(current);
+          } catch {
+            note(card, this.t('Check the task and overview before trying again.')).setAttribute('role', 'alert');
+            undo.disabled = false;
+          }
+          this.refreshSplits();
+        });
+        note(card, this.t('Undo before switching to a release build. It may discard this undo record.'));
+      });
+    }
+    reconcileCards(this.splitSlot, this.splitCards, cards);
   }
 
   private taskList?: HTMLElement;
   private taskRevision?: number;
   refreshTasks() {
+    this.refreshSplits();
     const tasks = this.host.tasks;
     if (!tasks || !this.taskList || this.taskRevision === tasks.revision()) return;
     this.taskRevision = tasks.revision();
@@ -247,6 +284,8 @@ export class QuestionView {
     }
     if (!conversation && this.host.tasks) {
       this.followSlot = this.feed.createDiv();
+      this.splitSlot = this.feed.createDiv();
+      this.splitCards.clear();
       this.refreshFollow();
       this.taskList = this.feed.createDiv();
       this.taskRevision = undefined;

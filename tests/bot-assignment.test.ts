@@ -1624,3 +1624,31 @@ test('split undo includes the exact seventh day only with a retained receipt', a
   assert.equal(bot.splits.canUndo(group), true);
   await bot.splits.undo(group);
 });
+
+test('main split receipts require exact local, current and undoable rows across redraw and restart', async () => {
+  const { bot, host, files, state, row } = await splitFixture();
+  const before = files.get(overview)!;
+  const { group } = await (await bot.splits.preview(row)).approve();
+  assert.deepEqual(bot.splits.receipts(), []);
+  host.assignment!.retained = id => id === group.id;
+  const restored = createBot(host)!;
+  await restored.splits.restore();
+  for (let i = 0; i < 2; i++) assert.deepEqual(restored.splits.receipts().map(g => g.id), [group.id]);
+  state.deny = true;
+  assert.deepEqual(restored.splits.receipts(), []);
+  state.deny = false;
+  files.set(task, original + ' changed');
+  assert.deepEqual(restored.splits.receipts(), []);
+  files.set(task, original);
+  const after = files.get(overview)!;
+  files.set(overview, after.replace('Collect', 'Changed'));
+  assert.deepEqual(restored.splits.receipts(), []);
+  files.set(overview, after);
+  const receipt = restored.splits.receipts()[0]!;
+  const attempts = await Promise.allSettled([restored.splits.undo(receipt), restored.splits.undo(receipt)]);
+  assert.equal(attempts.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(files.get(overview), before);
+  assert.deepEqual(restored.splits.receipts(), []);
+  restored.stop();
+  bot.stop();
+});
