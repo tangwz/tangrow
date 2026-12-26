@@ -10,6 +10,10 @@ export interface Draft {
   returnedAt?: number;
   kept?: boolean;
   goal: string;
+  reply?: import('./clarification').Reply;
+  questionConsent?: string;
+  // A clarification may be based on different sources than the retained draft.
+  previous?: Pick<Draft, 'outcome' | 'recipient' | 'revisions'>;
   patch: AssignmentPatch;
   preparation?: { day: string; source: 'tag' | 'today' | 'tomorrow'; missing?: boolean; step?: number };
   opened?: boolean;
