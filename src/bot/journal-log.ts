@@ -28,7 +28,7 @@ export function journal(host: BotHost, grant: () => string | undefined) {
     return tail;
   }
 
-  async function record(event: JournalEvent['event']) {
+  function make(event: JournalEvent['event']) {
     const token = grant();
     if (!token || !host.memory) return;
     const day = host.today();
@@ -36,17 +36,24 @@ export function journal(host: BotHost, grant: () => string | undefined) {
     const time = now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0');
     const path = host.memory.path(day);
     const row: JournalEvent = { id: crypto.randomUUID().slice(0, 8), path, grant: token, event, day, time };
+    return row;
+  }
+  async function send(row: JournalEvent) {
     await withStore(host, 'readwrite', store => {
-      if (grant() === token) store.put(row, prefix + day + '/' + time + '/' + row.id);
-    });
+      if (grant() === row.grant) store.put(row, prefix + row.day + '/' + row.time + '/' + row.id);
+    }, 'strict');
     await flush();
+  }
+  async function record(event: JournalEvent['event']) {
+    const row = make(event);
+    if (row) await send(row);
   }
   function capture() {
     const token = grant();
     if (!token) return;
-    return async (event: JournalEvent['event']) => {
+    return Object.assign(async (event: JournalEvent['event']) => {
       if (token === grant()) await record(event);
-    };
+    }, { token, make, send });
   }
   return { record, flush, capture };
 }

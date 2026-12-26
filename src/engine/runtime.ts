@@ -1,4 +1,4 @@
-import { captureCompletion, writeJournal, type JournalEvent } from './journal';
+import { completionEvents, writeJournal, type JournalEvent } from './journal';
 // Engine runtime inside the plugin: run → proposal → confirm → write → recover → undo.
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
 
@@ -282,6 +282,15 @@ export class EngineRuntime {
   async saveRecord(record: ChangeSetRecord): Promise<void> {
     const entry = this.runs.changeSets.find((item) => item.record.id === record.id);
     if (!entry) throw new Error('Tangrow could not complete this action.');
+    ownerBot: if (entry.source === 'bot' && entry.logging) {
+      const queue = this.deps.host.journal?.();
+      if (queue?.token === entry.logging) {
+        for (const event of completionEvents(record, entry.record)) {
+          const row = queue.make(event);
+          if (row) (entry.pendingLog ??= []).push(row);
+        }
+      }
+    }
     entry.record = compactRecord(clone(record));
     await this.deps.persist();
   }
@@ -637,6 +646,7 @@ export class EngineRuntime {
       const edited = (stored.edited ?? []).filter((id) => record.changes.some((change) => change.id === id));
       const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record),
         ...(stored.proposal.source === 'bot' ? { source: 'bot' } : {}), ...(edited.length ? { edited } : {}) };
+      ownerBot: if (entry.source === 'bot') entry.logging = this.deps.host.journal?.()?.token;
       // Step 1: the credential and the trimmed proposal are saved together, before any file is touched,
       // so a recovered change set is never left applicable again. A failed save writes nothing.
       const applied = new Set(record.changes.map((change) => change.id));
@@ -657,30 +667,38 @@ export class EngineRuntime {
       await this.settle(proposalId, record);
       return { changeSetId: record.id, summary };
     });
-    ownerBot: {
-      if (this.runs.proposals.find(p => p.proposal.id === proposalId)?.proposal.source === 'bot') {
-        const log = captureCompletion(this.deps.host);
-        if (log) return operation.then(async result => {
-          const entry = this.runs.changeSets.find(item => item.record.id === result.changeSetId);
-          if (entry) await log(entry.record);
-          return result;
-        });
-      }
-    }
+    ownerBot: if (this.runs.proposals.some(p => p.proposal.id === proposalId && p.proposal.source === 'bot')) return operation.then(async result => {
+      await this.deliver(result.changeSetId);
+      return result;
+    });
     return operation;
   }
 
-  private withReceipt<T>(operation: Promise<T>, changeSetId: string): Promise<T> {
+  private async deliver(id: string) {
     ownerBot: {
-      const entry = this.runs.changeSets.find(item => item.record.id === changeSetId);
-      if (entry?.source === 'bot') {
-        const log = captureCompletion(this.deps.host, entry.record);
-        if (log) return operation.then(async result => {
-          await log(entry.record);
-          return result;
-        });
+      const entry = this.runs.changeSets.find(e => e.record.id === id && e.source === 'bot' && this.ownDevice(e));
+      if (!entry?.pendingLog?.length) return;
+      const queue = this.deps.host.journal?.();
+      if (!queue) return;
+      for (const row of [...entry.pendingLog]) {
+        if (row.grant !== queue.token) continue;
+        try {
+          // Durable IndexedDB ownership before releasing the recovery copy.
+          await queue.send(row);
+          await this.exclusive(async () => {
+            entry.pendingLog = entry.pendingLog?.filter(p => p.id !== row.id || p.time !== row.time);
+            await this.deps.persist();
+          });
+        } catch { /* The same event ID can be replayed after interruption. */ }
       }
     }
+  }
+
+  private withReceipt<T>(operation: Promise<T>, changeSetId: string): Promise<T> {
+    ownerBot: if (this.runs.changeSets.some(e => e.record.id === changeSetId && e.source === 'bot')) return operation.then(async result => {
+      await this.deliver(changeSetId);
+      return result;
+    });
     return operation;
   }
 
@@ -691,15 +709,18 @@ export class EngineRuntime {
       if (!entry) throw new Error('This change set is no longer available.');
       if (!this.ownDevice(entry)) throw new Error('Only the device that applied these changes can undo them.');
       if (!canUndo(entry.record, this.deps.now())) throw new Error('These changes can no longer be undone.');
-      if (entry.record.taskId === 'update-bot-memory') {
-        const change = entry.record.changes[0];
-        if (change?.kind !== 'update-bot-memory' || !this.deps.host.allowMemory?.(change.target, null, change.grant, false)) {
-          throw new Error(ACCESS_REQUIRED);
-        }
+      const undo = clone(entry.record);
+      ownerBot: if (undo.taskId === 'update-bot-memory') {
+        const change = undo.changes[0];
+        const grant = this.deps.host.memoryUndoGrant?.();
+        if (entry.source !== 'bot' || change?.kind !== 'update-bot-memory' || !grant
+          || !this.deps.host.allowMemory?.(change.target, null, grant, false)) throw new Error(ACCESS_REQUIRED);
+        change.grant = grant;
       }
+      ownerBot: if (entry.source === 'bot') entry.logging = this.deps.host.journal?.()?.token;
       // An apply that reached the vault before its result save failed still needs its decision recorded.
       if (this.runs.external?.submissions.some(({ proposalId }) => proposalId === entry.proposalId)) await this.settle(entry.proposalId, entry.record);
-      return undoChangeSet(clone(entry.record), this.deps.host, this.deps.now());
+      return undoChangeSet(undo, this.deps.host, this.deps.now());
     });
     return this.withReceipt(operation, changeSetId);
   }
@@ -749,15 +770,10 @@ export class EngineRuntime {
       }
       return resumed;
     });
-    ownerBot: {
-      const pending = this.runs.changeSets.filter(e => e.source === 'bot' && this.ownDevice(e)
-        && (e.record.state === 'applying' || e.record.state === 'undoing'))
-        .map(entry => ({ entry, log: captureCompletion(this.deps.host, entry.record) }));
-      if (pending.length) return operation.then(async resumed => {
-        for (const { entry, log } of pending) if (resumed.includes(entry.record.id)) await log?.(entry.record);
-        return resumed;
-      });
-    }
+    ownerBot: if (this.runs.changeSets.some(e => e.source === 'bot')) return operation.then(async resumed => {
+      for (const entry of [...this.runs.changeSets]) if (entry.pendingLog?.length) await this.deliver(entry.record.id);
+      return resumed;
+    });
     return operation;
   }
 

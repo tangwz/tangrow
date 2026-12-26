@@ -26,11 +26,14 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   function lock(disabled: boolean) {
     content.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button').forEach(field => { field.disabled = disabled; });
   }
+  const edits = new Map<string, string>();
+  let pending = seed;
   const refresh = async () => {
-    content.empty();
+
     try {
       const page = await bot.memory.page();
       if (!body.isConnected) return;
+      content.empty();
       if (!page) { note(content, t('Allow memory in read access before using it.')); return; }
       render(page);
     } catch { warn(); }
@@ -41,7 +44,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       try { if (await bot.memory.page()) await host.revealSource(page.path); } catch { warn(); }
     });
     const preview = content.createDiv();
-    function review(text: string | null, row?: { line: number; title: string }) {
+    function review(text: string | null, row?: { line: number; title: string; key: string }) {
       status.empty();
       preview.empty();
       const plan = page.preview(text, row);
@@ -59,8 +62,9 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         lock(true);
         try {
           await plan.confirm();
+          if (row) edits.delete(row.key);
+          else { pending = ''; done?.(); }
           seed = '';
-          done?.();
           status.textContent = t('Memory updated.');
           await refresh();
         } catch { warn(); }
@@ -69,8 +73,8 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       card.focus();
     }
     const field = content.createEl('input', { attr: { type: 'text', 'aria-label': t('New preference') } });
-    field.value = seed;
-    field.addEventListener('input', () => preview.empty());
+    field.value = pending;
+    field.addEventListener('input', () => { pending = field.value; seed = ''; preview.empty(); });
     button(content, t('Preview preference'), () => review(field.value));
     if (seed) review(seed);
     const latest = page.receipts[0];
@@ -103,11 +107,12 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         const day = /(?:你说的|我看到的|You said|I noticed).*?((?:\d{4}-)?\d\d-\d\d)[）)]\s*$/u.exec(raw)?.[1];
         if (day && !rules(title) && bot.grants?.log) button(detail, t('Open that day’s log'), () => openLog(day));
         const field = detail.createEl('input', { attr: { type: 'text', 'aria-label': t('Edit memory line') } });
-        field.value = raw;
-        field.addEventListener('input', () => preview.empty());
+        const key = JSON.stringify([title, raw, rows.slice(start, line).filter(r => r.trimEnd() === raw).length]);
+        field.value = edits.get(key) ?? raw;
+        field.addEventListener('input', () => { edits.set(key, field.value); preview.empty(); });
         const actions = detail.createDiv({ cls: 'tangrow-bot-actions' });
-        button(actions, t('Preview edit'), () => review(field.value, { title, line }));
-        button(actions, t('Delete entry'), () => review(null, { title, line }));
+        button(actions, t('Preview edit'), () => review(field.value, { title, line, key }));
+        button(actions, t('Delete entry'), () => review(null, { title, line, key }));
       }
     }
   }

@@ -74,7 +74,7 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       || exclusionReason(path, current.fields, { ...latest.exclusions, supportFolder: undefined })) return;
     return path;
   }
-  return { page, logs, logPath, folder: async () => {
+  return { page, logs, logPath, path: () => port?.path(), folder: async () => {
     if (!port || !canOpen()) throw new Error('Access changed');
     const path = port.path(host.today());
     await port.folder(path.slice(0, path.lastIndexOf('/')));

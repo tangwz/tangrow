@@ -37,6 +37,8 @@ export interface StoredProposal {
 }
 
 export interface StoredChangeSet {
+  logging?: string;
+  pendingLog?: import('./journal').JournalEvent[];
   source?: 'bot';
   /** Device that applied it: only that device resumes or undoes it (section 7, step 5). */
   device: string;
@@ -240,7 +242,13 @@ function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   const record = readChangeSetRecord(value.record);
   if (value.source !== 'bot' && record?.changes.some(c => c.kind === 'edit-task' || c.kind === 'update-bot-memory')) return null;
   const edited = readEdited(value.edited, record?.changes.map((change) => change.id) ?? []);
-  return record ? { device: value.device, proposalId: value.proposalId, record,
+  const outbox: Pick<StoredChangeSet, 'logging' | 'pendingLog'> = {};
+  ownerBot: if (value.source === 'bot') {
+    if (typeof value.logging === 'string') outbox.logging = value.logging;
+    if (Array.isArray(value.pendingLog)) outbox.pendingLog = value.pendingLog.filter(r => isRecord(r)
+      && ['grant', 'id', 'path', 'day', 'time', 'event'].every(k => typeof r[k] === 'string'));
+  }
+  return record ? { device: value.device, proposalId: value.proposalId, record, ...outbox,
     ...(value.source === 'bot' ? { source: value.source } : {}), ...(edited.length ? { edited } : {}) } : null;
 }
 

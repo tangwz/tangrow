@@ -424,6 +424,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     ownerBot: if (OWNER_BUILD) {
       this.engineHost.allowBriefPlan = (consent, edit) => edit.kind === 'date' && edit.marker === '⏳'
         && !!edit.date && !!this.bot?.allowsPlan(edit.date, consent);
+      this.engineHost.memoryUndoGrant = () => this.bot?.access(false);
       this.engineHost.journal = () => this.bot?.memory.logs.capture();
       this.engineHost.allowMemory = (path, content, grant, journal) => {
         if (!this.alive || !grant || this.bot?.access(journal) !== grant || !hasValidSupportFolder(this.settings)) return false;
@@ -555,7 +556,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             return result.changeSetId;
           },
           receipts: grant => this.engine.changeSets().filter(entry => entry.source === 'bot' && this.engine.ownDevice(entry)
-            && this.engine.undoable(entry) && entry.record.changes.some(c => c.kind === 'update-bot-memory' && c.grant === grant))
+            && this.engine.undoable(entry) && entry.record.changes.some(c => c.kind === 'update-bot-memory' && this.bot?.access(false) === grant && c.target === this.bot?.memory.path()))
             .map(entry => entry.record.id),
           undo: async id => !!(await this.engine.undo(id)).undone.length,
           folder: async path => {

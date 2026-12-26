@@ -1,4 +1,4 @@
-import { QuestionView } from '../src/bot/view/question';
+import { QuestionView, preference } from '../src/bot/view/question';
 import { ViewElement } from './fixtures/bot-view';
 import type { ViewHost } from '../src/bot/host';
 import assert from 'node:assert/strict';
@@ -29,6 +29,7 @@ async function fixture() {
   const state = { grant: null as unknown, day, fail: false, race: false, logFail: false, saves: 0 };
   let bot: NonNullable<ReturnType<typeof createBot>>;
   const engine: EngineHost & ValidationHost = {
+    memoryUndoGrant: () => bot.access(false),
     journal: () => bot.memory.logs.capture(),
     allowTaskEdit: () => false,
     allowMemory: (file, _, token, journal) => !!token && bot.access(journal) === token &&
@@ -72,7 +73,7 @@ async function fixture() {
         return result.changeSetId;
       },
       receipts: grant => runtime.changeSets().filter(c => runtime.undoable(c) &&
-        c.record.changes.some(change => change.kind === 'update-bot-memory' && change.grant === grant)).map(c => c.record.id),
+        c.record.changes.some(change => change.kind === 'update-bot-memory' && bot.access(false) === grant)).map(c => c.record.id),
       undo: async id => !!(await runtime.undo(id)).undone.length,
       log: event => runtime.appendJournal(event)
     }
@@ -242,6 +243,10 @@ test('interrupted memory write resumes only once, then exact undo preserves unre
 });
 
 test('main composer routes /记住 to local review without dispatch or an implicit write', async () => {
+  assert.ok(preference('以后简报别列健康领域'));
+  assert.ok(preference('以后都用提纲'));
+  assert.ok(!preference('以后都有哪些任务？'));
+  assert.ok(!preference('以后都用什么格式'));
   const { bot, files } = await fixture();
   const root = new ViewElement();
   const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
@@ -370,4 +375,49 @@ test('synthetic memory planning requires an approved quote and protects manual a
   assert.equal(next.rows[1], edited);
   assert.deepEqual(planFact('关于你', [first, old, { raw: 'x'.repeat(964) }], day, 1,
     [{ source: 'user', eligible: true, quote }], quote)?.removed, ['Old', first.raw]);
+});
+
+test('explicit undo under fresh memory permission works without reviving stale approvals', async () => {
+  const f = await fixture();
+  const page = (await f.bot.memory.page())!;
+  const id = await page.preview('Skip this area')!.confirm();
+  await f.bot.confirm(await f.bot.review(), { ...choice, memory: false });
+  assert.equal(await page.undo(id), false);
+  await f.bot.confirm(await f.bot.review(), choice);
+  assert.equal(await page.undo(id), false);
+  assert.ok(await (await f.bot.memory.page())!.undo(id));
+  assert.equal(f.files.get(path), initial);
+});
+
+test('crash immediately after durable done status still delivers the journal exactly once', async () => {
+  const f = await fixture();
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    await save(record);
+    if (Object.values(record.items).some(item => item.status === 'done')) throw Error('crash');
+  };
+  await assert.rejects((await f.bot.memory.page())!.preview('Preference')!.confirm(), /crash/);
+  f.engine.saveRecord = save;
+  for (let i = 0; i < 2; i++) {
+    f.restart();
+    await f.runtime.recover();
+    assert.equal(f.files.get(log(day))?.split('Added a line').length, 2);
+  }
+});
+
+test('memory refresh retains other row edits and unsaved preference input', async () => {
+  const { memoryPage } = await import('../src/bot/view/memory');
+  const f = await fixture();
+  const root = Object.assign(new ViewElement(), { isConnected: true });
+  memoryPage(root as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  const fields = () => root.all().filter(el => el.tag === 'input');
+  for (const [i, value] of ['Unfinished', '- Changed', '- Keep'].entries()) {
+    fields()[i]!.value = value;
+    fields()[i]!.dispatchEvent(new Event('input'));
+  }
+  root.all().find(el => el.text === 'Preview edit')!.click();
+  root.all().find(el => el.text === 'Confirm edit')!.click();
+  for (let i = 0; i < 50 && !root.text.includes('Memory updated.'); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(fields().slice(0, 3).map(el => el.value), ['Unfinished', '- Changed', '- Keep']);
 });

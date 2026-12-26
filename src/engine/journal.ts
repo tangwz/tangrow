@@ -55,28 +55,29 @@ export async function writeJournal(host: EngineHost, input: JournalEvent) {
   if (!await host.replace(path, current, current.slice(0, current.length - body.length) + rows.join(''), allowed)) throw new WriteConflict();
 }
 
-/** Capture permissions and the pre-operation items. Enqueue facts only after the
- * exclusive engine operation has finished, since the journal also uses that queue. */
-export function captureCompletion(host: EngineHost, previous?: ChangeSetRecord) {
-  const journal = host.journal?.();
-  if (!journal) return;
-  return async (record: ChangeSetRecord) => {
-    if (record.state === 'undone') {
-      if (record.changes.some(c => record.items[c.id]?.undo === 'done' && previous?.items[c.id]?.undo !== 'done')) {
-        await journal(record.taskId === 'edit-task' ? 'taskUndo' : 'undone').catch(() => {});
-      }
-      return;
-    }
-    for (const change of record.changes) {
-      if (record.items[change.id]?.status !== 'done' || previous?.items[change.id]?.status === 'done') continue;
+export interface JournalDelivery {
+  (event: JournalEvent['event']): Promise<void>;
+  token: string;
+  make(event: JournalEvent['event']): JournalEvent | undefined;
+  send(row: JournalEvent): Promise<void>;
+}
+
+// Stage events with the status transition itself. Delivery can happen later.
+export function* completionEvents(record: ChangeSetRecord, previous: ChangeSetRecord): Generator<JournalEvent['event']> {
+  for (const change of record.changes) {
+    const item = record.items[change.id];
+    const before = previous.items[change.id];
+    if (item?.undo === 'done' && before?.undo !== 'done') {
+      yield record.taskId === 'edit-task' ? 'taskUndo' : 'undone';
+    } else if (item?.status === 'done' && before?.status !== 'done') {
       if (change.kind === 'update-bot-memory') {
-        await journal(!change.original ? 'added' : !change.replacement ? 'removed' : 'edited').catch(() => {});
+        yield !change.original ? 'added' : !change.replacement ? 'removed' : 'edited';
       } else if (change.kind === 'edit-task') {
         const edit = change.edit;
-        const event = edit.kind === 'date' ? edit.marker === '⏳' ? 'scheduled' : 'deadline'
-          : edit.kind === 'status' && edit.done ? 'completed' : edit.kind === 'tag' && edit.present ? 'later' : null;
-        if (event) await journal(event).catch(() => {});
+        if (edit.kind === 'date') yield edit.marker === '⏳' ? 'scheduled' : 'deadline';
+        else if (edit.kind === 'status' && edit.done) yield 'completed';
+        else if (edit.kind === 'tag' && edit.present) yield 'later';
       }
     }
-  };
+  }
 }
