@@ -167,6 +167,16 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       });
       if (item.starting) return;
     }
+    if (service.needsReview(item)) {
+      note(parent, t('This draft is 30 days old. Keep it here?'));
+      button(parent, t('Keep it'), () => write(() => service.reviewDraft(item, 'keep')));
+      button(parent, t('Clear local draft'), () => {
+        reset();
+        note(parent, t('Remove this local draft? Your task and notes stay unchanged.'));
+        button(parent, t('Cancel'), () => detail(item));
+        button(parent, t('Clear local draft'), () => write(() => service.reviewDraft(item, 'clear')));
+      });
+    }
     if (item.state === 'returned') button(parent, t('Review before saving'), () => {
       try {
         const { output, approve, patch } = service.collection(item);

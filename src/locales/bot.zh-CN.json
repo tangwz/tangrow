@@ -1,4 +1,8 @@
 {
+  "Keep it": "先留着",
+  "Clear local draft": "清掉本机草稿",
+  "This draft is 30 days old. Keep it here?": "这份草稿已经放了 30 天，还要留着吗？",
+  "Remove this local draft? Your task and notes stay unchanged.": "清掉这份本机草稿？任务和笔记会保留原样。",
   "Review undo": "核对撤销内容",
   "Undo collection": "撤销收进",
   "Restore the task and move the unchanged result to trash. The draft stays here.": "恢复任务原行，把未修改的成果移到回收站。草稿仍保留在这里。",

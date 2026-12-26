@@ -6,6 +6,8 @@ import type { LoopOutcome } from './loop';
 export interface Draft {
   id: string;
   at: number;
+  returnedAt?: number;
+  kept?: boolean;
   goal: string;
   patch: AssignmentPatch;
   starting?: boolean;

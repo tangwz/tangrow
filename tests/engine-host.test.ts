@@ -859,3 +859,17 @@ test('edits made in the review are recorded on the proposal, carried into the ch
   again.load(saved);
   assert.deepEqual(again.changeSets()[0]!.edited, ['echo']);
 });
+
+test('assignment task flush verifies every open buffer and the saved task before result removal', async () => {
+  const { app, host } = setup();
+  const file = app.vault.seedFile('Notes/Task.md', 'With link');
+  const editor = openEditor(app, file, 'Restored');
+  editor.failSave = true;
+  assert.equal(await host.saveTask!('Notes/Task.md', 'Restored', () => true).catch(() => false), false);
+  assert.equal(file.content, 'With link');
+  editor.failSave = false;
+  assert.equal(await host.saveTask!('Notes/Task.md', 'Restored', () => false), false);
+  assert.equal(file.content, 'With link');
+  assert.equal(await host.saveTask!('Notes/Task.md', 'Restored', () => true), true);
+  assert.equal(file.content, 'Restored');
+});

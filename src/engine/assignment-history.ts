@@ -33,7 +33,7 @@ export function history(runs: EngineRuns, device: string, now: () => number, sav
   }
   return {
     find,
-    async authorize(action: AssignmentAction, created = false) {
+    async authorize(action: AssignmentAction, absent = false) {
       const id = action.receipt;
       if (!id) throw new WriteConflict();
       const { line: _line, ...patch } = action.patch;
@@ -42,7 +42,7 @@ export function history(runs: EngineRuns, device: string, now: () => number, sav
       const saved = find(id);
       if (saved && saved.digest !== digest) throw new WriteConflict();
       if (action.kind === 'start' || action.kind === 'collect') {
-        if (saved?.reverting || (!created && action.kind === 'collect' && !saved)) throw new WriteConflict();
+        if (saved?.reverting || (!absent && action.kind === 'collect' && !saved)) throw new WriteConflict();
         const next = { device, id, at: now(), digest };
         if (!receipt(next)) throw new WriteConflict();
         if (!saved) await store(next);
