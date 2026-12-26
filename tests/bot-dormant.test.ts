@@ -351,6 +351,78 @@ test('deletion invalidates a prepared lookup and clearing during a request canno
   });
 });
 
+async function savedLookup({ bot, chatSessions }: Owner, host: BotHost, goal: string) {
+  const parent = chatSessions.create();
+  const thread = 'chat/' + parent.id;
+  const q = bot.questions;
+  host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    return { json: { action: 'finish', complete: true, blocks: [{ text: 'answer for ' + goal }] }, usage: { input: 1, output: 1 } };
+  };
+  await q.send(await q.prepare({ thread, selected: [meeting], goal }));
+  q.draft(thread, 'next draft for ' + goal, [meeting]);
+  await Promise.all([q.flush(), chatSessions.flush()]);
+  return parent;
+}
+
+async function checkLookup({ bot, chatSessions }: Owner, id: string, goal?: string) {
+  const parent = chatSessions.get(id);
+  assert.equal(!!parent?.stored, !!goal);
+  const thread = await bot.questions.load('chat/' + id);
+  if (!goal) {
+    assert.deepEqual([thread.turns, thread.draft, thread.selected], [[], '', []]);
+    return;
+  }
+  assert.deepEqual(parent!.history(), []);
+  assert.deepEqual(parent!.sources, []);
+  assert.equal(thread.turns.length, 1);
+  assert.equal(thread.turns[0]?.outcome?.blocks[0]?.text, 'answer for ' + goal);
+  assert.deepEqual(thread.turns[0]?.selected, [meeting]);
+  assert.equal(thread.draft, 'next draft for ' + goal);
+  assert.deepEqual(thread.selected, [meeting]);
+  assert.equal((await chatSessions.searchQuestions())?.get(id), goal);
+}
+
+for (const operation of ['remove', 'clear']) {
+  test('an aborted chat deletion retains Bot answers, sources and newer drafts across restart for ' + operation, async t => {
+    const run = withLookups();
+    let id = '';
+    const deleted: string[] = [];
+    await run(async (plugin, host) => {
+      if (operation === 'clear') deleted.push((await savedLookup(plugin, host, 'before')).id);
+      id = (await savedLookup(plugin, host, 'retained')).id;
+      if (operation === 'clear') deleted.push((await savedLookup(plugin, host, 'after')).id);
+    });
+    await run(async plugin => {
+      const { chatSessions } = plugin;
+      const parent = chatSessions.get(id)!;
+      const original = IDBObjectStore.prototype.delete;
+      const fault = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+        const request = original.call(this, key);
+        if (this.transaction.db.name.startsWith('tangrow:chat:') && key === id) this.transaction.abort();
+        return request;
+      });
+      const errors = t.mock.method(console, 'error', () => {});
+      await assert.rejects(operation === 'remove' ? chatSessions.remove(parent) : chatSessions.clear(), /could not be deleted/);
+      fault.mock.restore();
+      errors.mock.restore();
+      assert.deepEqual(chatSessions.list(), [parent]);
+      await checkLookup(plugin, id, 'retained');
+      for (const other of deleted) await checkLookup(plugin, other);
+    });
+    await run(async plugin => {
+      await checkLookup(plugin, id, 'retained');
+      for (const other of deleted) await checkLookup(plugin, other);
+      if (operation === 'remove') await plugin.chatSessions.remove(plugin.chatSessions.get(id)!);
+      else await plugin.chatSessions.clear();
+    });
+    await run(async plugin => {
+      for (const old of [id, ...deleted]) await checkLookup(plugin, old);
+      assert.deepEqual(plugin.chatSessions.list(), []);
+    });
+  });
+}
+
 test('a Bot database open failure leaves the parent, answer and sources discoverable after restart', async () => {
   const run = withLookups();
   let id = '';

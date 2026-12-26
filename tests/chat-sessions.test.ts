@@ -406,6 +406,35 @@ test('partial cleanup keeps only failed parents for retry without losing ordinar
   assert.deepEqual([...memory.records.keys()], [newer.id]);
 });
 
+test('a failed parent repair stays visible until a retry and never restores a successful sibling', async t => {
+  const memory = memoryChatStore();
+  let broken = '';
+  const store: ChatStore = { ...memory, put: async record => {
+    if (record.id === broken) throw Error('repair failed');
+    await memory.put(record);
+  } };
+  const { manager } = sessions({ store: () => store, forget: async id => {
+    if (id === broken) throw Error('cleanup failed');
+  } });
+  await manager.load();
+  const first = manager.create();
+  const second = manager.create();
+  await manager.ask(first, 'First');
+  await manager.ask(second, 'Second');
+  await manager.flush();
+  broken = first.id;
+  t.mock.method(console, 'error', () => {});
+  await assert.rejects(manager.clear());
+  assert.equal(manager.problem, 'save');
+  assert.deepEqual(manager.list(), [first]);
+  assert.equal(memory.records.size, 0);
+  broken = '';
+  await manager.remove(first);
+  assert.equal(manager.problem, null);
+  assert.deepEqual(manager.list(), []);
+  assert.equal(memory.records.size, 0);
+});
+
 test('the save notice stays until the conversation that failed is saved, not when another write succeeds', async () => {
   const memory = memoryChatStore();
   const failing = new Set<string>();

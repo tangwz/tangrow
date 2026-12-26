@@ -654,23 +654,24 @@ export class ChatSessions {
   }
 
   private async deleteRecord(session: ChatSession): Promise<boolean> {
-    if (this.deps.forget) {
-      try { await this.deps.forget(session.id); }
-      catch {
-        if (!this.sessions.has(session.id)) {
-          this.sessions.set(session.id, session);
-          this.save(session);
-          await this.flush();
-        }
-        return false;
-      }
-    }
-    if (!session.stored || await this.enqueue(store => store.delete(session.id), 'save', true)) {
-      this.saved(session.id, true);
+    const { id } = session;
+    let deleted = false;
+    const remove = async (store: ChatStore | null) => {
+      await store?.delete(id);
+      if (this.deps.forget && this.disposed) return false;
+      await this.deps.forget?.(id);
       return true;
-    }
-    if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
-    return false;
+    };
+    let saved = true;
+    if (session.stored && this.openStore()) {
+      saved = await this.enqueue(async store => {
+        deleted = await remove(store).catch(() => false);
+        if (!deleted) await store.put(toRecord(session));
+      });
+    } else deleted = await remove(null).catch(() => false);
+    if (!deleted && !this.sessions.has(id)) this.sessions.set(id, session);
+    this.saved(id, saved);
+    return deleted;
   }
 
   /** Deletes a conversation: its record leaves the store. Notes, proposals, change sets and receipts are untouched. */
