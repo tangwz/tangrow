@@ -33,10 +33,14 @@ const rule = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u;
 const fenceMarker = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
 const item = /^ {0,3}(?:[-*+]|(\d{1,9})[.)])(?:[ \t]{1,4}(?![ \t])|[ \t])/u;
 
-function columns(prefix: string) {
-  let width = 0;
-  for (const char of prefix) width += char === '\t' ? 4 - width % 4 : 1;
-  return width;
+function columns(prefix: string, start: number) {
+  let column = start;
+  for (const char of prefix) column += char === '\t' ? 4 - column % 4 : 1;
+  return column - start;
+}
+
+function paragraphIn(line: Line | undefined, container: Container | undefined) {
+  return line !== undefined && line.container === container && (line.kind === 'text' || line.kind === 'item');
 }
 
 function titleEnd(body: string, lines: Line[], row: number, after: number, continues: (line: Line) => boolean) {
@@ -76,7 +80,7 @@ function definitionAt(body: string, lines: Line[], row: number) {
     const link = labelAt(body, first);
     if (body.startsWith('[[', first) || link && (body[link.after] === '(' || body[link.after] === '[')) return;
   }
-  const continues = (next: Line) => next.container === line.container && next.kind === 'text' && !underline.test(next.block);
+  const continues = (next: Line) => paragraphIn(next, line.container) && !underline.test(next.block);
   let sameBlock = true;
   while (row + 1 < lines.length && lines[row]!.end < range.after) {
     if (!continues(lines[++row]!)) sameBlock = false;
@@ -101,12 +105,14 @@ function scanLines(body: string) {
     let quotes = 0;
     let quoteEnd = 0;
     let depth = 0;
+    let column = 0;
     let isItem = false;
     for (;;) {
-      block = block.replace(/^[ \t]*\t[ \t]*/u, spaces => ' '.repeat(columns(spaces)));
+      block = block.replace(/^[ \t]*\t[ \t]*/u, spaces => ' '.repeat(columns(spaces, column)));
       const parent = containers[depth];
       if (parent?.kind === 'list' && (block.startsWith(' '.repeat(parent.indent)) || !block.trim())) {
         block = block.slice(parent.indent);
+        column += parent.indent;
         depth++;
         continue;
       }
@@ -117,8 +123,10 @@ function scanLines(body: string) {
         if (fence || underline.test(block) || rule.test(block)) break;
         if (!quote) {
           const marker = item.exec(block);
-          if (!marker || (marker[1] && Number(marker[1]) !== 1 && lines.at(-1)?.kind === 'text')) break;
-          containers.push({ kind: 'list', indent: columns(marker[0]) });
+          if (!marker || (marker[1] && Number(marker[1]) !== 1 && paragraphIn(lines.at(-1), containers.at(-1)))) break;
+          const indent = columns(marker[0], column);
+          containers.push({ kind: 'list', indent });
+          column += indent;
           block = block.slice(marker[0].length);
           isItem = true;
           depth++;
@@ -128,6 +136,7 @@ function scanLines(body: string) {
       }
       quotes++;
       depth++;
+      column += columns(quote[0], column);
       block = block.slice(quote[0].length);
       quoteEnd = text.length - block.length;
     }
@@ -160,11 +169,13 @@ export function markdownBlocks(body: string) {
     const line = lines[row]!;
     const { block, quotes } = line;
     const paragraph = quotes <= paragraphDepth;
-    const before = lines[row - 1];
-    if (line.kind !== 'code' && before?.kind === 'text' && before.container === line.container && underline.test(block)) {
-      line.kind = 'setext';
-      for (let index = row - 1; lines[index]?.kind === 'text' && lines[index]!.container === line.container; index--) {
-        lines[index]!.kind = 'setext';
+    if (line.kind !== 'code' && paragraphIn(lines[row - 1], line.container) && underline.test(block)) {
+      let first = row - 1;
+      while (paragraphIn(lines[first - 1], line.container)) first--;
+      const start = lines[first]!;
+      const taskDivider = line.kind === 'rule' && start.kind === 'item' && /^\[.\](?:[ \t]|$)/u.test(start.block);
+      if (!taskDivider) {
+        for (let index = first; index <= row; index++) lines[index]!.kind = 'setext';
       }
     } else if (line.kind === 'text' && /^ {0,3}-[ \t]*$/u.test(block)) line.kind = 'blank';
     else if ((!paragraph || line.kind === 'item') && block.startsWith('    ')) line.kind = 'code';

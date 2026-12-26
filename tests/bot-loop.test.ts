@@ -689,6 +689,69 @@ test('indented and fenced examples under lists cannot claim the first real defin
   assert.ok(f.sent[0]!.includes('Call […] or [manual][m]'));
 });
 
+for (const [name, first, next] of [
+  ['ordered sibling', '1. First\n   continued\n2. > ', '   > '],
+  ['nested item with a tab', '- Parent\n  -\t', '    '],
+  ['quoted item with a tab', '> -\t', '>   ']
+] as const) {
+  test(name + ' keeps the reference alias, destination and title under the same access rule', async () => {
+    for (const gap of [' ', '\n' + next]) for (const path of ['../Private/Client.md', './Details.md']) {
+      const restricted = path.startsWith('..');
+      const f = fixture();
+      f.files.set('Private/Client.md', 'never read');
+      f.scope.selected = [agenda, 'Work/Details.md'];
+      const alias = restricted ? 'HiddenAlias' : 'Manual';
+      const title = restricted ? 'Private title' : 'Public title';
+      const body = ['See [' + alias + '][c]', '', first + '[c]: ' + path + gap + '"' + title + '"',
+        next + 'Keep this sentence.', '', '- [ ] confirm payment'].join('\n').replaceAll('\n', '\r\n');
+      f.files.set(agenda, body);
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+      const result = await f.run(look({ tool: 'tasks', query: 'payment' }), finish({ note: 'N1', quote: title }));
+      assert.equal(result.requests, 2);
+      assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /HiddenAlias|Private|Client\.md/);
+      assert.deepEqual([...source.links], restricted ? [] : ['Work/Details.md']);
+      if (restricted) assert.match(source.body, /See \[…\]/);
+      else {
+        assert.equal(source.body, body);
+        assert.ok(f.history.every(text => text.includes('See [Manual][c]') && text.includes('Public title')));
+      }
+      assert.equal(result.dropped, restricted ? 1 : 0);
+      assert.ok(f.history.every(text => text.includes('Keep this sentence.')));
+      assert.deepEqual(result.steps[1]!.sent[0]!.lines, [body.split('\n').length]);
+      assert.equal(f.reads.includes('Private/Client.md'), false);
+    }
+  });
+}
+
+for (const includeMemory of [false, true]) {
+  test('Setext in a list hides the entire item paragraph with memory ' + includeMemory, async () => {
+    for (const continuation of [[], ['      title']]) {
+      const f = fixture();
+      Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+      const lines = ['## What happened today', '- Parent', '', '    - Private', ...continuation, '      ===',
+        '      Confidential details', '      [[Work/Details]]', '## What happened today', '- [ ] Public action'];
+      f.files.set(log, lines.join('\n'));
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+      const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Private' }));
+      assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Private|Confidential|Work\/Details/);
+      assert.deepEqual(source.rows, includeMemory ? [0, 1, lines.length - 2, lines.length - 1] : [1, lines.length - 1]);
+      assert.deepEqual(result.steps[1]!.sent[0]!.lines, [lines.length]);
+      assert.ok(f.history.every(text => text.includes('Parent') && text.includes('Public action')));
+      assert.equal(result.dropped, 1);
+    }
+  });
+}
+
+test('a task divider in a nested list leaves both task rows and their public references available', async () => {
+  const f = fixture();
+  f.scope.log = true;
+  f.files.set(log, ['## What happened today', '- Parent', '', '    - [ ] First action [[Work/Details]]',
+    '      ---', '    - [ ] Second action', '---', '- [ ] Last action'].join('\n'));
+  const result = await f.run(look({ tool: 'tasks', query: 'action' }), look(read('N1')), finish());
+  assert.deepEqual(result.steps[1]!.sent.map(part => part.lines), [[4], [6], [8]]);
+  assert.ok(f.sent.at(-1)!.includes('First action [[Work/Details]]'));
+});
+
 test('a nested heading closes log access and an indented example cannot reopen it', async () => {
   const f = fixture();
   Object.assign(f.scope, { log: true, selected: [log] });
