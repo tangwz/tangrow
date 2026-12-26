@@ -134,13 +134,13 @@ export function fromRecord(record: ChatRecord): ChatSession {
   return session;
 }
 
-type MissingChat = { id: string; at: number; title: string };
+type RetryChat = { id: string; at: number; title: string };
 
 export interface ChatSessionsDeps {
   forget?(id: string): Promise<void> | undefined;
   prepareDelete?(id: string): Promise<void> | undefined;
   parentSaved?(id: string): Promise<void> | undefined;
-  missingChats?(known: ReadonlySet<string>): Promise<MissingChat[]> | undefined;
+  retryChats?(): Promise<RetryChat[]> | undefined;
   searchQuestions?(ids: string[]): Promise<ReadonlyMap<string, string>> | undefined;
   /** Opens the store; null or an error leaves conversations in memory only, with a notice in the panel. */
   store(): ChatStore | null;
@@ -375,18 +375,15 @@ export class ChatSessions {
 
   async refreshHistory() {
     await this.load();
-    if (this.clearing || (!this.deps.missingChats && this.problem !== 'load')) return;
+    if (this.clearing || (!this.deps.retryChats && this.problem !== 'load')) return;
     const known = new Set(this.sessions.keys());
     await this.enqueue(async store => {
-      const retry = this.problem === 'load';
-      if (retry) {
-        await this.completeHistory(store, known);
-        this.notify();
-      }
-      const missing = await this.deps.missingChats?.(known);
-      if (!missing?.length) return;
-      if (!retry) await this.completeHistory(store, known);
-      this.recoverMissing(known, missing);
+      let saved = this.problem === 'load' ? await this.completeHistory(store, known) : undefined;
+      if (saved) this.notify();
+      const retries = await this.deps.retryChats?.();
+      if (!retries?.length) return;
+      saved ??= await this.completeHistory(store, known);
+      await this.reconcileHistory(known, saved, retries);
       this.notify();
     }, 'load');
   }
@@ -396,11 +393,16 @@ export class ChatSessions {
     if (skipped) throw new Error('The saved conversation list is incomplete.');
     this.mergeHistory(sessions, ids);
     if (this.problem === 'load') this.problem = this.unsaved.size ? 'save' : null;
+    return new Set(sessions.map(session => session.id));
   }
 
-  private recoverMissing(ids: Set<string>, missing: MissingChat[]) {
+  private async reconcileHistory(ids: Set<string>, saved: Set<string>, retries: RetryChat[]) {
     let recovered = false;
-    for (const { id, at, title } of missing) {
+    for (const { id, at, title } of retries) {
+      if (saved.has(id)) {
+        await this.deps.parentSaved?.(id);
+        continue;
+      }
       if (ids.has(id) || this.sessions.has(id)) continue;
       const session = new ChatSession(id, at);
       session.runLabels = this.deps.runLabels ?? null;
@@ -787,9 +789,9 @@ export class ChatSessions {
     const targets = new Set(this.list().map(session => session.id));
     let recovered = false;
     const complete = await this.enqueue(async store => {
-      await this.completeHistory(store, targets);
-      const missing = await this.deps.missingChats?.(targets) ?? [];
-      recovered = this.recoverMissing(targets, missing);
+      const saved = await this.completeHistory(store, targets);
+      const retries = await this.deps.retryChats?.() ?? [];
+      recovered = await this.reconcileHistory(targets, saved, retries);
     }, 'load', true);
     await loading;
     if (!complete) throw new Error('The conversations could not be deleted on this device. Try again.');

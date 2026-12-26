@@ -63,10 +63,10 @@ export class Questions {
   parentSaved(id: string) {
     if (this.grants()) return this.threads.parentSaved(id);
   }
-  missingChats(known: ReadonlySet<string>) {
+  retryChats() {
     const access = this.grants();
     if (!access) return;
-    return this.threads.missingChats(known).then(records => {
+    return this.threads.retryChats().then(records => {
       if (this.grants() !== access) return [];
       const language = this.host.ui?.language() ?? 'zh-CN';
       return records.map(({ id, at }) => ({
