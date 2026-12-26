@@ -476,3 +476,25 @@ test('a late start error preserves undo and retry identity for both tag edits an
     assert.deepEqual([...files], before);
   }
 });
+
+test('always allowing research in another folder preserves the original organizing grant without widening it', async () => {
+  const { host, bot, row, delegate } = await fixture();
+  host.pile = {} as NonNullable<BotHost['pile']>;
+  host.automatic = { now: () => new Date(), desktop: () => true, quiet: () => false, watch: () => () => {} };
+  assert.ok(await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] }, false, false, { pile: true }));
+  const read = () => host.loadLocal('tangrow-bot-v1') as import('../src/bot/store').Authorization;
+  const before = read();
+  host.today = () => '2026-12-30';
+  const card = await delegate.preview('outline', row);
+  assert.ok((await card.decide('always', ['Extra'])).draft);
+  const after = read();
+  assert.deepEqual(after.folders, ['Work', 'Extra']);
+  assert.equal(after.automaticPile, true);
+  assert.equal(after.pileFrom, before.pileFrom);
+  assert.equal(after.pileConsent, before.briefConsent);
+  assert.notEqual(after.briefConsent, before.briefConsent);
+  assert.deepEqual(after.pileFolders, ['Work']);
+  assert.ok(createBot(host)!.piles.choice);
+  assert.ok(await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] }, false, false, { pile: false }));
+  assert.equal(read().automaticPile, undefined);
+});

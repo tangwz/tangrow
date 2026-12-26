@@ -81,7 +81,7 @@ export class Piles extends EventTarget {
     const auth = this.authorization();
     const state = schedule(this.host);
     if (this.scheduler && auth?.automaticPile === true && auth.briefConsent && auth.folders.length && state.active) {
-      return JSON.stringify([auth.briefConsent, null, port.exclusions(), port.settings()]);
+      return JSON.stringify([auth.pileConsent ?? auth.briefConsent, null, port.exclusions(), port.settings()]);
     }
     return '';
   }
@@ -268,7 +268,8 @@ export class Piles extends EventTarget {
       await port.preparing(async () => {
         if (scheduler !== this.scheduler || !this.installed()) return this.present([]);
         const scope = this.scope(port);
-        const auth = this.authorization();
+        const savedAuth = this.authorization();
+        const auth = savedAuth?.pileFolders ? { ...savedAuth, folders: savedAuth.pileFolders } : savedAuth;
         const day = this.host.today();
         const stored = await port.exclusive(() => this.read());
         if (scheduler !== this.scheduler || !this.installed() || renames !== this.renames) return;
