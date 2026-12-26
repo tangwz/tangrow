@@ -4,6 +4,7 @@ import type { Locale } from '../types';
 import { MAX_CREATED_PER_APPLY } from './apply';
 import { exclusionReason, type ContextExclusions, type LoadedNote } from './context';
 import type { ParaDestination } from './context-rules';
+import { looksLikeInstructions } from './injection';
 import { KnowledgeIndex } from './knowledge-query';
 import { prepareDistill, prepareFiling } from './organize';
 import { buildProposal, pruneNeeds, scopeNotes, type EnginePrompt } from './registry';
@@ -123,6 +124,13 @@ export async function prepareBackgroundProposal(job: Job, host: BackgroundHost, 
   });
   if (selection.titleOnly.length) throw new Error('Unexpected title-only context.');
   const { plan } = selection;
+  // AI-WORKSPACE §5.2: the scheduler must pause for user confirmation. The catalogue
+  // and target paths are sent as data too, but are not flagged as note bodies.
+  if (plan.sources.some(source => source.suspicious)
+    || selection.blocks.some(block => looksLikeInstructions(block.text))
+    || [...plan.sources, ...plan.targets].some(entry => looksLikeInstructions(entry.path))) {
+    throw new Error('Background organizing requires confirmation for instruction-like content.');
+  }
   const task = run.task({ selection, locale: host.locale, now: new Date().toISOString(), id: () => host.id(), exists: path => host.exists(path) });
   const prompt = task.buildPrompt(plan, host.locale);
   await host.verify();
