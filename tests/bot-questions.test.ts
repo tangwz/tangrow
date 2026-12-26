@@ -260,6 +260,8 @@ for (const key of ['main', 'chat/A']) {
       assert.deepEqual(thread.selected, [path]);
       assert.equal(thread.turns.at(-1)?.outcome?.state, 'stopped');
       assert.equal(thread.turns.at(-1)?.outcome?.requests, 1);
+      assert.deepEqual(thread.turns.at(-1)?.outcome?.read, [{ path, how: 'full' }]);
+      assert.equal(thread.turns.at(-1)?.outcome?.steps[0]?.sent[0]?.path, path);
       root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
       await new Promise(resolve => setImmediate(resolve));
       const confirm = root.all().find(el => el.textContent === 'Confirm and send');
@@ -275,6 +277,61 @@ for (const key of ['main', 'chat/A']) {
     } finally { await stop(); }
   });
 }
+
+test('a restart recovers the cumulative dispatch history without retaining note or tool text', async () => {
+  const { bot, host, files } = await setup();
+  const q = bot.questions;
+  const log = 'Support/Bot log/2026-12-12.md';
+  files.set(path, 'facts body-private');
+  files.set('Work/Other.md', '- [ ] task-private');
+  files.set('Work/Unopened.md', 'facts unseen');
+  files.set(log, '## What happened today\n- facts log-private\n## Personal only\nunseen');
+  await bot.confirm(await bot.review(), { ...bot.grants!, folders: ['Work', 'Projects'] });
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    if (req.messages.length === 5) {
+      started();
+      await new Promise(resolve => req.signal.addEventListener('abort', resolve, { once: true }));
+      throw Error();
+    }
+    const calls = req.messages.length === 1 ? [{ tool: 'search', query: 'facts' }, { tool: 'tasks' }]
+      : [{ tool: 'read', note: 'N2' }, { tool: 'read', note: 'N3' }];
+    return { json: { action: 'look', calls }, usage: { input: 1, output: 1 } };
+  };
+  const pending = q.send(await q.prepare(prompt));
+  await waiting;
+  await q.flush();
+  try {
+    assert.doesNotMatch(JSON.stringify(await q.load('main')), /short|private|unseen|facts/);
+    const next = createBot(host)!.questions;
+    const thread = await next.load('main');
+    await next.flush();
+    const outcome = thread.turns[0]!.outcome!;
+    assert.equal(outcome.state, 'stopped');
+    assert.equal(outcome.requests, 3);
+    assert.deepEqual(outcome.steps.map(s => [s.step, s.calls]), [[1, ['search', 'tasks']], [2, ['read', 'read']], [3, []]]);
+    assert.deepEqual(outcome.read, [
+      { path: 'Support/Bot memory.md', how: 'part' }, { path, how: 'full' },
+      { path: log, how: 'part', date: '2026-12-12' }, { path: 'Work/Other.md', how: 'tasks', lines: [1] }
+    ]);
+    assert.deepEqual(outcome.listed, [{ path: 'Work/Unopened.md', how: 'title' }]);
+    assert.doesNotMatch(JSON.stringify(thread), /short|private|unseen|facts/);
+    assert.deepEqual((await createBot(host)!.questions.load('main')).turns[0]!.outcome, outcome);
+  } finally { q.stop(); await pending; await q.flush(); }
+});
+
+test('removing Bot during a dispatched question leaves no checkpoint to restore after setup', async () => {
+  const { bot, stop, host } = await interrupt('main');
+  await bot.remove();
+  await stop();
+  const next = createBot(host)!;
+  assert.ok(await next.confirm(await next.review(), { connection: 'codex', folders: ['Projects'], memory: true, log: true }));
+  const thread = await next.questions.load('main');
+  assert.equal(thread.draft, '');
+  assert.deepEqual(thread.turns, []);
+});
 
 test('an interrupt checkpoint or a stop cannot replace a more recent draft, even when only a source changed', async () => {
   for (const [text, selected] of [['later text', []], ['', ['Work/Other.md']], ['', []]] as const) {

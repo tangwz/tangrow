@@ -55,6 +55,7 @@ function stepSchema(last: boolean): JsonSchema {
 
 export interface ResultBlock { text: string; evidence: Array<{ path: string; quote: string; line?: number }> }
 export interface StepRecord { step: number; calls: string[]; sent: SentPart[]; suspicious: boolean }
+export type DispatchHistory = Pick<LoopOutcome, 'steps' | 'read' | 'listed'>;
 
 export interface LoopOutcome {
   state: 'done' | 'step-limit' | 'stopped' | 'suspicious' | 'excluded' | 'error';
@@ -81,7 +82,7 @@ export interface LoopRequest {
   background?: boolean;
   confirmed?: readonly string[];
   authorized?(): boolean;
-  onProgress?(step: StepRecord): void;
+  onProgress?(step: StepRecord, history: DispatchHistory): void;
   onCalls?(step: number, calls: readonly ToolCall[]): void;
 }
 
@@ -176,7 +177,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         const summary = tools.summary();
         outcome.read = summary.filter(p => p.how !== 'title');
         outcome.listed = summary.filter(p => p.how === 'title');
-        input.onProgress?.(record);
+        input.onProgress?.(record, { steps: outcome.steps.slice(), read: outcome.read, listed: outcome.listed });
       };
       let counted = false;
       const onUsage = (usage: ProviderUsage) => {

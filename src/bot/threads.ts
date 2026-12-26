@@ -1,5 +1,5 @@
 import type { BotHost } from './host';
-import type { LoopOutcome, StepRecord } from './loop';
+import type { DispatchHistory, LoopOutcome, StepRecord } from './loop';
 
 export interface Turn {
   question: string;
@@ -9,6 +9,7 @@ export interface Turn {
   folders?: string[];
   change?: string;
   progress?: StepRecord;
+  history?: DispatchHistory;
   outcome?: LoopOutcome;
 }
 
@@ -71,8 +72,16 @@ export class Threads {
       for (const turn of thread.turns) {
         if (!turn.outcome) {
           interrupted = true;
-          turn.outcome = { state: 'stopped', blocks: [], missing: '', read: [], listed: [], steps: [],
-            requests: turn.progress?.step ?? 0, usage: { input: 0, output: 0 }, dropped: 0 };
+          const last = turn.progress;
+          const history = turn.history ?? {
+            steps: last ? [last] : [],
+            read: last?.sent.filter(part => part.how !== 'title') ?? [],
+            listed: last?.sent.filter(part => part.how === 'title') ?? []
+          };
+          turn.outcome = { state: 'stopped', blocks: [], missing: '', ...history,
+            requests: last?.step ?? 0, usage: { input: 0, output: 0 }, dropped: 0 };
+          delete turn.history;
+          delete turn.progress;
           restoreDraft(thread, turn);
         }
       }

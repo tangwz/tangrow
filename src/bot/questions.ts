@@ -186,13 +186,17 @@ export class Questions {
         if (!this.current(grants)) throw new AccessChanged();
         return this.host.request!(connection, req, dispatch);
       },
-      onProgress: progress => {
+      onProgress: (progress, history) => {
+        if (this.active !== active) return;
         turn.progress = progress;
+        turn.history = history;
         this.threads.save(plan.thread);
         this.notify();
       }
     });
     turn.outcome = outcome;
+    delete turn.history;
+    delete turn.progress;
     if (this.active === active) {
       this.changes.clear();
       this.active = undefined;
