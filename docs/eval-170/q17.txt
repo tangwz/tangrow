@@ -1,0 +1,14 @@
+总量 N1 | 打散不等于变少 | Inbox | 2026-12-20
+N2 | 随机退避压测 | Projects/重试与幂等 | 2026-12-20
+read N1 [ { path: 'Inbox/打散不等于变少.md', how: 'full', from: 0, to: 31 } ]
+read N2 [ { path: 'Projects/重试与幂等/随机退避压测.md', how: 'full', from: 0, to: 61 } ]
+重试预算 N3 | 重试预算的定义 | Projects/重试与幂等 | 2026-12-20
+N4 | 重试与幂等 | Projects/重试与幂等 | 2026-12-20
+N5 | 2026-12-22 | Journal | 2026-12-22
+N6 | 一段网页剪藏 | Inbox | 2026-12-20
+N7 | 12 月那次故障 | Projects/重试与幂等 | 2026-12-20
+N1 | 打散不等于变少 | Inbox | 2026-12-20
+N8 | 固定间隔压测 | Projects/重试与幂等 | 2026-12-20
+N2 | 随机退避压测 | Projects/重试与幂等 | 2026-12-20
+read N3 [ { path: 'Projects/重试与幂等/重试预算的定义.md', how: 'full', from: 0, to: 83 } ]
+PASS synthetic retrieval only

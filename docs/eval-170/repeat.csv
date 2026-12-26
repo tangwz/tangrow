@@ -1,0 +1,19 @@
+﻿轮次,要点编号,原问题,原要点,人工核对,待取文件（逻辑位置）,回答段号及原句,遗漏说明,冻结要点位置
+补测A,Q11.1,只列出截止到 12 月 26 日的未完成任务，给一个先后次序。,给第二章列提纲,待核,补测A/11.json,,,tests/fixtures/bot-eval.ts#L69
+补测A,Q11.2,只列出截止到 12 月 26 日的未完成任务，给一个先后次序。,发给林一,待核,补测A/11.json,,,tests/fixtures/bot-eval.ts#L69
+补测A,Q11.3,只列出截止到 12 月 26 日的未完成任务，给一个先后次序。,先列后发,待核,补测A/11.json,,,tests/fixtures/bot-eval.ts#L69
+补测A,Q12.1,查项目「重试与幂等」的未完成任务，有什么还没做？,给第二章列提纲,待核,补测A/12.json,,,tests/fixtures/bot-eval.ts#L71
+补测A,Q12.2,查项目「重试与幂等」的未完成任务，有什么还没做？,核对第三章例子,待核,补测A/12.json,,,tests/fixtures/bot-eval.ts#L71
+补测A,Q17.1,整理一段区分打散时间和控制总量的说明，给非技术读者看。,打散缓解瞬时拥堵,待核,补测A/17.json,,,tests/fixtures/bot-eval.ts#L81
+补测A,Q17.2,整理一段区分打散时间和控制总量的说明，给非技术读者看。,预算控制总量,待核,补测A/17.json,,,tests/fixtures/bot-eval.ts#L81
+补测A,Q18.1,日记里预约牙医的截止日是哪天，已经做了吗？,12 月 30 日,待核,补测A/18.json,,,tests/fixtures/bot-eval.ts#L83
+补测A,Q18.2,日记里预约牙医的截止日是哪天，已经做了吗？,未勾选,待核,补测A/18.json,,,tests/fixtures/bot-eval.ts#L83
+补测B,Q11.1,只列出截止到 12 月 26 日的未完成任务，给一个先后次序。,给第二章列提纲,待核,补测B/11.json,,,tests/fixtures/bot-eval.ts#L69
+补测B,Q11.2,只列出截止到 12 月 26 日的未完成任务，给一个先后次序。,发给林一,待核,补测B/11.json,,,tests/fixtures/bot-eval.ts#L69
+补测B,Q11.3,只列出截止到 12 月 26 日的未完成任务，给一个先后次序。,先列后发,待核,补测B/11.json,,,tests/fixtures/bot-eval.ts#L69
+补测B,Q12.1,查项目「重试与幂等」的未完成任务，有什么还没做？,给第二章列提纲,待核,补测B/12.json,,,tests/fixtures/bot-eval.ts#L71
+补测B,Q12.2,查项目「重试与幂等」的未完成任务，有什么还没做？,核对第三章例子,待核,补测B/12.json,,,tests/fixtures/bot-eval.ts#L71
+补测B,Q17.1,整理一段区分打散时间和控制总量的说明，给非技术读者看。,打散缓解瞬时拥堵,待核,补测B/17.json,,,tests/fixtures/bot-eval.ts#L81
+补测B,Q17.2,整理一段区分打散时间和控制总量的说明，给非技术读者看。,预算控制总量,待核,补测B/17.json,,,tests/fixtures/bot-eval.ts#L81
+补测B,Q18.1,日记里预约牙医的截止日是哪天，已经做了吗？,12 月 30 日,待核,补测B/18.json,,,tests/fixtures/bot-eval.ts#L83
+补测B,Q18.2,日记里预约牙医的截止日是哪天，已经做了吗？,未勾选,待核,补测B/18.json,,,tests/fixtures/bot-eval.ts#L83
