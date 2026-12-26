@@ -1,3 +1,4 @@
+import { Briefs } from './briefs';
 import { Questions } from './questions';
 import { registerTab } from './view';
 import type { BotHost } from './host';
@@ -18,9 +19,11 @@ function controller(host: BotHost) {
   let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
   let stopped = false;
 
+  const briefs = new Briefs(host, () => stopped || removal ? undefined : saved?.briefConsent);
   const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
     if (!saved || stopped || removal) throw new Error('Access changed');
-    saved = save(host, connection, { ...saved, folders }, change);
+    saved = save(host, connection, { ...saved, folders }, false, change);
+    briefs.invalidate();
     cancel();
     return saved;
   });
@@ -36,7 +39,7 @@ function controller(host: BotHost) {
   }
 
   return {
-    questions,
+    questions, briefs,
     get established() { return saved !== null; },
     get removal() { return removal; },
     get grants(): Grants | null {
@@ -67,7 +70,8 @@ function controller(host: BotHost) {
       const connection = { ...selected };
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
-      saved = save(host, connection, grants);
+      saved = save(host, connection, grants, true);
+      briefs.invalidate();
       questions.reset();
       cancel();
       return true;
@@ -77,6 +81,7 @@ function controller(host: BotHost) {
       cancel();
       saved = null;
       removal = 'pending';
+      briefs.invalidate();
       questions.reset(true);
       try {
         await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
@@ -86,7 +91,7 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { questions.stop(); stopped = true; cancel(); saved = null; }
+    stop() { briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
   };
 }
 

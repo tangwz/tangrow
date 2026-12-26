@@ -30,14 +30,15 @@ export function load(host: BotHost): Authorization | 'removing' | null {
     if (value?.version !== 1 || typeof value.connection !== 'string' || !value.connection
       || typeof value.recipient !== 'string' || !value.recipient || typeof value.model !== 'string'
       || !Array.isArray(value.folders) || !value.folders.every(validFolder)
+      || (value.briefConsent !== undefined && typeof value.briefConsent !== 'string')
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
     return value as Authorization;
   } catch { return null; }
 }
 
-export function save(host: BotHost, connection: Connection, choice: Grants, scopeChange?: string): Authorization {
+export function save(host: BotHost, connection: Connection, choice: Grants, reviewed: boolean, scopeChange?: string): Authorization {
   const previous = load(host);
-  const briefConsent = scopeChange && (!previous || previous === 'removing' || !previous.briefConsent)
+  const briefConsent = !reviewed && (!previous || previous === 'removing' || !previous.briefConsent)
     ? undefined : crypto.randomUUID();
   const data: Authorization = {
     briefConsent,

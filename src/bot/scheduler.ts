@@ -25,7 +25,25 @@ export interface Permit {
 }
 
 export function schedule(host: BotHost) {
-  return validate((host.loadLocal(SCHEDULE_KEY) ?? { ...defaults }) as Schedule);
+  try { return validate((host.loadLocal(SCHEDULE_KEY) ?? { ...defaults }) as Schedule); }
+  catch {
+    // Corrupt preferences must not start work or hide the removal controls.
+    return { ...defaults, active: false, brief: false };
+  }
+}
+
+export function changeSchedule(host: BotHost, patch: Partial<Schedule>) {
+  const { active, brief, time, weekends, limit, epoch, briefEpoch } = schedule(host);
+  const next: Schedule = validate({
+    active: patch.active ?? active, limit: patch.limit ?? limit,
+    brief: active ? patch.brief ?? brief : brief,
+    time: active && brief ? patch.time ?? time : time,
+    weekends: patch.weekends ?? weekends
+  });
+  next.epoch = active !== next.active ? crypto.randomUUID() : epoch;
+  next.briefEpoch = brief !== next.brief || time !== next.time || weekends !== next.weekends ? crypto.randomUUID() : briefEpoch;
+  host.saveLocal(SCHEDULE_KEY, next);
+  return next;
 }
 
 export class Scheduler {
@@ -40,16 +58,8 @@ export class Scheduler {
   }
 
   change(patch: Partial<Schedule>) {
-    const { active, brief, time, weekends, limit, epoch, briefEpoch } = this.settings();
-    const next: Schedule = validate({
-      active: patch.active ?? active, limit: patch.limit ?? limit,
-      brief: active ? patch.brief ?? brief : brief,
-      time: active && brief ? patch.time ?? time : time,
-      weekends: patch.weekends ?? weekends
-    });
-    next.epoch = active !== next.active ? crypto.randomUUID() : epoch;
-    next.briefEpoch = brief !== next.brief || time !== next.time || weekends !== next.weekends ? crypto.randomUUID() : briefEpoch;
-    this.host.saveLocal(SCHEDULE_KEY, next);
+    const { time, weekends } = this.settings();
+    const next = changeSchedule(this.host, patch);
     if (!next.active || (this.running?.job === 'brief' && (!next.brief || time !== next.time || weekends !== next.weekends))) {
       this.running?.controller.abort();
     }

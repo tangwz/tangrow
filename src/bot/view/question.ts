@@ -36,7 +36,7 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -358,6 +358,11 @@ export class QuestionView {
     const revision = this.revision;
     const draft = this.thread.draft;
     const selected = [...this.thread.selected];
+    if (!this.conversation && !selected.length && this.brief && /^\/(?:简报|brief)$/iu.test(draft.trim())) {
+      this.q.draft(this.key, '', []);
+      this.brief();
+      return;
+    }
     this.preview?.remove();
     this.waiting = true;
     this.sync();

@@ -3,6 +3,7 @@ import type { ChatSource } from '../../engine/chat';
 import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
 import { QuestionView, type Conversation } from './question';
+import { results } from './brief';
 import { consent } from './consent';
 import { button, note, type Action } from './controls';
 import { translator } from './labels';
@@ -32,6 +33,7 @@ export class BotPanel {
   private waiting = false;
   private mounted = false;
   private connected = false;
+  private results?: ReturnType<typeof results>;
   private question?: QuestionView;
   private conversation?: Conversation;
 
@@ -65,7 +67,8 @@ export class BotPanel {
       if (locale !== this.host.language()) {
         locale = this.host.language();
         this.show(this.page);
-      } else if (this.page === 'ordinary') this.chat.refresh();
+      } else if (this.page === 'results') this.results?.render();
+      else if (this.page === 'ordinary') this.chat.refresh();
       else if ((this.page === 'main' || this.page === 'lookup' || this.page === 'settings') && this.connected !== this.bot.authorized()) this.show(this.page);
       else if (this.waiting && !this.bot.preview().loading) this.show(this.page);
     });
@@ -73,6 +76,8 @@ export class BotPanel {
 
   destroy() {
     this.mounted = false;
+    this.results?.destroy();
+    this.results = undefined;
     this.question?.destroy();
     this.revision++;
     this.unsubscribe?.();
@@ -181,11 +186,13 @@ export class BotPanel {
     }
   }
 
-  private show(page: Page) {
+  private show(page: Page, prepare = false) {
     if (!this.mounted) return;
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
     this.bot.cancel();
     if (this.page === 'ordinary') this.chat.destroy();
+    this.results?.destroy();
+    this.results = undefined;
     this.question?.destroy();
     this.question = undefined;
     this.page = page;
@@ -209,6 +216,11 @@ export class BotPanel {
         body.createEl('h3', { text: t('Bot settings') });
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
+        note(body, t('Briefs run only when you ask. Automatic work is off.'));
+        button(body, this.bot.briefs.active ? t('Pause proactive help') : t('Resume proactive help'), () => {
+          try { this.bot.briefs.setActive(!this.bot.briefs.active); this.show('settings'); }
+          catch { this.error(body); }
+        });
         button(body, t('Manage read access'), () => this.show('consent'));
         button(body, t('Connection settings'), () => this.host.openSettings());
         button(body, t('Remove Bot'), () => this.show('remove')).addClass('is-danger');
@@ -225,12 +237,14 @@ export class BotPanel {
       case 'main':
         this.connected = this.bot.authorized();
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
-          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined);
+          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true));
+        break;
+      case 'results':
+        this.results = results(body, this.bot, t, () => this.show('consent'), prepare);
         break;
       case 'assigned':
-      case 'results':
-        body.createEl('h3', { text: page === 'assigned' ? t('Assignments') : t('Results') });
-        note(body, page === 'assigned' ? t('No assignments yet.') : t('No results yet.'));
+        body.createEl('h3', { text: t('Assignments') });
+        note(body, t('No assignments yet.'));
         break;
     }
     if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results'].includes(page)) this.tabs();

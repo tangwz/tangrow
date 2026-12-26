@@ -1,8 +1,8 @@
-import { AccessChanged, LookupAccess, allowedSource } from './access';
+import { AccessChanged, LookupAccess, allowedSource, type SourceText } from './access';
 import type { BotHost } from './host';
 import { VaultLinks } from './links';
 import { schedule, type Permit } from './scheduler';
-import { connections, logFacts, memoryPreview, reviewSignals, specialPaths, taskKey } from './setup';
+import { connections, logFactLines, memoryPreview, reviewSignals, specialPaths, taskKey } from './setup';
 import { load } from './store';
 
 type Signals = ReturnType<typeof reviewSignals>;
@@ -67,6 +67,13 @@ export function suggestions(body: string) {
   return items;
 }
 
+// LookupAccess returns filtered text with original row numbers. With memory
+// off it omits the section heading, so do not parse the filtered body again.
+function briefFacts(source: SourceText) {
+  const facts = new Set(logFactLines(source.original).map(line => line.row));
+  return source.body.split(/\r?\n/).filter((_, i) => facts.has(source.rows?.[i] ?? -1)).slice(-60);
+}
+
 const ids = { type: 'array', items: { type: 'integer' } };
 const schema = {
   type: 'object', additionalProperties: false,
@@ -109,7 +116,7 @@ export function briefPage(brief: Brief, host: BotHost, expanded = false) {
   const rows = new Map(live.tasks.map(t => [t.key, t.raw]));
   const priority = (task: Brief['tasks'][number]) => task.overdue ? 0 : task.due === brief.day ? 1
     : task.group === 'urgent' ? 2 : task.group === 'ready' ? 3 : 4;
-  const tasks = brief.tasks.filter(t => rows.get(t.key) === t.raw).sort((a, b) => priority(a) - priority(b));
+  const tasks = brief.tasks.filter(t => t && typeof t.raw === 'string' && rows.get(t.key) === t.raw).sort((a, b) => priority(a) - priority(b));
   if (!tasks.length) return;
   const shown = expanded ? tasks.length : 5;
   const hidden = tasks.slice(shown);
@@ -152,7 +159,7 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
   const input = {
     day, tasks: tasks.map(({ raw }, i) => ({ id: i + 1, raw })), projects,
     memory: memory && access ? memoryPreview((await access.require(memory)).body, relevant, false) : [],
-    facts: log && access ? logFacts((await access.require(log)).body) : [],
+    facts: log && access ? briefFacts(await access.require(log)) : [],
     suggestions: journal && access ? suggestions((await access.require(journal)).body) : []
   };
   check();

@@ -58,12 +58,22 @@ export function distinctFolders(folders: string[]): string[] {
 export function memoryPreview(body: string, relevant: Set<string>, allHeadings = true) {
   let include = false;
   const lines: string[] = [];
-  for (const text of body.split(/\r?\n/)) {
-    const heading = /^#+\s+(.+)$/.exec(text)?.[1]?.trim();
+  let fence = '';
+  const rows = body.split(/\r?\n/);
+  for (const [row, text] of rows.entries()) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+    if (fence) {
+      if (marker?.[1]?.startsWith(fence) && !marker[2]!.trim()) fence = '';
+      continue;
+    }
+    if (marker) { fence = marker[1]!; continue; }
+    if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(rows[row + 1] ?? '')) { include = false; continue; }
+    const heading = /^ {0,3}#{1,6}(?:[ \t]+(.*)|$)/.exec(text);
     if (heading) {
-      const project = /^(?:项目|Project)\s*·\s*(.+)$/.exec(heading)?.[1];
-      include = project ? relevant.has(project) : ['你定的', '关于你', 'Your rules', 'About you'].includes(heading);
-      if (include || (allHeadings && project)) lines.push(heading);
+      const title = heading[1]?.trim() ?? '';
+      const project = /^(?:项目|Project)\s*·\s*(.+)$/.exec(title)?.[1];
+      include = project ? relevant.has(project) : ['你定的', '关于你', 'Your rules', 'About you'].includes(title);
+      if (include || (allHeadings && project)) lines.push(title);
     } else if (include && text.trim()) lines.push(text);
   }
   return lines;

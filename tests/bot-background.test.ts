@@ -52,7 +52,7 @@ async function fixture(allow = false) {
   const restart = () => new Scheduler(host, clock);
   const scheduler = restart();
   const tick = (s = scheduler) => s.tick('brief', permit => prepareBrief(host, permit));
-  return { host, state, reads, sent, tasks, restart, scheduler, tick, confirm, bot, exclusions };
+  return { host, files, state, reads, sent, tasks, restart, scheduler, tick, confirm, bot, exclusions };
 }
 
 test('two windows and a restart dispatch only once, no ordinary bodies, live overdue counts and local originals', async () => {
@@ -207,4 +207,95 @@ test('a cached brief drops newly excluded links and disappears on consent renewa
   assert.equal(briefPage(brief, host)?.overdue, 6);
   await confirm(false);
   assert.equal(briefPage(brief, host), undefined);
+});
+
+test('Results persists only a manual brief, reopens locally, and invalidates on re-grant, removal and stop', async () => {
+  const { host, bot, confirm, sent, tasks } = await fixture();
+  const briefs = bot.briefs;
+  await briefs.restore();
+  assert.equal(sent.length, 0);
+  assert.equal(briefs.page(false), undefined);
+  await Promise.all([briefs.refresh(), briefs.refresh()]);
+  assert.equal(sent.length, 1);
+  assert.equal((await budget(host, host.today())).used, 0);
+  const second = createBot(host)!;
+  await second.briefs.restore();
+  assert.equal(second.briefs.page(false)?.visible.length, 5);
+  tasks[0]!.done = true;
+  assert.equal(second.briefs.page(true)?.visible.length, 8);
+  second.briefs.setActive(false);
+  await briefs.refresh();
+  assert.equal(sent.length, 1);
+  second.briefs.setActive(true);
+  await confirm(true);
+  assert.equal(second.briefs.page(false), undefined);
+  second.stop();
+  await second.briefs.refresh();
+  assert.equal(sent.length, 1);
+  await bot.remove();
+  await briefs.refresh();
+  assert.equal(sent.length, 1);
+  assert.equal(briefs.page(false), undefined);
+});
+
+test('legacy question-only grants cannot start a brief', async () => {
+  const { host, sent } = await fixture();
+  const key = 'tangrow-bot-v1';
+  const auth = host.loadLocal(key) as { briefConsent?: string };
+  delete auth.briefConsent;
+  host.saveLocal(key, auth);
+  const bot = createBot(host)!;
+  assert.equal(bot.briefs.approved, false);
+  await bot.briefs.refresh();
+  assert.deepEqual(sent, []);
+});
+
+test('stopping or pausing a manual brief ignores a provider that resolves late', async () => {
+  for (const action of ['pause', 'stop', 'remove']) {
+    const { host, bot } = await fixture();
+    const request = host.request!;
+    host.request = async (...args) => {
+      const result = await request(...args);
+      if (action === 'pause') bot.briefs.setActive(false);
+      if (action === 'stop') bot.stop();
+      if (action === 'remove') await bot.remove();
+      return result;
+    };
+    await bot.briefs.refresh();
+    const next = createBot(host)!;
+    await next.briefs.restore();
+    assert.equal(next.briefs.page(false), undefined);
+  }
+});
+
+test('log-only grant and missing memory still send the last 60 facts without memory-derived content', async () => {
+  for (const memory of [false, true]) {
+    const { bot, tick, files, sent } = await fixture();
+    if (memory) files.delete('Helper/Bot 记忆.md');
+    const path = 'Helper/Bot 日志/2026-12-24.md';
+    files.set(path, files.get(path) + '\n- 记忆 hidden\n## 记下的\n- hidden');
+    assert.ok(await bot.confirm(await bot.review(), { connection: 'custom', folders: [], memory, log: true }));
+    await tick();
+    assert.equal(JSON.parse(sent[0]!).facts.length, 60);
+    assert.doesNotMatch(sent[0]!, /hidden|preference/);
+  }
+});
+
+test('memory ignores fenced, indented unrelated and Setext sections', async () => {
+  const { files, tick, sent } = await fixture(true);
+  files.set('Helper/Bot 记忆.md', '## 你定的\n- rule\n~~~\n## 关于你\n- hidden\n~~~\n  ## 项目 · Other\n- hidden\n## 关于你\nPrivate\n===\n- hidden');
+  await tick();
+  assert.match(sent[0]!, /rule/);
+  assert.doesNotMatch(sent[0]!, /hidden|Private|Other/);
+});
+
+test('invalid schedule fails closed without blocking removal', async () => {
+  const { host, bot, sent, tick } = await fixture();
+  host.saveLocal('tangrow-bot-schedule-v1', { time: 'not a time' });
+  assert.equal(bot.briefs.active, false);
+  await bot.briefs.refresh();
+  await tick();
+  assert.deepEqual(sent, []);
+  await bot.remove();
+  assert.equal(bot.established, false);
 });
