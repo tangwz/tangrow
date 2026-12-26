@@ -1,0 +1,209 @@
+import { OWNER_BUILD } from '../../build-flags';
+import { DraftComposition } from '../../draft-composition';
+import { addTranslations, translate, type TranslationValues } from '../../i18n';
+import labels from '../../locales/bot-pile.zh-CN.json';
+import type { Locale } from '../../types';
+import type { Edit, Pile } from '../pile';
+
+/** Mount in a dedicated Bot brief or conversation slot. Dispose before replacing the slot. */
+export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale, opened = false) {
+  if (!OWNER_BUILD) throw new Error('Owner build required.');
+  addTranslations(labels);
+  const t = (key: keyof typeof labels, values?: TranslationValues) => translate(language(), key, values);
+  const box = root.createDiv({ cls: 'tangrow-bot-pile' });
+  const drafts = new Map<string, string>();
+  let editing = false;
+  let details = false;
+  let last = pile.current;
+  let pending: DraftComposition | undefined;
+  let disposed = false;
+  const line = (text: string, parent = box) => parent.createDiv({ cls: 'tangrow-bot-pile-note', text });
+  function button(parent: HTMLElement, text: string, action: () => void, primary = false) {
+    const el = parent.createEl('button', { text, cls: primary ? 'is-primary' : '', attr: { type: 'button' } });
+    el.disabled = pile.busy;
+    el.addEventListener('keydown', event => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+    });
+    el.addEventListener('click', event => {
+      if (event.detail > 1) return;
+      if (!disposed && !pending && !pile.busy && box.contains(el)) action();
+    });
+    return el;
+  }
+  function field(parent: HTMLElement, id: string, value: string, label: string) {
+    const input = parent.createEl('textarea', { attr: { 'aria-label': label, rows: '6' } });
+    input.value = drafts.get(id) ?? value;
+    input.required = true;
+    input.disabled = pile.busy;
+    input.addEventListener('compositionstart', () => {
+      pending?.dispose();
+      pending = new DraftComposition(input);
+    });
+    input.addEventListener('keydown', event => pending?.keyDown(event));
+    input.addEventListener('input', event => {
+      if (!pending && !(event as InputEvent).isComposing) drafts.set(id, input.value);
+    });
+    input.addEventListener('compositionend', () => {
+      const current = pending;
+      current?.settle(confirmed => {
+        if (pending !== current || disposed) return;
+        pending = undefined;
+        current.dispose();
+        if (confirmed) drafts.set(id, input.value);
+        else current.restore();
+      });
+    });
+    return input;
+  }
+  function render() {
+    if (disposed) return;
+    const active = root.ownerDocument.activeElement;
+    const focus = box.contains(active);
+    const checkIndex = Array.from(box.querySelectorAll('input')).findIndex(node => node === active);
+    pending?.dispose();
+    pending = undefined;
+    box.empty();
+    const unavailable = pile.current && !pile.available && !pile.busy;
+    const item = unavailable ? undefined : pile.current;
+    if (item !== last) { last = item; editing = false; drafts.clear(); }
+    const status = box.createDiv({ cls: 'tangrow-bot-pile-note', attr: { role: 'status' } });
+    if (pile.busy) status.textContent = t('Working…');
+    else if (pile.error === 'decision') status.textContent = t('Could not confirm the change. Check the proposal and try again.');
+    else if (pile.error === 'undo') status.textContent = t('Some changes could not be undone. Check the details.');
+    else if (pile.error === 'paused') status.textContent = t('Some changes are paused. Check the review before continuing.');
+    if (!pile.total) { line(t('Nothing to review.')); return; }
+    if (unavailable) {
+      line(t('This proposal is no longer available.'));
+      if (!pile.receipts.length) return;
+    }
+    const actions = () => box.createDiv({ cls: 'tangrow-bot-pile-actions' });
+    if (!item) {
+      if (!unavailable && !pile.error) box.createEl('strong', { text: t('Yesterday’s notes are ready') });
+      if (!pile.receipts.length) { if (!pile.error) line(t('No changes made.')); return; }
+      const cards = pile.receipts.filter(row => row.kind === 'card');
+      const filing = pile.receipts.find(row => row.kind === 'filing');
+      const values = { cards: cards.length, notes: filing?.count ?? 0 };
+      if (pile.receipts.every(row => row.state === 'undone')) line(t('All changes undone.'));
+      else
+        line(t(filing?.plain ? 'Created {cards} cards and filed {notes} notes.' : 'Created {cards} cards and filed {notes} captures.', values));
+      const bar = actions();
+      const see = button(bar, t('See details'), () => { details = !details; render(); });
+      see.setAttribute('aria-expanded', String(details));
+      if (pile.receipts.some(row => pile.canUndo(row))) button(bar, t('Undo'), () => void pile.undo());
+      const kept = cards.filter(row => row.state === 'kept').length;
+      if (kept) line(t('Kept {n} edited cards.', { n: kept }));
+      if (details) {
+        box.createEl('h4', { text: t('Organized notes') });
+        for (const row of pile.receipts) {
+          const record = box.createDiv({ cls: 'tangrow-bot-pile-row' });
+          const title = row.kind === 'card' ? row.target : t(row.plain ? 'Destinations for {n} notes' : 'Destinations for {n} captures', { n: row.count });
+          record.createEl(row.state === 'undone' ? 's' : 'strong', { text: title });
+          if (row.state === 'undone') line(t(row.kind === 'card' ? 'Undone. This card is no longer in the vault.' : 'Filing undone.'), record);
+          else if (row.state === 'kept') line(t('Changes were kept where the note had changed.'), record);
+          else if (pile.canUndo(row)) {
+            button(record, t('Undo'), () => void pile.undo(row)).setAttribute('aria-label', t('Undo {title}', { title }));
+          } else line(t('Undo unavailable'), record);
+        }
+        if (cards.length) line(t('An undone card must be drafted again.'));
+      }
+    } else if (!opened) {
+      box.createEl('strong', { text: t('Yesterday’s notes are ready') });
+      button(actions(), t('Go through'), () => { opened = true; render(); }, true);
+    } else {
+      line(t('Item {n} of {total}', { n: pile.position, total: pile.total }));
+      box.createEl('h4', { text: t('Go through yesterday’s notes') });
+      if (item.kind === 'card') {
+        const card = item.card;
+        line(t('New card · AI draft'));
+        line(t('Source: {path}', { path: card.sources[0] ?? '' }));
+        if (editing) field(box, card.id, card.body, t('Card text'));
+        else {
+          const [heading, ...rest] = card.body.trim().split('\n');
+          box.createEl('strong', { text: heading?.replace(/^#\s+/u, '') });
+          box.createDiv({ cls: 'tangrow-bot-pile-text', text: rest.join('\n').trim() });
+        }
+        line(t('Create in {path}', { path: card.target }));
+        const bar = actions();
+        button(bar, t('No thanks'), () => void pile.decide(item, false));
+        button(bar, t(editing ? 'Cancel edit' : 'Rewrite'), () => {
+          editing = !editing;
+          drafts.clear();
+          render();
+          box.querySelector('textarea')?.focus();
+        });
+        button(bar, t('Accept'), () => {
+          const body = drafts.get(card.id);
+          if (editing && body !== undefined && !body.trim()) { box.querySelector('textarea')?.focus(); return; }
+          void pile.decide(item, true, body !== undefined ? [{ id: card.id, body }] : []);
+        }, true);
+        line(t('Accepting creates a note in your cards folder. The capture stays intact. Try putting the idea in your own words.'));
+      } else {
+        const plain = item.rows.some(row => row.plain);
+        box.createEl('strong', { text: t(plain ? 'Destinations for {n} notes' : 'Destinations for {n} captures', { n: item.rows.length }) });
+        for (const row of item.rows) {
+          const group = box.createDiv({ cls: 'tangrow-bot-pile-row' });
+          const label = group.createEl('label');
+          const check = label.createEl('input', { attr: { type: 'checkbox' } });
+          check.checked = row.checked;
+          check.disabled = pile.busy;
+          check.addEventListener('change', () => {
+            if (!disposed && !pending) pile.choose(item, row, check.checked);
+            else check.checked = row.checked;
+          });
+          label.createSpan({ text: row.path });
+          if (row.changes[0]?.reason) line(row.changes[0].reason, group);
+          for (const change of row.changes) {
+            if (change.kind === 'create-note' || change.kind === 'add-task') {
+              line(t(change.kind === 'create-note' ? 'Create in {path}' : 'Add a task to {path}', { path: change.target }), group);
+              if (change.kind === 'create-note' && change.fields.tangrow_project) {
+                line(t('Link to project {project}', { project: String(change.fields.tangrow_project) }), group);
+              }
+              const text = change.kind === 'create-note' ? change.body : change.text;
+              if (row.checked) field(group, change.id, text, t('Edit {path}', { path: change.target }));
+              else group.createDiv({ cls: 'tangrow-bot-pile-text', text: drafts.get(change.id) ?? text });
+            } else if (change.kind === 'set-property' && change.key === 'tangrow_project') {
+              line(t('Link to project {project}', { project: String(change.value) }), group);
+            } else if (change.kind === 'mark-processed') line(t('Mark processed'), group);
+          }
+        }
+        const selected = item.rows.filter(row => row.checked);
+        const bar = actions();
+        button(bar, t('Skip'), () => void pile.decide(item, false));
+        const file = button(bar, t('File selected ({n})', { n: selected.length }), () => {
+          const empty = Array.from(box.querySelectorAll('textarea')).find(input => !input.value.trim());
+          if (empty) { empty.focus(); empty.reportValidity(); return; }
+          const edits: Edit[] = [];
+          for (const { changes } of selected) for (const { id, kind } of changes) {
+            const value = drafts.get(id);
+            if (value !== undefined) edits.push(kind === 'create-note' ? { id, body: value } : { id, text: value });
+          }
+          void pile.decide(item, true, edits);
+        }, true);
+        file.disabled ||= !selected.length;
+        line(t('Only the notes and tasks shown here will be created. Captures are marked processed without changing their text.'));
+        if (plain) line(t('Ordinary notes are only linked to an existing project. Nothing is moved.'));
+      }
+    }
+    if (focus) {
+      const next = box.querySelectorAll('input')[checkIndex] ?? box.querySelector<HTMLElement>('button:enabled, input:enabled');
+      next?.focus({ preventScroll: true });
+    }
+  }
+  const off = pile.subscribe(render);
+  render();
+  return () => { disposed = true; off(); pending?.dispose(); box.remove(); };
+}
+
+/** Companion brief item when cardDraftStatus returns rewrite-first. No write action. */
+export function mountRewriteReminder(root: HTMLElement, locale: Locale, count: number, start: () => void) {
+  if (!OWNER_BUILD) throw new Error('Owner build required.');
+  addTranslations(labels);
+  const box = root.createDiv({ cls: 'tangrow-bot-pile' });
+  box.createEl('strong', { text: translate(locale, 'Rewrite three cards first') });
+  box.createDiv({ text: translate(locale, 'There are {n} AI drafts. I’ll wait before drafting more.', { n: count }) });
+  const bar = box.createDiv({ cls: 'tangrow-bot-pile-actions' });
+  bar.createEl('button', { text: translate(locale, 'Later'), attr: { type: 'button' } }).onclick = () => box.remove();
+  bar.createEl('button', { text: translate(locale, 'Start'), cls: 'is-primary', attr: { type: 'button' } }).onclick = start;
+  box.createDiv({ cls: 'tangrow-bot-pile-note', text: translate(locale, 'Your captures are still where you left them.') });
+  return () => box.remove();
+}

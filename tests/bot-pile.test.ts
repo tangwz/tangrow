@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { build } from 'esbuild';
+import type { App } from 'obsidian';
+
+const bundle = await build({
+  stdin: { contents: "export { fixture } from './tests/pile-fixture'; export { createMockApp } from './tests/obsidian-mock';", resolveDir: process.cwd() },
+  bundle: true, write: false, format: 'cjs', platform: 'node', alias: { obsidian: './tests/obsidian-mock.ts' },
+  define: { __TANGROW_OWNER_BUILD__: 'true' }
+});
+const owner = { exports: {} as typeof import('./pile-fixture') & typeof import('./obsidian-mock') };
+new Function('module', bundle.outputFiles[0]!.text)(owner);
+
+async function setup(plain = false) {
+  const app = owner.exports.createMockApp();
+  app.metadataCache.getFirstLinkpathDest = link => app.vault.getMarkdownFiles()
+    .find(file => file.path === link || file.path === link + '.md' || file.basename === link) ?? null;
+  for (let n = 1; n <= 6; n++) app.vault.seedFile('Inbox/Idea ' + n + '.md', '---\ntangrow_kind: capture\n---\nIdea ' + n);
+  app.vault.seedFile('Work/Launch.md', 'Launch');
+  if (plain) for (const name of ['Plain', 'Another']) app.vault.seedFile('Inbox/' + name + '.md', name);
+  return { app, ...await owner.exports.fixture(app as unknown as App, plain) };
+}
+
+test('authorized preparation → one approval per card → six captures together → individual and reverse undo', async () => {
+  const { pile, decisions, undos, host, app } = await setup();
+  assert.equal(pile.total, 4);
+  assert.equal(app.vault.getMarkdownFiles().length, 7);
+  const first = pile.current!;
+  assert.equal(first.kind, 'card');
+  const run = pile.decide(first, true, [{ id: first.card.id, body: 'My words' }]);
+  await pile.decide(first, true);
+  await run;
+  await pile.decide(first, true);
+  assert.equal(decisions.length, 1);
+  assert.match((await host.read('Cards/Limits.md'))!, /My words/u);
+  assert.match((await host.read('Cards/Limits.md'))!, /tangrow_origin: "?ai/u);
+  await pile.decide(pile.current!, false);
+  assert.ok(!host.exists('Cards/Timing.md'));
+  await pile.decide(pile.current!, true);
+  const batch = pile.current!;
+  assert.equal(batch.kind, 'filing');
+  assert.equal(batch.rows.length, 6);
+  assert.ok(batch.rows.every(row => !row.checked));
+  for (const row of batch.rows) pile.choose(batch, row, true);
+  const note = batch.rows[0]!.changes.find(change => change.kind === 'create-note')!;
+  await pile.decide(batch, true, [{ id: note.id, body: 'My budget' }]);
+  assert.match((await host.read('Work/Budget.md'))!, /My budget/u);
+  assert.equal(pile.current, undefined);
+  assert.equal(new Set(pile.receipts.map(row => row.id)).size, 3);
+  assert.equal(pile.receipts[2]!.count, 6);
+  await pile.undo(pile.receipts[0]);
+  assert.ok(!host.exists('Cards/Limits.md') && host.exists('Cards/Queues.md') && host.exists('Work/Budget.md'));
+  await pile.undo();
+  await pile.undo();
+  assert.deepEqual(undos, [0, 2, 1].map(index => pile.receipts[index]!.id));
+  assert.equal(app.vault.getMarkdownFiles().length, 7);
+  for (let n = 1; n <= 6; n++) assert.doesNotMatch((await host.read('Inbox/Idea ' + n + '.md'))!, /processed/u);
+});
+
+test('ordinary notes start unchecked and only link to an existing project, skip causes no write', async () => {
+  const { pile, host } = await setup(true);
+  while (pile.current?.kind === 'card') await pile.decide(pile.current, false);
+  const item = pile.current!;
+  assert.equal(item.kind, 'filing');
+  assert.equal(item.rows.length, 8);
+  const plain = item.rows.filter(row => row.plain);
+  assert.equal(plain.length, 2);
+  for (const row of plain) {
+    assert.equal(row.checked, false);
+    assert.equal(row.changes.length, 1);
+    assert.equal(row.changes[0]?.kind, 'set-property');
+  }
+  await pile.decide(item, false);
+  assert.equal(pile.receipts.length, 0);
+  assert.equal(await host.read('Inbox/Plain.md'), 'Plain');
+});
+
+test('undo skips an edited card and expired credentials, continuing through the rest', async () => {
+  const { pile, app, bridge, undos, host } = await setup();
+  while (pile.current?.kind === 'card') await pile.decide(pile.current, true);
+  await pile.decide(pile.current!, false);
+  const edited = app.vault.getMarkdownFiles().find(file => file.path === 'Cards/Timing.md')!;
+  edited.content += 'Changed';
+  bridge.canUndo = id => id !== pile.receipts[2]!.id;
+  await pile.undo();
+  assert.equal(undos.length, 2);
+  assert.equal(pile.receipts[1]?.state, 'kept');
+  assert.ok(!host.exists('Cards/Limits.md') && host.exists('Cards/Timing.md') && host.exists('Cards/Queues.md'));
+});
+
+test('revocation and failed decisions cannot advance the pile or apply a different item', async () => {
+  const { pile, bridge, decisions } = await setup();
+  const first = pile.current!;
+  bridge.available = () => false;
+  await pile.decide(first, true);
+  assert.equal(decisions.length, 0);
+  bridge.available = () => true;
+  bridge.decide = async () => { throw new Error('stale'); };
+  await pile.decide(first, true);
+  assert.equal(pile.current, first);
+  assert.equal(pile.error, 'decision');
+  assert.equal(pile.busy, false);
+});
+
+test('marked drafts stop preparation at ten and rejected versions do not resurface', async () => {
+  const { cardDraftStatus } = await import('../src/bot/pile');
+  assert.equal(cardDraftStatus(9, false), 'ready');
+  assert.equal(cardDraftStatus(10, false), 'rewrite-first');
+  assert.equal(cardDraftStatus(11, false), 'rewrite-first');
+  assert.equal(cardDraftStatus(0, true), 'already-seen');
+});
+
+test('an expired next item does not trap earlier receipts and a paused item is never counted', async () => {
+  const { pile, bridge, host } = await setup();
+  await pile.decide(pile.current!, true);
+  bridge.decide = async () => ({ changeSetId: 'paused', summary: { done: [], paused: [{ id: 'card-2' }] } });
+  await pile.decide(pile.current!, true);
+  assert.equal(pile.error, 'paused');
+  assert.equal(pile.receipts.length, 1);
+  bridge.available = () => false;
+  await pile.undo();
+  assert.ok(!host.exists('Cards/Limits.md'));
+  assert.equal(pile.receipts[0]?.state, 'undone');
+});
