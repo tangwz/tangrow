@@ -2582,6 +2582,11 @@ button.tangrow-tag-tree-label {
   flex: 1;
   resize: none;
   min-width: 0;
+  box-sizing: border-box;
+  field-sizing: content;
+  min-height: calc(1lh + 8px);
+  max-height: calc(4lh + 8px);
+  overflow-y: auto;
   padding: 4px 0;
   line-height: 1.5;
   font-size: max(13px, var(--font-ui-small));

@@ -17,6 +17,15 @@ test('Bot controls clear the status bar in their own window', () => {
   assert.match(root?.[1] ?? '', /padding-bottom:\s*max\(var\(--safe-area-inset-bottom, 0px\), var\(--status-bar-scroll-padding, var\(--tangrow-status-bar-height, 0px\)\)\)/u);
 });
 
+test('the Bot input grows with wrapped text from one to four lines and then scrolls inside', () => {
+  const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  const input = styles.match(/\.tangrow-bot-view \.tangrow-bot-input textarea\s*\{([^}]+)\}/u)?.[1] ?? '';
+  assert.match(input, /field-sizing:\s*content;/u);
+  assert.match(input, /min-height:\s*calc\(1lh \+ 8px\)/u);
+  assert.match(input, /max-height:\s*calc\(4lh \+ 8px\)/u);
+  assert.match(input, /overflow-y:\s*auto;/u);
+});
+
 test('repeated commands share an opening leaf and reveal it wherever the user moved it', async () => {
   let created = 0;
   let revealed = 0;
