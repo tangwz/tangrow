@@ -6,6 +6,7 @@ import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChange
 import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type EnginePrompt, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
 import { leavesBlockOpen } from './markdown-edit';
 import { scopeReport, type RunReport } from './run-report';
+import { history } from './assignment-history';
 import { applyAssignment, type AssignmentAction, type Destination } from './assignment';
 import { revisionOf } from './revision';
 import {
@@ -86,6 +87,7 @@ export class EngineRuntime {
   private background = false;
   private running = 0;
 
+  declare hasAssignment: (id: string) => boolean;
   /** A fixed, user-requested property change, absent from the release build. */
   declare readonly submitProjectCompletion: (path: string, consent: string) => Promise<StoredProposal>;
 
@@ -111,6 +113,7 @@ export class EngineRuntime {
       catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
       return clone(stored);
     });
+    ownerBot: this.hasAssignment = id => !!history(this.runs, this.deps.device(), this.deps.now, this.deps.persist).find(id);
   }
 
   load(value: unknown): void {
@@ -539,7 +542,8 @@ export class EngineRuntime {
   assignment(action: AssignmentAction, dest: Destination, allowed: () => boolean, settle?: () => Promise<void>): Promise<void> {
     ownerBot: {
       const request = clone(action);
-      return this.gated(() => applyAssignment(this.deps.host, request, dest, () => this.deps.canUse() && allowed(), settle));
+      return this.gated(() => applyAssignment(this.deps.host, request, dest, () => this.deps.canUse() && allowed(), settle,
+        history(this.runs, this.deps.device(), this.deps.now, this.deps.persist).authorize));
     }
     return Promise.reject(new Error(ACCESS_REQUIRED));
   }
@@ -917,15 +921,19 @@ export class EngineRuntime {
         const history = this.runs.changeSets;
         const kept = history.filter(entry => entry.source !== 'bot' || !this.ownDevice(entry)
           || (entry.record.state !== 'undone' && (entry.record.state !== 'applied' || this.undoable(entry))));
+        const receipts = this.runs.assignmentReceipts;
+        const retained = receipts?.filter(r => r.device !== this.deps.device());
         const pending = this.runs.pendingLog;
         const remaining = pending?.filter(p => p.device !== this.deps.device());
-        if (!removed.length && kept.length === history.length && remaining?.length === pending?.length) return;
+        if (!removed.length && kept.length === history.length && remaining?.length === pending?.length && retained?.length === receipts?.length) return;
+        if (retained?.length) this.runs.assignmentReceipts = retained;
+        else delete this.runs.assignmentReceipts;
         if (remaining?.length) this.runs.pendingLog = remaining;
         else delete this.runs.pendingLog;
         this.runs.changeSets = kept;
         this.runs.proposals = previous.filter(entry => entry.proposal.source !== 'bot');
         try { await this.deps.persist(); }
-        catch (error) { this.runs.pendingLog = pending; this.runs.proposals = previous; this.runs.changeSets = history; throw error; }
+        catch (error) { this.runs.assignmentReceipts = receipts; this.runs.pendingLog = pending; this.runs.proposals = previous; this.runs.changeSets = history; throw error; }
         for (const { proposal } of removed) {
           this.checked.delete(proposal.id);
           for (const change of proposal.changes) this.rejectedEdits.delete(editKey(proposal.id, change.id));

@@ -1,6 +1,7 @@
 // Engine run records (docs/AI-ENGINE.md sections 4, 6 and 7): pending proposals and change set credentials,
 // kept in plugin data under their own version. Anything malformed is dropped entry by entry.
 
+import { receipt, type AssignmentReceipt } from './assignment-history';
 import { UNDO_WINDOW_MS } from './apply';
 import { readChangeSetRecord } from './record';
 import { readChange } from './validate';
@@ -76,6 +77,7 @@ interface ExternalState {
 }
 
 export interface EngineRuns {
+  assignmentReceipts?: AssignmentReceipt[];
   /** Durable handoff to local IndexedDB. No task text or undo credentials. */
   pendingLog?: { device: string; id: string; row: import('./journal').JournalEvent }[];
   version: typeof ENGINE_RUNS_VERSION;
@@ -271,6 +273,9 @@ export function readEngineRuns(value: unknown, now: number): EngineRuns {
       if (stored && !runs.changeSets.some((item) => item.record.id === stored.record.id)) runs.changeSets.push(stored);
     }
   }
+  ownerBot: if (Array.isArray(value.assignmentReceipts)) {
+    runs.assignmentReceipts = value.assignmentReceipts.filter(receipt);
+  }
   ownerBot: if (Array.isArray(value.pendingLog)) {
     runs.pendingLog = value.pendingLog.filter(p => isRecord(p) && typeof p.device === 'string' && typeof p.id === 'string'
       && isRecord(p.row) && ['grant', 'id', 'path', 'day', 'time', 'event'].every(k => typeof (p.row as Record<string, unknown>)[k] === 'string'));
@@ -311,6 +316,22 @@ export function pruneRuns(runs: EngineRuns, now: number): EngineRuns {
       keep.add(entry);
       remaining[bucket(entry)]--;
     }
+  }
+  ownerBot: if (runs.assignmentReceipts?.length) {
+    // Merge by approval time without changing user history or evicting unfinished writes.
+    const available = Math.max(0, remaining.bot);
+    const groups = [
+      ...runs.assignmentReceipts.filter(r => r.at <= now && now - r.at <= UNDO_WINDOW_MS).map(r => ({ at: r.at, group: r })),
+      ...runs.changeSets.filter(e => !keep.has(e) && e.source === 'bot')
+        .map(e => ({ at: Date.parse(e.record.appliedAt), group: e })).filter(e => now - e.at <= UNDO_WINDOW_MS)
+    ].sort((a, b) => a.at - b.at);
+    const receipts: AssignmentReceipt[] = [];
+    for (const { group } of groups.slice(Math.max(0, groups.length - available))) {
+      if ('record' in group) keep.add(group);
+      else receipts.push(group);
+    }
+    remaining.bot = 0;
+    runs = { ...runs, assignmentReceipts: receipts };
   }
   for (const entry of [...runs.changeSets].reverse()) {
     if (keep.has(entry) || remaining[bucket(entry)] <= 0) continue;

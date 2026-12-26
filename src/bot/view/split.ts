@@ -12,7 +12,7 @@ export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Tra
     const done = service.progress(group);
     if (done === undefined) { fail(); return; }
     note(card, t('{done} of {count} subtasks done', { done, count }));
-    button(card, t('Undo'), async () => {
+    if (service.canUndo(group)) button(card, t('Undo'), async () => {
       try { await service.undo(group); card.empty(); splitCard(parent, service, row, t, first); } catch { fail(); }
     });
     if (group.dismissed) return;

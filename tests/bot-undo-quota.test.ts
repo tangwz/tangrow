@@ -31,3 +31,19 @@ test('recovery records survive even above capacity without consuming the other q
   const users = entries(50);
   assert.deepEqual(reload([...bot, ...users]), [...bot.slice(1), ...users]);
 });
+
+test('assignment and collection credentials compete with other Bot groups only, including on restart', () => {
+  const assignmentReceipts = Array.from({ length: 201 }, (_, i) => ({
+    id: crypto.randomUUID(), device: 'local', at: now + i, digest: 'r:' + '1'.repeat(64)
+  }));
+  const users = entries(50);
+  const changeSets = [...users, ...entries(200, true)];
+  const saved = readEngineRuns({ ...emptyRuns(), assignmentReceipts, changeSets }, now + 201);
+  assert.deepEqual(saved.assignmentReceipts, assignmentReceipts.slice(1));
+  assert.deepEqual(saved.changeSets, users);
+  const newer = entries(2, true);
+  for (const item of newer) item.record.appliedAt = new Date(now + 300).toISOString();
+  const next = readEngineRuns({ ...saved, changeSets: [...users, ...newer] }, now + 300);
+  assert.deepEqual(next.assignmentReceipts, assignmentReceipts.slice(3));
+  assert.deepEqual(next.changeSets, [...users, ...newer]);
+});

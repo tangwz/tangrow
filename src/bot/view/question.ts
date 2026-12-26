@@ -42,7 +42,7 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps, private relays?: Relays, private extra?: (parent: HTMLElement) => void) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps, private relays?: Relays, private extra?: (parent: HTMLElement) => void, private settings?: import('../briefs').Briefs) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -178,6 +178,16 @@ export class QuestionView {
     title.createEl('strong', { text: conversation?.title || t('Main thread') });
     button(title, conversation ? t('Back to chat') : t('Ordinary conversations'), this.ordinary);
     this.status.textContent = this.q.label() ?? t('Review access again');
+    const last = !conversation && this.settings?.latestSetting;
+    if (last) {
+      const row = this.feed.createDiv({ cls: 'tangrow-bot-card' });
+      note(row, this.settingLabel(last.after));
+      button(row, t('Change back'), () => {
+        if (this.disposed || !this.settings) return;
+        try { if (!this.settings.undoSetting(last)) return this.error(); this.refresh(); }
+        catch { this.error(); }
+      });
+    }
     if (conversation) {
       note(this.feed, t('Only this question goes to Bot. Previous chat turns stay here.'));
       if (conversation.anchor && !this.thread.selected.length) note(this.feed, t('Include the project for {path} if available.', { path: conversation.anchor }));
@@ -405,11 +415,35 @@ export class QuestionView {
     }
   }
 
+  private settingLabel(value: string | boolean) {
+    return typeof value === 'string' ? this.t('Prepare the daily brief at {time}', { time: value })
+      : this.t(value ? 'Include weekend briefs' : 'Skip weekend briefs');
+  }
+
   private async submit() {
     if (this.q.busy === this.key) { this.q.stop(); return; }
     if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
     const revision = this.revision;
     const draft = this.thread.draft;
+    const setting = !this.conversation && this.settings?.propose(draft);
+    if (setting) {
+      this.preview?.remove();
+      const card = this.preview = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
+      note(card, this.settingLabel(setting.after));
+      note(card, this.t('The automatic brief switch will stay unchanged.'));
+      button(card, this.t('Cancel'), () => card.remove());
+      button(card, this.t('Confirm setting'), () => {
+        if (this.disposed || this.preview !== card || revision !== this.revision || this.thread?.draft !== draft) return;
+        try {
+          if (!setting.confirm()) return this.error();
+          this.q.draft(this.key, '', []);
+          this.refresh();
+        } catch { this.error(); }
+      }, true);
+      this.scroll();
+      card.focus({ preventScroll: true });
+      return;
+    }
     const assign = /^(?:\/(?:交办|delegate)(?:\s+|$)|交给\s*Bot[：:,，\s]*|请帮我准备)(.*)$/isu.exec(draft.trim());
     if (assign) {
       if (this.delegate && !this.conversation && !this.thread.selected.length) this.delegate(assign[1]!.trim(), draft);

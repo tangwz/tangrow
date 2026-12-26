@@ -1,5 +1,7 @@
 import { TASK_LINE } from '../task-tools';
 import { taskKey } from './setup';
+import { localSettings } from './brief-settings';
+import { budget } from './budget';
 import type { BotHost } from './host';
 import { briefPage, prepareBrief, type Brief } from './brief';
 import { schedule, changeSchedule, Scheduler, type Schedule } from './scheduler';
@@ -43,6 +45,14 @@ export class Briefs extends EventTarget {
   get active() { return this.settings.active; }
   get started() { return this.ready && !this.stopped; }
   get unread() { return !!this.current?.unread && !!this.page(false); }
+
+  private local() {
+    return localSettings(this.host, () => this.stopped ? undefined : this.consent(), () => { this.restart(); this.changed(); });
+  }
+  get latestSetting() { return this.local().latest(); }
+  undoSetting(expected?: Schedule['setting']) { return this.local().undo(expected); }
+  propose(message: string) { return this.local().propose(message); }
+  usage() { return budget(this.host, this.host.today()); }
 
   setActive(active: boolean) { this.configure({ active }); }
 

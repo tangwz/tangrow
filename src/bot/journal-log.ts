@@ -62,6 +62,9 @@ export function journal(host: BotHost, grant: () => string | undefined) {
     return Object.assign(async (event: JournalEvent['event']) => {
       if (token === grant()) await record(event);
     }, { token, make, send, flush,
+      retry(store: IDBObjectStore, row: JournalEvent) {
+        if (token === grant() && row.grant === token) store.put(row, prefix + row.day + '/' + row.time + '/' + row.id);
+      },
       stage(store: IDBObjectStore, event: JournalEvent['event']) {
         if (grant() !== token) return;
         const row = make(event);

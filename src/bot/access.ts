@@ -12,6 +12,7 @@ export interface LookupScope {
   folders: readonly string[];
   channel: 'main' | 'chat';
   anchor?: string;
+  memoryProject?: string;
   selected?: readonly string[];
   memory: boolean;
   log: boolean;
@@ -75,12 +76,14 @@ export class LookupAccess {
   // The editor revision guards live reads. Only the fingerprint of the
   // authorized source is stable across restarts.
   fingerprint(path: string) {
-    return this.digest(this.tracked.get(path));
+    return this.digest(path, this.tracked.get(path));
   }
 
-  private digest(source?: SourceText) {
+  private digest(path: string, source?: SourceText) {
     if (!source) return;
-    const text = JSON.stringify([source.original, source.body, source.tags, source.lineOffset, source.rows]);
+    const project = specialSource(path, this.index.exclusions)?.kind === 'memory' && this.memoryProject;
+    const text = JSON.stringify([source.original, source.body, source.tags, source.lineOffset, source.rows,
+      ...(project ? [project.path, project.name] : [])]);
     return revisionOfParts(null, text, text);
   }
 
@@ -96,13 +99,14 @@ export class LookupAccess {
     lines[index] = before + (current.endsWith('\r') ? '\r' : '');
     const original = lines.join('\n');
     const visible = await this.links.filter(path, original, async target => target === path || !!await this.raw(target));
-    return this.digest({ ...source, original, body: visible.body });
+    return this.digest(path, { ...source, original, body: visible.body });
   }
 
   readonly index: BotIndex;
   readonly entries: Map<string, BotIndex['notes'][number]>;
   readonly scope: LookupScope;
   readonly anchor?: Project;
+  readonly memoryProject?: Project;
   private readonly project?: Set<string>;
   private readonly key: string;
   private readonly links: VaultLinks;
@@ -117,6 +121,13 @@ export class LookupAccess {
     this.index = vault.index();
     this.links = new VaultLinks(this.index.notes);
     if (!this.index.ready) throw new AccessChanged();
+    // An assignment's project selects a memory heading, never additional note access.
+    if (scope.memoryProject && scope.memory && !scope.selected && scope.channel === 'main') {
+      const project = accessibleProject(this.index, scope.memoryProject);
+      if (!project || !scope.folders.some(folder => project.path === folder || project.path.startsWith(folder + '/'))) throw new AccessChanged();
+      this.memoryProject = project;
+      this.watchProject(project);
+    }
     if (scope.anchor && !scope.selected) {
       this.anchor = accessibleProject(this.index, scope.anchor);
       if (!this.anchor) throw new AccessChanged();

@@ -130,9 +130,6 @@ export interface OrganizeFocus {
 export type OrganizeOutcome = ({ state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null }) & { deferred?: number };
 
 /** How long after the last keystroke in a note the user still counts as typing. */
-// Only the isolated host harness overrides this define. All shipped and
-// normal owner bundles omit the automatic driver.
-declare const __TANGROW_SYNTHETIC_VAULT__: string | null;
 const EDITING_QUIET_MS = 5_000;
 /** Local agents ship in every build; like API keys, they run only through access-checked features (docs/AI-ENGINE.md 16.6). */
 const LOCAL_AGENT_KIT = { ...localAgentKit, renderAgentDetail, workBuddyRoute };
@@ -509,15 +506,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           await new Promise(resolve => window.setTimeout(resolve, 50));
         }
       };
-      const isolated = typeof __TANGROW_SYNTHETIC_VAULT__ === 'string' && !!__TANGROW_SYNTHETIC_VAULT__
-        && (this.app.vault.adapter as { getBasePath?(): string }).getBasePath?.() === __TANGROW_SYNTHETIC_VAULT__;
       const localPile = (id: string) => {
         const entry = this.engine.changeSet(id);
         return entry?.source === 'bot' && this.engine.ownDevice(entry)
           && ['para-file', 'distill-cards'].includes(entry.record.taskId) ? entry : undefined;
       };
       botHost = {
-        pile: isolated && Platform.isDesktopApp && globalThis.navigator?.locks ? {
+        ownerTrial: true,
+        pile: Platform.isDesktopApp && globalThis.navigator?.locks ? {
           prepare: prepareBackgroundProposal,
           busy: () => this.chatInFlight || this.engine.generating || this.engine.backgroundBusy,
           waiting: () => this.engine.proposals().flatMap(entry => entry.proposal.source === 'bot' && !this.engine.expired(entry)
@@ -557,6 +553,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         handoffPreview: async (row, kind) => { await this.bot?.tab?.delegateTask(row, kind); },
         splitPreview: async row => { await this.bot?.tab?.delegateTask(row); },
         assignment: {
+          retained: id => this.engine.hasAssignment(id),
           destination: tag => ({ overview: this.settings.taskOverviewPath, inbox: this.settings.inboxFolder, tag }),
           overview: async path => {
             if (path !== this.settings.taskOverviewPath) throw new Error('Task overview changed');
@@ -580,7 +577,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           const labels = this.taskLabels.get(path);
           return labels && this.currentTaskRead(labels, file) ? labels.lines.get(line) : undefined;
         },
-        automatic: isolated && Platform.isDesktopApp ? {
+        automatic: Platform.isDesktopApp ? {
           now: () => new Date(),
           desktop: () => this.alive && Platform.isDesktopApp && botIndexReady(),
           quiet: () => !!this.immersiveCapture || !!this.noteImmersion || !!this.focus && this.focus.endsAt !== null

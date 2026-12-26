@@ -254,7 +254,7 @@ export class Splits {
         await this.save(undefined, pending, valid);
         try {
           await access?.verify();
-          await port.apply({ kind: 'split', patch, snapshot, lines }, destination, valid);
+          await port.apply({ kind: 'split', overview, receipt: group.id, patch, snapshot, lines }, destination, valid);
           await this.save(pending, group, valid);
           this.host.ui?.refresh?.();
         } catch (err) {
@@ -266,6 +266,10 @@ export class Splits {
       }) };
     } finally { this.busy = undefined; }
   }
+  canUndo(group: Group) {
+    return !group.phase && Date.now() >= group.at && Date.now() - group.at < 7 * 86400000
+      && (this.host.assignment?.retained?.(group.id) ?? true);
+  }
   undo(group: Group) { return this.exclusive(() => this.undoLocked(group)); }
   private async undoLocked(group: Group) {
     const { host, service } = this;
@@ -274,7 +278,7 @@ export class Splits {
     const destination = port.destination(group.tag);
     const valid = () => !!this.grants() && epoch === this.epoch && same(port.destination(service.tag), destination)
       && Date.now() >= group.at && Date.now() - group.at < 7 * 86400000;
-    if (!valid() || group.phase || group.children[0]?.path !== destination.overview || this.group(group.parent)?.id !== group.id) return fail();
+    if (!valid() || !this.canUndo(group) || group.children[0]?.path !== destination.overview || this.group(group.parent)?.id !== group.id) return fail();
     const current = await port.overview(destination.overview) ?? fail();
     const before = current.slice(0, group.length);
     if (revisionOfParts(null, before, before) !== group.before) return fail();
@@ -283,7 +287,7 @@ export class Splits {
     const undoing = { ...group, phase: 'undoing' as const };
     await this.save(group, undoing, valid);
     try {
-      await port.apply({ kind: 'undo-split', patch, snapshot: group.missing ? null : before,
+      await port.apply({ kind: 'undo-split', overview: destination.overview, receipt: group.id, patch, snapshot: group.missing ? null : before,
         lines: group.children.map(c => c.original) }, destination, valid);
       await this.save(undoing, undefined, valid);
       host.ui?.refresh?.();

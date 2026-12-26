@@ -16,10 +16,10 @@ export interface Collect {
   path: string; body: string; sources: string[];
   link: boolean; remove: boolean; done: boolean;
 }
-export type AssignmentAction =
-  | { kind: 'split' | 'undo-split'; patch: AssignmentPatch; snapshot: string | null; lines: string[] }
+export type AssignmentAction = { receipt?: string } & (
+  | { kind: 'split' | 'undo-split'; overview: string; patch: AssignmentPatch; snapshot: string | null; lines: string[] }
   | { kind: 'start' | 'undo' | 'verify' | 'check-undo'; patch: AssignmentPatch; snapshot?: string | null }
-  | { kind: 'collect' | 'check-collection'; patch: AssignmentPatch; output: Collect };
+  | { kind: 'collect' | 'check-collection' | 'unfile' | 'check-unfile'; patch: AssignmentPatch; output: Collect });
 export interface Destination { overview: string; inbox: string; tag: string }
 
 function safe(path: string) {
@@ -60,13 +60,14 @@ function visibleTask(host: EngineHost, text: string, line: number, done = false)
 
 // Only a short-lived controller approval can reach this path. Never replay a
 // write on restart. File creation precedes linking so a race cannot leave a dangling link.
-export async function applyAssignment(host: EngineHost, action: AssignmentAction, dest: Destination, valid: () => boolean, settle?: () => Promise<void>) {
+export async function applyAssignment(host: EngineHost, action: AssignmentAction, dest: Destination, valid: () => boolean, settle?: () => Promise<void>,
+  authorize?: (action: AssignmentAction, created?: boolean) => Promise<boolean>) {
   if (action.kind === 'split' || action.kind === 'undo-split') {
     const { patch, lines, snapshot } = action;
     // The clicked parent is a precondition, never a destination for child rows.
     await applyAssignment(host, { kind: 'verify', patch }, dest, valid);
     const path = dest.overview;
-    if (!safe(path) || !lines.length || lines.length > 5 || lines.some(line =>
+    if (action.overview !== path || !safe(path) || !lines.length || lines.length > 5 || lines.some(line =>
       !line.startsWith('- [ ] ') || /[\x00-\x1f<>#]|%%|!\[/u.test(line))) throw new WriteConflict();
     const ending = snapshot?.includes('\r\n') ? '\r\n' : '\n';
     const head = (snapshot ?? '') + (snapshot && !snapshot.endsWith('\n') ? ending : '');
@@ -76,6 +77,7 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     const allowed = () => valid() && !!host.allowTaskEdit?.(path, current ?? '');
     if (!allowed() || current !== (action.kind === 'split' ? snapshot : text)
       || lines.some((_, i) => !visibleTask(host, text, offset + i))) throw new WriteConflict();
+    await authorize?.(action);
     if (current === null) await host.create(path, text, allowed);
     else if (!await host.replace(path, current, action.kind === 'split' ? text : snapshot ?? '', allowed)) throw new WriteConflict();
     return;
@@ -94,6 +96,7 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     if (action.kind !== 'start' || current !== action.snapshot) throw new WriteConflict();
     const next = (current ?? '') + append.separator + after + append.ending;
     if (!visibleTask(host, next, line) || (current?.length ?? -1) !== append.length || next.split(/\r?\n/u)[line] !== after) throw new WriteConflict();
+    await authorize?.(action);
     if (current === null) await host.create(path, next, allowed);
     else if (!await host.replace(path, current, next, allowed)) throw new WriteConflict();
     return;
@@ -105,10 +108,16 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
       : !visibleTask(host, current, line) || row?.replace(/\r$/u, '') !== original)) throw new WriteConflict();
     return;
   }
-  const expected = action.kind === 'check-collection' ? collected(patch, action.output) : kind === 'start' ? original : after;
-  if (current == null || !visibleTask(host, current, line, action.kind === 'check-collection' && action.output.done)
-    || !rows || row === undefined || row.replace(/\r$/u, '') !== expected) throw new WriteConflict();
+  const restoring = action.kind === 'unfile';
+  const expected = action.kind === 'check-collection' || action.kind === 'unfile' ? collected(patch, action.output) : kind === 'start' ? original : after;
+  const actual = row?.replace(/\r$/u, '');
+  const restored = restoring && actual === after && expected !== after;
+  const done = !restored && (action.kind === 'check-collection' || action.kind === 'unfile') && action.output.done;
+  if (current == null || !visibleTask(host, current, line, done)
+    || !rows || row === undefined || (!restored && actual !== expected)
+    || (kind !== 'start' && rows.filter(r => r.replace(/\r$/u, '') === actual).length !== 1)) throw new WriteConflict();
   if (kind === 'verify') return;
+  if (kind === 'undo' || (kind === 'start' && original !== after)) await authorize?.(action);
   if (kind === 'undo' && append) {
     const suffix = append.separator + after + append.ending;
     if (!current.endsWith(suffix) || current.length !== Math.max(append.length, 0) + suffix.length
@@ -116,10 +125,10 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     return;
   }
   let replacement = kind === 'undo' ? original : after;
-  if (action.kind === 'collect' || action.kind === 'check-collection') {
+  if ('output' in action) {
     const out = action.output;
     const folder = out.path.slice(0, out.path.lastIndexOf('/'));
-    if (!safe(out.path) || !out.path.includes('/') || (action.kind === 'collect' && folder !== dest.inbox)
+    if (path === out.path || !safe(out.path) || !out.path.includes('/') || (action.kind === 'collect' && folder !== dest.inbox)
       || !/^Bot-[a-f0-9-]{36}\.md$/u.test(out.path.slice(folder.length + 1))
       || !out.body.trim() || out.sources.some(source => !safe(source))) throw new WriteConflict();
     replacement = collected(patch, out);
@@ -127,14 +136,36 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     const body = out.body.split(/\r\n?|\n/u).map(part => '    ' + part).join('\n');
     const content = host.serialize({ tangrow_sources: out.sources.map(s => '[[' + s.slice(0, -3) + ']]') }, '\n' + body + '\n');
     const canCreate = () => allowed() && !!host.allowTaskEdit?.(out.path, content);
+    if (!canCreate()) throw new WriteConflict();
     const existing = await host.read(out.path);
     if (!canCreate()) throw new WriteConflict();
     if (action.kind === 'check-collection') {
       if (existing !== content) throw new WriteConflict();
       return;
     }
+    if (action.kind === 'check-unfile') {
+      if (existing !== null) throw new WriteConflict();
+      return;
+    }
+    if (action.kind === 'unfile') {
+      if (existing !== content) throw new WriteConflict();
+      const resuming = await authorize?.(action);
+      if (restored && !resuming) throw new WriteConflict();
+      rows[line] = after + (row.endsWith('\r') ? '\r' : '');
+      const next = rows.join('\n');
+      // Never leave a link dangling. A changed result or a late conflict
+      // keeps the note and lets the user retry after checking both files.
+      if (next !== current && !await host.replace(path, current, next, canCreate)) throw new WriteConflict();
+      const safeToTrash = () => valid() && !!host.allowTaskEdit?.(path, next) && !!host.allowTaskEdit?.(out.path, content);
+      if (host.saveTask && !await host.saveTask(path, next, safeToTrash)) throw new WriteConflict();
+      if (await host.read(path) !== next || !safeToTrash() || !await host.trash(out.path, content, safeToTrash)) throw new WriteConflict();
+      return;
+    }
+    if (existing !== null && existing !== content) throw new WriteConflict();
+    // Reserve only a path observed absent. Existing files require the same
+    // approval fingerprint, including the complete output and task mutation.
+    await authorize?.(action, existing === null);
     if (existing === null) await host.create(out.path, content, canCreate);
-    else if (existing !== content) throw new WriteConflict();
     await settle?.();
     if (await host.read(out.path) !== content || !canCreate()) throw new WriteConflict();
   }

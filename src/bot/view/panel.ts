@@ -9,7 +9,8 @@ import type { Row } from '../../engine/assignment';
 import { evidence } from './evidence';
 import { results } from './brief';
 import { consent } from './consent';
-import { button, check, note, type Action } from './controls';
+import { trialSettings } from './trial';
+import { button, note, type Action } from './controls';
 import { translator } from './labels';
 
 type Page = 'memory' | 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove';
@@ -117,6 +118,7 @@ export class BotPanel {
     this.root.removeClass('tangrow-bot-view');
   }
 
+  openSettings() { this.show(this.bot.established ? 'settings' : 'preview'); }
   openResults() { if (this.bot.established) this.show('results'); }
 
   private readonly updateFollow = () => {
@@ -289,21 +291,14 @@ export class BotPanel {
           });
         break;
       case 'settings':
-        button(body, t('Memory'), () => this.show('memory'));
         body.createEl('h3', { text: t('Bot settings') });
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
-        this.schedule(body);
-        if (this.bot.delegate?.enabled) {
-          const tag = body.createEl('input', { attr: { 'aria-label': t('Assignment tag') } });
-          tag.value = this.bot.delegate.tag;
-          button(body, t('Assignment tag'), () => {
-            try { this.bot.delegate.rename(tag.value); tag.value = this.bot.delegate.tag; }
-            catch { note(body, t('Choose a valid tag different from Later.')); }
-          });
-          note(body, t('Renaming only affects future assignments. Existing task lines stay unchanged.'));
-        }
-        button(body, t('Manage read access'), () => this.show('consent'));
+        this.settingsKey = JSON.stringify(this.bot.briefs.settings);
+        trialSettings(body, this.bot, t, {
+          consent: () => this.show('consent'), memory: () => this.show('memory'),
+          reload: () => this.show('settings'), failure: () => this.error(this.root)
+        });
         button(body, t('Connection settings'), () => this.host.openSettings());
         button(body, t('Remove Bot'), () => this.show('remove')).addClass('is-danger');
         break;
@@ -327,7 +322,7 @@ export class BotPanel {
             if (!this.bot.briefs.active || this.bot.briefs.settings.questions === false) return;
             const task = this.bot.briefs.page(true)?.visible.find(item => item.completed);
             if (task) evidence(parent, this.bot.briefs, task, t, true);
-          });
+          }, this.bot.briefs);
         break;
       case 'results': {
         const slot = body.createDiv();
@@ -355,36 +350,6 @@ export class BotPanel {
     if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results'].includes(page)) this.tabs();
     this.updateBrief();
     if (moveFocus) body.focus({ preventScroll: true });
-  }
-
-  private schedule(body: HTMLElement) {
-    const { briefs } = this.bot;
-    const state = briefs.settings;
-    this.settingsKey = JSON.stringify(state);
-    const t = this.t;
-    const change = (patch: Parameters<typeof briefs.configure>[0]) => {
-      try { briefs.configure(patch); }
-      catch { this.show('settings'); this.error(this.root); }
-    };
-    check(body, t('Proactive help'), state.active, active => change({ active }));
-    if (this.bot.followUps.choice) {
-      check(body, t('Proactive questions · up to 5 a day'), state.questions !== false,
-        questions => change({ questions })).disabled = !state.active;
-    }
-    const card = body.createDiv({ cls: 'tangrow-bot-card' });
-    check(card, t('Daily brief'), state.brief, brief => change({ brief })).disabled = !state.active;
-    const label = card.createEl('label', { cls: 'tangrow-bot-field' });
-    label.createSpan({ text: t('Prepare at') });
-    const time = label.createEl('input', { attr: { type: 'time', required: '' } });
-    time.value = state.time;
-    time.disabled = !state.active || !state.brief;
-    time.addEventListener('change', () => {
-      if (time.value && time.validity.valid) change({ time: time.value });
-      else time.value = state.time;
-    });
-    if (!state.active) note(card, t('Paused'));
-    else if (!briefs.consentChoice || !state.brief) note(card, t(this.bot.piles?.choice
-      ? 'Organizing stays on when daily briefs are off.' : 'Manual briefs are still available.'));
   }
 
   private preview(body: HTMLElement) {

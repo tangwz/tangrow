@@ -24,6 +24,7 @@ export interface Authorization extends Grants {
   pileConsent?: string;
   pileFolders?: string[];
   followUps?: true;
+  trialConsent?: string;
   memoryGrant?: string;
   journalGrant?: string;
   scopeChange?: string;
@@ -49,6 +50,11 @@ export function load(host: BotHost): Authorization | 'removing' | null {
       || (value.journal !== undefined && typeof value.journal !== 'boolean')
       || [value.memoryGrant, value.journalGrant].some(id => id !== undefined && (typeof id !== 'string' || !/^[a-z0-9-]{36}$/iu.test(id)))
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
+    // A synthetic build or an older installation never starts an owner trial.
+    if (host.ownerTrial && (!value.briefConsent || value.trialConsent !== value.briefConsent)) {
+      const { automaticBrief: _ignored, trialConsent: _old, proactive: _p, autoTag: _t, automaticPile: _a, followUps: _f, ...manual } = value;
+      return manual as Authorization;
+    }
     return value as Authorization;
   } catch { return null; }
 }
@@ -66,17 +72,18 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
     && original?.length && original.every(folder => choice.folders.includes(folder));
   const data: Authorization = {
     briefConsent,
+    ...(host.ownerTrial && (reviewed || prior?.trialConsent) ? { trialConsent: briefConsent } : {}),
     ...(host.automatic && host.pile && host.assignment ? {
-      ...(choice.folders.length && (reviewed ? work.proactive === true : prior?.proactive === true) ? { proactive: true as const } : {}),
-      ...((reviewed ? work.autoTag === true : prior?.autoTag === true) ? { autoTag: true as const } : {})
+      ...(choice.folders.length && (reviewed ? work.proactive === true : !host.ownerTrial && prior?.proactive === true) ? { proactive: true as const } : {}),
+      ...((reviewed ? work.autoTag === true : !host.ownerTrial && prior?.autoTag === true) ? { autoTag: true as const } : {})
     } : {}),
     ...(host.pile && host.automatic && choice.folders.length && reviewed && pile
       ? { automaticPile: true as const, pileFrom: previousDayKey(host.today()) }
       : retain ? { automaticPile: true as const, pileFrom: prior.pileFrom, pileFolders: original,
         pileConsent: prior.pileConsent ?? prior.briefConsent } : {}),
-    ...(host.automatic && (reviewed ? followUps : previous && previous !== 'removing' && previous.followUps === true)
+    ...(host.automatic && (reviewed ? followUps : !host.ownerTrial && previous && previous !== 'removing' && previous.followUps === true)
       ? { followUps: true as const } : {}),
-    ...(host.automatic && (reviewed ? automatic : previous && previous !== 'removing' && previous.automaticBrief === true)
+    ...(host.automatic && (reviewed ? automatic : !host.ownerTrial && previous && previous !== 'removing' && previous.automaticBrief === true)
       ? { automaticBrief: true as const } : {}),
     ...(host.memory && choice.memory ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),
     ...(host.memory && choice.journal === true ? { journal: true, journalGrant: prior?.journalGrant ?? crypto.randomUUID() } : {}),

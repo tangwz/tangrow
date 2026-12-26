@@ -101,6 +101,7 @@ export interface PilePort {
 }
 
 export interface BotHost {
+  ownerTrial?: true;
   splitPreview?(row: import('../engine/assignment').Row): Promise<void>;
   pile?: PilePort;
   handoffPreview?(row: import('../engine/assignment').Row, kind: 'relay' | 'proactive'): Promise<void>;

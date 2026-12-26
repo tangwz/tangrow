@@ -217,6 +217,7 @@ export interface EngineHost {
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;
   /** Same current content, including whether an edit will use the editor and need a read-back revision. */
+  saveTask?(path: string, expected: string, valid: () => boolean): Promise<boolean>;
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
   create(path: string, content: string, guard?: () => boolean): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
@@ -231,7 +232,7 @@ export interface EngineHost {
    * Move to the vault trash (`.trash`), never a permanent delete, only if the file's content still equals
    * `expected` at that moment. Returns false (and leaves the file) when it changed.
    */
-  trash(path: string, expected: string): Promise<boolean>;
+  trash(path: string, expected: string, valid?: () => boolean): Promise<boolean>;
   split(content: string): { fields: Record<string, unknown> | null; body: string };
   serialize(fields: Record<string, unknown>, body: string): string;
   saveRecord(record: ChangeSetRecord): Promise<void>;
