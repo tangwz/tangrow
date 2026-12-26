@@ -317,3 +317,77 @@ test('removal retries pending Bot cleanup without deleting unrelated proposals o
   assert.equal(runtime.changeSets().length, 0);
   assert.ok(runtime.proposal('ordinary'));
 });
+
+async function projectFixture() {
+  const { host, state, runtime } = fixture();
+  const before = state.text = '{"tangrow_status":"open","extra":1}\nProject';
+  host.split = text => ({ fields: JSON.parse(text.split('\n')[0]!), body: text.slice(text.indexOf('\n') + 1) });
+  host.allowProjectCompletion = (file, consent, fields) => state.allow && consent === 'session' && file === path
+    && (fields === undefined || fields?.tangrow_status === 'open');
+  host.processFrontMatter = async (_, update, unchanged) => {
+    if (state.race) state.text += 'Concurrent';
+    if (unchanged && !unchanged(state.text)) return false;
+    const { fields, body } = host.split(state.text);
+    update(fields!);
+    state.text = JSON.stringify(fields) + '\n' + body;
+    return true;
+  };
+  const { proposal } = await runtime.submitProjectCompletion(path, 'session');
+  const change = proposal.changes[0]!;
+  const apply = () => runtime.apply(proposal.id, new Set([change.id]));
+  return { host, state, before, runtime, change, apply };
+}
+
+test('project completion requires approval of a single fixed property, survives restart and undoes', async () => {
+  const { state, before, runtime, change, apply } = await projectFixture();
+  assert.equal(defaultSelected(change, new Set()), false);
+  assert.equal(state.text, before);
+  await assert.rejects(runtime.submitProjectCompletion(path, 'session'));
+  await assert.rejects(runtime.submitProjectCompletion(path, 'other'));
+  for (const patch of [{ key: 'status' }, { value: 'open' }, { merge: true }]) assert.equal(readChange({ ...change, ...patch }), null);
+  runtime.load(runtime.toJSON());
+  const result = await apply();
+  assert.equal(state.text, before.replace('open', 'done'));
+  runtime.load(runtime.toJSON());
+  await runtime.undo(result.changeSetId);
+  assert.equal(state.text, before);
+});
+
+test('project completion checks privileges before approval and again at atomic write', async () => {
+  const { state, before, host, apply } = await projectFixture();
+  state.allow = false;
+  await assert.rejects(apply());
+  state.allow = true;
+  const save = host.saveRecord;
+  host.saveRecord = async record => {
+    await save(record);
+    if (Object.values(record.items).some(i => i.status === 'writing')) state.allow = false;
+  };
+  assert.equal((await apply()).summary.paused[0]?.reason, 'conflict');
+  assert.equal(state.text, before);
+});
+
+test('same status on a replacement note never authorizes undo, even during atomic update', async () => {
+  for (const race of [false, true]) {
+    const { state, before, runtime, apply, change } = await projectFixture();
+    const result = await apply();
+    if (race) state.race = true;
+    else state.text += 'Concurrent';
+    assert.deepEqual((await runtime.undo(result.changeSetId)).skipped, [change.id]);
+    assert.equal(state.text, before.replace('open', 'done') + 'Concurrent');
+  }
+});
+
+test('host failure counts as applied only on exact project revision', async () => {
+  for (const replace of [false, true]) {
+    const { host, apply, state } = await projectFixture();
+    const write = host.processFrontMatter;
+    host.processFrontMatter = async (...args) => {
+      await write(...args);
+      if (replace) state.text += 'Other';
+      throw new Error('lost response');
+    };
+    const result = await apply();
+    assert.equal(result.summary.done.length, replace ? 0 : 1);
+  }
+});

@@ -52,6 +52,7 @@ export interface AddTaskChange extends ChangeBase { kind: 'add-task'; text: stri
 export interface UpdateManagedBlockChange extends ChangeBase { kind: 'update-managed-block'; content: string }
 export interface SetPropertyChange extends ChangeBase {
   kind: 'set-property';
+  projectConsent?: string;
   key: PropertyKey;
   value: unknown;
   /** Merge into a list instead of replacing; existing items and order are kept. */
@@ -201,6 +202,7 @@ export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
 export interface EngineHost {
+  allowProjectCompletion?(path: string, consent: string, fields?: Record<string, unknown> | null): boolean;
   allowBriefPlan?(consent: string, edit: EditTaskChange['edit']): boolean;
   allowTaskEdit?(path: string, content: string): boolean;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */

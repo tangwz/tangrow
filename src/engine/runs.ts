@@ -150,9 +150,14 @@ export function readProposal(value: unknown): Proposal | null {
   if (!Array.isArray(value.changes) || !isRecord(value.revisions) || !Array.isArray(value.dropped)) return null;
   const changes = value.changes.map(readChange);
   if (changes.some(change => !change)) return null;
+  ownerBot: {
+    const project = changes.some(c => c?.kind === 'set-property' && c.projectConsent);
+    if (project !== (value.taskId === 'complete-project') || (project && changes.length !== 1)) return null;
+  }
   if (changes.some(change => change?.kind === 'edit-task') &&
     (value.source !== 'bot' || value.taskId !== 'edit-task' || changes.some(change => change?.kind !== 'edit-task')
       || new Set(changes.map(change => change!.id)).size !== changes.length)) return null;
+  ownerBot: if (value.taskId === 'complete-project' && value.source !== 'bot') return null;
   const revisions: Record<string, string | null> = {};
   for (const [path, revision] of Object.entries(value.revisions)) {
     if (revision !== null && typeof revision !== 'string') return null;
@@ -236,6 +241,7 @@ export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUp
 function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
   const record = readChangeSetRecord(value.record);
+  ownerBot: if (record?.taskId === 'complete-project' && value.source !== 'bot') return null;
   if (value.source !== 'bot' && record?.changes.some(c => c.kind === 'edit-task')) return null;
   const edited = readEdited(value.edited, record?.changes.map((change) => change.id) ?? []);
   return record ? { device: value.device, proposalId: value.proposalId, record,
