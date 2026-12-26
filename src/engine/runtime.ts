@@ -6,6 +6,7 @@ import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChange
 import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type EnginePrompt, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
 import { leavesBlockOpen } from './markdown-edit';
 import { scopeReport, type RunReport } from './run-report';
+import { applyAssignment, type AssignmentAction, type Destination } from './assignment';
 import { revisionOf } from './revision';
 import {
   compactRecord, emptyRuns, proposalActionable, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
@@ -499,6 +500,14 @@ export class EngineRuntime {
         catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
         return clone(stored);
       });
+    }
+    return Promise.reject(new Error(ACCESS_REQUIRED));
+  }
+
+  assignment(action: AssignmentAction, dest: Destination, allowed: () => boolean, settle?: () => Promise<void>): Promise<void> {
+    ownerBot: {
+      const request = clone(action);
+      return this.gated(() => applyAssignment(this.deps.host, request, dest, () => this.deps.canUse() && allowed(), settle));
     }
     return Promise.reject(new Error(ACCESS_REQUIRED));
   }

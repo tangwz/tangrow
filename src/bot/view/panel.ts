@@ -4,6 +4,8 @@ import type { ChatSource } from '../../engine/chat';
 import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
 import { QuestionView, type Conversation } from './question';
+import { assignments } from './assignments';
+import type { Row } from '../../engine/assignment';
 import { results } from './brief';
 import { consent } from './consent';
 import { button, check, note, type Action } from './controls';
@@ -37,6 +39,8 @@ export class BotPanel {
   private summary?: HTMLElement;
   private badge?: HTMLElement;
   private settingsKey = '';
+  private decisions?: HTMLElement;
+  delegateTask(row: Row, kind?: 'relay' | 'proactive') { this.show('assigned', false, '', undefined, row, kind); }
   private results?: ReturnType<typeof results>;
   private question?: QuestionView;
   private conversation?: Conversation;
@@ -64,6 +68,7 @@ export class BotPanel {
     this.root.addClass('tangrow-bot-view');
     this.unwatchStatusBar = watchStatusBar(this.root, this.host.observeStatusBar);
     this.root.addEventListener('keydown', this.onKey);
+    this.bot.delegate?.addEventListener('change', this.updateBrief);
     this.bot.briefs.addEventListener('change', this.updateBrief);
     this.removal.addEventListener('change', this.refreshIntro);
     this.show(this.page);
@@ -90,6 +95,7 @@ export class BotPanel {
     this.unsubscribe?.();
     this.unwatchStatusBar?.();
     this.root.removeEventListener('keydown', this.onKey);
+    this.bot.delegate?.removeEventListener('change', this.updateBrief);
     this.bot.briefs.removeEventListener('change', this.updateBrief);
     this.removal.removeEventListener('change', this.refreshIntro);
     this.bot.cancel();
@@ -107,6 +113,7 @@ export class BotPanel {
       this.show('settings');
       return;
     }
+    if (this.decisions) this.decisions.textContent = this.bot.delegate?.count ? String(this.bot.delegate.count) : '';
     const page = this.summary && briefs.page(false);
     if (this.summary) {
       const title = page ? this.t('Today’s brief · {count} important', { count: page.urgent }) : '';
@@ -213,11 +220,12 @@ export class BotPanel {
       this.host.setIcon(symbol, icon);
       item.createSpan({ text: this.t(label) });
       item.setAttribute('aria-pressed', String(active));
+      if (page === 'assigned') this.decisions = item.createSpan();
       if (page === 'results') this.badge = item.createSpan();
     }
   }
 
-  private show(page: Page, prepare = false, seed = '', draft?: string) {
+  private show(page: Page, prepare = false, seed = '', draft?: string, row?: Row, kind?: 'relay' | 'proactive') {
     if (!this.mounted) return;
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
     this.bot.cancel();
@@ -258,6 +266,15 @@ export class BotPanel {
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
         this.schedule(body);
+        if (this.bot.delegate?.enabled) {
+          const tag = body.createEl('input', { attr: { 'aria-label': t('Assignment tag') } });
+          tag.value = this.bot.delegate.tag;
+          button(body, t('Assignment tag'), () => {
+            try { this.bot.delegate.rename(tag.value); tag.value = this.bot.delegate.tag; }
+            catch { note(body, t('Choose a valid tag different from Later.')); }
+          });
+          note(body, t('Renaming only affects future assignments. Existing task lines stay unchanged.'));
+        }
         button(body, t('Manage read access'), () => this.show('consent'));
         button(body, t('Connection settings'), () => this.host.openSettings());
         button(body, t('Remove Bot'), () => this.show('remove')).addClass('is-danger');
@@ -275,14 +292,16 @@ export class BotPanel {
         this.connected = this.bot.authorized();
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
-          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft));
+          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft),
+          this.bot.delegate?.enabled ? goal => this.show('assigned', false, goal) : undefined);
         break;
       case 'results':
-        this.results = results(body, this.bot, t, () => this.show('consent'), prepare);
+        this.results = results(this.bot.delegate?.enabled ? body.createDiv() : body, this.bot, t, () => this.show('consent'), prepare);
+        if (this.bot.delegate?.enabled) assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true);
         break;
       case 'assigned':
-        body.createEl('h3', { text: t('Assignments') });
-        note(body, t('No assignments yet.'));
+        if (this.bot.delegate?.enabled) assignments(body, this.bot, this.host, t, seed, row, false, kind);
+        else note(body, t('No assignments yet.'));
         break;
     }
     if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results'].includes(page)) this.tabs();

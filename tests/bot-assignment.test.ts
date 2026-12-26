@@ -1,0 +1,146 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { IDBFactory } from 'fake-indexeddb';
+import { createBot } from '../src/bot/entry';
+import type { BotHost } from '../src/bot/host';
+import { applyAssignment } from '../src/engine/assignment';
+import type { EngineHost } from '../src/engine/types';
+
+const task = 'Work/A.md';
+const original = '- [ ] Prepare [[Topic]] 📅 2026-12-26  ';
+const overview = 'Work/Tasks.md';
+const grants = { connection: 'test', folders: [], memory: false, log: false };
+async function fixture() {
+  const files = new Map([[task, original], [overview, '# Tasks\r\nTail'], ['Extra/B.md', 'ExtraSecret']]);
+  const local = new Map<string, unknown>();
+  const db = new IDBFactory();
+  const state = { deny: false, stop: false, fail: false, calls: 0 };
+  const engine: EngineHost = {
+    processFrontMatter: async () => assert.fail(), trash: async () => assert.fail(), split: body => ({ body, fields: null }),
+    saveRecord: async () => assert.fail(),
+    read: async path => files.get(path) ?? null,
+    allowTaskEdit: () => !state.deny,
+    create: async (path, content, valid) => {
+      assert.ok(valid?.() && !files.has(path));
+      files.set(path, content);
+    },
+    replace: async (path, current, next, valid) => {
+      if (state.fail || current !== files.get(path) || !valid?.()) return false;
+      files.set(path, next);
+      return true;
+    },
+    serialize: (fields, body) => JSON.stringify(fields) + body
+  };
+  const host: BotHost = {
+    today: () => '2026-12-26', databases: () => db, vaultId: () => 'synthetic',
+    loadLocal: k => structuredClone(local.get(k)), saveLocal: (k, v) => local.set(k, structuredClone(v)),
+    connections: () => [{ id: 'test', recipient: 'mock', model: 'fake', label: 'test', isDefault: true }],
+    assignment: {
+      destination: tag => ({ overview, inbox: 'Inbox', tag }),
+      overview: engine.read, apply: (act, dest, valid) => applyAssignment(engine, act, dest, valid)
+    },
+    index: () => ({ ready: true, projects: [], laterTag: 'later', notes: [...files.keys()].map(path => ({ path, modified: 0 })),
+      tasks: [{ path: task, line: 0, done: false, text: 'Prepare' }], exclusions: state.deny ? { aiExcludedFolders: ['Work'] } : {},
+      original: () => files.get(task) }),
+    note: () => ({ exclusions: {} }), read: async path => ({ fields: null, body: files.get(path)! }),
+    request: async (_, _req, dispatch) => {
+      if (state.stop) files.set(task, 'changed');
+      await dispatch();
+      state.calls++;
+      return { usage: { input: 1, output: 2 }, json: { action: 'finish', complete: true, blocks: [{ text: 'Draft', evidence: [] }], missing: '' } };
+    }
+  };
+  const bot = createBot(host)!;
+  assert.ok(await bot.confirm(await bot.review(), grants));
+  const delegate = bot.delegate;
+  const row = delegate.candidates('Prepare')[0]!;
+  return { files, state, bot, host, delegate, row };
+}
+test('choose and research do not write, persist a draft or extend access, even with another task selected', async () => {
+  const { files, delegate, row, bot, state } = await fixture();
+  for (const target of [row, undefined]) {
+    const before = [...files];
+    const card = await delegate.preview('outline', target);
+    assert.deepEqual([...files], before);
+    assert.equal((await card.decide('lookup', ['Extra'])).answer?.state, 'done');
+    assert.deepEqual([...files], before);
+    assert.deepEqual(bot.grants?.folders, []);
+    assert.equal(delegate.list.length, 0);
+    await assert.rejects(card.decide('always', ['Extra']));
+  }
+  assert.equal(state.calls, 2);
+});
+test('existing and appended assignments each require fresh grants and undo exactly across reload', async () => {
+  for (const append of [true, false]) {
+    const { files, delegate, row, bot, host } = await fixture();
+    const before = [...files];
+    const card = await delegate.preview('outline', append ? undefined : row);
+    const { draft } = await card.decide('once', ['Extra']);
+    assert.equal(draft?.state, 'returned');
+    assert.equal(delegate.count, 0);
+    assert.equal(files.get(append ? overview : task), append ? '# Tasks\r\nTail\r\n- [ ] outline #bot\r\n' : original.replace(' 📅', ' #bot 📅'));
+    const next = await delegate.preview('next');
+    await assert.rejects(next.decide('once', []));
+    assert.deepEqual(bot.grants?.folders, []);
+    bot.stop();
+    const restarted = createBot(host)!.delegate;
+    await restarted.restore();
+    await restarted.undo(restarted.list[0]!);
+    assert.deepEqual([...files], before);
+  }
+});
+test('a revised draft requires review, keeps the checkbox and links before fields, partial create is retryable', async () => {
+  const { files, delegate, row, state, bot } = await fixture();
+  const { draft } = await (await delegate.preview('outline', row)).decide('always', ['Work']);
+  assert.deepEqual(bot.grants?.folders, ['Work']);
+  const { draft: next } = await (await delegate.preview('revise', undefined, draft)).decide('once', []);
+  assert.equal(next!.id, draft!.id);
+  const plan = delegate.collection(next!);
+  assert.equal(plan.output.done, false);
+  state.fail = true;
+  await assert.rejects(plan.approve());
+  assert.ok(files.has(plan.output.path));
+  assert.ok(files.get(task)?.includes('#bot'));
+  state.fail = false;
+  await plan.approve();
+  assert.equal(files.get(task), original.replace(' 📅', ' [[' + plan.output.path.slice(0, -3) + ']] 📅'));
+  assert.equal(delegate.list[0]!.state, 'filed');
+  await assert.rejects(plan.approve());
+});
+test('expired review, edited row, renamed tag, changed exclusion and revoked authorization block writes', async () => {
+  for (const reason of ['expiry', 'edit', 'rename', 'deny', 'grants']) {
+    const { files, delegate, row, bot, state } = await fixture();
+    const card = await delegate.preview('outline', row);
+    if (reason === 'expiry') test.mock.method(Date, 'now', () => Number.MAX_SAFE_INTEGER);
+    if (reason === 'edit') files.set(task, 'manual');
+    if (reason === 'rename') delegate.rename('other');
+    if (reason === 'deny') state.deny = true;
+    if (reason === 'grants') await bot.confirm(await bot.review(), grants);
+    const before = [...files];
+    try { await assert.rejects(card.decide('always', ['Work'])); }
+    finally { test.mock.restoreAll(); }
+    assert.deepEqual([...files], before);
+    assert.equal(state.calls, 0);
+    assert.deepEqual(bot.grants?.folders, []);
+  }
+});
+test('a task changed at dispatch does not send and never counts a brief as a decision', async () => {
+  const { state, delegate, row } = await fixture();
+  state.stop = true;
+  const card = await delegate.preview('outline', row);
+  await assert.rejects(card.decide('once', ['Work']));
+  assert.equal(state.calls, 0);
+  assert.equal(delegate.count, 1);
+});
+
+test('proactive preparation is opt-in with no tag, relay requires the current tag, and both need access', async () => {
+  const { delegate, files, row, state } = await fixture();
+  await assert.rejects(delegate.preview('Relay', row, undefined, 'relay'));
+  const plan = await delegate.preview('Prepare', row, undefined, 'proactive');
+  assert.equal(plan.patch.after, original);
+  assert.equal(state.calls, 0);
+  await assert.rejects(plan.decide('once', []));
+  const { draft } = await plan.decide('once', ['Extra']);
+  assert.equal(files.get(task), original);
+  assert.equal(delegate.collection(draft!).output.remove, false);
+});

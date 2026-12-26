@@ -2627,3 +2627,20 @@ button.tangrow-tag-tree-label {
 }
 .tangrow-bot-view .tangrow-bot-picker button.is-current { background: var(--background-modifier-hover); }
 .tangrow-bot-view .tangrow-bot-feed .tangrow-bot-card:focus-visible { outline: 2px solid var(--interactive-accent); }
+
+.tangrow-bot-view .tangrow-bot-assignments pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--size-4-2);
+  background: var(--background-secondary);
+}
+.tangrow-bot-view .tangrow-bot-assignments button.tangrow-bot-action {
+  display: flex;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  text-align: start;
+  height: auto;
+  margin-block: var(--size-4-1);
+}
+.tangrow-bot-view .tangrow-bot-assignments input[type="text"] { width: 100%; }
