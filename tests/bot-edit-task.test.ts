@@ -1,0 +1,319 @@
+import { planToday } from '../src/bot/task-approval';
+import type { BotHost, TaskEditRequest } from '../src/bot/host';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { EngineRuntime } from '../src/engine/runtime';
+import { prepareExternalProposal } from '../src/engine/external-proposal';
+import { DEFAULT_SETTINGS } from '../src/types';
+import { readChange } from '../src/engine/validate';
+import { taskPatch } from '../src/engine/task-patch';
+import { taskDescription, type TaskEdit } from '../src/task-edit';
+import { defaultSelected } from '../src/engine/risk';
+import type { EngineHost } from '../src/engine/types';
+import { insertionPreview } from '../src/engine/review-model';
+import type { ValidationHost } from '../src/engine/validate';
+
+const path = 'Work/Tasks.md';
+const label = 'Demo 📅 2026-12-21 ^x  ';
+const original = '# Title\r\n> 1. [/]  ' + label + '\r\n- [ ] Other\n';
+const plan = { kind: 'date', marker: '⏳', date: '2026-12-23' } as const;
+const request = (edit: TaskEdit = plan) => ({ path, line: 1, status: '/', label, edit });
+function fixture() {
+  const state = { text: original, allow: true, fail: false, race: false };
+  let serial = 0;
+  const host: EngineHost & ValidationHost = {
+    allowTaskEdit: () => state.allow,
+    read: async file => file === path ? state.text : 'Result',
+    replace: async (_, before, next) => {
+      if (state.race) state.text += 'Concurrent';
+      if (before !== state.text) return false;
+      state.text = next;
+      return true;
+    },
+    split: body => ({ body, fields: null }), serialize: (_, body) => body,
+    saveRecord: async record => runtime.saveRecord(record),
+    create: async () => assert.fail(), processFrontMatter: async () => assert.fail(), trash: async () => assert.fail(),
+    resolveLink: link => link, exists: () => true
+  };
+  const runtime = new EngineRuntime({ host, persist: async () => { if (state.fail) throw new Error('disk'); },
+    canUse: () => true, now: () => Date.UTC(2026, 11, 26), device: () => 'test', notify() {}, locale: () => 'en', id: () => 'c' + ++serial });
+  return { host, state, runtime };
+}
+
+for (const [edit, after] of [
+  [plan, 'Demo ⏳ 2026-12-23 📅 2026-12-21'],
+  [{ ...plan, marker: '📅' }, 'Demo 📅 2026-12-23'],
+  [{ ...plan, marker: '📅', date: null }, 'Demo ^x'],
+  [{ kind: 'tag', tag: '以后', present: true }, 'Demo #以后 📅'],
+  [{ kind: 'status', done: true }, '[x]  Demo'],
+  [{ kind: 'link', path: 'Results/Done.md' }, 'Demo [[Results/Done]] 📅']
+] as const) test('approved task edit and restart undo: ' + after, async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request(edit)]);
+  const change = proposal.changes[0]!;
+  assert.equal(defaultSelected(change, new Set()), false);
+  assert.ok(change.kind === 'edit-task');
+  assert.equal(insertionPreview(change, '', 'en')?.removed?.[0], change.original);
+  if (edit === plan) assert.match(taskDescription(change, k => k), /Unchanged.*overdue/);
+  assert.equal(state.text, original);
+  runtime.load(runtime.toJSON());
+  const result = await runtime.apply(proposal.id, new Set([change.id]));
+  assert.deepEqual(result.summary.done, [change.id]);
+  assert.ok(state.text.includes(after));
+  assert.equal(runtime.toJSON().changeSets[0]?.source, 'bot');
+  runtime.load(runtime.toJSON());
+  state.text += 'Unrelated';
+  await runtime.undo(result.changeSetId);
+  assert.equal(state.text, original + 'Unrelated');
+});
+
+test('one stale task pauses independently in one note, changed replacement is never undone', async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }]);
+  state.text = original.replace('Demo', 'Changed');
+  const result = await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  assert.equal(result.summary.paused[0]?.reason, 'conflict');
+  assert.equal(result.summary.done.length, 1);
+  const changed = state.text = state.text.replace('Other', 'Latest');
+  assert.deepEqual((await runtime.undo(result.changeSetId)).skipped, result.summary.done);
+  assert.equal(state.text, changed);
+});
+
+test('cancel, failed persistence, atomic races and revoked access never write', async () => {
+  for (const mode of ['cancel', 'fail', 'race', 'revoke', 'fenced']) {
+    const { runtime, state } = fixture();
+    const { proposal } = await runtime.submitBot([request()]);
+    if (mode === 'cancel') await runtime.dismiss(proposal.id);
+    if (mode === 'fail') state.fail = true;
+    if (mode === 'race') state.race = true;
+    if (mode === 'revoke') state.allow = false;
+    if (mode === 'fenced') state.text = original.replace('# Title', '```');
+    const before = state.text;
+    const apply = runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+    if (mode === 'cancel' || mode === 'fail') await assert.rejects(apply);
+    else assert.equal((await apply).summary.paused[0]?.reason, 'conflict');
+    assert.equal(state.text, before + (state.race ? 'Concurrent' : ''));
+  }
+});
+
+test('reject invalid operations, arbitrary replacements, external submissions and release recovery', async () => {
+  const { host, runtime, state } = fixture();
+  for (const edit of [{ ...plan, date: '2026-02-30' }, { ...plan, marker: '✅' },
+    { kind: 'link', path: 'x]]\nInjected.md' }, { kind: 'status', done: 'yes' }]) {
+    assert.equal(taskPatch(1, '- [ ] Task', edit), null);
+  }
+  const { proposal } = await runtime.submitBot([request()]);
+  assert.equal(readChange({ ...proposal.changes[0], replacement: '- [ ] Rewrite' }), null);
+  const intake = await prepareExternalProposal({ ...proposal, source: 'external' }, host, DEFAULT_SETTINGS,
+    { id: 'external', now: proposal.createdAt, newObjectId: () => 'new' });
+  assert.equal(intake.proposal.dropped[0]?.reason, 'kind-not-allowed');
+  const saved = runtime.toJSON();
+  await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  saved.changeSets = runtime.toJSON().changeSets;
+  delete host.allowTaskEdit;
+  runtime.load(saved);
+  assert.equal(runtime.proposals().length + runtime.changeSets().length, 0);
+  assert.deepEqual(await runtime.recover(), []);
+  assert.ok(state.text.includes(plan.date));
+});
+
+test('interruption after the host write recovers once, without repeating the edit', async () => {
+  const { runtime, state, host } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  let checkpoint = runtime.toJSON();
+  const save = host.saveRecord;
+  host.saveRecord = async record => {
+    if (Object.values(record.items).some(item => item.status === 'done')) throw new Error('interrupted');
+    await save(record);
+    checkpoint = runtime.toJSON();
+  };
+  await assert.rejects(runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id))), /interrupted/);
+  host.saveRecord = save;
+  runtime.load(checkpoint);
+  const [id] = await runtime.recover();
+  assert.ok(id);
+  assert.equal(state.text.split('⏳').length, 2);
+  await runtime.undo(id);
+  assert.equal(state.text, original);
+});
+
+test('recovery after an unrelated edit resumes the remaining approved task in the same note', async () => {
+  const { runtime, state, host } = fixture();
+  const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }]);
+  let checkpoint = runtime.toJSON();
+  const save = host.saveRecord;
+  host.saveRecord = async record => {
+    if (Object.values(record.items).some(item => item.status === 'done')) throw new Error('interrupted');
+    await save(record);
+    checkpoint = runtime.toJSON();
+  };
+  await assert.rejects(runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id))), /interrupted/);
+  host.saveRecord = save;
+  assert.equal(state.text.split('⏳').length, 2);
+  state.text += 'Unrelated';
+  runtime.load(checkpoint);
+  const [id] = await runtime.recover();
+  assert.ok(id);
+  assert.equal(state.text.split('⏳').length, 3);
+  await runtime.undo(id);
+  assert.equal(state.text, original + 'Unrelated');
+});
+
+test('reloading a forged edit cannot turn the original into freeform text on undo', async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  const saved = runtime.toJSON();
+  const change = saved.changeSets[0]!.record.changes[0]!;
+  assert.ok(change.kind === 'edit-task');
+  change.original = '- [ ] Rewrite';
+  runtime.load(saved);
+  assert.deepEqual(runtime.changeSets(), []);
+  assert.ok(state.text.includes(plan.date));
+});
+
+test('stale card cannot override the subset checked in expanded review', async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }]);
+  const selected = new Set([proposal.changes[0]!.id]);
+  runtime.check(proposal.id, selected);
+  await assert.rejects(runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id))), /changed elsewhere/);
+  assert.equal(state.text, original);
+  await runtime.apply(proposal.id, selected);
+  assert.equal(state.text, original.replace('Demo', 'Demo ⏳ 2026-12-23'));
+});
+
+test('brief planToday resolves original rows, requires approval and only schedules unchanged rows', async () => {
+  const { runtime, state, host: engine } = fixture();
+  const day = '2026-12-26';
+  let today = day;
+  engine.allowBriefPlan = (token, edit) => token === 'grant' && edit.kind === 'date' && edit.date === today;
+  const rows = [1, 2].map(line => ({ key: JSON.stringify([path, line]), raw: original.split(/\r?\n/)[line]! }));
+  const host = {
+    today: () => day,
+    index: () => ({ ready: true, tasks: [1, 2].map(line => ({ path, line, done: false })),
+      notes: [{ path, modified: 0 }], exclusions: {}, original: ({ line }: { line: number }) => rows[line - 1]!.raw }),
+    ui: { tasks: { submitBatch: async (requests: TaskEditRequest[], token: string) => (await runtime.submitBot(requests, token)).proposal.id } }
+  } as unknown as BotHost;
+  assert.equal(await planToday(host, '2026-12-25', rows, 'grant'), null);
+  assert.equal(await planToday(host, day, [rows[0]!, rows[0]!], 'grant'), null);
+  assert.equal(await planToday(host, day, [{ ...rows[0]!, raw: '- [ ] Other' }], 'grant'), null);
+  state.text = original.replace('1.', '2.');
+  await assert.rejects(planToday(host, day, rows, 'grant'), /task changed/);
+  assert.equal(runtime.pendingCount(), 0);
+  state.text = original;
+  const id = await planToday(host, day, rows, 'grant');
+  assert.ok(id);
+  assert.equal(state.text, original);
+  const before = state.text = original.replace('Demo', 'Changed');
+  const result = await runtime.apply(id, new Set(runtime.proposal(id)!.proposal.changes.map(c => c.id)));
+  assert.equal(result.summary.paused.length, 1);
+  assert.equal(state.text, before.replace('Other', 'Other ⏳ ' + day));
+  today = '2026-12-27';
+  runtime.load(runtime.toJSON());
+  await runtime.undo(result.changeSetId);
+  assert.equal(state.text, before);
+});
+
+test('release re-save discards owner undo credentials without changing ordinary runs or vault text', async () => {
+  const { runtime, host, state } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  const owner = runtime.toJSON();
+  const id = 'legacy';
+  const record = { ...owner.changeSets[0]!.record, id, taskId: 'distill-cards',
+    changes: [{ id, target: path, kind: 'add-task' as const, text: 'Legacy', reason: '', sources: [], confidence: 'high' as const }],
+    items: { [id]: { status: 'done' as const } } };
+  const ordinary = { record, device: 'test', proposalId: id };
+  owner.changeSets.push(ordinary);
+  const text = state.text;
+  delete host.allowTaskEdit;
+  runtime.load(owner);
+  const release = runtime.toJSON();
+  assert.deepEqual(release.changeSets, [ordinary]);
+  assert.equal(owner.changeSets.length, 2);
+  host.allowTaskEdit = () => true;
+  runtime.load(release);
+  assert.deepEqual(runtime.changeSets(), [ordinary]);
+  assert.equal(state.text, text);
+});
+
+test('interrupted before write resumes only an unchanged approved row with live permission', async () => {
+  for (const mode of ['unrelated', 'changed', 'revoked']) {
+    const { runtime, state, host } = fixture();
+    const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }]);
+    const save = host.saveRecord;
+    host.saveRecord = async record => {
+      await save(record);
+      if (Object.values(record.items).some(item => item.status === 'writing')) throw new Error('interrupted');
+    };
+    await assert.rejects(runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id))), /interrupted/);
+    assert.equal(state.text, original);
+    host.saveRecord = save;
+    runtime.load(runtime.toJSON());
+    state.allow = mode !== 'revoked';
+    const before = state.text = (mode === 'changed' ? original.replace('Demo', 'Changed') : original) + 'Unrelated';
+    const [id] = await runtime.recover();
+    assert.ok(id);
+    const first = mode === 'unrelated' ? before.replace('Demo', 'Demo ⏳ ' + plan.date) : before;
+    assert.equal(state.text, state.allow ? first.replace('Other', 'Other ⏳ ' + plan.date) : before);
+    if (state.allow) await runtime.undo(id);
+    assert.equal(state.text, before);
+  }
+});
+
+test('a restored brief proposal rejects midnight, changed grants and loss of consent at write time', async () => {
+  const { host, runtime, state } = fixture();
+  let consent = 'accepted';
+  let today = plan.date as string;
+  host.allowBriefPlan = (token, edit) => token === consent && edit.kind === 'date' && edit.date === today;
+  const { proposal } = await runtime.submitBot([request()], consent);
+  const selected = new Set(proposal.changes.map(c => c.id));
+  runtime.load(JSON.parse(JSON.stringify(runtime.toJSON())));
+  assert.equal(state.text, original);
+  today = '2026-12-24';
+  await assert.rejects(runtime.apply(proposal.id, selected), /expired/);
+  today = plan.date;
+  consent = 'reconfirmed';
+  await assert.rejects(runtime.apply(proposal.id, selected), /expired/);
+  assert.equal(state.text, original);
+  consent = 'accepted';
+  const save = host.saveRecord;
+  host.saveRecord = async record => {
+    await save(record);
+    if (Object.values(record.items).some(item => item.status === 'writing')) consent = 'revoked';
+  };
+  const result = await runtime.apply(proposal.id, selected);
+  assert.equal(result.summary.paused.length, 1);
+  assert.equal(state.text, original);
+});
+
+test('removal retries pending Bot cleanup without deleting unrelated proposals or undo credentials', async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  const { changeSetId } = await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  const pending = await runtime.submitBot([{ path, line: 2, status: ' ', label: 'Other', edit: plan }]);
+  const data = runtime.toJSON();
+  const ordinary = { ...pending.proposal, id: 'ordinary', taskId: 'distill-cards', source: undefined,
+    changes: [{ id: 'add', target: path, kind: 'add-task' as const, text: 'Other', reason: '', sources: [], confidence: 'high' as const }] };
+  data.proposals.push({ ...pending, proposal: ordinary });
+  runtime.load(data);
+  const id = pending.proposal.id;
+  const selected = new Set(pending.proposal.changes.map(c => c.id));
+  runtime.check(id, selected);
+  state.fail = true;
+  await assert.rejects(runtime.discardBotProposals(), /disk/);
+  assert.ok(runtime.proposal(id));
+  state.fail = false;
+  await runtime.discardBotProposals();
+  assert.equal(runtime.checkedItems(id), undefined);
+  runtime.load(runtime.toJSON());
+  assert.ok(runtime.proposal('ordinary'));
+  await assert.rejects(runtime.apply(id, selected), /no longer available/);
+  assert.equal(state.text, original.replace('Demo', 'Demo ⏳ ' + plan.date));
+  await runtime.undo(changeSetId);
+  assert.equal(state.text, original);
+  await runtime.discardBotProposals();
+  assert.equal(runtime.changeSets().length, 0);
+  assert.ok(runtime.proposal('ordinary'));
+});

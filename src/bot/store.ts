@@ -1,5 +1,6 @@
 import type { BotHost, Connection } from './host';
 
+export const SCHEDULE_KEY = 'tangrow-bot-schedule-v1';
 const KEY = 'tangrow-bot-v1';
 
 export interface Grants {
@@ -12,6 +13,8 @@ export interface Grants {
 export interface Authorization extends Grants {
   version: 1;
   questions?: true;
+  briefConsent?: string;
+  automaticBrief?: true;
   scopeChange?: string;
   recipient: string;
   model: string;
@@ -28,13 +31,20 @@ export function load(host: BotHost): Authorization | 'removing' | null {
     if (value?.version !== 1 || typeof value.connection !== 'string' || !value.connection
       || typeof value.recipient !== 'string' || !value.recipient || typeof value.model !== 'string'
       || !Array.isArray(value.folders) || !value.folders.every(validFolder)
+      || (value.briefConsent !== undefined && typeof value.briefConsent !== 'string')
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
     return value as Authorization;
   } catch { return null; }
 }
 
-export function save(host: BotHost, connection: Connection, choice: Grants, scopeChange?: string): Authorization {
+export function save(host: BotHost, connection: Connection, choice: Grants, reviewed: boolean, scopeChange?: string, automatic = false): Authorization {
+  const previous = load(host);
+  const briefConsent = !reviewed && (!previous || previous === 'removing' || !previous.briefConsent)
+    ? undefined : crypto.randomUUID();
   const data: Authorization = {
+    briefConsent,
+    ...(host.automatic && (reviewed ? automatic : previous && previous !== 'removing' && previous.automaticBrief === true)
+      ? { automaticBrief: true as const } : {}),
     version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,
     folders: [...new Set(choice.folders)], memory: choice.memory, log: choice.log
   };
@@ -44,6 +54,8 @@ export function save(host: BotHost, connection: Connection, choice: Grants, scop
 
 export async function clear(host: BotHost, blocked: () => void): Promise<void> {
   host.saveLocal(KEY, { version: 1, removing: true });
+  // Leave the removal marker durable until both stores have been cleared.
+  await host.ui?.tasks?.discardPending();
   const factory = host.databases();
   if (!factory) throw new Error('IndexedDB unavailable');
   await new Promise<void>((resolve, reject) => {
@@ -52,5 +64,6 @@ export async function clear(host: BotHost, blocked: () => void): Promise<void> {
     request.onerror = () => reject(request.error);
     request.onblocked = blocked;
   });
+  host.saveLocal(SCHEDULE_KEY, null);
   host.saveLocal(KEY, null);
 }

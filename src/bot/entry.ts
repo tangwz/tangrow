@@ -1,8 +1,10 @@
+import { Briefs } from './briefs';
 import { Questions } from './questions';
 import { registerTab } from './view';
 import type { BotHost } from './host';
 import { connections, permitted, preview, review, type Review, type Source } from './setup';
 import { clear, load, save, type Grants } from './store';
+import { planToday, type BriefTaskRow } from './task-approval';
 
 export function createBot(input: BotHost | null) {
   if (!input) return null;
@@ -18,9 +20,11 @@ function controller(host: BotHost) {
   let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
   let stopped = false;
 
+  const briefs = new Briefs(host, () => stopped || removal ? undefined : saved?.briefConsent);
   const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
     if (!saved || stopped || removal) throw new Error('Access changed');
-    saved = save(host, connection, { ...saved, folders }, change);
+    saved = save(host, connection, { ...saved, folders }, false, change);
+    briefs.invalidate();
     cancel();
     return saved;
   });
@@ -36,7 +40,8 @@ function controller(host: BotHost) {
   }
 
   return {
-    questions,
+    questions, briefs,
+    start() { if (!stopped) briefs.start(); },
     get established() { return saved !== null; },
     get removal() { return removal; },
     get grants(): Grants | null {
@@ -45,6 +50,16 @@ function controller(host: BotHost) {
       return { connection, folders: [...folders], memory, log };
     },
     authorized,
+    taskAccess: () => questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved),
+    allowsPlan(day: string, consent: string) {
+      return day === host.today() && briefs.approved && saved?.briefConsent === consent && authorized();
+    },
+    async planToday(day: string, rows: readonly BriefTaskRow[]) {
+      const page = briefs.page(true);
+      if (!page || !authorized() || briefs.busy || day !== page.day || !rows.length
+        || JSON.stringify(rows) !== JSON.stringify(page.planToday)) return null;
+      return planToday(host, day, rows, page.consent);
+    },
     async permits(source: Source, selected?: readonly string[]) {
       const grants = saved;
       if (!grants || !authorized()) return false;
@@ -59,7 +74,7 @@ function controller(host: BotHost) {
       return result;
     },
     cancel,
-    async confirm(seen: Review, choice: Grants) {
+    async confirm(seen: Review, choice: Grants, automatic = false) {
       if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
       const grants = { ...choice, folders: [...choice.folders] };
       const selected = seen.connections.find(c => c.id === grants.connection);
@@ -67,7 +82,8 @@ function controller(host: BotHost) {
       const connection = { ...selected };
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
-      saved = save(host, connection, grants);
+      saved = save(host, connection, grants, true, undefined, automatic);
+      briefs.invalidate();
       questions.reset();
       cancel();
       return true;
@@ -77,6 +93,7 @@ function controller(host: BotHost) {
       cancel();
       saved = null;
       removal = 'pending';
+      briefs.invalidate();
       questions.reset(true);
       try {
         await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
@@ -86,7 +103,7 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { questions.stop(); stopped = true; cancel(); saved = null; }
+    stop() { briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
   };
 }
 

@@ -30,7 +30,33 @@ export interface BotIndex {
   exclusions: ContextExclusions;
 }
 
+export type TaskEditRequest = import('../task-edit').TaskLineRef & {
+  path: string;
+  original: string;
+  edit: import('../task-edit').TaskEdit;
+};
+
+export interface TaskCards {
+  /** Returns a stored proposal id. No approval or write is implied. */
+  submitBatch(requests: readonly TaskEditRequest[], consent: string): Promise<string>;
+  discardPending(): Promise<void>;
+  revision(): number;
+  list(): Array<{
+    id: string;
+    state: 'pending' | 'applied' | 'undone' | 'expired';
+    edits: Array<{ change: import('../engine/types').EditTaskChange; paused: boolean; skipped: boolean }>;
+    undoable: boolean;
+    reviewing?: boolean;
+  }>;
+  submit(request: import('../task-edit').TaskLineRef & { path: string; edit: import('../task-edit').TaskEdit }): Promise<void>;
+  review(id: string): Promise<void>;
+  apply(id: string, selected: Set<string>): Promise<unknown>;
+  dismiss(id: string): Promise<void>;
+  undo(id: string): Promise<unknown>;
+}
+
 export interface ViewHost {
+  tasks?: TaskCards;
   ItemView: typeof ItemView;
   composition?(input: HTMLTextAreaElement): DraftComposition;
   observeStatusBar(root: HTMLElement): ResizeObserver | undefined;
@@ -44,6 +70,9 @@ export interface ViewHost {
     Pick<AiPanel, 'mount' | 'destroy' | 'refresh' | 'startConversation' | 'showConversations'>;
   language(): Locale;
   subscribe(listener: () => void): () => void;
+  status?(): HTMLElement;
+  menu?(event: MouseEvent, items: { label: string; run(): void }[]): void;
+  refresh?(): void;
   openSettings(): Promise<void>;
   back(): Promise<void>;
   revealSource(path: string, quote?: string, line?: number): Promise<void>;
@@ -51,17 +80,24 @@ export interface ViewHost {
 
 export interface BotHost {
   ui?: ViewHost;
+  automatic?: {
+    now(): Date;
+    desktop(): boolean;
+    quiet(): boolean;
+    watch(tick: () => void): () => void;
+  };
   chats?: {
     has(id: string): boolean;
     dispatched(id: string, question: string): void;
     answered(id: string): void;
   };
-  request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>): Promise<GenerateResult>;
+  request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>, background?: boolean): Promise<GenerateResult>;
   loadLocal(key: string): unknown;
   saveLocal(key: string, value: unknown): void;
   vaultId(): string;
   databases(): IDBFactory | undefined;
   today(): string;
+  yesterdayJournal?(day: string): string;
   index(): BotIndex;
   note(path: string): { revision?: string; exclusions: ContextExclusions; fields?: Record<string, unknown> | null } | null;
   connections(): Connection[];

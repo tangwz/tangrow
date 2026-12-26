@@ -131,6 +131,9 @@ export interface OrganizeFocus {
 export type OrganizeOutcome = ({ state: 'proposal'; proposalId: string } | { state: 'empty' | 'cancelled'; proposalId: null }) & { deferred?: number };
 
 /** How long after the last keystroke in a note the user still counts as typing. */
+// Only the isolated host harness overrides this define. All shipped and
+// normal owner bundles omit the automatic driver.
+declare const __TANGROW_SYNTHETIC_VAULT__: string | null;
 const EDITING_QUIET_MS = 5_000;
 /** Local agents ship in every build; like API keys, they run only through access-checked features (docs/AI-ENGINE.md 16.6). */
 const LOCAL_AGENT_KIT = { ...localAgentKit, renderAgentDetail, workBuddyRoute };
@@ -418,6 +421,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
     }
     this.editingActivity = normalizeActivityState(stored?.activity);
+    ownerBot: if (OWNER_BUILD) {
+      this.engineHost.allowBriefPlan = (consent, edit) => edit.kind === 'date' && edit.marker === '⏳'
+        && !!edit.date && !!this.bot?.allowsPlan(edit.date, consent);
+      this.engineHost.allowTaskEdit = (path, content) => {
+        if (!this.alive || !this.bot?.taskAccess()) return false;
+        const { fields } = this.engineHost.split(content);
+        if (fields === null && /^---[ \t]*\r?\n/u.test(content)) return false;
+        return !exclusionReason(path, fields, this.engineExclusions());
+      };
+    }
     this.engine.load(stored?.engine);
     if (!hasValidSupportFolder(this.settings)) {
       new Notice(this.t('The companion folder conflicts with a content folder. Update the folder settings before creating companion files.'));
@@ -485,7 +498,31 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         if (cache.inProgressTaskCount !== undefined) return cache.inProgressTaskCount === 0;
         return this.externalLinksReady || cache.resolved === true;
       };
+      let lastInput = 0;
+      const isolated = typeof __TANGROW_SYNTHETIC_VAULT__ === 'string' && !!__TANGROW_SYNTHETIC_VAULT__
+        && (this.app.vault.adapter as { getBasePath?(): string }).getBasePath?.() === __TANGROW_SYNTHETIC_VAULT__;
       botHost = {
+        automatic: isolated && Platform.isDesktopApp ? {
+          now: () => new Date(),
+          desktop: () => this.alive && Platform.isDesktopApp && botIndexReady(),
+          quiet: () => !!this.immersiveCapture || !!this.noteImmersion || !!this.focus && this.focus.endsAt !== null
+            || Date.now() - Math.max(lastInput, this.lastEditorChange) < EDITING_QUIET_MS,
+          watch: tick => {
+            const typing = () => { lastInput = Date.now(); };
+            const timer = window.setInterval(tick, 15000);
+            const ready = this.app.metadataCache.on('resolved', tick);
+            window.addEventListener('focus', tick);
+            document.addEventListener('visibilitychange', tick);
+            document.addEventListener('input', typing, true);
+            return () => {
+              window.clearInterval(timer);
+              this.app.metadataCache.offref(ready);
+              window.removeEventListener('focus', tick);
+              document.removeEventListener('visibilitychange', tick);
+              document.removeEventListener('input', typing, true);
+            };
+          }
+        } : undefined,
         chats: {
           has: id => !!this.chatSessions.get(id),
           dispatched: (id, question) => {
@@ -505,6 +542,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         },
         ui: {
           ItemView, setIcon, observeStatusBar,
+          status: Platform.isDesktopApp ? () => this.addStatusBarItem() : undefined,
+          menu: (event, items) => {
+            const menu = new Menu();
+            for (const item of items) menu.addItem(row => row.setTitle(item.label).onClick(item.run));
+            menu.showAtMouseEvent(event);
+          },
+          refresh: () => this.notify(),
           composition: tracksComposition() ? input => new DraftComposition(input) : undefined,
           registerIcon: (id, svg) => { addIcon(id, svg); this.register(() => removeIcon(id)); },
           registerView: (type, make) => this.registerView(type, make),
@@ -514,6 +558,37 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           chat: (view, extras) => new AiPanel(this, view, extras),
           language: () => this.settings.language,
           subscribe: listener => this.subscribe(listener),
+          tasks: {
+            revision: () => this.engine.revision,
+            discardPending: () => this.engine.discardBotProposals(),
+            submitBatch: async (requests, consent) => {
+              const stored = await this.engine.submitBot(requests, consent);
+              await this.bot?.tab?.openTasks();
+              return stored.proposal.id;
+            },
+            submit: async request => {
+              await this.engine.submitBot([request]);
+              await this.bot?.tab?.openTasks();
+            },
+            review: id => this.openEngineReview(id),
+            apply: (id, selected) => this.engine.apply(id, selected),
+            undo: id => this.engine.undo(id),
+            dismiss: id => this.engine.dismiss(id),
+            list: () => [
+              ...this.engine.changeSets().reverse().flatMap(entry => {
+                const { record } = entry;
+                if (entry.source !== 'bot' || record.taskId !== 'edit-task' || !this.engine.ownDevice(entry)
+                  || (record.state !== 'applied' && record.state !== 'undone')) return [];
+                const edits = record.changes.flatMap(change => change.kind === 'edit-task'
+                  ? [{ change, paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' }] : []);
+                return [{ id: record.id, state: record.state, edits, undoable: this.engine.undoable(entry) }];
+              }),
+              ...this.engine.proposals().flatMap(entry => entry.proposal.source === 'bot' && entry.proposal.taskId === 'edit-task'
+                ? [{ id: entry.proposal.id, reviewing: this.engine.checkedItems(entry.proposal.id) !== undefined,
+                  state: this.engine.expired(entry) ? 'expired' as const : 'pending' as const, undoable: false,
+                  edits: entry.proposal.changes.flatMap(change => change.kind === 'edit-task' ? [{ change, paused: false, skipped: false }] : []) }] : [])
+            ]
+          },
           openSettings: () => this.action('settings'),
           back: () => this.openSidebar({ reveal: true }),
           revealSource: async (path, quote, line) => {
@@ -526,6 +601,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         vaultId: () => this.vaultFingerprint(),
         databases: () => globalThis.indexedDB,
         today: () => dayKey(),
+        yesterdayJournal: day => journalPath(this.settings, 'daily', previousDayKey(day),
+          (value, pattern) => dateTime(value).format(pattern)),
         connections: () => !this.settings.aiEnabled ? [] : this.connectionList().flatMap(({ id, state, isDefault }) => {
           if (state !== 'ready' || !(isAgentId(id) || isProviderPresetId(id))) return [];
           try {
@@ -536,7 +613,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
               model: config.model, recipient: flomoFingerprint(route), isDefault: !!isDefault }];
           } catch { return []; }
         }),
-        request: async (connection, request, dispatch) => {
+        request: async (connection, request, dispatch, background = false) => {
           const { id } = connection;
           if (!this.alive || !this.access.canUse() || !this.settings.aiEnabled || id === 'doubao-cli'
             || !(isAgentId(id) || isProviderPresetId(id))) throw new Error('Connection unavailable');
@@ -547,9 +624,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             id: provider.id,
             generate: async input => {
               await dispatch();
+              request.signal.throwIfAborted();
               return provider.generate({ ...input, onUsage: usage => { input.onUsage?.(usage); request.onUsage?.(usage); } });
             }
-          }, request.signal, { provider: id, tier: 'strong' }, 'bot');
+          }, request.signal, { provider: id, tier: 'strong' }, 'bot', background);
           return { json: reply.json, usage: reply.usage ?? { input: 0, output: 0, inputReported: false, outputReported: false } };
         },
         index: () => {
@@ -717,6 +795,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         this.discoverLocalAgents();
         this.openOnboarding(true);
       } else if (this.settings.autoOpen) void this.openSidebar().catch((error) => new Notice(this.error(error)));
+      ownerBot: this.bot?.start();
       this.prepareTodaysReview();
       this.scheduleFlomoSync();
     });
@@ -3182,6 +3261,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const parse = moment as unknown as (input: string, format: string, strict: boolean) => { isValid(): boolean; format(pattern: string): string };
     const date = parse(relative, this.settings.journalFormat, true);
     return date.isValid() ? date.format('YYYY-MM-DD') : null;
+  }
+  taskActions(parent: HTMLElement, item: TaskLineRef & { path: string }) {
+    ownerBot: this.bot?.tab?.taskActions(parent, item, this.settings.laterTag);
   }
   async editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<TaskEditResult> {
     if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');

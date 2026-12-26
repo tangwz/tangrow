@@ -47,6 +47,8 @@ export function replaceEditorText(editor: Editor, current: string, next: string)
 }
 
 export class ObsidianEngineHost implements EngineHost, ValidationHost {
+  allowBriefPlan?: EngineHost['allowBriefPlan'];
+  allowTaskEdit?: EngineHost['allowTaskEdit'];
   constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {}
 
   private file(path: string): TFile | null {
@@ -102,20 +104,25 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     }
   }
 
-  async replace(path: string, expected: string, next: string): Promise<boolean> {
+  async replace(path: string, expected: string, next: string, taskGuard?: () => boolean): Promise<boolean> {
     const file = this.file(path);
     if (!file) return false;
     const state = await this.unsaved(file);
+    // Task edits and undo must not interrupt composition or choose between divergent buffers.
+    const permitted = () => !taskGuard || (file.path === path && taskGuard() && this.views(file).every(view => {
+      const editor = view.editor as Editor & { cm?: { composing?: boolean } };
+      return !editor.cm?.composing && view.getViewData() === expected;
+    }));
     if (state.view) {
       // Unsaved edits: write through the editor so the buffer is never overwritten by stale disk text.
-      if (state.content !== expected || state.view.getViewData() !== expected) return false;
+      if (!permitted() || state.content !== expected || state.view.getViewData() !== expected) return false;
       replaceEditorText(state.view.editor, expected, next);
       return true;
     }
     let matched = false;
     await this.app.vault.process(file, (content) => {
       // Re-checked inside the atomic update: an editor that started diverging since is left alone.
-      if (content !== expected || this.views(file).some((view) => view.getViewData() !== content)) return content;
+      if (!permitted() || content !== expected || this.views(file).some((view) => view.getViewData() !== content)) return content;
       matched = true;
       return next;
     });

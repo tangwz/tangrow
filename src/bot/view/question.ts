@@ -1,3 +1,4 @@
+import { renderTaskCards } from './tasks';
 import type { ViewHost } from '../host';
 import { renderSafeReply } from '../../ai-chat-view';
 import type { DraftComposition } from '../../draft-composition';
@@ -37,7 +38,7 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -128,6 +129,17 @@ export class QuestionView {
     this.scroll();
   }
 
+  private taskList?: HTMLElement;
+  private taskRevision?: number;
+  refreshTasks() {
+    const tasks = this.host.tasks;
+    if (!tasks || !this.taskList || this.taskRevision === tasks.revision()) return;
+    this.taskRevision = tasks.revision();
+    this.taskList.empty();
+    renderTaskCards(this.taskList, this.t, tasks);
+    this.scroll();
+  }
+
   private scroll() { this.feed.scrollTop = this.feed.scrollHeight; }
 
   private refresh() {
@@ -160,6 +172,11 @@ export class QuestionView {
     }
     if (this.q.failed) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     for (const turn of this.thread.turns) this.renderTurn(turn);
+    if (!conversation && this.host.tasks) {
+      this.taskList = this.feed.createDiv();
+      this.taskRevision = undefined;
+      this.refreshTasks();
+    }
     if (this.q.busy && !running) note(this.feed, t('Bot is answering in another conversation.'));
     if (!this.composition) this.input.value = this.thread.draft;
     this.input.disabled = running || !this.q.ready();
@@ -363,6 +380,11 @@ export class QuestionView {
     const revision = this.revision;
     const draft = this.thread.draft;
     const selected = [...this.thread.selected];
+    if (!this.conversation && !selected.length && this.brief && /^\/(?:简报|brief)$/iu.test(draft.trim())) {
+      this.q.draft(this.key, '', []);
+      this.brief();
+      return;
+    }
     this.preview?.remove();
     this.waiting = true;
     this.sync();

@@ -17,6 +17,7 @@ export const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Expired proposals stay visible for a while so the user sees what lapsed, then are cleaned up. */
 export const PROPOSAL_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_CHANGE_SETS = 50;
+export const MAX_BOT_CHANGE_SETS = 200;
 
 export interface StoredProposal {
   proposal: Proposal;
@@ -36,6 +37,7 @@ export interface StoredProposal {
 }
 
 export interface StoredChangeSet {
+  source?: 'bot';
   /** Device that applied it: only that device resumes or undoes it (section 7, step 5). */
   device: string;
   proposalId: string;
@@ -147,7 +149,10 @@ export function readProposal(value: unknown): Proposal | null {
   if (typeof value.createdAt !== 'string' || Number.isNaN(Date.parse(value.createdAt))) return null;
   if (!Array.isArray(value.changes) || !isRecord(value.revisions) || !Array.isArray(value.dropped)) return null;
   const changes = value.changes.map(readChange);
-  if (changes.some((change) => change === null)) return null;
+  if (changes.some(change => !change)) return null;
+  if (changes.some(change => change?.kind === 'edit-task') &&
+    (value.source !== 'bot' || value.taskId !== 'edit-task' || changes.some(change => change?.kind !== 'edit-task')
+      || new Set(changes.map(change => change!.id)).size !== changes.length)) return null;
   const revisions: Record<string, string | null> = {};
   for (const [path, revision] of Object.entries(value.revisions)) {
     if (revision !== null && typeof revision !== 'string') return null;
@@ -157,7 +162,7 @@ export function readProposal(value: unknown): Proposal | null {
   if (!dropped) return null;
   return {
     id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, createdAt: value.createdAt,
-    changes: changes as Proposal['changes'], revisions, dropped, ...(value.source === 'external' ? { source: value.source } : {})
+    changes: changes as Proposal['changes'], revisions, dropped, ...(value.source === 'external' || value.source === 'bot' ? { source: value.source } : {})
   };
 }
 
@@ -231,8 +236,10 @@ export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUp
 function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
   const record = readChangeSetRecord(value.record);
+  if (value.source !== 'bot' && record?.changes.some(c => c.kind === 'edit-task')) return null;
   const edited = readEdited(value.edited, record?.changes.map((change) => change.id) ?? []);
-  return record ? { device: value.device, proposalId: value.proposalId, record, ...(edited.length ? { edited } : {}) } : null;
+  return record ? { device: value.device, proposalId: value.proposalId, record,
+    ...(value.source === 'bot' ? { source: value.source } : {}), ...(edited.length ? { edited } : {}) } : null;
 }
 
 /** Reads stored runs; a record that cannot be read whole is dropped, never half-used for writes. */
@@ -280,13 +287,23 @@ export function pruneRuns(runs: EngineRuns, now: number): EngineRuns {
   });
   const awaitingSummary = (entry: StoredChangeSet) => runs.external?.submissions.some((submission) => submission.proposalId === entry.proposalId
     && !submission.batches.some(({ changeSetId }) => changeSetId === entry.record.id));
-  const active = runs.changeSets.filter((entry) => !changeSetFinished(entry.record) || awaitingSummary(entry));
-  const finished = runs.changeSets.filter((entry) => {
-    if (!changeSetFinished(entry.record) || awaitingSummary(entry)) return false;
+  const keep = new Set<StoredChangeSet>();
+  const remaining = { user: MAX_CHANGE_SETS, bot: MAX_BOT_CHANGE_SETS };
+  const bucket = (entry: StoredChangeSet) => entry.source === 'bot' ? 'bot' : 'user';
+  for (const entry of runs.changeSets) {
+    if (!changeSetFinished(entry.record) || awaitingSummary(entry)) {
+      keep.add(entry);
+      remaining[bucket(entry)]--;
+    }
+  }
+  for (const entry of [...runs.changeSets].reverse()) {
+    if (keep.has(entry) || remaining[bucket(entry)] <= 0) continue;
     const applied = Date.parse(entry.record.appliedAt);
-    return Number.isFinite(applied) && now - applied <= UNDO_WINDOW_MS;
-  }).slice(-Math.max(0, MAX_CHANGE_SETS - active.length));
-  const keep = new Set([...active, ...finished]);
+    if (Number.isFinite(applied) && now - applied <= UNDO_WINDOW_MS) {
+      keep.add(entry);
+      remaining[bucket(entry)]--;
+    }
+  }
   return { ...runs, proposals, changeSets: runs.changeSets.filter((entry) => keep.has(entry)) };
 }
 

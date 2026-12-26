@@ -1,0 +1,70 @@
+import { taskDescription, type TaskEdit, type TaskLineRef } from '../../task-edit';
+import { DATE_INPUT_MAX, DATE_INPUT_MIN, dateInputValue } from '../../task-lists';
+import type { TaskCards } from '../host';
+import { button, note } from './controls';
+import type { Translate } from './labels';
+
+export function taskActions(parent: HTMLElement, t: Translate, tasks: TaskCards, item: TaskLineRef & { path: string }, later: string) {
+  const menu = parent.createEl('details', { cls: 'tangrow-bot-details' });
+  menu.createEl('summary', { text: t('Review with Bot') });
+  const error = menu.createDiv({ attr: { role: 'alert' } });
+  const actions = menu.createDiv({ cls: 'tangrow-tasks-field' });
+  let busy = false;
+  function offer(text: string, edit: () => TaskEdit | undefined) {
+    const action = button(actions, text, async () => {
+      if (busy) return;
+      const next = edit();
+      if (!next) { error.textContent = t('Choose a valid date.'); return; }
+      action.disabled = busy = true;
+      try { await tasks.submit({ ...item, edit: next }); }
+      catch { error.textContent = t('No change prepared. Check the task, date and access.'); }
+      finally { action.disabled = busy = false; }
+    });
+  }
+  for (const marker of ['⏳', '📅'] as const) {
+    const label = t(marker === '⏳' ? 'Change plan' : 'Change deadline');
+    const input = actions.createEl('input', { type: 'date', cls: 'tangrow-tasks-date', attr: { 'aria-label': label } });
+    input.min = DATE_INPUT_MIN;
+    input.max = DATE_INPUT_MAX;
+    offer(label, () => {
+      const date = dateInputValue(input.value);
+      return date ? { kind: 'date', marker, date } : undefined;
+    });
+    offer(t(marker === '⏳' ? 'Clear plan' : 'Clear deadline'), () => ({ kind: 'date', marker, date: null }));
+  }
+  if (later) offer(t('Move to Later'), () => ({ kind: 'tag', tag: later, present: true }));
+  offer(t('Mark complete'), () => ({ kind: 'status', done: true }));
+}
+
+export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCards) {
+  for (const { id, state, edits, undoable, reviewing } of tasks.list()) {
+    const card = parent.createDiv({ cls: 'tangrow-bot-card' });
+    const pending = state === 'pending';
+    card.createEl('strong', { text: pending ? t('Task edits to review · {count}', { count: edits.length })
+      : t(state === 'expired' ? 'Expired' : state === 'undone' ? 'Undo result' : 'Task edit result') });
+    for (const { change, paused, skipped } of edits) {
+      const info = paused || skipped || state === 'undone' ? change.target + ' · ' + (change.line + 1) : taskDescription(change, t);
+      note(card, info);
+      const restored = state === 'undone' && !paused && !skipped;
+      const [before, after] = restored ? [change.replacement, change.original] : [change.original, change.replacement];
+      card.createEl('pre', { cls: 'tangrow-engine-diff', text: '− ' + before + '\n+ ' + after });
+      if (paused || skipped) note(card, t('Skipped. Check the current task in its note.'));
+    }
+    const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
+    const run = async (action: () => Promise<unknown>) => {
+      try { await action(); }
+      catch { note(parent, t('Action failed. Check the task and try again.')).setAttribute('role', 'alert'); }
+    };
+    if (pending) {
+      note(card, t('Nothing is written until you approve. Undo within 7 days, up to 200 groups.'));
+      button(actions, t('Expand review'), () => run(() => tasks.review(id)));
+      if (!reviewing) button(actions, t(edits.some(({ change }) => change.edit.kind === 'status' && change.edit.done)
+        ? 'Confirm completion' : 'Allow once'), () => run(() => tasks.apply(id, new Set(edits.map(e => e.change.id)))), true);
+    }
+    if (pending || state === 'expired') button(actions, t('Cancel'), () => run(() => tasks.dismiss(id)));
+    if (undoable) {
+      button(actions, t('Undo'), () => run(() => tasks.undo(id)));
+      note(card, t('Undo before switching to a release build. It may discard this undo record.'));
+    }
+  }
+}

@@ -92,7 +92,7 @@ export function selectionScale(changes: readonly Change[], selected: ReadonlySet
 
 export interface InsertionPreview {
   /** `section`: end of an existing section; `new-section`: a new section at the end; `end`: end of the note. */
-  position: 'section' | 'new-section' | 'end' | 'managed-block';
+  position: 'task' | 'section' | 'new-section' | 'end' | 'managed-block';
   before: string[];
   added: string[];
   after: string[];
@@ -104,6 +104,9 @@ const CONNECTION_ALIASES = ['connection', 'connections', '关联', '观点连接
 
 /** Where a body change lands in the current text and what it adds, without the change marker. */
 export function insertionPreview(change: Change, body: string, locale: 'zh-CN' | 'en'): InsertionPreview | null {
+  if (change.kind === 'edit-task') {
+    return { position: 'task', before: [], after: [], removed: [change.original], added: [change.replacement] };
+  }
   if (change.kind === 'update-managed-block') {
     const block = readManagedBlock(body);
     const lines = (content: string): string[] => content === '' ? [] : content.split(/\r?\n/u);
