@@ -5,7 +5,7 @@ import { Pile, type Decision, type DecisionResult, type Prepared, type Receipt }
 import { candidates, prepare } from './pile-preparation';
 import { schedule, Scheduler } from './scheduler';
 import { load, type Authorization } from './store';
-import { discover, pressure, queueKey, type Queue } from './pile-queue';
+import { consume, discover, pressure, renameQueued, queueKey, type Queue } from './pile-queue';
 import { budget } from './budget';
 import { withStore } from './threads';
 
@@ -32,6 +32,18 @@ export class Piles extends EventTarget {
   private scheduler?: Scheduler;
   private unwatch?: () => void;
   private running = false;
+  private renames = 0;
+  async renamed(from: string, to: string) {
+    const port = this.host.pile;
+    if (!port || !this.started || from === to) return;
+    const auth = load(this.host);
+    if (!auth || auth === 'removing' || !auth.automaticPile || !auth.briefConsent) return;
+    const consent = auth.briefConsent;
+    this.renames++;
+    await port.preparing(async () => {
+      if (this.installed()) await renameQueued(this.host, consent, from, to);
+    });
+  }
   private started = false;
   screens: Screen[] = [];
   rewrite: Reminder;
@@ -230,6 +242,7 @@ export class Piles extends EventTarget {
     const scheduler = this.scheduler;
     if (!port || !clock || !scheduler || this.running) return;
     this.running = true;
+    const renames = this.renames;
     try {
       // Serialize producers independently. A slow model must never hold the
       // review lock. Each short merge re-reads decisions made during the call.
@@ -239,7 +252,7 @@ export class Piles extends EventTarget {
         const auth = this.authorization();
         const day = this.host.today();
         const stored = await port.exclusive(() => this.read());
-        if (scheduler !== this.scheduler || !this.installed()) return;
+        if (scheduler !== this.scheduler || !this.installed() || renames !== this.renames) return;
         if (!scope || !auth) return this.present(this.retained(stored, port));
         if (!clock.desktop() || !this.host.index().ready) return;
         const batch: Batch = stored.find(b => b.scope === scope && b.day === day) ?? {
@@ -287,10 +300,38 @@ export class Piles extends EventTarget {
             if (filing && job.task === 'distill-cards' && left === 1) continue;
             if (!valid() || !idle()) { deferred = true; break; }
             const outcome = await scheduler.tick('knowledge', permit => prepare(this.host, port, auth, job, permit,
-              reserved, valid, queue, async versions => {
+              reserved, valid, queue, async (versions, sources, dispatch) => {
+                const previous = structuredClone(queue.items);
                 batch.attempted.push(name);
-                await merge(versions);
+                consume(queue, job.task, sources);
+                try {
+                  await merge(versions);
+                  await dispatch();
+                } catch (error) {
+                  // The provider has not started. Roll back this reservation only;
+                  // later network failures remain charged and are never replayed.
+                  deferred = true;
+                  batch.attempted.pop();
+                  queue.items = previous;
+                  await port.exclusive(async () => {
+                    const saved = load(this.host);
+                    if (!saved || saved === 'removing' || saved.briefConsent !== auth.briefConsent) return;
+                    const latest = await this.read();
+                    const staged = latest.find(b => b.id === batch.id);
+                    if (!staged?.attempted.includes(name)) return;
+                    staged.attempted = batch.attempted;
+                    await withStore(this.host, 'readwrite', store => {
+                      const live = load(this.host);
+                      if (!live || live === 'removing' || live.briefConsent !== auth.briefConsent) return;
+                      store.put(latest, key);
+                      store.put(queue, queueKey);
+                      for (const version of versions) store.delete(['organizing-version', version]);
+                    }, 'strict');
+                  });
+                  throw error;
+                }
               })).catch(() => undefined);
+            if (deferred) break;
             if (outcome && valid()) {
               reserveTargets(outcome);
               batch.prepared.push(outcome);

@@ -455,3 +455,49 @@ test('an approval already recorded by this device survives competing undo and a 
   assert.equal(f.restart().changeSets()[0]?.record.state, 'undone');
   assert.equal((await f.start()).piles.screens[0]?.pile.receipts[0]?.state, 'undone');
 });
+
+test('focus during the last durable reservation keeps the source queued and spends no request', async () => {
+  const f = await fixture();
+  const exclusive = f.port.exclusive;
+  let quiet = false;
+  let transactions = 0;
+  f.host.automatic!.quiet = () => quiet;
+  f.port.exclusive = work => exclusive(async () => {
+    const result = await work();
+    // First read, then the durable intent immediately before provider dispatch.
+    if (++transactions === 2) quiet = true;
+    return result;
+  });
+  const a = await f.start();
+  assert.equal(f.sent.length, 0);
+  assert.equal((await budget(f.host, f.host.today())).used, 0);
+  a.stop();
+  quiet = false;
+  const b = await f.start();
+  assert.equal(f.sent.length, 2);
+  assert.equal(b.piles.screens[0]?.pile.total, 4);
+});
+
+test('queued file and folder renames preserve only pending work and recheck authorization', async () => {
+  for (const moveOutside of [false, true]) {
+    const f = await fixture();
+    let busy = true;
+    f.port.busy = () => busy;
+    const a = await f.start();
+    const note = f.notes[0]!;
+    const old = note.path;
+    note.path = 'Inbox/Staged/Idea.md';
+    await f.app.vault.rename(f.app.vault.getAbstractFileByPath(old)!, note.path);
+    await a.piles.renamed(old, note.path);
+    const folder = moveOutside ? 'Other' : 'Inbox/Moved';
+    note.path = folder + '/Idea.md';
+    await f.app.vault.rename(f.app.vault.getAbstractFileByPath('Inbox/Staged')!, folder);
+    await a.piles.renamed('Inbox/Staged', folder);
+    a.stop();
+    busy = false;
+    f.now.setDate(f.now.getDate() + 1);
+    await f.start();
+    assert.equal(f.sent.length, moveOutside ? 0 : 2);
+    if (!moveOutside) assert.ok(f.sent.every(prompt => prompt.includes('Inbox/Moved/Idea.md')));
+  }
+});

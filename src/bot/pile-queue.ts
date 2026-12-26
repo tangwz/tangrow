@@ -1,7 +1,7 @@
 import { dayKey, previousDayKey } from '../model';
 import { allowedSource } from './access';
 import type { BotHost, BotIndex } from './host';
-import type { Authorization } from './store';
+import { load, type Authorization } from './store';
 import { withStore } from './threads';
 
 interface Pending { path: string; modified: number; card: boolean; filing: boolean }
@@ -55,4 +55,28 @@ export function pressure(pending: Waiting[], now: number) {
   const oldest = unique.sort((a, b) => a.created - b.created)[0];
   const count = unique.reduce((sum, row) => sum + row.count, 0);
   if (oldest && (count > 10 || now - oldest.created > 3 * 86400000)) return { count, oldest: oldest.id };
+}
+
+/** Called under the same producer lock as discovery. A rename can arrive before
+ * the metadata cache settles, so only update the queue, never open a note here.
+ * Discovery and LookupAccess must still approve the destination before use. */
+export async function renameQueued(host: BotHost, consent: string, from: string, to: string) {
+  await withStore(host, 'readwrite', store => {
+    const request: IDBRequest<Queue | undefined> = store.get(queueKey);
+    request.onsuccess = () => {
+      const queue = request.result;
+      const auth = load(host);
+      if (!queue || !auth || auth === 'removing' || auth.briefConsent !== consent || !auth.automaticPile) return;
+      const matches = (path: string) => path === from || path.startsWith(from + '/');
+      if (!queue.items.some(item => matches(item.path))) return;
+      const exclusions = host.pile!.exclusions();
+      queue.items = queue.items.filter(item => {
+        if (!matches(item.path)) return true;
+        item.path = to + item.path.slice(from.length);
+        return allowedSource(item.path, host.note(item.path)?.fields, exclusions,
+          { folders: auth.folders, channel: 'main', memory: false, log: false });
+      });
+      store.put(queue, queueKey);
+    };
+  }, 'strict');
 }

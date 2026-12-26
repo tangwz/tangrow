@@ -33,7 +33,7 @@ export function candidates(host: BotHost, port: PilePort, auth: Authorization, q
 }
 
 export async function prepare(host: BotHost, port: PilePort, auth: Authorization, job: Job,
-  permit: Permit, reserved: ReadonlySet<string>, valid: () => boolean, queue: Queue, reserve: (versions: string[]) => Promise<void>) {
+  permit: Permit, reserved: ReadonlySet<string>, valid: () => boolean, queue: Queue, reserve: (versions: string[], paths: string[], dispatch: () => Promise<void>) => Promise<void>) {
   const connection = host.connections().find(c => c.id === auth.connection && c.recipient === auth.recipient && c.model === auth.model);
   if (!connection || !auth.briefConsent) throw new Error('Connection changed.');
   const access = new LookupAccess(host, () => valid() ? scope(auth) : null, permit.signal);
@@ -70,14 +70,13 @@ export async function prepare(host: BotHost, port: PilePort, auth: Authorization
       if (!host.request) throw new Error('Connection unavailable.');
       const reply = await host.request(connection, { ...prompt, signal }, async () => {
         check();
-        await access.verify();
-        check();
-        await permit.dispatch();
-        check();
-        consume(queue, job.task, sources);
-        await reserve(versions);
-        check();
-        if (host.automatic?.quiet()) throw new Error('Delivery deferred.');
+        await reserve(versions, sources, async () => {
+          await access.verify();
+          check();
+          await permit.dispatch();
+          check();
+          if (host.automatic?.quiet()) throw new Error('Delivery deferred.');
+        });
       }, true);
       return reply.json;
     },
