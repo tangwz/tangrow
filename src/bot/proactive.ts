@@ -1,5 +1,6 @@
 import { tagged, type Row } from '../engine/assignment';
 import { scheduledRow } from './relay';
+import { suspiciousTask } from './task-safety';
 import { VaultLinks } from './links';
 import { taskKey } from './setup';
 import type { BotHost } from './host';
@@ -78,7 +79,7 @@ export class Proactive {
       }
     }
     for (const row of this.delegate.candidates('')) {
-      if (row.original.length > 2000 || seen.has(key(row.path, row.original))) continue;
+      if (row.original.length > 2000 || suspiciousTask(row.original) || seen.has(key(row.path, row.original))) continue;
       const saved = Math.max(this.changes.get(row.path) ?? 0, modified.get(row.path) ?? Infinity);
       if (!(now.getTime() - saved >= minute)) continue;
       try {
