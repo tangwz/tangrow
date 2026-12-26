@@ -1,3 +1,5 @@
+import { planToday } from '../src/bot/task-approval';
+import type { BotHost, TaskEditRequest } from '../src/bot/host';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EngineRuntime } from '../src/engine/runtime';
@@ -135,6 +137,28 @@ test('interruption after the host write recovers once, without repeating the edi
   assert.equal(state.text, original);
 });
 
+test('recovery after an unrelated edit resumes the remaining approved task in the same note', async () => {
+  const { runtime, state, host } = fixture();
+  const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }]);
+  let checkpoint = runtime.toJSON();
+  const save = host.saveRecord;
+  host.saveRecord = async record => {
+    if (Object.values(record.items).some(item => item.status === 'done')) throw new Error('interrupted');
+    await save(record);
+    checkpoint = runtime.toJSON();
+  };
+  await assert.rejects(runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id))), /interrupted/);
+  host.saveRecord = save;
+  assert.equal(state.text.split('⏳').length, 2);
+  state.text += 'Unrelated';
+  runtime.load(checkpoint);
+  const [id] = await runtime.recover();
+  assert.ok(id);
+  assert.equal(state.text.split('⏳').length, 3);
+  await runtime.undo(id);
+  assert.equal(state.text, original + 'Unrelated');
+});
+
 test('reloading a forged edit cannot turn the original into freeform text on undo', async () => {
   const { runtime, state } = fixture();
   const { proposal } = await runtime.submitBot([request()]);
@@ -157,4 +181,55 @@ test('stale card cannot override the subset checked in expanded review', async (
   assert.equal(state.text, original);
   await runtime.apply(proposal.id, selected);
   assert.equal(state.text, original.replace('Demo', 'Demo ⏳ 2026-12-23'));
+});
+
+test('brief planToday resolves original rows, requires approval and only schedules unchanged rows', async () => {
+  const { runtime, state } = fixture();
+  const day = '2026-12-26';
+  const rows = [1, 2].map(line => ({ key: JSON.stringify([path, line]), raw: original.split(/\r?\n/)[line]! }));
+  const host = {
+    today: () => day,
+    index: () => ({ ready: true, tasks: [1, 2].map(line => ({ path, line, done: false })),
+      notes: [{ path, modified: 0 }], exclusions: {}, original: ({ line }: { line: number }) => rows[line - 1]!.raw }),
+    ui: { tasks: { submitBatch: async (requests: TaskEditRequest[]) => (await runtime.submitBot(requests)).proposal.id } }
+  } as unknown as BotHost;
+  assert.equal(await planToday(host, '2026-12-25', rows), null);
+  assert.equal(await planToday(host, day, [rows[0]!, rows[0]!]), null);
+  assert.equal(await planToday(host, day, [{ ...rows[0]!, raw: '- [ ] Other' }]), null);
+  state.text = original.replace('1.', '2.');
+  await assert.rejects(planToday(host, day, rows), /task changed/);
+  assert.equal(runtime.pendingCount(), 0);
+  state.text = original;
+  const id = await planToday(host, day, rows);
+  assert.ok(id);
+  assert.equal(state.text, original);
+  const before = state.text = original.replace('Demo', 'Changed');
+  const result = await runtime.apply(id, new Set(runtime.proposal(id)!.proposal.changes.map(c => c.id)));
+  assert.equal(result.summary.paused.length, 1);
+  assert.equal(state.text, before.replace('Other', 'Other ⏳ ' + day));
+  await runtime.undo(result.changeSetId);
+  assert.equal(state.text, before);
+});
+
+test('release re-save discards owner undo credentials without changing ordinary runs or vault text', async () => {
+  const { runtime, host, state } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  const owner = runtime.toJSON();
+  const id = 'legacy';
+  const record = { ...owner.changeSets[0]!.record, id, taskId: 'distill-cards',
+    changes: [{ id, target: path, kind: 'add-task' as const, text: 'Legacy', reason: '', sources: [], confidence: 'high' as const }],
+    items: { [id]: { status: 'done' as const } } };
+  const ordinary = { record, device: 'test', proposalId: id };
+  owner.changeSets.push(ordinary);
+  const text = state.text;
+  delete host.allowTaskEdit;
+  runtime.load(owner);
+  const release = runtime.toJSON();
+  assert.deepEqual(release.changeSets, [ordinary]);
+  assert.equal(owner.changeSets.length, 2);
+  host.allowTaskEdit = () => true;
+  runtime.load(release);
+  assert.deepEqual(runtime.changeSets(), [ordinary]);
+  assert.equal(state.text, text);
 });

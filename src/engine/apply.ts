@@ -264,7 +264,8 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
       await pause('dependency');
       continue;
     }
-    if (record.broken.includes(change.target)) { await pause('chain-broken'); continue; }
+    // Task edits revalidate their own exact row even if recovery broke the file chain.
+    if (change.kind !== 'edit-task' && record.broken.includes(change.target)) { await pause('chain-broken'); continue; }
     // A source edited since the model read it makes this change stale. A source this change set writes itself
     // (such as a capture marked processed last) is compared with its own registered revision instead.
     const sourcesStale = async (): Promise<boolean> => {

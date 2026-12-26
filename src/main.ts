@@ -419,8 +419,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     this.editingActivity = normalizeActivityState(stored?.activity);
     ownerBot: if (OWNER_BUILD) {
-      this.engineHost.allowTaskEdit = (path, content) => this.alive && !!this.bot?.questions.ready()
-        && !exclusionReason(path, this.engineHost.split(content).fields, this.engineExclusions());
+      this.engineHost.allowTaskEdit = (path, content) => {
+        if (!this.alive || !this.bot?.taskAccess()) return false;
+        const { fields } = this.engineHost.split(content);
+        if (fields === null && /^---[ \t]*\r?\n/u.test(content)) return false;
+        return !exclusionReason(path, fields, this.engineExclusions());
+      };
     }
     this.engine.load(stored?.engine);
     if (!hasValidSupportFolder(this.settings)) {
@@ -514,6 +518,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           subscribe: listener => this.subscribe(listener),
           tasks: {
             revision: () => this.engine.revision,
+            submitBatch: async requests => {
+              const stored = await this.engine.submitBot(requests);
+              await this.bot?.tab?.openTasks();
+              return stored.proposal.id;
+            },
             submit: async request => {
               await this.engine.submitBot([request]);
               await this.bot?.tab?.openTasks();

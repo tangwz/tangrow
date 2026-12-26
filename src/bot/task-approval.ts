@@ -1,0 +1,35 @@
+import { parseTaskDisplay } from '../task-display';
+import { TASK_LINE } from '../task-tools';
+import type { BotHost, TaskEditRequest } from './host';
+import { ordinaryNotes } from './setup';
+
+export interface BriefTaskRow { key: string; raw: string }
+
+/**
+ * Called on an explicit click with briefPage(...).planToday. Resolve keys against the
+ * live index rather than accepting a destination from a model. The engine independently
+ * compares the full row in the editor at submission, approval and undo.
+ */
+export async function planToday(host: BotHost, day: string, rows: readonly BriefTaskRow[]): Promise<string | null> {
+  const cards = host.ui?.tasks;
+  if (!cards || day !== host.today()) return null;
+  const index = host.index();
+  if (!index.ready) return null;
+  const notes = ordinaryNotes(index);
+  const live = new Map(index.tasks.map(task => [JSON.stringify([task.path, task.line]), task]));
+  const seen = new Set<string>();
+  const requests: TaskEditRequest[] = [];
+  for (const { key, raw } of rows) {
+    const task = live.get(key);
+    if (!task || seen.has(key) || task.done || task.labelPending || !notes.has(task.path)
+      || index.original(task) !== raw || /[\r\n]/u.test(raw)) return null;
+    seen.add(key);
+    const match = TASK_LINE.exec(raw);
+    if (!match || ![' ', '/'].includes(match[2]!)) return null;
+    const label = match[4] ?? '';
+    if (parseTaskDisplay(label).scheduled?.toISOString().slice(0, 10) === day) continue;
+    requests.push({ path: task.path, line: task.line, original: raw, status: match[2]!, label,
+      edit: { kind: 'date', marker: '⏳', date: day } });
+  }
+  return requests.length ? cards.submitBatch(requests) : null;
+}

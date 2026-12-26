@@ -62,6 +62,9 @@ export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCa
         ? 'Confirm completion' : 'Allow once'), () => run(() => tasks.apply(id, new Set(edits.map(e => e.change.id)))), true);
     }
     if (pending || state === 'expired') button(actions, t('Cancel'), () => run(() => tasks.dismiss(id)));
-    if (undoable) button(actions, t('Undo'), () => run(() => tasks.undo(id)));
+    if (undoable) {
+      button(actions, t('Undo'), () => run(() => tasks.undo(id)));
+      note(card, t('Undo before switching to a release build. It may discard this undo record.'));
+    }
   }
 }

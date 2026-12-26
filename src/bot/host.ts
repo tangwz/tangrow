@@ -30,7 +30,15 @@ export interface BotIndex {
   exclusions: ContextExclusions;
 }
 
+export type TaskEditRequest = import('../task-edit').TaskLineRef & {
+  path: string;
+  original: string;
+  edit: import('../task-edit').TaskEdit;
+};
+
 export interface TaskCards {
+  /** Returns a stored proposal id. No approval or write is implied. */
+  submitBatch(requests: readonly TaskEditRequest[]): Promise<string>;
   revision(): number;
   list(): Array<{
     id: string;

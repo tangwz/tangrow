@@ -434,7 +434,7 @@ export class EngineRuntime {
   }
 
   /** Local task requests only. The engine reads and fixes the two lines before approval. */
-  submitBot(requests: readonly (TaskLineRef & { path: string; edit: TaskEdit })[]): Promise<StoredProposal> {
+  submitBot(requests: readonly (TaskLineRef & { path: string; edit: TaskEdit; original?: string })[]): Promise<StoredProposal> {
     ownerBot: {
       const input = clone(requests);
       return this.gated(async () => {
@@ -443,7 +443,7 @@ export class EngineRuntime {
         const rows = new Set<string>();
         const raw = [];
         const changed = 'This task changed in its note. Open the note to review it.';
-        for (const { path, line, status, label, edit } of input) {
+        for (const { path, line, status, label, edit, original: shown } of input) {
           if (!path.endsWith('.md') || /[\\\r\n]/u.test(path) || path.split('/').some(part => !part || part.startsWith('.'))) throw new Error(changed);
           const current = await host.read(path);
           const key = JSON.stringify([path, line]);
@@ -451,7 +451,7 @@ export class EngineRuntime {
           rows.add(key);
           const original = current.split('\n')[line]?.replace(/\r$/u, '');
           const patch = taskPatch(line, original, edit);
-          if (!patch || !original || editTaskLine(original, { line: 0, status, label }, patch.edit).content !== patch.replacement)
+          if (!patch || !original || (shown !== undefined && original !== shown) || editTaskLine(original, { line: 0, status, label }, patch.edit).content !== patch.replacement)
             throw new Error(changed);
           targets.set(path, revisionOf(host, current)!);
           if (patch.edit.kind === 'link') {

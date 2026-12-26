@@ -286,6 +286,7 @@ export class BotPanel {
         button(body, this.t('Check again'), () => this.show('consent'));
         return;
       }
+      note(body, this.t('Read access does not approve task edits. Only your separate approval can change a task line.'));
       consent(body, this.t, review, this.bot.grants, {
         settings: () => this.host.openSettings(),
         cancel: () => this.back(),
