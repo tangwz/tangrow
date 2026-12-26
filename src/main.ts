@@ -2,6 +2,7 @@ import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TF
 import { baseDefinitions, setupReadme, managedFileTranslations, matchingGeneratedVersion, upgradedBaseContent } from './bases';
 import { Platform, normalizePath, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
+import { createBot } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
 import { TangrowSettings } from './settings/tab';
@@ -251,6 +252,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private queuedTaskFiles: TaskLabelRead[] = [];
   private taskReadWorkers = 0;
   private taskLabelRefresh?: ReturnType<typeof setTimeout>;
+  private bot: ReturnType<typeof createBot> = null;
   private alive = true;
   private dataLoaded = false;
   private onboardingCompleted = false;
@@ -469,6 +471,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (event.key === null || /^tangrow:(device|lease|trial):v1$/.test(event.key)) this.access.refresh(false, false);
     });
     this.registerDomEvent(window, 'online', () => this.access.onResume('online'));
+    if (OWNER_BUILD) this.bot = createBot({ loadLocal: key => this.app.loadLocalStorage(key) });
     void this.chatSessions.load();
     this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowSidebar(leaf, this));
     this.registerView(REPORT_VIEW_TYPE, (leaf: WorkspaceLeaf) => new TangrowReport(leaf, this));
@@ -605,6 +608,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
 
   onunload(): void {
+    this.bot?.stop();
+    this.bot = null;
     this.agentShutdown.abort();
     this.chatSessions.dispose();
     this.wiki.dispose();
