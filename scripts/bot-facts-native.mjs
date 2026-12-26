@@ -189,6 +189,31 @@ try {
   await send('我习惯下午写作');
   assert.equal(await memory(), manual);
   console.log('PASS handwritten copy survived correction');
+  await send('我习惯上午开会');
+  const buffered = await memory();
+  assert.match(buffered, /我习惯上午开会/);
+  const observed = await evaluate(`
+    const file = app.vault.getAbstractFileByPath(h.memory.path());
+    const leaf = app.workspace.getLeaf('split');
+    await leaf.openFile(file);
+    const editor = leaf.view.editor;
+    const page = await p.bot.memory.page();
+    const row = editor.getValue().split('\\n').findIndex(r => r.includes('我习惯上午开会'));
+    if (row < 0) throw Error('missing editor row');
+    const stamp = JSON.stringify(file.stat);
+    const before = h.memory.fileVersion(file.path);
+    editor.replaceRange(editor.getLine(row) + '\\n', {line:row+1, ch:0});
+    editor.replaceRange('', {line:row, ch:0}, {line:row+1, ch:0});
+    await new Promise(done => setTimeout(done, 80));
+    const same = stamp === JSON.stringify(file.stat);
+    const changed = before !== h.memory.fileVersion(file.path);
+    const undone = await page.undo(page.receipts[0]);
+    leaf.detach();
+    return {same, changed, undone};
+  `);
+  assert.deepEqual(observed, {same:true, changed:true, undone:false});
+  assert.equal(await memory(), buffered);
+  console.log('PASS editor copy blocked undo before disk save');
   const initial = await memory();
   await send('简报只列今天的任务');
   assert.doesNotMatch(await evaluate(`return ${panel}.innerText`), /你提了两次/);
@@ -202,7 +227,7 @@ try {
   assert.equal(await memory(),initial);
   await click('记住');
   await until(async () => (await memory()).includes('简报只列今天的任务'));
-  assert.equal(await evaluate('return sent.length'),10);
+  assert.equal(await evaluate('return sent.length'),11);
   console.log('PASS repeated mention and explicit confirmation');
 } finally {
   ws?.close();

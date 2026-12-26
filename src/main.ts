@@ -494,8 +494,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (event.key === null || /^tangrow:(device|lease|trial):v1$/.test(event.key)) this.access.refresh(false, false);
     });
     this.registerDomEvent(window, 'online', () => this.access.onResume('online'));
+    let memoryEdited: ((path: string) => void) | undefined;
     let botHost: Parameters<typeof createBot>[0] = null;
     ownerBot: if (OWNER_BUILD) {
+      // The editor can return to the exact same bytes before autosave.
+      // Keep only a vault-local generation, never the edit or note path.
+      const memoryGeneration = 'tangrow-bot-memory-generation-v1';
+      let generationFailed = false;
+      memoryEdited = path => {
+        if (!this.bot?.established || path !== this.bot.memory.path()) return;
+        try { this.app.saveLocalStorage(memoryGeneration, crypto.randomUUID()); }
+        catch { generationFailed = true; }
+      };
       const botIndexReady = () => {
         const cache = this.app.metadataCache as typeof this.app.metadataCache & { resolved?: boolean; inProgressTaskCount?: number };
         if (!this.app.workspace.layoutReady || cache.resolved === false) return false;
@@ -624,7 +634,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           settle,
           fileVersion: path => {
             const file = this.app.vault.getAbstractFileByPath(path);
-            if (file instanceof TFile && file.path === path) return JSON.stringify([file.stat.ctime, file.stat.mtime, file.stat.size]);
+            if (generationFailed || !(file instanceof TFile) || file.path !== path) return;
+            const generation: unknown = this.app.loadLocalStorage(memoryGeneration);
+            if (generation != null && typeof generation !== 'string') return;
+            return JSON.stringify([file.stat.ctime, file.stat.mtime, file.stat.size, generation]);
           },
           sourceStamp: path => {
             const file = this.app.vault.getAbstractFileByPath(path);
@@ -842,7 +855,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       refresh();
     }));
     this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
-      ownerBot: this.bot?.questions.invalidate(info.file?.path);
+      ownerBot: {
+        if (info?.file) memoryEdited?.(info.file.path);
+        this.bot?.questions.invalidate(info?.file?.path);
+      }
       this.lastEditorChange = Date.now(); this.recordEditingActivity(info);
     }));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu: Menu, editor, info) => {
