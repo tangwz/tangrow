@@ -367,6 +367,42 @@ for (const [name, text, visible] of [
   });
 }
 
+for (const [name, text, kept] of [
+  ['link', '> Please call [HiddenAlias\n> today](../Private/Client.md) before tomorrow.', '> Please call […]\n>  before tomorrow.'],
+  ['callout embed', '> [!note]\n> ![HiddenAlias\n> example](../Private/Client.md)', '> [!note]\n> […]'],
+  ['continued destination', 'Call [HiddenAlias][team]\n\n> [team]:\n>   ../Private/Client.md', 'Call […]'],
+  ['continued id', '> Call [HiddenAlias][the\n> team] on Friday.\n\n[the team]: ../Private/Client.md', '> Call […]\n>  on Friday.'],
+  ['nested quotes', '>> Call [HiddenAlias][the\n>> team] on Friday.\n>>\n>> [the\n>> team]: ../Private/Client.md', '>> Call […]\n>>  on Friday.']
+] as const) {
+  test('quoted soft breaks preserve source positions for ' + name, async () => {
+    const f = fixture();
+    f.files.set('Private/Client.md', 'never read');
+    const body = [text, '>', '> Keep [manual](./Details.md) nearby.', '', '- [ ] confirm payment'].join('\n').replaceAll('\n', '\r\n');
+    f.files.set(agenda, body);
+    f.scope.selected = [agenda, 'Work/Details.md'];
+    await f.run(finish());
+    assert.doesNotMatch(f.sent[0]!, /HiddenAlias|Private|Client\.md/);
+    assert.ok(f.sent[0]!.replaceAll('\r\n', '\n').includes(kept));
+    assert.ok(f.sent[0]!.includes('> Keep [manual](./Details.md) nearby.'));
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+    assert.equal(source.body.split('\n').length, body.split('\n').length);
+    f.scope.selected = undefined;
+    const tasks = await f.run(look({ tool: 'tasks', query: 'payment' }), finish({ note: 'N1', quote: 'confirm payment' }));
+    assert.equal(tasks.blocks[0]?.evidence[0]?.line, body.split('\n').length);
+    assert.equal(f.reads.includes('Private/Client.md'), false);
+  });
+}
+
+test('blank quote lines and changes of depth separate independent paragraphs', async () => {
+  const f = fixture();
+  const text = '> Keep [one\n>\n> two](./Details.md) here\n> Also [three\n>> four](./Details.md) end';
+  f.files.set(agenda, text);
+  f.scope.selected = [agenda, 'Work/Details.md'];
+  const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+  assert.deepEqual([...source.links], []);
+  assert.equal(source.body, text);
+});
+
 test('a shortcut followed by a colon keeps the task and its evidence on the original row', async () => {
   const f = fixture();
   f.files.set(agenda, 'Intro\n\n- [ ] Call [HiddenAlias]: confirm payment\n\n[HiddenAlias]: Hidden.md');

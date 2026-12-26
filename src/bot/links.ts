@@ -75,7 +75,7 @@ export class VaultLinks {
     }
     for (const id of uncertain) if (!definitions.has(id)) definitions.set(id, null);
     for (const { start, end } of parsed.blocks) {
-      this.inline(from, body.slice(start, end), start, definitions, declared, refs);
+      this.inline(from, parsed.aligned.slice(start, end), start, definitions, declared, refs);
     }
     return refs.sort((a, b) => a.start - b.start || b.end - a.end);
   }
@@ -131,7 +131,8 @@ export class VaultLinks {
     for (const { start, end, target } of refs) {
       if (start < cursor) continue;
       if (target && visible(start, end) && (links.has(target) || await allowed(target))) { links.add(target); continue; }
-      text += body.slice(cursor, start) + '[…]' + '\n'.repeat(body.slice(start, end).split('\n').length - 1);
+      const breaks = body.slice(start, end).match(/\r?\n(?: {0,3}>[ \t]?)*/gu);
+      text += body.slice(cursor, start) + '[…]' + (breaks?.join('') ?? '');
       cursor = end;
     }
     text += body.slice(cursor);

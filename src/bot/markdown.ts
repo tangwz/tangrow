@@ -4,6 +4,7 @@ interface Line {
   text: string;
   start: number;
   end: number;
+  quotes: number;
   kind: 'blank' | 'code' | 'heading' | 'setext' | 'rule' | 'item' | 'text' | 'definition';
 }
 
@@ -27,7 +28,10 @@ function definitionAt(body: string, start: number, lines: Line[], row: number) {
   if (!label?.label.trim() || body[label.after] !== ':') return;
   const range = destinationAt(body, label.after + 1);
   if (!range || range.after <= label.after + 1) return;
-  while (row + 1 < lines.length && lines[row]!.end < range.after) row++;
+  while (row + 1 < lines.length && lines[row]!.end < range.after) {
+    if (lines[row]!.quotes !== lines[row + 1]!.quotes) return;
+    row++;
+  }
   const tail = body.slice(range.after, lines[row]!.end);
   const valid = !tail.trim() || /^[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))[ \t]*$/u.test(tail);
   const end = valid ? lines[row]!.end : range.after;
@@ -37,25 +41,34 @@ function definitionAt(body: string, start: number, lines: Line[], row: number) {
 
 export function markdownBlocks(body: string) {
   let offset = 0;
-  const lines: Line[] = body.split('\n').map(raw => {
+  const alignedLines = body.split('\n');
+  const lines: Line[] = [];
+  let quoted = false;
+  for (const [row, raw] of alignedLines.entries()) {
     const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     const start = offset;
     offset += raw.length + 1;
-    return { start, end: start + text.length, text, kind: 'text' };
-  });
+    const prefix = /^(?: {0,3}>[ \t]?)+/u.exec(text)?.[0] ?? '';
+    if (prefix) {
+      quoted = true;
+      alignedLines[row] = ' '.repeat(prefix.length) + raw.slice(prefix.length);
+    }
+    lines.push({ start, end: start + text.length, text, kind: 'text', quotes: prefix ? prefix.split('>').length - 1 : 0 });
+  }
+  const aligned = quoted ? alignedLines.join('\n') : body;
   const definitions: Definition[] = [];
   const blocks: { start: number; end: number }[] = [];
   let fence: { marker: string; quotes: number } | undefined;
   let paragraph = false;
   for (let row = 0; row < lines.length; row++) {
     const line = lines[row]!;
-    const text = line.text;
+    const { text, quotes } = line;
+    if (lines[row - 1]?.quotes !== quotes) paragraph = false;
     const prefix = /^(?: {0,3}(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])[ \t]+))*/u.exec(text)![0];
     const content = text.slice(prefix.length);
     const ordered = /^ {0,3}(\d{1,9})[.)]/u.exec(prefix);
-    const continuation = lines[row - 1]?.kind === 'text' && ordered && Number(ordered[1]) !== 1;
+    const continuation = paragraph && lines[row - 1]?.kind === 'text' && ordered && Number(ordered[1]) !== 1;
     const marker = continuation ? null : /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(content);
-    const quotes = prefix.split('>').length - 1;
     if (fence && quotes < fence.quotes) fence = undefined;
     if (fence) {
       line.kind = 'code';
@@ -63,17 +76,17 @@ export function markdownBlocks(body: string) {
     } else if (marker && (marker[1]![0] !== '`' || !marker[2]!.includes('`'))) {
       line.kind = 'code';
       fence = { marker: marker[1]!, quotes };
-    } else if (!text.trim()) line.kind = 'blank';
+    } else if (!content.trim()) line.kind = 'blank';
     else if (!paragraph && /^(?: {4}|\t)/u.test(content)) line.kind = 'code';
     else if (/^ {0,3}#+(?:[ \t]|$)/u.test(text)) line.kind = 'heading';
-    else if (lines[row - 1]?.kind === 'text' && /^ {0,3}(?:=+|-+)[ \t]*$/u.test(text)) {
+    else if (paragraph && lines[row - 1]?.kind === 'text' && /^ {0,3}(?:=+|-+)[ \t]*$/u.test(text)) {
       line.kind = 'setext';
-      for (let index = row - 1; lines[index]?.kind === 'text'; index--) lines[index]!.kind = 'setext';
+      for (let index = row - 1; lines[index]?.kind === 'text' && lines[index]!.quotes === quotes; index--) lines[index]!.kind = 'setext';
     } else if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u.test(text)) line.kind = 'rule';
-    else if (prefix && !continuation) line.kind = 'item';
+    else if (/[^> \t]/u.test(prefix) && !continuation) line.kind = 'item';
 
     const start = line.start + prefix.length + content.length - content.trimStart().length;
-    const definition = definitionAt(body, start, lines, row);
+    const definition = definitionAt(aligned, start, lines, row);
     if (definition) {
       definition.valid &&= line.kind === 'item' || (line.kind === 'text' && !paragraph);
       definitions.push(definition);
@@ -87,5 +100,5 @@ export function markdownBlocks(body: string) {
     else if (line.kind !== 'blank') blocks.push({ start: line.start, end: lines[row]!.end });
     paragraph = line.kind === 'text' || line.kind === 'item';
   }
-  return { lines, definitions, blocks };
+  return { lines, definitions, blocks, aligned };
 }
