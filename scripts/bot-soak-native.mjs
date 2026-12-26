@@ -28,8 +28,9 @@ for (const [path, text] of Object.entries(files)) {
   await writeFile(join(vault, path), text);
   await utimes(join(vault, path), saved, saved);
 }
-await build({ ...ownerBuildOptions, outfile: join(plugin, 'main.js'),
-  define: { ...ownerBuildOptions.define, __TANGROW_SYNTHETIC_VAULT__: JSON.stringify(vault) } });
+// Exercise the ordinary owner bundle. The isolated profile, provider and
+// clock belong to this harness, not to a path-specific build.
+await build({ ...ownerBuildOptions, outfile: join(plugin, 'main.js') });
 for (const file of ['manifest.json', 'styles.css']) await copyFile(join(root, file), join(plugin, file));
 
 console.log('Synthetic profile', dir);
@@ -119,16 +120,33 @@ try {
     }});
     await p.bot.tab.open();`);
   await until(() => evaluate("return h.index().ready && !!document.querySelector('.tangrow-bot-view')"));
-  for (const label of ['建立 Bot', '帮我准备今天的工作', 'Work ·', 'Inbox ·', '允许在本机每天自动准备',
-    '由简报每天挑选', '保存 60 秒后', '在本机自动整理', '同意并建立']) await click(label);
+  for (const label of ['建立 Bot', '帮我准备今天的工作']) await click(label);
+  assert.deepEqual(await evaluate(`
+    const boxes = [...document.querySelectorAll('.tangrow-bot-view input[type=checkbox]')];
+    return ['允许在本机每天自动准备', '由简报每天挑选', '保存 60 秒后', '在本机自动整理', '本机每 3 小时巡检']
+      .map(text => boxes.find(el => el.parentElement.innerText.trim().startsWith(text))?.checked);
+  `), [false, false, false, false, false]);
+  for (const label of ['Work ·', 'Inbox ·', '允许在本机每天自动准备',
+    '由简报每天挑选', '保存 60 秒后', '在本机自动整理', '本机每 3 小时巡检', '同意并建立']) await click(label);
   assert.deepEqual(await evaluate('return sent'), []);
-  async function wake(date, active) {
+  assert.equal(await evaluate('return h.ownerTrial'), true);
+  async function master(active) {
+    await evaluate('await p.bot.tab.openSettings()');
+    await until(() => evaluate("return document.querySelectorAll('.tangrow-bot-setting').length === 8"));
+    assert.equal(await evaluate(`
+      const toggle = document.querySelector('.tangrow-bot-setting input[type=checkbox]');
+      if (toggle.checked !== ${active}) toggle.click();
+      return p.bot.briefs.active;
+    `), active);
+  }
+  async function wake(date, active, expectedUsage) {
     const state = await evaluate(`
       day9 = new Date('${date}Z');
       h.automatic.quiet = () => false;
-      if (p.bot.briefs.active !== ${active}) p.bot.briefs.setActive(${active});
+      if (p.bot.briefs.active !== ${active}) throw Error('Unexpected master setting');
       for (let i = 0; i < 4; i++) {
         await p.bot.briefs.poll();
+        await p.bot.followUps.poll();
         await p.bot.piles.tick();
         await p.bot.proactive.tick();
         await new Promise(r => setTimeout(r, 120));
@@ -136,13 +154,24 @@ try {
       return {sent, tasks:p.bot.delegate.list.map(d=>[d.state,d.preparation?.source])};`);
     console.log(date, state);
     assert(!state.sent.includes('leak'));
+    const observed = await evaluate(`return {
+      visible: p.bot.followUps.visible, day: p.bot.followUps.observedDay,
+      usage: await p.bot.briefs.usage(), limit: p.bot.briefs.settings.limit
+    }`);
+    console.log('Follow-up and shared budget', observed);
+    assert.equal(observed.visible, active);
+    if (active) assert.equal(observed.day, date.slice(0, 10));
+    assert.equal(observed.usage.used, expectedUsage);
+    assert.ok(observed.usage.used <= observed.limit);
     return state;
   }
-  const morning = await wake('2026-12-26T11:00', true);
+  const morning = await wake('2026-12-26T11:00', true, 5);
   assert.equal(await evaluate('return p.bot.piles.screens[0]?.pile.current?.kind'), 'card');
-  const evening = await wake('2026-12-26T15:00', true);
-  assert.deepEqual(await wake('2026-12-27T09:00', false), evening);
-  const next = await wake('2026-12-27T09:05', true);
+  const evening = await wake('2026-12-26T15:00', true, 6);
+  await master(false);
+  assert.deepEqual(await wake('2026-12-27T09:00', false, 0), evening);
+  await master(true);
+  const next = await wake('2026-12-27T09:05', true, 1);
   assert.equal(morning.tasks.length, 2);
   assert.deepEqual(evening.tasks.map(t => t[1]).sort(), ['tag', 'today', 'tomorrow']);
   assert.equal(next.tasks.length, 3);
