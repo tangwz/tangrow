@@ -28,6 +28,28 @@ export function filedRelay(item: Draft, output: Collect): Relay | undefined {
     next: item.outcome?.next ?? suggestion(null, null), version: crypto.randomUUID() };
 }
 
+// Only follow approved date edits with exact before/after receipts. A manual
+// replacement at the same coordinates must not inherit the next step.
+export function scheduledRow(host: BotHost, row: Row): Row {
+  let original = row.original;
+  const receipts = host.ui?.tasks?.list() ?? [];
+  for (const receipt of [...receipts].reverse()) {
+    if (receipt.state !== 'undone') continue;
+    for (const { change, paused, skipped } of receipt.edits) {
+      if (!paused && !skipped && change.edit.kind === 'date' && change.target === row.path
+        && change.line === row.line && change.replacement === original) original = change.original;
+    }
+  }
+  for (const receipt of receipts) {
+    if (receipt.state !== 'applied') continue;
+    for (const { change, paused, skipped } of receipt.edits) {
+      if (!paused && !skipped && change.edit.kind === 'date' && change.target === row.path
+        && change.line === row.line && change.original === original) original = change.replacement;
+    }
+  }
+  return original === row.original ? row : { ...row, original };
+}
+
 export function sameRow(a: Row, b: Row) {
   return a.path === b.path && a.line === b.line && a.original === b.original;
 }
@@ -41,16 +63,25 @@ export function available(items: Draft[], draft: Draft) {
 
 export class Relays {
   constructor(private host: BotHost, private delegate: Delegate, readonly splits: import('./split').Splits, private active: () => boolean) {}
+  row(d: Draft) { return scheduledRow(this.host, d.relay!.row); }
   get list() {
     if (!this.active()) return [];
     const items = this.delegate.list;
     const candidates = items.filter(item => available(items, item) && item.patch.tag === this.delegate.tag);
     if (!candidates.length) return [];
     const rows = this.delegate.candidates('');
-    return candidates.filter(d => rows.some(row => sameRow(row, d.relay!.row)));
+    return candidates.filter(d => {
+      const expected = this.row(d);
+      return rows.some(row => sameRow(row, expected));
+    });
+  }
+  displayStep(d: Draft): Step | undefined {
+    const group = d.relay && this.splits.group(d.relay.row);
+    if (group?.first && this.splits.progress(group) === 1) return group.dismissed ? undefined : { owner: 'done', text: '' };
+    return d.relay?.next;
   }
   isToday(d: Draft) {
-    const row = d.relay!.row;
+    const row = this.row(d);
     const item = this.host.taskItems?.().find(i => i.path === row.path && i.line === row.line);
     return item && taskList(item, new Date(this.host.today() + 'T12:00:00'), this.host.index().laterTag) === 'today';
   }
@@ -78,11 +109,11 @@ export class Relays {
   }
   async start(d: Draft) {
     if (!this.list.includes(d) || d.relay?.next?.owner !== 'bot' || d.relay.hidden || !this.host.handoffPreview) throw new Error('Expired');
-    await this.host.handoffPreview(d.relay.row, 'relay');
+    await this.host.handoffPreview(this.row(d), 'relay');
   }
   async plan(d: Draft, when: 'today' | 'tomorrow' | 'done') {
     if (!this.list.includes(d) || !this.host.ui?.tasks) throw new Error('Expired');
-    const row = d.relay!.row;
+    const row = this.row(d);
     const match = TASK_LINE.exec(row.original)!;
     await this.host.ui.tasks.submit({ ...row, status: match[2]!, label: match[4]!,
       edit: when === 'done' ? { kind: 'status', done: true }

@@ -13,7 +13,9 @@ export function relayCard(parent: HTMLElement, service: Relays, initial: Draft, 
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
   function render(draft: Draft) {
     card.empty();
-    const { next, previous, hidden, row } = draft.relay!;
+    const { previous, hidden } = draft.relay!;
+    const row = service.row(draft);
+    const next = service.displayStep(draft);
     const label = next ? stepLabel(t, next) : t('Next step removed');
     card.setAttribute('role', 'group');
     card.setAttribute('aria-label', [row.original, t('Saved to vault'), label].join(' · '));
@@ -29,6 +31,8 @@ export function relayCard(parent: HTMLElement, service: Relays, initial: Draft, 
       } catch { note(card, t('Action failed. Check the task and try again.')).setAttribute('role', 'alert'); }
       finally { busy = false; }
     };
+    const group = service.splits.group(row);
+    if (group?.first) { splitCard(card, service.splits, row, t); return; }
     if (previous) button(card, t('Restore previous step'), () => run(() => service.change(draft, 'undo')));
     if (!next) return;
     if (hidden) {

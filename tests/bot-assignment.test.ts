@@ -575,3 +575,157 @@ test('split rechecks the current source, access, destination and overview, and r
     assert.deepEqual([...files], before);
   }
 });
+
+test('interrupted relay never offers the prior result or resends its suggestion to a narrower scope', async () => {
+  const { host, next, state, delegate, bot } = await collectedRelay();
+  host.request = async (_, __, dispatch) => { await dispatch(); throw new Error('offline'); };
+  const result = await (await delegate.preview(next.original, next, undefined, 'relay')).decide('once', ['Work']);
+  assert.equal(result.draft?.state, 'decision');
+  assert.equal(result.draft?.outcome?.blocks.length, 0);
+  bot.stop();
+  const fresh = createBot(host)!;
+  await fresh.delegate.restore();
+  const draft = fresh.delegate.list[0]!;
+  host.request = async () => { state.calls++; return assert.fail(); };
+  const plan = await fresh.delegate.preview(draft.goal, undefined, draft);
+  await assert.rejects(plan.decide('once', ['Extra']));
+  assert.equal(state.calls, 1);
+});
+
+test('a sibling opting out before dispatch stops the whole split request', async () => {
+  const { host, files, bot, row, state } = await splitFixture();
+  files.set('Work/Sibling.md', '- [ ] confidential');
+  const index = host.index;
+  const sibling = { path: 'Work/Sibling.md', line: 0, text: 'confidential', done: false };
+  host.index = () => {
+    const i = index();
+    return { ...i, tasks: [...i.tasks, sibling], projects: [{ ...i.projects[0]!, tasks: [...i.tasks, sibling] }] };
+  };
+  const note = host.note;
+  let hidden = false;
+  host.note = path => hidden && path === sibling.path ? { exclusions: {}, fields: { tangrow_ai: false } } : note(path);
+  const send = host.request!;
+  host.request = (...args) => { hidden = true; return send(...args); };
+  assert.ok(await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] }));
+  await assert.rejects(bot.splits.preview(row));
+  assert.equal(state.calls, 0);
+});
+
+test('split recovers the reservation when interrupted before append or after undo, without another write', async () => {
+  for (const undo of [false, true]) {
+    const { bot, host, files, row } = await splitFixture();
+    const before = [...files];
+    const apply = host.assignment!.apply;
+    host.assignment!.apply = async (action, dest, valid) => {
+      if (action.kind === 'split' && !undo) { bot.stop(); throw new Error('interrupted'); }
+      await apply(action, dest, valid);
+      if (action.kind === 'undo-split') { bot.stop(); throw new Error('interrupted'); }
+    };
+    const plan = await bot.splits.preview(row);
+    if (undo) await assert.rejects((await plan.approve()).undo());
+    else await assert.rejects(plan.approve());
+    const fresh = createBot(host)!;
+    await fresh.splits.restore();
+    assert.ok(!fresh.splits.group(row));
+    assert.deepEqual([...files], before);
+  }
+});
+
+test('user next step optionally appends exactly one local task, undo survives reload, completion asks about parent', async () => {
+  const { bot, parent, files, host, state } = await collectedRelay();
+  const own = await bot.relays.change(parent, 'replace', 'Select parameters', true);
+  const before = [...files];
+  const row = own.relay!.row;
+  const index = host.index;
+  host.index = () => {
+    const i = index();
+    const text = files.get(overview)!;
+    const line = text.split(/\r?\n/)[2];
+    return !line ? i : { ...i, tasks: [...i.tasks, { path: overview, line: 2, text: line.slice(6), done: line.includes('[x]') }],
+      original: t => t.path === overview ? line : i.original(t) };
+  };
+  const add = async () => (await bot.splits.preview(row, own.relay!.next!.text)).approve();
+  const { group } = await add();
+  assert.equal(group.children.length, 1);
+  const fresh = createBot(host)!;
+  await fresh.splits.restore();
+  await fresh.splits.undo(fresh.splits.group(row)!);
+  assert.deepEqual([...files], before);
+  await bot.splits.restore();
+  await add();
+  files.set(overview, files.get(overview)!.replace('[ ]', '[x]'));
+  assert.equal(bot.relays.displayStep(own)?.owner, 'done');
+  assert.equal(state.calls, 1);
+});
+
+test('reload cannot retire another window’s in-flight split reservation', async () => {
+  const { host, bot, row } = await splitFixture();
+  const second = createBot(host)!;
+  const apply = host.assignment!.apply;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  host.assignment!.apply = async (action, dest, valid) => {
+    if (action.kind === 'split') { started(); await wait; }
+    await apply(action, dest, valid);
+  };
+  const approval = (await bot.splits.preview(row)).approve();
+  await ready;
+  const recovery = second.splits.restore();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  release();
+  const result = await approval;
+  await recovery;
+  assert.equal(second.splits.group(row)?.id, result.group.id);
+  await assert.rejects(second.splits.preview(row));
+});
+
+test('relay stays linked across an approved schedule receipt, restart and undo, never manual substitution', async () => {
+  const { host, bot, next, files } = await collectedRelay();
+  const scheduled = next.original.replace(' 📅', ' ⏳ 2026-12-27 📅');
+  const receipt = { state: 'applied', edits: [{ change: { original: next.original, replacement: scheduled,
+    edit: { kind: 'date' }, target: task, line: 0 } }] };
+  const fresh = createBot(host)!;
+  host.ui = { tasks: { list: () => [receipt] } } as unknown as BotHost['ui'];
+  files.set(task, scheduled);
+  assert.equal(bot.relays.list.length, 1);
+  await fresh.delegate.restore();
+  assert.equal(fresh.relays.list.length, 1);
+  receipt.state = 'undone';
+  files.set(task, next.original);
+  assert.equal(fresh.relays.list.length, 1);
+  files.set(task, next.original + ' other');
+  assert.equal(fresh.relays.list.length, 0);
+});
+
+test('the collected first child is still counted after its approved result link and completion', async () => {
+  const { bot, row, files, host } = await splitFixture();
+  const group = (await (await bot.splits.preview(row)).approve()).group;
+  host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    return { json: { action: 'finish', blocks: [{ text: 'result', evidence: [] }], complete: true }, usage: { input: 1, output: 1 } };
+  };
+  const { draft } = await (await bot.delegate.preview('Prepare', group.children[0])).decide('once', ['Work']);
+  await bot.delegate.collection(draft!).approve();
+  assert.equal(bot.splits.progress(group), 0);
+  files.set(overview, files.get(overview)!.replaceAll('[ ]', '[x]'));
+  assert.equal(bot.splits.progress(group), 2);
+});
+
+test('date approval and undo cannot duplicate subtasks in either operation order', async () => {
+  for (const scheduledFirst of [false, true]) {
+    const { bot, host, files, row } = await splitFixture();
+    const replacement = row.original.replace(' 📅', ' ⏳ 2026-12-27 📅');
+    const receipt = { state: scheduledFirst ? 'applied' : 'pending', edits: [{ change: { original: row.original,
+      replacement, edit: { kind: 'date' }, target: task, line: 0 } }] };
+    host.ui = { tasks: { list: () => [receipt] } } as unknown as BotHost['ui'];
+    if (scheduledFirst) files.set(task, replacement);
+    const { group } = await (await bot.splits.preview({ ...row, original: files.get(task)! })).approve();
+    receipt.state = scheduledFirst ? 'undone' : 'applied';
+    files.set(task, scheduledFirst ? row.original : replacement);
+    const updated = { ...row, original: files.get(task)! };
+    assert.equal(bot.splits.group(updated)?.id, group.id);
+    await assert.rejects(bot.splits.preview(updated));
+  }
+});

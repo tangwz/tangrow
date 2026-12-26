@@ -192,12 +192,12 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     parent.createEl('h3', { text: showResults ? t('Assignment drafts') : t('Assignments') });
     if (!showResults) button(parent, t('Assign to Bot…'), () => choose(''));
     if (showResults) for (const item of bot.relays.list) {
-      if (item.relay?.next && !item.relay.hidden) relayCard(parent, bot.relays, item, t);
+      if (item.relay && bot.relays.displayStep(item) && !item.relay.hidden) relayCard(parent, bot.relays, item, t);
     }
     const items = service.list.filter(item => !showResults || item.state === 'returned');
     if (!items.length && !showResults) note(parent, t('No assignments yet.'));
     for (const item of items) {
-      const next = item.state === 'filed' ? item.relay?.next : item.outcome?.next;
+      const next = item.state === 'filed' ? bot.relays.displayStep(item) : item.outcome?.next;
       const label = [item.goal, status(item), next && stepLabel(t, next)].filter(Boolean).join(' · ');
       const el = button(parent, label, () => detail(item));
       el.setAttribute('aria-label', label);

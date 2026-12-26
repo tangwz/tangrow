@@ -65,7 +65,7 @@ function controller(host: BotHost) {
   return {
     questions, briefs, followUps, delegate, splits,
     relays: new Relays(host, delegate, splits, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved)),
-    start() { if (!stopped) { briefs.start(); void splits.restore().catch(() => {}); void delegate.restore().catch(() => {}); } },
+    start() { if (!stopped) { briefs.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
     memory: notes,
     async openLog() {
       const path = await notes.logPath();
@@ -122,6 +122,7 @@ function controller(host: BotHost) {
       splits.cancel();
       delegate.cancel();
       saved = save(host, connection, grants, true, undefined, automatic, follow);
+      splits.ensure();
       briefs.invalidate();
       questions.reset();
       cancel();

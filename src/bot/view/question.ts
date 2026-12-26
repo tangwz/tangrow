@@ -137,8 +137,8 @@ export class QuestionView {
   private relayKey = '';
   refreshRelay() {
     if (!this.relaySlot || !this.relays || this.disposed) return;
-    const drafts = this.relays.list.filter(d => d.relay?.next && !d.relay.hidden);
-    const key = JSON.stringify(drafts.map(d => [d.id, d.relay?.version]));
+    const drafts = this.relays.list.filter(d => d.relay && !d.relay.hidden && this.relays!.displayStep(d));
+    const key = JSON.stringify(drafts.map(d => [d.id, d.relay?.version, this.relays!.row(d).original, this.relays!.displayStep(d), this.relays!.splits.group(d.relay!.row)?.id]));
     if (this.relayKey === key) return;
     this.relayKey = key;
     this.relaySlot.empty();

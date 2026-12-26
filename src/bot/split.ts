@@ -6,7 +6,7 @@ import type { Delegate } from './delegate';
 import type { BotHost } from './host';
 import { ordinaryNotes, connections, taskKey } from './setup';
 import { VaultLinks } from './links';
-import { sameRow } from './relay';
+import { sameRow, scheduledRow } from './relay';
 import { withStore } from './threads';
 import { load, type Authorization } from './store';
 
@@ -17,11 +17,16 @@ export interface Group {
   tag: string;
   at: number;
   first?: boolean;
+  length: number;
   before: string;
   missing: boolean;
   phase?: 'adding' | 'undoing';
   dismissed?: boolean;
+  self?: boolean;
 }
+// Keep recovery and the entire reservation/write/receipt interval in one
+// vault lock. Tests and single-realm hosts can share a queue per database.
+const queues = new WeakMap<IDBFactory, Promise<void>>();
 const key = ['task-splits', 'v1'];
 const fail = (): never => { throw new AccessChanged(); };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -37,16 +42,47 @@ function titles(json: unknown, single: boolean) {
 }
 
 export class Splits {
+  // Engine progress can remount task detail during a foreground request.
+  private pending?: { key: string; promise: ReturnType<Splits['preview']>; at: number; grants: Authorization | null };
+  pendingFor(row: Row, first?: string) {
+    if (this.pending && this.pending.key === JSON.stringify([row, first]) && this.pending.grants === this.grants()
+      && Date.now() - this.pending.at < 300000) return this.pending.promise;
+  }
+  request(row: Row, first?: string) {
+    const promise = this.pendingFor(row, first) ?? this.preview(row, first);
+    this.pending = { key: JSON.stringify([row, first]), promise, at: Date.now(), grants: this.grants() };
+    return promise;
+  }
+  clearPreview(row: Row, first?: string) {
+    if (this.pending?.key === JSON.stringify([row, first])) this.pending = undefined;
+  }
   private records: Group[] = [];
   private busy?: AbortController;
   private epoch = 0;
+  private loading?: Promise<void>;
+  ensure() {
+    if (!this.grants()) return;
+    this.loading ??= this.restore().then(() => {
+      if (this.records.length) this.host.ui?.refresh?.();
+    }).catch(() => { this.loading = undefined; });
+  }
   constructor(private host: BotHost, private service: Delegate, private grants: () => Authorization | null) {}
   cancel(clear = false) {
+    this.loading = undefined;
+    this.pending = undefined;
     this.busy?.abort();
     this.epoch++;
     if (clear) this.records = [];
   }
-  async restore() {
+  private async exclusive<T>(action: () => Promise<T>): Promise<T> {
+    if (globalThis.navigator?.locks) return await navigator.locks.request('tangrow:split:' + this.host.vaultId(), action);
+    const db = this.host.databases() ?? fail();
+    const result = (queues.get(db) ?? Promise.resolve()).then(action);
+    queues.set(db, result.then(() => {}, () => {}));
+    return result;
+  }
+  restore() { return this.exclusive(() => this.recover()); }
+  private async recover() {
     if (!this.grants() || !this.host.assignment) return;
     const epoch = this.epoch;
     let read!: IDBRequest<Group[] | undefined>;
@@ -68,6 +104,10 @@ export class Splits {
       }
     }
   }
+  private matches(parent: Row, row: Row) {
+    return sameRow(parent, row) || (taskKey(parent) === taskKey(row)
+      && sameRow(scheduledRow(this.host, parent), scheduledRow(this.host, row)));
+  }
   private async save(previous: Group | undefined, next: Group | undefined, valid: () => boolean) {
     const row = (previous ?? next)!.parent;
     let saved: Group[] | undefined;
@@ -75,8 +115,8 @@ export class Splits {
       const read = store.get(key);
       read.onsuccess = () => {
         const all: Group[] = read.result ?? [];
-        if (!valid() || !same(previous, all.find(g => sameRow(g.parent, row)))) return;
-        saved = all.filter(g => !sameRow(g.parent, row));
+        if (!valid() || !same(previous, all.find(g => this.matches(g.parent, row)))) return;
+        saved = all.filter(g => !this.matches(g.parent, row));
         if (next) saved.unshift(next);
         store.put(saved, key);
       };
@@ -84,29 +124,39 @@ export class Splits {
     if (!saved || !valid()) return fail();
     this.records = saved;
   }
-  group(row: Row) { return this.grants() && this.records.find(g => sameRow(g.parent, row)); }
+  group(row: Row) { return this.grants() && this.records.find(g => this.matches(g.parent, row)); }
   progress(group: Group) {
     const index = this.host.index();
     if (group.phase || !index.ready || !this.group(group.parent) || !ordinaryNotes(index).has(group.children[0]!.path)) return;
     let done = 0;
+    const filed = this.service.list.filter(d => d.filedLine && d.state === 'filed').reverse();
     for (const child of group.children) {
       const task = index.tasks.find(r => taskKey(r) === taskKey(child));
       const raw = task && index.original(task);
       if (!task || !raw) return;
       const open = raw.replace(/^- \[[xX]\]/u, '- [ ]');
-      if (open !== child.original && open !== tagged(child.original, group.tag)) return;
+      let expected = child.original;
+      for (const d of filed) {
+        if (taskKey(d.patch) === taskKey(child) && d.patch.original === expected) {
+          expected = d.filedLine!.replace(/^- \[[xX]\]/u, '- [ ]');
+        }
+      }
+      if (open !== expected && open !== tagged(expected, group.tag)) return;
       if (task.done) done++;
     }
     return done;
   }
-  async dismiss(group: Group) {
+  async dismiss(group: Group, completed: boolean) {
     const epoch = this.epoch;
-    await this.save(group, { ...group, dismissed: true }, () => epoch === this.epoch && !!this.grants());
+    await this.save(group, { ...group, ...(completed ? { dismissed: true } : { self: true }) }, () => epoch === this.epoch && !!this.grants());
+  }
+  canHandoff(group: Group) {
+    return !group.self && group.tag === this.service.tag && !group.phase
+      && this.service.candidates('').some(row => sameRow(row, group.children[0]!));
   }
   async handoff(group: Group) {
     const child = group.children[0]!;
-    if (!this.host.splitPreview || group.tag !== this.service.tag || this.group(group.parent)?.id !== group.id
-      || !this.service.candidates('').some(row => sameRow(row, child))) return fail();
+    if (!this.host.splitPreview || !same(this.group(group.parent), group) || !this.canHandoff(group)) return fail();
     await this.host.splitPreview(child);
   }
   private membership(row: Row) {
@@ -190,12 +240,13 @@ export class Splits {
       }
       const lines = tasks.map(text => '- [ ] ' + text + link);
       const at = snapshot ? snapshot.split('\n').length - (snapshot.endsWith('\n') ? 1 : 0) : 0;
-      const group: Group = { before: revisionOfParts(null, snapshot ?? '', snapshot ?? ''), missing: snapshot === null, id: crypto.randomUUID(), parent: row, tag, at: start, first: first !== undefined,
+      const group: Group = { length: snapshot?.length ?? 0, before: revisionOfParts(null, snapshot ?? '', snapshot ?? ''), missing: snapshot === null, id: crypto.randomUUID(), parent: row, tag, at: start, first: first !== undefined,
         children: lines.map((original, i) => ({ path: overview, original, line: at + i })) };
       let used = false;
-      return { lines: lines.slice(), overview, later, approve: async () => {
+      return { lines: lines.slice(), overview, later, approve: () => this.exclusive(async () => {
         if (used || !valid()) return fail();
         used = true;
+        this.clearPreview(row, first);
         await access?.verify();
         await verify();
         if (await port.overview(overview) !== snapshot) return fail();
@@ -205,20 +256,41 @@ export class Splits {
           await access?.verify();
           await port.apply({ kind: 'split', patch, snapshot, lines }, destination, valid);
           await this.save(pending, group, valid);
+          this.host.ui?.refresh?.();
         } catch (err) {
           // A host error may follow a successful append. Never replay it.
           if (valid() && await port.overview(overview) === snapshot) await this.save(pending, undefined, valid);
           throw err;
         }
-        return { group, undo: async () => {
-          if (epoch !== this.epoch || !this.grants() || this.group(row)?.id !== group.id) return fail();
-          const undoing = { ...group, phase: 'undoing' as const };
-          await this.save(group, undoing, valid);
-          await port.apply({ kind: 'undo-split', patch, snapshot, lines }, destination, valid);
-          await this.save(undoing, undefined, valid);
-        } };
-      } };
+        return { group, undo: () => this.undo(group) };
+      }) };
     } finally { this.busy = undefined; }
+  }
+  undo(group: Group) { return this.exclusive(() => this.undoLocked(group)); }
+  private async undoLocked(group: Group) {
+    const { host, service } = this;
+    const port = host.assignment ?? fail();
+    const epoch = this.epoch;
+    const destination = port.destination(group.tag);
+    const valid = () => !!this.grants() && epoch === this.epoch && same(port.destination(service.tag), destination)
+      && Date.now() >= group.at && Date.now() - group.at < 7 * 86400000;
+    if (!valid() || group.phase || group.children[0]?.path !== destination.overview || this.group(group.parent)?.id !== group.id) return fail();
+    const current = await port.overview(destination.overview) ?? fail();
+    const before = current.slice(0, group.length);
+    if (revisionOfParts(null, before, before) !== group.before) return fail();
+    const parent = scheduledRow(host, group.parent);
+    const patch = { ...parent, after: parent.original, tag: group.tag };
+    const undoing = { ...group, phase: 'undoing' as const };
+    await this.save(group, undoing, valid);
+    try {
+      await port.apply({ kind: 'undo-split', patch, snapshot: group.missing ? null : before,
+        lines: group.children.map(c => c.original) }, destination, valid);
+      await this.save(undoing, undefined, valid);
+      host.ui?.refresh?.();
+    } catch (error) {
+      if (valid() && await port.overview(destination.overview) === current) await this.save(undoing, group, valid);
+      throw error;
+    }
   }
   async edit(row: Row, action: 'later' | 'done') {
     if (!this.host.ui?.tasks || !this.grants() || !this.service.candidates('').some(r => sameRow(r, row))) return fail();

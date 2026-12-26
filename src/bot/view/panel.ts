@@ -115,6 +115,10 @@ export class BotPanel {
 
   private readonly updateBrief = () => {
     if (!this.mounted || !this.bot.established) return;
+    if (this.bot.authorized()) {
+      void this.bot.delegate?.restore().catch(() => {});
+      this.bot.splits?.ensure();
+    }
     const briefs = this.bot.briefs;
     if (this.page === 'settings' && this.settingsKey !== JSON.stringify(briefs.settings)) {
       this.show('settings');
@@ -297,6 +301,8 @@ export class BotPanel {
       }
       case 'lookup':
       case 'main':
+        this.bot.splits?.ensure();
+        void this.bot.delegate?.restore().catch(() => {});
         this.connected = this.bot.authorized();
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),

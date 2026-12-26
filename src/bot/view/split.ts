@@ -12,18 +12,21 @@ export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Tra
     const done = service.progress(group);
     if (done === undefined) { fail(); return; }
     note(card, t('{done} of {count} subtasks done', { done, count }));
+    button(card, t('Undo'), async () => {
+      try { await service.undo(group); card.empty(); splitCard(parent, service, row, t, first); } catch { fail(); }
+    });
     if (group.dismissed) return;
     const run = async (action: () => Promise<void>) => {
       if (busy) return;
       busy = true;
       try { await action(); } catch { fail(); } finally { busy = false; }
     };
-    const dismiss = () => run(async () => { await service.dismiss(group); card.empty(); });
+    const dismiss = () => run(async () => { await service.dismiss(group, count === done); card.empty(); });
     if (count === done) {
       note(card, t('Is this task done?'));
       button(card, t('Mark complete'), () => run(() => service.edit(row, 'done')));
       button(card, t('Leave it for now'), dismiss);
-    } else if (!group.first) {
+    } else if (!group.first && service.canHandoff(group)) {
       note(card, group.children[0]!.original);
       button(card, t('Review first subtask with Bot'), () => run(() => service.handoff(group)));
       button(card, t('I will do it'), dismiss);
@@ -31,12 +34,15 @@ export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Tra
   }
   const existing = service.group(row);
   if (existing) { groupActions(existing); return; }
-  const action = button(card, t(first ? 'Add as task' : 'Break it down'), async () => {
+  const action = button(card, t(first ? 'Add as task' : 'Break it down'), () => render(service.request(row, first)));
+  const pending = service.pendingFor(row, first);
+  if (pending) void render(pending);
+  async function render(promise: ReturnType<Splits['preview']>) {
     if (action.disabled) return;
     action.disabled = true;
     try {
-      const plan = await service.preview(row, first);
-      if (!card.isConnected) return;
+      const plan = await promise;
+      if (!card.isConnected || promise !== service.pendingFor(row, first)) return;
       card.empty();
       note(card, plan.overview + ' · ' + t('End of task overview'));
       for (const line of plan.lines) card.createEl('pre', { text: line });
@@ -61,16 +67,13 @@ export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Tra
           const result = await plan.approve();
           card.empty();
           note(card, t('Added to task overview'));
-          button(card, t('Undo'), async () => {
-            try { await result.undo(); card.empty(); splitCard(parent, service, row, t, first); } catch { fail(); }
-          });
           groupActions(result.group);
           if (selected !== 'parent') await service.edit(row, selected);
         } catch { fail(); }
       }, true);
       button(card, t('Cancel'), () => {
-        if (!add.disabled) { card.empty(); splitCard(parent, service, row, t, first); }
+        if (!add.disabled) { service.clearPreview(row, first); card.empty(); splitCard(parent, service, row, t, first); }
       });
-    } catch { fail(); action.disabled = false; }
-  });
+    } catch { service.clearPreview(row, first); fail(); action.disabled = false; }
+  }
 }

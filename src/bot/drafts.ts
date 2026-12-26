@@ -17,6 +17,7 @@ export interface Draft {
   state: 'decision' | 'working' | 'returned' | 'filed';
   outcome?: LoopOutcome;
   filed?: string;
+  filedLine?: string;
   recipient?: string[];
   revisions?: Record<string, string | undefined>;
   changes: string[];

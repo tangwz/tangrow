@@ -1,6 +1,6 @@
-import { available, filedRelay, sameRow, type Relay } from './relay';
+import { scheduledRow, available, filedRelay, sameRow, type Relay } from './relay';
 import type { JournalCapture } from './journal-log';
-import { appendPatch, tagged, type AssignmentAction, type AssignmentPatch, type Collect, type Destination, type Row } from '../engine/assignment';
+import { collected, appendPatch, tagged, type AssignmentAction, type AssignmentPatch, type Collect, type Destination, type Row } from '../engine/assignment';
 import { exclusionReason } from '../engine/context';
 import { normalizeTag } from '../task-edit';
 import { sendableTask } from './brief';
@@ -84,6 +84,7 @@ export class Delegate extends EventTarget {
             if (collecting) {
               draft.state = 'filed';
               draft.filed = collecting.path;
+              draft.filedLine = collected(patch, collecting);
               draft.relay = filedRelay(draft, collecting);
               delete draft.collecting;
             }
@@ -144,7 +145,7 @@ export class Delegate extends EventTarget {
       const { port, grants, destination } = this.context();
       if (!available(this.list, item) || !sameRow(item.relay!.row, relay.row) || item.patch.tag !== this.tag) fail();
       const valid = () => this.context().grants === grants && this.tag === destination.tag && available(this.list, item);
-      const { path, line, original } = relay.row;
+      const { path, line, original } = scheduledRow(this.host, relay.row);
       await port.apply({ kind: 'verify', patch: { path, line, original, after: original, tag: this.tag } }, destination, valid);
       if (!valid()) fail();
       const updated = { ...item, relay, changes: [new Date().toISOString() + ' · ' + (relay.next?.text || '—'), ...item.changes] };
@@ -162,7 +163,7 @@ export class Delegate extends EventTarget {
     const { tag, overview } = destination;
     const target = resume ? { ...destination, tag: resume.patch.tag } : destination;
     if (!goal.trim() || goal.length > 2000 || (resume && (!this.list.includes(resume) || resume.state === 'filed'))) fail();
-    const parent = kind === 'relay' && row ? this.list.find(d => available(this.list, d) && sameRow(d.relay!.row, row)) : undefined;
+    const parent = kind === 'relay' && row ? this.list.find(d => available(this.list, d) && sameRow(scheduledRow(host, d.relay!.row), row)) : undefined;
     const step = parent?.relay?.next;
     if (kind === 'relay' && (!parent || parent.patch.tag !== tag || parent.relay?.hidden || step?.owner !== 'bot' || resume)) fail();
     const instructionText = step?.text ?? goal;
@@ -368,7 +369,7 @@ export class Delegate extends EventTarget {
       item.collecting = exact;
       await this.save(this.items);
       await port.apply({ kind: 'collect', patch: item.patch, output: exact }, { ...destination, tag: item.patch.tag }, valid);
-      await this.save([{ ...item, state: 'filed', filed: path, collecting: undefined, relay: filedRelay(item, exact) }, ...this.items.filter(d => d !== item)], log, 'collected');
+      await this.save([{ ...item, state: 'filed', filed: path, filedLine: collected(item.patch, exact), collecting: undefined, relay: filedRelay(item, exact) }, ...this.items.filter(d => d !== item)], log, 'collected');
     }) };
   }
 }
