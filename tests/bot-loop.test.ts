@@ -267,6 +267,67 @@ test('neighbors use the source folder, decoded fragments, root paths and unambig
   assert.match(f.sent.at(-1)!, /Agenda/);
 });
 
+test('a unique Wiki path suffix keeps aliases, anchors, evidence and both directions of neighbor search', async () => {
+  const f = fixture();
+  const target = 'Work/Projects/Alpha/Details.md';
+  const memo = 'Work/Memo.md';
+  const body = 'memo-seed [[Alpha/Details|Read the record]] and [[Alpha/Details.md#Budget|Open budget]]';
+  f.files.set(memo, body);
+  f.files.set(target, 'target-seed');
+  f.files.set('Work/ExtraAlpha/Details.md', 'not a path segment match');
+  const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(memo);
+  assert.equal(source.body, body);
+  assert.deepEqual([...source.links], [target]);
+  const result = await f.run(look(search('memo-seed')), look(read('N1'), search('', 'N1')),
+    finish({ note: 'N1', quote: 'Read the record' }));
+  assert.ok(f.sent[2]!.includes(body));
+  assert.ok(f.sent[2]!.includes('Work/Projects/Alpha'));
+  assert.doesNotMatch(f.sent[2]!, /ExtraAlpha/);
+  assert.equal(result.dropped, 0);
+  await f.run(look(search('target-seed')), look(search('', 'N1')), finish());
+  assert.match(f.sent.at(-1)!, /Memo/);
+});
+
+test('Wiki suffixes respect excluded duplicates, exact roots and explicit relative paths', async () => {
+  const f = fixture();
+  const target = 'Work/Projects/Alpha/Details.md';
+  f.files.set(target, 'allowed');
+  f.files.set('Work/Archive/Alpha/Details.md', 'excluded');
+  f.files.set('Work/Projects/Beta/Details.md', 'other');
+  f.files.set(agenda, 'Read [[Alpha/Details#Budget|Ambiguous]] [[./Beta/Details|Relative]] [[/Beta/Details|Root]] [Inline](Beta/Details.md)');
+  const access = () => new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+  assert.equal((await access()).body, 'Read […] […] […] […]');
+  f.scope.selected = [agenda];
+  await f.run(finish());
+  assert.doesNotMatch(f.history.join(''), /Ambiguous|Relative|Root|Inline|Alpha\/Details/);
+  assert.equal(f.reads.includes('Work/Archive/Alpha/Details.md'), false);
+  f.scope.selected = undefined;
+  f.scope.folders = ['Work', 'Alpha'];
+  f.files.set('Alpha/Details.md', 'root');
+  f.files.set('Work/Alpha/Details.md', 'relative');
+  f.files.set(agenda, '[[Alpha/Details]] [[./Alpha/Details]]');
+  assert.deepEqual([...(await access()).links], ['Alpha/Details.md', 'Work/Alpha/Details.md']);
+});
+
+test('revoking the actual target of a shortened Wiki link blocks a follow-up', async () => {
+  const f = fixture();
+  const target = 'Work/Projects/Alpha/Details.md';
+  f.files.set(target, 'target');
+  f.files.set(agenda, 'Read [[Alpha/Details|Original alias]]');
+  const result = await f.run(look(search('Agenda')), look(read('N1')), () => {
+    f.denied.add(target);
+    return look(read('N1'));
+  }, finish());
+  assert.ok(f.sent[2]!.includes('Original alias'));
+  assert.equal(result.state, 'excluded');
+  assert.equal(result.requests, 3);
+  const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+  assert.equal(source.body, 'Read […]');
+  assert.deepEqual([...source.links], []);
+  await f.run(look(search('Agenda')), look(read('N1'), search('', 'N1')), finish());
+  assert.doesNotMatch(f.sent.at(-1)!, /Original alias|Alpha\/Details|Projects\/Alpha/);
+});
+
 test('redact explicit targets and labels in bodies, tasks and memory without changing prose or files', async () => {
   const f = fixture();
   const raw = 'keep natural words [[Hidden|secret]] [masked](./Hidden.md#top) ![[Archive/Old]]\n- [ ] call [masked](../Else/Outside.md) and [[Details]]';

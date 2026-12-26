@@ -29,13 +29,16 @@ function resolve(folder: string[], path: string) {
 
 export class VaultLinks {
   private direct = new Map<string, string | null>();
-  private byName = new Map<string, string | null>();
+  private bySuffix = new Map<string, string | null>();
 
   constructor(paths: readonly { path: string }[]) {
     for (const { path } of paths) {
-      const name = key(path.slice(path.lastIndexOf('/') + 1));
-      this.direct.set(key(path), this.direct.has(key(path)) ? null : path);
-      this.byName.set(name, this.byName.has(name) ? null : path);
+      const full = key(path);
+      this.direct.set(full, this.direct.has(full) ? null : path);
+      for (let slash = full.indexOf('/'); slash >= 0; slash = full.indexOf('/', slash + 1)) {
+        const suffix = full.slice(slash + 1);
+        this.bySuffix.set(suffix, this.bySuffix.has(suffix) ? null : path);
+      }
     }
   }
 
@@ -52,7 +55,9 @@ export class VaultLinks {
     if (wiki && path.includes('/') && root && this.direct.has(root)) return this.direct.get(root);
     if (local && this.direct.has(local)) return this.direct.get(local);
     if (root && this.direct.has(root)) return this.direct.get(root);
-    if (!path.includes('/')) return this.byName.get(key(path)) ?? null;
+    if (!path.includes('/') || (wiki && !path.split('/').some(part => !part || part === '.' || part === '..'))) {
+      return this.bySuffix.get(key(path)) ?? null;
+    }
     return null;
   }
 
