@@ -43,10 +43,11 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const activeKeys = new Map(highlights.map(row => [JSON.stringify([row.path, row.line]), row]));
     const extra = highlights.filter(row => !inBrief.has(JSON.stringify([row.path, row.line])));
     const projects = bot.followUps.projects;
+    const prior = approved && connected && page && bot.grants?.log ? bot.memory.previousLog() : undefined;
     const prepared = bot.delegate?.list.filter(d => d.preparation && d.state === 'returned') ?? [];
     const batch = page && briefs.factBatch;
     const recorded = bot.facts?.count(batch) ?? 0;
-    const state = JSON.stringify([recorded, prepared.map(d => d.id), projects, highlights, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+    const state = JSON.stringify([recorded, prepared.map(d => d.id), projects, highlights, prior, bot.grants?.log, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -143,6 +144,12 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     else {
       note(parent, t('Send task lines, project summaries and approved sources to your connection once. If logging is enabled, preparing a brief records a local event.'));
       button(parent, page ? t('Refresh brief') : t('Prepare today’s brief'), refresh, true);
+    }
+    if (prior) {
+      const label = prior.yesterday ? t('Yesterday’s log · Open') : t('Previous log · {date} · Open', { date: prior.date.slice(5) });
+      button(parent, label, async () => {
+        if (!await bot.openLog(prior).catch(() => false) && !disposed) render();
+      });
     }
   }
 

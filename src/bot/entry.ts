@@ -76,9 +76,10 @@ function controller(host: BotHost) {
     relays: new Relays(host, delegate, splits, briefs.first, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved)),
     start() { if (!stopped) { briefs.start(); piles.start(); proactive.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
     memory: notes, facts: learned,
-    async openLog() {
-      const path = await notes.logPath();
-      if (!path || !host.ui) return false;
+    async openLog(previous?: { date: string; path: string }) {
+      if (previous && notes.previousLog()?.path !== previous.path) return false;
+      const path = await notes.logPath(previous?.date);
+      if (!path || !host.ui || (previous && (previous.path !== path || notes.previousLog()?.path !== path))) return false;
       await host.ui.revealSource(path);
       return true;
     },

@@ -196,6 +196,21 @@ export class Splits {
     this.records = saved;
   }
   group(row: Row) { return this.grants() && this.records.find(g => this.matches(g, row)); }
+  // A follow-up may rotate out of the main thread while its local receipt
+  // is still live. Never recreate a group from the visible task text.
+  receipts() {
+    if (!this.records.length || !this.grants()) return [];
+    const port = this.host.assignment;
+    if (!port?.retained) return [];
+    const destination = port.destination(this.service.tag);
+    const parents = new Map(this.service.candidates('').map(row => [taskKey(row), row]));
+    return this.records.filter(group => {
+      if (group.first || group.tag !== this.service.tag || !this.canUndo(group)
+        || group.children[0]?.path !== destination.overview) return false;
+      const row = parents.get(taskKey(group.parent));
+      return row && sameRow(this.currentParent(group), row) && this.progress(group) === 0;
+    });
+  }
   progress(group: Group) {
     const index = this.host.index();
     if (group.phase || !index.ready || !this.group(group.parent) || !ordinaryNotes(index).has(group.children[0]!.path)) return;
