@@ -423,6 +423,51 @@ for (const operation of ['remove', 'clear']) {
   });
 }
 
+for (const persistent of [false, true]) {
+  test('clear retries an incomplete chat read before deleting either database, persistent fault ' + persistent, async t => {
+    const run = withLookups();
+    let old = '';
+    let recent = '';
+    await run(async (plugin, host) => { old = (await savedLookup(plugin, host, 'before restart')).id; });
+    const original = IDBObjectStore.prototype.getAll;
+    let failures = 0;
+    const fault = t.mock.method(IDBObjectStore.prototype, 'getAll', function (this: IDBObjectStore) {
+      const request = original.call(this);
+      if (this.transaction.db.name.startsWith('tangrow:chat:') && (persistent || !failures)) {
+        failures++;
+        this.transaction.abort();
+      }
+      return request;
+    });
+    const errors = t.mock.method(console, 'error', () => {});
+    await run(async (plugin, host) => {
+      const { chatSessions, bot } = plugin;
+      assert.equal(chatSessions.problem, 'load');
+      assert.equal(chatSessions.get(old), undefined);
+      recent = (await savedLookup(plugin, host, 'after restart')).id;
+      const draft = chatSessions.create();
+      const key = 'chat/' + draft.id;
+      await bot.questions.load(key);
+      bot.questions.draft(key, 'not sent yet', [meeting]);
+      if (persistent) {
+        await assert.rejects(chatSessions.clear(), /could not be deleted/);
+        await checkLookup(plugin, recent, 'after restart');
+        assert.ok(failures >= 2);
+      }
+      fault.mock.restore();
+      errors.mock.restore();
+      await chatSessions.clear();
+      assert.deepEqual(chatSessions.list(), []);
+      assert.equal(chatSessions.get(draft.id), draft);
+      assert.equal((await bot.questions.load(key)).draft, 'not sent yet');
+    });
+    await run(async plugin => {
+      await checkLookup(plugin, old);
+      await checkLookup(plugin, recent);
+    });
+  });
+}
+
 test('a Bot database open failure leaves the parent, answer and sources discoverable after restart', async () => {
   const run = withLookups();
   let id = '';

@@ -330,6 +330,105 @@ test('a stored record carries no abort controller and round-trips', () => {
   assert.ok(readChatRecord(record));
 });
 
+test('clear rechecks the store for newer records even after a successful load', async t => {
+  const store = indexedDbChatStore(new IDBFactory(), 'future');
+  const { manager } = sessions({ store: () => store });
+  await manager.load();
+  const session = manager.create();
+  await manager.ask(session, 'Current version');
+  await manager.flush();
+  await store.put({ ...toRecord(session), id: 'future', v: 2 } as never);
+  t.mock.method(console, 'error', () => {});
+  await assert.rejects(manager.clear());
+  assert.equal(manager.get(session.id), session);
+  const result = await store.load();
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(result.records.map(record => record.id), [session.id]);
+  await store.delete('future');
+  await manager.clear();
+  assert.deepEqual(await store.load(), { records: [], skipped: 0 });
+  manager.dispose();
+});
+
+test('concurrent clear requests report the same failure and a later retry removes just the failed pair', async () => {
+  const removed: string[] = [];
+  let fail = true;
+  const { manager } = sessions({ forget: async id => {
+    removed.push(id);
+    if (fail) throw Error('cleanup failed');
+  } });
+  await manager.load();
+  const session = manager.create();
+  await manager.ask(session, 'Keep until retry');
+  await manager.flush();
+  const attempts = await Promise.allSettled([manager.clear(), manager.clear()]);
+  assert.deepEqual(attempts.map(item => item.status), ['rejected', 'rejected']);
+  assert.deepEqual(removed, [session.id]);
+  fail = false;
+  await manager.clear();
+  assert.deepEqual(removed, [session.id, session.id]);
+  assert.deepEqual(manager.list(), []);
+});
+
+test('a store that throws on open is retried before clear, while memory-only conversations can still be cleared', async t => {
+  const memory = memoryChatStore();
+  const initial = sessions({ store: () => memory }).manager;
+  await initial.ask(initial.create(), 'Saved');
+  await initial.flush();
+  initial.dispose();
+  t.mock.method(console, 'error', () => {});
+  let offline = true;
+  const { manager } = sessions({ store: () => {
+    if (offline) throw Error('unavailable');
+    return memory;
+  } });
+  await manager.load();
+  await assert.rejects(manager.clear());
+  assert.equal(memory.records.size, 1);
+  offline = false;
+  await manager.clear();
+  assert.equal(memory.records.size, 0);
+  assert.equal(manager.problem, null);
+  const bare = sessions({ store: () => null }).manager;
+  await bare.ask(bare.create(), 'In memory');
+  await bare.clear();
+  assert.deepEqual(bare.list(), []);
+});
+
+for (const unreadable of ['skipped', 'fromRecord']) {
+  test('clear leaves all records alone until it can read a complete list after ' + unreadable, async t => {
+    const memory = memoryChatStore();
+    const initial = sessions({ store: () => memory }).manager;
+    const first = initial.create();
+    const second = initial.create();
+    for (const parent of [first, second]) await initial.ask(parent, parent.id);
+    await initial.flush();
+    const before = structuredClone(memory.records);
+    initial.dispose();
+    let damaged = true;
+    const store: ChatStore = { ...memory, load: async () => {
+      const result = await memory.load();
+      if (damaged && unreadable === 'skipped') return { records: result.records.slice(1), skipped: 1 };
+      if (damaged) result.records[0]!.turns = null as never;
+      return result;
+    } };
+    const removed: string[] = [];
+    const manager = sessions({ store: () => store, forget: async id => { removed.push(id); } }).manager;
+    t.mock.method(console, 'warn', () => {});
+    await manager.load();
+    assert.deepEqual(manager.list().map(s => s.id), [second.id]);
+    await assert.rejects(manager.clear(), /could not be deleted/);
+    assert.deepEqual(removed, []);
+    assert.deepEqual(memory.records, before);
+    assert.equal(manager.problem, 'load');
+    damaged = false;
+    await manager.clear();
+    assert.deepEqual(removed.sort(), [first.id, second.id]);
+    assert.equal(memory.records.size, 0);
+    assert.equal(manager.problem, null);
+  });
+}
+
 test('a deletion that storage refuses is not reported done: the conversation comes back to be deleted again', async () => {
   const memory = memoryChatStore();
   let refuse = true;
@@ -489,6 +588,33 @@ test('a long selected passage is stored as its start and end only, found again i
   assert.equal(turn?.state, 'error');
   assert.equal(changed.asked.length, 0);
 });
+
+for (const withCleanup of [false, true]) {
+  test('clear protects conversations started while the initial read is pending, with cleanup ' + withCleanup, async () => {
+    const memory = memoryChatStore();
+    const initial = sessions({ store: () => memory }).manager;
+    await initial.ask(initial.create(), 'Old');
+    await initial.flush();
+    const original = memory.records.get('s1')!;
+    memory.records.delete(original.id);
+    await memory.put({ ...original, id: 'old' });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const slow: ChatStore = { ...memory, load: async () => { await pending; return memory.load(); } };
+    const removed: string[] = [];
+    const { manager } = sessions({ store: () => slow, forget: withCleanup ? async id => { removed.push(id); } : undefined });
+    void manager.load();
+    const clearing = manager.clear();
+    const later = manager.create();
+    await manager.ask(later, 'New');
+    release();
+    await clearing;
+    await manager.flush();
+    assert.deepEqual(manager.list(), [later]);
+    assert.deepEqual([...memory.records.keys()], [later.id]);
+    assert.deepEqual(removed, withCleanup ? ['old'] : []);
+  });
+}
 
 test('clearing waits for saved conversations still loading, so none come back', async () => {
   const memory = memoryChatStore();

@@ -217,6 +217,7 @@ export class ChatSessions {
   private store: ChatStore | null | undefined;
   private queue: Promise<void> = Promise.resolve();
   private loading?: Promise<void>;
+  private clearing?: Promise<void>;
   private disposed = false;
   loaded = false;
   problem: StorageProblem = null;
@@ -251,17 +252,29 @@ export class ChatSessions {
     }
   }
 
+  private async readSessions(store: ChatStore) {
+    const result = await store.load();
+    const sessions: ChatSession[] = [];
+    let skipped = result.skipped;
+    for (const record of result.records) {
+      try {
+        const session = fromRecord(record);
+        session.runLabels = this.deps.runLabels ?? null;
+        sessions.push(session);
+      } catch { skipped++; }
+    }
+    return { sessions, skipped };
+  }
+
   /** Reads the saved conversations once; conversations started meanwhile are kept. */
   load(): Promise<void> {
     this.loading ??= this.enqueue(async (store) => {
-      const { records, skipped } = await store.load();
-      for (const record of records) {
-        const session = (() => { try { return fromRecord(record); } catch { return null; } })();
-        if (session) session.runLabels = this.deps.runLabels ?? null;
-        if (session && !this.sessions.has(session.id)) this.sessions.set(session.id, session);
-        const choice = session?.choice();
+      const { sessions, skipped } = await this.readSessions(store);
+      for (const session of sessions) {
+        if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
+        const choice = session.choice();
         // A choice made since start-up is newer than anything saved.
-        if (session && choice && this.lastChoiceAt !== Number.POSITIVE_INFINITY && session.updated > this.lastChoiceAt) {
+        if (choice && this.lastChoiceAt !== Number.POSITIVE_INFINITY && session.updated > this.lastChoiceAt) {
           this.lastChoice = choice;
           this.lastChoiceAt = session.updated;
         }
@@ -271,11 +284,11 @@ export class ChatSessions {
     return this.loading;
   }
 
-  private openStore(): ChatStore | null {
+  private openStore(): ChatStore | null | undefined {
     if (this.store !== undefined) return this.store;
     try { this.store = this.deps.store(); } catch (error) {
       console.error('Tangrow could not open conversation storage', error);
-      this.store = null;
+      return undefined;
     }
     return this.store;
   }
@@ -286,7 +299,7 @@ export class ChatSessions {
     if (this.disposed) return Promise.resolve(false);
     const next = this.queue.then(async () => {
       const store = this.openStore();
-      if (!store) { this.fail(kind); return withoutStore; }
+      if (!store) { this.fail(kind); return store === null && withoutStore; }
       try {
         await work(store);
         return true;
@@ -663,7 +676,7 @@ export class ChatSessions {
       return true;
     };
     let saved = true;
-    if (session.stored && this.openStore()) {
+    if (session.stored && this.openStore() !== null) {
       saved = await this.enqueue(async store => {
         deleted = await remove(store).catch(() => false);
         if (!deleted) await store.put(toRecord(session));
@@ -691,15 +704,32 @@ export class ChatSessions {
   }
 
   /** Deletes every conversation of this vault on this device; on a storage failure they all come back, as above. */
-  async clear(): Promise<void> {
+  clear(): Promise<void> {
+    return this.clearing ??= this.clearStored().finally(() => { this.clearing = undefined; });
+  }
+
+  private async clearStored(): Promise<void> {
     // Saved conversations still loading would otherwise come back after the store is cleared.
-    await this.load();
-    if (this.inFlight) this.stop(this.inFlight.turn);
-    if (this.running) this.stopRun(this.running.run);
-    const removed = [...this.sessions.values()].filter((session) => session.stored);
+    const loading = this.load();
+    const targets = new Set(this.list().map(session => session.id));
+    const complete = await this.enqueue(async store => {
+      const { sessions, skipped } = await this.readSessions(store);
+      if (skipped) throw new Error('The saved conversation list is incomplete.');
+      for (const session of sessions) {
+        if (targets.has(session.id)) continue;
+        targets.add(session.id);
+        if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
+      }
+      if (this.problem === 'load') this.problem = this.unsaved.size ? 'save' : null;
+    }, 'load', true);
+    await loading;
+    if (!complete) throw new Error('The conversations could not be deleted on this device. Try again.');
+    if (this.inFlight && targets.has(this.inFlight.session.id)) this.stop(this.inFlight.turn);
+    if (this.running && targets.has(this.running.session.id)) this.stopRun(this.running.run);
+    const removed = this.list().filter(session => targets.has(session.id));
     for (const session of removed) this.sessions.delete(session.id);
     this.notify();
-    if (this.deps.forget) {
+    if (this.deps.forget || this.list().length) {
       const deleted = await Promise.all(removed.map(session => this.deleteRecord(session)));
       if (deleted.every(Boolean)) return;
     } else {
