@@ -503,6 +503,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         },
         ui: {
           ItemView, setIcon, observeStatusBar,
+          composition: input => new DraftComposition(input),
+          registerIcon: (id, svg) => { addIcon(id, svg); this.register(() => removeIcon(id)); },
+          registerView: (type, make) => this.registerView(type, make),
+          leaves: type => this.app.workspace.getLeavesOfType(type),
+          createLeaf: type => this.app.workspace.ensureSideLeaf(type, 'right', { active: true, reveal: false }),
+          reveal: leaf => this.app.workspace.revealLeaf(leaf),
+          chat: (view, extras) => new AiPanel(this, view, extras),
+          language: () => this.settings.language,
+          subscribe: listener => this.subscribe(listener),
           tasks: {
             revision: () => this.engine.revision,
             submit: async request => {
@@ -523,19 +532,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
                 return [{ id: record.id, state: record.state, edits, undoable: this.engine.undoable(entry) }];
               }),
               ...this.engine.proposals().flatMap(entry => entry.proposal.source === 'bot' && entry.proposal.taskId === 'edit-task'
-                ? [{ id: entry.proposal.id, state: this.engine.expired(entry) ? 'expired' as const : 'pending' as const, undoable: false,
+                ? [{ id: entry.proposal.id, reviewing: this.engine.checkedItems(entry.proposal.id) !== undefined,
+                  state: this.engine.expired(entry) ? 'expired' as const : 'pending' as const, undoable: false,
                   edits: entry.proposal.changes.flatMap(change => change.kind === 'edit-task' ? [{ change, paused: false, skipped: false }] : []) }] : [])
             ]
           },
-          composition: input => new DraftComposition(input),
-          registerIcon: (id, svg) => { addIcon(id, svg); this.register(() => removeIcon(id)); },
-          registerView: (type, make) => this.registerView(type, make),
-          leaves: type => this.app.workspace.getLeavesOfType(type),
-          createLeaf: type => this.app.workspace.ensureSideLeaf(type, 'right', { active: true, reveal: false }),
-          reveal: leaf => this.app.workspace.revealLeaf(leaf),
-          chat: (view, extras) => new AiPanel(this, view, extras),
-          language: () => this.settings.language,
-          subscribe: listener => this.subscribe(listener),
           openSettings: () => this.action('settings'),
           back: () => this.openSidebar({ reveal: true }),
           revealSource: async (path, quote, line) => {

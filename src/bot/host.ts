@@ -37,6 +37,7 @@ export interface TaskCards {
     state: 'pending' | 'applied' | 'undone' | 'expired';
     edits: Array<{ change: import('../engine/types').EditTaskChange; paused: boolean; skipped: boolean }>;
     undoable: boolean;
+    reviewing?: boolean;
   }>;
   submit(request: import('../task-edit').TaskLineRef & { path: string; edit: import('../task-edit').TaskEdit }): Promise<void>;
   review(id: string): Promise<void>;

@@ -554,6 +554,12 @@ export class EngineRuntime {
       const stored = this.runs.proposals[index];
       if (!stored) throw new Error('This proposal is no longer available.');
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
+      // A stale approval card must not override a selection changed in expanded review.
+      const checked = this.checkedItems(proposalId);
+      if (stored.proposal.taskId === 'edit-task' && checked &&
+        (checked.size !== selected.size || [...selected].some(id => !checked.has(id)))) {
+        throw new Error('This proposal changed elsewhere. Check the items again, then apply.');
+      }
       const refused = this.refusedEdits(proposalId, selected);
       if (refused.length) {
         throw new Error(refused.every((id) => this.editUnsaved(proposalId, id))

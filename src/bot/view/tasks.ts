@@ -37,7 +37,7 @@ export function taskActions(parent: HTMLElement, t: Translate, tasks: TaskCards,
 }
 
 export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCards) {
-  for (const { id, state, edits, undoable } of tasks.list()) {
+  for (const { id, state, edits, undoable, reviewing } of tasks.list()) {
     const card = parent.createDiv({ cls: 'tangrow-bot-card' });
     const pending = state === 'pending';
     card.createEl('strong', { text: pending ? t('Task edits to review · {count}', { count: edits.length })
@@ -58,7 +58,7 @@ export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCa
     if (pending) {
       note(card, t('Nothing is written until you approve. Undo within 7 days, up to 200 groups.'));
       button(actions, t('Expand review'), () => run(() => tasks.review(id)));
-      button(actions, t(edits.some(({ change }) => change.edit.kind === 'status' && change.edit.done)
+      if (!reviewing) button(actions, t(edits.some(({ change }) => change.edit.kind === 'status' && change.edit.done)
         ? 'Confirm completion' : 'Allow once'), () => run(() => tasks.apply(id, new Set(edits.map(e => e.change.id)))), true);
     }
     if (pending || state === 'expired') button(actions, t('Cancel'), () => run(() => tasks.dismiss(id)));

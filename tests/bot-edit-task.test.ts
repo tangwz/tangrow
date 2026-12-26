@@ -147,3 +147,14 @@ test('reloading a forged edit cannot turn the original into freeform text on und
   assert.deepEqual(runtime.changeSets(), []);
   assert.ok(state.text.includes(plan.date));
 });
+
+test('stale card cannot override the subset checked in expanded review', async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }]);
+  const selected = new Set([proposal.changes[0]!.id]);
+  runtime.check(proposal.id, selected);
+  await assert.rejects(runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id))), /changed elsewhere/);
+  assert.equal(state.text, original);
+  await runtime.apply(proposal.id, selected);
+  assert.equal(state.text, original.replace('Demo', 'Demo ⏳ 2026-12-23'));
+});
