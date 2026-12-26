@@ -141,15 +141,14 @@ export class LookupAccess {
     const isLog = specialSource(path, now.exclusions)?.kind === 'log';
     const memory = isLog && this.scope.memory && [...this.entries.keys()].find(p => specialSource(p, now.exclusions)?.kind === 'memory');
     const includeMemory = memory && await this.raw(memory);
-    const facts = isLog ? logFactLines(text.body, !!includeMemory) : null;
-    const body = facts ? facts.map(line => line.text).join('\n') : text.body;
+    const rows = isLog ? logFactLines(text.body, !!includeMemory).map(line => line.row) : undefined;
     const tags = isLog ? '' : String(text.fields?.tags ?? '');
-    const visible = await this.links.filter(path, body, async target => target === path || !!await this.raw(target));
+    const visible = await this.links.filter(path, text.body, async target => target === path || !!await this.raw(target), rows);
     this.check();
     const file = this.live(path);
     if (!file || file.revision !== now.revision) throw new AccessChanged();
     return { path, ...visible, filtered: visible.body !== text.body, tags, revision: now.revision,
-      lineOffset: text.lineOffset ?? 0, rows: facts?.map(line => line.row), original: text.body };
+      lineOffset: text.lineOffset ?? 0, rows, original: text.body };
   }
 
   track(source: SourceText) {

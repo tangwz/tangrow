@@ -4,6 +4,7 @@ import { ProviderError, type GenerateRequest } from '../src/engine/providers/typ
 import { locateQuoteIn } from '../src/engine/chat';
 import { runLoop, type LoopRequest } from '../src/bot/loop';
 import { SearchCache, type LookupScope } from '../src/bot/tools';
+import { LookupAccess } from '../src/bot/access';
 import type { BotIndex } from '../src/bot/host';
 
 const look = (...calls: unknown[]) => ({ action: 'look', calls });
@@ -455,6 +456,42 @@ test('memory and logs are not an alternative to a required folder choice', async
   Object.assign(f.scope, { folders: [], memory: true, log: true });
   assert.equal((await f.run(finish())).state, 'excluded');
   assert.equal(f.sent.length, 0);
+});
+
+test('log projection resolves references in the original document without exposing or following hidden sections', async () => {
+  const f = fixture();
+  f.scope.log = true;
+  f.files.set('Private/Client.md', 'never read');
+  f.files.set(log, [
+    'private intro', '## What happened today', '- [ ] Reviewed [HiddenLabel][client144] yesterday',
+    '- [ ] Reviewed [visible](../../Work/Details.md) today', '## References',
+    '[client144]: ../../Private/Client.md', '[[Work/Agenda|HiddenNeighbor]]', 'offlimits'
+  ].join('\r\n'));
+  f.scope.selected = [log];
+  const only = await f.run(finish({ note: 'N1', quote: 'Reviewed […] yesterday' }));
+  assert.equal(only.dropped, 1);
+  assert.match(f.sent[0]!, /Reviewed \[…\] yesterday/);
+  assert.deepEqual([...new Set(f.reads)], [log]);
+  f.scope.selected = undefined;
+  const lookup = await f.run(look({ tool: 'tasks', query: 'Reviewed' }), look(read('N1'), search('', 'N1')),
+    finish({ note: 'N1', quote: 'yesterday' }));
+  assert.deepEqual(lookup.blocks[0]!.evidence, [{ path: log, quote: 'yesterday', line: 3 }]);
+  assert.match(f.sent.at(-1)!, /Reviewed \[visible\].*today.*N2 \| Details/s);
+  assert.doesNotMatch(f.sent.join('') + JSON.stringify(lookup.steps), /HiddenLabel|client144|Private|HiddenNeighbor|offlimits|Agenda/);
+  assert.equal(f.reads.includes('Private/Client.md'), false);
+  const hidden = await f.run(look(search('HiddenLabel client144 offlimits')), finish());
+  assert.deepEqual(hidden.listed, []);
+});
+
+test('log sections outside the projection cannot trigger a read of another allowed note', async () => {
+  const f = fixture();
+  f.scope.log = true;
+  f.files.set(log, '## What happened today\n- lunch [hidden][other]\n## Personal only\n[[Work/Details]]\n[other]: ../../Work/Agenda.md');
+  const access = new LookupAccess(f.input.vault, f.input.scope, f.controller.signal);
+  const source = await access.require(log);
+  assert.deepEqual([...source.links], []);
+  assert.equal(source.body, '- lunch […]');
+  assert.deepEqual(f.reads, [log]);
 });
 
 for (const [today, recorded] of [['今天发生的事', '记下的'], ['What happened today', 'Recorded']]) {

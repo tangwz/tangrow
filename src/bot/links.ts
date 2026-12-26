@@ -55,7 +55,7 @@ export class VaultLinks {
     return null;
   }
 
-  references(from: string, body: string) {
+  references(from: string, body: string, visible = (_start: number, _end: number) => true) {
     const refs: Reference[] = [];
     const definitions = new Map<string, string | null | undefined>();
     const blocks = /^([ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)*)\[((?:\\.|[^\[\]\\\r\n])+)\]:[ \t]*/gmu;
@@ -64,10 +64,11 @@ export class VaultLinks {
       if (!range) continue;
       const target = this.target(from, body.slice(range.start, range.end), false);
       const id = referenceId(match[2]!);
-      if (!definitions.has(id)) definitions.set(id, target);
-      if (target === undefined) continue;
       const newline = body.indexOf('\n', range.after);
-      refs.push({ start: match.index + match[1]!.length, end: newline < 0 ? body.length : newline, target });
+      const start = match.index + match[1]!.length;
+      const end = newline < 0 ? body.length : newline;
+      if (!definitions.has(id)) definitions.set(id, visible(start, end) ? target : null);
+      if (target !== undefined) refs.push({ start, end, target });
     }
     let openings: number[] = [];
     let code: { end: number; outer: number[] } | undefined;
@@ -105,18 +106,31 @@ export class VaultLinks {
     return refs.sort((a, b) => a.start - b.start || b.end - a.end);
   }
 
-  async filter(path: string, body: string, allowed: (target: string) => Promise<boolean>) {
+  async filter(path: string, body: string, allowed: (target: string) => Promise<boolean>, rows?: readonly number[]) {
     const links = new Set<string>();
-    const refs = this.references(path, body);
-    if (!refs.length) return { body, links };
+    const included = rows && new Uint8Array(body.length);
+    if (included) {
+      const selected = new Set(rows);
+      let offset = 0;
+      for (const [row, line] of body.split('\n').entries()) {
+        const next = offset + line.length + 1;
+        if (selected.has(row)) included.fill(1, offset, next);
+        offset = next;
+      }
+    }
+    const visible = (start: number, end: number) => !included || !included.subarray(start, end).includes(0);
+    const refs = this.references(path, body, visible);
     let cursor = 0;
     let text = '';
     for (const { start, end, target } of refs) {
       if (start < cursor) continue;
-      if (target && (links.has(target) || await allowed(target))) { links.add(target); continue; }
+      if (target && visible(start, end) && (links.has(target) || await allowed(target))) { links.add(target); continue; }
       text += body.slice(cursor, start) + '[…]' + '\n'.repeat(body.slice(start, end).split('\n').length - 1);
       cursor = end;
     }
-    return { body: text + body.slice(cursor), links };
+    text += body.slice(cursor);
+    if (!rows) return { body: text, links };
+    const lines = text.split(/\r?\n/u);
+    return { body: rows.map(row => lines[row]).join('\n'), links };
   }
 }
