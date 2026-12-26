@@ -284,11 +284,13 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     const { content: current, fromEditor } = change.kind === 'update-managed-block' && host.readForWrite
       ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
     const revision = revisionOf(host, current);
-    // Independent rows in the same note can still be applied after another row changed.
-    // Once writing started, recovery compares against the exact pre-write revision.
-    const expected = change.kind === 'edit-task'
-      ? item.status === 'writing' ? item.before : revision
-      : record.chain[change.target];
+    // A task write can resume on a newer file only while the exact approved row remains.
+    // Otherwise keep the pre-write revision to distinguish an already applied row from a conflict.
+    let expected = record.chain[change.target];
+    if (change.kind === 'edit-task') {
+      const originalIntact = item.status !== 'writing' || (current !== null && patchedContent(host, current, change) !== null);
+      expected = originalIntact ? revision : item.before;
+    }
     if (item.status === 'writing') {
       if (item.predicted !== undefined && revision === item.predicted) {
         item.status = 'done';

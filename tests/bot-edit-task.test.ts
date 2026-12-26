@@ -233,3 +233,27 @@ test('release re-save discards owner undo credentials without changing ordinary 
   assert.deepEqual(runtime.changeSets(), [ordinary]);
   assert.equal(state.text, text);
 });
+
+test('interrupted before write resumes only an unchanged approved row with live permission', async () => {
+  for (const mode of ['unrelated', 'changed', 'revoked']) {
+    const { runtime, state, host } = fixture();
+    const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }]);
+    const save = host.saveRecord;
+    host.saveRecord = async record => {
+      await save(record);
+      if (Object.values(record.items).some(item => item.status === 'writing')) throw new Error('interrupted');
+    };
+    await assert.rejects(runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id))), /interrupted/);
+    assert.equal(state.text, original);
+    host.saveRecord = save;
+    runtime.load(runtime.toJSON());
+    state.allow = mode !== 'revoked';
+    const before = state.text = (mode === 'changed' ? original.replace('Demo', 'Changed') : original) + 'Unrelated';
+    const [id] = await runtime.recover();
+    assert.ok(id);
+    const first = mode === 'unrelated' ? before.replace('Demo', 'Demo ⏳ ' + plan.date) : before;
+    assert.equal(state.text, state.allow ? first.replace('Other', 'Other ⏳ ' + plan.date) : before);
+    if (state.allow) await runtime.undo(id);
+    assert.equal(state.text, before);
+  }
+});
