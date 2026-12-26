@@ -511,9 +511,29 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return this.externalLinksReady || cache.resolved === true;
       };
       let lastInput = 0;
+      const settle = async () => {
+        for (let i = 0; i < 60 && this.alive && !botHost?.index().ready; i++) {
+          await new Promise(resolve => window.setTimeout(resolve, 50));
+        }
+      };
       const isolated = typeof __TANGROW_SYNTHETIC_VAULT__ === 'string' && !!__TANGROW_SYNTHETIC_VAULT__
         && (this.app.vault.adapter as { getBasePath?(): string }).getBasePath?.() === __TANGROW_SYNTHETIC_VAULT__;
       botHost = {
+        handoffPreview: async (row, kind) => { await this.bot?.tab?.delegateTask(row, kind); },
+        splitPreview: async row => { await this.bot?.tab?.delegateTask(row); },
+        assignment: {
+          destination: tag => ({ overview: this.settings.taskOverviewPath, inbox: this.settings.inboxFolder, tag }),
+          overview: async path => {
+            if (path !== this.settings.taskOverviewPath) throw new Error('Task overview changed');
+            const current = await this.engineHost.read(path);
+            if (!this.engineHost.allowTaskEdit?.(path, current ?? '')) throw new Error('Access changed');
+            return current;
+          },
+          apply: async (action, dest, guard) => {
+            await this.engine.assignment(action, dest, guard, settle);
+            if (action.kind !== 'verify') await settle();
+          }
+        },
         automatic: isolated && Platform.isDesktopApp ? {
           now: () => new Date(),
           desktop: () => this.alive && Platform.isDesktopApp && botIndexReady(),
@@ -2006,6 +2026,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * periodic review only open tasks due by `dueBy` count, plus checked tasks in notes edited since `doneSince` (a task
    * marked done in the period changed its note); the context sends only the lines that fall in the period.
    */
+  assignmentTag() {
+    ownerBot: if (this.bot?.established) return this.bot.delegate.tag;
+    return '';
+  }
+
   private taskNotePaths(period?: { dueBy: string; doneSince: number }): string[] {
     const counts = new Map<string, number>();
     for (const task of this.snapshot().tasks) {
@@ -3336,7 +3361,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   tagTree(scope: 'captures' | 'all'): TagNode[] {
     const state = this.snapshot();
-    const key = JSON.stringify([this.settings.laterTag, this.settings.archiveFolder, this.settings.supportFolder]);
+    const hidden = [this.settings.laterTag];
+    ownerBot: if (this.bot?.established) hidden.push(this.bot.delegate.tag);
+    const key = JSON.stringify([...hidden, this.settings.archiveFolder, this.settings.supportFolder]);
     const cached = this.tagTrees.get(scope);
     if (cached?.source === state.captures && cached.key === key) return cached.tree;
     const included = workbenchPathIncluded(this.settings);
@@ -3345,7 +3372,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         const cache = this.app.metadataCache.getFileCache(file);
         return cache ? getAllTags(cache) ?? [] : [];
       });
-    const tree = buildTagTree(sets, [this.settings.laterTag]);
+    const tree = buildTagTree(sets, hidden);
     this.tagTrees.set(scope, { source: state.captures, key, tree });
     return tree;
   }

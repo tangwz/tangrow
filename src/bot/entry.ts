@@ -1,3 +1,4 @@
+import { Delegate } from './delegate';
 import { Briefs } from './briefs';
 import { memory } from './memory';
 import { Questions } from './questions';
@@ -44,12 +45,20 @@ function controller(host: BotHost) {
     if (!saved || !authorized() || !questions.ready() || JSON.stringify(load(host)) !== JSON.stringify(saved)) return;
     return log ? saved.journal === true ? saved.journalGrant : undefined : saved.memory ? saved.memoryGrant : undefined;
   }
+  const delegate = new Delegate(host, () => authorized() && questions.ready() ? saved : null, (connection, folders) => {
+    if (!saved || !authorized() || JSON.stringify(load(host)) !== JSON.stringify(saved)) throw new Error('Access changed');
+    saved = save(host, connection, { ...saved, folders }, false);
+    briefs.invalidate();
+    questions.reset();
+    cancel();
+    return saved;
+  }, () => notes.logs.capture());
   const notes = memory(host, access, () => !!saved?.log && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved));
   if (saved?.journalGrant && host.memory) void notes.logs.flush().catch(() => {});
 
   return {
-    questions, briefs,
-    start() { if (!stopped) briefs.start(); },
+    questions, briefs, delegate,
+    start() { if (!stopped) { briefs.start(); void delegate.restore().catch(() => {}); } },
     memory: notes,
     async openLog() {
       const path = await notes.logPath();
@@ -98,6 +107,7 @@ function controller(host: BotHost) {
       const connection = { ...selected };
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
+      delegate.cancel();
       saved = save(host, connection, grants, true, undefined, automatic);
       briefs.invalidate();
       questions.reset();
@@ -109,6 +119,7 @@ function controller(host: BotHost) {
       cancel();
       saved = null;
       removal = 'pending';
+      delegate.cancel(true);
       briefs.invalidate();
       questions.reset(true);
       try {
@@ -119,7 +130,7 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
+    stop() { delegate.cancel(); briefs.stop(); questions.stop(); stopped = true; cancel(); saved = null; }
   };
 }
 

@@ -79,6 +79,9 @@ export interface ViewHost {
 }
 
 export interface BotHost {
+  splitPreview?(row: { path: string; line: number; original: string }): Promise<void>;
+  handoffPreview?(row: import('../engine/assignment').Row, kind: 'relay' | 'proactive'): Promise<void>;
+  assignment?: import('./delegate').AssignmentPort;
   memory?: import('./memory').MemoryPort;
   ui?: ViewHost;
   automatic?: {
