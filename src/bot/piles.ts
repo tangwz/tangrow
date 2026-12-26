@@ -237,16 +237,29 @@ export class Piles extends EventTarget {
         const due = (state.weekends || ![0, 6].includes(now.getDay())) && now.toTimeString().slice(0, 5) >= state.time;
         const { jobs, rewrite } = candidates(this.host, port, auth);
         if (!batch.complete && due && !clock.quiet()) {
+          const reserved = new Set<string>();
+          function reserveTargets(item: Prepared) {
+            for (const change of item.proposal.changes) {
+              if (change.kind === 'create-note') reserved.add(change.target.toLowerCase());
+            }
+          }
+          for (const earlier of stored) {
+            if (this.valid(earlier, port)) earlier.prepared.forEach(reserveTargets);
+          }
+          // Version checks may skip many inputs without spending a request.
+          const cardLimit = jobs.some(job => job.task === 'para-file') ? 11 : 12;
           for (const job of jobs) {
             const name = job.task === 'para-file' ? 'filing' : job.source;
             if (batch.attempted.includes(name)) continue;
+            if (job.task === 'distill-cards' && batch.attempted.length >= cardLimit) continue;
             if (!valid() || this.host.today() !== day || clock.quiet() || batch.attempted.length >= 12) break;
             const outcome = await scheduler.tick('knowledge', permit => prepare(this.host, port, auth, job, permit,
-              valid, async () => {
+              reserved, valid, async () => {
                 batch.attempted.push(name);
                 await merge();
               })).catch(() => undefined);
             if (outcome && valid()) {
+              reserveTargets(outcome.prepared);
               batch.prepared.push(outcome.prepared);
               await merge(outcome.versions);
             }

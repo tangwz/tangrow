@@ -31,8 +31,6 @@ export function candidates(host: BotHost, port: PilePort, auth: Authorization) {
   }
   if (filing.length) jobs.push({ task: 'para-file', candidates: filing, destinations: port.destinations(),
     inboxFolder, taskOverviewPath, avoidNames: port.avoidNames });
-  // Reserve capacity for the final filing batch even with a full day of captures.
-  if (jobs.length > 12 && filing.length) jobs.splice(11, jobs.length - 12);
   return { jobs, rewrite: full ? {
     count: marked.length,
     paths: marked.filter(n => allowedSource(n.path, n.fields, exclusions, scope(auth))).slice(0, 3).map(n => n.path)
@@ -40,7 +38,7 @@ export function candidates(host: BotHost, port: PilePort, auth: Authorization) {
 }
 
 export async function prepare(host: BotHost, port: PilePort, auth: Authorization, job: Job,
-  permit: Permit, valid: () => boolean, reserve: () => Promise<void>) {
+  permit: Permit, reserved: ReadonlySet<string>, valid: () => boolean, reserve: () => Promise<void>) {
   const connection = host.connections().find(c => c.id === auth.connection && c.recipient === auth.recipient && c.model === auth.model);
   if (!connection || !auth.briefConsent) throw new Error('Connection changed.');
   const access = new LookupAccess(host, () => valid() ? scope(auth) : null, permit.signal);
@@ -80,7 +78,8 @@ export async function prepare(host: BotHost, port: PilePort, auth: Authorization
       }, true);
       return reply.json;
     },
-    id: () => crypto.randomUUID(), locale: port.language(), exists: port.exists, resolveLink: port.resolveLink
+    id: () => crypto.randomUUID(), locale: port.language(), resolveLink: port.resolveLink,
+    exists: path => reserved.has(path.toLowerCase()) || port.exists(path)
   }, permit.signal);
   return { prepared, versions };
 }

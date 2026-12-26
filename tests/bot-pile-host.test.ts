@@ -256,7 +256,7 @@ test('a skipped opt-out advances the durable cursor without disclosing that sour
   const next = (await f.start()).piles.screens[0]!.pile;
   assert.equal(next.position, 4);
   await next.decide(next.current!, true);
-  assert.ok(f.engineHost.exists('Cards/Alpha.md'));
+  assert.ok(f.engineHost.exists('Cards/Alpha (2).md'));
 });
 
 test('a slow provider does not hold the review lock or overwrite concurrent decisions', async () => {
@@ -294,4 +294,44 @@ test('a full twelve-call queue reserves the last call for filing', async () => {
   assert.equal(f.sent.length, 12);
   assert.match(f.sent.at(-1)!, /file quick captures/u);
   assert.equal(bot.piles.screens[0]?.pile.total, 34);
+});
+
+test('a new source after eleven previously reviewed versions still receives a draft', async () => {
+  const f = await fixture();
+  for (let i = 1; i < 11; i++) {
+    const path = 'Inbox/Repeated' + i + '.md';
+    f.app.vault.seedFile(path, '---\ntangrow_kind: capture\n---\nOld ' + i);
+    f.notes.push({ ...f.notes[0]!, path });
+  }
+  (await f.start()).stop();
+  for (const note of f.notes) note.modified = f.now.getTime();
+  const path = 'Inbox/Fresh.md';
+  f.app.vault.seedFile(path, '---\ntangrow_kind: capture\n---\nFresh idea');
+  f.notes.push({ ...f.notes[0]!, path });
+  f.now.setDate(f.now.getDate() + 1);
+  await f.start();
+  assert.equal(f.sent.length, 14);
+  assert.match(f.sent[12]!, /Fresh idea/u);
+  assert.match(f.sent[13]!, /file quick captures/u);
+});
+
+test('two proposed cards with the same title can both be accepted after a restart', async () => {
+  const f = await fixture();
+  const path = 'Inbox/Second.md';
+  f.app.vault.seedFile(path, '---\ntangrow_kind: capture\n---\nSecond');
+  f.notes.push({ ...f.notes[0]!, path });
+  const a = await f.start();
+  const pile = a.piles.screens[0]!.pile;
+  await pile.decide(pile.current!, true);
+  await pile.decide(pile.current!, false);
+  await pile.decide(pile.current!, false);
+  a.stop();
+  f.restart();
+  const resumed = (await f.start()).piles.screens[0]!.pile;
+  const second = resumed.current!;
+  assert.equal(second.kind, 'card');
+  assert.equal(second.card.target, 'Cards/Alpha (2).md');
+  await resumed.decide(second, true, [{ id: second.card.id, body: 'Rewritten' }]);
+  assert.match((await f.engineHost.read('Cards/Alpha.md'))!, /Original/u);
+  assert.match((await f.engineHost.read('Cards/Alpha (2).md'))!, /Rewritten/u);
 });
