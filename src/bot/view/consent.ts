@@ -48,6 +48,9 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   note(previous, t('A brief can include relevant memory and up to 60 facts from the latest log before today. Questions and assignments can use older logs.'));
   note(previous, t('Main thread questions include approved memory and can search older log facts. Ordinary conversations skip both. With @ only the confirmed sources are sent.'));
   note(previous, t('Unchecking a source excludes it until you allow it again. The files stay in your vault.'));
+  choice.journal = saved?.journal ?? false;
+  check(previous, t('Log confirmed changes and prepared briefs locally. Logs have no undo and never include conversation text.'), choice.journal, value => { choice.journal = value; });
+  note(previous, t('Read access and logging are independent. Memory changes require your confirmation.'));
   const scope = parent.createDiv({ cls: 'tangrow-bot-card' });
   scope.createEl('h4', { text: t('Ordinary note folders') });
   const summary = note(scope, '');
@@ -78,9 +81,9 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   let automatic = actions.automatic ?? false;
   if (actions.automatic !== undefined) {
     check(parent, t('Allow one automatic brief per day on this computer using the selected connection and sources. This uses your AI quota.'), automatic, value => { automatic = value; });
-    note(parent, t('Default time: 08:30. You can change it or pause in Bot settings. Nothing is written to notes.'));
+    note(parent, t('Default time: 08:30. You can change it or pause in Bot settings. If logging is enabled, preparing a brief records a local event.'));
   }
-  note(parent, t('Your questions and briefs use your connection. Questions can search allowed folders and the conversation’s project and send titles, text and task lines. Briefs can include task lines, project summaries, approved memory and log facts, and yesterday’s review priorities if Journal is allowed. No changes to notes.'));
+  note(parent, t('Your questions and briefs use your connection. Questions can search allowed folders and the conversation’s project and send titles, text and task lines. Briefs can include task lines, project summaries, approved memory and log facts, and yesterday’s review priorities if Journal is allowed. If logging is enabled, preparing a brief records a local event.'));
   const buttons = parent.createDiv({ cls: 'tangrow-bot-actions' });
   button(buttons, t('Back'), actions.cancel);
   const confirm = button(buttons, saved ? t('Save access') : t('Agree and set up'), async () => {

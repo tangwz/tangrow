@@ -48,6 +48,9 @@ export function replaceEditorText(editor: Editor, current: string, next: string)
 
 export class ObsidianEngineHost implements EngineHost, ValidationHost {
   allowBriefPlan?: EngineHost['allowBriefPlan'];
+  memoryUndoGrant?: EngineHost['memoryUndoGrant'];
+  journal?: EngineHost['journal'];
+  allowMemory?: EngineHost['allowMemory'];
   allowTaskEdit?: EngineHost['allowTaskEdit'];
   constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {}
 
@@ -86,10 +89,11 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     return state.view ? { content: state.content, fromEditor: true } : { content: state.disk, fromEditor: false };
   }
 
-  async create(path: string, content: string): Promise<void> {
+  async create(path: string, content: string, guard?: () => boolean): Promise<void> {
     const target = normalizePath(path);
     const slash = target.lastIndexOf('/');
     if (slash > 0) await this.ensureFolder(target.slice(0, slash));
+    if (guard && (!guard() || target !== path)) throw new WriteConflict();
     await this.app.vault.create(target, content);
   }
 

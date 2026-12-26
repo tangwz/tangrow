@@ -79,6 +79,7 @@ export interface ViewHost {
 }
 
 export interface BotHost {
+  memory?: import('./memory').MemoryPort;
   ui?: ViewHost;
   automatic?: {
     now(): Date;
