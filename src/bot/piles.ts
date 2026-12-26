@@ -20,6 +20,7 @@ interface Batch {
 }
 const key = ['organizing'];
 const week = 7 * 86400000;
+type Reminder = ReturnType<typeof candidates>['rewrite'];
 type Screen = { day: string; pile: Pile; paths: string[] };
 
 /** The vault lock covers admission, decisions and undo. Reload the local journal
@@ -31,7 +32,7 @@ export class Piles extends EventTarget {
   private started = false;
   private shown: Batch[] = [];
   screens: Screen[] = [];
-  rewrite: string[] = [];
+  rewrite: Reminder;
 
   constructor(private host: BotHost, private authorization: () => Authorization | null) { super(); }
   get choice() { return this.host.pile ? this.authorization()?.automaticPile === true : undefined; }
@@ -41,7 +42,7 @@ export class Piles extends EventTarget {
     this.unwatch?.();
     this.scheduler?.stop();
     this.scheduler = undefined;
-    this.present([], []);
+    this.present([]);
     const clock = this.host.automatic;
     if (!this.started || !clock || !this.host.pile) return;
     const saved = load(this.host);
@@ -70,11 +71,14 @@ export class Piles extends EventTarget {
     return request.result ?? [];
   }
 
-  private async save(all: Batch[], batch: Batch, port: PilePort) {
+  private async save(all: Batch[], batch: Batch, port: PilePort, versions: string[] = []) {
     if (!this.valid(batch, port)) throw new Error('Access changed.');
     await withStore(this.host, 'readwrite', store => {
       if (!this.valid(batch, port)) store.transaction.abort();
-      else store.put(all, key);
+      else {
+        store.put(all, key);
+        for (const version of versions) store.put(true, ['organizing-version', version]);
+      }
     }, 'strict');
   }
 
@@ -146,10 +150,10 @@ export class Piles extends EventTarget {
     return pile;
   }
 
-  private present(batches: Batch[], rewrite: string[]) {
+  private present(batches: Batch[], rewrite?: Reminder) {
     const port = this.host.pile;
     const visible = port ? batches.filter(b => b.prepared.length && b.prepared.every(p => this.permitted(p, port))) : [];
-    const signature = (items: Batch[], cards: string[]) => JSON.stringify([items.map(b => [b.id, b.prepared.length, b.log]), cards]);
+    const signature = (items: Batch[], cards: Reminder) => JSON.stringify([items.map(b => [b.id, b.prepared.length, b.log]), cards]);
     if (signature(visible, rewrite) === signature(this.shown, this.rewrite) || visible.length && this.screens.some(s => s.pile.busy)) return;
     const screens = visible.map(b => ({ day: b.day, pile: this.restore(b, port!),
       paths: [...new Set(b.prepared.flatMap(p => p.readPaths))] }));
@@ -168,7 +172,7 @@ export class Piles extends EventTarget {
       await port.exclusive(async () => {
         const scope = this.scope(port);
         const auth = this.authorization();
-        if (!scope || !auth || scheduler !== this.scheduler) return this.present([], []);
+        if (!scope || !auth || scheduler !== this.scheduler) return this.present([]);
         if (!clock.desktop() || !this.host.index().ready) return;
         const stored = await this.read();
         const all = stored.filter(b => b.scope === scope && this.valid(b, port));
@@ -189,23 +193,23 @@ export class Piles extends EventTarget {
             if (batch.attempted.includes(name)) continue;
             if (!valid() || this.host.today() !== day || clock.quiet()) break;
             if (batch.attempted.length >= 12) break;
-            const prepared = await scheduler.tick('knowledge', permit => prepare(this.host, port, auth, job, permit,
+            const outcome = await scheduler.tick('knowledge', permit => prepare(this.host, port, auth, job, permit,
               valid, async () => {
                 batch.attempted.push(name);
                 await this.save(all, batch, port);
               })).catch(() => undefined);
-            if (prepared && valid()) {
-              batch.prepared.push(prepared);
-              await this.save(all, batch, port);
+            if (outcome && valid()) {
+              batch.prepared.push(outcome.prepared);
+              await this.save(all, batch, port, outcome.versions);
             }
           }
           // Freeze item order as soon as review is offered.
           batch.complete = !!batch.attempted.length;
           if (batch.complete) await this.save(all, batch, port);
         }
-        if (valid()) this.present(all.filter(b => b.complete || b.day !== day), due ? rewrite : []);
+        if (valid()) this.present(all.filter(b => b.complete || b.day !== day), due ? rewrite : undefined);
       });
-    } catch { this.present([], []); }
+    } catch { this.present([]); }
     finally { this.running = false; }
   }
 }

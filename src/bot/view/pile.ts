@@ -194,7 +194,7 @@ export function mountRewriteReminder(root: HTMLElement, locale: Locale, count: n
   return () => box.remove();
 }
 
-export function mountReviews(root: HTMLElement, piles: import('../piles').Piles, ui: import('../host').ViewHost, t: import('./labels').Translate) {
+export function mountReviews(root: HTMLElement, piles: import('../piles').Piles, ui: import('../host').ViewHost, t: import('./labels').Translate, reviewAccess: () => void) {
   const releases: (() => void)[] = [];
   function reset() {
     for (const release of releases.splice(0)) release();
@@ -207,13 +207,19 @@ export function mountReviews(root: HTMLElement, piles: import('../piles').Piles,
       releases.push(mountPile(root, pile, ui.language));
       const disclosure = root.createEl('details');
       disclosure.createEl('summary', { text: t('Read for these proposals') });
-      for (const path of paths) disclosure.createDiv({ text: path });
+      for (const path of paths) {
+        const link = disclosure.createEl('button', { text: path });
+        link.onclick = () => void ui.revealSource(path);
+      }
     }
-    if (piles.rewrite.length) {
-      const cards = piles.rewrite.slice(0, 3);
-      releases.push(mountRewriteReminder(root, ui.language(), piles.rewrite.length, () => {
+    if (piles.rewrite) {
+      const cards = piles.rewrite.paths;
+      releases.push(mountRewriteReminder(root, ui.language(), piles.rewrite.count, () => {
+        if (!cards.length) return reviewAccess();
+        if (root.querySelector('.tangrow-bot-rewrite-links')) return;
+        const links = root.createDiv({ cls: 'tangrow-bot-rewrite-links' });
         for (const path of cards) {
-          const button = root.createEl('button', { text: path });
+          const button = links.createEl('button', { text: path });
           button.onclick = () => void ui.revealSource(path);
         }
       }));

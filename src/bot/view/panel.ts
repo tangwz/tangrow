@@ -277,7 +277,7 @@ export class BotPanel {
           let disposed = false;
           let release: (() => void) | undefined;
           void import('./pile').then(({ mountReviews }) => {
-            if (!disposed) release = mountReviews(slot, this.bot.piles, this.host, t);
+            if (!disposed) release = mountReviews(slot, this.bot.piles, this.host, t, () => this.show('consent'));
           });
           this.releasePiles = () => { disposed = true; release?.(); };
         }

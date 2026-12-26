@@ -25,7 +25,7 @@ new Function('module', bundle.outputFiles[0]!.text)(owner);
 
 async function fixture(grant = true) {
   const app = owner.exports.createMockApp();
-  app.metadataCache.getFirstLinkpathDest = link => app.vault.getMarkdownFiles().find(file => file.path === link || file.path === link + ".md" || file.basename === link) ?? null;
+  app.metadataCache.getFirstLinkpathDest = link => app.vault.getMarkdownFiles().find(file => file.path === link || file.path === link + '.md' || file.basename === link) ?? null;
   const source = 'Inbox/Idea.md';
   app.vault.seedFile(source, '---\ntangrow_kind: capture\n---\nExample [[Private]]');
   app.vault.seedFile('Inbox/Private.md', '---\ntangrow_ai: false\n---\nSensitive');
@@ -64,7 +64,10 @@ async function fixture(grant = true) {
     checkpoint(id) {
       const entry = runtime.changeSet(id);
       if (entry) return { proposalId: entry.proposalId, result: { changeSetId: id,
-        summary: { done: entry.record.changes.map(c => c.id), paused: [] } } };
+        summary: {
+          done: entry.record.changes.filter(c => entry.record.items[c.id]?.status === 'done').map(c => c.id),
+          paused: entry.record.changes.filter(c => entry.record.items[c.id]?.status === 'paused')
+        } } };
     },
     canUndo: id => !!runtime.changeSet(id) && runtime.undoable(runtime.changeSet(id)!),
     undo: id => { undone.push(id); return runtime.undo(id); }
@@ -99,8 +102,8 @@ async function fixture(grant = true) {
     await lock;
     return window;
   };
-  return { start, host, port, now, sent, undone, local, engineHost, db,
-    restart: () => { runtime = boot(); }, intercept: (fn: () => void) => { beforeSave = fn; } };
+  return { start, host, port, now, sent, undone, local, engineHost, db, notes,
+    restart: () => { runtime = boot(); return runtime; }, intercept: (fn: () => void) => { beforeSave = fn; } };
 }
 
 test('owner Bot requires independent consent, shares one budget and one decision journal across two windows and restart', async () => {
@@ -154,4 +157,54 @@ test('pause, expiry and revocation after the first engine checkpoint prevent wri
     assert.equal(await f.engineHost.read('Cards/Alpha.md'), null);
     assert.equal(pile.available, false);
   }
+});
+
+test('a rejected version stays rejected after a timestamp-only change and a fresh body is eligible again', async () => {
+  const f = await fixture();
+  const a = await f.start();
+  const pile = a.piles.screens[0]!.pile;
+  while (pile.current) await pile.decide(pile.current, false);
+  a.stop();
+  function nextDay() {
+    f.notes[0]!.modified = f.now.getTime();
+    f.now.setDate(f.now.getDate() + 1);
+  }
+  nextDay();
+  (await f.start()).stop();
+  assert.equal(f.sent.length, 2);
+  nextDay();
+  await f.engineHost.replace('Inbox/Idea.md', (await f.engineHost.read('Inbox/Idea.md'))!, '---\ntangrow_kind: capture\n---\nNew content');
+  await f.start();
+  assert.equal(f.sent.length, 4);
+});
+
+test('ten marked drafts pause distillation and only show a count outside the approved folders', async () => {
+  const f = await fixture();
+  const index = f.host.index;
+  f.host.index = () => ({ ...index(), notes: [...index().notes, ...Array.from({ length: 10 }, (_, i) => ({
+    path: 'Cards/Private' + i + '.md', modified: f.now.getTime(), fields: { tangrow_kind: 'card', tangrow_origin: 'ai' }
+  }))] });
+  const bot = await f.start();
+  assert.deepEqual(bot.piles.rewrite, { count: 10, paths: [] });
+  assert.equal(f.sent.length, 1);
+  assert.doesNotMatch(f.sent[0]!, /Private/u);
+  assert.equal(bot.piles.screens[0]?.pile.current?.kind, 'filing');
+});
+
+test('a crash after persisting approval intent cannot replay a pending write on recovery', async () => {
+  const f = await fixture();
+  const bot = await f.start();
+  const pile = bot.piles.screens[0]!.pile;
+  f.intercept(() => { throw new Error('Simulated crash after checkpoint'); });
+  await pile.decide(pile.current!, true);
+  assert.equal(pile.error, 'decision');
+  bot.stop();
+  f.intercept(() => {});
+  const engine = f.restart();
+  assert.equal((await engine.recover()).length, 1);
+  assert.equal(await f.engineHost.read('Cards/Alpha.md'), null);
+  const restored = await f.start();
+  assert.equal(restored.piles.screens[0]?.pile.position, 2);
+  assert.equal(restored.piles.screens[0]?.pile.error, 'paused');
+  assert.equal(f.sent.length, 2);
 });
