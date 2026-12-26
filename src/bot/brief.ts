@@ -23,6 +23,10 @@ function authorized(host: BotHost) {
 export function sendableTask(links: VaultLinks, notes: Map<string, number>, path: string, raw: string) {
   const label = openTaskLabel(raw);
   if (!label) return false;
+  return safeTaskLinks(links, notes, path, label);
+}
+
+export function safeTaskLinks(links: VaultLinks, notes: Map<string, number>, path: string, label: string) {
   // Reference definitions can live elsewhere in an unauthorized note.
   // Only send self-contained, resolved local links. Never read the body
   // to resolve an ambiguous shortcut or a multi-line destination.
@@ -139,6 +143,7 @@ export function briefPage(brief: Brief, host: BotHost, expanded = false) {
   const shown = expanded ? tasks.length : 5;
   const hidden = tasks.slice(shown);
   return {
+    keys: tasks.map(task => task.key),
     day: brief.day, consent: brief.consent,
     visible: tasks.slice(0, shown), hidden: hidden.length, hiddenOverdue: hidden.filter(t => t.overdue).length,
     overdue: tasks.filter(t => t.overdue).length, urgent: tasks.filter(t => t.group === 'urgent').length,

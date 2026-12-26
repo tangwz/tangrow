@@ -38,6 +38,7 @@ export type TaskEditRequest = import('../task-edit').TaskLineRef & {
 
 export interface TaskCards {
   /** Returns a stored proposal id. No approval or write is implied. */
+  completeProject?(target: string, consent: string): Promise<void>;
   submitBatch(requests: readonly TaskEditRequest[], consent: string): Promise<string>;
   discardPending(): Promise<void>;
   revision(): number;
@@ -47,6 +48,7 @@ export interface TaskCards {
     edits: Array<{ change: import('../engine/types').EditTaskChange; paused: boolean; skipped: boolean }>;
     undoable: boolean;
     reviewing?: boolean;
+    project?: { target: string; changeId: string; paused: boolean; skipped: boolean };
   }>;
   submit(request: import('../task-edit').TaskLineRef & { path: string; edit: import('../task-edit').TaskEdit }): Promise<void>;
   review(id: string): Promise<void>;
@@ -84,6 +86,7 @@ export interface BotHost {
   assignment?: import('./delegate').AssignmentPort;
   memory?: import('./memory').MemoryPort;
   ui?: ViewHost;
+  taskItems?(): readonly import('../task-lists').TaskItem[];
   automatic?: {
     now(): Date;
     desktop(): boolean;

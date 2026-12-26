@@ -85,7 +85,32 @@ export class EngineRuntime {
   private background = false;
   private running = 0;
 
-  constructor(private readonly deps: EngineRuntimeDeps) {}
+  /** A fixed, user-requested property change, absent from the release build. */
+  declare readonly submitProjectCompletion: (path: string, consent: string) => Promise<StoredProposal>;
+
+  constructor(private readonly deps: EngineRuntimeDeps) {
+    ownerBot: this.submitProjectCompletion = (path, consent) => this.gated(async () => {
+      const { host } = this.deps;
+      const changed = 'Project or access changed.';
+      if (!host.allowProjectCompletion?.(path, consent)) throw new Error(changed);
+      const current = await host.read(path);
+      if (!current || !host.allowProjectCompletion(path, consent, host.split(current).fields)) throw new Error(changed);
+      const revision = revisionOf(host, current);
+      const plan: ContextPlan = { taskId: 'complete-project', taskVersion: 1, sources: [], createFolders: [],
+        allowedChanges: ['set-property'], targets: [{ path, revision }] };
+      const result = validateChanges([{ id: this.deps.id(), kind: 'set-property', target: path,
+        projectConsent: consent, key: 'tangrow_status', value: 'done', confidence: 'high', reason: '', sources: [] }], plan, host);
+      if (result.changes.length !== 1 || this.runs.proposals.some(entry => entry.proposal.taskId === plan.taskId
+        && entry.proposal.changes[0]?.target === path && !this.expired(entry))) throw new Error(changed);
+      this.requireAccess();
+      const stored: StoredProposal = { sources: [], usage: null, proposal: { ...result, id: this.deps.id(), source: 'bot',
+        createdAt: new Date(this.deps.now()).toISOString(), taskId: plan.taskId, taskVersion: 1, revisions: { [path]: revision } } };
+      this.runs.proposals.push(stored);
+      try { await this.deps.persist(); }
+      catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
+      return clone(stored);
+    });
+  }
 
   load(value: unknown): void {
     this.runs = readEngineRuns(value, this.deps.now());
@@ -138,6 +163,11 @@ export class EngineRuntime {
   expired(entry: StoredProposal): boolean {
     ownerBot: if (entry.proposal.changes.some(change => change.kind === 'edit-task' && change.briefConsent
       && !this.deps.host.allowBriefPlan?.(change.briefConsent, change.edit))) return true;
+    ownerBot: if (entry.proposal.taskId === 'complete-project') {
+      const change = entry.proposal.changes[0];
+      if (change?.kind !== 'set-property' || !change.projectConsent
+        || !this.deps.host.allowProjectCompletion?.(change.target, change.projectConsent)) return true;
+    }
     return proposalExpired(entry.proposal, this.deps.now());
   }
   changeSets(): StoredChangeSet[] { return this.runs.changeSets.map(clone).reverse(); }
@@ -558,6 +588,7 @@ export class EngineRuntime {
     return this.exclusive(async () => {
       if (this.knowsExternal(input.key) || input.scope !== this.deps.externalScope?.()) return false;
       const stored: StoredProposal = { proposal: clone(proposal), sources: clone(sources), usage: null, ...(hints ? { hints: clone(hints) } : {}) };
+      ownerBot: if (proposal.taskId === 'complete-project' || proposal.changes.some(c => c.kind === 'set-property' && c.projectConsent)) return false;
       if (proposal.source !== 'external' || proposal.changes.some(c => c.kind === 'edit-task' || c.kind === 'update-bot-memory') || this.runs.proposals.some(({ proposal: existing }) => existing.id === proposal.id)
         || this.runs.changeSets.some((entry) => entry.proposalId === proposal.id)) return false;
       const previous = this.runs.external;

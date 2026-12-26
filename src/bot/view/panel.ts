@@ -69,6 +69,7 @@ export class BotPanel {
     this.unwatchStatusBar = watchStatusBar(this.root, this.host.observeStatusBar);
     this.root.addEventListener('keydown', this.onKey);
     this.bot.delegate?.addEventListener('change', this.updateBrief);
+    this.bot.followUps.addEventListener('change', this.updateFollow);
     this.bot.briefs.addEventListener('change', this.updateBrief);
     this.removal.addEventListener('change', this.refreshIntro);
     this.show(this.page);
@@ -96,6 +97,7 @@ export class BotPanel {
     this.unwatchStatusBar?.();
     this.root.removeEventListener('keydown', this.onKey);
     this.bot.delegate?.removeEventListener('change', this.updateBrief);
+    this.bot.followUps.removeEventListener('change', this.updateFollow);
     this.bot.briefs.removeEventListener('change', this.updateBrief);
     this.removal.removeEventListener('change', this.refreshIntro);
     this.bot.cancel();
@@ -105,6 +107,11 @@ export class BotPanel {
   }
 
   openResults() { if (this.bot.established) this.show('results'); }
+
+  private readonly updateFollow = () => {
+    if (this.page === 'main') this.question?.refreshFollow();
+    if (this.page === 'results') this.results?.render();
+  };
 
   private readonly updateBrief = () => {
     if (!this.mounted || !this.bot.established) return;
@@ -293,7 +300,7 @@ export class BotPanel {
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft),
-          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined);
+          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined, this.bot.followUps);
         break;
       case 'results':
         this.results = results(this.bot.delegate?.enabled ? body.createDiv() : body, this.bot, t, () => this.show('consent'), prepare);
@@ -319,6 +326,10 @@ export class BotPanel {
       catch { this.show('settings'); this.error(this.root); }
     };
     check(body, t('Proactive help'), state.active, active => change({ active }));
+    if (this.bot.followUps.choice) {
+      check(body, t('Proactive questions · up to 5 a day'), state.questions !== false,
+        questions => change({ questions })).disabled = !state.active;
+    }
     const card = body.createDiv({ cls: 'tangrow-bot-card' });
     check(card, t('Daily brief'), state.brief, brief => change({ brief })).disabled = !state.active;
     const label = card.createEl('label', { cls: 'tangrow-bot-field' });
@@ -387,10 +398,11 @@ export class BotPanel {
         cancel: () => this.back(),
         refresh: () => this.show('consent'),
         automatic: this.bot.briefs.consentChoice,
-        submit: async (choice, automatic) => {
+        follow: this.bot.followUps.choice,
+        submit: async (choice, automatic, follow) => {
           try {
             const first = !this.bot.established;
-            const saved = await this.bot.confirm(review, choice, automatic);
+            const saved = await this.bot.confirm(review, choice, automatic, follow);
             if (revision !== this.revision) return;
             if (saved) {
               this.show('main');

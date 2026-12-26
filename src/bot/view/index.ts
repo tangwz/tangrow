@@ -4,6 +4,7 @@ import type { ViewHost } from '../host';
 import { registerLabels, translator } from './labels';
 import { button } from './controls';
 import type { Row } from '../../engine/assignment';
+import { followCard } from './follow-up';
 import { taskActions } from './tasks';
 import { BotPanel } from './panel';
 import { singleTab } from './tab';
@@ -95,6 +96,8 @@ export function registerTab(host: ViewHost, bot: Bot) {
     get detail() { return t('Open alongside'); },
     get command() { return t('Open Bot'); },
     taskActions(parent: HTMLElement, item: import('../../task-edit').TaskLineRef & { path: string }, later: string) {
+      const follow = !disposed && bot.followUps?.find(item);
+      if (follow) followCard(parent, bot.followUps, follow, t, true);
       if (disposed || !host.tasks || !bot.questions.ready()) return;
       taskActions(parent, t, host.tasks, item, later);
       if (!bot.delegate?.enabled) return;

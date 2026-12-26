@@ -60,6 +60,8 @@ export const TASK_LABELS: Record<string, string> = {
   'dev-echo': 'Echo test'
 };
 
+ownerBot: TASK_LABELS['complete-project'] = 'Complete project';
+
 const DROP_LABELS: Record<DropReason, string> = {
   malformed: 'Invalid change format',
   'kind-not-allowed': 'Change type is outside the collaboration contract',

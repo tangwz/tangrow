@@ -18,6 +18,7 @@ export interface Authorization extends Grants {
   automaticBrief?: true;
   memoryGrant?: string;
   journalGrant?: string;
+  followUps?: true;
   scopeChange?: string;
   recipient: string;
   model: string;
@@ -42,7 +43,7 @@ export function load(host: BotHost): Authorization | 'removing' | null {
   } catch { return null; }
 }
 
-export function save(host: BotHost, connection: Connection, choice: Grants, reviewed: boolean, scopeChange?: string, automatic = false): Authorization {
+export function save(host: BotHost, connection: Connection, choice: Grants, reviewed: boolean, scopeChange?: string, automatic = false, followUps = false): Authorization {
   const previous = load(host);
   const briefConsent = !reviewed && (!previous || previous === 'removing' || !previous.briefConsent)
     ? undefined : crypto.randomUUID();
@@ -50,6 +51,8 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
     && previous.recipient === connection.recipient && previous.model === connection.model ? previous : null;
   const data: Authorization = {
     briefConsent,
+    ...(host.automatic && (reviewed ? followUps : previous && previous !== 'removing' && previous.followUps === true)
+      ? { followUps: true as const } : {}),
     ...(host.automatic && (reviewed ? automatic : previous && previous !== 'removing' && previous.automaticBrief === true)
       ? { automaticBrief: true as const } : {}),
     ...(host.memory && choice.memory ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),

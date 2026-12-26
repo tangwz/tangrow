@@ -1,3 +1,5 @@
+import { dayKey } from '../../model';
+import { parseTaskDisplay } from '../../task-display';
 import { taskDescription, type TaskEdit, type TaskLineRef } from '../../task-edit';
 import { DATE_INPUT_MAX, DATE_INPUT_MIN, dateInputValue } from '../../task-lists';
 import type { TaskCards } from '../host';
@@ -37,14 +39,22 @@ export function taskActions(parent: HTMLElement, t: Translate, tasks: TaskCards,
 }
 
 export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCards) {
-  for (const { id, state, edits, undoable, reviewing } of tasks.list()) {
+  for (const { id, state, edits, undoable, reviewing, project } of tasks.list()) {
     const card = parent.createDiv({ cls: 'tangrow-bot-card' });
     const pending = state === 'pending';
-    card.createEl('strong', { text: pending ? t('Task edits to review · {count}', { count: edits.length })
+    if (project) {
+      card.createEl('strong', { text: t(pending ? 'Review project completion' : state === 'expired' ? 'Expired'
+        : state === 'undone' ? 'Undo result' : 'Project status result') });
+      note(card, project.target);
+      if (project.paused || project.skipped) note(card, t('Skipped. Check the project note.'));
+      else note(card, t(state === 'undone' ? 'Restored the previous status.' : 'Set tangrow_status to done. No files move.'));
+    } else card.createEl('strong', { text: pending ? t('Task edits to review · {count}', { count: edits.length })
       : t(state === 'expired' ? 'Expired' : state === 'undone' ? 'Undo result' : 'Task edit result') });
     for (const { change, paused, skipped } of edits) {
       const info = paused || skipped || state === 'undone' ? change.target + ' · ' + (change.line + 1) : taskDescription(change, t);
-      note(card, info);
+      const due = change.edit.kind === 'date' && !paused && !skipped && state !== 'undone'
+        ? parseTaskDisplay(change.replacement).due?.toISOString().slice(0, 10) : undefined;
+      note(card, info + (due && due < dayKey(Date.now()) ? ' · ' + t('Still overdue') : ''));
       const restored = state === 'undone' && !paused && !skipped;
       const [before, after] = restored ? [change.replacement, change.original] : [change.original, change.replacement];
       card.createEl('pre', { cls: 'tangrow-engine-diff', text: '− ' + before + '\n+ ' + after });
@@ -59,7 +69,7 @@ export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCa
       note(card, t('Nothing is written until you approve. Undo within 7 days, up to 200 groups.'));
       button(actions, t('Expand review'), () => run(() => tasks.review(id)));
       if (!reviewing) button(actions, t(edits.some(({ change }) => change.edit.kind === 'status' && change.edit.done)
-        ? 'Confirm completion' : 'Allow once'), () => run(() => tasks.apply(id, new Set(edits.map(e => e.change.id)))), true);
+        ? 'Confirm completion' : 'Allow once'), () => run(() => tasks.apply(id, new Set(project ? [project.changeId] : edits.map(e => e.change.id)))), true);
     }
     if (pending || state === 'expired') button(actions, t('Cancel'), () => run(() => tasks.dismiss(id)));
     if (undoable) {
