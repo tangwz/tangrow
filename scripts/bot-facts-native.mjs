@@ -217,11 +217,13 @@ try {
   await wait(1800);
   assert.equal(await evaluate('return sent.length'), 6);
   assert.doesNotMatch(await evaluate('return sent[5]'), /12 月|11 月/);
+  assert.match(await text(), /使用上一版草稿/);
   await click('你来选');
   await click('开始');
   await wait(1800);
   assert.equal(await evaluate('return sent.length'), 7);
   assert.match(await evaluate('return sent[6]'), /delegate/);
+  assert.doesNotMatch(await evaluate('return sent[6]'), /Previous draft for revision|合成提纲草稿/);
   assert.match(await text(), /代选并说明原因/);
   assert.equal(await memory(), beforeChoice);
   console.log('PASS 09/58 single question, cancel, reload, explicit selection, double click, delegated choice, no inferred memory');

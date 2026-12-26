@@ -295,9 +295,14 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         }, true);
       } catch { fail(); }
     }, true);
-    if (item.state === 'decision' && item.outcome?.blocks.length) button(parent, t('Use what is ready'), async () => {
-      try { await service.acceptPartial(item); list(); } catch { fail(); }
-    });
+    if (item.previous?.outcome) disclosure(parent, t('Previous draft and sources'), [
+      ...item.previous.outcome.blocks.map(block => block.text),
+      ...new Set([...item.previous.outcome.read, ...item.previous.outcome.listed].map(part => part.path))
+    ], '');
+    if (item.state === 'decision' && (item.previous ?? item).outcome?.blocks.length)
+      button(parent, item.previous ? t('Use previous draft') : t('Use what is ready'), async () => {
+        try { await service.acceptPartial(item); list(); } catch { fail(); }
+      });
     const ticket = revision;
     const proceed = (reply?: Reply) => {
       if (ticket === revision) void card(item.goal, undefined, item, reply);

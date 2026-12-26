@@ -1739,7 +1739,7 @@ test('one plain question, at most two distinct model choices and no inferred use
   assert.deepEqual(clarification('Which?', ['[[private]]', 'A', 'A', 'You choose', 'B\nC', 'C', 'D'], true).options, ['A', 'C']);
 });
 test('question-only revision retains the previous draft locally, with separate provenance and opt-in after reload', async () => {
-  for (const action of ['omit', 'resend', 'stale']) {
+  for (const action of ['omit', 'resend', 'stale', 'keep']) {
     const { bot, host, delegate, row, files } = await fixture();
     const draft = (await (await delegate.preview('outline', row)).decide('once', ['Work'])).draft!;
     const generate = host.request!;
@@ -1755,6 +1755,15 @@ test('question-only revision retains the previous draft locally, with separate p
     const item = service.list[0]!;
     const plan = await service.preview(item.goal, undefined, item, undefined, { source: 'option', text: 'A' });
     assert.equal(plan.priorText, 'Draft');
+    if (action === 'keep') {
+      await service.acceptPartial(item);
+      const saved = service.list[0]!;
+      assert.equal(saved.state, 'returned');
+      assert.deepEqual(saved.outcome, draft.outcome);
+      assert.deepEqual(saved.revisions, draft.revisions);
+      assert.equal(saved.previous, undefined);
+      continue;
+    }
     const sent: string[] = [];
     host.request = (...args) => { sent.push(args[1].messages[0]!.content); return generate(...args); };
     files.set('Work/Topic.md', action === 'resend' ? 'Background' : 'changed');
@@ -1766,6 +1775,38 @@ test('question-only revision retains the previous draft locally, with separate p
       await start();
       assert.equal(sent.length, 1);
       assert.equal(sent[0]!.includes('Previous draft for revision'), action === 'resend');
+    }
+  }
+});
+test('an interrupted clarification can be answered again manually after reload until consent changes', async () => {
+  for (const cause of ['error', 'stop']) {
+    const { delegate, host, bot, item, state } = await asking();
+    const previous = host.request!;
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      if (cause === 'stop') delegate.cancel();
+      throw Error('offline');
+    };
+    const plan = await delegate.preview(item.goal, undefined, item, undefined, { source: 'delegate' });
+    if (cause === 'stop') await assert.rejects(plan.decide('once', ['Work']));
+    else await plan.decide('once', ['Work']);
+    bot.stop();
+    host.request = previous;
+    const fresh = createBot(host)!;
+    await fresh.delegate.restore();
+    const current = fresh.delegate.list[0]!;
+    assert.deepEqual(fresh.delegate.question(current)?.options, ['例子用 12 月那次', '例子用 11 月那次']);
+    assert.equal(state.calls, 1);
+    const retry = await fresh.delegate.preview(current.goal, undefined, current, undefined, { source: 'option', text: '例子用 11 月那次' });
+    if (cause === 'error') {
+      await fresh.confirm(await fresh.review(), grants);
+      await assert.rejects(retry.decide('once', ['Work']));
+      assert.equal(state.calls, 1);
+    } else {
+      const next = (await retry.decide('once', ['Work'])).draft!;
+      assert.equal(next.questionConsent, undefined);
+      assert.equal(next.reply?.source, 'option');
+      assert.equal(state.calls, 2);
     }
   }
 });

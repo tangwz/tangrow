@@ -374,7 +374,8 @@ export class Delegate extends EventTarget {
         relaySource: generated?.id,
         resultId: resume?.collecting ? crypto.randomUUID() : resume?.resultId,
         preparation: auto?.preparation ?? (resume?.preparation && { ...resume.preparation, missing: false }),
-        state: 'working', reply, previous: resume?.previous, starting: !resume && !auto, goal: instructionText, outcome: resume?.outcome, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + instructionText, ...(resume?.changes ?? [])] };
+        state: 'working', reply, previous: resume?.previous, questionConsent: resume?.questionConsent,
+        starting: !resume && !auto, goal: instructionText, outcome: resume?.outcome, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + instructionText, ...(resume?.changes ?? [])] };
       const update = (event?: 'returned') => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))], log, event, [], auto && valid);
       if (!lookup) {
         const prior = this.items;
@@ -475,12 +476,12 @@ export class Delegate extends EventTarget {
           const { outcome, recipient, revisions } = revision;
           item.previous = { outcome, recipient, revisions };
         } else item.previous = undefined;
+        item.questionConsent = outcome.question ? grants.briefConsent : undefined;
         item.outcome = outcome;
         item.recipient = [connection.id, connection.model, connection.recipient];
         item.revisions = Object.fromEntries([...outcome.read, ...outcome.listed].map(part => [part.path, tools?.fingerprint(part.path) ?? access.fingerprint(part.path) ?? history?.fingerprint(part.path)]));
       }
       if (auto && (signal.aborted || !valid())) fail();
-      if (outcome.question) item.questionConsent = grants.briefConsent;
       item.state = outcome.state === 'done' && !outcome.missing && outcome.blocks.length ? 'returned' : 'decision';
       if (item.state === 'returned') item.returnedAt = Date.now();
       await update(item.state === 'returned' ? 'returned' : undefined);
@@ -508,10 +509,12 @@ export class Delegate extends EventTarget {
   }
   async acceptPartial(item: Draft) {
     await this.exclusive(async () => {
-      if (!this.list.includes(item) || item.state !== 'decision' || !item.outcome?.blocks.length) fail();
+      const ready = item.previous ?? item;
+      if (!this.list.includes(item) || item.state !== 'decision' || !ready.outcome?.blocks.length) fail();
       const { destination, port, grants } = this.context();
       await port.apply({ kind: 'verify', patch: item.patch }, { ...destination, tag: item.patch.tag }, () => this.context().grants === grants);
-      await this.save([{ ...item, state: 'returned', returnedAt: Date.now() }, ...this.items.filter(d => d !== item)], this.capture(), 'returned');
+      await this.save([{ ...item, ...ready, previous: undefined, questionConsent: undefined,
+        state: 'returned', returnedAt: Date.now() }, ...this.items.filter(d => d !== item)], this.capture(), 'returned');
     });
   }
   async undo(item: Draft) {
