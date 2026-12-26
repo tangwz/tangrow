@@ -602,6 +602,49 @@ test('history skips a failed send with no dispatch and keeps its draft outside t
   });
 });
 
+for (const build of ['buildOptions', 'ownerBuildOptions']) {
+  test(build + ' retries an aborted ordinary read on opening history without Bot or repeated full reads', async t => {
+    const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+    const ids: string[] = [];
+    await boot(builds[build]!, async ({ chatSessions }) => {
+      await chatSessions.load();
+      for (const title of ['One', 'Two']) {
+        const session = chatSessions.create();
+        session.stored = true;
+        chatSessions.nameFirstQuestion(session, title);
+        chatSessions.changed(session);
+        ids.push(session.id);
+      }
+      await chatSessions.flush();
+    }, device);
+    const before = await rawRecords(device.db, 'chat');
+    const getAll = IDBObjectStore.prototype.getAll;
+    let reads = 0;
+    const fault = t.mock.method(IDBObjectStore.prototype, 'getAll', function (this: IDBObjectStore) {
+      const request = getAll.call(this);
+      if (this.transaction.db.name.startsWith('tangrow:chat:') && ++reads === 1) this.transaction.abort();
+      return request;
+    });
+    t.mock.method(console, 'error', () => {});
+    await boot(builds[build]!, async ({ chatSessions }) => {
+      await chatSessions.load();
+      assert.equal(chatSessions.problem, 'load');
+      assert.deepEqual(chatSessions.list(), []);
+      const draft = chatSessions.create();
+      await Promise.all([chatSessions.refreshHistory(), chatSessions.refreshHistory()]);
+      assert.deepEqual(chatSessions.list().map(session => session.id).sort(), ids.sort());
+      assert.equal(chatSessions.problem, null);
+      assert.equal(chatSessions.get(draft.id), draft);
+      assert.equal(draft.stored, false);
+      await chatSessions.refreshHistory();
+      assert.equal(reads, 2);
+      assert.equal((await device.db.databases()).some(db => db.name?.startsWith('tangrow:bot:')), false);
+    }, device);
+    fault.mock.restore();
+    assert.deepEqual(await rawRecords(device.db, 'chat'), before);
+  });
+}
+
 test('opening and clearing history leaves Bot storage untouched in the official and unconfigured owner builds', async () => {
   for (const build of [builds.buildOptions!, builds.ownerBuildOptions!]) {
     const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };

@@ -349,20 +349,24 @@ export class ChatSessions {
   searchQuestions() { return this.deps.searchQuestions?.(this.list().map(session => session.id)); }
 
   async refreshHistory() {
-    if (!this.deps.missingChats || this.clearing) return;
     await this.load();
+    if (this.clearing || (!this.deps.missingChats && this.problem !== 'load')) return;
     const known = new Set(this.sessions.keys());
     await this.enqueue(async store => {
-      const pending = this.deps.missingChats?.(known);
-      if (!pending) return;
-      const missing = await pending;
-      if (!missing.length && this.problem !== 'load') return;
-      await this.completeHistory(store, known, missing);
+      const retry = this.problem === 'load';
+      if (retry) {
+        await this.completeHistory(store, known);
+        this.notify();
+      }
+      const missing = await this.deps.missingChats?.(known);
+      if (!missing?.length) return;
+      if (!retry) await this.completeHistory(store, known);
+      this.recoverMissing(known, missing);
       this.notify();
     }, 'load');
   }
 
-  private async completeHistory(store: ChatStore, ids: Set<string>, missing: MissingChat[]) {
+  private async completeHistory(store: ChatStore, ids: Set<string>) {
     const { sessions, skipped } = await this.readSessions(store);
     if (skipped) throw new Error('The saved conversation list is incomplete.');
     for (const session of sessions) {
@@ -370,6 +374,10 @@ export class ChatSessions {
       ids.add(session.id);
       if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
     }
+    if (this.problem === 'load') this.problem = this.unsaved.size ? 'save' : null;
+  }
+
+  private recoverMissing(ids: Set<string>, missing: MissingChat[]) {
     let recovered = false;
     for (const { id, at, title } of missing) {
       if (ids.has(id) || this.sessions.has(id)) continue;
@@ -381,7 +389,6 @@ export class ChatSessions {
       ids.add(id);
       recovered = true;
     }
-    if (this.problem === 'load') this.problem = this.unsaved.size ? 'save' : null;
     return recovered;
   }
 
@@ -764,8 +771,9 @@ export class ChatSessions {
     const targets = new Set(this.list().map(session => session.id));
     let recovered = false;
     const complete = await this.enqueue(async store => {
+      await this.completeHistory(store, targets);
       const missing = await this.deps.missingChats?.(targets) ?? [];
-      recovered = await this.completeHistory(store, targets, missing);
+      recovered = this.recoverMissing(targets, missing);
     }, 'load', true);
     await loading;
     if (!complete) throw new Error('The conversations could not be deleted on this device. Try again.');
