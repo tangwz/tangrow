@@ -908,3 +908,14 @@ test('a failed durable memory write never produces a done receipt or a recorded 
   assert.ok(f.runtime.changeSets().every(e => Object.values(e.record.items).every(i => i.status !== 'done')));
   assert.doesNotMatch(f.files.get(log(day))!, /Added memory/);
 });
+
+test('commented memory and log headings never authorize private lines, including unclosed comments', () => {
+  for (const [open, end] of [['<!--', '-->'], ['%%', '%%']] as const) {
+    for (const close of [end, '']) {
+      const body = ['## Private', open, '## Your rules', 'HIDDEN_RULE', '## What happened today', close,
+        'PRIVATE_TOKEN', '## Your rules', 'Visible rule', '## What happened today', 'Visible event'].join('\r\n');
+      assert.deepEqual(memoryPreview(body, new Set(), false), close ? ['Your rules', 'Visible rule'] : []);
+      assert.deepEqual(logFacts(body), close ? ['Visible event'] : []);
+    }
+  }
+});

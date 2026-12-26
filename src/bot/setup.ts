@@ -1,4 +1,5 @@
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
+import { commentAfter } from '../engine/markdown-edit';
 import { parseTaskDisplay } from '../task-display';
 import { isLater } from '../task-lists';
 import { dayKey } from '../model';
@@ -56,11 +57,23 @@ export function distinctFolders(folders: string[]): string[] {
   return [...new Set(folders)].filter(path => !folders.some(parent => path.startsWith(parent + '/')));
 }
 
+// Only visible headings may open an authorized section. Preserve the original
+// row numbers even when comments contain headings or apparent code fences.
+function* sectionRows(parsed: ReturnType<typeof markdownBlocks>) {
+  let comment: ReturnType<typeof commentAfter> = null;
+  for (const [row, line] of parsed.lines.entries()) {
+    if (!comment && line.kind === 'code') continue;
+    const hidden = !!comment || /<!--|%%/u.test(line.text);
+    if (hidden) comment = commentAfter(line.text, comment, row);
+    yield { row, line, hidden };
+  }
+}
+
 export function memoryPreview(body: string, relevant: Set<string>, allHeadings = true) {
   let include = false;
   const lines: string[] = [];
-  const rows = markdownBlocks(body).lines;
-  for (const { text, kind } of rows) {
+  for (const { line: { text, kind }, hidden } of sectionRows(markdownBlocks(body))) {
+    if (hidden) { include = false; continue; }
     if (kind === 'code' || kind === 'definition' || kind === 'rule') continue;
     if (kind === 'setext') { include = false; continue; }
     const heading = /^ {0,3}#{1,6}(?:[ \t]+(.*)|$)/.exec(text);
@@ -78,7 +91,8 @@ export function logFactLines(source: string | ReturnType<typeof markdownBlocks>,
   const parsed = typeof source === 'string' ? markdownBlocks(source) : source;
   let include = false;
   const lines: { row: number; text: string }[] = [];
-  for (const [row, { text, kind, container }] of parsed.lines.entries()) {
+  for (const { row, line: { text, kind, container }, hidden } of sectionRows(parsed)) {
+    if (hidden) { include = false; continue; }
     if (kind === 'blank' || kind === 'code' || kind === 'rule') continue;
     if (kind === 'setext') { include = false; continue; }
     if (kind === 'heading') {
