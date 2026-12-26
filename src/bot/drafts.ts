@@ -6,11 +6,17 @@ import type { LoopOutcome } from './loop';
 export interface Draft {
   id: string;
   at: number;
+  returnedAt?: number;
+  kept?: boolean;
   goal: string;
   patch: AssignmentPatch;
   starting?: boolean;
   undoing?: boolean;
   resultId?: string;
+  pendingFact?: import('../engine/journal').JournalEvent;
+  collectionId?: string;
+  collected?: import('../engine/assignment').Collect;
+  unfiling?: boolean;
   collecting?: import('../engine/assignment').Collect;
   state: 'decision' | 'working' | 'returned' | 'filed';
   outcome?: LoopOutcome;

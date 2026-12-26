@@ -1,0 +1,56 @@
+import { revisionOfParts } from './revision';
+import type { AssignmentAction } from './assignment';
+import { WriteConflict } from './apply';
+import { pruneRuns, type EngineRuns } from './runs';
+
+// Only the credential travels with engine data. Text and task identity stay on this device.
+export interface AssignmentReceipt {
+  id: string;
+  device: string;
+  at: number;
+  digest: string;
+  reverting?: true;
+}
+
+export function receipt(value: unknown): value is AssignmentReceipt {
+  const r = value as AssignmentReceipt;
+  return !!r && typeof r.id === 'string' && /^[a-f0-9-]{36}$/u.test(r.id)
+    && typeof r.device === 'string' && Number.isSafeInteger(r.at)
+    && typeof r.digest === 'string' && /^r:[a-f0-9]{64}$/u.test(r.digest)
+    && (r.reverting === undefined || r.reverting === true);
+}
+
+export function history(runs: EngineRuns, device: string, now: () => number, save: () => Promise<void>) {
+  const find = (id: string) => pruneRuns(runs, now()).assignmentReceipts?.find(r => r.device === device && r.id === id);
+  async function store(next: AssignmentReceipt) {
+    const previous = runs.assignmentReceipts;
+    runs.assignmentReceipts = [...(previous ?? []).filter(r => r.device !== device || r.id !== next.id), next];
+    try {
+      runs.assignmentReceipts = pruneRuns(runs, now()).assignmentReceipts;
+      if (!find(next.id)) throw new WriteConflict();
+      await save();
+    } catch (error) { runs.assignmentReceipts = previous; throw error; }
+  }
+  return {
+    find,
+    async authorize(action: AssignmentAction, absent = false) {
+      const id = action.receipt;
+      if (!id) throw new WriteConflict();
+      const { line: _line, ...patch } = action.patch;
+      const text = JSON.stringify([patch, 'output' in action ? action.output : null]);
+      const digest = revisionOfParts(null, text, text);
+      const saved = find(id);
+      if (saved && saved.digest !== digest) throw new WriteConflict();
+      if (action.kind === 'start' || action.kind === 'collect') {
+        if (saved?.reverting || (!absent && action.kind === 'collect' && !saved)) throw new WriteConflict();
+        const next = { device, id, at: now(), digest };
+        if (!receipt(next)) throw new WriteConflict();
+        if (!saved) await store(next);
+      } else {
+        if (!saved) throw new WriteConflict();
+        if (!saved.reverting) await store({ ...saved, reverting: true });
+      }
+      return !!saved?.reverting;
+    }
+  };
+}

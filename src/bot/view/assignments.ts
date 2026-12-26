@@ -21,7 +21,12 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     }
     if (result.missing) note(parent, result.missing);
     disclosure(parent, t('Steps'), result.steps.map(s => s.step + ' · ' + s.calls.join(', ')), t('No results yet.'));
-    for (const path of new Set(result.read.map(r => r.path))) button(parent, path, () => host.revealSource(path));
+    const sources = new Map(result.read.map(part => [part.path, part.how]));
+    if (sources.size) parent.createEl('h4', { text: t('Related sources · {count}', { count: sources.size }) });
+    for (const [path, how] of sources) {
+      button(parent, path, () => host.revealSource(path));
+      note(parent, t(how === 'full' ? 'Read the whole note for this round.' : 'Used an excerpt for this round.'));
+    }
     disclosure(parent, t('Task lines and titles'), result.listed.map(r => r.path), t('No results yet.'));
   };
   function input(value: string) {
@@ -53,7 +58,9 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       if (bot.grants?.log) note(parent, t('Approved log facts'));
       const extra = new Set<string>();
       const counts = (f: { path: string; count: number }) => f.path + ' · ' + f.count;
-      for (const folder of folders) {
+      const suggested = (path: string) => plan.suggestions.includes(path);
+      for (const folder of [...folders].sort((a, b) => Number(suggested(b.path)) - Number(suggested(a.path)))) {
+        if (suggested(folder.path)) note(parent, t('Suggested by the project or task links.'));
         if (allowed.includes(folder)) note(parent, t('Always allowed · {folders}', { folders: counts(folder) }));
         else check(parent, counts(folder), false, on => {
           if (on) extra.add(folder.path);
@@ -136,7 +143,19 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     parent.createEl('pre', { text: item.patch.after });
     if (item.outcome) show(item.outcome);
     disclosure(parent, t('Decisions and updates'), item.changes, t('No results yet.'));
-    if (item.filed) { button(parent, item.filed, () => host.revealSource(item.filed!)); return; }
+    if (item.filed) {
+      button(parent, item.filed, () => host.revealSource(item.filed!));
+      if (item.collected && service.canUndo(item)) button(parent, t('Review undo'), () => {
+        reset();
+        note(parent, t('Restore the task and move the unchanged result to trash. The draft stays here.'));
+        note(parent, item.filed!);
+        parent.createEl('pre', { text: collected(item.patch, item.collected!) });
+        parent.createEl('pre', { text: item.patch.after });
+        button(parent, t('Cancel'), () => detail(item));
+        button(parent, t('Undo collection'), () => write(() => service.unfile(item)));
+      });
+      return;
+    }
     if (service.busy) {
       button(parent, t('Stop'), () => { service.cancel(); list(); });
       return;
@@ -148,16 +167,26 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       });
       if (item.starting) return;
     }
+    if (service.needsReview(item)) {
+      note(parent, t('This draft is 30 days old. Keep it here?'));
+      button(parent, t('Keep it'), () => write(() => service.reviewDraft(item, 'keep')));
+      button(parent, t('Clear local draft'), () => {
+        reset();
+        note(parent, t('Remove this local draft? Your task and notes stay unchanged.'));
+        button(parent, t('Cancel'), () => detail(item));
+        button(parent, t('Clear local draft'), () => write(() => service.reviewDraft(item, 'clear')));
+      });
+    }
     if (item.state === 'returned') button(parent, t('Review before saving'), () => {
       try {
-        const { output, approve } = service.collection(item);
+        const { output, approve, patch } = service.collection(item);
         reset();
         button(parent, t('Cancel'), () => detail(item));
         note(parent, output.path);
         parent.createEl('pre', { text: output.body });
         for (const source of output.sources) note(parent, source);
-        note(parent, item.patch.path);
-        parent.createEl('pre', { text: item.patch.after });
+        note(parent, patch.path + ' · ' + (patch.line + 1));
+        parent.createEl('pre', { text: patch.after });
         const diff = parent.createEl('pre');
         const render = () => { diff.textContent = collected(item.patch, output); };
         check(parent, t('Add result link'), true, on => { output.link = on; render(); });
@@ -175,7 +204,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     });
     const field = input('');
     button(parent, t('Continue with fresh access'), () => card(item.goal + ' ' + field.value, undefined, item));
-    if (item.patch.original !== item.patch.after) button(parent, t('Undo'), async () => {
+    if (item.patch.original !== item.patch.after && service.canUndo(item)) button(parent, t('Undo'), async () => {
       await write(() => service.undo(item));
     });
   }

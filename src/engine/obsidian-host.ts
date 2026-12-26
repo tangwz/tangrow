@@ -52,7 +52,19 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
   journal?: EngineHost['journal'];
   allowMemory?: EngineHost['allowMemory'];
   allowTaskEdit?: EngineHost['allowTaskEdit'];
-  constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {}
+  declare saveTask?: EngineHost['saveTask'];
+  constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {
+    ownerBot: this.saveTask = async (path, expected, valid) => {
+      const file = this.file(path);
+      if (!file || file.path !== path || !valid()) return false;
+      const matches = () => valid() && file.path === path && this.file(path) === file && this.views(file).every(view =>
+        !(view.editor as Editor & { cm?: { composing?: boolean } }).cm?.composing && view.getViewData() === expected);
+      const state = await this.unsaved(file);
+      if (!matches()) return false;
+      if (state.view) await state.view.save();
+      return await this.app.vault.read(file) === expected && matches();
+    };
+  }
 
   private file(path: string): TFile | null {
     const file = this.app.vault.getAbstractFileByPath(normalizePath(path));
@@ -163,12 +175,14 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     return written;
   }
 
-  async trash(path: string, expected: string): Promise<boolean> {
+  async trash(path: string, expected: string, valid?: () => boolean): Promise<boolean> {
     const file = this.file(path);
     if (!file) return false;
     // Same view of the content as read(): unsaved editor text counts, so a note being typed into is kept.
     const state = await this.unsaved(file);
     if ((state.view ? state.content : state.disk) !== expected) return false;
+    ownerBot: if (valid && (!valid() || file.path !== path || state.disk !== expected
+      || this.views(file).some(view => view.getViewData() !== expected))) return false;
     await this.app.vault.trash(file, false);
     return true;
   }
