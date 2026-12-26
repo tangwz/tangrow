@@ -56,6 +56,10 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
   if (!Array.isArray(value.changes) || !isRecord(value.items) || !isRecord(value.chain) || !Array.isArray(value.broken)) return null;
   const changes = value.changes.map(readChange);
   if (changes.some((change) => change === null)) return null;
+  ownerBot: {
+    const project = changes.some(c => c?.kind === 'set-property' && c.projectConsent);
+    if (project !== (value.taskId === 'complete-project') || (project && changes.length !== 1)) return null;
+  }
   if (changes.some(change => change?.kind === 'edit-task') &&
     (value.taskId !== 'edit-task' || changes.some(change => change?.kind !== 'edit-task')
       || new Set(changes.map(change => change!.id)).size !== changes.length)) return null;

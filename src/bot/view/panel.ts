@@ -64,6 +64,7 @@ export class BotPanel {
     this.root.addClass('tangrow-bot-view');
     this.unwatchStatusBar = watchStatusBar(this.root, this.host.observeStatusBar);
     this.root.addEventListener('keydown', this.onKey);
+    this.bot.followUps.addEventListener('change', this.updateFollow);
     this.bot.briefs.addEventListener('change', this.updateBrief);
     this.bot.piles?.addEventListener('change', this.updateBrief);
     this.removal.addEventListener('change', this.refreshIntro);
@@ -93,6 +94,7 @@ export class BotPanel {
     this.unsubscribe?.();
     this.unwatchStatusBar?.();
     this.root.removeEventListener('keydown', this.onKey);
+    this.bot.followUps.removeEventListener('change', this.updateFollow);
     this.bot.briefs.removeEventListener('change', this.updateBrief);
     this.bot.piles?.removeEventListener('change', this.updateBrief);
     this.removal.removeEventListener('change', this.refreshIntro);
@@ -103,6 +105,11 @@ export class BotPanel {
   }
 
   openResults() { if (this.bot.established) this.show('results'); }
+
+  private readonly updateFollow = () => {
+    if (this.page === 'main') this.question?.refreshFollow();
+    if (this.page === 'results') this.results?.render();
+  };
 
   private readonly updateBrief = () => {
     if (!this.mounted || !this.bot.established) return;
@@ -269,7 +276,7 @@ export class BotPanel {
         this.connected = this.bot.authorized();
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
-          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true));
+          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), this.bot.followUps);
         break;
       case 'results': {
         const slot = body.createDiv();
@@ -300,10 +307,14 @@ export class BotPanel {
     this.settingsKey = JSON.stringify(state);
     const t = this.t;
     const change = (patch: Parameters<typeof briefs.configure>[0]) => {
-      try { briefs.configure(patch); this.bot.piles?.invalidate(); }
+      try { briefs.configure(patch); }
       catch { this.show('settings'); this.error(this.root); }
     };
     check(body, t('Proactive help'), state.active, active => change({ active }));
+    if (this.bot.followUps.choice) {
+      check(body, t('Proactive questions · up to 5 a day'), state.questions !== false,
+        questions => change({ questions })).disabled = !state.active;
+    }
     const card = body.createDiv({ cls: 'tangrow-bot-card' });
     check(card, t('Daily brief'), state.brief, brief => change({ brief })).disabled = !state.active;
     const label = card.createEl('label', { cls: 'tangrow-bot-field' });
@@ -316,9 +327,8 @@ export class BotPanel {
       else time.value = state.time;
     });
     if (!state.active) note(card, t('Paused'));
-    else if (!briefs.consentChoice) note(card, t(this.bot.piles?.choice
-      ? 'Only organizing runs automatically. Briefs run when you ask.' : 'Briefs run only when you ask. Automatic work is off.'));
-    else if (!state.brief) note(card, t('Manual briefs are still available.'));
+    else if (!briefs.consentChoice || !state.brief) note(card, t(this.bot.piles?.choice
+      ? 'Organizing stays on when daily briefs are off.' : 'Manual briefs are still available.'));
   }
 
   private preview(body: HTMLElement) {
@@ -374,9 +384,10 @@ export class BotPanel {
         refresh: () => this.show('consent'),
         automatic: this.bot.briefs.consentChoice,
         pile: this.bot.piles?.choice,
-        submit: async (choice, automatic, pile) => {
+        follow: this.bot.followUps.choice,
+        submit: async (choice, automatic, follow, pile) => {
           try {
-            const saved = await this.bot.confirm(review, choice, automatic, pile);
+            const saved = await this.bot.confirm(review, choice, automatic, follow, { pile });
             if (revision !== this.revision) return;
             if (saved) this.show('main');
             else {

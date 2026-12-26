@@ -20,6 +20,16 @@ function authorized(host: BotHost) {
   return { grants, connection };
 }
 
+export function safeTaskLinks(links: VaultLinks, notes: Map<string, number>, path: string, label: string) {
+  // Never read a note body just to resolve an ambiguous shortcut.
+  let cursor = 0;
+  for (const ref of links.references(path, label)) {
+    if (!ref.target || !notes.has(ref.target) || /[\[\]]/.test(label.slice(cursor, ref.start))) return false;
+    cursor = Math.max(cursor, ref.end);
+  }
+  return !/[\[\]]/.test(label.slice(cursor));
+}
+
 // Preserve original rows verbatim. Omit rows with unresolved or excluded
 // links instead of sending their targets or rewriting the task text.
 function briefSignals(host: BotHost) {
@@ -32,15 +42,7 @@ function briefSignals(host: BotHost) {
     if (!source || index.original(source) !== task.raw || /[\r\n]/.test(task.raw)) return false;
     const label = openTaskLabel(task.raw);
     if (!label) return false;
-    // Reference definitions can live elsewhere in an unauthorized note.
-    // Only send self-contained, resolved local links. Never read the body
-    // to resolve an ambiguous shortcut or a multi-line destination.
-    let cursor = 0;
-    for (const ref of links.references(source.path, label)) {
-      if (!ref.target || !notes.has(ref.target) || /[\[\]]/.test(label.slice(cursor, ref.start))) return false;
-      cursor = Math.max(cursor, ref.end);
-    }
-    return !/[\[\]]/.test(label.slice(cursor));
+    return safeTaskLinks(links, notes, source.path, label);
   });
   return signals;
 }
@@ -135,6 +137,7 @@ export function briefPage(brief: Brief, host: BotHost, expanded = false) {
   const shown = expanded ? tasks.length : 5;
   const hidden = tasks.slice(shown);
   return {
+    keys: tasks.map(task => task.key),
     day: brief.day, consent: brief.consent,
     visible: tasks.slice(0, shown), hidden: hidden.length, hiddenOverdue: hidden.filter(t => t.overdue).length,
     overdue: tasks.filter(t => t.overdue).length, urgent: tasks.filter(t => t.group === 'urgent').length,

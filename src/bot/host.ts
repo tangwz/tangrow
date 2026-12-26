@@ -38,6 +38,7 @@ export type TaskEditRequest = import('../task-edit').TaskLineRef & {
 
 export interface TaskCards {
   /** Returns a stored proposal id. No approval or write is implied. */
+  completeProject?(target: string, consent: string): Promise<void>;
   submitBatch(requests: readonly TaskEditRequest[], consent: string): Promise<string>;
   discardPending(): Promise<void>;
   revision(): number;
@@ -47,6 +48,7 @@ export interface TaskCards {
     edits: Array<{ change: import('../engine/types').EditTaskChange; paused: boolean; skipped: boolean }>;
     undoable: boolean;
     reviewing?: boolean;
+    project?: { target: string; changeId: string; paused: boolean; skipped: boolean };
   }>;
   submit(request: import('../task-edit').TaskLineRef & { path: string; edit: import('../task-edit').TaskEdit }): Promise<void>;
   review(id: string): Promise<void>;
@@ -79,6 +81,9 @@ export interface ViewHost {
 }
 
 export interface PilePort {
+  /** Pending approval identities only. Step 9 supplies other deduplicated work. */
+  waiting?(): import('./pile-queue').Waiting[];
+  busy?(): boolean;
   exclusions(): ContextExclusions;
   prepare: typeof import('../engine/background-organize').prepareBackgroundProposal;
   apply(input: import('../engine/pile-approval').PileApproval): Promise<NonNullable<import('./pile').DecisionResult>>;
@@ -98,6 +103,9 @@ export interface PilePort {
 export interface BotHost {
   pile?: PilePort;
   ui?: ViewHost;
+  taskItems?(): readonly import('../task-lists').TaskItem[];
+  /** Step 6 will provide the interactive preview. No automatic delegation. */
+  splitPreview?(row: { path: string; line: number; original: string }): Promise<void>;
   automatic?: {
     now(): Date;
     desktop(): boolean;

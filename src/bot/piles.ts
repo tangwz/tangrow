@@ -5,6 +5,8 @@ import { Pile, type Decision, type DecisionResult, type Prepared, type Receipt }
 import { candidates, prepare } from './pile-preparation';
 import { schedule, Scheduler } from './scheduler';
 import { load, type Authorization } from './store';
+import { consume, discover, pressure, renameQueued, queueKey, type Queue } from './pile-queue';
+import { budget } from './budget';
 import { withStore } from './threads';
 
 type Log = Omit<Decision, 'edits'> & { skip?: true; checkpoint?: string; result?: DecisionResult; undo?: 'undone' | 'kept' };
@@ -30,9 +32,28 @@ export class Piles extends EventTarget {
   private scheduler?: Scheduler;
   private unwatch?: () => void;
   private running = false;
+  private renames = 0;
+  async renamed(from: string, to: string) {
+    const port = this.host.pile;
+    if (!port || !this.started || from === to) return;
+    const auth = load(this.host);
+    if (!auth || auth === 'removing' || !auth.automaticPile || !auth.briefConsent) return;
+    const consent = auth.briefConsent;
+    this.renames++;
+    await port.preparing(async () => {
+      if (this.installed()) await renameQueued(this.host, consent, from, to);
+    });
+  }
   private started = false;
   screens: Screen[] = [];
   rewrite: Reminder;
+  backlog: ReturnType<typeof pressure>;
+  private override?: { day: string; scope: string };
+  async continueToday() {
+    if (!this.backlog || !this.host.pile) return;
+    this.override = { day: this.host.today(), scope: this.scope(this.host.pile) };
+    await this.tick();
+  }
 
   constructor(private host: BotHost, private authorization: () => Authorization | null) { super(); }
   get choice() { return this.host.pile ? this.authorization()?.automaticPile === true : undefined; }
@@ -42,6 +63,7 @@ export class Piles extends EventTarget {
     this.unwatch?.();
     this.scheduler?.stop();
     this.scheduler = undefined;
+    this.override = undefined;
     this.present([]);
     const clock = this.host.automatic;
     if (!this.started || !clock || !this.host.pile) return;
@@ -56,7 +78,7 @@ export class Piles extends EventTarget {
     const auth = this.authorization();
     const state = schedule(this.host);
     if (this.scheduler && auth?.automaticPile === true && auth.briefConsent && auth.folders.length && state.active) {
-      return JSON.stringify([auth.briefConsent, state.epoch, port.exclusions(), port.settings()]);
+      return JSON.stringify([auth.briefConsent, null, port.exclusions(), port.settings()]);
     }
     return '';
   }
@@ -76,13 +98,14 @@ export class Piles extends EventTarget {
     return request.result ?? [];
   }
 
-  private async save(all: Batch[], batch?: Batch, port?: PilePort, versions: string[] = []) {
+  private async save(all: Batch[], batch?: Batch, port?: PilePort, versions: string[] = [], queue?: Queue) {
     const allowed = () => batch && port ? this.valid(batch, port) : this.installed();
     if (!allowed()) throw new Error('Access changed.');
     await withStore(this.host, 'readwrite', store => {
       if (!allowed()) store.transaction.abort();
       else {
         store.put(all, key);
+        if (queue) store.put(queue, queueKey);
         for (const version of versions) store.put(true, ['organizing-version', version]);
       }
     }, 'strict');
@@ -96,6 +119,7 @@ export class Piles extends EventTarget {
   }
 
   private async decide(port: PilePort, batch: Batch, decision: Decision) {
+    const epoch = schedule(this.host).epoch;
     const { proposalId, item, selected, edits } = decision;
     if (!this.valid(batch, port)) throw new Error('Access changed.');
     const all = await this.read();
@@ -120,7 +144,7 @@ export class Piles extends EventTarget {
     await this.save(all, current, port);
     if (!entry.checkpoint) { batch.log = current.log; return null; }
     entry.result = await port.apply({ prepared, selected, edits, checkpoint: entry.checkpoint,
-      valid: () => this.valid(current, port) && this.permitted(prepared, port) });
+      valid: () => schedule(this.host).epoch === epoch && this.valid(current, port) && this.permitted(prepared, port) });
     await this.save(all, current, port);
     batch.log = current.log;
     return entry.result;
@@ -182,7 +206,15 @@ export class Piles extends EventTarget {
     });
   }
 
-  private present(batches: Batch[], rewrite?: Reminder) {
+  private pressureOf(batches: Batch[], port: PilePort) {
+    const pending = batches.filter(b => !b.archived && (b.complete || b.day !== this.host.today()) && this.valid(b, port)).map(b => {
+      const pile = this.restore(b, port);
+      return { id: b.id, created: b.created, count: Math.max(0, pile.total - pile.position + 1) };
+    });
+    return pressure([...pending, ...port.waiting?.() ?? []], this.host.automatic!.now().getTime());
+  }
+
+  private present(batches: Batch[], rewrite?: Reminder, backlog?: ReturnType<typeof pressure>) {
     const port = this.host.pile;
     const screens: Screen[] = [];
     for (const b of batches) {
@@ -197,7 +229,9 @@ export class Piles extends EventTarget {
       }
     }
     if (screens.length === this.screens.length && screens.every((s, i) => s === this.screens[i])
-      && JSON.stringify(rewrite) === JSON.stringify(this.rewrite)) return;
+      && JSON.stringify(rewrite) === JSON.stringify(this.rewrite)
+      && JSON.stringify(backlog) === JSON.stringify(this.backlog)) return;
+    this.backlog = backlog;
     this.screens = screens;
     this.rewrite = rewrite;
     this.dispatchEvent(new Event('change'));
@@ -208,6 +242,7 @@ export class Piles extends EventTarget {
     const scheduler = this.scheduler;
     if (!port || !clock || !scheduler || this.running) return;
     this.running = true;
+    const renames = this.renames;
     try {
       // Serialize producers independently. A slow model must never hold the
       // review lock. Each short merge re-reads decisions made during the call.
@@ -217,26 +252,32 @@ export class Piles extends EventTarget {
         const auth = this.authorization();
         const day = this.host.today();
         const stored = await port.exclusive(() => this.read());
-        if (scheduler !== this.scheduler || !this.installed()) return;
+        if (scheduler !== this.scheduler || !this.installed() || renames !== this.renames) return;
         if (!scope || !auth) return this.present(this.retained(stored, port));
         if (!clock.desktop() || !this.host.index().ready) return;
         const batch: Batch = stored.find(b => b.scope === scope && b.day === day) ?? {
           day, scope, created: clock.now().getTime(), id: crypto.randomUUID(),
           attempted: stored.find(b => b.day === day)?.attempted ?? [], prepared: [], log: [], complete: false
         };
-        const valid = () => scheduler === this.scheduler && this.valid(batch, port);
+        const state = schedule(this.host);
+        const valid = () => scheduler === this.scheduler && this.valid(batch, port) && this.host.today() === day
+          && schedule(this.host).epoch === state.epoch;
+        const { queue, original } = await discover(this.host, auth, scope, this.host.index(), port.settings().inboxFolder);
+        if (this.override?.scope === scope && this.override.day === day) queue.continued = day;
+        this.override = undefined;
         if (!valid()) return;
         const merge = (versions?: string[]) => port.exclusive(async () => {
           const latest = await this.read();
           if (!valid()) throw new Error('Access changed.');
           const rest = this.retained(latest.filter(b => b.id !== batch.id), port);
-          await this.save([batch, ...rest], batch, port, versions);
+          await this.save([batch, ...rest], batch, port, versions, queue);
         });
-        const state = schedule(this.host);
         const now = clock.now();
         const due = (state.weekends || ![0, 6].includes(now.getDay())) && now.toTimeString().slice(0, 5) >= state.time;
-        const { jobs, rewrite } = candidates(this.host, port, auth);
-        if (!batch.complete && due && !clock.quiet()) {
+        const backlog = queue.continued !== day && this.pressureOf(stored, port);
+        const { jobs, rewrite } = candidates(this.host, port, auth, queue);
+        const idle = () => !clock.quiet() && !port.busy?.();
+        if (!batch.complete && !backlog && due && idle()) {
           const reserved = new Set<string>();
           function reserveTargets(item: Prepared) {
             for (const change of item.proposal.changes) {
@@ -247,25 +288,58 @@ export class Piles extends EventTarget {
             if (this.valid(earlier, port)) earlier.prepared.forEach(reserveTargets);
           }
           // Version checks may skip many inputs without spending a request.
-          const cardLimit = jobs.some(job => job.task === 'para-file') ? 11 : 12;
+          let deferred = false;
+          const filing = jobs.some(job => job.task === 'para-file') && !batch.attempted.includes('filing');
           for (const job of jobs) {
             const name = job.task === 'para-file' ? 'filing' : job.source;
             if (batch.attempted.includes(name)) continue;
-            if (job.task === 'distill-cards' && batch.attempted.length >= cardLimit) continue;
-            if (!valid() || this.host.today() !== day || clock.quiet() || batch.attempted.length >= 12) break;
+            if (!valid() || !idle()) { deferred = true; break; }
+            const usage = await budget(this.host, day);
+            const left = Math.min(12 - usage.knowledge, schedule(this.host).limit - usage.used);
+            if (left <= 0) break;
+            if (filing && job.task === 'distill-cards' && left === 1) continue;
+            if (!valid() || !idle()) { deferred = true; break; }
             const outcome = await scheduler.tick('knowledge', permit => prepare(this.host, port, auth, job, permit,
-              reserved, valid, async () => {
+              reserved, valid, queue, async (versions, sources, dispatch) => {
+                const previous = structuredClone(queue.items);
                 batch.attempted.push(name);
-                await merge();
+                consume(queue, job.task, sources);
+                try {
+                  await merge(versions);
+                  await dispatch();
+                } catch (error) {
+                  // The provider has not started. Roll back this reservation only;
+                  // later network failures remain charged and are never replayed.
+                  deferred = true;
+                  batch.attempted.pop();
+                  queue.items = previous;
+                  await port.exclusive(async () => {
+                    const saved = load(this.host);
+                    if (!saved || saved === 'removing' || saved.briefConsent !== auth.briefConsent) return;
+                    const latest = await this.read();
+                    const staged = latest.find(b => b.id === batch.id);
+                    if (!staged?.attempted.includes(name)) return;
+                    staged.attempted = batch.attempted;
+                    await withStore(this.host, 'readwrite', store => {
+                      const live = load(this.host);
+                      if (!live || live === 'removing' || live.briefConsent !== auth.briefConsent) return;
+                      store.put(latest, key);
+                      store.put(queue, queueKey);
+                      for (const version of versions) store.delete(['organizing-version', version]);
+                    }, 'strict');
+                  });
+                  throw error;
+                }
               })).catch(() => undefined);
+            if (deferred) break;
             if (outcome && valid()) {
-              reserveTargets(outcome.prepared);
-              batch.prepared.push(outcome.prepared);
-              await merge(outcome.versions);
+              reserveTargets(outcome);
+              batch.prepared.push(outcome);
+              await merge();
             }
           }
           // Freeze item order as soon as review is offered.
-          batch.complete = !!batch.attempted.length;
+          batch.complete = !deferred && !!batch.attempted.length;
           if (batch.complete) await merge();
         }
         await port.exclusive(async () => {
@@ -273,11 +347,18 @@ export class Piles extends EventTarget {
           const latest = await this.read();
           if (!valid()) return;
           const all = this.retained(latest, port);
-          if (latest.some(b => b.scope && !this.valid(b, port)) || all.length !== latest.length) await this.save(all, batch, port);
-          this.present(all.filter(b => b.complete || b.day !== day), due ? rewrite : undefined);
+          if (JSON.stringify(queue) !== original || latest.length !== all.length || latest.some(b => b.scope && !this.valid(b, port))) {
+            await this.save(all, batch, port, [], queue);
+          }
+          if (!valid() || clock.quiet()) return;
+          const waiting = queue.continued === day ? undefined : this.pressureOf(all, port);
+          this.present(all.filter(b => b.complete || b.day !== day), due ? rewrite : undefined, waiting);
         });
       });
     } catch { this.present([]); }
-    finally { this.running = false; }
+    finally {
+      this.running = false;
+      if (this.scheduler && scheduler !== this.scheduler) void this.tick();
+    }
   }
 }
