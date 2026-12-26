@@ -1,0 +1,90 @@
+aged 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+after engine pruning [ 0, 0 ]
+exact correction and single inverse; no old undo
+PASS aged
+
+blocked 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+source guard { saves: 1, dirty: true, before: true, flushing: false, saved: false }
+restart verified source, memory and receipt
+PASS blocked
+
+copyCorrect 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+copy { sameText: true, sameStat: true, generations: true }
+after engine pruning [ 0, 0 ]
+AssertionError [ERR_ASSERTION]: handwritten copy changed after restart
+
+copyInverse 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+copy { sameText: true, sameStat: true, generations: true }
+after engine pruning [ 0, 0 ]
+AssertionError [ERR_ASSERTION]: handwritten copy changed after restart
+
+copyRetire 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+copy { sameText: true, sameStat: true, generations: true }
+after engine pruning [ 0, 0 ]
+AssertionError [ERR_ASSERTION]: handwritten copy changed after restart
+
+copyUndo 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+copy { sameText: true, sameStat: true, generations: true }
+undo returned true
+AssertionError [ERR_ASSERTION]: handwritten copy changed before restart
+
+device 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+after engine pruning [ 0, 0 ]
+replacement refused; original unchanged
+PASS device
+
+manual 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+after engine pruning [ 0, 0 ]
+replacement refused; original unchanged
+PASS manual
+
+quota 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+after engine pruning [ 0, 200 ]
+exact correction and single inverse; no old undo
+PASS quota
+
+revoke 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+source guard {
+  saves: 0,
+  dirty: true,
+  before: true,
+  revoked: true,
+  flushing: false,
+  saved: false
+}
+restart verified source, memory and receipt
+PASS revoke
+
+saved 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+source guard {
+  saves: 1,
+  dirty: true,
+  before: true,
+  flushing: false,
+  saved: true,
+  sourceOnDisk: true
+}
+restart verified source, memory and receipt
+PASS saved
+
+targetBlocked 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+target {
+  saves: 0,
+  dirty: true,
+  returned: true,
+  onDisk: false,
+  userRetained: true,
+  equal: false
+} receipts 1
+AssertionError [ERR_ASSERTION]: undoable receipt published for unsaved memory
+
+targetSaved 0b6e81286d90411628a07c72a848360b33bd26ae9996e91510b062972472f221
+target {
+  saves: 0,
+  dirty: true,
+  returned: true,
+  onDisk: false,
+  userRetained: true,
+  equal: false
+} receipts 1
+AssertionError [ERR_ASSERTION]: receipt before durable target

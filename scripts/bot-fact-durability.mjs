@@ -21,7 +21,8 @@ await writeFile(join(profile, 'obsidian.json'), JSON.stringify({
 const mode = process.argv[2];
 const dirty = ['saved', 'blocked', 'revoke'].includes(mode);
 const target = ['targetSaved', 'targetBlocked'].includes(mode);
-assert(target || dirty || ['aged', 'quota', 'manual', 'device'].includes(mode));
+const race = ['copyUndo','copyCorrect','copyRetire','copyInverse'].includes(mode);
+assert(race || target || dirty || ['aged', 'quota', 'manual', 'device'].includes(mode));
 const journal = '99-Tangrow/Bot 日志/2026-12-26.md';
 const memo = '99-Tangrow/Bot 记忆.md';
 const disk = path => readFile(join(vault, path), 'utf8');
@@ -33,6 +34,7 @@ const files = {
   'Work/Launch.md': '- [ ] 测试拆小 📅 2026-12-26\n- [ ] 测试接力 #later\n',
   'Work/Tasks.md': '# Tasks\n'
 };
+if (mode==='copyRetire') files[memo]=files[memo].replace('KEEP_HANDWRITTEN','KEEP_HANDWRITTEN'+'a'.repeat(939));
 const saved = new Date('2026-12-25T09:00:00Z');
 for (const [path, text] of Object.entries(files)) {
   await writeFile(join(vault, path), text);
@@ -100,9 +102,9 @@ async function run(restart) {
       const n=Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')).split('\n')[0]);
       return n && await fetch('http://127.0.0.1:' + n + '/json/version').then(res => res.ok && n).catch(() => false);
     });
-    const target = await until(async () => (await (await fetch('http://127.0.0.1:' + port + '/json/list')).json())
+    const tab = await until(async () => (await (await fetch('http://127.0.0.1:' + port + '/json/list')).json())
       .find(tab => tab.url === 'app://obsidian.md/index.html' && !tab.title.startsWith('Settings')));
-    const url = new URL(target.webSocketDebuggerUrl);
+    const url = new URL(tab.webSocketDebuggerUrl);
     assert.equal(url.host, '127.0.0.1:' + port);
     ws = new WebSocket(url);
     await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
@@ -154,8 +156,65 @@ async function run(restart) {
     };
     const receipts = () => evaluate('return (await p.bot.memory.page()).receipts');
     assert(await evaluate('return p.bot.established'));
+    async function injectCopy(inverse) {
+      await evaluate(`
+        const host=p.engineHost;
+        const path=h.memory.path();
+        const copy=async()=>{
+          const file=app.vault.getAbstractFileByPath(path);
+          const leaf=app.workspace.getLeaf('split');
+          await leaf.openFile(file);
+          const view=leaf.view;
+          const text=view.getViewData();
+          if (!text.includes('我习惯上午写作')) throw Error('missing restored source');
+          const version=()=>JSON.parse(h.memory.fileVersion(path));
+          const before=version();
+          view.requestSave=()=>{};
+          view.editor.setValue(text.replace('我习惯上午写作','人工替换'));
+          await new Promise(r=>setTimeout(r,90));
+          const middle=version();
+          view.editor.setValue(text);
+          await new Promise(r=>setTimeout(r,90));
+          const after=version();
+          window.copied={
+            sameText:view.getViewData()===text && await app.vault.adapter.read(path)===text,
+            sameStat:JSON.stringify(before.slice(0,3))===JSON.stringify(after.slice(0,3)),
+            generations:before[3]!==middle[3] && middle[3]!==after[3]
+          };
+          leaf.detach();
+        };
+        if (${inverse}) {
+          const replace=host.replace.bind(host);
+          host.replace=async(...args)=>{
+            const ok=await replace(...args);
+            if(ok && args[0]===path && !window.copied)await copy();
+            return ok;
+          };
+        } else {
+          const save=host.saveRecord.bind(host);
+          host.saveRecord=async record=>{
+            await save(record);
+            if(!window.copied && record.changes.some(c=>c.target===path && record.items[c.id]?.status==='done'))await copy();
+          };
+        }
+      `);
+    }
+    async function verifyCopy(){
+      const copy=await evaluate('return window.copied');
+      console.log('copy',copy);
+      assert.deepEqual(copy,{sameText:true,sameStat:true,generations:true});
+    }
     if (restart) {
       assert.equal(await disk(memo), original);
+      if (race) {
+        if (mode!=='copyUndo') {
+          assert.deepEqual(await receipts(), []);
+          await send(mode==='copyRetire'?'我习惯下午开会':'我习惯晚上写作');
+          assert.match(await disk(journal),/明确了一项工作习惯/);
+        }
+        assert.equal(await disk(memo),original,'handwritten copy changed after restart');
+        return;
+      }
       if (target) {
         assert.equal((await receipts()).length, mode === 'targetSaved' ? 1 : 0);
         if (mode === 'targetSaved') {
@@ -308,11 +367,25 @@ async function run(restart) {
         assert.equal(await disk(journal),files[journal]);
       }
     } else {
+      if (race && mode!=='copyInverse') await injectCopy(false);
       await send('我习惯上午写作');
       original=await disk(memo);
       assert.match(original,/KEEP_HANDWRITTEN[\s\S]*我习惯上午写作/);
       [firstId]=await receipts();
-      assert.ok(firstId);
+      if (race) {
+        if(mode==='copyInverse'){
+          await send('我习惯下午写作');
+          assert.match(await disk(memo),/我习惯下午写作/);
+          await injectCopy(true);
+          await click('撤销');
+          await wait(900);
+        }
+        await verifyCopy();
+        if (mode==='copyUndo' && firstId) {
+          console.log('undo returned',await evaluate(`return (await p.bot.memory.page()).undo(${JSON.stringify(firstId)})`));
+        }
+        assert.equal(await disk(memo),original,'handwritten copy changed before restart');
+      } else assert.ok(firstId);
       firstDevice=await evaluate('return h.memory.device()');
       beforeVersion=await evaluate('return h.memory.fileVersion(h.memory.path())');
       if (mode==='manual') {
@@ -327,6 +400,8 @@ async function run(restart) {
         const now=Date.now();
         if('${mode}'==='quota') {
           runs.assignmentReceipts=Array.from({length:200},()=>({id:crypto.randomUUID(),device:h.memory.device(),at:now,digest:'r:'+'a'.repeat(64)}));
+        } else if (${race}) {
+          for(const e of runs.changeSets) e.record.appliedAt=new Date(now-8*86400000).toISOString();
         } else item.record.appliedAt=new Date(now-8*86400000).toISOString();
         await p.saveSettings();
         const saved=await p.loadData();
