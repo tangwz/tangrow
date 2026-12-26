@@ -48,10 +48,8 @@ import { REPORT_SECTION_LABELS } from './engine/run-report';
 import { changeSetSummary, editedLines, runResult } from './chat-runs';
 import { commandAction } from './ai-commands';
 import { createEchoTask, selectEchoContext } from './engine/tasks/dev-echo';
-import { createDistillCardsTask, DISTILL_CARDS_BUDGET, DISTILL_CARDS_VERSION } from './engine/tasks/distill-cards';
-import { createParaFileTask, PARA_FILE_BUDGET, PARA_FILE_VERSION } from './engine/tasks/para-file';
-import { focusHintBlock } from './engine/tasks/wiki-compile';
-import { dailyReviewContext, distillCardsContext, paraFileContext, periodicReviewContext, projectContext, taskReviewContext, TASK_REVIEW_NOTES, type DailyReviewInput, type ParaDestination, type ReviewPeriod, type ReviewTask } from './engine/context-rules';
+import { prepareDistill, prepareFiling, type PreparedRun } from './engine/organize';
+import { dailyReviewContext, periodicReviewContext, projectContext, taskReviewContext, TASK_REVIEW_NOTES, type DailyReviewInput, type ParaDestination, type ReviewPeriod, type ReviewTask } from './engine/context-rules';
 import { createPeriodicReviewTask, PERIODIC_REVIEW_BUDGETS, PERIODIC_REVIEW_VERSION } from './engine/tasks/periodic-review';
 import { createTaskReviewTask, TASK_REVIEW_BUDGET, TASK_REVIEW_VERSION } from './engine/tasks/task-review';
 import { createProjectBriefTask, PROJECT_BRIEF_VERSION, PROJECT_TASK_BUDGET } from './engine/tasks/project-brief';
@@ -64,7 +62,7 @@ import { ExternalInbox, isExternalProposalPath } from './engine/external-inbox';
 import { prepareExternalProposal } from './engine/external-proposal';
 import { AgentContractFile } from './engine/obsidian-agent-contract';
 import { ObsidianExternalProposalFiles } from './engine/obsidian-external-proposals';
-import { ContextLoader, type ContextDeps, type ContextExclusions, type ContextSelection } from './engine/context';
+import { ContextLoader, type ContextExclusions, type ContextSelection } from './engine/context';
 import { MAX_CREATED_PER_APPLY } from './engine/apply';
 import { confirmContext } from './engine/launch';
 import type { TaskSpec } from './engine/registry';
@@ -145,14 +143,6 @@ const PREPARED_REVIEW_KEY = 'tangrow-daily-review-prepared';
  * matches the executor's creation limit and a fully checked proposal can always be applied at once.
  */
 const INBOX_BATCH = MAX_CREATED_PER_APPLY;
-interface PreparedRun {
-  select(deps: Omit<ContextDeps, 'budget'>): Promise<ContextSelection>;
-  task(common: { selection: ContextSelection; locale: Locale; now: string; id(): string; exists(path: string): boolean }): TaskSpec;
-  todayJournal?: string;
-  /** The inbox notes the run would sort; those still in the confirmed selection name it "Sort the inbox · 12 items". */
-  items?: readonly string[];
-}
-
 const dateTime = moment as unknown as (input?: number | string | Date) => { format(pattern: string): string };
 
 interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; captureUriIds: CaptureUriId[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[]; tasksSince?: string; tagPreferences?: TagPreferences; taskViewState?: TaskViewState; engine: EngineRuns; flomo?: FlomoState }
@@ -1618,28 +1608,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const taskOverviewPath = this.settings.taskOverviewPath;
     const { projectFolder, areaFolder } = this.settings;
     const avoidNames = (folder: string) => filedNoteNamesToAvoid({ projectFolder, areaFolder }, folder);
-    return {
-      items: [...items],
-      select: (deps) => paraFileContext({ taskVersion: PARA_FILE_VERSION, items, plainNotes, destinations, taskOverviewPath }, { ...deps, budget: PARA_FILE_BUDGET }),
-      task: (common) => createParaFileTask({ ...common, items, destinations, taskOverviewPath, avoidNames }) as TaskSpec
-    };
+    return prepareFiling({ items, plainNotes, destinations, taskOverviewPath, avoidNames });
   }
   /** Card distilling (8.2): any Markdown note, one section of it, or a selected passage with its section. */
   private async prepareDistill(path: string | null, focus: OrganizeFocus): Promise<PreparedRun> {
     if (!path) throw new Error('Open a Markdown note first.');
     const file = this.markdownFile(path);
     if (this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind === 'capture') await this.readCaptureFields(file.path, false);
-    const cardFolder = this.settings.cardFolder;
-    const passage = focus.focus?.trim();
-    return {
-      select: (deps) => distillCardsContext({
-        taskVersion: DISTILL_CARDS_VERSION, path: file.path, cardFolder,
-        ...(focus.section ? { section: focus.section } : {}), ...(passage ? { focus: passage } : {}),
-        // A note the answer drew on that the user left out of the preview takes the answer (the hint) with it.
-        ...(focus.hint ? { hint: focusHintBlock(focus.hint, this.settings.language), hintSources: focus.hintPaths?.() ?? [] } : {})
-      }, { ...deps, budget: DISTILL_CARDS_BUDGET }),
-      task: (common) => createDistillCardsTask({ ...common, source: file.path, cardFolder }) as TaskSpec
-    };
+    return prepareDistill(() => file.path, this.settings.cardFolder, focus, () => this.settings.language);
   }
   private prepareConnectCard(path: string | null): PreparedRun {
     if (!path) throw new Error('Open a card first.');
