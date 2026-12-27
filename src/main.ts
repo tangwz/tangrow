@@ -1047,7 +1047,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         this.discoverLocalAgents();
         this.openOnboarding(true);
       } else if (this.settings.autoOpen) void this.openSidebar().catch((error) => new Notice(this.error(error)));
-      ownerBot: this.bot?.start();
+      ownerBot: {
+        // A restored Bot can open before the ordinary chat panel ever looks up local tools.
+        const connection = this.bot?.grants?.connection;
+        if (this.settings.aiEnabled && connection && isAgentId(connection)) this.discoverLocalAgents();
+        this.bot?.start();
+      }
       this.prepareTodaysReview();
       this.scheduleFlomoSync();
     });

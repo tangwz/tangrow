@@ -196,6 +196,31 @@ function withLookups(platform?: 'android' | 'ios', shared = { db: new IDBFactory
   }, device);
 }
 
+test('a returning owner can find the saved local Bot connection before opening ordinary chat', async () => {
+  const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+  await withLookups(undefined, device)(async ({ bot }) => assert.ok(bot.established));
+  for (const enabled of [false, true]) {
+    await boot(builds.ownerBuildOptions!, async (plugin, app) => {
+      const located: string[] = [];
+      Object.assign(plugin, {
+        onboardingCompleted: true,
+        agentHostFactory: () => ({ locate: async (id: string) => {
+          located.push(id);
+          return id === 'codex' ? { command: '/fixture/codex' } : null;
+        } })
+      });
+      plugin.settings.aiEnabled = enabled;
+      assert.equal(plugin.bot.grants?.connection, 'codex');
+      Object.assign(plugin.bot, { start() {} }); // No schedulers or status bar in this host.
+      app.workspace.emitLayoutReady();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(located.filter(id => id === 'codex').length, enabled ? 1 : 0);
+      const host = (plugin.bot.questions as unknown as { host: BotHost }).host;
+      assert.equal(host.connections().some(c => c.id === 'codex'), enabled);
+    }, device);
+  }
+});
+
 test('Android saves the first composing word immediately and invalidates previews on input and final replacement', async () => {
   await withLookups('android')(async ({ bot }, host) => {
     const { root, view, thread, input, send, composingEnter } = await mountComposer(bot, host);
