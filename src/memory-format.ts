@@ -83,23 +83,54 @@ export function timeSlot(value: string) {
 
 function scheduleDetail(text: string) {
   const rest = text.replace(/^(?:January|February|March|April|May|June|July|August|September|October|November|December) (?:[12]\d|3[01]|[1-9])\b/iu, '').trim();
-  return !rest || timeSlot(text)
-    || /^at (?:noon|midnight|\d{1,2}(?::\d{2})?(?: [ap]m)?)$/iu.test(rest)
+  const clock = rest.replace(/^at /iu, '');
+  return !rest || timeSlot(clock)
+    || /^(?:0?[1-9]|1[0-2])(?:[:：][0-5]\d)?\s*[ap]m$/iu.test(clock)
+    || /^at (?:noon|midnight|[01]?\d|2[0-3])$/iu.test(rest)
     || /^(?:before|after) (?:the|our) [\p{L}-]+$/iu.test(text)
     || /^(?:in|at) (?:room [\p{L}\d-]+|\p{Lu}[\p{L}-]*(?: \p{Lu}[\p{L}-]*){0,2})$/u.test(text)
     || /^在[\p{Script=Han}\d]{1,12}(?:室|馆|厅|楼|站|中心)$/u.test(text);
 }
 
-export function decisionSpans(text: string) {
-  const spans: { key: string; schedule: boolean; start: number; end: number }[] = [];
-  for (const match of text.matchAll(/(^|[,，]\s*)([^,，]+)/gu)) {
-    const clause = match[2]!;
+const pairs = new Map(['《》', '〈〉', '「」', '『』', '“”', '‘’', '""', "''", '()', '（）', '【】', '[]', '{}']
+  .map(pair => [pair[0]!, pair[1]!] as const));
+const closing = new Set(pairs.values());
+
+function clauseEnds(text: string) {
+  const stack: string[] = [];
+  const ends: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if ((c === "'" || c === '’') && /[\p{Script=Latin}\d]/u.test(text[i - 1] ?? '')
+      && /\p{Script=Latin}/u.test(text[i + 1] ?? '')) continue;
+    const close = pairs.get(c);
+    if (stack.at(-1) === c) stack.pop();
+    else if (close) stack.push(close);
+    else if (closing.has(c)) return;
+    else if (!stack.length && (c === ',' || c === '，')) ends.push(i);
+  }
+  if (!stack.length) return [...ends, text.length];
+}
+
+const independentDecision = /^(?:(?:and )?(?:(?:I|we) (?:chose|decided|agreed)|keep|use) |我(?:们)?决定|\p{Script=Han}+(?:选择|保留))\S/iu;
+
+type DecisionSpan = { key: string; schedule: boolean; start: number; end: number };
+
+export function decisionSpans(text: string): DecisionSpan[] | undefined {
+  const ends = clauseEnds(text);
+  if (!ends) return;
+  const spans: DecisionSpan[] = [];
+  let from = 0;
+  for (const end of ends) {
+    const clause = text.slice(from, end).trimStart();
+    if (!clause) return;
     const subject = /^(?:(.*?(?:例子|案例|示例|方案|版本)(?:用|选))|(.{2,}?(?:排在|约在|定在)|.+? (?:is )?scheduled for ))\s*\S/iu.exec(clause);
     const key = (subject?.[1] ?? subject?.[2])?.toLowerCase();
-    const end = match.index + match[0].length;
     const previous = spans.at(-1);
     if (key) spans.push({ key, schedule: !!subject?.[2], start: end - clause.length, end });
-    else if (previous?.schedule && previous.end === match.index && scheduleDetail(clause)) previous.end = end;
+    else if (previous?.schedule && previous.end === from - 1 && scheduleDetail(clause)) previous.end = end;
+    else if (ends.length > 1 && !independentDecision.test(clause)) return;
+    from = end + 1;
   }
   return spans;
 }
@@ -111,17 +142,19 @@ export function revisedDecision(parts: string[], change: Revision, zh: boolean) 
   const before = parts.join(separator);
   if ('after' in change && change.after === before) return;
   let offset = 0;
-  const spans = parts.flatMap((part, index) => {
-    const ranges = decisionSpans(part).map(span => ({ ...span, index, offset }));
+  const spans: (DecisionSpan & { index: number; offset: number })[] = [];
+  for (const [index, part] of parts.entries()) {
+    const ranges = decisionSpans(part);
+    if (!ranges) return;
+    for (const range of ranges) spans.push({ ...range, index, offset });
     offset += part.length + separator.length;
-    return ranges;
-  });
+  }
   for (const span of spans) {
     const { key, start, end, index, offset } = span;
     if (spans.some(other => other !== span && other.key === key)) continue;
     const next = 'next' in change ? change.next
       : change.after.slice(offset + start, offset + end + change.after.length - before.length);
-    const [replacement, other] = decisionSpans(next);
+    const [replacement, other] = decisionSpans(next) ?? [];
     if (other || replacement?.key !== key || replacement.start !== 0 || replacement.end !== next.length) continue;
     const updated = parts.map((part, i) => i === index ? part.slice(0, start) + next + part.slice(end) : part);
     const text = updated.join(separator);

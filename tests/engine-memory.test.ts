@@ -307,3 +307,21 @@ test('a decision proof only permits changing the named subject within its exact 
   assert.ok(await revise([meeting, next, tail].join(', ')));
   assert.equal(await f.host.read(memoryPath), body.replace(writing, next).replace('2026-12-26', '2026-12-27'));
 });
+
+test('a saved correction cannot mix a new decision with part of an old phrase', async () => {
+  for (const [subject, first, next, remainder] of [
+    ['the meeting is scheduled for ', 'Monday, 9 AM', 'Friday at 2 PM', ', 9 AM'],
+    ['the meeting is scheduled for ', 'Monday, near the east entrance', 'Friday', ', near the east entrance'],
+    ['第二章的例子用', '《你好，世界》', '《春天》', '，世界》']
+  ] as const) {
+    const f = memoryVault();
+    const line = '- 10:30 User decision · About you: ' + subject + next;
+    const before = '- ' + subject + first + ' (You said · 2026-12-26)';
+    const after = '- ' + subject + next + remainder + ' (You said · 2026-12-27)';
+    const original = '## Your rules\n\n## About you\n' + before + '\n';
+    f.app.vault.seedFile(memoryPath, original);
+    await f.submit({ ...log, facts: [line] });
+    await assert.rejects(f.submit({ ...learn, proof: { path: logPath, line }, rows: [{ at: 0, before, after }] }));
+    assert.equal(await f.host.read(memoryPath), original);
+  }
+});

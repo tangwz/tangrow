@@ -1987,3 +1987,97 @@ test('replaying a replacement needs an unchanged prefix, independent decisions a
     assert.equal(await client.memory(), initial + '- the meeting is scheduled for Friday (You said · 2026-12-27)\n');
   }
 });
+
+async function checkDecisionChange(t: Parameters<typeof fixture>[0], first: string, next: string, expected: string) {
+  const client = await fixture(t);
+  await client.f.memory.first();
+  const en = first.startsWith('I decided ');
+  if (en) client.f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n');
+  await sendDecision(client, first);
+  const initial = await client.memory();
+  const raw = first.replace(/^(?:I decided |我决定)|[.。]$/gu, '');
+  assert.ok(initial.includes('- ' + raw), initial);
+  await sendDecision(client, next);
+  const updated = initial.replace(raw, expected);
+  const correction = client.f.memory.receipts[0]!.record.id;
+  assert.equal(await client.memory(), updated);
+  client.f.restart();
+  await sendDecision(client, en ? 'I decided the meeting is scheduled for Sunday, 11:30 am.' : '我决定第二章的例子用《山，海》');
+  const later = await client.memory();
+  assert.equal(later, updated.replace(en ? 'Friday at 2 PM' : '《春天》', en ? 'Sunday, 11:30 am' : '《山，海》'));
+  assert.ok(await client.f.memory.undo(client.f.memory.receipts[0]!.record.id));
+  assert.equal(await client.memory(), updated);
+  assert.ok(await client.f.memory.undo(correction));
+  assert.equal(await client.memory(), initial);
+}
+
+test('a comma and clock belong to the schedule across corrections, restart and undo', async t => {
+  const subject = 'the meeting is scheduled for ';
+  for (const time of ['9 AM', 'at 9am', '9:30 pm', '15:30', 'May 4 at 9am', 'May 4, 9 AM, in room 4']) {
+    await checkDecisionChange(t, 'I decided ' + subject + 'Monday, ' + time + '.',
+      'I decided ' + subject + 'Friday at 2 PM.', subject + 'Friday at 2 PM');
+  }
+});
+
+test('only outer commas separate decisions around titles, quotes and nested parentheses', async t => {
+  for (const title of ['《你好，世界》', '〈你好，世界〉', '“你好，世界”', '‘你好，世界’', '「你好，世界」', '『你好，世界』',
+    '"Hello, world"', "'Hello, world'", '(Hello, world)', '（你好，世界）', '《开篇（甲，乙），尾声》', '“第三章的例子用甲，乙”']) {
+    await checkDecisionChange(t, '我决定第二章的例子用' + title, '我决定第二章的例子用《春天》', '第二章的例子用《春天》');
+  }
+});
+
+test('paired phrases and clock details end before a proven independent decision', async t => {
+  const tail = '，第三章的例子用公路，我决定最后附上原始数据';
+  await checkDecisionChange(t, '我决定第二章的例子用《你好，第三章的例子用火车》' + tail,
+    '我决定第二章的例子用《春天》', '第二章的例子用《春天》' + tail);
+  for (const name of ["client's", 'client’s']) {
+    const client = await fixture(t);
+    await client.f.memory.first();
+    const subject = 'the ' + name + ' meeting is scheduled for ';
+    await sendDecision(client, 'I decided ' + subject + 'Monday, 9:30 pm, and I chose a train as the example.');
+    const first = await client.memory();
+    assert.ok(first.includes('9:30 pm, and I chose a train as the example'));
+    await sendDecision(client, 'I decided ' + subject + 'Friday at 2 PM.');
+    assert.equal(await client.memory(), first.replace('Monday, 9:30 pm', 'Friday at 2 PM'));
+    assert.ok(await client.f.memory.undo(client.f.memory.receipts[0]!.record.id));
+    assert.equal(await client.memory(), first);
+  }
+});
+
+test('uncertain comma tails and unbalanced delimiters cannot splice, merge or evict the original', async t => {
+  const en = 'I decided the meeting is scheduled for ';
+  const zh = '我决定第二章的例子用';
+  for (const [first, next] of [
+    [en + 'Monday, near the east entrance.', en + 'Friday at 2 PM.'],
+    [en + 'Monday, 25:71.', en + 'Friday.'],
+    [en + 'Monday, 9 AM, locally.', en + 'Friday.'],
+    [en + 'Monday, (after lunch, in room 4.', en + 'Friday.'],
+    [zh + '《你好，世界', zh + '《春天》'],
+    [zh + '《序（甲，乙》）', zh + '《春天》'],
+    [zh + '你好，世界》', zh + '《春天》'],
+    [zh + '“你好，世界', zh + '《春天》'],
+    [zh + '火车，车上的故事', zh + '轮船'],
+    [zh + '火车', zh + '《春天'],
+    [en + 'Monday.', en + 'Friday, beside the park.']
+  ] as const) {
+    for (const full of [false, true]) {
+      const client = await fixture(t);
+      await client.f.memory.first();
+      const file = client.f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n');
+      await sendDecision(client, first);
+      const row = (await client.memory()).split('\n').find(line => line.startsWith('- '));
+      assert.ok(row, first);
+      if (full) file.content = file.content.replace(row, '- ' + 'z'.repeat(1000 - memorySize([row])) + '\n' + row);
+      const before = await client.memory();
+      await sendDecision(client, next);
+      const after = await client.memory();
+      if (full) assert.equal(after, before);
+      else {
+        assert.ok(after.startsWith(before), after);
+        assert.ok(after.includes('- ' + next.replace(/^(?:I decided |我决定)|[.。]$/gu, '') + ' (You said'), after);
+        assert.ok(await client.f.memory.undo(client.f.memory.receipts[0]!.record.id));
+        assert.equal(await client.memory(), before);
+      }
+    }
+  }
+});

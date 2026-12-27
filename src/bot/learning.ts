@@ -1,4 +1,4 @@
-import { attribution, decisionFact, eventText, learnedText, memoryFile, memoryNames, memorySections, memorySize, observedActions, revisedDecision } from '../memory-format';
+import { attribution, decisionFact, decisionSpans, eventText, learnedText, memoryFile, memoryNames, memorySections, memorySize, observedActions, revisedDecision } from '../memory-format';
 import { dayKey } from '../model';
 import type { MemoryRow } from '../engine/types';
 import type { Memory } from './memory';
@@ -42,7 +42,7 @@ function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, ve
   });
   if (attributed.some(row => row.text === text && row.count === count && (!count || row.day === day))
     || rows.some(row => row.raw === '- ' + text)) return;
-  const existing = attributed.filter(row => row.parts.length);
+  const existing = attributed.filter(row => row.parts.length && row.parts.every(part => decisionSpans(part) !== undefined));
   const replacements = existing.flatMap(row => {
     const revised = count ? row.count && row.text === text ? text : undefined
       : !row.count ? revisedDecision(row.parts, { next: text }, zh)?.text : undefined;
@@ -56,6 +56,7 @@ function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, ve
   const edits: MemoryRow[] = [{ at: old?.at ?? (rows.at(-1)?.at ?? -1) + 1, before: old?.raw ?? null, after }];
   const size = () => memorySize([after, ...rows.filter(row => !edits.some(edit => edit.before === row.raw)).map(row => row.raw)]);
   if (size() > 1000) {
+    if (!count && !decisionSpans(text)) return;
     if (!old && !count) {
       const shared = /排在|约在|定在|例子用|案例用|scheduled for|example/iu.exec(text)?.[0];
       const related = existing.filter(row => !row.count && shared && row.text.includes(shared));

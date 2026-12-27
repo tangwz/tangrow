@@ -155,7 +155,7 @@ export async function memoryProof(host: EngineHost, change: MemoryChange) {
     const before = additions[0]?.before;
     const consolidation = edit.rows.length > 1 && edit.rows.every(row => {
       const source = row.before && attribution(row.before);
-      return source && !source.count && !decisionSpans(source.text).length;
+      return source && !source.count && decisionSpans(source.text)?.length === 0;
     });
     if (!before || consolidation) return next === item.text;
     const previous = attribution(before);
