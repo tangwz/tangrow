@@ -48,7 +48,7 @@ function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, pr
       resolvers.set(task.path, resolve);
       const targets = resolve(label);
       if (targets.some(ref => !ref.target || !notes.has(ref.target))) return [];
-      for (const ref of targets) if (ref.target) dependencies?.add(ref.target);
+      for (const ref of targets) if (original && ref.target && ref.target !== task.path) dependencies?.add(ref.target);
     }
     seen.add(key);
     return [{
@@ -168,6 +168,11 @@ export async function filterLog(links: VaultLinks, path: string, body: string, a
   return { ...await links.filter(path, body, allowed, rows, parsed), rows };
 }
 
+export async function briefFields(host: BotHost, path: string) {
+  try { return await (host.currentFields?.(path) ?? host.read(path)); }
+  catch { return null; }
+}
+
 export function briefLinks(host: BotHost, index: BotIndex, notes: ReadonlyMap<string, number>, checked: ReadonlySet<string> | 'preview') {
   const targets = new Map<string, Promise<boolean>>();
   const allowed = async (path: string) => {
@@ -175,8 +180,7 @@ export function briefLinks(host: BotHost, index: BotIndex, notes: ReadonlyMap<st
     if (checked === 'preview' ? !host.currentFields : checked.has(path)) return true;
     let pending = targets.get(path);
     if (!pending) {
-      pending = Promise.resolve().then(() => host.currentFields?.(path) ?? host.read(path))
-        .then(note => !!note && !exclusionReason(path, note.fields, index.exclusions), () => false);
+      pending = briefFields(host, path).then(note => !!note && !exclusionReason(path, note.fields, index.exclusions));
       targets.set(path, pending);
     }
     return pending;

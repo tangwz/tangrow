@@ -117,7 +117,7 @@ export class Learning {
       if (edit.type === 'rename') {
         if (edit.from === previous) return known;
         if (edit.to === previous) {
-          renamedAt ??= Date.parse(record.appliedAt);
+          renamedAt ??= item.renameLoggedAt ?? Date.parse(record.appliedAt);
           previous = edit.from;
         }
       } else if (edit.type === 'learn' && edit.heading === previous) {
@@ -135,8 +135,16 @@ export class Learning {
         const entries = log && memorySections(log.body.split(/\r?\n/u))?.get(memoryNames(zh).changes)?.rows;
         const time = (raw: string) => raw.split(' ')[1]!;
         const local = (raw: string) => Date.parse(day + 'T' + time(raw));
-        const marker = renamedAt !== undefined && dayKey(renamedAt) === day
-          ? entries?.findIndex(row => eventText(row.raw) === renameEvent(zh) && local(row.raw) >= renamedAt) ?? -1 : -1;
+        let marker = -1;
+        if (renamedAt !== undefined && dayKey(renamedAt) === day) {
+          const matching = (entries ?? []).flatMap((row, i) =>
+            eventText(row.raw) === renameEvent(zh) && local(row.raw) === renamedAt ? [i] : []);
+          if (matching.length !== 1) {
+            days.set(path, []);
+            return;
+          }
+          marker = matching[0]!;
+        }
         recorded = (entries ?? []).flatMap((row, index) => {
           const event = eventText(row.raw);
           if (!event || index <= marker) return [];

@@ -162,6 +162,7 @@ export interface LogIntent {
 
 export interface ItemState {
   logIntents?: LogIntent[];
+  renameLoggedAt?: number;
   status: ItemStatus;
   pause?: PauseReason;
   /** Revision of the target right before this item was written. */

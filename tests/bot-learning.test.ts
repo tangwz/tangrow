@@ -1353,7 +1353,7 @@ test('the main send handler blocks page-changing commands during a review edit a
 test('same-day remote decisions follow the verified rename in the log even when the other device writes an earlier wall time', async t => {
   const previous = process.env.TZ;
   try {
-    for (const mode of ['UTC', 'Asia/Kathmandu', 'before marker', 'missing marker']) {
+    for (const mode of ['UTC', 'Asia/Kathmandu', 'delayed log', 'before marker', 'other project', 'missing marker', 'ambiguous']) {
       process.env.TZ = 'Asia/Shanghai';
       const { f, memory, log, ask } = await fixture(t);
       await f.memory.first();
@@ -1361,6 +1361,7 @@ test('same-day remote decisions follow the verified rename in the log even when 
       f.vault.app.vault.seedFile(path, '');
       f.projects.push({ name: 'Bird', path, notePath: path, status: 'open', tasks: [], notes: [{ path }] });
       await ask('我决定第二章的例子用 Bird 初稿。');
+      if (mode === 'delayed log') f.host.clock!.now = () => f.flags.now + 1250;
       await f.memory.rename('Bird', 'Atlas');
       await f.journal.flush();
       f.projects[0]!.name = 'Atlas';
@@ -1381,16 +1382,18 @@ test('same-day remote decisions follow the verified rename in the log even when 
       const marker = rows.findIndex(row => row.includes('项目记忆小节已改名'));
       const entry = rows.findIndex(row => row.includes('新记 · 项目 · Atlas'));
       assert.ok(marker >= 0 && entry > marker);
-      assert.match(rows[marker]!, /11:22:33.123/u);
+      assert.match(rows[marker]!, mode === 'delayed log' ? /11:22:34\.373/u : /11:22:33.123/u);
       assert.match(rows[entry]!, mode === 'Asia/Kathmandu' ? /09:17:33.123/u : /03:32:33.123/u);
-      if (mode === 'before marker') rows.splice(marker, 0, ...rows.splice(entry, 1));
+      if (mode === 'before marker' || mode === 'other project') rows.splice(marker, 0, ...rows.splice(entry, 1));
+      if (mode === 'other project') rows.splice(marker, 0, '- 11:30:03.123 项目记忆小节已改名');
+      if (mode === 'ambiguous') rows.splice(marker, 0, rows[marker]!);
       if (mode === 'missing marker') rows.splice(marker, 1);
       file.content = rows.join('\n');
       await ask('我决定第三章的例子改用 Atlas 终稿。');
       const body = await memory();
       assert.ok(body.includes('第二章的例子用 Bird 初稿'));
       assert.ok(body.includes('第三章的例子用 Atlas 终稿'));
-      if (mode === 'UTC' || mode === 'Asia/Kathmandu') {
+      if (mode === 'UTC' || mode === 'Asia/Kathmandu' || mode === 'delayed log') {
         assert.equal(body.match(/第三章/gu)?.length, 1);
         assert.match(await log(), /顶掉.*Atlas 终稿.*原来是.*Atlas 方案甲/u);
       } else assert.match(body, /Atlas 方案甲/u);
@@ -1532,5 +1535,64 @@ test('merge history survives successive corrections through local receipts or sy
         assert.equal(await memory(), before);
       }
     }
+  }
+});
+
+test('preference acceptance and receipt undo refresh the main feed without replacing an active or newly opened review edit', async t => {
+  for (const timing of ['before', 'pending']) {
+    const { f, sent, memory } = await fixture(t);
+    await f.memory.first();
+    await f.memory.learning.answer('我决定写作排在上午。');
+    const day = f.host.today();
+    f.flags.now += 86400000;
+    const { page, root, body, fields, button, opened } = formBinding(f);
+    const q = f.bot.questions;
+    const view = new QuestionView(body, page.host, q, key => key, () => {}, () => {},
+      undefined, undefined, undefined, undefined, page);
+    t.after(() => view.destroy());
+    const thread = await q.load('main');
+    const field = (label: string) => fields().find(el => el.attributes['aria-label'] === label)!;
+    const edit = async () => {
+      view.reviewMemory(day, 'Yesterday');
+      for (let n = 0; n < 300 && !root.text.includes('Edit memory'); n++) await new Promise(resolve => setImmediate(resolve));
+      button('Edit memory').click();
+      const editor = field('Edit entry');
+      editor.value = 'Review draft';
+      editor.dispatchEvent(new Event('input'));
+      return editor;
+    };
+    let active = timing === 'before' ? await edit() : undefined;
+    const input = field('Message Bot…');
+    input.value = '以后简报别列健康领域';
+    input.dispatchEvent(new Event('input'));
+    root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+    for (let n = 0; n < 300 && !root.text.includes('Should I remember'); n++) await new Promise(resolve => setImmediate(resolve));
+    const pending = Promise.withResolvers<void>();
+    const save = f.memory.remember.bind(f.memory);
+    let calls = 0;
+    f.memory.remember = async (...args) => { calls++; await pending.promise; return save(...args); };
+    button('Remember').click();
+    assert.equal(calls, 1);
+    active ??= await edit();
+    input.value = 'Next question';
+    input.dispatchEvent(new Event('input'));
+    pending.resolve();
+    for (let n = 0; n < 500 && !root.text.includes('Added to Your rules'); n++) await new Promise(resolve => setImmediate(resolve));
+    const check = () => {
+      assert.equal(opened(), 0);
+      assert.equal(sent.length, 0);
+      assert.ok(field('Edit entry') === active && field('Message Bot…') === input);
+      assert.equal(active.value, 'Review draft');
+      assert.equal(input.value, 'Next question');
+      assert.equal(thread.draft, 'Next question');
+    };
+    check();
+    assert.equal((await memory()).match(/简报不列健康领域/gu)?.length, 1);
+    assert.match(root.text, /Added to Your rules/u);
+    button('Undo').click();
+    for (let n = 0; n < 500 && !root.text.includes('Undone'); n++) await new Promise(resolve => setImmediate(resolve));
+    check();
+    assert.doesNotMatch(await memory(), /简报不列健康领域/u);
+    assert.match(await memory(), /写作排在上午/u);
   }
 });

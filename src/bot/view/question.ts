@@ -185,6 +185,12 @@ export class QuestionView {
 
   private scroll() { this.viewport.scrollTop = this.viewport.scrollHeight; }
 
+  private readonly memoryUpdated = () => {
+    if (this.disposed) return;
+    if (this.review?.card || this.composition || this.q.busy === this.key || this.thread?.draft) this.refresh();
+    else return this.memory?.main();
+  };
+
   private refresh() {
     if (this.disposed || !this.thread) return;
     const t = this.t;
@@ -214,7 +220,7 @@ export class QuestionView {
       button(this.feed, t('Manage read access'), this.manage);
     }
     for (const turn of this.thread.turns) this.renderTurn(turn);
-    this.memory?.feed(this.feed);
+    this.memory?.feed(this.feed, this.memoryUpdated);
     this.brief?.attach(this.feed);
     if (this.q.failedFor(this.key)) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     if (this.q.busy && !running) note(this.feed, t('Bot is answering in another conversation.'));
@@ -474,7 +480,7 @@ export class QuestionView {
       if (this.memory && !selected.length && await this.memory.command(this.feed, draft, current, () => {
         this.q.draft(this.key, '', []);
         this.input.value = '';
-      }, previous?.outcome?.state === 'done' && !previous.selected.length ? previous.question : undefined)) {
+      }, previous?.outcome?.state === 'done' && !previous.selected.length ? previous.question : undefined, this.memoryUpdated)) {
         this.scroll();
         return;
       }

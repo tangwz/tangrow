@@ -4,7 +4,7 @@ import type { GenerateRequest } from '../engine/providers/types';
 import { previousDayKey } from '../model';
 import type { BotHost, BotIndex } from './host';
 import { markdownBlocks } from './markdown';
-import { briefIndex, briefLinks, review, specialPaths, type Review } from './setup';
+import { briefFields, briefIndex, briefLinks, review, specialPaths, type Review } from './setup';
 import type { Authorization, Grants } from './store';
 import { loadFocus } from './focus';
 
@@ -54,7 +54,7 @@ async function journal(host: BotHost, index: BotIndex, notes: Map<string, number
 function snapshot(host: BotHost, grants: Grants, index: BotIndex) {
   if (!index.ready) return;
   const today = host.today();
-  const { tasks, projects, notes, loading } = briefIndex(index, today);
+  const { tasks, projects, notes, loading, dependencies } = briefIndex(index, today);
   if (loading) return;
   const { memoryPath, logPath } = specialPaths(index, today);
   const journalPath = grants.folders.length ? host.journal?.(previousDayKey(today)) : undefined;
@@ -63,7 +63,7 @@ function snapshot(host: BotHost, grants: Grants, index: BotIndex) {
   const versions = [...paths].flatMap(path => path ? [[path, host.note(path)?.revision]] : []);
   const links = index.notes.map(note => [note.path, note.modified, notes.has(note.path)]);
   const version = JSON.stringify([today, tasks, projects, links, versions, index.exclusions, index.laterTag]);
-  return { today, notes, version };
+  return { today, notes, version, tasks, projects, dependencies };
 }
 
 export function currentSources(host: BotHost, grants: Grants, version: string) {
@@ -75,22 +75,20 @@ export async function briefSources(host: BotHost, grants: Grants) {
   const ready = snapshot(host, grants, index);
   if (!ready) return;
   const checked = new Set<string>();
-  if (host.currentFields) {
-    const hidden = new Set<string>();
-    const source = briefIndex(index, host.today());
-    const projects = new Set(source.projects.map(p => p.notePath).filter((path): path is string => !!path));
-    for (const path of [...projects, ...source.dependencies, ...source.tasks.map(task => task.path)]) {
-      if (checked.has(path)) continue;
-      checked.add(path);
-      const note = await host.currentFields(path);
-      if (!note || exclusionReason(path, note.fields, index.exclusions)
-        || projects.has(path) && note.fields?.tangrow_status && note.fields.tangrow_status !== 'open') hidden.add(path);
-    }
-    if (hidden.size) index = { ...index, notes: index.notes.map(note => hidden.has(note.path)
-      ? { ...note, fields: { ...note.fields, tangrow_ai: false } } : note) };
-  }
   const { today, version } = ready;
-  const notes = host.currentFields ? briefIndex(index, today).notes : ready.notes;
+  const projectPaths = new Set(ready.projects.map(p => p.notePath).filter((path): path is string => !!path));
+  const paths = host.currentFields ? [...projectPaths, ...ready.dependencies, ...ready.tasks.map(task => task.path)] : ready.dependencies;
+  const hidden = new Set<string>();
+  for (const path of paths) {
+    if (checked.has(path)) continue;
+    checked.add(path);
+    const note = await briefFields(host, path);
+    if (!note || exclusionReason(path, note.fields, index.exclusions)
+      || projectPaths.has(path) && note.fields?.tangrow_status && note.fields.tangrow_status !== 'open') hidden.add(path);
+  }
+  if (hidden.size) index = { ...index, notes: index.notes.map(note => hidden.has(note.path)
+    ? { ...note, fields: { ...note.fields, tangrow_ai: false } } : note) };
+  const notes = hidden.size ? briefIndex(index, today).notes : ready.notes;
   const filter = briefLinks(host, index, notes, checked);
   const [sources, yesterday, counts] = await Promise.all([
     review(host, grants, index, filter), journal(host, index, notes, grants, today, filter), host.counts?.(notes)

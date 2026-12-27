@@ -327,7 +327,7 @@ export class MemoryView {
     this.action(box, t('Open memory'), this.open);
   }
 
-  private first(parent: HTMLElement) {
+  private first(parent: HTMLElement, updated: Action) {
     const { bot, t } = this;
     const { projects, tasks, draft, editFocus } = bot.memory.initial();
     if (this.saving?.draft === draft) {
@@ -362,17 +362,17 @@ export class MemoryView {
         return;
       }
       bot.briefs.resume();
-      if (card.isConnected) this.main();
+      if (card.isConnected) updated();
     };
     this.action(actions, t('Skip'), () => finish(false), false, card);
     this.action(actions, t('That’s right'), () => finish(true), true, card);
     note(card, t('Choose “That’s right” to add these lines to Your rules. Nothing else changes.'));
   }
 
-  feed(parent: HTMLElement) {
+  feed(parent: HTMLElement, updated: Action = this.main) {
     const { bot: { memory }, t } = this;
     if (!memory) return;
-    if (memory.settings?.first) this.first(parent);
+    if (memory.settings?.first) this.first(parent, updated);
     this.status(parent.createDiv());
     if (this.bot.grants?.memory) {
       const warning = parent.createDiv();
@@ -401,15 +401,16 @@ export class MemoryView {
     this.action(box, t('Open note'), this.open);
     if (receipt.undoable) this.action(box, t('Undo'), async () => {
       if (!await memory.undo(receipt.record.id)) throw Error();
-      this.main();
+      updated();
     });
     if (receipt.retryable) this.action(box, t('Retry failed changes'), async () => {
       if (!await memory.retry(receipt.record.id)) throw Error();
-      this.main();
+      updated();
     });
   }
 
-  async command(parent: HTMLElement, draft: string, current: () => boolean, clear: () => void, previous?: string) {
+  async command(parent: HTMLElement, draft: string, current: () => boolean, clear: () => void, previous?: string,
+    updated: Action = this.main) {
     const { bot: { memory }, t } = this;
     const result = await memory.command(draft, previous);
     if (!current()) {
@@ -417,7 +418,7 @@ export class MemoryView {
       return false;
     }
     if (!result) return false;
-    if (result === 'saved') { clear(); this.main(); return true; }
+    if (result === 'saved') { clear(); updated(); return true; }
     if (result === 'consent') {
       this.action(parent, t('Review writing access'), this.consent);
       return true;
@@ -441,7 +442,7 @@ export class MemoryView {
     const accept = this.action(actions, t('Remember'), async () => {
       const saved = await memory.remember(text);
       if (!card.isConnected) return;
-      if (saved === 'saved') { this.main(); return; }
+      if (saved === 'saved') { updated(); return; }
       if (saved === 'long') { card.empty(); this.limit(card, (await memory.read()).size); }
       else this.error(card);
     }, true, card);

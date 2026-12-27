@@ -27,6 +27,7 @@ function readItem(value: unknown): ItemState | null {
   if (!optionalString(value.previousBlock) || !optionalString(value.memorySection) || !optionalString(value.undoExpected) || !optionalString(value.undoSource)
     || (value.undoExpected === undefined) !== (value.undoSource === undefined)) return null;
   if (value.managedRevision !== undefined && (typeof value.managedRevision !== 'string' || !/^[a-f0-9]{64}$/u.test(value.managedRevision))) return null;
+  if (value.renameLoggedAt !== undefined && !Number.isSafeInteger(value.renameLoggedAt)) return null;
   if (value.logIntents !== undefined && (!Array.isArray(value.logIntents) || value.logIntents.length > 2 ||
     value.logIntents.some(intent => !isRecord(intent) || !isSafeId(intent.authority) || typeof intent.path !== 'string'
       || !memoryFile(intent.path)?.day || typeof intent.undo !== 'boolean' || !Number.isSafeInteger(intent.at)))) return null;
@@ -39,6 +40,7 @@ function readItem(value: unknown): ItemState | null {
   }
   return {
     status: value.status as ItemStatus,
+    ...(value.renameLoggedAt !== undefined ? { renameLoggedAt: value.renameLoggedAt as number } : {}),
     ...(value.logIntents ? { logIntents: value.logIntents as ItemState['logIntents'] } : {}),
     ...(value.pause !== undefined ? { pause: value.pause as PauseReason } : {}),
     ...(value.before !== undefined ? { before: value.before as string | null } : {}),

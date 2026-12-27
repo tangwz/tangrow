@@ -1850,3 +1850,53 @@ test('without currentFields, outbound links are checked once per actual target a
     bot.stop();
   }
 });
+
+test('task dependency fallback rechecks only outbound targets, never the preview or unrelated task bodies', async () => {
+  for (const mode of ['excluded', 'unreadable', 'late', 'allowed']) {
+    const f = fixture();
+    const target = 'Secret/Private.md';
+    f.files.set(target, 'Target body');
+    f.files.set('Spare.md', 'Spare body');
+    f.tasks[0]!.text = 'Private task [[Secret/Private|Private189T]] 📅 2026-12-26';
+    f.tasks[1]!.text = 'Other reference [Private190T](../Secret/Private.md) 📅 2026-12-26';
+    f.tasks[2]!.text = 'Future [[Spare]] 📅 2027-05-04';
+    f.tasks[3]!.text = 'Public task 📅 2026-12-26';
+    f.files.set('Support/Bot memory.md', '## About you\n- [[Secret/Private|Private191T]]\n- Safe memory');
+    f.files.set('Support/Bot log/2026-12-25.md', '## What happened today\n- Public fact');
+    let allowed = mode === 'late' || mode === 'allowed';
+    const read = f.host.read;
+    f.host.read = async path => {
+      const note = await read(path);
+      if (path !== target || allowed) return note;
+      if (mode === 'unreadable') throw Error('Unavailable');
+      return { fields: { tangrow_ai: false }, body: 'Target body' };
+    };
+    const access = { ...grants, memory: true };
+    save(f.host, f.route, access, undefined, schedule('tasks'));
+    f.host.clock!.desktop = false;
+    const bot = f.start();
+    assert.equal(f.host.currentFields, undefined);
+    assert.ok(bot.preview().tasks.some(task => task.raw.includes('Private189T')));
+    assert.ok((await bot.review()).tasks.some(task => task.raw.includes('Private189T')));
+    assert.ok(!f.reads.includes(target));
+    const before = JSON.stringify((await briefSources(f.host, access))!.data);
+    if (allowed) assert.match(before, /Private189T.*Private190T.*Private191T/u);
+    else assert.doesNotMatch(before, /Private|Secret/u);
+    assert.equal(f.reads.filter(p => p === target).length, 1);
+    const send = f.host.request!;
+    f.host.request = async (...args) => { if (mode === 'late') allowed = false; return send(...args); };
+    await bot.briefs.refresh();
+    if (mode === 'late') {
+      assert.equal(f.sent.length, 0);
+      await bot.briefs.refresh();
+    }
+    assert.equal(f.sent.length, 1);
+    const payload = f.sent[0]!.data;
+    if (allowed) assert.match(payload, /Private189T.*Private190T.*Private191T/u);
+    else assert.doesNotMatch(payload, /Private|Secret|Other reference/u);
+    assert.match(payload, /Public task.*Safe memory/su);
+    assert.doesNotMatch(payload, /Target body|Spare/u);
+    assert.ok(!f.reads.includes(f.path) && !f.reads.includes('Spare.md'));
+    bot.stop();
+  }
+});

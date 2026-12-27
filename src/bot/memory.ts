@@ -317,6 +317,8 @@ export class Memory {
       const old = previous.items[change.id];
       if (!item || !old || item.status !== 'done') continue;
       if (change.kind !== 'edit-task' && !(change.kind === 'update-bot-memory' && this.allowed(change, true))) continue;
+      const rename = change.kind === 'update-bot-memory' && change.edit.type === 'rename';
+      if (rename && old.renameLoggedAt !== undefined) item.renameLoggedAt = old.renameLoggedAt;
       const undo = item.undo === 'done' && old.undo !== 'done';
       const intents: LogIntent[] = (item.logIntents ?? []).filter(i => i.authority === authority);
       if (undo || old.status !== 'done') {
@@ -325,7 +327,9 @@ export class Memory {
           path = !undo && change.kind === 'update-bot-memory' && change.edit.type === 'learn'
             ? change.edit.proof.path : this.paths().log;
         } catch { this.failed = true; continue; }
-        intents.push({ authority, path, undo, at: this.host.clock?.now() ?? Date.now() });
+        const at = this.host.clock?.now() ?? Date.now();
+        if (rename && !undo) item.renameLoggedAt = at;
+        intents.push({ authority, path, undo, at });
       }
       delete item.logIntents;
       for (const intent of intents) {
