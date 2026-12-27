@@ -495,6 +495,21 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return this.externalLinksReady || cache.resolved === true;
       };
       botHost = {
+        platform: {
+          app: this.app, desktop: Platform.isDesktopApp,
+          quiet: () => !!this.focus?.endsAt || !!this.immersiveCapture || !!this.noteImmersion
+            || Date.now() - this.lastEditorChange < EDITING_QUIET_MS
+        },
+        changed: () => { if (this.alive) this.notify(); },
+        journal: day => journalPath(this.settings, 'daily', day, (value, pattern) => dateTime(value).format(pattern)),
+        counts: async allowed => {
+          const index = this.knowledge.ready();
+          return {
+            captures: this.snapshot().captures.filter(c => allowed.has(c.path) && !c.processing && !c.processed).length,
+            proposals: this.engine.pendingCount(), materials: await this.wiki.knownPendingCount(),
+            cards: index.ready ? index.unconnected({ kind: 'card' }).filter(path => allowed.has(path)).length : 0
+          };
+        },
         tasks: taskOperations({
           app: this.app, MarkdownView, TFile, host: this.engineHost, engine: this.engine,
           indexReady: botIndexReady,
@@ -545,7 +560,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         vaultId: () => this.vaultFingerprint(),
         databases: () => globalThis.indexedDB,
         today: () => dayKey(),
-        connections: () => !this.settings.aiEnabled ? [] : this.connectionList().flatMap(({ id, state, isDefault }) => {
+        connections: () => !this.access.canUse() || !this.settings.aiEnabled ? [] : this.connectionList().flatMap(({ id, state, isDefault }) => {
           if (state !== 'ready' || !(isAgentId(id) || isProviderPresetId(id))) return [];
           try {
             const config = this.aiProviderConfig('strong', undefined, id);
@@ -725,6 +740,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }, 1000));
     this.app.workspace.onLayoutReady(() => {
       if (!this.alive) return;
+      ownerBot: this.bot?.briefs.start();
       // Interrupted change sets finish from their fixed content once the vault is indexed, whatever the access state.
       void this.recoverEngine();
       this.externalInboxReady = true;

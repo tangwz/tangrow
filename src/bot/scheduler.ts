@@ -52,7 +52,7 @@ export interface BriefClock {
 
 export class DailyScheduler {
   private stopListening?: () => void;
-  private checking = false;
+  private checking?: { day: string };
   private again = false;
   private handled?: string;
 
@@ -68,6 +68,7 @@ export class DailyScheduler {
   stop() {
     this.stopListening?.();
     this.stopListening = undefined;
+    this.checking = undefined;
     this.again = false;
     this.handled = undefined;
   }
@@ -75,17 +76,18 @@ export class DailyScheduler {
   wake = () => {
     if (!this.stopListening) return;
     this.refresh();
-    if (this.checking) { this.again = true; return; }
+    if (!this.stopListening) return;
     const settings = this.settings();
     const now = this.clock.now();
     const today = dayKey(now);
+    if (this.checking?.day === today) { this.again = true; return; }
     if (!this.clock.desktop || !settings || !due(settings, now) || this.handled === today) return;
-    this.checking = true;
-    const listening = this.stopListening;
+    const checking = this.checking = { day: today };
     void this.check(today).then(done => {
-      if (done && listening === this.stopListening) this.handled = today;
+      if (done && this.checking === checking) this.handled = today;
     }).catch(() => {}).finally(() => {
-      this.checking = false;
+      if (this.checking !== checking) return;
+      this.checking = undefined;
       if (this.again) { this.again = false; this.wake(); }
     });
   };

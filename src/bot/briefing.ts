@@ -1,0 +1,239 @@
+import { dayKey } from '../model';
+import { Budget, localRecord, type DailyUsage } from './budget';
+import { briefRequest, briefSources, hasWork, rank, visibleItems, type Brief } from './brief';
+import type { BotHost } from './host';
+import { DailyScheduler, due, validSchedule, type Preference } from './scheduler';
+import { connections } from './setup';
+import { configure, load, type Authorization } from './store';
+
+type Status = 'idle' | 'preparing' | 'waiting' | 'unavailable' | 'empty' | 'failed' | 'limit' | 'expired';
+type Job = { controller: AbortController; manual: boolean; day: string };
+
+export class Briefing {
+  private budget: Budget;
+  private scheduler?: DailyScheduler;
+  private layout = false;
+  private day?: string;
+  private job?: Job;
+  private restoring?: Promise<void>;
+  private result?: Brief;
+  private hidden = false;
+  private generation = 0;
+  private vault?: string;
+  private state: Status = 'idle';
+  usage?: DailyUsage;
+
+  constructor(private host: BotHost, private access: () => Authorization | null) {
+    this.budget = new Budget(host);
+    if (host.clock) this.scheduler = new DailyScheduler(host.clock, () => this.settings,
+      day => this.run(false, day), () => this.tick());
+  }
+
+  get settings() {
+    const access = this.access();
+    return access?.questions && validSchedule(access.briefing) ? access.briefing : undefined;
+  }
+
+  get desktop() { return this.host.clock?.desktop === true; }
+  get status() { return this.state; }
+  get current() {
+    const result = this.result;
+    return result && !this.hidden && result.day === this.host.today() && result.access === this.settings?.id
+      && this.valid() ? result : undefined;
+  }
+
+  items() {
+    const brief = this.current;
+    return brief ? visibleItems(brief, this.host.index()) : [];
+  }
+
+  private changed() { this.host.changed?.(); }
+
+  private valid() {
+    const access = this.access();
+    return !!access && this.vault === this.host.vaultId() && JSON.stringify(load(this.host)) === JSON.stringify(access);
+  }
+
+  start() {
+    this.layout = true;
+    this.scheduler?.start();
+  }
+
+  reset() {
+    this.scheduler?.stop();
+    this.generation++;
+    this.cancel();
+    this.restoring = undefined;
+    this.day = undefined;
+    this.vault = undefined;
+    this.result = undefined;
+    this.usage = undefined;
+    this.state = 'idle';
+    if (this.layout && this.settings) this.scheduler?.start();
+    if (this.layout) this.changed();
+  }
+
+  stop() {
+    this.layout = false;
+    this.reset();
+  }
+
+  private cancel() {
+    this.job?.controller.abort();
+    this.job = undefined;
+  }
+
+  update(patch: Preference) {
+    const access = this.access();
+    if (!access || !this.host.clock) throw new Error('Access changed');
+    configure(this.host, access, patch, this.host.clock.now());
+    if (this.job && !this.job.manual && !due(this.settings!, this.host.clock.now())) {
+      this.cancel();
+      this.state = 'idle';
+    }
+    this.scheduler?.wake();
+    this.changed();
+  }
+
+  private tick() {
+    this.vault ??= this.host.vaultId();
+    if (!this.valid()) {
+      this.scheduler?.stop();
+      this.generation++;
+      this.cancel();
+      this.result = undefined;
+      this.state = 'expired';
+      this.changed();
+      return;
+    }
+    const today = this.host.today();
+    if (this.day !== today) {
+      this.day = today;
+      this.cancel();
+      this.result = undefined;
+      this.usage = undefined;
+      this.state = 'idle';
+      const ticket = ++this.generation;
+      this.restoring = Promise.all([this.budget.read(today), localRecord<Brief>(this.host, 'brief', stored => {
+        if (ticket === this.generation && stored && (stored.day !== today || stored.access !== this.settings?.id)) return null;
+      })]).then(([usage, stored]) => {
+        if (ticket !== this.generation) return;
+        this.usage = usage;
+        if (stored && Array.isArray(stored.items)) this.publish(stored);
+        else if (usage.brief) this.state = 'failed';
+      }).catch(() => { if (ticket === this.generation) this.state = 'failed'; })
+        .finally(() => { if (ticket === this.generation) { this.restoring = undefined; this.changed(); } });
+      this.changed();
+    }
+    if (this.hidden && this.settings?.proactive && this.settings.daily && !this.host.clock?.quiet()) {
+      this.hidden = false;
+      this.changed();
+    }
+  }
+
+  private publish(brief: Brief) {
+    this.result = brief;
+    this.hidden = !brief.manual && !brief.read && !!this.host.clock?.quiet();
+    this.state = 'idle';
+  }
+
+  async markRead() {
+    const result = this.current;
+    if (!result || result.read) return;
+    result.read = true;
+    this.changed();
+    try {
+      await localRecord<Brief>(this.host, 'brief', stored => {
+        if (stored && this.current === result && stored.at === result.at && stored.access === result.access) return { ...stored, read: true };
+      });
+    } catch { if (this.current === result) { result.read = false; this.changed(); } }
+  }
+
+  async refresh() {
+    if (!this.settings || !this.layout || !this.host.clock || !this.valid()) return;
+    this.tick();
+    await this.run(true, this.host.today());
+  }
+
+  private async run(manual: boolean, day: string) {
+    const access = this.access();
+    const clock = this.host.clock;
+    const ticket = this.generation;
+    if (!clock || !access || !this.settings) return false;
+    await this.restoring;
+    if (ticket !== this.generation || access !== this.access() || this.day !== day) return false;
+    if (!manual && (this.result || this.usage?.brief)) return true;
+    if (this.job) {
+      if (!manual || this.job.manual) return false;
+      this.cancel();
+    }
+    const job = this.job = { controller: new AbortController(), day, manual };
+    const { signal } = job.controller;
+    const current = () => !signal.aborted && this.job === job && this.day === day && this.host.today() === day
+      && dayKey(clock.now()) === day && this.access() === access && this.valid()
+      && (manual || clock.desktop && !!this.settings && due(this.settings, clock.now()));
+    const connection = () => connections(this.host).find(item => item.id === access.connection
+      && item.model === access.model && item.recipient === access.recipient);
+    let charged = false;
+    const active = () => ticket === this.generation && this.valid();
+    const before = this.state;
+    try {
+      if (!current()) return false;
+      const target = connection();
+      if (!target || !this.host.request) {
+        if (this.state !== 'unavailable') { this.state = 'unavailable'; this.changed(); }
+        return false;
+      }
+      if (manual) { this.state = 'preparing'; this.changed(); }
+      const sources = await briefSources(this.host, access);
+      if (!current()) return false;
+      if (!sources) { if (manual) this.state = 'waiting'; return false; }
+      let output: unknown = { important: [], today: [], later: [] };
+      if (hasWork(sources)) {
+        if (!manual && this.usage && this.usage.count >= this.settings.limit) {
+          this.state = 'limit';
+          return false;
+        }
+        const request = briefRequest(sources, signal, manual);
+        request.onUsage = usage => {
+          if (charged && active()) void this.budget.report(day, usage, active).catch(() => {});
+        };
+        const fingerprint = JSON.stringify(sources.data);
+        const send = async () => {
+          if (charged || !current() || !connection()) throw new Error('Access changed');
+          if (!manual) {
+            charged = await this.budget.reserve(day, this.settings!.limit, current);
+            if (!charged) throw new Error('Unavailable');
+          }
+          const checked = await briefSources(this.host, access);
+          if (!current() || !connection() || JSON.stringify(checked?.data) !== fingerprint) throw new Error('Sources changed');
+        };
+        const reply = await this.host.request(target, request, send, { background: !manual, current: () => current() && !!connection() });
+        if (charged && active()) await this.budget.report(day, reply.usage, active);
+        if (!current() || !connection()) return charged;
+        output = reply.json;
+      }
+      const items = rank(sources, output);
+      const brief: Brief = { access: this.settings.id, day, manual, at: clock.now(), items, read: false };
+      if (!current() || !connection()) return charged;
+      await localRecord<Brief>(this.host, 'brief', () => current() ? items.length ? brief : null : undefined);
+      if (!current() || !connection()) return charged;
+      if (items.length) this.publish(brief);
+      else { this.result = undefined; this.state = 'empty'; }
+      return true;
+    } catch {
+      if (this.job === job) this.state = 'failed';
+      return true;
+    } finally {
+      if (charged && active()) {
+        const usage = await this.budget.read(day).catch(() => undefined);
+        if (active()) this.usage = usage;
+      }
+      if (this.job === job) {
+        this.job = undefined;
+        if (this.state === 'preparing') this.state = 'expired';
+        if (manual || charged || before !== this.state || this.result) this.changed();
+      }
+    }
+  }
+}

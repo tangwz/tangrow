@@ -1,4 +1,7 @@
 import { Questions } from './questions';
+import { briefClock } from './clock';
+import { Briefing } from './briefing';
+import { schedule, validSchedule } from './scheduler';
 import { registerTab } from './view';
 import type { BotHost } from './host';
 import { connections, permitted, preview, review, type Review, type Source } from './setup';
@@ -6,6 +9,7 @@ import { clear, load, save, type Grants } from './store';
 
 export function createBot(input: BotHost | null) {
   if (!input) return null;
+  if (input.platform) input.clock = briefClock(input.platform);
   const bot = controller(input);
   return Object.assign(bot, { tab: input.ui ? registerTab(input.ui, bot) : null });
 }
@@ -19,9 +23,17 @@ function controller(host: BotHost) {
   let stopped = false;
   let untrack = saved?.questions ? host.tasks?.track() : undefined;
 
+  const briefs = new Briefing(host, () => stopped || removal ? null : saved);
+  function renew(enable = false) {
+    const prior = saved?.briefing;
+    if (validSchedule(prior)) return { ...prior, id: crypto.randomUUID() };
+    return enable ? schedule(crypto.randomUUID()) : undefined;
+  }
+
   const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
     if (!saved || stopped || removal) throw new Error('Access changed');
-    saved = save(host, connection, { ...saved, folders }, change, saved.briefing);
+    saved = save(host, connection, { ...saved, folders }, change, renew());
+    briefs.reset();
     cancel();
     return saved;
   });
@@ -37,6 +49,7 @@ function controller(host: BotHost) {
   }
 
   return {
+    briefs,
     questions,
     get tasks() { return !stopped && !removal && saved?.questions ? host.tasks : undefined; },
     get established() { return saved !== null; },
@@ -61,7 +74,7 @@ function controller(host: BotHost) {
       return result;
     },
     cancel,
-    async confirm(seen: Review, choice: Grants) {
+    async confirm(seen: Review, choice: Grants, enableBriefs = false) {
       if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
       const grants = { ...choice, folders: [...choice.folders] };
       const selected = seen.connections.find(c => c.id === grants.connection);
@@ -69,9 +82,10 @@ function controller(host: BotHost) {
       const connection = { ...selected };
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
-      saved = save(host, connection, grants);
+      saved = save(host, connection, grants, undefined, renew(enableBriefs));
       untrack ??= host.tasks?.track();
       questions.reset();
+      briefs.reset();
       cancel();
       return true;
     },
@@ -80,6 +94,7 @@ function controller(host: BotHost) {
       cancel();
       saved = null;
       removal = 'pending';
+      briefs.reset();
       untrack?.();
       untrack = undefined;
       questions.reset(true);
@@ -91,7 +106,7 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { untrack?.(); questions.stop(); stopped = true; cancel(); saved = null; }
+    stop() { stopped = true; briefs.stop(); untrack?.(); questions.stop(); cancel(); saved = null; }
   };
 }
 

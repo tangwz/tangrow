@@ -123,6 +123,8 @@ export class WikiWorkbench {
 
   private paths(): string[] { return this.deps.app.vault.getMarkdownFiles().map((file) => file.path); }
 
+  knownPendingCount(): Promise<number> { return this.count?.value.catch(() => 0) ?? Promise.resolve(0); }
+
   pendingCount(): Promise<number> {
     const settings = this.deps.settings();
     if (!settings.aiEnabled || this.disposed) return Promise.resolve(0);

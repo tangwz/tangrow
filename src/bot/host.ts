@@ -7,6 +7,7 @@ import type { Locale, TaskSummary } from '../types';
 import type { ChangeSetRecord, EditTaskChange, Proposal, TaskRequest } from '../engine/types';
 import type { TaskAction } from '../task-edit';
 import type { BriefClock } from './scheduler';
+import type { PlatformClock } from './clock';
 
 export type TaskTarget = Pick<TaskRequest, 'target' | 'line' | 'before'>;
 export type TaskStart = { task: TaskTarget; kind: TaskAction['kind'] };
@@ -73,7 +74,11 @@ export interface ViewHost {
 }
 
 export interface BotHost {
+  platform?: PlatformClock;
+  changed?(): void;
   clock?: BriefClock;
+  journal?(day: string): string;
+  counts?(allowed: ReadonlyMap<string, number>): Promise<{ captures: number; proposals: number; materials: number; cards: number }>;
   tasks?: TaskOperations;
   ui?: ViewHost;
   chats?: {

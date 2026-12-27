@@ -20,6 +20,8 @@ function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, pr
   const next = day(new Date(now + 86400000))!;
   const soon = day(new Date(now + 3 * 86400000))!;
   let loading = !index.ready;
+  const seen = new Set<string>();
+  let links: VaultLinks | undefined;
   const tasks = index.tasks.flatMap(task => {
     if (task.done || !notes.has(task.path)) return [];
     if (task.labelPending) { loading = true; return []; }
@@ -29,8 +31,17 @@ function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, pr
     const due = day(display.due);
     const current = !!((planned && planned <= today) || (due && due <= today));
     if (!current && (preview || (planned !== next && (!due || due > soon)))) return [];
+    const original = index.original(task);
+    const raw = original ?? task.text;
+    const key = taskKey(task);
+    if (!raw || seen.has(key)) return [];
+    if (!preview && (raw.includes('[[') || raw.includes(']('))) {
+      links ??= new VaultLinks(index.notes);
+      if (links.references(task.path, raw).some(ref => !ref.target || !notes.has(ref.target))) return [];
+    }
+    seen.add(key);
     return [{
-      key: taskKey(task), title: display.title || task.text, raw: index.original(task) ?? task.text,
+      key, path: task.path, line: task.line, title: display.title || task.text, raw, indexed: !!original,
       planned, due, overdue: !!due && due < today, current
     }];
   });
@@ -57,7 +68,7 @@ export function distinctFolders(folders: string[]): string[] {
   return [...new Set(folders)].filter(path => !folders.some(parent => path.startsWith(parent + '/')));
 }
 
-export function memoryPreview(body: string, relevant: Set<string>) {
+export function memoryPreview(body: string, relevant: Set<string>, projects?: Set<string>) {
   let include = false;
   const lines: string[] = [];
   for (const text of body.split(/\r?\n/)) {
@@ -65,7 +76,7 @@ export function memoryPreview(body: string, relevant: Set<string>) {
     if (heading) {
       const project = /^(?:项目|Project)\s*·\s*(.+)$/.exec(heading)?.[1];
       include = project ? relevant.has(project) : ['你定的', '关于你', 'Your rules', 'About you'].includes(heading);
-      if (include || project) lines.push(heading);
+      if (include || project && (!projects || projects.has(project))) lines.push(heading);
     } else if (include && text.trim()) lines.push(text);
   }
   return lines;
@@ -123,11 +134,17 @@ async function logPreview(index: BotIndex, notes: ReadonlyMap<string, number>, p
   return preview.body ? preview.body.split('\n').slice(-60) : [];
 }
 
-async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>, notes: ReadonlyMap<string, number>) {
+async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>, notes: ReadonlyMap<string, number>,
+  projects: Set<string>, grants?: Grants) {
   const { rules, memoryPath, logPath, logDate } = specialPaths(index, today);
-  const [content, log] = await Promise.all([readAllowed(host, rules, memoryPath), readAllowed(host, rules, logPath)]);
+  const [content, log] = await Promise.all([
+    grants && !grants.memory ? null : readAllowed(host, rules, memoryPath),
+    grants && !grants.log ? null : readAllowed(host, rules, logPath)
+  ]);
+  const memory = memoryPath && content?.includes('[')
+    ? (await new VaultLinks(index.notes).filter(memoryPath, content, async path => notes.has(path))).body : content;
   return {
-    memory: memoryPreview(content ?? '', relevant), memoryPath: content === null ? undefined : memoryPath,
+    memory: memoryPreview(memory ?? '', relevant, projects), memoryPath: content === null ? undefined : memoryPath,
     log: log && logPath ? await logPreview(index, notes, logPath, log) : [],
     logPath: log === null ? undefined : logPath, logDate: log === null ? undefined : logDate
   };
@@ -137,24 +154,30 @@ export function connections(host: Pick<BotHost, 'connections'>) {
   return host.connections().filter(c => c.id && c.id !== 'doubao-cli' && c.recipient).map(c => ({ ...c }));
 }
 
-export async function review(host: BotHost) {
-  const index = host.index();
-  const today = host.today();
+export function briefIndex(index: BotIndex, today: string) {
   const notes = ordinaryNotes(index);
   const { tasks, loading } = tasksFor(index, notes, today, false);
   const current = new Set(tasks.filter(t => t.current).map(t => t.key));
   const relevant = new Set<string>();
+  const seen = new Set<string>();
   const projects = index.projects.flatMap(project => {
-    if (project.status !== 'open' || folderExclusion(project.path, index.exclusions)
+    if (seen.has(project.path) || project.status !== 'open' || folderExclusion(project.path, index.exclusions)
       || (project.notePath && !notes.has(project.notePath))) return [];
     const modified = [project.notePath, ...project.notes.map(note => note.path)]
       .reduce((latest, path) => path ? Math.max(latest, notes.get(path) ?? 0) : latest, 0);
     if (!modified && project.notes.length) return [];
     const open = project.tasks.filter(task => !task.done && notes.has(task.path));
     if (open.some(task => current.has(taskKey(task)))) relevant.add(project.name);
-    return [{ name: project.name, open: open.length, modified: modified ? dayKey(modified) : null }];
+    seen.add(project.path);
+    return [{ path: project.path, notePath: project.notePath, name: project.name,
+      open: new Set(open.map(taskKey)).size, modified: modified ? dayKey(modified) : null }];
   });
-  const special = await specialSources(host, index, today, relevant, notes);
+  return { today, loading, tasks, projects, notes, relevant };
+}
+
+export async function review(host: BotHost, grants?: Grants, index = host.index()) {
+  const { today, notes, tasks, projects, loading, relevant } = briefIndex(index, host.today());
+  const special = await specialSources(host, index, today, relevant, notes, new Set(projects.map(item => item.name)), grants);
   return { today, loading, tasks, projects, folders: folderOptions(notes), connections: connections(host), ...special };
 }
 
