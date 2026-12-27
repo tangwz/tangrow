@@ -5,6 +5,7 @@ import { ItemView, Notice, type App, type ViewStateResult, type WorkspaceLeaf } 
 import { describeError } from '../i18n';
 import { dayKey } from '../model';
 import { taskSummary, unchangedDateSummary } from '../task-summary';
+import { duplicateTaskResults, TASK_DUPLICATE } from './task-changes';
 import { taskChange } from './validate';
 import type { Locale } from '../types';
 import { SidebarUI, icon } from '../ui';
@@ -189,6 +190,7 @@ export class TangrowEngineReview extends ItemView {
   private outcomeShownWith: string | null | undefined;
   private previews = new Map<string, InsertionPreview | null>();
   private stale = new Set<string>();
+  private duplicates = new Set<string>();
   private loaded: string | null = null;
   private loadGeneration = 0;
   private deferred = false;
@@ -309,7 +311,7 @@ export class TangrowEngineReview extends ItemView {
       const body = change.kind === 'update-managed-block' && note?.fields?.tangrow_kind !== 'wiki' ? '' : note?.body;
       previews.set(change.id, body === undefined ? null : insertionPreview(change, body, this.host.settings.language));
     }
-    const stale = await this.host.engine.staleTargets(stored.proposal);
+    const stale = await this.host.engine.staleTargets(stored.proposal, 'notes');
     if (generation !== this.loadGeneration || this.loaded !== this.fingerprint(stored)) return;
     if (JSON.stringify([...previews, ...stale]) === JSON.stringify([...this.previews, ...this.stale])) return;
     this.previews = previews;
@@ -405,6 +407,7 @@ export class TangrowEngineReview extends ItemView {
   private renderProposal(root: HTMLElement, stored: StoredProposal): void {
     const items = reviewItems(stored);
     const selected = this.selection(stored, items);
+    this.duplicates = duplicateTaskResults(stored.proposal.changes, selected);
     this.shown = { proposal: stored.proposal.id, view: this.shownView(stored, selected) };
     const expired = this.host.engine.expired(stored);
     const locked = !this.host.access.canUse();
@@ -467,11 +470,12 @@ export class TangrowEngineReview extends ItemView {
 
     const tasks = stored.proposal.source === 'bot';
     const editingTask = tasks && this.host.engine.taskEditing(stored.proposal.id);
+    if (this.duplicates.size) this.notice(root, 'file-warning', TASK_DUPLICATE);
     if (editingTask) this.ui.paragraph(root, FINISH_TASK, 'tangrow-muted');
     if (tasks) this.ui.paragraph(root, 'Only checked task lines will change. Other text stays as it is. Undo on this device for 7 days, up to 200 groups.', 'tangrow-muted');
     const footer = root.createDiv({ cls: 'tangrow-engine-footer' });
     const apply = this.ui.button(footer, 'Apply checked', () => this.apply(stored), {
-      icon: 'check', level: 'primary', disabled: expired || selected.size === 0 || editingTask
+      icon: 'check', level: 'primary', disabled: expired || selected.size === 0 || editingTask || this.duplicates.size > 0
     });
     apply.dataset.tangrowAction = 'engine-apply';
     // Linked items are counted here, so the number matches what applying writes.
@@ -549,7 +553,7 @@ export class TangrowEngineReview extends ItemView {
     badges.createSpan({ cls: `tangrow-engine-badge is-${item.risk}`, text: this.ui.t(RISK_LABELS[item.risk]) });
     badges.createSpan({ cls: 'tangrow-engine-badge', text: this.ui.t(CONFIDENCE_LABELS[change.confidence]) });
     if (item.suspicious) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Suspicious source') });
-    if (stored.hints?.[change.id]?.duplicateOf?.length) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Possible duplicate') });
+    if (this.duplicates.has(change.id) || stored.hints?.[change.id]?.duplicateOf?.length) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Possible duplicate') });
     const stale = change.kind === 'edit-task' ? this.stale.has(change.id)
       : this.stale.has(change.target) || change.sources.some((source) => this.stale.has(source));
     if (stale) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t(change.kind === 'edit-task' ? 'Task needs review' : 'Note changed') });
@@ -810,7 +814,7 @@ export class TangrowEngineReview extends ItemView {
       this.render();
       return;
     }
-    if (!selected.size) return;
+    if (!selected.size || this.duplicates.size) return;
     // A rejected edit (such as an invalid title) must not let the model's original content be written instead.
     // The change opens in the editor again, even after Done, so the field can be fixed.
     const failed = this.host.engine.refusedEdits(stored.proposal.id, selected)[0];

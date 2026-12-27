@@ -1,4 +1,5 @@
 import { taskSummary, unchangedDateSummary } from '../../task-summary';
+import { duplicateTaskResults, TASK_DUPLICATE } from '../../engine/task-changes';
 import { parseTaskDisplay } from '../../task-display';
 import { indexedTaskLabel } from '../../task-tools';
 import type { TaskRequest, EditTaskChange, Proposal } from '../../engine/types';
@@ -71,12 +72,14 @@ export class TaskCards {
     card.createEl('strong', { text: this.t('Change {count} task lines', { count: ids.length }) });
     for (const change of proposal.changes) if (change.kind === 'edit-task' && ids.includes(change.id)) this.diff(card, change);
     this.scope(card);
+    const duplicates = duplicateTaskResults(proposal.changes, new Set(ids));
+    if (duplicates.size) note(card, this.t(TASK_DUPLICATE));
     if (editing) note(card, this.t('Finish or cancel the task edit in review before continuing.'));
     const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
     button(actions, this.t('Expand review'), () => this.run(() => this.tasks.review(proposal.id)));
     button(actions, this.t('Allow once'), () => this.run(async () => {
       if (day === this.tasks.today()) await this.tasks.apply(proposal, ids);
-    }), true).disabled = editing || !ids.length;
+    }), true).disabled = editing || !ids.length || duplicates.size > 0;
     this.log.createDiv({ cls: 'tangrow-bot-bubble tangrow-bot-guarantee', text: this.t('I’ll only write to your vault when you confirm.') });
   }
 
@@ -192,6 +195,7 @@ export class TaskCards {
         item.createEl('strong', { text: unchanged });
         note(item, t('The date is unchanged. Choose another date to continue.')).setAttribute('role', 'status');
       }
+      if (duplicateTaskResults(changes).size) note(preview, t(TASK_DUPLICATE));
       if (single) {
         this.scope(preview);
         note(preview, t('I’ll only write to your vault when you confirm.'));

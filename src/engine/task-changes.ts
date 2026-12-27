@@ -1,9 +1,24 @@
 import { editTaskLine, normalizeTag, type TaskAction } from '../task-edit';
 import { TASK_LINE } from '../task-tools';
-import type { EditTaskChange, EngineHost } from './types';
+import type { Change, EditTaskChange, EngineHost } from './types';
 
 export const TASK_EDIT_ID = 'bot-task-edit';
 export const TASK_CHANGED = 'This task changed in its note. Open the note to review it.';
+
+export const TASK_DUPLICATE = 'Checked tasks would produce identical lines in one note. Edit them or select just one of each duplicate.';
+
+export function duplicateTaskResults(changes: readonly (Change | null)[], selected?: ReadonlySet<string>) {
+  const first = new Map<string, string>();
+  const duplicates = new Set<string>();
+  for (const change of changes) {
+    if (change?.kind !== 'edit-task' || selected && !selected.has(change.id)) continue;
+    const key = JSON.stringify([change.target, change.after]);
+    const id = first.get(key);
+    if (id === undefined) first.set(key, change.id);
+    else { duplicates.add(id); duplicates.add(change.id); }
+  }
+  return duplicates;
+}
 
 export function readAction(value: unknown): TaskAction | null {
   if (!value || typeof value !== 'object' || !('kind' in value)) return null;

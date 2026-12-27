@@ -15,7 +15,7 @@ import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
 import { readChange, taskChange, validateTaskChanges, type ValidationHost } from './validate';
-import { TASK_CHANGED, TASK_EDIT_ID, taskWrite } from './task-changes';
+import { duplicateTaskResults, TASK_CHANGED, TASK_DUPLICATE, TASK_EDIT_ID, taskWrite } from './task-changes';
 import type { Proposal, TaskRequest } from './types';
 import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState } from './wiki-state';
 
@@ -578,6 +578,7 @@ export class EngineRuntime {
         const checked = this.checked.get(proposalId);
         if (this.taskEditing(proposalId) || !this.visible(stored.proposal.taskId) || snapshot !== JSON.stringify(stored.proposal)
           || checked && (checked.size !== selected.size || [...selected].some(id => !checked.has(id)))) throw new Error(TASK_CHANGED);
+        if (duplicateTaskResults(stored.proposal.changes, selected).size) throw new Error(TASK_DUPLICATE);
       }
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
       const refused = this.refusedEdits(proposalId, selected);
@@ -872,9 +873,9 @@ export class EngineRuntime {
   }
 
   /** Targets and sources whose current revision no longer matches the proposal: changes on them will pause. */
-  async staleTargets(proposal: StoredProposal['proposal']): Promise<Set<string>> {
+  async staleTargets(proposal: StoredProposal['proposal'], scope: 'all' | 'notes' = 'all'): Promise<Set<string>> {
     if (proposal.source === 'bot') {
-      const stale = new Set<string>();
+      const stale = scope === 'notes' ? new Set<string>() : duplicateTaskResults(proposal.changes, this.checkedItems(proposal.id));
       const host = this.deps.host;
       const targets = new Map<string, string | null>();
       for (const change of proposal.changes) {

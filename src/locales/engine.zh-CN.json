@@ -1,4 +1,5 @@
 {
+  "Checked tasks would produce identical lines in one note. Edit them or select just one of each duplicate.": "同一篇笔记里，勾选的任务改完后会有完全相同的行。请修改内容，或每组重复项只勾选一条。",
   "(empty note)": "（空笔记）",
   "A note it needs was not created.": "它依赖的新笔记没有建成。",
   "A note with this title already exists.": "已有同名笔记。",
