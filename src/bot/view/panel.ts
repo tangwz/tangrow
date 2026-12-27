@@ -71,7 +71,10 @@ export class BotPanel {
       if (locale !== this.host.language()) {
         locale = this.host.language();
         this.show(this.page);
-      } else if (this.page === 'ordinary') this.chat.refresh();
+      } else if (this.page === 'ordinary') {
+        this.chat.refresh();
+        this.badges();
+      }
       else if ((this.page === 'main' || this.page === 'lookup' || this.page === 'settings') && this.connected !== this.bot.authorized()) this.show(this.page);
       else if (this.waiting && !this.bot.preview().loading) this.show(this.page);
       else {
@@ -85,6 +88,7 @@ export class BotPanel {
 
   destroy() {
     this.mounted = false;
+    this.brief?.destroy();
     this.question?.destroy();
     this.revision++;
     this.unsubscribe?.();
@@ -222,6 +226,7 @@ export class BotPanel {
     if (this.page === 'ordinary') this.chat.destroy();
     this.question?.destroy();
     this.question = undefined;
+    this.brief?.destroy();
     this.brief = undefined;
     this.preferences = undefined;
     this.unread = undefined;

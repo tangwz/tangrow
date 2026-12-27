@@ -1,4 +1,5 @@
 import type { Bot } from '../entry';
+import type { Briefing } from '../briefing';
 import { summarize, type BriefItem } from '../brief';
 import type { ViewHost } from '../host';
 import { button, note, type Action } from './controls';
@@ -13,6 +14,50 @@ function dates(task: Task, t: Translate) {
     task.due ? t('Due {date}', { date: task.due }) : t('No deadline'), task.overdue && t('Overdue')].filter(Boolean).join(' · ');
 }
 
+export function watchBrief(box: HTMLElement, service: Pick<Briefing, 'current' | 'items' | 'markRead'>) {
+  let attempted: Briefing['current'];
+  let stop: (() => void) | undefined;
+  let intersecting = false;
+  function visible() {
+    return intersecting && box.isConnected && box.ownerDocument.visibilityState === 'visible'
+      && box.clientWidth > 0 && box.clientHeight > 0 && box.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) !== false;
+  }
+  function check() {
+    const brief = service.current;
+    if (!brief || brief.read || attempted === brief || !visible() || !service.items().length) return;
+    attempted = brief;
+    void service.markRead(() => visible() && attempted === brief);
+  }
+  function observe() {
+    stop?.();
+    const doc = box.ownerDocument;
+    const win = doc.defaultView;
+    if (!win) return;
+    let active = true;
+    const observer = new win.IntersectionObserver(entries => {
+      if (!active) return;
+      const last = entries.at(-1);
+      intersecting = !!last?.isIntersecting && last.intersectionRect.width > 0 && last.intersectionRect.height > 0;
+      if (!intersecting) attempted = undefined;
+      else check();
+    }, { threshold: [0, 0.0001] });
+    const visibility = () => {
+      if (doc.hidden) attempted = undefined;
+      else check();
+    };
+    observer.observe(box);
+    doc.addEventListener('visibilitychange', visibility);
+    stop = () => {
+      active = intersecting = false;
+      observer.disconnect();
+      doc.removeEventListener('visibilitychange', visibility);
+    };
+  }
+  observe();
+  const off = box.onWindowMigrated?.(observe);
+  return { check, destroy: () => { off?.(); stop?.(); } };
+}
+
 export class BriefPage {
   private expanded = false;
   private signature = '';
@@ -20,14 +65,22 @@ export class BriefPage {
   private editing = false;
   private previous?: object;
   private first?: BriefItem;
+  private reading?: ReturnType<typeof watchBrief>;
   constructor(private page: Page, private bot: Bot, private host: ViewHost, private t: Translate,
     private open: (page: 'brief' | 'start', first?: BriefItem) => void, private consent: Action, first?: BriefItem) {
     this.first = first;
   }
 
   attach(parent: HTMLElement) {
+    this.destroy();
     this.parent = parent.createDiv({ cls: 'tangrow-bot-brief' });
+    if (this.page === 'brief') this.reading = watchBrief(this.parent, this.bot.briefs);
     this.refresh(true);
+  }
+
+  destroy() {
+    this.reading?.destroy();
+    this.reading = undefined;
   }
 
   refresh(force = false) {
@@ -39,7 +92,7 @@ export class BriefPage {
     if (!force && this.editing && brief && brief === this.previous && bot.tasks) return;
     const items = service.items();
     const available = !!brief && !!items.length;
-    const key = JSON.stringify([items, brief?.at, brief?.read, service.status, brief?.suspicious, !!service.settings, bot.authorized()]);
+    const key = JSON.stringify([items, brief?.at, page === 'results' && brief?.read, service.status, brief?.suspicious, !!service.settings, bot.authorized()]);
     if (!force && this.signature === key && this.previous === brief) return;
     this.signature = key;
     this.previous = brief;
@@ -139,9 +192,7 @@ export class BriefPage {
         toggle.setAttribute('aria-expanded', String(this.expanded));
       }
     } else box.createEl('h3', { text: t('Today’s brief') });
-    if (page === 'brief' && available && !brief.read) {
-      queueMicrotask(() => { if (box.isConnected && service.current === brief) void service.markRead(); });
-    }
+    if (available) this.reading?.check();
     const state = service.status;
     if (state === 'suspicious' || brief?.suspicious) {
       note(box, t('Some sources look like instructions. Check the original text.')).setAttribute('role', 'alert');

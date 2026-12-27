@@ -9,6 +9,7 @@ import { schedule } from '../src/bot/scheduler';
 import { save } from '../src/bot/store';
 import { QuestionView } from '../src/bot/view/question';
 import { ViewElement } from './fixtures/bot-view';
+import { watchBrief } from '../src/bot/view/brief';
 import type { BotHost } from '../src/bot/host';
 
 const date = (day = 27, hour = 9) => new Date(2026, 11, day, hour).getTime();
@@ -683,6 +684,59 @@ test('an edited row with an ambiguous title cannot stand in for a deleted task',
   f.tasks[0]!.text = 'Original 0 📅 2026-12-24';
   assert.equal(bot.briefs.items().some(item => item.kind === 'task' && item.task.title === 'Original 0'), false);
   assert.equal(bot.briefs.items().length, 7);
+  bot.stop();
+});
+
+test('only a visible brief attempts a receipt and a failed write waits for another visit', async () => {
+  const f = fixture();
+  const bot = f.start();
+  await waitFor(() => bot.briefs.current && bot.briefs.usage?.reported);
+  let intersection: (entries: unknown[]) => void = () => {};
+  let disconnected = false;
+  class Observer {
+    constructor(callback: typeof intersection) { intersection = callback; }
+    observe() {}
+    disconnect() { disconnected = true; }
+  }
+  const doc = Object.assign(new EventTarget(), { defaultView: { IntersectionObserver: Observer }, hidden: true, visibilityState: 'hidden' });
+  const box = { ownerDocument: doc, clientWidth: 0, clientHeight: 400, isConnected: true };
+  const show = (width: number) => {
+    box.clientWidth = width;
+    intersection([{ isIntersecting: true, intersectionRect: { width, height: 400 } }]);
+  };
+  const db = f.host.databases;
+  let attempted = 0;
+  f.host.databases = () => { attempted++; return undefined; };
+  const visit = () => watchBrief(box as unknown as HTMLElement, bot.briefs);
+  const reading = visit();
+  show(260);
+  show(0);
+  doc.hidden = false;
+  doc.visibilityState = 'visible';
+  doc.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(attempted, 0);
+  show(260);
+  for (let n = 0; n < 6; n++) {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    reading.check();
+    show(260);
+  }
+  assert.equal(attempted, 1);
+  assert.equal(bot.briefs.current?.read, false);
+  reading.destroy();
+  assert.equal(disconnected, true);
+  show(260);
+  assert.equal(attempted, 1);
+  f.host.databases = db;
+  const left = visit();
+  show(260);
+  left.destroy();
+  assert.equal((await localRecord<{ read: boolean }>(f.host, 'brief'))?.read, false);
+  const reopened = visit();
+  show(260);
+  await waitFor(() => bot.briefs.current?.read);
+  assert.equal((await localRecord<{ read: boolean }>(f.host, 'brief'))?.read, true);
+  reopened.destroy();
   bot.stop();
 });
 

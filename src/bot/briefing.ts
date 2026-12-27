@@ -163,16 +163,21 @@ export class Briefing {
     this.state = 'idle';
   }
 
-  async markRead() {
+  async markRead(visible = () => true) {
     const result = this.current;
-    if (!result || result.read) return;
-    result.read = true;
-    this.changed();
+    if (!result || result.read || !visible()) return;
     try {
+      let marked = false;
       await localRecord<Brief>(this.host, 'brief', stored => {
-        if (stored && this.current === result && stored.at === result.at && stored.access === result.access) return { ...stored, read: true };
-      });
-    } catch { if (this.current === result) { result.read = false; this.changed(); } }
+        if (!stored || this.current !== result || stored.at !== result.at || stored.access !== result.access || !visible()) return;
+        marked = true;
+        return { ...stored, read: true };
+      }, this.vault);
+      if (marked && this.current === result) {
+        result.read = true;
+        this.changed();
+      }
+    } catch { return; }
   }
 
   async refresh() {
