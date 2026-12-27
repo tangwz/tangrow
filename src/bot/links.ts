@@ -136,7 +136,16 @@ export class VaultLinks {
         const range = complete ?? destinationAt(body, end + 1);
         if (!range) continue;
         if (!complete) consume = false;
-        target = this.target(from, body.slice(range.start, range.end), false);
+        const path = body.slice(range.start, range.end);
+        target = this.target(from, path, false);
+        if (task && complete && path.includes('[[')) {
+          for (const match of path.matchAll(/\\.|!?\[\[((?:\\.|[^\[\]\\\r\n])+)\]\]/gu)) {
+            if (!match[1]) continue;
+            const nested = this.target(from, match[1].split(/\\?\|/u, 1)[0]!, true);
+            const at = offset + range.start + match.index;
+            if (nested !== undefined) refs.push({ start: at, end: at + match[0].length, target: nested });
+          }
+        }
         end = range.after;
       } else if ((task || definitions.size) && !declared.has(offset + start)) {
         const label = labelAt(body, end);

@@ -865,6 +865,41 @@ test('an incomplete task destination checks its prefix and scans inside it for e
   bot.stop();
 });
 
+test('task destinations check nested wiki targets without consuming titles, code, escapes or subsequent links', async () => {
+  const f = fixture();
+  f.files.set('Private/Bluejay.md', 'Excluded');
+  const denied = [
+    '[P1](#todo，见[[Private/Bluejay|蓝皮书]])',
+    '[P1](https://example.org/next[[Private/Bluejay]])',
+    '[P1](<https://example.org/![[Private/Bluejay|Blue Book]]> "Page title")',
+    '[P1](#todo![[Private/Bluejay|Blue Book]])',
+    '[P1](#todo[[Atlas]]![[Private/Bluejay#part]])',
+    '[P1](#todo[[No]])', '[P1](#todo[[Missing]])',
+    '[P1](#todo[[Atlas]])[Next](../Private/Bluejay.md)',
+    '[P1](#todo[[Atlas]] "Title")[[Private/Bluejay]]',
+    '[P1](#todo\\\\[[Private/Bluejay]])'
+  ];
+  const allowed = [
+    '[P2](#todo[[Atlas|计划]])', '[P2](<https://example.org/![[Atlas|Our plan]]>)',
+    '[P2](#todo\\[[Private/Bluejay]])', '[P2](#todo[[Atlas]] "Title [[Private/Bluejay]]")',
+    '`[P2](#todo![[Private/Bluejay]])`', '[P2](#todo[[Atlas]])[Next](https://example.org)'
+  ];
+  f.tasks.splice(0, f.tasks.length, ...[...denied, ...allowed].map((label, line) => ({
+    path: f.path, line, done: false, text: label + ' 📅 2026-12-26'
+  })));
+  const expected = allowed.map(label => '- [ ] ' + label + ' 📅 2026-12-26');
+  const bot = createBot(f.host)!;
+  assert.deepEqual(bot.preview().tasks.map(task => task.raw), expected);
+  assert.deepEqual((await bot.review()).tasks.map(task => task.raw), expected);
+  f.reads.length = 0;
+  bot.briefs.start();
+  await waitFor(() => bot.briefs.current);
+  assert.doesNotMatch(f.sent[0]!.data, /P1/u);
+  for (const line of expected) assert.ok(f.sent[0]!.data.includes(JSON.stringify(line)));
+  assert.deepEqual(f.reads, []);
+  bot.stop();
+});
+
 test('a hidden heading closes the three journal suggestions even when the list is short', async () => {
   const f = fixture();
   for (const heading of ['## Notes <!-- draft -->', '## Notes', '**Notes** <!-- private -->', 'Other\n===']) {
