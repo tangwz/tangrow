@@ -282,10 +282,7 @@ export class Briefing {
       if (!current() || !connection()) return charged;
       if (items.length) {
         this.publish(brief);
-        if (sent && sources.data.focus && access.writing) {
-          await localRecord<string>(this.host, 'first-focus/' + access.writing.id, value =>
-            current() && value === sources.data.focus ? null : undefined).catch(() => {});
-        }
+        if (sent) await sources.consumeFocus?.(current).catch(() => {});
         if (sent && sources.reviewDay && this.memory && !sources.suspicious && current() && currentSources(this.host, access, sources.version)) {
           try {
             await this.memory.learning.review(sources.reviewDay, sources.data.log?.facts ?? [],

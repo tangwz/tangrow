@@ -1,14 +1,14 @@
-import { memoryFile, memoryText, memoryNames, memorySections, memorySize, plainMemoryText } from '../memory-format';
+import { attribution, memoryFile, memoryText, memoryNames, memorySections, memorySize, plainMemoryText } from '../memory-format';
 import { localRecord } from './budget';
-import { isSetting, preference } from './intent';
+import { confirmedDetail, isSetting, preference } from './intent';
 import { Learning } from './learning';
-import { briefIndex, specialPaths } from './setup';
-import { attribution } from '../memory-format';
+import { specialPaths } from './setup';
+import { calibration, saveFocus } from './focus';
 import { exclusionReason } from '../engine/context';
 import type { Change, ChangeSetRecord, MemoryEdit, MemoryRequest, LogIntent } from '../engine/types';
 import type { BotHost } from './host';
 import { JournalLog, notebookPaths } from './journal-log';
-import { setWriting, type Authorization } from './store';
+import { firstFocusKey, setWriting, type Authorization } from './store';
 
 type LearnedEdit = Extract<MemoryEdit, { type: 'learn' }>;
 
@@ -33,6 +33,7 @@ function changes(edit: LearnedEdit, zh: boolean) {
 export class Memory {
   readonly journal: JournalLog;
   private ready = false;
+  private initialDraft?: ReturnType<typeof calibration>;
   failed = false;
   pending?: string;
   readonly learning: Learning;
@@ -68,6 +69,7 @@ export class Memory {
   }
 
   reset() {
+    this.initialDraft = undefined;
     this.pending = undefined;
     this.failed = false;
     this.journal.reset();
@@ -85,12 +87,25 @@ export class Memory {
   paths(day?: string) { return notebookPaths(this.host, day); }
   today() { return this.host.today(); }
   hasLog() { return !!this.host.note(this.paths().log); }
+  private datedLogs() {
+    const index = this.host.index();
+    const { supportFolder, ...rules } = index.exclusions;
+    return index.notes.flatMap(note => {
+      const file = memoryFile(note.path);
+      return file?.day && file.folder === supportFolder && !exclusionReason(note.path, note.fields, rules)
+        ? [{ path: note.path, day: file.day, rules }] : [];
+    }).sort((a, b) => b.day.localeCompare(a.day));
+  }
+  hasFolder() { return !!this.datedLogs().length; }
   get available() { return !!this.host.memory; }
 
   initial() {
-    const { projects, tasks } = briefIndex(this.host.index(), this.host.today());
-    return { projects: projects.filter(p => plainMemoryText(p.name)).slice(0, 2).map(p => p.name),
-      tasks: tasks.filter(item => item.indexed && plainMemoryText(item.title)).slice(0, 3).map(item => item.title.replace(/\s+\^[\w-]+$/u, '')) };
+    const access = this.active();
+    if (!access?.writing?.first) throw Error('Access changed');
+    if (this.initialDraft?.vault !== this.host.vaultId() || this.initialDraft.access !== firstFocusKey(access)) {
+      this.initialDraft = calibration(this.host, access);
+    }
+    return this.initialDraft;
   }
 
   async previous() {
@@ -175,28 +190,42 @@ export class Memory {
 
   undo(id: string) { return this.host.memory?.undo(id); }
   retry(id: string) { return this.host.memory?.retry(id); }
-  folder() { return this.host.memory?.folder(this.paths().folder); }
+  async folder() {
+    const access = this.active();
+    if (!access) throw Error('Access changed');
+    for (const { path, rules } of this.datedLogs()) {
+      const current = await (this.host.currentFields?.(path) ?? this.host.read(path));
+      if (access !== this.active()) throw Error('Access changed');
+      if (current && !exclusionReason(path, current.fields, rules)) return this.host.memory?.folder(path);
+    }
+    throw Error('Folder not available');
+  }
 
   async first(about?: string, focus?: string) {
     const access = this.active();
     if (!access?.writing?.first) return;
-    const id = access.writing.id;
+    const { sources } = this.initial();
     if (about?.trim()) {
       const result = await this.remember(about, true);
       if (result !== 'saved') return result;
     }
     if (this.active() !== access) throw Error('Access changed');
-    await localRecord<string>(this.host, 'first-focus/' + id, () => this.active() === access ? focus?.trim() || null : undefined);
+    await saveFocus(this.host, access, sources, focus, () => this.active() === access);
     if (this.active() !== access) throw Error('Access changed');
     setWriting(this.host, access, { first: undefined });
+    this.initialDraft = undefined;
     this.host.changed?.();
     return 'saved';
   }
 
-  async command(goal: string) {
+  async command(goal: string, previous?: string) {
     const match = /^\/(?:记住|remember)(?:\s+([\s\S]+))?$/iu.exec(goal.trim());
     if (match) return this.remember(match[1] ?? '');
-    if (this.pending && /^(?:记住|remember)$/iu.test(goal.trim())) return this.remember(this.pending);
+    if (/^(?:记住|remember)$/iu.test(goal.trim())) {
+      const value = this.pending || previous && confirmedDetail(previous);
+      return value ? this.remember(value) : 'invalid';
+    }
+    this.pending = undefined;
     const suggestion = preference(goal);
     if (!suggestion || !this.settings) return;
     const { rule, explicit } = suggestion;

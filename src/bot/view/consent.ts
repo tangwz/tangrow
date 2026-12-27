@@ -100,7 +100,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
     const local = parent.createDiv({ cls: 'tangrow-bot-card' });
     local.createEl('h4', { text: t('What Bot writes') });
     note(local, t('I keep what I remember in Bot memory and what I do in daily logs. You can open, edit or delete them anytime.'));
-    note(local, t('I only write daily logs, About you and project sections automatically. Your rules always needs your approval. I’ll ask before writing anything else.'));
+    note(local, t('I only write daily logs, About you and project sections automatically. I always ask before adding to Your rules. I’ll ask before writing anything else.'));
     note(local, t('The choices above control reading. You can turn off automatic writing separately in Bot settings.'));
     if (saved && !actions.writing) check(local, t('Allow Bot to write memory and daily logs'), false, enabled => { writing = enabled; });
   }

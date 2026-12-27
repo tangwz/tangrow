@@ -501,8 +501,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           enabled: (request, undo) => !!this.bot?.memory.allowed(request, undo),
           record: (record, previous) => this.bot?.memory.recorded(record, previous),
           folder: async path => {
-            const folder = this.app.vault.getAbstractFileByPath(path);
-            if (!(folder instanceof TFolder) || !await revealInFileList(this.app, folder)) throw Error('Folder not available');
+            const file = this.app.vault.getFileByPath(path);
+            if (!file || !await revealInFileList(this.app, file)) throw Error('Folder not available');
           }
         }),
         platform: {

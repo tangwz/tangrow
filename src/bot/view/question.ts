@@ -179,14 +179,15 @@ export class QuestionView {
     if (this.q.failedFor(this.key)) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     if (this.q.busy && !running) note(this.feed, t('Bot is answering in another conversation.'));
     if (!this.composition) this.input.value = this.thread.draft;
-    this.input.disabled = running || !this.q.ready();
+    this.input.disabled = running || !this.q.ready() && !this.memory?.bot.memory.settings;
     this.add.disabled = this.input.disabled;
     this.chosen();
     this.icon(this.send, running ? 'square' : 'arrow-up', running ? t('Stop answering') : t('Send question'));
     this.sync();
     const answerEnd = this.cards?.followingQuestion ? Math.max(0, this.feed.scrollHeight - this.feed.clientHeight) : undefined;
     this.cards?.attach(this.feed);
-    if (answerEnd === undefined) this.scroll();
+    if (this.memory?.bot.memory.settings?.first && !this.thread.turns.length) this.feed.scrollTop = 0;
+    else if (answerEnd === undefined) this.scroll();
     else this.feed.scrollTop = answerEnd;
   }
 
@@ -294,8 +295,9 @@ export class QuestionView {
 
   private sync() {
     const running = this.q.busy === this.key;
-    this.add.disabled = this.input.disabled || !!this.composition;
-    this.send.disabled = !running && (this.waiting || !!this.composition || !this.q.ready() || !!this.q.busy || !this.input.value.trim() || /(?:^|\s)@/u.test(this.input.value));
+    const local = !!this.memory?.bot.memory.settings && /^(?:\/(?:记住|remember)(?:\s|$)|记住$|remember$)/iu.test(this.input.value.trim());
+    this.add.disabled = this.input.disabled || !!this.composition || !this.q.ready();
+    this.send.disabled = !running && (this.waiting || !!this.composition || !this.q.ready() && !local || !!this.q.busy || !this.input.value.trim() || /(?:^|\s)@/u.test(this.input.value));
     this.input.rows = Math.min(4, Math.max(1, this.input.value.split('\n').length));
   }
 
@@ -394,7 +396,11 @@ export class QuestionView {
       this.refreshBrief();
       return;
     }
-    const selected = [...this.thread.selected];
+    const thread = this.thread;
+    const selected = [...thread.selected];
+    const current = () => !this.disposed && !this.composition && this.thread === thread
+      && this.revision === revision && this.input.value === draft && thread.draft === draft
+      && JSON.stringify(thread.selected) === JSON.stringify(selected);
     this.preview?.remove();
     this.waiting = true;
     this.sync();
@@ -404,15 +410,17 @@ export class QuestionView {
         this.scroll();
         return;
       }
-      if (this.memory && !selected.length && await this.memory.command(this.feed, draft, () => {
+      const previous = this.thread.turns.at(-1);
+      if (this.memory && !selected.length && await this.memory.command(this.feed, draft, current, () => {
         this.q.draft(this.key, '', []);
         this.input.value = '';
-      })) {
+      }, previous?.outcome?.state === 'done' && !previous.selected.length ? previous.question : undefined)) {
         this.scroll();
         return;
       }
+      if (!current()) return;
       const plan = await this.q.prepare({ thread: this.key, goal: draft, selected, anchor: this.conversation?.anchor });
-      if (this.disposed || this.revision !== revision || this.thread.draft !== draft || JSON.stringify(this.thread.selected) !== JSON.stringify(selected)) return;
+      if (!current()) return;
       if (plan.kind === 'direct') { await this.run(plan); return; }
       this.preview = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
       if (plan.kind === 'selected') this.confirmSources(this.preview, plan);

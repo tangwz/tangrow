@@ -72,7 +72,7 @@ export class MemoryView {
         this.action(links, t('Looks good'), this.main, true);
       } else {
         this.action(links, t('Open Bot memory note'), () => this.host.revealSource(state.path)).disabled = !state.exists;
-        this.action(links, t('Open log folder'), () => memory.folder());
+        this.action(links, t('Open log folder'), () => memory.folder()).disabled = !memory.hasFolder();
       }
     } catch { this.error(parent); }
   }
@@ -127,6 +127,18 @@ export class MemoryView {
           });
           input.focus();
         });
+        const undo = memory.receipts.find(({ record, undoable }) => {
+          const change = record.changes[0];
+          return undoable && change?.kind === 'update-bot-memory' && change.target === state.path
+            && change.edit.type === 'manual' && change.edit.heading === heading && change.edit.row.after === row.raw;
+        });
+        if (undo) this.action(controls, t('Undo edit'), async () => {
+          const change = undo.record.changes[0];
+          if (change?.kind !== 'update-bot-memory' || change.edit.type !== 'manual' || !change.edit.row.before
+            || !await memory.undo(undo.record.id)) throw Error();
+          row = { ...row, raw: change.edit.row.before };
+          draw();
+        });
         this.action(controls, t('Delete'), async () => {
           deleted = await memory.edit(state.path, heading, row, null) ?? undefined;
           draw();
@@ -169,9 +181,10 @@ export class MemoryView {
       if (memory.settings) {
         const toggle = check(card, source === 'memory' ? t('Remember automatically') : t('Write daily logs'), memory.settings[source], enabled => {
           try {
+            const panel = parent.closest('.tangrow-bot-view');
             memory.update(source, enabled);
             this.settings();
-            parent.ownerDocument.querySelector<HTMLInputElement>('.tangrow-bot-view input[data-bot-writing="' + source + '"]')?.focus();
+            panel?.querySelector<HTMLInputElement>('input[data-bot-writing="' + source + '"]')?.focus();
           }
           catch { toggle.checked = !enabled; this.error(card); }
         });
@@ -231,7 +244,7 @@ export class MemoryView {
     const { t, bot: { memory } } = this;
     const box = parent.createDiv({ cls: 'tangrow-bot-card' });
     box.createEl('h4', { text: t('Your rules') });
-    note(box, t('Your rules has {count} characters. The limit is 2,000. I still send the full text when allowed. Shorten it before adding more.', { count: size }));
+    note(box, t('The “Your rules” section contains {count} characters. The limit is 2,000. I still send the full text when allowed. Shorten it before adding more.', { count: size }));
     if (memory.pending) {
       note(box, t('Waiting to add · {text}', { text: memory.pending }));
       note(box, t('After shortening it, reply “Remember” to add the waiting entry.'));
@@ -242,20 +255,22 @@ export class MemoryView {
 
   private first(parent: HTMLElement) {
     const { bot, t } = this;
-    const { projects, tasks } = bot.memory.initial();
+    const { projects, tasks, draft } = bot.memory.initial();
     const card = parent.createDiv({ cls: 'tangrow-bot-card tangrow-bot-memory' });
-    const field = (label: string, value: string) => {
+    const field = (key: 'about' | 'focus', label: string, value: string) => {
       const wrapper = card.createEl('label');
       wrapper.createEl('strong', { text: label });
       const input = wrapper.createEl('textarea', { attr: { rows: '3', 'aria-label': label } });
-      input.value = value;
+      input.value = draft[key] ?? value;
+      input.addEventListener('input', () => { draft[key] = input.value; });
       return input;
     };
-    const about = field(t('What I know about you'), projects.map(name => t('You are working on {name}.', { name })).join('\n'));
-    const focus = field(t('Your recent priorities'), tasks.join('\n'));
+    const about = field('about', t('What I know about you'), projects.map(name => t('You are working on {name}.', { name })).join('\n'));
+    const focus = field('focus', t('Your recent priorities'), tasks.join('\n'));
     note(card, t('I’ll add only the first part to Your rules. Your priorities are used for the first brief only.'));
     const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
     const finish = async (save: boolean) => {
+      if (bot.memory.initial().draft !== draft) throw Error('Access changed');
       const result = save ? await bot.memory.first(about.value, focus.value) : await bot.memory.first();
       if (result !== 'saved') {
         if (result === 'long') this.limit(card, (await bot.memory.read()).size);
@@ -275,6 +290,12 @@ export class MemoryView {
     if (!memory) return;
     if (memory.settings?.first) this.first(parent);
     this.status(parent.createDiv());
+    if (this.bot.grants?.memory) {
+      const warning = parent.createDiv();
+      void memory.read().then(state => {
+        if (warning.isConnected && state.size > 2000) this.limit(warning, state.size);
+      }).catch(() => {});
+    }
     const receipt = memory.receipts.find(({ record }) => {
       const change = record.changes[0];
       return change?.kind === 'update-bot-memory' && (change.edit.type === 'rules'
@@ -304,9 +325,13 @@ export class MemoryView {
     });
   }
 
-  async command(parent: HTMLElement, draft: string, clear: Action) {
+  async command(parent: HTMLElement, draft: string, current: () => boolean, clear: () => void, previous?: string) {
     const { bot: { memory }, t } = this;
-    const result = await memory.command(draft);
+    const result = await memory.command(draft, previous);
+    if (!current()) {
+      if (result === 'offer' || result === 'repeat') memory.pending = undefined;
+      return false;
+    }
     if (!result) return false;
     if (result === 'saved') { clear(); this.main(); return true; }
     if (result === 'consent') {
@@ -330,6 +355,7 @@ export class MemoryView {
     this.action(actions, t('No thanks'), () => { memory.pending = undefined; card.remove(); });
     const accept = this.action(actions, t('Remember'), async () => {
       const saved = await memory.remember(text);
+      if (!card.isConnected) return;
       if (saved === 'saved') { this.main(); return; }
       if (saved === 'long') { card.empty(); this.limit(card, (await memory.read()).size); }
       else this.error(card);

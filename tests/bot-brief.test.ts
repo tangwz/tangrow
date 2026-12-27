@@ -1703,3 +1703,20 @@ test('brief projection checks live project properties and hides private descenda
   assert.match(JSON.stringify(data), /Public/u);
   assert.doesNotMatch(JSON.stringify(data), /Nightjar|hidden|secret|Sensitive|Atlas|Redacted|Original/u);
 });
+
+test('literal headings inside comments and fences never reopen an archived project in a dispatched brief', async () => {
+  const f = fixture();
+  const path = 'Support/Bot memory.md';
+  f.projects.push({ ...f.projects[0]!, path: 'Nightjar', name: 'Nightjar', status: 'archived' });
+  const body = ['## Your rules', '- allowed', ...['%%', '<!--', '~~~', '\x60\x60\x60md'].flatMap(marker =>
+    ['## Project · Nightjar', marker, '## About you', marker === '<!--' ? '-->' : marker.replace('md', ''), '- avoidthisdetail']),
+    '## About you', '- safeagain'].join('\n');
+  f.files.set(path, body);
+  save(f.host, f.route, { ...grants, memory: true }, undefined, schedule('explicit'));
+  const bot = f.start();
+  await waitFor(() => f.sent.length);
+  assert.match(f.sent[0]!.data, /allowed.*safeagain/su);
+  assert.doesNotMatch(f.sent[0]!.data, /Nightjar|avoidthisdetail/u);
+  assert.equal(f.files.get(path), body);
+  bot.stop();
+});

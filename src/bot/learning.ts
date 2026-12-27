@@ -1,7 +1,7 @@
-import { attribution, decisionFact, eventText, learnedText, memoryFile, memoryNames, memorySections, memorySize, observedActions } from '../memory-format';
+import { attribution, decisionFact, eventText, learnedText, memoryFile, memoryNames, memorySections, memorySize, observedActions, revisedDecision } from '../memory-format';
 import type { MemoryRow } from '../engine/types';
 import type { Memory } from './memory';
-import { decision, topic } from './intent';
+import { decision } from './intent';
 import { accessibleProject } from './access';
 import type { BotHost } from './host';
 import { specialPaths } from './setup';
@@ -17,11 +17,16 @@ function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, ve
   });
   if (existing.some(row => row.text === text && row.count === count && (!count || row.day === day))
     || rows.some(row => row.raw === '- ' + text)) return;
-  const subject = topic(text);
-  const similar = existing.filter(row => !!row.count === !!count && subject.length >= 2 && subject === topic(row.text));
-  let after = learnedText(text, day, zh, count);
+  const replacements = existing.flatMap(row => {
+    const revised = count ? row.count && row.text === text ? text : undefined
+      : !row.count ? revisedDecision(row.text, text, zh) : undefined;
+    return revised ? [{ ...row, revised }] : [];
+  });
+  const old = replacements.length === 1 ? replacements[0] : undefined;
+  if (old && !count && old.text === old.revised) return;
+  const single = learnedText(old?.revised ?? text, day, zh, count);
+  let after = single;
   const merged: string[] = [];
-  const old = similar[0];
   const edits: MemoryRow[] = [{ at: old?.at ?? (rows.at(-1)?.at ?? -1) + 1, before: old?.raw ?? null, after }];
   const size = () => memorySize([after, ...rows.filter(row => !edits.some(edit => edit.before === row.raw)).map(row => row.raw)]);
   if (size() > 1000) {
@@ -39,8 +44,13 @@ function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, ve
         merged.push(row.raw);
       }
     }
-    const oldest = existing.filter(row => !similar.includes(row) && !merged.includes(row.raw)).sort((a, b) => a.day.localeCompare(b.day));
-    for (const row of [...similar.slice(1), ...oldest]) {
+    if (size() > 1000 && merged.length) {
+      after = single;
+      merged.length = 0;
+      edits.splice(0, edits.length, { at: (rows.at(-1)?.at ?? -1) + 1, before: null, after });
+    }
+    const oldest = existing.filter(row => row.raw !== old?.raw).sort((a, b) => a.day.localeCompare(b.day));
+    for (const row of oldest) {
       if (size() <= 1000) break;
       edits.push({ at: row.at, before: row.raw, after: null });
       if (!edits[0]!.before && row.at < edits[0]!.at) edits[0]!.at--;
@@ -119,18 +129,24 @@ export class Learning {
 
   async review(day: string, facts: string[], selected: unknown, current: () => boolean) {
     const authority = this.memory.settings?.id;
-    if (!authority || !this.memory.automatic || !current()) return;
+    if (!authority || !this.memory.automatic || !current() || !Array.isArray(selected)
+      || !selected.every(value => Number.isSafeInteger(value))) return;
     const { logPath: path, logDate } = specialPaths(this.host.index(), this.host.today());
     if (!path || day !== logDate) return;
     const file = memoryFile(path)!;
     const note = await this.host.read(path);
     if (!note || note.fields?.tangrow_bot_log_reviewed === true || !current()) return;
+    const sections = memorySections(note.body.split(/\r?\n/u));
+    const local = sections?.get(memoryNames(file.zh).facts) ?? (!file.zh ? sections?.get("Today's events") : undefined);
+    if (!local) return;
     const zh = memoryFile(this.memory.paths().memory)!.zh;
     for (const [i, [action]] of observedActions(file.zh).entries()) {
       const matches = facts.filter(line => eventText(line) === action);
       const line = matches.at(-1);
-      if (!line || matches.length < 2 || !current() || !Array.isArray(selected) || !selected.includes(facts.lastIndexOf(line) + 1)) continue;
-      await this.apply({ text: observedActions(zh)[i]![1], heading: memoryNames(zh).about, count: matches.length, zh, proof: { path, line } }, authority);
+      if (!line || matches.length < 2 || !current() || !selected.includes(facts.lastIndexOf(line) + 1)) continue;
+      const all = local.rows.filter(row => eventText(row.raw) === action);
+      if (all.length < matches.length || !all.some(row => row.raw === line)) return;
+      await this.apply({ text: observedActions(zh)[i]![1], heading: memoryNames(zh).about, count: all.length, zh, proof: { path, line } }, authority);
     }
     if (current() && this.memory.automatic && this.memory.settings?.id === authority) {
       await this.memory.journal.append(() => ({ review: true }), day, path);

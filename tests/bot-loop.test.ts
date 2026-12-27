@@ -1502,3 +1502,21 @@ test('a new opt-out on a project page invalidates an already assembled history b
   assert.equal((await runLoop(f.input)).state, 'excluded');
   assert.equal(count, 1);
 });
+
+test('comments and fenced headings stay inside archived memory in main, selected reads, tools and their histories', async () => {
+  for (const [open, close] of [['%%', '%%'], ['<!--', '-->'], ['~~~', '~~~'], ['\x60\x60\x60md', '\x60\x60\x60']] as const) {
+    const f = fixture();
+    f.index.projects = [...f.index.projects, { ...f.index.projects[0]!, name: 'Nightjar', path: 'Nightjar', status: 'archived' }];
+    f.files.set(memory, ['## Your rules', '- allowed', '## Project · Nightjar', open, '## About you', close,
+      '- privateafterfence', '### 项目 · Atlas', '- hiddenchild', '## About you', '- safeagain'].join('\n'));
+    Object.assign(f.scope, { memory: true, folders: [], onlySpecial: true });
+    assert.equal((await f.run(look(read('N1')), look(search('privateafter')), finish())).state, 'done');
+    assert.match(f.sent[0]!, /allowed.*safeagain/su);
+    assert.match(f.sent[2]!, /Nothing found/u);
+    f.scope.onlySpecial = undefined;
+    f.scope.selected = [memory];
+    assert.equal((await f.run(look(read('N1')), finish())).state, 'done');
+    assert.match(f.history.at(-1)!, /safeagain/u);
+    assert.doesNotMatch(f.history.join('\n'), /Nightjar|privateafterfence|hiddenchild/u);
+  }
+});

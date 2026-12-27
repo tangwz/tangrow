@@ -20,6 +20,10 @@ export interface Authorization extends Grants {
   model: string;
 }
 
+export function firstFocusKey({ writing, connection, recipient, model }: Authorization) {
+  return 'first-focus/' + JSON.stringify([writing?.id, connection, recipient, model]);
+}
+
 export interface Writing {
   id: string;
   log: boolean;

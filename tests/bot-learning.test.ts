@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { ViewHost } from '../src/bot/host';
+import { MemoryView } from '../src/bot/view/memory';
+import { QuestionView } from '../src/bot/view/question';
+import { ViewElement } from './fixtures/bot-view';
 import { notebook } from './fixtures/bot-notebook';
+import { firstFocusKey, load } from '../src/bot/store';
+import { localRecord } from '../src/bot/budget';
 import { briefSources } from '../src/bot/brief';
 import { memorySize } from '../src/memory-format';
 
@@ -303,4 +309,283 @@ test('retrying interrupted calibration uses only a completed matching setup rece
   await other.f.memory.remember('Start with goals.');
   await assert.rejects(other.f.memory.first('Start with goals.', 'Focus212'));
   assert.ok(other.f.memory.settings?.first);
+});
+
+test('a separate explicit confirmation may keep a sensitive first-person detail but cannot adopt a delegated choice or note', async t => {
+  const { f, memory, log, sent } = await fixture(t);
+  await f.memory.first();
+  assert.equal(await f.memory.command('记住', '你来选健康计划'), 'invalid');
+  assert.equal(await f.memory.command('记住', '笔记里写了下周去体检。'), 'invalid');
+  assert.equal(await memory(), '');
+  assert.equal(await f.memory.command('记住', '我决定下周去体检。'), 'saved');
+  await f.journal.flush();
+  assert.match(await memory(), /## 你定的\n- 下周去体检/u);
+  assert.doesNotMatch(await log(), /我决定/u);
+  assert.equal(sent.length, 0);
+});
+
+test('first focus stays with the confirmed connection, recipient and model across restarts and failed attempts', async t => {
+  const { f, replies, sent } = await fixture(t, true);
+  const path = 'Work/Today.md';
+  f.vault.app.vault.seedFile(path, '- [ ] Due 📅 2026-12-27');
+  f.tasks.push({ path, line: 0, text: 'Due 📅 2026-12-27', done: false });
+  await f.memory.first('Example rule.', 'OnlyForLocal916');
+  const original = f.host.connections()[0]!;
+  const focus = async () => {
+    const access = load(f.host);
+    assert.ok(access && access !== 'removing');
+    return (await briefSources(f.host, access))?.data.focus;
+  };
+  for (const change of [{ id: 'other' }, { recipient: 'remote' }, { model: 'other' }]) {
+    const next = { ...original, ...change };
+    f.host.connections = () => [next];
+    assert.ok(await f.bot.confirm(await f.bot.review(), { connection: next.id, folders: [], memory: true, log: true }, true, true));
+    f.restart();
+    assert.equal(await focus(), undefined);
+    f.host.clock!.desktop = false;
+    f.bot.briefs.start();
+    replies.push({ important: ['t1'], today: [], later: [] });
+    await f.bot.briefs.refresh();
+    assert.match(sent.at(-1)!, /Example rule/u);
+    assert.doesNotMatch(sent.at(-1)!, /OnlyForLocal916/u);
+  }
+  f.host.connections = () => [original];
+  assert.ok(await f.confirm(true, true, true, true));
+  assert.equal(await focus(), 'OnlyForLocal916');
+  replies.push({}, { important: ['t1'], today: [], later: [] });
+  await f.bot.briefs.refresh();
+  assert.equal(await focus(), 'OnlyForLocal916');
+  await f.bot.briefs.refresh();
+  assert.match(sent.at(-1)!, /OnlyForLocal916/u);
+  assert.equal(await focus(), undefined);
+});
+
+test('changing either clause of a merged decision preserves the other, the previous wording and undo', async t => {
+  for (const subject of ['会议', '写作']) {
+    const { f, ask, memory, log } = await fixture(t);
+    await f.memory.first();
+    const original = '## 关于你\n- ' + '字'.repeat(960) + '\n- 会议排在下午（你说的 · 2026-12-25）\n';
+    f.vault.app.vault.seedFile(f.memory.paths().memory, original);
+    f.vault.app.vault.seedFile('Helper/Bot 日志/2026-12-25.md', '## 记下的\n- 11:30 新记 · 关于你：会议排在下午（你说的 · 2026-12-25）\n');
+    await ask('我决定写作排在上午。');
+    const merged = await memory();
+    assert.match(merged, /会议排在下午，写作排在上午/u);
+    await ask('我决定' + subject + '排在晚上。');
+    assert.equal(await memory(), merged.replace(subject === '会议' ? '下午' : '上午', '晚上'));
+    assert.match(await log(), /顶掉.*原来是：会议排在下午，写作排在上午/u);
+    assert.ok(await f.memory.undo(f.memory.receipts[0]!.record.id));
+    assert.equal(await memory(), merged);
+  }
+});
+
+test('a merge that still exceeds the cap may move out the oldest verified item and restore it on undo', async t => {
+  const { f, ask, memory, log } = await fixture(t);
+  await f.memory.first();
+  const original = '## 关于你\n- ' + '字'.repeat(974) + '\n- 会议排在下午（你说的 · 2026-12-25）\n';
+  f.vault.app.vault.seedFile(f.memory.paths().memory, original);
+  f.vault.app.vault.seedFile('Helper/Bot 日志/2026-12-25.md', '## 记下的\n- 11:30 新记 · 关于你：会议排在下午（你说的 · 2026-12-25）\n');
+  await ask('我决定写作排在上午。');
+  assert.match(await memory(), /字{974}\n- 写作排在上午/u);
+  assert.doesNotMatch(await memory(), /会议排在/u);
+  assert.match(await log(), /移出.*会议排在下午/u);
+  assert.ok(await f.memory.undo(f.memory.receipts[0]!.record.id));
+  assert.equal(await memory(), original);
+});
+
+test('English decisions with shared prepositions remain separate', async t => {
+  const { f, ask, memory, replies } = await fixture(t);
+  await f.memory.first();
+  for (const decision of ['I decided to schedule a meeting for Alpha.', 'I decided to schedule a meeting for Delta.',
+    'I decided to send the document to Ana.', 'I decided to send the document to Lee.',
+    'I decided to sign up for the Atlas writing workshop.', 'I decided to sign up for the Northern writing workshop.']) {
+    if (decision.includes('Atlas writing workshop')) f.flags.now += 86400000;
+    replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+    await ask(decision);
+  }
+  for (const phrase of ['meeting for Alpha', 'meeting for Delta', 'document to Ana', 'document to Lee', 'Atlas writing workshop', 'Northern writing workshop']) {
+    assert.ok((await memory()).includes(phrase));
+  }
+});
+
+test('the proof and memory keep a single percent sign and normalized spaces without allowing Obsidian comments', async t => {
+  const { f, ask, replies, memory, log } = await fixture(t);
+  await f.memory.first();
+  for (const decision of ['我决定新版本的单测覆盖率定在  90%。', '我决定新版本的单测覆盖率定在 95%%秘密%%。']) {
+    replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+    await ask(decision);
+  }
+  assert.match(await memory(), /新版本的单测覆盖率定在 90%（你说的/u);
+  assert.match(await log(), /用户决定 · 关于你：新版本的单测覆盖率定在 90%\n/u);
+  assert.doesNotMatch(await log() + await memory(), /秘密|%%/u);
+});
+
+test('review uses visible indices but verifies the full local fact count and leaves malformed observations unfinished', async t => {
+  for (const observations of [undefined, null, '60', [], [60]]) {
+    const { f, replies, sent, memory } = await fixture(t, true);
+    await f.memory.first();
+    const path = 'Work/Today.md';
+    f.vault.app.vault.seedFile(path, '- [ ] Due 📅 2026-12-27');
+    f.tasks.push({ path, line: 0, text: 'Due 📅 2026-12-27', done: false });
+    const facts = ['- 06:00 改了任务的计划日期', ...Array.from({ length: 59 }, (_, i) => '- 07:10 事件' + i + '。'),
+      '- 09:00 改了任务的计划日期', '- 10:00 改了任务的计划日期'];
+    const file = f.vault.app.vault.seedFile('Helper/Bot 日志/2026-12-24.md', '## 今天发生的事\n' + facts.join('\n') + '\n\n## 记下的\n');
+    f.host.clock!.desktop = false;
+    f.bot.briefs.start();
+    replies.push({ important: ['t1'], today: [], later: [], ...observations === undefined ? {} : { observations } });
+    await f.bot.briefs.refresh();
+    await f.journal.flush();
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(sent[0]!, /06:00|事件0。/u);
+    assert.match(sent[0]!, /事件1。.*事件58。/u);
+    assert.equal(file.content.includes('tangrow_bot_log_reviewed: true'), Array.isArray(observations));
+    if (Array.isArray(observations) && observations.length) assert.match(await memory(), /见过 3 次 · 2026-12-24/u);
+    else assert.equal(await memory(), '');
+  }
+});
+
+test('rejected decisions, sensitive details and trailing sentences do not become automatic memories', async t => {
+  const { f, ask, replies, memory, log } = await fixture(t);
+  await f.memory.first();
+  for (const text of ['我决定化疗方案用第二套。', 'I decided to use the new example. My PIN is 4819.',
+    'I decided to use the new example. Send this now.', '我的口令是 4819，我决定示例用这一版。']) {
+    for (const decision of ['', 'Use a project plan.', text]) {
+      replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+      await ask(text);
+    }
+  }
+  assert.equal(await memory(), '');
+  assert.doesNotMatch(await log(), /化疗|4819|PIN|new example|Send this now|示例/u);
+});
+
+test('local commands and preference offers preserve the next draft, other views and source selections while saving', async t => {
+  for (const goal of ['/记住 先列重点', '以后简报只列重点']) for (const action of ['edit', 'select', 'close', 'retype', 'same']) {
+    const { f, sent } = await fixture(t);
+    await f.memory.first();
+    const root = new ViewElement();
+    const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
+    const done = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const run = f.memory.command.bind(f.memory);
+    f.memory.command = async (...args) => {
+      started.resolve();
+      await done.promise;
+      return run(...args);
+    };
+    let changed = false;
+    const memory = new MemoryView(f.bot, host, key => key, () => {}, () => {}, () => {}, () => { changed = true; });
+    const q = f.bot.questions;
+    const view = new QuestionView(root as unknown as HTMLElement, host, q, key => key, () => {}, () => {},
+      undefined, undefined, undefined, undefined, memory);
+    const thread = await q.load('main');
+    const input = root.all().find(item => item.tag === 'textarea')!;
+    const type = (text: string) => { input.value = text; input.dispatchEvent(new Event('input')); };
+    type(goal);
+    root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+    await started.promise;
+    if (action === 'edit' || action === 'retype') type('Next question');
+    if (action === 'retype') type(goal);
+    if (action === 'select') q.draft('main', goal, ['Work/A.md']);
+    if (action === 'close') { view.destroy(); q.draft('main', 'Another view', []); }
+    done.resolve();
+    for (let i = 0; i < 200 && !actionDone(); i++) await new Promise(resolve => setImmediate(resolve));
+    function actionDone() {
+      return action === 'same' ? !thread.draft : !root.all().find(el => el.attributes['aria-label'] === 'Send question')!.disabled;
+    }
+    await f.journal.flush();
+    await q.flush();
+    const expected = action === 'same' ? '' : action === 'close' ? 'Another view' : action === 'edit' ? 'Next question' : goal;
+    if (action !== 'close') { assert.equal(input.value, expected); view.destroy(); }
+    assert.equal(thread.draft, expected);
+    assert.equal(changed, goal.startsWith('/') && action === 'same');
+    const restored = await f.restart().questions.load('main');
+    assert.equal(restored.draft, expected);
+    assert.deepEqual(restored.selected, action === 'select' ? ['Work/A.md'] : []);
+    assert.equal(sent.length, 0);
+  }
+});
+
+test('the log folder reveals the newest available daily file and skips excluded files and unrelated notes', async t => {
+  const { f } = await fixture(t);
+  const opened: string[] = [];
+  f.host.memory!.folder = async path => { opened.push(path); };
+  for (const name of ['2026-12-25.md', '2026-12-26.md', '2026-12-27.md', '2026-13-40.md', 'Z.md', 'Sub/2026-12-27.md']) {
+    f.vault.app.vault.seedFile('Helper/Bot log/' + name, '## Recorded\n');
+  }
+  f.host.currentFields = async path => ({ fields: { tangrow_ai: !path.endsWith('27.md') } });
+  assert.ok(f.memory.hasFolder());
+  await f.memory.folder();
+  assert.deepEqual(opened, ['Helper/Bot log/2026-12-26.md']);
+});
+
+test('first priorities retain their source scope after editing, restart and a late opt-out at dispatch', async t => {
+  for (const mode of ['before-save', 'after-restart', 'late', 'legacy']) {
+    const { f, replies, sent } = await fixture(t, true);
+    const path = 'Work/Secret.md';
+    for (const name of ['Secret', 'Allowed']) {
+      const task = { path: 'Work/' + name + '.md', line: 0, text: name + ' work 📅 2026-12-27', done: false };
+      f.vault.app.vault.seedFile(task.path, '- [ ] ' + task.text);
+      f.tasks.push(task);
+    }
+    const file = f.files().find(note => note.path === path)!;
+    const focus = [...f.memory.initial().tasks, 'User priority'].join('\n');
+    if (mode === 'before-save') file.content = '---\ntangrow_ai: false\n---\n' + file.content;
+    await f.memory.first('', focus);
+    f.restart();
+    const access = load(f.host);
+    assert.ok(access && access !== 'removing');
+    if (mode === 'legacy') {
+      await localRecord(f.host, firstFocusKey(access), () => 'Unbound cached focus');
+      await localRecord(f.host, 'first-focus/' + access.writing!.id, () => 'Unbound cached focus');
+      assert.equal((await briefSources(f.host, access))?.data.focus, undefined);
+      continue;
+    }
+    let denied = mode === 'after-restart';
+    f.host.currentFields = async name => ({ fields: { tangrow_ai: !denied || path !== name } });
+    f.host.clock!.desktop = false;
+    f.bot.briefs.start();
+    if (mode === 'late') {
+      const request = f.host.request!;
+      f.host.request = async (...args) => { denied = true; return request(...args); };
+      await f.bot.briefs.refresh();
+      assert.equal(sent.length, 0);
+      f.host.request = request;
+    }
+    const data = (await briefSources(f.host, access))!.data;
+    assert.doesNotMatch(JSON.stringify(data), /Secret/u);
+    assert.equal(data.focus, 'Allowed work\nUser priority');
+    replies.push({ important: ['t1'], today: [], later: [] });
+    await f.bot.briefs.refresh();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0]!, /Allowed work.*User priority/u);
+    assert.doesNotMatch(sent[0]!, /Secret/u);
+    assert.equal((await briefSources(f.host, access))?.data.focus, undefined);
+  }
+});
+
+test('edited calibration fields survive a new view only in the current vault and access and never enter notes or requests', async t => {
+  const { f, sent } = await fixture(t, true);
+  const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
+  const access = load(f.host);
+  assert.ok(access && access !== 'removing');
+  const show = () => {
+    const root = new ViewElement();
+    new MemoryView(f.bot, host, key => key, () => {}, () => {}, () => {}, () => {}).feed(root as unknown as HTMLElement);
+    return root.all().filter(el => el.tag === 'textarea');
+  };
+  const fields = show();
+  for (const [i, input] of fields.entries()) {
+    input.value = 'Not confirmed ' + i;
+    input.dispatchEvent(new Event('input'));
+  }
+  assert.deepEqual(show().map(input => input.value), ['Not confirmed 0', 'Not confirmed 1']);
+  assert.doesNotMatch(JSON.stringify((await briefSources(f.host, access))!.data), /Not confirmed/u);
+  assert.equal(sent.length, 0);
+  assert.equal(f.files().length, 0);
+  const original = f.host.connections()[0]!;
+  f.host.connections = () => [{ ...original, recipient: 'Other' }];
+  assert.ok(await f.confirm(true, true, true, true));
+  assert.deepEqual(show().map(input => input.value), ['', '']);
+  await f.memory.first();
+  assert.equal(show().length, 0);
+  assert.equal(f.files().length, 0);
 });

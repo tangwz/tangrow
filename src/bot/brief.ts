@@ -7,7 +7,7 @@ import { VaultLinks } from './links';
 import { markdownBlocks } from './markdown';
 import { briefIndex, review, specialPaths, type Review } from './setup';
 import type { Authorization, Grants } from './store';
-import { localRecord } from './budget';
+import { loadFocus } from './focus';
 
 type Counts = Awaited<ReturnType<NonNullable<BotHost['counts']>>>;
 type Task = Review['tasks'][number];
@@ -78,11 +78,11 @@ export async function briefSources(host: BotHost, grants: Grants) {
   if (ready && host.currentFields) {
     const hidden = new Set<string>();
     const source = briefIndex(index, host.today());
-    for (const { notePath: path } of source.projects) {
-      if (!path) continue;
+    const projects = new Set(source.projects.map(p => p.notePath).filter((path): path is string => !!path));
+    for (const path of new Set([...projects, ...source.tasks.map(task => task.path)])) {
       const note = await host.currentFields(path);
       if (!note || exclusionReason(path, note.fields, index.exclusions)
-        || note.fields?.tangrow_status && note.fields.tangrow_status !== 'open') hidden.add(path);
+        || projects.has(path) && note.fields?.tangrow_status && note.fields.tangrow_status !== 'open') hidden.add(path);
     }
     if (hidden.size) index = { ...index, notes: index.notes.filter(n => !hidden.has(n.path)) };
   }
@@ -95,7 +95,8 @@ export async function briefSources(host: BotHost, grants: Grants) {
   const tasks = sources.tasks.filter(task => task.indexed).map((task, i) => ({ id: 't' + (i + 1), task }));
   const projects = sources.projects.map((project, i) => ({ id: 'p' + (i + 1), project }));
   const writing = (grants as Authorization).writing;
-  const focus = writing && !writing.first ? await localRecord<string>(host, 'first-focus/' + writing.id) : undefined;
+  const priorities = await loadFocus(host, grants as Authorization, tasks.map(t => t.task));
+  const focus = priorities?.text;
   const reviewDay = writing?.memory && writing.log && grants.memory && grants.log && sources.logPath
     && !(await host.read(sources.logPath))?.fields?.tangrow_bot_log_reviewed ? sources.logDate : undefined;
   const data = {
@@ -108,7 +109,7 @@ export async function briefSources(host: BotHost, grants: Grants) {
   };
   const suspicious = [...data.tasks.map(task => task.line), ...data.projects.map(project => project.name),
     ...sources.memory, ...sources.log, ...yesterday, focus ?? ''].some(looksLikeInstructions);
-  return { today, tasks, projects, counts, data, version, suspicious, reviewDay };
+  return { today, tasks, projects, counts, data, version, suspicious, reviewDay, consumeFocus: priorities?.consume };
 }
 
 type Sources = NonNullable<Awaited<ReturnType<typeof briefSources>>>;

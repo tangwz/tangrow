@@ -1,6 +1,6 @@
 import type { BotHost } from './host';
 import { withStore } from './threads';
-import { memoryFile, plainMemoryText } from '../memory-format';
+import { memoryFile, memoryNames, memorySections, plainMemoryText } from '../memory-format';
 import type { Authorization } from './store';
 import type { MemoryRequest } from '../engine/types';
 
@@ -27,7 +27,7 @@ type Contents = { facts?: string[]; changes?: string[]; review?: true };
 export function plainFact(text: string) {
   return text.replace(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/gu, (_, path: string) => path.split('/').at(-1)!.replace(/\.md$/iu, ''))
     .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1').replace(/https?:\/\/\S+|obsidian:\S+/giu, '')
-    .replace(/[<>#\[\]%]/gu, '').replace(/\s+/gu, ' ').trim();
+    .replace(/[<>#\[\]]|%{2,}/gu, '').replace(/\s+/gu, ' ').trim();
 }
 
 export class JournalLog {
@@ -78,9 +78,14 @@ export class JournalLog {
       if (!file?.day || file.day !== item.edit.day || file.folder !== this.host.index().exclusions.supportFolder) throw Error('Folder changed');
       const log = await this.host.read(item.target);
       if (!current()) return;
-      const before = log?.body.split(/\r?\n/u) ?? [];
-      const counted = (rows: string[]) => rows.flatMap(row => [row, ...before.filter(line => line === row)]);
-      const edit = { ...item.edit, facts: counted(item.edit.facts), changes: counted(item.edit.changes) };
+      const sections = memorySections(log?.body.split(/\r?\n/u) ?? []);
+      const names = memoryNames(file.zh);
+      const facts = !file.zh && !sections?.has(names.facts) ? "Today's events" : names.facts;
+      const counted = (rows: string[], section: string) => {
+        const before = sections?.get(section)?.rows.map(row => row.raw) ?? [];
+        return rows.flatMap(row => [row, ...before.filter(line => line === row)]);
+      };
+      const edit = { ...item.edit, facts: counted(item.edit.facts, facts), changes: counted(item.edit.changes, names.changes) };
       const latest = await this.queue(current, prior => prior.map(e => e.id === item.id && !e.prepared ? { ...e, prepared: true, edit } : e));
       const pending = latest.find(e => e.id === item.id);
       if (!pending) return;

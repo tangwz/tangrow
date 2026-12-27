@@ -79,12 +79,12 @@ export function distinctFolders(folders: string[]): string[] {
 
 export function projectedRows(body: string, projects: Set<string>, relevant?: Set<string>) {
   const visible: number[] = [];
-  const lines = body.split(/\r?\n/u);
   const stack: { depth: number; hidden: boolean }[] = [];
   const parsed = markdownBlocks(body, true);
-  for (const [i, text] of lines.entries()) {
-    const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)\s*$/u.exec(text);
-    if (heading || parsed.lines[i]?.kind === 'setext') {
+  for (const [i, line] of parsed.lines.entries()) {
+    if (line.hidden || line.kind === 'code') continue;
+    const heading = !line.container && line.kind === 'heading' ? /^ {0,3}(#{1,6})[ \t]+(.+?)\s*$/u.exec(line.text) : null;
+    if (heading || !line.container && line.kind === 'setext') {
       const depth = heading?.[1]?.length ?? 1;
       while (stack.length && stack.at(-1)!.depth >= depth) stack.pop();
       const name = heading?.[2]?.replace(/[ \t]+#+$/u, '').trim() ?? '';

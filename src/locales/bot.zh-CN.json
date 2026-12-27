@@ -309,7 +309,7 @@
   "Memory could not be updated. Check the note, access and unsaved edits.": "记忆未能更新。请检查原笔记、授权和未保存的编辑。",
   "Some log entries are waiting on this device. Keep the vault open, check for a conflicting file or unsaved changes and retry.": "本设备有日志待补写。请保持库打开，检查同名文件和未保存的编辑后重试。",
   "Retry log": "重试补写",
-  "Your rules has {count} characters. The limit is 2,000. I still send the full text when allowed. Shorten it before adding more.": "「你定的」有 {count} 字了，最多 2000 字。允许读取时我照常带全文，一句都没有截掉。要再往里加，得你先精简。",
+  "The “Your rules” section contains {count} characters. The limit is 2,000. I still send the full text when allowed. Shorten it before adding more.": "「你定的」有 {count} 字了，最多 2000 字。允许读取时我照常带全文，一句都没有截掉。要再往里加，得你先精简。",
   "Waiting to add · {text}": "等着记的 · {text}",
   "After shortening it, reply “Remember” to add the waiting entry.": "精简到 2000 字以内，再回我一句「记住」，我就加上。",
   "What I know about you": "我对你的了解",
@@ -331,12 +331,13 @@
   "Remember adds one line at the end of Your rules. Nothing else changes.": "点「记住」，在「你定的」末尾加一行，别的不动。",
   "What Bot writes": "Bot 会写什么",
   "I keep what I remember in Bot memory and what I do in daily logs. You can open, edit or delete them anytime.": "我会把记住的事记在「Bot 记忆」里，把做过的事记在每天的日志里，你随时可以打开、改、删。",
-  "I only write daily logs, About you and project sections automatically. Your rules always needs your approval. I’ll ask before writing anything else.": "我只会自动写每天的日志、「关于你」和项目各节。「你定的」要你点头才写。除了这些记忆，写进笔记库之前我都会先问你。",
+  "I only write daily logs, About you and project sections automatically. I always ask before adding to Your rules. I’ll ask before writing anything else.": "我只会自动写每天的日志、「关于你」和项目各节。「你定的」要你点头才写。除了这些记忆，写进笔记库之前我都会先问你。",
   "The choices above control reading. You can turn off automatic writing separately in Bot settings.": "上面的选项只管读取。自动写入可以在 Bot 设置里单独关闭。",
   "Allow Bot to write memory and daily logs": "允许 Bot 写入记忆和每天的日志",
   "Use only allowed logs": "仅用已允许的日志",
   "Use only allowed memory": "仅用已允许的记忆",
   "Bot automatically writes memory and daily logs. Review other changes first.": "Bot 会自动写记忆和每天的日志，其他改动请先过目。",
   "Bot automatically writes daily logs. Review other changes first.": "Bot 会自动写每天的日志，其他改动请先过目。",
-  "Remove selected sources before adding a rule.": "请先移除指定来源，再添加到「你定的」。"
+  "Remove selected sources before adding a rule.": "请先移除指定来源，再添加到「你定的」。",
+  "Undo edit": "撤销编辑"
 }
