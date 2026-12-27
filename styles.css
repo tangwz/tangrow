@@ -2638,7 +2638,7 @@ button.tangrow-tag-tree-label {
 .tangrow-bot-task-cards input[type="date"] { margin-block: 10px 2px; }
 .tangrow-bot-task-list { max-height: 12rem; overflow-y: auto; padding-inline: 4px; }
 .tangrow-bot-task-diff { margin-block: 12px; }
-.tangrow-bot-task-diff :is(del, ins) {
+.tangrow-bot-task-diff :is(del, ins, code) {
   display: block;
   white-space: pre-wrap;
   font-family: var(--font-monospace);
@@ -2653,4 +2653,10 @@ button.tangrow-tag-tree-label {
 .tangrow-bot-task-diff ins::before { content: "+ "; color: var(--text-success); }
 .tangrow-bot-task-diff ins { border-color: var(--text-success); }
 .tangrow-bot-task-diff strong { display: block; margin-top: 8px; font-size: var(--font-ui-small); }
-.tangrow-bot-approval > button { margin-top: 8px; }
+.tangrow-bot-view .tangrow-bot-approval .tangrow-bot-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.tangrow-bot-view .tangrow-bot-approval button.tangrow-bot-action { padding-inline: 4px; }
+.tangrow-bot-view .tangrow-bot-approval + .tangrow-bot-guarantee { width: fit-content; }

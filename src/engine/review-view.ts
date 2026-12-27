@@ -4,7 +4,7 @@
 import { ItemView, Notice, type App, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import { describeError } from '../i18n';
 import { dayKey } from '../model';
-import { taskSummary } from '../task-summary';
+import { taskSummary, unchangedDateSummary } from '../task-summary';
 import { taskChange } from './validate';
 import type { Locale } from '../types';
 import { SidebarUI, icon } from '../ui';
@@ -637,8 +637,14 @@ export class TangrowEngineReview extends ItemView {
         preview.empty();
         const next = draft();
         done.disabled = !next;
-        if (next) this.renderPreview(preview, next);
-        else this.ui.paragraph(preview, 'Choose a different action or date.', 'tangrow-muted');
+        if (next) { this.renderPreview(preview, next); return; }
+        const unchanged = unchangedDateSummary(change.before, kind.value, date.value, dayKey(), this.host.settings.language);
+        if (unchanged) {
+          preview.createDiv({ cls: 'tangrow-muted', text: this.ui.t('{path} · Line {line}', { path: change.target, line: change.line + 1 }) });
+          preview.createEl('pre', { cls: 'tangrow-engine-diff', text: change.before });
+          preview.createDiv({ text: unchanged });
+          this.ui.paragraph(preview, 'The date is unchanged. Choose another date to continue.', 'tangrow-muted');
+        } else this.ui.paragraph(preview, 'Choose a different action or date.', 'tangrow-muted');
       };
       kind.addEventListener('change', refresh);
       date.addEventListener('input', refresh);

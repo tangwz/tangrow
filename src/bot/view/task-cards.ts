@@ -1,4 +1,4 @@
-import { taskSummary } from '../../task-summary';
+import { taskSummary, unchangedDateSummary } from '../../task-summary';
 import { parseTaskDisplay } from '../../task-display';
 import { indexedTaskLabel } from '../../task-tools';
 import type { TaskRequest, EditTaskChange, Proposal } from '../../engine/types';
@@ -61,9 +61,8 @@ export class TaskCards {
     item.createEl('strong', { text: taskSummary(change, this.tasks.today(), this.ui.language()) });
   }
 
-  private promise(parent: HTMLElement) {
+  private scope(parent: HTMLElement) {
     note(parent, this.t('Only the lines shown will change. Other text stays as it is. Undo on this device for 7 days, up to 200 groups.'));
-    note(parent, this.t('Nothing is written until you confirm.')).addClass('tangrow-bot-guarantee');
   }
 
   private card(proposal: Proposal, ids: string[]) {
@@ -71,13 +70,13 @@ export class TaskCards {
     const card = this.log.createDiv({ cls: 'tangrow-bot-card tangrow-bot-approval' });
     card.createEl('strong', { text: this.t('Change {count} task lines', { count: ids.length }) });
     for (const change of proposal.changes) if (change.kind === 'edit-task' && ids.includes(change.id)) this.diff(card, change);
-    this.promise(card);
+    this.scope(card);
     const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
     button(actions, this.t('Expand review'), () => this.run(() => this.tasks.review(proposal.id)));
     button(actions, this.t('Allow once'), () => this.run(async () => {
       if (day === this.tasks.today()) await this.tasks.apply(proposal, ids);
     }), true).disabled = !ids.length;
-    button(card, this.t('Dismiss proposal'), () => this.run(() => this.tasks.dismiss(proposal.id)));
+    this.log.createDiv({ cls: 'tangrow-bot-bubble tangrow-bot-guarantee', text: this.t('I’ll only write to your vault when you confirm.') });
   }
 
   refresh(force = false) {
@@ -117,7 +116,7 @@ export class TaskCards {
         for (const change of record.changes) {
           if (change.kind === 'edit-task' && record.items[change.id]?.pause === 'error') this.diff(row, change);
         }
-        this.promise(row);
+        this.scope(row);
         button(row, this.t('Retry failed changes'), () => this.run(() => this.tasks.retry(record.id)));
       }
     }
@@ -179,18 +178,30 @@ export class TaskCards {
       const single = changes.length === 1;
       for (let i = 0; i < changes.length; i++) {
         const change = changes[i];
-        if (change) this.diff(preview, change);
-        else note(preview, t('No valid change for {task}. Choose another date or task.', { task: requests[i]!.before }));
+        if (change) { this.diff(preview, change); continue; }
+        const { target, line, before } = requests[i]!;
+        const unchanged = date && unchangedDateSummary(before, kind, date.value, tasks.today(), this.ui.language());
+        if (!unchanged) {
+          note(preview, t('No valid change for {task}. Choose another date or task.', { task: before }));
+          continue;
+        }
+        const item = preview.createDiv({ cls: 'tangrow-bot-task-diff' });
+        note(item, t('{file} · Line {n}', { file: target, n: line + 1 }));
+        item.createEl('code', { text: before });
+        item.createEl('strong', { text: unchanged });
+        note(item, t('The date is unchanged. Choose another date to continue.')).setAttribute('role', 'status');
       }
-      if (single) this.promise(preview);
-      else note(preview, changes.length > 50 ? t('Choose at most 50 tasks.') : t('Review the approval card before writing.'));
+      if (single) {
+        this.scope(preview);
+        note(preview, t('I’ll only write to your vault when you confirm.'));
+      } else note(preview, changes.length > 50 ? t('Choose at most 50 tasks.') : t('Review the approval card before writing.'));
       const actions = preview.createDiv({ cls: 'tangrow-bot-actions' });
       button(actions, t('Cancel'), () => this.editor.empty());
       const confirm = single ? t(kind === 'plan' ? 'Set plan date' : kind === 'due' ? 'Set due date'
         : kind === 'later' ? 'Move to Later' : 'Mark complete') : t('Preview {count} changes', { count: changes.length });
       const day = tasks.today();
       const submit = button(actions, confirm, () => this.run(async () => {
-        if (day !== tasks.today()) { render(); return; }
+        if (submit.disabled || day !== tasks.today()) { render(); return; }
         const proposal = await tasks.submit(requests);
         this.editor.empty();
         const change = proposal.changes[0];

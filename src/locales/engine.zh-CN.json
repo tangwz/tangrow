@@ -264,6 +264,7 @@
   "Mark complete": "勾完成",
   "Only checked task lines will change. Other text stays as it is. Undo on this device for 7 days, up to 200 groups.": "只改勾选的任务行，其他文字不变。本设备 7 天内可撤销，最多保留 200 组。",
   "Choose a different action or date.": "请换个操作或日期。",
+  "The date is unchanged. Choose another date to continue.": "日期没有变。请选择其他日期后再提交。",
   "Plan set to {date}": "已排到 {date}",
   "Plan for {date}": "计划 {date} 做",
   "Due date set to {date}": "截止已改为 {date}",
