@@ -2205,3 +2205,58 @@ test('the engine checks the same merge at write time and cannot infer it from th
     assert.doesNotMatch(await client.log(), /顶掉|Replaced/u);
   }
 });
+
+for (const [scenario, first, next] of [
+  ['two schedules without a separator', "the clients' meeting is scheduled for Monday and the review is scheduled for Tuesday",
+    "the clients' meeting is scheduled for Friday"],
+  ['a shared scheduling verb', 'the meeting is scheduled for Monday and the review for Tuesday',
+    'the meeting is scheduled for Friday'],
+  ['two predicates joined by while', 'the review is scheduled for Tuesday while writing is scheduled for Wednesday',
+    'the review is scheduled for Friday'],
+  ['a clock before another subject', 'the review is scheduled for Tuesday, 9:30 AM while writing is scheduled for Wednesday',
+    'the review is scheduled for Friday, 2 PM'],
+  ['a time joined to the next subject', "the meeting is scheduled for Monday, 9 AM and the clients' review is scheduled for Tuesday",
+    'the meeting is scheduled for Friday, 2 PM']
+] as const) test('an uncertain decision stays intact with ' + scenario, async t => {
+  const client = await fixture(t);
+  const { f } = client;
+  await f.memory.first();
+  const file = f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n');
+  const say = (text: string) => sendDecision(client, 'I decided ' + text + '.');
+  await say(first);
+  const original = await client.memory();
+  const row = '- ' + first + ' (You said · 2026-12-27)';
+  assert.ok(original.includes(row));
+  await say(next);
+  assert.equal(await client.memory(), original + '- ' + next + ' (You said · 2026-12-27)\n');
+  assert.ok(await f.memory.undo(f.memory.receipts[0]!.record.id));
+  assert.equal(await client.memory(), original);
+  await say('writing is scheduled for Thursday');
+  const before = await client.memory();
+  await say('writing is scheduled for Sunday');
+  assert.equal(await client.memory(), before.replace('Thursday', 'Sunday'));
+  assert.ok(await f.memory.undo(f.memory.receipts[0]!.record.id));
+  assert.equal(await client.memory(), before);
+  f.flags.now += 86400000;
+  f.restart();
+  const unrelated = 'writing is scheduled for Saturday';
+  for (const spare of [0, unrelated.length + 2]) {
+    const full = original.replace(row, '- ' + 'z'.repeat(1000 - spare - memorySize([row])) + '\n' + row);
+    file.content = full;
+    await say(next);
+    assert.equal(await client.memory(), full);
+    await say(unrelated);
+    assert.equal(await client.memory(), full);
+  }
+  assert.ok((await client.log()).includes(next));
+  assert.ok((await client.log()).includes(unrelated));
+  assert.doesNotMatch(await client.log(), /顶掉|移出|合并|Replaced|Removed|Merged/u);
+});
+
+test('a separate schedule or quoted predicate does not block a single correction', async t => {
+  await checkDecisionChange(t, 'I decided the meeting is scheduled for Monday at “Planning and Review”.',
+    'I decided the meeting is scheduled for Friday at 2 PM.', 'the meeting is scheduled for Friday at 2 PM');
+  await checkDecisionChange(t, "I decided the meeting is scheduled for Monday, 9 AM, the clients' review is scheduled for Tuesday.",
+    'I decided the meeting is scheduled for Friday at 2 PM.', "the meeting is scheduled for Friday at 2 PM, the clients' review is scheduled for Tuesday");
+  await checkDecisionChange(t, '我决定第二章的例子用《开篇，“第三章的例子用火车”》', '我决定第二章的例子用《春天》', '第二章的例子用《春天》');
+});

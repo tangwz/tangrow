@@ -96,11 +96,12 @@ const pairs = new Map(['《》', '〈〉', '「」', '『』', '“”', '‘’
   .map(pair => [pair[0]!, pair[1]!] as const));
 const closing = new Set(pairs.values());
 
-function clauseEnds(text: string) {
+function outerClauses(text: string) {
   const stack: string[] = [];
-  const ends: number[] = [];
+  const outer = text.split('');
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!;
+    if (stack.length) outer[i] = '_';
     const previous = text[i - 1] ?? '';
     if ((c === "'" || c === '’') && /[\p{Script=Latin}\d]/u.test(previous)) {
       if (/[\p{Script=Latin}\d]/u.test(text[i + 1] ?? '')) continue;
@@ -113,9 +114,8 @@ function clauseEnds(text: string) {
     if (stack.at(-1) === c) stack.pop();
     else if (close) stack.push(close);
     else if (closing.has(c)) return;
-    else if (!stack.length && (c === ',' || c === '，')) ends.push(i);
   }
-  if (!stack.length) return [...ends, text.length];
+  if (!stack.length) return outer.join('').split(/[,，]/u);
 }
 
 export const workTopic = /例子|方案|案例|示例|版本|章节|项目|计划日期|截止日期|评审|会议|写作|复盘|文章|任务|发布|文档|排期|需求|交付|线稿|example|chapter|project|writing|task|meeting|release|review|deadline|document/iu;
@@ -129,20 +129,26 @@ function independentDecision(clause: string) {
 type DecisionSpan = { key: string; schedule: boolean; start: number; end: number };
 
 export function decisionSpans(text: string): DecisionSpan[] | undefined {
-  const ends = clauseEnds(text);
-  if (!ends) return;
+  const clauses = outerClauses(text);
+  if (!clauses) return;
   const spans: DecisionSpan[] = [];
   let from = 0;
-  for (const end of ends) {
-    const clause = text.slice(from, end).trimStart();
+  for (const part of clauses) {
+    const end = from + part.length;
+    const outer = part.trimStart();
+    const start = end - outer.length;
+    const clause = text.slice(start, end);
     if (!clause) return;
-    const subject = /^(?:(.*?(?:例子|案例|示例|方案|版本)(?:用|选))|(.{2,}?(?:排在|约在|定在)|.+? (?:is )?scheduled for ))\s*\S/iu.exec(clause);
-    const key = (subject?.[1] ?? subject?.[2])?.toLowerCase();
-    if (key && ends.length > 1 && !workTopic.test(key)) return;
+    const [verb, extra] = outer.matchAll(/(?:例子|案例|示例|方案|版本)(?:用|选)|(排在|约在|定在)|( (?:is )?scheduled for )/giu);
+    if (extra || verb?.[2] && /\band\b/iu.test(outer)) return;
     const previous = spans.at(-1);
-    if (key) spans.push({ key, schedule: !!subject?.[2], start: end - clause.length, end });
-    else if (previous?.schedule && previous.end === from - 1 && scheduleDetail(clause)) previous.end = end;
-    else if (ends.length > 1 && !independentDecision(clause)) return;
+    if (verb) {
+      const key = clause.slice(0, verb.index + verb[0].length).toLowerCase();
+      if (!clause.slice(key.length).trim() || verb[1] && verb.index < 2 || clauses.length > 1 && !workTopic.test(key)) return;
+      if (from && verb[2] && !/^\p{L}[\p{L}'’ -]*$/u.test(outer.slice(0, verb.index))) return;
+      spans.push({ key, schedule: !!(verb[1] || verb[2]), start, end });
+    } else if (previous?.schedule && previous.end === from - 1 && scheduleDetail(clause)) previous.end = end;
+    else if (clauses.length > 1 && !independentDecision(clause)) return;
     from = end + 1;
   }
   return spans;
