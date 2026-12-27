@@ -74,27 +74,28 @@ export function decisionFact(heading: string, text: string, zh: boolean) {
   return (zh ? '用户决定 · ' : 'User decision · ') + heading + (zh ? '：' : ': ') + text;
 }
 
-export function revisedDecision(previous: string, next: string, zh: boolean) {
+function decisionSubject(text: string) {
+  return /^(.*?(?:例子|案例|示例|方案|版本)(?:用|选)|.{2,}?(?:排在|约在|定在)|.+? (?:is )?scheduled for )\s*\S/iu.exec(text)?.[1]?.toLowerCase();
+}
+
+export function revisedDecision(parts: string[], next: string, zh: boolean) {
+  const key = decisionSubject(next);
+  if (!key || parts.filter(part => decisionSubject(part) === key).length !== 1) return;
+  return parts.map(part => decisionSubject(part) === key ? next : part).join(zh ? '，' : ', ');
+}
+
+export function matchesDecisionRevision(before: string, next: string, after: string, zh: boolean) {
   const separator = zh ? '，' : ', ';
-  const subject = (text: string) => /^(.*?(?:例子|案例|示例|方案|版本)(?:用|选)|.{2,}?(?:排在|约在|定在)|.+? (?:is )?scheduled for )\s*\S/iu.exec(text)?.[1]?.toLowerCase();
-  const key = subject(next);
-  if (!key) return;
-  const clauses = (text: string) => {
-    const parts: string[] = [];
-    for (const part of text.split(separator)) {
-      const last = parts.at(-1);
-      const date = last && !zh && /\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/iu.test(last)
-        && /^(?:January|February|March|April|May|June|July|August|September|October|November|December) (?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?$/iu.test(part);
-      if (date) parts[parts.length - 1] += separator + part;
-      else parts.push(part);
-    }
-    return parts;
-  };
-  if (clauses(next).length !== 1) return;
-  const parts = clauses(previous);
-  const matches = parts.filter(part => subject(part) === key);
-  if (matches.length !== 1) return;
-  return parts.map(part => part === matches[0] ? next : part).join(separator);
+  const key = decisionSubject(next);
+  if (!key) return false;
+  for (let i = after.indexOf(next); i >= 0; i = after.indexOf(next, i + 1)) {
+    const prefix = after.slice(0, i);
+    const suffix = after.slice(i + next.length);
+    if (prefix && !prefix.endsWith(separator) || suffix && !suffix.startsWith(separator)) continue;
+    if (!before.startsWith(prefix) || !before.endsWith(suffix) || prefix.length + suffix.length >= before.length) continue;
+    if (decisionSubject(before.slice(i, before.length - suffix.length)) === key) return true;
+  }
+  return false;
 }
 
 export function observedActions(zh: boolean) {

@@ -227,7 +227,7 @@ export class Memory {
         if (result !== 'saved') return result;
       }
       if (this.active() !== access) throw Error('Access changed');
-      await saveFocus(this.host, access, initial.sources, focus, () => this.active() === access);
+      await saveFocus(this.host, access, initial, focus, () => this.active() === access);
       if (this.active() !== access) throw Error('Access changed');
       setWriting(this.host, access, { first: undefined });
       this.initialDraft = undefined;

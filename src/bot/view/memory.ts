@@ -329,7 +329,7 @@ export class MemoryView {
 
   private first(parent: HTMLElement) {
     const { bot, t } = this;
-    const { projects, tasks, draft } = bot.memory.initial();
+    const { projects, tasks, draft, editFocus } = bot.memory.initial();
     if (this.saving?.draft === draft) {
       parent.appendChild(this.saving.card);
       return;
@@ -340,7 +340,10 @@ export class MemoryView {
       wrapper.createEl('strong', { text: label });
       const input = wrapper.createEl('textarea', { attr: { rows: '3', 'aria-label': label } });
       input.value = draft[key] ?? value;
-      input.addEventListener('input', () => { draft[key] = input.value; });
+      input.addEventListener('input', () => {
+        if (key === 'focus') editFocus(input.value);
+        else draft.about = input.value;
+      });
       return input;
     };
     const about = field('about', t('What I know about you'), projects.map(name => t('You are working on {name}.', { name })).join('\n'));

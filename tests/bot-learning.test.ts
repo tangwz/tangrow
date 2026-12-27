@@ -764,7 +764,16 @@ test('edited and reordered first priorities retain source restrictions while gen
       f.tasks.push(task);
     }
     assert.deepEqual(f.memory.initial().tasks, names);
-    await f.memory.first('', [names[1], short, 'Independent priority.'].join('\n'));
+    const edited = [names[1], short].join('\n');
+    const appended = edited + '\nIndependent priority.';
+    const { page, body, fields } = formBinding(f);
+    page.feed(body);
+    for (const value of [edited, edited + '\n', appended]) {
+      const focus = fields()[1]!;
+      focus.value = value;
+      focus.dispatchEvent(new Event('input'));
+    }
+    await f.memory.first('', appended);
     f.restart();
     let denied = false;
     f.host.currentFields = async path => ({ fields: { tangrow_ai: !denied || path !== 'Work/0.md' } });
@@ -1392,5 +1401,136 @@ test('same-day remote decisions follow the verified rename in the log even when 
   } finally {
     if (previous === undefined) delete process.env.TZ;
     else process.env.TZ = previous;
+  }
+});
+
+async function dispatchedFocus(t: Parameters<typeof fixture>[0], titles: string[], edited: string, expected?: string) {
+  const { f, sent, replies } = await fixture(t, true);
+  for (const [n, title] of titles.entries()) {
+    const path = 'Work/' + n + '.md';
+    f.vault.app.vault.seedFile(path, '');
+    f.tasks.push({ path, line: 0, text: title + ' 📅 2026-12-27', done: false });
+  }
+  assert.deepEqual(f.memory.initial().tasks, titles);
+  await f.memory.first('', edited);
+  f.restart();
+  const access = load(f.host);
+  assert.ok(access && access !== 'removing');
+  assert.equal((await briefSources(f.host, access))?.data.focus, edited);
+  f.files().find(file => file.path === 'Work/0.md')!.content = '---\ntangrow_ai: false\n---\n';
+  f.host.clock!.desktop = false;
+  f.bot.briefs.start();
+  replies.push({ important: ['t1'], today: [], later: [] });
+  await f.bot.briefs.refresh();
+  assert.equal(sent.length, 1);
+  const start = sent[0]!.indexOf('"focus":');
+  if (expected === undefined) assert.equal(start, -1, sent[0]);
+  else assert.ok(sent[0]!.startsWith('"focus":' + JSON.stringify(expected), start), sent[0]);
+}
+
+test('first brief compares whole words and keeps the complete title across edits to another task', async t => {
+  await dispatchedFocus(t, ['Ask HR to send W-2', 'Email team'], 'Request W-2\nEmail team tomorrow', 'Email team tomorrow');
+});
+
+test('ordinary prefixes do not remove restrictions on rewritten first priorities', async t => {
+  for (const marker of ['M&A', 'M&amp;A']) {
+    await dispatchedFocus(t, ['Sort ' + marker + ' files', 'Email team'],
+      'Separate ' + marker + ' documents by buyer\nEmail team', 'Email team');
+  }
+  await dispatchedFocus(t, ['Verify BlueJay907 limits', 'Check public schedule'],
+    'Check public schedule\nRewritten goal\nIndependent priority.', 'Check public schedule');
+  await dispatchedFocus(t, ['Sort files', 'Email team'], 'Independent revision\nSeparate start\nEmail team', 'Email team');
+  await dispatchedFocus(t, ['Ask HR to send forms', 'Email team'], 'Rewrite plan\nGo to school\nEmail team', 'Email team');
+});
+
+test('whole titles with overlapping names remain distinct and combined lines require all sources', async t => {
+  const names = ['Call Ann', 'Call Anna'];
+  await dispatchedFocus(t, names, names.join('\n'), 'Call Anna');
+  await dispatchedFocus(t, names, 'Call Anna and Call Ann\nCall Anna later', 'Call Anna later');
+  await dispatchedFocus(t, ['Call Ann', 'Call Anna', 'Email Sam'],
+    'Call Anna and Call Ann\nEmail Sam and Call Anna\nCall Anna', 'Email Sam and Call Anna\nCall Anna');
+});
+
+test('old first focus bindings cannot revive priority lines previously mistaken for independent text', async t => {
+  const { f, sent, replies } = await fixture(t, true);
+  await f.memory.first('', 'Confirmed');
+  const access = load(f.host);
+  assert.ok(access && access !== 'removing');
+  const key = firstFocusKey(access);
+  await localRecord(f.host, key, () => ({ version: 3, access: key, lines: [{ text: 'Separate old files', sources: [] }] }));
+  f.vault.app.vault.seedFile('Work/Allowed.md', '');
+  f.tasks.push({ path: 'Work/Allowed.md', line: 0, text: 'Email team 📅 2026-12-27', done: false });
+  f.restart();
+  f.host.clock!.desktop = false;
+  f.bot.briefs.start();
+  replies.push({ important: ['t1'], today: [], later: [] });
+  await f.bot.briefs.refresh();
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0]!, /Separate old files/u);
+});
+
+test('a single decision with a comma and time is replaced in full on the question path', async t => {
+  const { f, memory, replies, ask, log } = await fixture(t);
+  await f.memory.first();
+  f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n');
+  const meeting = 'the meeting is scheduled for ';
+  for (const ending of ['Monday, May 4 at 9 AM', 'Tuesday at 3 PM', 'Thursday, after the review, in room 4', 'Friday']) {
+    const decision = 'I decided ' + meeting + ending + '.';
+    replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+    await ask(decision);
+    assert.equal((await memory()).split('## About you\n')[1], '- ' + meeting + ending + ' (You said · 2026-12-27)\n');
+  }
+  assert.match(await log(), /Tuesday at 3 PM.*Monday, May 4 at 9 AM/u);
+  assert.ok(await f.memory.undo(f.memory.receipts[0]!.record.id));
+  assert.match(await memory(), /Thursday, after the review, in room 4/u);
+});
+
+test('merge history survives successive corrections through local receipts or synced logs alone', async t => {
+  for (const source of ['receipts', 'logs']) {
+    const { f, memory, replies, ask, log } = await fixture(t);
+    await f.memory.first();
+    f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n- ' + 'z'.repeat(887) + '\n');
+    const first = 'the meeting is scheduled for Monday, May 4 at 9 AM';
+    const second = 'writing is scheduled for Tuesday';
+    for (const part of [first, second]) {
+      const decision = 'I decided ' + part + '.';
+      replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+      await ask(decision);
+    }
+    const merged = await memory();
+    assert.ok(merged.includes(first + ', ' + second));
+    assert.match(await log(), /合并|Merged/u);
+    if (source === 'receipts') {
+      const file = f.files().find(file => file.path === f.memory.paths().log)!;
+      file.content = file.content.replace(/^- .*合并 · .*$/mu, '');
+      assert.doesNotMatch(await log(), /合并|Merged/u);
+    }
+    let day = 0;
+    for (const [part, expected] of [
+      ['writing is scheduled for Friday', first + ', writing is scheduled for Friday'],
+      ['the meeting is scheduled for Tuesday at 3 PM', 'the meeting is scheduled for Tuesday at 3 PM, writing is scheduled for Friday'],
+      ['writing is scheduled for Thursday, at noon', 'the meeting is scheduled for Tuesday at 3 PM, writing is scheduled for Thursday, at noon']
+    ] as const) {
+      const client = source === 'logs' ? notebook(f.vault.app, 'reader' + day) : f;
+      if (client !== f) {
+        t.after(() => client.bot.stop());
+        assert.ok(await client.confirm());
+        await client.memory.first();
+        assert.equal(client.memory.receipts.length, 0);
+      } else f.restart();
+      client.flags.now = new Date(2026, 11, 28 + day++, 12).getTime();
+      const decision = 'I decided ' + part + '.';
+      const before = await memory();
+      const id = await client.memory.learning.answer(decision, decision);
+      assert.ok(id);
+      await client.journal.flush();
+      const body = await memory();
+      assert.ok(body.includes('- ' + expected + ' (You said · ' + client.host.today() + ')'), body.slice(-130));
+      assert.equal(body.match(/scheduled for/gu)?.length, 2);
+      if (day === 3) {
+        assert.ok(await client.memory.undo(id));
+        assert.equal(await memory(), before);
+      }
+    }
   }
 });

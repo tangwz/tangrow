@@ -10,7 +10,37 @@ import { specialPaths } from './setup';
 type Proof = { path: string; line: string };
 type Entry = { heading: string; text: string; proof: Proof; count: number; zh: boolean };
 
-function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, verified: Set<string>) {
+type Prior = { merged?: string[]; before?: string | null };
+
+function decisionParts(raw: string, history: Map<string, Prior>, zh: boolean, seen = new Set<string>()): string[] {
+  const text = attribution(raw)!.text;
+  const prior = history.get(raw);
+  const separator = zh ? '，' : ', ';
+  if (!prior || !text.includes(separator)) return [text];
+  if (seen.has(raw)) return [];
+  seen.add(raw);
+  if (prior.merged) {
+    if (!prior.merged.length || !prior.merged.every(row => attribution(row))) return [];
+    const parts = prior.merged.flatMap(row => decisionParts(row, history, zh, seen));
+    const prefix = [...parts, ''].join(separator);
+    return text.startsWith(prefix) && text.length > prefix.length ? [...parts, text.slice(prefix.length)] : [];
+  }
+  if (!prior.before) return [text];
+  const before = attribution(prior.before);
+  if (!before) return [];
+  const parts = decisionParts(prior.before, history, zh, seen);
+  if (parts.length === 1) return [text];
+  for (const [i, part] of parts.entries()) {
+    const start = parts.slice(0, i).reduce((n, value) => n + value.length + separator.length, 0);
+    const end = start + part.length + text.length - before.text.length;
+    const replacement = text.slice(start, end);
+    const candidate = parts.map((value, n) => n === i ? replacement : value);
+    if (candidate.join(separator) === text && revisedDecision(parts, replacement, zh) === text) return candidate;
+  }
+  return [];
+}
+
+function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, verified: Map<string, Prior>) {
   const { text, count, zh } = entry;
   const existing = rows.flatMap(row => {
     const source = attribution(row.raw);
@@ -20,7 +50,7 @@ function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, ve
     || rows.some(row => row.raw === '- ' + text)) return;
   const replacements = existing.flatMap(row => {
     const revised = count ? row.count && row.text === text ? text : undefined
-      : !row.count ? revisedDecision(row.text, text, zh) : undefined;
+      : !row.count ? revisedDecision(decisionParts(row.raw, verified, zh), text, zh) : undefined;
     return revised ? [{ ...row, revised }] : [];
   });
   const old = replacements.length === 1 ? replacements[0] : undefined;
@@ -75,7 +105,7 @@ export class Learning {
   constructor(private host: BotHost, private memory: Memory) {}
 
   private async verified(path: string, heading: string, rows: { raw: string }[]) {
-    const known = new Set<string>();
+    const known = new Map<string, Prior>();
     let previous = heading;
     let renamedAt: number | undefined;
     for (const { record } of this.memory.receipts) {
@@ -91,37 +121,56 @@ export class Learning {
           previous = edit.from;
         }
       } else if (edit.type === 'learn' && edit.heading === previous) {
-        for (const row of edit.rows) if (row.after) known.add(row.after);
+        for (const row of edit.rows) if (row.after) known.set(row.after, { before: row.before, merged: edit.merged });
       }
     }
+    const separator = memoryFile(path)!.zh ? '，' : ', ';
     const days = new Map<string, string[]>();
-    for (const { raw } of rows) {
-      const info = attribution(raw);
-      if (!info || known.has(raw)) continue;
-      const path = this.memory.paths(info.day).log;
+    const fromLog = async (raw: string, day: string) => {
+      const path = this.memory.paths(day).log;
       const zh = memoryFile(path)!.zh;
       let recorded = days.get(path);
       if (!recorded) {
         const log = await this.host.read(path);
         const entries = log && memorySections(log.body.split(/\r?\n/u))?.get(memoryNames(zh).changes)?.rows;
         const time = (raw: string) => raw.split(' ')[1]!;
-        const local = (raw: string) => Date.parse(info.day + 'T' + time(raw));
-        const marker = renamedAt !== undefined && dayKey(renamedAt) === info.day
+        const local = (raw: string) => Date.parse(day + 'T' + time(raw));
+        const marker = renamedAt !== undefined && dayKey(renamedAt) === day
           ? entries?.findIndex(row => eventText(row.raw) === renameEvent(zh) && local(row.raw) >= renamedAt) ?? -1 : -1;
         recorded = (entries ?? []).flatMap((row, index) => {
           const event = eventText(row.raw);
           if (!event || index <= marker) return [];
           if (renamedAt !== undefined && !(local(row.raw) > renamedAt)) {
             if (marker < 0 || local(row.raw) === renamedAt) return [];
-            if (!possibleRemoteTime(info.day, time(row.raw), renamedAt, this.host.clock?.now() ?? Date.now())) return [];
+            if (!possibleRemoteTime(day, time(row.raw), renamedAt, this.host.clock?.now() ?? Date.now())) return [];
           }
           return [event];
         });
         days.set(path, recorded);
       }
       const value = heading + (zh ? '：' : ': ') + raw.slice(2);
-      if (recorded.some(line => /^(?:新记|顶掉|合并|Added|Replaced|Merged) · (.+)$/u.exec(line)?.[1]
-        ?.split(/ 原来是：| Previously: /u)[0] === value)) known.add(raw);
+      for (const line of recorded) {
+        const match = /^(新记|顶掉|合并|Added|Replaced|Merged) · (.+)$/u.exec(line);
+        if (!match) continue;
+        const [current, old] = match[2]!.split(zh ? ' 原来是：' : ' Previously: ');
+        if (current !== value) continue;
+        if (match[1] === '合并' || match[1] === 'Merged') {
+          return { merged: old?.split(' ｜ ').map(row => '- ' + row) ?? [] };
+        }
+        return { before: old && '- ' + old };
+      }
+    };
+    const pending = new Set(rows.map(row => row.raw));
+    for (const raw of pending) {
+      const info = attribution(raw);
+      if (!info) continue;
+      const prior: Prior | undefined = known.get(raw) ?? await fromLog(raw, info.day);
+      if (!prior) continue;
+      known.set(raw, prior);
+      if (info.text.includes(separator)) {
+        if (prior.merged) for (const item of prior.merged) pending.add(item);
+        else if (prior.before) pending.add(prior.before);
+      }
     }
     return known;
   }

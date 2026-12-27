@@ -6,7 +6,7 @@ import { firstFocusKey, type Authorization } from './store';
 
 type Task = Review['tasks'][number];
 type Source = { key: string; title: string };
-type Focus = { version: 3; access: string; lines: { text: string; sources: Source[] }[] };
+type Focus = { version: 4; access: string; lines: { text: string; sources: Source[] }[] };
 
 const titleOf = (task: Task) => task.title.replace(/\s+\^[\w-]+$/u, '').trim();
 
@@ -14,67 +14,85 @@ export function calibration(host: BotHost, access: Authorization) {
   const { projects, tasks } = briefIndex(host.index(), host.today());
   const sources = tasks.filter(item => item.indexed && plainMemoryText(item.title)).slice(0, 3)
     .map(item => ({ key: item.key, title: titleOf(item) }));
+  const draft: { about?: string; focus?: string; beforeAppend?: string } = {};
   return {
     vault: host.vaultId(), access: firstFocusKey(access),
     projects: projects.filter(p => plainMemoryText(p.name)).slice(0, 2).map(p => p.name),
     tasks: sources.map(item => item.title), sources,
-    draft: {} as { about?: string; focus?: string }
+    draft,
+    editFocus(value: string) {
+      const previous = draft.focus;
+      if (draft.beforeAppend && !value.startsWith(draft.beforeAppend + '\n')) draft.beforeAppend = undefined;
+      if (!draft.beforeAppend && previous?.trim() && value.startsWith(previous + '\n')) draft.beforeAppend = previous;
+      draft.focus = value;
+    }
   };
 }
 
-function bindPriorities(text: string, sources: Source[]) {
-  const key = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-  const available = sources.map(source => ({
-    source, title: key(source.title), words: source.title.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
-  }));
-  const located = new Set<Source>();
-  const lines = text.trim().split(/\r?\n/u).map(text => {
-    const normalized = key(text);
-    const full = available.filter(item => item.title && normalized.includes(item.title));
-    let remainder = normalized;
-    for (const item of full) {
-      located.add(item.source);
-      remainder = remainder.replaceAll(item.title, ' ');
-    }
-    const matches = available.filter(item => {
-      if (full.includes(item)) return true;
-      const { source, title, words } = item;
-      if (!title || !remainder.trim()) return false;
-      const size = /[\p{Script=Han}]/u.test(title) ? 2 : 4;
-      if (words.some(word => word.length >= 2 && remainder.includes(word))) {
-        located.add(source);
-        return true;
-      }
-      for (let i = 0; i + size <= title.length; i++) {
-        if (remainder.includes(title.slice(i, i + size))) {
-          located.add(source);
-          return true;
-        }
-      }
-      return title.includes(remainder.trim());
-    });
-    return { text, sources: matches.map(item => item.source) };
-  });
-  const unresolved = sources.filter(source => !located.has(source));
-  const separate = /^(?:另加|单独新增|独立(?:事项|重点|目标)|(?:independent|separate|unrelated)\b)/iu;
-  for (const line of lines) {
-    if (!line.sources.length && !separate.test(line.text.trim())) line.sources = unresolved;
-  }
-  return lines;
+function tokens(text: string): string[] {
+  return text.normalize('NFKC').match(/\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{N}\p{M}])+|[^\s]/gu) ?? [];
 }
 
-export function saveFocus(host: BotHost, access: Authorization, sources: Source[], input: string | undefined, current: () => boolean) {
+function bindPriorities(input: string, sources: Source[], beforeAppend?: string) {
+  const words = (text: string) => tokens(text).map(word => word.toLowerCase());
+  const available = sources.map(source => ({ source, title: words(source.title) }));
+  const located = new Set<Source>();
+  const lines = input.split(/\r?\n/u).map(text => {
+    const line = words(text);
+    const spans = available.flatMap(({ source, title }) => line.flatMap((_, start) =>
+      title.length && title.every((word, n) => line[start + n] === word)
+        ? [{ source, start, end: start + title.length }] : []));
+    const full = spans.filter(a => !spans.some(b =>
+      b.start <= a.start && b.end >= a.end && (b.start !== a.start || b.end !== a.end)));
+    const bound = new Set(full.map(span => span.source));
+    for (const source of bound) located.add(source);
+    const rest = line.filter((_, i) => !full.some(span => i >= span.start && i < span.end));
+    for (const { source, title } of available) {
+      if (rest.some(word => /[\p{L}\p{N}]/u.test(word) && title.includes(word))) bound.add(source);
+    }
+    return { text, bound, resolved: full.length !== 0 };
+  });
+  for (const { source } of available) {
+    if (located.has(source)) continue;
+    const candidates = lines.filter(line => line.bound.has(source));
+    const line = candidates[0];
+    if (candidates.length !== 1 || !line || line.bound.size !== 1) continue;
+    const original = tokens(source.title);
+    const edited = tokens(line.text);
+    const kept = original.filter((word, i) => edited[i] === word);
+    const identifier = kept.some(word => /\p{L}/u.test(word) && /\p{N}/u.test(word));
+    const name = kept.some(word => /^\p{Lu}\p{Ll}{2,}$/u.test(word) && word !== original[0])
+      || kept.length >= 2 && kept.every(word => /^\p{Script=Han}$/u.test(word));
+    if (kept.length === original.length - 1 && (identifier || name && original.length === edited.length)) {
+      line.resolved = true;
+      located.add(source);
+    }
+  }
+  const unresolved = sources.filter(source => !located.has(source));
+  const previous = beforeAppend && input.startsWith(beforeAppend + '\n') ? beforeAppend.split('\n').length : lines.length;
+  const separate = unresolved.length === 1 && lines.slice(0, previous).filter(line => !line.resolved && line.text.trim()).length === 1;
+  return lines.map(({ text, bound, resolved }, index) => {
+    if (!resolved && !(separate && index >= previous)) {
+      for (const source of unresolved) bound.add(source);
+    }
+    return { text, sources: [...bound] };
+  });
+}
+
+export function saveFocus(host: BotHost, access: Authorization, initial: ReturnType<typeof calibration>,
+  input: string | undefined, current: () => boolean) {
   const key = firstFocusKey(access);
-  const lines = input && bindPriorities(input, sources);
+  const { sources, draft } = initial;
+  const lines = input && bindPriorities(input, sources, draft.focus === input ? draft.beforeAppend : undefined);
   return localRecord<Focus>(host, key, () => !current() ? undefined : input?.trim() && lines
-    ? { version: 3, access: key, lines } : null);
+    ? { version: 4, access: key, lines } : null);
 }
 
 export async function loadFocus(host: BotHost, access: Authorization, tasks: Task[]) {
   if (!access.writing || access.writing.first) return;
   const key = firstFocusKey(access);
   const entry = await localRecord<Focus>(host, key);
-  if (entry?.version !== 3 || entry.access !== key || !Array.isArray(entry.lines)) return;
+  if (entry?.version !== 4 || entry.access !== key || !Array.isArray(entry.lines)) return;
   const available = new Map(tasks.map(task => [task.key, titleOf(task)]));
   const lines: string[] = [];
   for (const line of entry.lines) {
