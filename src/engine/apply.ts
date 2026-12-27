@@ -355,6 +355,10 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       // a write that can be recognized counts as done (an edit since then breaks the chain below, as in recovery),
       // so it keeps its undo information instead of being paused as an error.
       if (recovering && change.kind === 'edit-task' && error instanceof TaskEditorBusy) {
+        item.status = 'pending';
+        delete item.predicted;
+        delete item.before;
+        await host.saveRecord(record);
         deferred.add(change.target);
         continue;
       }
