@@ -201,6 +201,34 @@ test('returning after a cancelled vault review rebinds once without replaying a 
   }
 });
 
+test('moving a missed brief to a future time after returning runs it once unless already sent', async () => {
+  for (const sent of [false, true]) {
+    const f = vaultFixture();
+    f.clock.now = date(27, sent ? 9 : 8);
+    const bot = f.start();
+    await waitFor(() => sent ? bot.briefs.current : bot.briefs.usage);
+    const home = f.host.vaultId;
+    f.host.vaultId = () => 'second';
+    await bot.review();
+    bot.cancel();
+    f.host.vaultId = home;
+    f.clock.now = date();
+    assert.ok(await bot.confirm(await bot.review(), grants));
+    await waitFor(() => sent ? bot.briefs.current : bot.briefs.usage);
+    assert.equal(f.sent.length, sent ? 1 : 0);
+    bot.briefs.update({ time: '10:00' });
+    assert.equal(bot.briefs.settings?.skip, undefined);
+    f.clock.now = date(27, 10);
+    f.wake(); f.wake();
+    await waitFor(() => bot.briefs.current);
+    f.clock.now = date(28, 10);
+    f.wake(); f.wake();
+    await waitFor(() => bot.briefs.current?.day === f.host.today());
+    assert.equal(f.sent.length, 2);
+    bot.stop();
+  }
+});
+
 test('restoring a quiet brief and a read receipt never sends twice and a new day replaces it once', async () => {
   const f = fixture();
   f.clock.quiet = true;

@@ -55,6 +55,7 @@ export class DailyScheduler {
   private checking?: { day: string };
   private again = false;
   private handled?: string;
+  private missed?: { day: string; time: string };
 
   constructor(private clock: BriefClock, private settings: () => Schedule | undefined,
     private check: (day: string) => Promise<boolean>, private refresh: () => void) {}
@@ -65,7 +66,7 @@ export class DailyScheduler {
     if (!settings) return;
     if (resuming) {
       const now = this.clock.now();
-      if (due(settings, now)) this.handled = dayKey(now);
+      if (due(settings, now)) this.missed = { day: dayKey(now), time: settings.time };
     }
     this.stopListening = this.clock.listen(this.wake);
     this.wake();
@@ -77,6 +78,7 @@ export class DailyScheduler {
     this.checking = undefined;
     this.again = false;
     this.handled = undefined;
+    this.missed = undefined;
   }
 
   wake = () => {
@@ -87,6 +89,10 @@ export class DailyScheduler {
     const now = this.clock.now();
     const today = dayKey(now);
     if (this.checking?.day === today) { this.again = true; return; }
+    if (this.missed?.day === today && settings) {
+      if (settings.time === this.missed.time || reached(settings.time, now)) return;
+      this.missed = undefined;
+    }
     if (!this.clock.desktop || !settings || !due(settings, now) || this.handled === today) return;
     const checking = this.checking = { day: today };
     void this.check(today).then(done => {
