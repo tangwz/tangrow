@@ -43,6 +43,17 @@ test('the middle Bot button and heading name Tasks in both languages and describ
   view.destroy();
 });
 
+test('Bot counts stay out of the tab layout beside the icon on narrow screens and allow the buttons to wrap', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  const tabs = css.slice(css.indexOf('.tangrow-bot-view .tangrow-bot-tabs {'), css.indexOf('.tangrow-bot-view .tangrow-bot-thread {'));
+  assert.match(tabs, /button\.tangrow-bot-action\s*\{[^}]*position:\s*relative/u);
+  assert.match(tabs, /\.tangrow-bot-tabs \.tangrow-bot-badge\s*\{[^}]*position:\s*absolute[^}]*inset-inline-end:/u);
+  const narrow = tabs.split('@container (max-width: 320px)')[1]!;
+  assert.match(narrow, /flex-direction:\s*column/u);
+  assert.match(narrow, /\.tangrow-bot-badge\s*\{[^}]*inset-block-start:[^}]*inset-inline:\s*calc\(50% \+/u);
+  assert.match(narrow, /@container \(max-width: 220px\)\s*\{[^}]*flex-wrap:\s*wrap/u);
+});
+
 test('the interactive design and PRD call the Bot destination Tasks and keep delegation actions distinct', () => {
   const design = (name: string) => readFileSync(new URL('../docs/design/personal-agent-' + name + '-v1.html', import.meta.url), 'utf8');
   const ui = design('ui');

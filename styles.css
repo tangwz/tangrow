@@ -2477,19 +2477,35 @@ button.tangrow-tag-tree-label {
   padding: 8px 8px max(12px, var(--safe-area-inset-bottom, 0px));
 }
 .tangrow-bot-view .tangrow-bot-tabs button.tangrow-bot-action {
+  position: relative;
   flex: 1 1 auto;
   border: none;
   display: flex;
   gap: 4px;
-  padding: 7px 5px;
+  padding: 7px 20px;
   align-items: center;
   justify-content: center;
   font-size: max(12px, var(--font-ui-smaller));
 }
 .tangrow-bot-tabs svg { display: block; width: 15px; height: 15px; }
+.tangrow-bot-tabs .tangrow-bot-badge {
+  position: absolute;
+  inset-inline-end: 3px;
+  line-height: 15px;
+  white-space: nowrap;
+}
 @container (max-width: 320px) {
   .tangrow-bot-body { padding-inline: 10px; }
-  .tangrow-bot-view .tangrow-bot-tabs button.tangrow-bot-action { flex-direction: column; }
+  .tangrow-bot-view .tangrow-bot-tabs button.tangrow-bot-action {
+    flex-direction: column;
+    justify-content: flex-start;
+    min-width: min(100%, 52px);
+    padding-inline: 5px;
+  }
+  .tangrow-bot-tabs .tangrow-bot-badge {
+    inset-block-start: 7px;
+    inset-inline: calc(50% + 10px) auto;
+  }
   .tangrow-bot-view .tangrow-bot-actions { flex-direction: column; }
   .tangrow-bot-actions .tangrow-bot-action { flex: auto; }
 }
@@ -2687,7 +2703,7 @@ button.tangrow-tag-tree-label {
 .tangrow-bot-badge:not([hidden]) {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  padding-inline: 5px;
+  padding-inline: 4px;
   border-radius: 9px;
   background: var(--text-normal);
   color: var(--background-primary);
