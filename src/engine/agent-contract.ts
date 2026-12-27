@@ -6,7 +6,9 @@ import {
   EXTERNAL_NOTE_KINDS, EXTERNAL_PROPOSAL_VERSION, EXTERNAL_SET_PROPERTIES
 } from './external-proposal';
 import type { JsonSchema } from './providers/types';
-import { CHANGE_KINDS, type Change, type ChangeKind, type Confidence } from './types';
+import { CHANGE_KINDS, type Change, type Confidence } from './types';
+
+type ChangeKind = typeof CHANGE_KINDS[number];
 
 export { AGENT_CONTRACT_PATH } from './agent-properties';
 

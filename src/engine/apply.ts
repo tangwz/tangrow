@@ -7,6 +7,7 @@ import { formatManagedBlock, managedContentRevision, readManagedBlock, validMana
 import { CONNECTION_HEADINGS } from '../knowledge-index';
 import { carriedIndex, onlyRenamedLinksDiffer, renamedInsertion } from './renamed-links';
 import { revisionOf, revisionOfParts } from './revision';
+import { replaceTaskLine, taskWrite } from './task-changes';
 import { closeSelection } from './risk';
 import { isSafeId } from './validate';
 import type { Change, ChangeKind, ChangeSetRecord, EngineHost, IndexedLinks, ItemState, PauseReason, Proposal } from './types';
@@ -16,7 +17,7 @@ export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const CONNECTION_ALIASES = [...CONNECTION_HEADINGS];
 
 const ORDER: Record<ChangeKind, number> = {
-  'create-note': 0, 'append-section': 1, 'add-connection': 1, 'add-task': 1,
+  'create-note': 0, 'append-section': 1, 'add-connection': 1, 'add-task': 1, 'edit-task': 1,
   'update-managed-block': 2, 'set-property': 3, 'mark-processed': 4
 };
 
@@ -133,6 +134,11 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
     return { predicted: revisionOf(host, content), run: () => host.create(change.target, content) };
   }
   if (current === null) throw new WriteConflict();
+  if (change.kind === 'edit-task') {
+    const plan = taskWrite(host, change, current);
+    if (!plan) throw new WriteConflict();
+    return { predicted: revisionOf(host, plan.next), run: async () => { if (!await plan.write()) throw new WriteConflict(); } };
+  }
   if (change.kind === 'update-managed-block') {
     const parts = bodyOf(host, current);
     const block = wikiBlock(parts);
@@ -187,6 +193,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
 /** Recognizes a write that already happened, for recovery after an interruption (step 3). */
 function alreadyApplied(host: EngineHost, record: ChangeSetRecord, change: Change, current: string | null): boolean {
   if (current === null) return false;
+  if (change.kind === 'edit-task') return record.items[change.id]?.predicted === revisionOf(host, current);
   if (change.kind === 'create-note') {
     const fields = bodyOf(host, current).fields;
     return fields?.tangrow_derivation_id === record.id && fields.tangrow_id === change.objectId;
@@ -265,10 +272,16 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     };
     if (item.status === 'pending' && await sourcesStale()) { await pause('source-changed'); continue; }
 
-    const { content: current, fromEditor } = change.kind === 'update-managed-block' && host.readForWrite
+    if (change.kind === 'edit-task' && !host.taskAllowed?.(change, null, false)) {
+      await pause(host.exists?.(change.target) === false ? 'missing' : 'conflict');
+      continue;
+    }
+    const { content: current, fromEditor } = (change.kind === 'update-managed-block' || change.kind === 'edit-task') && host.readForWrite
       ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
     const revision = revisionOf(host, current);
-    const expected = record.chain[change.target];
+    if (change.kind === 'edit-task' && (fromEditor || current === null)) { await pause(current === null ? 'missing' : 'conflict'); continue; }
+    const expected = change.kind === 'edit-task' && item.status === 'pending' && current !== null
+      ? revision : record.chain[change.target];
     if (item.status === 'writing') {
       if (item.predicted !== undefined && revision === item.predicted) {
         item.status = 'done';
@@ -305,6 +318,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
       await pause(error instanceof WriteConflict ? 'conflict' : error instanceof ManagedBlockChanged ? 'managed-block-changed' : 'error');
       continue;
     }
+    if (change.kind === 'edit-task') record.chain[change.target] = revision;
     item.before = expected;
     item.status = 'writing';
     if (plan.predicted === null) delete item.predicted;
@@ -434,8 +448,9 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
   for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
     const item = record.items[change.id]!;
     if (item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped') continue;
-    const current = await host.read(change.target);
     const skip = async (): Promise<void> => { item.undo = 'skipped'; await host.saveRecord(record); };
+    if (change.kind === 'edit-task' && !host.taskAllowed?.(change, null, true)) { await skip(); continue; }
+    const current = await host.read(change.target);
     const finish = async (): Promise<void> => { item.undo = 'done'; await host.saveRecord(record); };
     const resuming = item.undo === 'writing';
     const property = propertyTarget(change);
@@ -455,6 +470,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     } else if (current === null) {
       await skip();
       continue;
+    } else if (change.kind === 'edit-task') {
+      if (resuming && replaceTaskLine(current, change) !== null) { await finish(); continue; }
+      const plan = taskWrite(host, change, current, true);
+      if (!plan) { await skip(); continue; }
+      run = async () => { if (!await plan.write()) throw new WriteConflict(); return plan.next; };
     } else if (change.kind === 'update-managed-block') {
       const parts = bodyOf(host, current);
       const block = wikiBlock(parts);
@@ -540,7 +560,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     const index = record.renamedFrom && links.indexedLinks && change.kind !== 'create-note' ? links.indexedLinks(change.target) : undefined;
     let written: string | null;
     try { written = await run(); }
-    catch { await skip(); continue; }
+    catch (error) {
+      if (change.kind === 'edit-task' && !(error instanceof WriteConflict)) throw error;
+      await skip();
+      continue;
+    }
     if (index !== undefined) {
       const after = written ?? await host.read(change.target);
       carried.set(change.target, after === null ? null : carriedIndex(host, index, current, after));

@@ -14,7 +14,9 @@ import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
-import type { ValidationHost } from './validate';
+import { readChange, taskChange, validateTaskChanges, type ValidationHost } from './validate';
+import { TASK_CHANGED, TASK_EDIT_ID, taskWrite } from './task-changes';
+import type { Proposal, TaskRequest } from './types';
 import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState } from './wiki-state';
 
 export const ACCESS_REQUIRED = 'Activate Tangrow to use this feature.';
@@ -45,7 +47,7 @@ export interface RunInput {
 
 export interface ApplyResult { changeSetId: string; summary: ApplySummary }
 
-export interface ProposalEdit { title?: string; body?: string; text?: string }
+export interface ProposalEdit { title?: string; body?: string; text?: string; action?: TaskRequest['action'] }
 
 type NewExternalSubmission = Pick<ExternalSubmission, 'key' | 'submissionId' | 'path' | 'digest' | 'scope'>;
 
@@ -93,7 +95,9 @@ export class EngineRuntime {
   private changes = 0;
   private changed(): void { this.changes++; this.deps.notify(); }
 
-  proposals(): StoredProposal[] { return this.runs.proposals.map(clone); }
+  private visible(taskId: string): boolean { return taskId !== TASK_EDIT_ID || !!this.deps.host.taskEnabled?.(); }
+
+  proposals(): StoredProposal[] { return this.runs.proposals.filter(item => this.visible(item.proposal.taskId)).map(clone); }
 
   /**
    * Items checked in each proposal, shared by every place that shows it: the review and the conversation it was run
@@ -115,25 +119,25 @@ export class EngineRuntime {
   }
   proposal(id: string): StoredProposal | undefined {
     const stored = this.runs.proposals.find((entry) => entry.proposal.id === id);
-    return stored ? clone(stored) : undefined;
+    return stored && this.visible(stored.proposal.taskId) ? clone(stored) : undefined;
   }
   /**
    * Proposals that can still be applied or started; expired ones are listed by `proposals()` only. A read-only result
    * has nothing to confirm, so it is not counted (docs/AI-ENGINE.md 8.6).
    */
-  pendingCount(): number { return this.runs.proposals.filter((entry) => !this.expired(entry) && proposalActionable(entry)).length; }
+  pendingCount(): number { return this.runs.proposals.filter((entry) => this.visible(entry.proposal.taskId) && !this.expired(entry) && proposalActionable(entry)).length; }
   expired(entry: StoredProposal): boolean { return proposalExpired(entry.proposal, this.deps.now()); }
-  changeSets(): StoredChangeSet[] { return this.runs.changeSets.map(clone).reverse(); }
+  changeSets(): StoredChangeSet[] { return this.runs.changeSets.filter(item => this.visible(item.record.taskId)).map(clone).reverse(); }
   changeSet(id: string): StoredChangeSet | undefined {
     const stored = this.runs.changeSets.find((entry) => entry.record.id === id);
-    return stored ? clone(stored) : undefined;
+    return stored && this.visible(stored.record.taskId) ? clone(stored) : undefined;
   }
   usage(): UsageTotals { return monthlyUsage(this.runs.usageLedger, this.runs.usage, this.deps.now()); }
   usageSummary(): UsageSummary { return summarizeUsage(this.runs.usageLedger, this.runs.usage); }
   ownDevice(entry: StoredChangeSet): boolean { return entry.device === this.deps.device(); }
   undoable(entry: StoredChangeSet): boolean {
     const current = this.runs.changeSets.find(item => item.record.id === entry.record.id);
-    return !!current && this.ownDevice(current) && canUndo(current.record, this.deps.now());
+    return !!current && this.visible(current.record.taskId) && this.ownDevice(current) && canUndo(current.record, this.deps.now());
   }
 
   /** Resolves once every queued operation (such as a pending edit save) has settled. */
@@ -192,6 +196,45 @@ export class EngineRuntime {
     });
     this.queue = next.catch(() => undefined);
     return next;
+  }
+
+  submit(requests: readonly TaskRequest[]): Promise<StoredProposal> {
+    const input = clone(requests);
+    return this.gated(async () => {
+      const host = this.deps.host;
+      if (!host.taskEnabled?.() || !input.length || input.length > 50) throw new Error('This proposal is no longer available.');
+      const revisions: Proposal['revisions'] = {};
+      const targets = new Map<string, string>();
+      const taken = new Set<string>();
+      const raw = [];
+      for (const request of input) {
+        if (!request || Object.keys(request).some(key => !['target', 'line', 'before', 'action'].includes(key))) throw new Error(TASK_CHANGED);
+        const change = taskChange(request, this.deps.id());
+        if (!change || !host.taskAllowed?.(change, null, false) || !host.exists(change.target)) throw new Error(TASK_CHANGED);
+        const key = JSON.stringify([change.target, change.line]);
+        if (taken.has(key)) throw new Error(TASK_CHANGED);
+        taken.add(key);
+        if (!targets.has(change.target)) {
+          const state = host.readForWrite ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
+          if (state.content === null || state.fromEditor) throw new Error(TASK_CHANGED);
+          targets.set(change.target, state.content);
+          revisions[change.target] = revisionOf(host, state.content);
+        }
+        if (!taskWrite(host, change, targets.get(change.target)!)) throw new Error(TASK_CHANGED);
+        raw.push(change);
+      }
+      const plan: ContextPlan = { taskId: TASK_EDIT_ID, taskVersion: 1, sources: [], createFolders: [], allowedChanges: ['edit-task'],
+        targets: Object.entries(revisions).map(([path, revision]) => ({ path, revision })) };
+      const { changes, dropped } = validateTaskChanges(raw, plan, host);
+      if (dropped.length || changes.length !== input.length || !host.taskEnabled()) throw new Error(TASK_CHANGED);
+      const proposal: Proposal = { id: this.deps.id(), source: 'bot', taskId: TASK_EDIT_ID, taskVersion: 1,
+        changes, dropped, revisions, createdAt: new Date(this.deps.now()).toISOString() };
+      const stored: StoredProposal = { proposal, sources: [], usage: null };
+      this.runs.proposals.push(stored);
+      try { await this.deps.persist(); }
+      catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
+      return clone(stored);
+    });
   }
 
   private requireAccess(): void {
@@ -439,7 +482,9 @@ export class EngineRuntime {
   /** Stores locally validated changes and their inbox identity together, before any archival or vault writes. */
   importExternal(input: NewExternalSubmission, proposal: StoredProposal['proposal'], sources: StoredProposal['sources'],
     hints?: StoredProposal['hints']): Promise<boolean> {
-    if (this.knowsExternal(input.key)) return Promise.resolve(false);
+    proposal = clone(proposal);
+    if (this.knowsExternal(input.key) || proposal.source !== 'external' || proposal.taskId === TASK_EDIT_ID
+      || proposal.changes.some(change => change.kind === 'edit-task' || !readChange(change))) return Promise.resolve(false);
     return this.exclusive(async () => {
       if (this.knowsExternal(input.key) || input.scope !== this.deps.externalScope?.()) return false;
       const stored: StoredProposal = { proposal: clone(proposal), sources: clone(sources), usage: null, ...(hints ? { hints: clone(hints) } : {}) };
@@ -502,11 +547,18 @@ export class EngineRuntime {
   }
 
   /** Fixes the selection into a change set and executes it (section 7). Needs access. */
-  apply(proposalId: string, selected: ReadonlySet<string>): Promise<ApplyResult> {
+  apply(proposalId: string, selected: ReadonlySet<string>, preview?: Proposal): Promise<ApplyResult> {
+    const snapshot = preview && JSON.stringify(preview);
+    selected = new Set(selected);
     return this.gated(async () => {
       const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);
       const stored = this.runs.proposals[index];
       if (!stored) throw new Error('This proposal is no longer available.');
+      if (stored.proposal.source === 'bot') {
+        const checked = this.checked.get(proposalId);
+        if (!this.visible(stored.proposal.taskId) || snapshot !== JSON.stringify(stored.proposal)
+          || checked && (checked.size !== selected.size || [...selected].some(id => !checked.has(id)))) throw new Error(TASK_CHANGED);
+      }
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
       const refused = this.refusedEdits(proposalId, selected);
       if (refused.length) {
@@ -526,7 +578,8 @@ export class EngineRuntime {
       // Sources edited since the context was read make their suggestions outdated: those items pause, the rest go ahead.
       // Source revisions travel in the record: the executor pauses items whose source changed, now and on recovery.
       const edited = (stored.edited ?? []).filter((id) => record.changes.some((change) => change.id === id));
-      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record), ...(edited.length ? { edited } : {}) };
+      const entry: StoredChangeSet = { device: this.deps.device(), proposalId, record: clone(record),
+        ...(stored.proposal.source === 'bot' ? { source: 'bot' } : {}), ...(edited.length ? { edited } : {}) };
       // Step 1: the credential and the trimmed proposal are saved together, before any file is touched,
       // so a recovered change set is never left applicable again. A failed save writes nothing.
       const applied = new Set(record.changes.map((change) => change.id));
@@ -553,7 +606,7 @@ export class EngineRuntime {
   undo(changeSetId: string): Promise<UndoSummary> {
     return this.exclusive(async () => {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
-      if (!entry) throw new Error('This change set is no longer available.');
+      if (!entry || !this.visible(entry.record.taskId)) throw new Error('This change set is no longer available.');
       if (!this.ownDevice(entry)) throw new Error('Only the device that applied these changes can undo them.');
       if (!canUndo(entry.record, this.deps.now())) throw new Error('These changes can no longer be undone.');
       // An apply that reached the vault before its result save failed still needs its decision recorded.
@@ -575,7 +628,7 @@ export class EngineRuntime {
   retry(changeSetId: string): Promise<ApplySummary> {
     return this.exclusive(async () => {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
-      if (!entry || !this.ownDevice(entry)) throw new Error('This change set is no longer available.');
+      if (!entry || !this.visible(entry.record.taskId) || !this.ownDevice(entry)) throw new Error('This change set is no longer available.');
       const record = clone(entry.record);
       if (!retryFailedItems(record)) throw new Error('Nothing here can be retried.');
       await this.saveRecord(record);
@@ -593,7 +646,7 @@ export class EngineRuntime {
     return this.exclusive(async () => {
       const resumed: string[] = [];
       for (const entry of [...this.runs.changeSets]) {
-        if (!this.ownDevice(entry)) continue;
+        if (!this.visible(entry.record.taskId) || !this.ownDevice(entry)) continue;
         const record = clone(entry.record);
         try {
           if (record.state === 'applying') {
@@ -692,7 +745,12 @@ export class EngineRuntime {
       const stored = this.runs.proposals.find((entry) => entry.proposal.id === proposalId);
       const change = stored?.proposal.changes.find((item) => item.id === changeId);
       if (!stored || !change) throw new Error('This proposal is no longer available.');
-      if (change.kind === 'create-note' && stored.proposal.taskId !== 'wiki-compile') {
+      if (change.kind === 'edit-task' && stored.proposal.source === 'bot' && patch.action) {
+        const next = taskChange({ ...change, action: patch.action }, change.id);
+        if (!next || !this.visible(stored.proposal.taskId) || !this.deps.host.taskAllowed?.(next, null, false)) throw new Error(TASK_CHANGED);
+        change.action = next.action;
+        change.after = next.after;
+      } else if (change.kind === 'create-note' && stored.proposal.taskId !== 'wiki-compile') {
         const target = patch.title !== undefined ? this.renamedTarget(stored, change.id, change.target, patch.title) : change.target;
         if (patch.body !== undefined) change.body = patch.body;
         // A heading the task wrote from the old title follows the new one; a heading the user changed stays (#146).

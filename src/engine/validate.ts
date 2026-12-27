@@ -1,9 +1,10 @@
 // Result validation (docs/AI-ENGINE.md section 4 "结果校验" and section 5):
 // every change must be whitelisted for the task and point only at context files or notes created by the same proposal.
 
-import { CHANGE_KINDS, type Change, type ChangeKind, type Confidence, type ContextPlan, type DropReason, type DroppedChange } from './types';
+import { CHANGE_KINDS, type Change, type EditTaskChange, type Confidence, type ContextPlan, type DropReason, type DroppedChange } from './types';
 import { CONNECTION_HEADINGS, type CardRelation } from '../knowledge-index';
 import { leavesBlockOpen } from './markdown-edit';
+import { changedTask, readAction } from './task-changes';
 import { validManagedContent } from './managed-block';
 import { destinationAt, readMarkdownLinkTarget } from '../markdown-links';
 
@@ -89,7 +90,7 @@ export function readChange(value: unknown): Change | null {
     id: value.id, target: normalizePath(value.target), reason: value.reason, sources: value.sources.map(normalizePath),
     confidence, ...(value.dependsOn ? { dependsOn: value.dependsOn } : {}), ...(requires.length ? { requires } : {})
   };
-  switch (value.kind as ChangeKind) {
+  switch (value.kind as typeof CHANGE_KINDS[number]) {
     case 'create-note':
       return isSafeId(value.objectId) && isRecord(value.fields) && text(value.body)
         ? { ...base, kind: 'create-note', objectId: value.objectId, fields: value.fields, body: value.body } : null;
@@ -151,8 +152,31 @@ function markdownOf(change: Change): string[] {
     case 'add-task': return [change.text];
     case 'update-managed-block': return [change.content];
     case 'set-property': return [JSON.stringify(change.value)];
+    case 'edit-task':
     case 'mark-processed': return [];
   }
+}
+
+export function taskChange(value: unknown, id: string): EditTaskChange | null {
+  if (!isRecord(value) || !isSafeId(id) || typeof value.target !== 'string' || !safeNotePath(value.target)
+    || /[\\\r\n\0]/u.test(value.target) || typeof value.before !== 'string'
+    || typeof value.line !== 'number' || !Number.isSafeInteger(value.line) || value.line < 0) return null;
+  const action = readAction(value.action);
+  if (!action) return null;
+  const after = changedTask(value.before, action);
+  if (after === null) return null;
+  return { id, kind: 'edit-task', target: value.target, line: value.line, action, before: value.before, after,
+    confidence: 'high', sources: [], reason: '' };
+}
+
+export function readTaskChange(value: unknown): EditTaskChange | null {
+  if (!isRecord(value) || value.kind !== 'edit-task' || !isSafeId(value.id) || value.dependsOn || value.requires) return null;
+  const change = taskChange(value, value.id);
+  return change && change.after === value.after ? change : null;
+}
+
+export function validateTaskChanges(raw: readonly EditTaskChange[], plan: ContextPlan, host: ValidationHost) {
+  return validate(raw, plan, host, {}, readTaskChange);
 }
 
 export interface ValidationResult { changes: Change[]; dropped: DroppedChange[] }
@@ -160,6 +184,11 @@ export interface ValidationResult { changes: Change[]; dropped: DroppedChange[] 
 export function validateChanges(
   raw: readonly unknown[], plan: ContextPlan, host: ValidationHost, trustedLinks: Readonly<Record<string, readonly string[]>> = {}
 ): ValidationResult {
+  return validate(raw, plan, host, trustedLinks, readChange);
+}
+
+function validate(raw: readonly unknown[], plan: ContextPlan, host: ValidationHost,
+  trustedLinks: Readonly<Record<string, readonly string[]>>, read: (value: unknown) => Change | null): ValidationResult {
   const dropped: DroppedChange[] = [];
   const drop = (value: unknown, reason: DropReason): void => {
     const record = isRecord(value) ? value : {};
@@ -171,7 +200,7 @@ export function validateChanges(
   const ids = new Set<string>();
   const typed: Change[] = [];
   for (const value of raw) {
-    const change = readChange(value);
+    const change = read(value);
     if (!change) { drop(value, 'malformed'); continue; }
     if (ids.has(change.id)) { drop(value, 'duplicate-id'); continue; }
     ids.add(change.id);

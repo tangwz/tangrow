@@ -4,7 +4,8 @@
 
 import { MarkdownView, TFile, TFolder, getFrontMatterInfo, normalizePath, parseYaml, stringifyYaml, type App, type Editor } from 'obsidian';
 import { WriteConflict } from './apply';
-import type { ChangeSetRecord, EngineHost, IndexedLinks, LinkFormat } from './types';
+import { replaceTaskLine } from './task-changes';
+import type { ChangeSetRecord, EditTaskChange, EngineHost, IndexedLinks, LinkFormat } from './types';
 import type { ValidationHost } from './validate';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -47,6 +48,9 @@ export function replaceEditorText(editor: Editor, current: string, next: string)
 }
 
 export class ObsidianEngineHost implements EngineHost, ValidationHost {
+  taskEnabled?: EngineHost['taskEnabled'];
+  taskAllowed?: EngineHost['taskAllowed'];
+  readonly composing = new WeakSet<EventTarget>();
   constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {}
 
   private file(path: string): TFile | null {
@@ -100,6 +104,20 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
       if (existing) throw new WriteConflict();
       await this.app.vault.createFolder(current);
     }
+  }
+
+  async replaceTask(change: EditTaskChange, expected: string, next: string, undo: boolean): Promise<boolean> {
+    const file = this.file(change.target);
+    if (!file) return false;
+    await this.app.vault.process(file, content => {
+      if (file.path !== change.target || this.file(change.target) !== file || content !== expected || replaceTaskLine(content, change, undo) !== next
+        || !this.taskAllowed?.(change, content, undo) || this.views(file).some(view => {
+          const editor = view.editor as Editor & { cm?: { composing?: boolean } };
+          return this.composing.has(view.containerEl) || editor?.cm?.composing || view.getViewData() !== content;
+        })) throw new WriteConflict();
+      return next;
+    });
+    return true;
   }
 
   async replace(path: string, expected: string, next: string): Promise<boolean> {

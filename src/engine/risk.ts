@@ -22,6 +22,7 @@ export function riskOf(change: Change, context: RiskContext = {}): RiskTier {
       return 'low';
     case 'append-section':
       return change.dependsOn || (context.todayJournal !== undefined && change.target === context.todayJournal) ? 'low' : 'medium';
+    case 'edit-task':
     case 'add-connection':
     case 'mark-processed':
       return 'medium';

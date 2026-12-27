@@ -35,6 +35,7 @@ export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
   'append-section': 'Append to section',
   'add-connection': 'Add connection',
   'add-task': 'Add task',
+  'edit-task': 'Edit task',
   'update-managed-block': 'Update managed block',
   'set-property': 'Set property',
   'mark-processed': 'Mark processed'
@@ -552,6 +553,13 @@ export class TangrowEngineReview extends ItemView {
   }
 
   private renderPreview(row: HTMLElement, change: Change): void {
+    if (change.kind === 'edit-task') {
+      row.createDiv({ cls: 'tangrow-muted', text: this.ui.t('{path} · Line {line}', { path: change.target, line: change.line + 1 }) });
+      const diff = row.createEl('pre', { cls: 'tangrow-engine-diff' });
+      diff.createSpan({ cls: 'tangrow-engine-diff-removed', text: '- ' + change.before + '\n' });
+      diff.createSpan({ cls: 'tangrow-engine-diff-added', text: '+ ' + change.after });
+      return;
+    }
     if (change.kind === 'create-note') {
       const body = row.createEl('pre', { cls: 'tangrow-engine-diff' });
       const block = change.fields.tangrow_kind === 'wiki' ? readManagedBlock(change.body) : null;
@@ -724,7 +732,7 @@ export class TangrowEngineReview extends ItemView {
       if (this.editing !== failed) this.startEdit(failed);
       return;
     }
-    const result = await this.host.engine.apply(stored.proposal.id, selected);
+    const result = await this.host.engine.apply(stored.proposal.id, selected, stored.proposal);
     this.editing = null;
     this.setOutcome({ kind: 'applied', changeSetId: result.changeSetId, summary: result.summary });
     this.proposalId = this.host.engine.proposal(stored.proposal.id) ? stored.proposal.id : null;

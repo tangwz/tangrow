@@ -6,7 +6,7 @@ import type { CardRelation } from '../knowledge-index';
 export const CHANGE_KINDS = [
   'create-note', 'append-section', 'add-connection', 'add-task', 'update-managed-block', 'set-property', 'mark-processed'
 ] as const;
-export type ChangeKind = (typeof CHANGE_KINDS)[number];
+export type ChangeKind = (typeof CHANGE_KINDS)[number] | 'edit-task';
 
 export type Confidence = 'high' | 'medium' | 'low';
 export type PropertyKey = `tangrow_${string}`;
@@ -49,7 +49,20 @@ export interface SetPropertyChange extends ChangeBase {
 }
 export interface MarkProcessedChange extends ChangeBase { kind: 'mark-processed'; at: string }
 
+export interface TaskRequest {
+  target: string;
+  line: number;
+  before: string;
+  action: import('../task-edit').TaskAction;
+}
+
+export interface EditTaskChange extends ChangeBase, TaskRequest {
+  kind: 'edit-task';
+  after: string;
+}
+
 export type Change =
+  | EditTaskChange
   | CreateNoteChange | AppendSectionChange | AddConnectionChange | AddTaskChange
   | UpdateManagedBlockChange | SetPropertyChange | MarkProcessedChange;
 
@@ -97,7 +110,7 @@ export interface Proposal {
   taskId: string;
   taskVersion: number;
   /** Present on proposals admitted from the external collaboration inbox. */
-  source?: 'external';
+  source?: 'external' | 'bot';
   createdAt: string;
   changes: Change[];
   /** Revisions of every source and target, fixed at context selection. */
@@ -191,6 +204,10 @@ export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
 export interface EngineHost {
+  exists?(path: string): boolean;
+  taskEnabled?(): boolean;
+  taskAllowed?(change: EditTaskChange, content: string | null, undo: boolean): boolean;
+  replaceTask?(change: EditTaskChange, expected: string, next: string, undo: boolean): Promise<boolean>;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;
   /** Same current content, including whether an edit will use the editor and need a read-back revision. */

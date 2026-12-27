@@ -6,6 +6,8 @@
   "Activate Tangrow to apply proposals. Undo and recovery stay available.": "激活 Tangrow 后才能应用提案。撤销与中断恢复始终可用。",
   "Add connection": "添加连接",
   "Add task": "添加任务",
+  "Edit task": "修改任务",
+  "{path} · Line {line}": "{path} · 第 {line} 行",
   "An earlier change to this note was edited afterwards.": "这篇笔记上较早的一项写入之后又被改动过。",
   "Append to section": "追加到小节",
   "Applied on another device; undo it there.": "在另一台设备上应用，请在那台设备上撤销。",
