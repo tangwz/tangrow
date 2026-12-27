@@ -61,6 +61,25 @@ test('closing daily briefs before 09:00, restarting and resuming either switch n
   assert.equal(due(future, date(21, 12, 5)), true);
 });
 
+test('resuming either switch and changing the time together uses the new time on this day and the next', () => {
+  for (const key of ['daily', 'proactive'] as const) {
+    const paused = { ...schedule('new'), [key]: false };
+    const now = date(21, 10);
+    const later = revise({ ...paused, time: '09:00' }, { [key]: true, time: '12:00' }, now);
+    assert.equal(later.skip, undefined);
+    assert.equal(due(later, now), false);
+    assert.equal(due(later, date(21, 12)), true);
+    assert.equal(due(later, date(22, 11, 59)), false);
+    assert.equal(due(later, date(22, 12)), true);
+    const earlier = revise({ ...paused, time: '12:00' }, { [key]: true, time: '09:00' }, now);
+    assert.equal(earlier.skip, dayKey(now));
+    assert.equal(due(earlier, now), false);
+    assert.equal(due(earlier, date(21, 23, 59)), false);
+    assert.equal(due(earlier, date(22, 8, 59)), false);
+    assert.equal(due(earlier, date(22, 9)), true);
+  }
+});
+
 test('layout, index readiness, repeated wakes, skipped days and the local clock only schedule today', async () => {
   let now = date(21, 8, 29);
   let ready = false;

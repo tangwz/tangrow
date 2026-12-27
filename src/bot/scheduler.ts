@@ -33,7 +33,7 @@ export function revise(previous: Schedule, patch: Preference, now: number): Sche
     throw new Error('Invalid schedule');
   }
   if (next.time !== previous.time && !reached(next.time, now)) delete next.skip;
-  if (next.proactive && next.daily && (!previous.proactive || !previous.daily) && reached(previous.time, now)) {
+  if (next.proactive && next.daily && (!previous.proactive || !previous.daily) && reached(next.time, now)) {
     next.skip = dayKey(now);
   }
   return next;
