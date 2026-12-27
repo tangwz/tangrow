@@ -1,6 +1,10 @@
 import type { BotHost } from './host';
 import { AccessChanged } from './access';
 import type { DispatchHistory, LoopOutcome, StepRecord } from './loop';
+import type { Authorization } from './store';
+
+export type PersistedAccess = (expected?: Authorization) => Authorization | null | undefined;
+type PendingWrite = { access: Authorization; state: 'queued' | 'deferred' | 'conflict' };
 
 export interface Turn {
   question: string;
@@ -85,24 +89,37 @@ function writeRetry(store: IDBObjectStore, key: string, thread?: Thread) {
 }
 
 export class Threads {
-  private data = new Map<string, Thread>();
+  private data = new Map<string, { thread: Thread; baseline?: string }>();
   private questions = new Map<string, string>();
   private loading = new Map<string, Promise<Thread>>();
   private retrying = new Set<string>();
   private retriesLoaded = false;
   private writes = Promise.resolve();
-  private dirty = new Map<string, symbol>();
-  private deferred = new Set<string>();
+  private dirty = new Map<string, PendingWrite>();
   private closed = false;
-  failed = false;
+  private storageFailed = false;
 
-  constructor(private host: BotHost, private persisted: () => boolean, private readonly vault = host.vaultId()) {}
+  constructor(private host: BotHost, private persisted: PersistedAccess, private changed?: () => void,
+    private readonly vault = host.vaultId()) {}
 
-  private current() { return !this.closed && this.vault === this.host.vaultId() && this.persisted(); }
+  get failed() { return this.storageFailed || [...this.dirty.values()].some(write => write.state !== 'queued'); }
 
-  private async store(mode: IDBTransactionMode, run: (store: IDBObjectStore) => void) {
-    if (!this.current()) throw new AccessChanged();
-    await withStore(this.host, mode, run, undefined, () => this.current());
+  failedFor(key: string) {
+    const pending = this.dirty.get(key);
+    return this.storageFailed || !!pending && pending.state !== 'queued';
+  }
+
+  private access(expected?: Authorization) {
+    if (this.closed) return null;
+    if (this.vault !== this.host.vaultId()) return undefined;
+    return this.persisted(expected);
+  }
+
+  private current() { return !!this.access(); }
+
+  private async store(mode: IDBTransactionMode, run: (store: IDBObjectStore) => void, current = () => this.current()) {
+    if (!current()) throw new AccessChanged();
+    await withStore(this.host, mode, run, undefined, current);
   }
 
   async prepareDelete(id: string) {
@@ -161,7 +178,7 @@ export class Threads {
     const missing: string[] = [];
     for (const id of ids) {
       const current = this.data.get('chat/' + id);
-      if (current) index.set(id, dispatchedQuestions(current));
+      if (current) index.set(id, dispatchedQuestions(current.thread));
       else if (!index.has(id)) missing.push(id);
     }
     if (missing.length) {
@@ -169,7 +186,7 @@ export class Threads {
         await this.store('readonly', store => {
           for (const id of missing) {
             const read = store.get('chat/' + id);
-            read.onsuccess = () => index.set(id, dispatchedQuestions(this.data.get('chat/' + id) ?? read.result));
+            read.onsuccess = () => index.set(id, dispatchedQuestions(this.data.get('chat/' + id)?.thread ?? read.result));
           }
         });
       } catch { return this.current() ? this.questions : new Map<string, string>(); }
@@ -186,14 +203,16 @@ export class Threads {
   load(key: string) {
     const existing = this.data.get(key);
     if (existing) {
-      if (this.current() && this.deferred.delete(key)) this.save(key);
-      return Promise.resolve(existing);
+      if (this.dirty.get(key)?.state === 'deferred') this.save(key);
+      if (this.dirty.has(key)) return this.writes.then(() => existing.thread);
+      return Promise.resolve(existing.thread);
     }
     const pending = this.loading.get(key);
     if (pending) return pending;
     const read = this.read(key).catch(() => {
-      if (this.current() && this.loading.get(key) === read) this.failed = true;
+      if (this.current() && this.loading.get(key) === read) this.storageFailed = true;
     }).then(stored => {
+      const baseline = JSON.stringify(stored);
       const thread: Thread = stored || { draft: '', selected: [], turns: [] };
       thread.edited ??= !!thread.draft || thread.selected.length > 0;
       let interrupted = false;
@@ -214,7 +233,7 @@ export class Threads {
         }
       }
       if (this.current() && this.loading.get(key) === read) {
-        this.data.set(key, thread);
+        this.data.set(key, { thread, baseline });
         if (interrupted) this.save(key);
       }
       return thread;
@@ -226,28 +245,49 @@ export class Threads {
   }
 
   save(key: string, needsRetry = false) {
-    this.deferred.delete(key);
+    const pending = this.dirty.get(key);
+    if (pending?.state === 'conflict' || this.closed) return;
+    const access = pending?.access ?? this.access();
+    if (!access) return;
     if (needsRetry) this.retrying.add(key);
-    const ticket = Symbol();
+    const ticket: PendingWrite = { access, state: 'queued' };
     this.dirty.set(key, ticket);
     this.writes = this.writes.then(async () => {
       const value = this.data.get(key);
-      if (this.closed || !value || this.failed) return;
+      if (this.closed || !value || this.storageFailed || this.dirty.get(key) !== ticket) return;
+      let written: string | undefined;
+      const current = () => {
+        const grant = this.access(access);
+        if (!grant) ticket.state = grant === undefined ? 'deferred' : 'conflict';
+        return !!grant;
+      };
       try {
         await this.store('readwrite', store => {
-          store.put(value, key);
-          if (this.retrying.has(key)) writeRetry(store, key, value);
-        });
-        if (this.dirty.get(key) === ticket) this.dirty.delete(key);
+          const read = store.get(key);
+          read.onsuccess = () => {
+            if (!current()) { store.transaction.abort(); return; }
+            if (JSON.stringify(read.result) !== value.baseline) return;
+            written = JSON.stringify(value.thread);
+            store.put(value.thread, key);
+            if (this.retrying.has(key)) writeRetry(store, key, value.thread);
+          };
+        }, current);
+        if (written === undefined) {
+          this.dirty.set(key, { access, state: 'conflict' });
+        } else {
+          value.baseline = written;
+          if (this.dirty.get(key) === ticket) this.dirty.delete(key);
+        }
       } catch {
-        if (this.current()) this.failed = true;
-        else if (!this.closed && this.vault !== this.host.vaultId() && this.dirty.get(key) === ticket) this.deferred.add(key);
+        if (this.closed || this.dirty.get(key) !== ticket) return;
+        if (ticket.state === 'queued') this.storageFailed = true;
       }
+      if ((this.failedFor(key) || pending?.state === 'deferred') && this.current()) this.changed?.();
     });
   }
 
   draft(key: string, text: string, selected?: string[]) {
-    const thread = this.data.get(key);
+    const thread = this.data.get(key)?.thread;
     if (!thread) return;
     thread.edited = true;
     thread.draft = text;
@@ -277,12 +317,14 @@ export class Threads {
   }
 
   flush() {
-    if (this.deferred.size && this.current()) for (const key of this.deferred) this.save(key);
+    for (const [key, pending] of this.dirty) {
+      if (pending.state === 'deferred' && this.access(pending.access)) this.save(key);
+    }
     return this.writes;
   }
 
   owns(key: string, thread: Thread) {
-    return this.current() && this.data.get(key) === thread;
+    return this.current() && this.data.get(key)?.thread === thread;
   }
 
   refresh() {

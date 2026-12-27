@@ -169,9 +169,9 @@ export class QuestionView {
       });
       button(this.feed, t('Manage read access'), this.manage);
     }
-    if (this.q.failed) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     for (const turn of this.thread.turns) this.renderTurn(turn);
     this.brief?.attach(this.feed);
+    if (this.q.failedFor(this.key)) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     if (this.q.busy && !running) note(this.feed, t('Bot is answering in another conversation.'));
     if (!this.composition) this.input.value = this.thread.draft;
     this.input.disabled = running || !this.q.ready();

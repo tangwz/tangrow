@@ -5,7 +5,7 @@ import type { BotHost, Connection } from './host';
 import { runLoop } from './loop';
 import { connections, distinctFolders, folderOptions, ordinaryNotes } from './setup';
 import { load, type Authorization } from './store';
-import { restoreDraft, Threads, type Turn } from './threads';
+import { restoreDraft, Threads, type PersistedAccess, type Turn } from './threads';
 import { SearchCache } from './tools';
 
 export interface Question {
@@ -33,8 +33,8 @@ export class Questions {
 
   constructor(private host: BotHost, private grants: () => Authorization | null,
     private update: (connection: Connection, folders: string[], change?: string) => Authorization,
-    private persisted: () => boolean) {
-    this.threads = new Threads(host, persisted);
+    private persisted: PersistedAccess) {
+    this.threads = new Threads(host, persisted, () => this.notify());
   }
 
   private connection(access = this.grants()) {
@@ -50,6 +50,7 @@ export class Questions {
   label() { return this.connection()?.label; }
   get busy() { return this.active?.key; }
   get failed() { return this.threads.failed; }
+  failedFor(key: string) { return this.threads.failedFor(key); }
   async load(key: string) {
     if (!this.grants()) throw new AccessChanged();
     const thread = await this.threads.load(key);
@@ -112,7 +113,7 @@ export class Questions {
     this.active = undefined;
     if (scope === 'all') {
       this.threads.close();
-      this.threads = new Threads(this.host, this.persisted);
+      this.threads = new Threads(this.host, this.persisted, () => this.notify());
     } else this.threads.refresh();
   }
 

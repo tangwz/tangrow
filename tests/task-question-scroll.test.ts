@@ -30,6 +30,7 @@ test('a long task approval stays mounted while the latest question, progress and
   const pending = Promise.withResolvers<void>();
   const q = {
     label: () => 'Offline', ready: () => true, busy: '',
+    failedFor(key: string) { assert.equal(key, 'main'); return false; },
     subscribe(fn: () => void) { notify = fn; return () => {}; },
     load: async () => thread, prepare: async () => ({ kind: 'direct' }),
     async send() {

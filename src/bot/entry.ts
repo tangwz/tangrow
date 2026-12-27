@@ -31,8 +31,12 @@ function controller(host: BotHost) {
   let stopped = false;
   let untrack = saved?.questions ? host.tasks?.track() : undefined;
 
-  const persisted = () => !removal && !!saved && savedVault === host.vaultId() && sameGrant(saved, load(host));
-  const active = () => !stopped && persisted() ? saved : null;
+  const persisted = (expected?: Authorization) => {
+    if (removal || !saved || savedVault !== host.vaultId() || expected && expected !== saved && !sameGrant(expected, saved)) return null;
+    try { return sameGrant(saved, load(host, true)) ? saved : null; }
+    catch { return undefined; }
+  };
+  const active = () => stopped ? null : persisted() ?? null;
   const briefs = new Briefing(host, active);
   function renew(enable: boolean, prior: Authorization['briefing']) {
     if (validSchedule(prior)) return { ...prior, id: crypto.randomUUID() };

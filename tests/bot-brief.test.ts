@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import type { ItemView } from 'obsidian';
 import { dayKey } from '../src/model';
 import { locateQuoteIn } from '../src/engine/chat';
@@ -847,6 +847,176 @@ test('a deferred draft can resume only on return to the same vault and persisten
     first.stop();
     reader.stop();
   }
+});
+
+for (const resume of ['load', 'flush']) {
+  test('a deferred edit cannot replace a newer draft, selection or turn on ' + resume, async () => {
+    for (const conversation of [false, true]) {
+      const f = vaultFixture();
+      const first = createBot(f.host)!;
+      const q = first.questions;
+      const home = f.host.vaultId;
+      await q.load('main');
+      if (conversation) {
+        q.draft('main', 'Baseline', []);
+        await q.flush();
+      }
+      q.draft('main', 'Unsaved edit', [f.path]);
+      f.host.vaultId = () => 'second';
+      await q.flush();
+      await first.review();
+      f.host.vaultId = home;
+      const other = createBot(f.host)!;
+      const newer = await other.questions.load('main');
+      if (conversation) {
+        const plan = await other.questions.prepare({ thread: 'main', selected: [], goal: 'New conversation' });
+        f.host.request = async (_, _request, dispatch) => { await dispatch(); throw new Error('Offline'); };
+        await other.questions.send(plan, { folders: ['Project'], remember: false });
+        assert.equal(newer.turns.length, 1);
+      } else other.questions.draft('main', 'Newer draft', ['Inbox/ref.md']);
+      await other.questions.flush();
+      if (resume === 'flush') await q.flush();
+      const local = await q.load('main');
+      await q.flush();
+      assert.deepEqual(await localRecord(f.host, 'main'), newer);
+      assert.equal(q.failed, true);
+      assert.equal(local.draft, 'Unsaved edit');
+      assert.deepEqual(local.selected, [f.path]);
+      q.draft('main', 'Still unsaved', [f.path]);
+      await q.flush();
+      await first.review();
+      assert.equal((await q.load('main')).draft, 'Still unsaved');
+      await q.flush();
+      const reader = createBot(f.host)!;
+      assert.deepEqual(await reader.questions.load('main'), newer);
+      assert.equal(q.failed, true);
+      reader.stop();
+      other.stop();
+      first.stop();
+    }
+  });
+}
+
+test('a deferred edit can resume against its own last committed thread', async () => {
+  const f = vaultFixture();
+  const first = createBot(f.host)!;
+  const q = first.questions;
+  const home = f.host.vaultId;
+  await q.load('main');
+  q.draft('main', 'Baseline', []);
+  await q.flush();
+  q.draft('main', 'Unsaved edit', [f.path]);
+  f.host.vaultId = () => 'second';
+  await q.flush();
+  await first.review();
+  f.host.vaultId = home;
+  const local = await q.load('main');
+  await q.flush();
+  assert.equal(q.failed, false);
+  assert.equal(local.draft, 'Unsaved edit');
+  assert.deepEqual(local.selected, [f.path]);
+  const reader = createBot(f.host)!;
+  assert.deepEqual(await reader.questions.load('main'), local);
+  reader.stop();
+  first.stop();
+});
+
+test('an unreadable authorization suspends a queued edit until the same grant can be verified', async () => {
+  for (const replaced of [false, true]) {
+    const f = fixture();
+    const first = createBot(f.host)!;
+    const q = first.questions;
+    await q.load('main');
+    const load = f.host.loadLocal;
+    const databases = f.host.databases;
+    let attempts = 0;
+    q.draft('main', 'Recover me', [f.path]);
+    f.host.loadLocal = () => { throw new Error('Unavailable'); };
+    f.host.databases = () => { attempts++; return databases(); };
+    await q.flush();
+    await assert.rejects(q.load('main'));
+    await q.flush();
+    assert.equal(attempts, 0);
+    assert.equal(q.failed, true);
+    f.host.loadLocal = load;
+    if (replaced) save(f.host, f.route, grants, undefined, schedule('different'));
+    if (replaced) await assert.rejects(q.load('main'));
+    else assert.equal((await q.load('main')).draft, 'Recover me');
+    await q.flush();
+    if (replaced) assert.equal(attempts, 0);
+    else assert.equal(q.failed, false);
+    const reader = createBot(f.host)!;
+    const stored = await reader.questions.load('main');
+    assert.equal(stored.draft, replaced ? '' : 'Recover me');
+    assert.deepEqual(stored.selected, replaced ? [] : [f.path]);
+    first.stop();
+    reader.stop();
+  }
+});
+
+test('losing access between the transaction read and write keeps the edit for a verified retry', async t => {
+  const f = fixture();
+  const bot = createBot(f.host)!;
+  const q = bot.questions;
+  await q.load('main');
+  const load = f.host.loadLocal;
+  const get = IDBObjectStore.prototype.get;
+  const put = IDBObjectStore.prototype.put;
+  const checks: IDBTransaction[] = [];
+  const writes: IDBTransaction[] = [];
+  t.mock.method(IDBObjectStore.prototype, 'get', function (this: IDBObjectStore, key: IDBValidKey) {
+    const read = get.call(this, key);
+    if (key === 'main' && this.transaction.mode === 'readwrite') {
+      checks.push(this.transaction);
+      if (checks.length === 1) f.host.loadLocal = () => { f.host.loadLocal = load; throw new Error('Offline'); };
+    }
+    return read;
+  });
+  t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, value: unknown, key: IDBValidKey) {
+    if (key === 'main') writes.push(this.transaction);
+    return put.call(this, value, key);
+  });
+  q.draft('main', 'Keep my draft', [f.path]);
+  await q.flush();
+  assert.equal(checks.length, 1);
+  assert.equal(writes.length, 0);
+  assert.equal(q.failed, true);
+  assert.equal(await localRecord(f.host, 'main'), undefined);
+  await q.flush();
+  assert.equal(checks.length, 2);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0], checks[1]);
+  assert.equal(q.failed, false);
+  assert.deepEqual(await localRecord(f.host, 'main'), await q.load('main'));
+  bot.stop();
+});
+
+test('a competing commit before the queued write is visible as an unsaved edit only in its thread', async () => {
+  const f = fixture();
+  const bot = createBot(f.host)!;
+  const q = bot.questions;
+  const root = new ViewElement();
+  const ui = { language: () => 'en', setIcon() {} } as unknown as NonNullable<BotHost['ui']>;
+  const view = new QuestionView(root as unknown as HTMLElement, ui, q, key => key, () => {}, () => {});
+  const input = root.all().find(el => el.tag === 'textarea')!;
+  await waitFor(() => !input.disabled);
+  const newer = { draft: 'Other window', selected: ['Other.md'], turns: [] };
+  const committing = localRecord(f.host, 'main', () => newer);
+  q.draft('main', 'Local text', [f.path]);
+  await committing;
+  await q.flush();
+  assert.deepEqual(await localRecord(f.host, 'main'), newer);
+  assert.match(root.text, /Could not save on this device/);
+  assert.equal(input.value, 'Local text');
+  assert.match(root.text, /@ Project\/Atlas.md/);
+  await q.load('chat/one');
+  q.draft('chat/one', 'Independent');
+  await q.flush();
+  assert.equal(q.failedFor('main'), true);
+  assert.equal(q.failedFor('chat/one'), false);
+  assert.deepEqual(await localRecord(f.host, 'chat/one'), await q.load('chat/one'));
+  view.destroy();
+  bot.stop();
 });
 
 test('a pending read rejected in another vault releases its promise for a fresh read back home', async () => {
