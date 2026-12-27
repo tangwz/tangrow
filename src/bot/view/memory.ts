@@ -117,6 +117,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     }
     if (dayFilter) note(content, t('Review memory from {date}', { date: dayFilter }));
     note(content, t('Open a line to see its source, edit or delete it.'));
+    const unmatched = new Set(edits.keys());
     for (const { title, start, end, rows } of page.groups) {
       const inReview = (raw: string) => !dayFilter || !rules(title) && /(?:你说的|我看到的|You said|I noticed).*?(\d{4}-\d\d-\d\d)[）)]\s*$/u.exec(raw)?.[1] === dayFilter;
       if (dayFilter && !rows.slice(start, end).some(inReview)) continue;
@@ -136,6 +137,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         if (day && !rules(title) && bot.grants?.log) button(detail, t('Open that day’s log'), () => openLog(day));
         const field = detail.createEl('input', { attr: { type: 'text', 'aria-label': t('Edit memory line') } });
         const key = JSON.stringify([title, raw, rows.slice(start, line).filter(r => r.trimEnd() === raw).length]);
+        unmatched.delete(key);
         field.value = edits.get(key) ?? raw;
         detail.open = edits.has(key);
         field.addEventListener('input', () => {
@@ -149,6 +151,18 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         button(actions, t('Preview edit'), () => review(field.value, { title, line, key }));
         button(actions, t('Delete entry'), () => review(null, { title, line, key }));
       }
+    }
+    // Never attach unmatched drafts to a different row. Leave a copy the
+    // user can recover or discard, even when duplicate ordinals changed.
+    for (const key of unmatched) {
+      const draft = content.createDiv();
+      note(draft, t('The original line changed. Copy your draft before discarding it.'));
+      draft.createEl('pre', { text: edits.get(key)! });
+      button(draft, t('Discard edit'), () => {
+        edits.delete(key);
+        draft.empty();
+        changed();
+      });
     }
   }
   void refresh();

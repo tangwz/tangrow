@@ -435,6 +435,7 @@
   "Priority or memory source changed. Return to the main thread to review it again.": "近期重点或记忆来源有变，请回到主线重新核对。",
   "Undo earlier memory change · {number}": "撤销更早的记忆改动 · 第 {number} 条",
   "Earlier memory changes": "更早的记忆改动",
+  "The original line changed. Copy your draft before discarding it.": "原行已变化。如需保留，请先复制草稿再放弃编辑。",
   "Discard edit": "放弃编辑",
   "Discard draft": "放弃草稿",
   "Finish or discard your edits before leaving.": "请先保存或放弃编辑，再离开此页。",

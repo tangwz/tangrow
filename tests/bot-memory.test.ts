@@ -414,6 +414,26 @@ test('crash immediately after durable done status still delivers the journal exa
   }
 });
 
+test('a draft on a renumbered duplicate remains recoverable and discardable', async () => {
+  const { memoryPage } = await import('../src/bot/view/memory');
+  const f = await fixture();
+  f.files.set(path, '## About you\n- A\n- A\n');
+  const root = Object.assign(new ViewElement(), { isConnected: true });
+  const blocked = memoryPage(root as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  const second = root.all().filter(el => el.tag === 'input')[2]!;
+  second.value = '- Unfinished';
+  second.dispatchEvent(new Event('input'));
+  root.all().find(el => el.text === 'Delete entry')!.click();
+  root.all().find(el => el.text === 'Confirm deletion')!.click();
+  for (let i = 0; i < 100 && !root.text.includes('- Unfinished'); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(blocked(), true);
+  assert.ok(root.text.includes('- Unfinished'));
+  root.all().filter(el => el.text === 'Discard edit').at(-1)!.click();
+  assert.equal(blocked(), false);
+  assert.equal(f.files.get(path), '## About you\n- A\n');
+});
+
 test('memory refresh retains other row edits and unsaved preference input', async () => {
   const { memoryPage } = await import('../src/bot/view/memory');
   const f = await fixture();
@@ -1020,13 +1040,16 @@ test('decisions preserve unrelated choices, old punctuation and exact undo after
   for (const [first, next, expected] of [
     ['第二章的例子用《海，山》，第三章的例子用公路', '第三章的例子改用轮船', '第二章的例子用《海，山》，第三章的例子用轮船'],
     ['项目评审定在周一，上午九点，在三号会议室，另外选择视频演示', '项目评审定在周五', '项目评审定在周五，另外选择视频演示'],
+    ['use a train for chapter two', 'use a boat for chapter two', 'use a boat for chapter two'],
+    ['use a train for chapter two, and use a car for chapter three', 'choose a boat for chapter two',
+      'choose a boat for chapter two, and use a car for chapter three'],
     ['the meeting is scheduled for Monday, May 4 at 9 AM, in room 4, keep the review notes',
       'the meeting is scheduled for Friday', 'the meeting is scheduled for Friday, keep the review notes'],
     ['the meeting is scheduled for Monday, and writing is scheduled for Tuesday',
       'writing is scheduled for Thursday', 'the meeting is scheduled for Monday, and writing is scheduled for Thursday']
   ] as const) {
     const f = await automatic();
-    const prefix = first.startsWith('the') ? 'I decided ' : '我决定';
+    const prefix = first.startsWith('use') ? 'I decided to ' : first.startsWith('the') ? 'I decided ' : '我决定';
     assert.ok(await f.bot.facts.capture()!(prefix + first, undefined, prefix + first));
     const original = f.files.get(path)!;
     const changed = await f.restart().facts.capture()!(prefix + next, undefined, prefix + next);

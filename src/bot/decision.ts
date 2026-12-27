@@ -92,7 +92,11 @@ export function decisionSpans(text: string): DecisionSpan[] | undefined {
     const [verb, extra] = outer.matchAll(decisionVerb);
     if (extra) return;
     const previous = spans.at(-1);
-    if (verb) {
+    const choice = /^(and )?(?:(?:(?:I|we) chose|use|choose|switch to) )?(?:an?|the) ([\p{L}'’-]+(?: [\p{L}'’-]+)*) (?:as (?:an?|the) (example)|for (chapter [\p{L}\d]+))$/iu.exec(outer);
+    if (choice && !verb && !/\b(?:and|or|for|as)\b/iu.test(choice[2]!)) {
+      const subject = (choice[3] ?? choice[4])!.toLowerCase();
+      spans.push({ key: 'choice:' + subject, schedule: false, start: start + (choice[1]?.length ?? 0), end });
+    } else if (verb) {
       const skip = from && verb[2] ? /^and +/iu.exec(outer)?.[0].length ?? 0 : 0;
       if (verb[2] && /\band\b/iu.test(outer.slice(skip))) return;
       if (from && verb[2] && !scheduleSubject(outer.slice(skip, verb.index))) return;
