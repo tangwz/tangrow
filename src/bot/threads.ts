@@ -27,7 +27,7 @@ export function restoreDraft(thread: Thread, turn: Turn) {
   thread.edited = true;
 }
 
-function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void) {
+export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void) {
   return new Promise<void>((resolve, reject) => {
     const factory = host.databases();
     if (!factory) { reject(); return; }

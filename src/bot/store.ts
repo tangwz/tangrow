@@ -1,4 +1,5 @@
 import type { BotHost, Connection } from './host';
+import { revise, validSchedule, type Preference, type Schedule } from './scheduler';
 
 const KEY = 'tangrow-bot-v1';
 
@@ -12,6 +13,7 @@ export interface Grants {
 export interface Authorization extends Grants {
   version: 1;
   questions?: true;
+  briefing?: Schedule;
   scopeChange?: string;
   recipient: string;
   model: string;
@@ -33,13 +35,21 @@ export function load(host: BotHost): Authorization | 'removing' | null {
   } catch { return null; }
 }
 
-export function save(host: BotHost, connection: Connection, choice: Grants, scopeChange?: string): Authorization {
+export function save(host: BotHost, connection: Connection, choice: Grants, scopeChange?: string, briefing?: Schedule): Authorization {
   const data: Authorization = {
     version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,
-    folders: [...new Set(choice.folders)], memory: choice.memory, log: choice.log
+    folders: [...new Set(choice.folders)], memory: choice.memory, log: choice.log,
+    ...(validSchedule(briefing) ? { briefing } : {})
   };
   host.saveLocal(KEY, data);
   return data;
+}
+
+export function configure(host: BotHost, access: Authorization, patch: Preference, now: number) {
+  if (!validSchedule(access.briefing) || JSON.stringify(load(host)) !== JSON.stringify(access)) throw new Error('Access changed');
+  const briefing = revise(access.briefing, patch, now);
+  host.saveLocal(KEY, { ...access, briefing });
+  access.briefing = briefing;
 }
 
 export async function clear(host: BotHost, blocked: () => void): Promise<void> {

@@ -555,20 +555,22 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
               model: config.model, recipient: flomoFingerprint(route), isDefault: !!isDefault }];
           } catch { return []; }
         }),
-        request: async (connection, request, dispatch) => {
+        request: async (connection, request, dispatch, options) => {
           const { id } = connection;
           if (!this.alive || !this.access.canUse() || !this.settings.aiEnabled || id === 'doubao-cli'
             || !(isAgentId(id) || isProviderPresetId(id))) throw new Error('Connection unavailable');
-          if (this.chatInFlight || this.engine.generating) throw new Error('AI busy');
+          if (!options?.background && (this.chatInFlight || this.engine.generating)) throw new Error('AI busy');
           const config = this.aiProviderConfig('strong', undefined, id);
           const provider = this.providerFactory(config);
           const reply = await this.engine.chat({ ...request, messages: [...request.messages] }, {
             id: provider.id,
             generate: async input => {
               await dispatch();
+              input.signal.throwIfAborted();
+              if (!this.alive || !this.access.canUse() || !this.settings.aiEnabled || options && !options.current()) throw new Error('Access changed');
               return provider.generate({ ...input, onUsage: usage => { input.onUsage?.(usage); request.onUsage?.(usage); } });
             }
-          }, request.signal, { provider: id, tier: 'strong' }, 'bot');
+          }, request.signal, { provider: id, tier: 'strong' }, 'bot', options?.background);
           return { json: reply.json, usage: reply.usage ?? { input: 0, output: 0, inputReported: false, outputReported: false } };
         },
         index: () => {

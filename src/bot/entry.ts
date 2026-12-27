@@ -21,7 +21,7 @@ function controller(host: BotHost) {
 
   const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
     if (!saved || stopped || removal) throw new Error('Access changed');
-    saved = save(host, connection, { ...saved, folders }, change);
+    saved = save(host, connection, { ...saved, folders }, change, saved.briefing);
     cancel();
     return saved;
   });

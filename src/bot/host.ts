@@ -6,6 +6,7 @@ import type { ContextExclusions } from '../engine/context';
 import type { Locale, TaskSummary } from '../types';
 import type { ChangeSetRecord, EditTaskChange, Proposal, TaskRequest } from '../engine/types';
 import type { TaskAction } from '../task-edit';
+import type { BriefClock } from './scheduler';
 
 export type TaskTarget = Pick<TaskRequest, 'target' | 'line' | 'before'>;
 export type TaskStart = { task: TaskTarget; kind: TaskAction['kind'] };
@@ -72,6 +73,7 @@ export interface ViewHost {
 }
 
 export interface BotHost {
+  clock?: BriefClock;
   tasks?: TaskOperations;
   ui?: ViewHost;
   chats?: {
@@ -79,7 +81,8 @@ export interface BotHost {
     dispatched(id: string, question: string): { needsRetry: boolean } | undefined;
     answered(id: string): void;
   };
-  request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>): Promise<GenerateResult>;
+  request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>,
+    options?: { background: boolean; current(): boolean }): Promise<GenerateResult>;
   loadLocal(key: string): unknown;
   saveLocal(key: string, value: unknown): void;
   vaultId(): string;
