@@ -1868,3 +1868,44 @@ test('repeated subjects or an ambiguous correction never pick a decision to over
     assert.ok((await memory()).includes('- ' + change + '（你说的'));
   }
 });
+
+test('first brief matches intact ordered words across one or more complete title boundaries', async t => {
+  for (const [privateTitle, allowed, mixed] of [
+    ['Verify CASE4729', ['Escalate case'], 'Escalate CASE-4729'],
+    ['Verify CASE4729', ['Escalate case'], 'Escalate case 47.29'],
+    ['Verify CASE4729', ['4729 Review'], 'CASE-4729 Review'],
+    ['Verify CASE4729', ['4729 tickets'], 'cAsE/4729 tickets'],
+    ['Check AX.85Z', ['Send AX'], 'Send ax—８５z'],
+    ['Check QR33AB', ['Send QR', 'AB today'], 'Send QR/33-AB today'],
+    ['Check QR33AB', ['Send QR', '33 AB today'], 'Send QR 33 AB today'],
+    ['Check QR-33-AB', ['Send QR', '33 AB today'], 'Send QR 33 AB today']
+  ] as const) {
+    const titles = [privateTitle, ...allowed];
+    await dispatchedFocus(t, titles, privateTitle + '\n' + mixed);
+    const keep = [...allowed, 'Buy milk'].join('\n');
+    await dispatchedFocus(t, titles, [mixed, privateTitle, keep].join('\n'), keep);
+  }
+  await dispatchedFocus(t, ['Call Ann', 'Call Anna'], 'Call Ann\nCall Anna tomorrow', 'Call Anna tomorrow');
+  await dispatchedFocus(t, ['Review notebook', 'Email support'], 'Review notebook\nNote Email support book', 'Note Email support book');
+});
+
+test('a cached mixed first priority from before interval matching is never reused', async t => {
+  const { f, sent, replies } = await fixture(t, true);
+  const path = 'Work/Allowed.md';
+  f.vault.app.vault.seedFile(path, '');
+  f.tasks.push({ path, line: 0, text: 'Escalate case 📅 2026-12-27', done: false });
+  const { sources } = f.memory.initial();
+  await f.memory.first('', 'Escalate case');
+  const access = load(f.host);
+  assert.ok(access && access !== 'removing');
+  const key = firstFocusKey(access);
+  await localRecord(f.host, key, () => ({ version: 5, access: key, lines: [{ text: 'Escalate CASE-4729', sources }] }));
+  f.restart();
+  f.host.clock!.desktop = false;
+  f.bot.briefs.start();
+  replies.push({ important: ['t1'], today: [], later: [] });
+  await f.bot.briefs.refresh();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /Escalate case/u);
+  assert.doesNotMatch(sent[0]!, /4729|"focus":/u);
+});

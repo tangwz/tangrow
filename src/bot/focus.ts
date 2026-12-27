@@ -6,7 +6,7 @@ import { firstFocusKey, type Authorization } from './store';
 
 type Task = Review['tasks'][number];
 type Source = { key: string; title: string };
-const focusVersion = 5;
+const focusVersion = 6;
 type Focus = { version: typeof focusVersion; access: string; lines: { text: string; sources: Source[] }[] };
 
 const titleOf = (task: Task) => task.title.replace(/\s+\^[\w-]+$/u, '').trim();
@@ -34,19 +34,27 @@ function tokens(text: string): string[] {
   return text.normalize('NFKC').match(/\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{N}\p{M}])+|[^\s]/gu) ?? [];
 }
 
-function sharesTerm(title: string[], rest: string[]) {
+type Term = { word: string; index: number; coveredUntil: number };
+
+function sharesTerm(title: string[], line: Term[]) {
   for (let i = 0; i < title.length; i++) {
-    for (let j = 0; j < rest.length; j++) {
+    for (let j = 0; j < line.length; j++) {
+      const first = line[j]!;
+      if (first.coveredUntil > line.at(-1)!.index) break;
       let left = title[i]!;
-      let right = rest[j]!;
+      let right = first.word;
       let a = i + 1;
       let b = j + 1;
-      while (left !== right) {
-        if (left.startsWith(right) && b < rest.length) right += rest[b++]!;
+      while (true) {
+        if (left === right) {
+          if (line[b - 1]!.index >= first.coveredUntil) return true;
+          if (a === title.length || b === line.length) break;
+          left = title[a++]!;
+          right = line[b++]!.word;
+        } else if (left.startsWith(right) && b < line.length) right += line[b++]!.word;
         else if (right.startsWith(left) && a < title.length) left += title[a++]!;
         else break;
       }
-      if (left === right) return true;
     }
   }
   return false;
@@ -69,11 +77,16 @@ function bindPriorities(input: string, sources: Source[], beforeAppend?: string)
       b.start <= a.start && b.end >= a.end && (b.start !== a.start || b.end !== a.end)));
     const bound = new Set(full.map(span => span.source));
     for (const source of bound) located.add(source);
-    const rest = line.filter((word, i) => content(word) && !full.some(span => i >= span.start && i < span.end));
+    const ordered = line.flatMap((word, index) => {
+      if (!content(word)) return [];
+      const coveredUntil = full.reduce((end, span) => span.start <= index ? Math.max(end, span.end) : end, index);
+      return [{ word, index, coveredUntil }];
+    });
     for (const { source, terms } of available) {
-      if (sharesTerm(terms, rest)) bound.add(source);
+      if (!bound.has(source) && sharesTerm(terms, ordered)) bound.add(source);
     }
-    return { text, bound, resolved: full.length !== 0, partial: !!full.length && !!rest.length };
+    const partial = !!full.length && ordered.some(term => term.index === term.coveredUntil);
+    return { text, bound, resolved: full.length !== 0, partial };
   });
   for (const { source } of available) {
     if (located.has(source)) continue;
