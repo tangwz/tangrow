@@ -810,6 +810,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
   }
 
+  isPluginActive(): boolean { return this.alive; }
   requireAccess(): boolean {
     if (this.access.canUse()) return true;
     this.access.refresh();

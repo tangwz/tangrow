@@ -30,6 +30,7 @@ export interface EngineReviewHost {
   engine: EngineRuntime;
   engineHost: Pick<EngineHost, 'read' | 'split'>;
   access: { canUse(): boolean };
+  isPluginActive(): boolean;
   requireAccess(): boolean;
   openNote(path: string): Promise<void>;
   /** Starts a follow-up task the proposal suggests (e.g. distill a capture). */
@@ -670,14 +671,16 @@ export class TangrowEngineReview extends ItemView {
           return;
         }
         cancel.disabled = done.disabled = date.disabled = kind.disabled = true;
-        try {
-          await editor.save(change.id, next.action);
-          if (this.taskEditor === editor) this.finishEdit(change.id, true);
-        } catch (error) {
-          if (this.taskEditor !== editor) return;
-          cancel.disabled = done.disabled = date.disabled = kind.disabled = false;
-          this.showEditError(error);
+        try { await editor.save(change.id, next.action); }
+        catch {
+          if (!this.host.isPluginActive()) return;
+          if (this.taskEditor === editor && this.taskForm === form && form.isConnected) {
+            cancel.disabled = done.disabled = date.disabled = kind.disabled = false;
+          }
+          this.showEditError('Could not save this task edit. The proposal still uses the previous action. Check it before approving.');
+          return;
         }
+        if (this.host.isPluginActive() && this.taskEditor === editor) this.finishEdit(change.id, true);
       }, { icon: 'check', level: 'text' });
       const cancel = this.ui.button(form, 'Cancel', () => {
         if (this.taskEditor === editor) this.finishEdit(change.id);
@@ -700,7 +703,7 @@ export class TangrowEngineReview extends ItemView {
       kind.addEventListener('change', refresh);
       date.addEventListener('input', refresh);
       refresh();
-      setTimeout(() => kind.focus(), 0);
+      setTimeout(() => { if (this.taskEditor === editor && form.isConnected) kind.focus(); }, 0);
       return;
     }
     const fields: Array<() => void> = [];
