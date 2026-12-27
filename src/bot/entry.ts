@@ -17,19 +17,21 @@ export function createBot(input: BotHost | null) {
 function controller(host: BotHost) {
   const initial = load(host);
   let saved = initial === 'removing' ? null : initial;
+  let savedVault = saved ? host.vaultId() : undefined;
   let generation = 0;
   let pending: { seen: Review; snapshot: string; access: Authorization | null; version: string; vault: string } | null = null;
   let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
   let stopped = false;
   let untrack = saved?.questions ? host.tasks?.track() : undefined;
 
-  const briefs = new Briefing(host, () => stopped || removal ? null : saved);
+  const active = () => !stopped && !removal && saved && savedVault === host.vaultId() ? saved : null;
+  const briefs = new Briefing(host, active);
   function renew(enable = false, prior = saved?.briefing) {
     if (validSchedule(prior)) return { ...prior, id: crypto.randomUUID() };
     return enable ? schedule(crypto.randomUUID()) : undefined;
   }
 
-  const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
+  const questions = new Questions(host, active, (connection, folders, change) => {
     if (!saved || stopped || removal) throw new Error('Access changed');
     saved = save(host, connection, { ...saved, folders }, change, renew());
     briefs.reset();
@@ -43,7 +45,7 @@ function controller(host: BotHost) {
   }
 
   function currentAccess() {
-    return !stopped && !removal && !!saved && JSON.stringify(load(host)) === JSON.stringify(saved);
+    return !!active() && JSON.stringify(load(host)) === JSON.stringify(saved);
   }
 
   function authorized() {
@@ -80,11 +82,17 @@ function controller(host: BotHost) {
       const version = JSON.stringify(access);
       if (removal === 'retry' && access === null && initial === 'removing') removal = null;
       const available = !stopped && !removal && access !== 'removing';
-      if (saved && version !== JSON.stringify(saved)) {
-        saved = null;
-        untrack?.();
-        untrack = undefined;
-        questions.reset(true);
+      if (saved && (vault !== savedVault || version !== JSON.stringify(saved))) {
+        const preferencesOnly = vault === savedVault && access && access !== 'removing'
+          && validSchedule(access.briefing) && validSchedule(saved.briefing) && access.briefing.id === saved.briefing.id
+          && version === JSON.stringify({ ...saved, briefing: access.briefing });
+        if (preferencesOnly) saved = access;
+        else {
+          saved = null;
+          untrack?.();
+          untrack = undefined;
+        }
+        questions.reset(!preferencesOnly);
         briefs.reset();
       }
       const result = await review(host);
@@ -119,6 +127,7 @@ function controller(host: BotHost) {
         if (saved) { cancel(); return true; }
         saved = access;
       } else saved = save(host, connection, grants, undefined, renew(enableBriefs, access?.briefing));
+      savedVault = vault;
       untrack ??= host.tasks?.track();
       questions.reset();
       briefs.reset();

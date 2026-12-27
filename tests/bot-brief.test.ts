@@ -471,6 +471,62 @@ test('a fresh review can replace changed or removed access without reviving an e
   }
 });
 
+for (const failed of [false, true]) {
+  test('a remote schedule change retains ' + (failed ? 'an unsaved in-memory' : 'a queued') + ' draft and its selected note', async () => {
+    const f = fixture();
+    const bot = createBot(f.host)!;
+    const other = createBot(f.host)!;
+    const q = bot.questions;
+    const original = await q.load('main');
+    f.host.note = path => ({ revision: f.files.get(path), fields: {}, exclusions: f.host.index().exclusions });
+    const plan = await q.prepare({ thread: 'main', goal: 'Old question', selected: [f.path] });
+    const old = await bot.review();
+    const db = f.host.databases;
+    if (failed) f.host.databases = () => undefined;
+    q.draft('main', 'Retain my question', [f.path]);
+    if (failed) { await q.flush(); f.host.databases = db; }
+    other.briefs.update({ time: '09:00' });
+    const cancelled = await bot.review();
+    bot.cancel();
+    assert.equal(await bot.confirm(old, grants, true), false);
+    assert.equal(await bot.confirm(cancelled, grants, true), false);
+    await assert.rejects(q.send(plan));
+    assert.ok(await bot.confirm(await bot.review(), grants, true));
+    await q.flush();
+    const restored = await q.load('main');
+    assert.equal(restored, original);
+    assert.equal(restored.draft, 'Retain my question');
+    assert.deepEqual(restored.selected, [f.path]);
+    assert.equal(q.failed, failed);
+    assert.equal(bot.briefs.settings?.time, '09:00');
+    assert.equal(f.sent.length, 0);
+    if (!failed) assert.deepEqual(await other.questions.load('main'), restored);
+    bot.stop();
+    other.stop();
+  });
+}
+
+test('a different vault, replacement grant or revoked scope cannot inherit queued drafts', async () => {
+  for (const changed of ['vault', 'id', 'scope', 'remove']) {
+    const f = fixture();
+    const bot = createBot(f.host)!;
+    const q = bot.questions;
+    await q.load('main');
+    q.draft('main', 'Old text', [f.path]);
+    if (changed === 'vault') f.host.vaultId = () => 'other';
+    if (changed === 'id') save(f.host, f.route, grants, undefined, schedule('newer'));
+    if (changed === 'scope') save(f.host, f.route, { ...grants, log: true }, undefined, schedule('new'));
+    if (changed === 'remove') f.host.saveLocal('tangrow-bot-v1', null);
+    const review = await bot.review();
+    assert.equal(bot.established, false);
+    assert.ok(await bot.confirm(review, grants, true));
+    const next = await q.load('main');
+    assert.equal(next.draft, '');
+    assert.deepEqual(next.selected, []);
+    bot.stop();
+  }
+});
+
 test('only a stable review in this vault can save and removal cannot be mistaken for fresh consent', async () => {
   const f = fixture();
   const bot = createBot(f.host)!;
