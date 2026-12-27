@@ -1,6 +1,7 @@
-import { attribution, memoryFile, memoryNames, memorySections, memorySize, plainMemoryText, projectName, type MemorySection } from '../memory-format';
+import { attribution, decisionFact, eventText, learnedText, observedActions, memoryFile, memoryNames, memorySections, memorySize, plainMemoryText, projectName, type MemorySection } from '../memory-format';
 import type { EngineHost, MemoryChange, MemoryEdit, MemoryRow } from './types';
 import { optedOut } from './context';
+import { revisionOfParts } from './revision';
 
 type LogEdit = Extract<MemoryEdit, { type: 'log' }>;
 type Names = ReturnType<typeof memoryNames>;
@@ -67,7 +68,8 @@ function parsed(host: EngineHost, content: string) {
   const lines = body.split(newline);
   const sections = memorySections(lines);
   if (!sections) return;
-  return { fields, header: content.slice(0, content.length - body.length), lines, sections, newline };
+  const header = content.slice(0, content.length - body.length);
+  return { fields, header: header && !header.endsWith('\n') ? header + newline : header, lines, sections, newline };
 }
 
 function append(lines: string[], section: MemorySection, added: string[]) {
@@ -87,15 +89,19 @@ function updateLog(host: EngineHost, edit: LogEdit, names: Names, current: strin
   if (!state) return null;
   const { lines, newline, fields } = state;
   if (fields?.tangrow_bot_log !== undefined && fields.tangrow_bot_log !== edit.day) return null;
+  const legacy = names.facts === 'What happened today' && !state.sections.has(names.facts) && state.sections.has("Today's events");
+  if (current !== null && fields?.tangrow_bot_log !== edit.day && !legacy
+    && !state.sections.has(names.facts) && !state.sections.has(names.changes)) return null;
   if (edit.review && fields?.tangrow_bot_log_reviewed === true) return current;
   let header = state.header;
   if (!header) header = ['---', 'tangrow_bot_log: ' + edit.day, '---', ''].join(newline);
+  else if (fields?.tangrow_bot_log === undefined) header = header.replace(/^---\r?\n/u, start => start + 'tangrow_bot_log: ' + edit.day + newline);
   if (edit.review) {
     if (fields && 'tangrow_bot_log_reviewed' in fields || !/^---\r?\n/u.test(header)) return null;
     header = header.replace(/^---\r?\n/u, start => start + 'tangrow_bot_log_reviewed: true' + newline);
   }
   if (lines.length === 1 && lines[0] === '') lines.length = 0;
-  for (const [heading, rows] of [[names.facts, edit.facts], [names.changes, edit.changes]] as const) {
+  for (const [heading, rows] of [[legacy ? "Today's events" : names.facts, edit.facts], [names.changes, edit.changes]] as const) {
     let section = memorySections(lines)?.get(heading);
     if (!section) {
       addSection(lines, heading, heading === names.facts ? state.sections.get(names.changes)?.start : undefined);
@@ -120,7 +126,29 @@ export async function memoryProof(host: EngineHost, change: MemoryChange) {
   const state = parsed(host, read.content);
   if (!state || state.fields?.tangrow_bot_log_reviewed === true
     || state.fields?.tangrow_bot_log !== undefined && state.fields.tangrow_bot_log !== file.day) return false;
-  return state.sections.get(memoryNames(file.zh).facts)?.rows.some(row => row.raw === edit.proof.line) === true;
+  const facts = state.sections.get(memoryNames(file.zh).facts)?.rows;
+  if (!facts?.some(row => row.raw === edit.proof.line)) return false;
+  const evidence = eventText(edit.proof.line);
+  const additions = edit.rows.filter(row => row.after);
+  const after = additions[0]?.after;
+  const item = after && attribution(after);
+  if (!evidence || !item || additions.length !== 1) return false;
+  const zh = memoryFile(change.target)!.zh;
+  if (after !== learnedText(item.text, file.day, zh, item.count)) return false;
+  if (!item.count) return decisionFact(edit.heading, item.text, file.zh) === evidence;
+  const action = observedActions(file.zh).findIndex(([event]) => event === evidence);
+  return action >= 0 && edit.heading === memoryNames(zh).about && item.count >= 2 && item.text === observedActions(zh)[action]![1]
+    && facts.filter(row => eventText(row.raw) === evidence).length === item.count;
+}
+
+export function sectionRevision(host: EngineHost, change: MemoryChange, content: string) {
+  const { edit } = change;
+  if (edit.type !== 'manual' && edit.type !== 'learn') return;
+  const state = parsed(host, content);
+  const section = state?.sections.get(edit.heading);
+  if (!state || !section) return;
+  const text = state.lines.slice(section.start, section.end).join(state.newline);
+  return revisionOfParts(null, text, text);
 }
 
 function updateRows(lines: string[], section: MemorySection, rows: MemoryRow[], undo: boolean) {
@@ -130,7 +158,7 @@ function updateRows(lines: string[], section: MemorySection, rows: MemoryRow[], 
     const from = undo ? after : before;
     const to = undo ? before : after;
     const index = from === null ? at : original.indexOf(from);
-    if (index < 0 || index > original.length || from !== null && original.lastIndexOf(from) !== index
+    if (index < 0 || from !== null && original.lastIndexOf(from) !== index
       || !undo && to === null && at !== index
       || to !== null && original.includes(to)) return null;
     return { index, from, to };
@@ -157,6 +185,8 @@ export function memoryResult(host: EngineHost, change: MemoryChange, current: st
   if (current === null && (undo || edit.type === 'manual' || edit.type === 'rename')) return null;
   const state = parsed(host, current ?? '');
   if (!state) return null;
+  if (current !== null && !state.sections.has(names.rules) && !state.sections.has(names.about)
+    && ![...state.sections.keys()].some(heading => heading.startsWith(names.project) && projectName(heading))) return null;
   const { header, lines, newline } = state;
   if (edit.type === 'rename') {
     const from = undo ? edit.to : edit.from;

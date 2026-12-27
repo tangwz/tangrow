@@ -52,6 +52,7 @@ export function memorySections(lines: readonly string[]) {
   const sections = new Map<string, MemorySection>();
   let current: MemorySection | undefined;
   for (const [i, line] of lines.entries()) {
+    if (i && lines[i - 1]!.trim() && /^ {0,3}(?:-+|=+)[ \t]*$/u.test(line)) return;
     if (/^ {0,3}#{1,6}(?:[ \t]|$)/u.test(line)) {
       if (current) current.end = i;
       const heading = /^##[ \t]+(.+)$/u.exec(line)?.[1]?.trim();
@@ -67,4 +68,30 @@ export function memorySections(lines: readonly string[]) {
 
 export function memorySize(lines: string[]) {
   return lines.reduce((sum, line) => sum + Array.from(memoryText(line)).length, 0);
+}
+
+export function decisionFact(heading: string, text: string, zh: boolean) {
+  return (zh ? '用户决定 · ' : 'User decision · ') + heading + (zh ? '：' : ': ') + text;
+}
+
+export function observedActions(zh: boolean) {
+  return zh ? [
+    ['改了任务的计划日期', '调整了任务的计划日期'],
+    ['改了任务的截止日期', '调整了任务的截止日期'],
+    ['改了任务的以后标签', '调整了任务的以后标签']
+  ] as const : [
+    ['Changed task planned date', 'Adjusted task plans'],
+    ['Changed task deadline', 'Adjusted task deadlines'],
+    ['Changed task later tag', 'Changed which tasks are for later']
+  ] as const;
+}
+
+export function eventText(line: string) {
+  return /^- (?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)? (.+)$/u.exec(line)?.[1];
+}
+
+export function learnedText(text: string, day: string, zh: boolean, count = 0) {
+  const origin = count ? zh ? '我看到的 · 见过 ' + count + ' 次' : 'I noticed · seen ' + count + ' times'
+    : zh ? '你说的' : 'You said';
+  return '- ' + text + (zh ? '（' : ' (') + origin + ' · ' + day + (zh ? '）' : ')');
 }

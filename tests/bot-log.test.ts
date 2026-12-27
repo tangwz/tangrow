@@ -92,3 +92,82 @@ test('pending logs stay in their own vault, respect open edits and are discarded
   assert.match(file.content, /第一行/u);
   assert.doesNotMatch(file.content, /第二行/u);
 });
+
+test('a returned write has a durable event even before the next turn, and busy undo never repeats the addition', async t => {
+  const f = notebook();
+  t.after(() => f.bot.stop());
+  assert.ok(await f.confirm());
+  const { memory, log } = f.memory.paths();
+  const id = await f.host.memory!.submit({ target: memory, authority: f.memory.settings!.id,
+    edit: { type: 'rules', lines: ['- Keep links separate.'] } });
+  assert.ok(id);
+  f.restart();
+  assert.ok(await f.journal.flush());
+  assert.ok(await f.journal.flush());
+  const body = (await f.host.read(log))!.body;
+  assert.equal(body.match(/Keep links separate/gu)?.length, 1);
+  f.vault.open(memory).editor.setValue('busy');
+  assert.equal(await f.host.memory!.undo(id), false);
+  await f.journal.flush();
+  assert.equal((await f.host.read(log))!.body, body);
+  f.vault.app.workspace.rootLeaves.length = 0;
+  assert.ok(await f.host.memory!.undo(id));
+  f.restart();
+  await f.journal.flush();
+  assert.equal((await f.host.read(log))!.body.match(/撤销/gu)?.length, 1);
+});
+
+test('a failed target defers only its own ordered events, including after a companion folder change', async t => {
+  for (const mode of ['draft', 'private', 'moved']) {
+    const f = notebook();
+    t.after(() => f.bot.stop());
+    assert.ok(await f.confirm());
+    const path = f.memory.paths().log;
+    if (mode === 'private') f.vault.app.vault.seedFile(path, '# Private\nMy note');
+    else {
+      await f.journal.fact('原有', 'First');
+      f.vault.open(path).editor.setValue('My draft');
+    }
+    assert.equal(await f.journal.fact('第一条', 'Pending 1'), undefined);
+    assert.equal(await f.journal.fact('第二条', 'Pending 2'), undefined);
+    if (mode === 'moved') f.exclusions.supportFolder = 'Later';
+    else f.flags.now += 86400000;
+    assert.ok(await f.journal.fact('新文件', 'New'));
+    assert.match((await f.host.read(f.memory.paths().log))!.body, /新文件/u);
+    assert.ok(f.journal.failed);
+    f.vault.app.workspace.rootLeaves.length = 0;
+    assert.doesNotMatch((await f.host.read(path))!.body, /第一条|第二条|新文件/u);
+    if (mode === 'private') {
+      assert.equal((await f.host.read(path))!.body, '# Private\nMy note');
+      continue;
+    }
+    f.exclusions.supportFolder = 'Helper';
+    assert.ok(await f.journal.flush());
+    assert.match((await f.host.read(path))!.body, /原有.*第一条.*第二条/su);
+    assert.ok(!f.journal.failed);
+  }
+});
+
+test('partial task completion, retry and partial undo record just each new success, even if a receipt is replayed', async t => {
+  const f = notebook();
+  t.after(() => f.bot.stop());
+  assert.ok(await f.confirm());
+  const write = (status: string, undo?: string) => ({ status, undo });
+  const record = (a: object, b: object) => ({
+    id: 'set', appliedAt: '2026-12-27T10:00:00Z', items: { a, b },
+    changes: [{ id: 'a', kind: 'edit-task', action: { kind: 'plan' } }, { id: 'b', kind: 'edit-task', action: { kind: 'due' } }]
+  }) as unknown as Parameters<typeof f.memory.recorded>[0];
+  const first = record(write('done'), write('paused'));
+  const initial = record(write('writing'), write('pending'));
+  await f.memory.recorded(first, initial);
+  await f.journal.flush();
+  await f.memory.recorded(first, initial);
+  const second = record(write('done'), write('done'));
+  await f.memory.recorded(second, first);
+  await f.memory.recorded(record(write('done', 'done'), write('done', 'skipped')), second);
+  await f.journal.flush();
+  const text = (await f.host.read(f.memory.paths().log))!.body;
+  assert.equal(text.match(/改了任务的计划日期/gu)?.length, 1);
+  assert.equal(text.match(/改了任务的截止日期/gu)?.length, 1);
+  assert.equal(text.match(/撤销了任务改动/gu)?.length, 1);
+});

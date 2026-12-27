@@ -7,7 +7,7 @@ import { memoryFile } from '../src/memory-format';
 import { logPath, memoryPath, memoryVault } from './fixtures/bot-memory';
 
 const rules = { type: 'rules' as const, lines: ['- Ask before writing.'] };
-const fact = '- 12:10 Read 3 notes in 2 steps.';
+const fact = '- 12:10 User decision · About you: Use the December example.';
 const log = { type: 'log' as const, day: '2026-12-27', facts: [fact], changes: [] };
 const entry = '- Use the December example. (You said · 2026-12-27)';
 const learn = { type: 'learn' as const, heading: 'About you', rows: [{ at: 0, before: null, after: entry }], proof: { path: logPath, line: fact } };
@@ -184,5 +184,89 @@ test('interrupted undo recognizes only its saved result, even with new sections 
     assert.equal(file.content, expected);
     assert.equal(file.stat.mtime, mtime);
     assert.equal(Object.values(f.engine.changeSets()[0]!.record.items)[0]!.undo, mode === 'changed' ? 'skipped' : 'done');
+  }
+});
+
+test('a four-row consolidation restores exact positions in order without overwriting later sections', async () => {
+  const f = memoryVault();
+  await f.submit(log);
+  const original = ['A', 'B', 'C', 'D'].map(value => '- ' + value + ' (You said · 2026-12-26)');
+  const before = ['## About you', ...original, ''].join('\n');
+  const file = f.app.vault.seedFile(memoryPath, before);
+  const id = (await f.submit({ ...learn, rows: original.map((line, at) => ({ at, before: line, after: at === 0 ? entry : null })) }))!;
+  assert.equal(file.content, '## About you\n' + entry + '\n');
+  assert.equal((await f.restart().undo(id)).undone.length, 1);
+  assert.equal(file.content, before);
+});
+
+test('restoring a deleted item relies on the affected section, not unrelated edits or a duplicate line', async () => {
+  for (const mode of ['other', 'automatic', 'insert', 'duplicate', 'move']) {
+    const f = memoryVault();
+    const before = '## Your rules\n- First\n- Deleted\n- Last\n\n## About you\n';
+    const file = f.app.vault.seedFile(memoryPath, before);
+    const id = (await f.submit({ type: 'manual', heading: 'Your rules', row: { at: 1, before: '- Deleted', after: null } }))!;
+    if (mode === 'automatic') { await f.submit(log); await f.submit(learn); }
+    if (mode === 'other') file.content += '- Other\n';
+    if (mode === 'move') file.content = file.content.replace('- First\n- Last', '- Last\n- First');
+    if (mode === 'insert') file.content = file.content.replace('- Last', '- New\n- Last');
+    if (mode === 'duplicate') file.content = file.content.replace('- First', '- Deleted\n- First');
+    const expected = file.content;
+    const allowed = mode === 'automatic' || mode === 'other';
+    assert.equal((await f.restart().undo(id)).undone.length, Number(allowed));
+    assert.equal(file.content, allowed ? expected.replace('- Last', '- Deleted\n- Last') : expected);
+  }
+});
+
+test('generic reads, different decisions, invented observations and mismatched project facts are not proof', async () => {
+  const f = memoryVault();
+  const facts = ['- 12:10 Read 3 notes in 2 steps.', '- 13:20 User decision · About you: Use the November example.',
+    '- 14:00 User decision · Project · Atlas: Use the December example.', '- 14:45 Changed task planned date'];
+  await f.submit({ ...log, facts });
+  for (const line of facts) await assert.rejects(f.submit({ ...learn, proof: { path: logPath, line } }));
+  const observation = { ...learn, proof: { path: logPath, line: facts[3]! },
+    rows: [{ at: 0, before: null, after: '- Adjusted task plans (I noticed · seen 2 times · 2026-12-27)' }] };
+  await assert.rejects(f.submit(observation));
+  assert.equal(await f.host.read(memoryPath), null);
+  await f.submit({ ...log, facts: ['- 14:46 Changed task planned date'] });
+  assert.ok(await f.submit(observation));
+});
+
+test('Setext boundaries cannot capture an append or supply a decision under a private heading', async () => {
+  for (const divider of ['----', '====', '-', '  ===  ']) {
+    const f = memoryVault();
+    const body = '\nPrivate\n' + divider + '\n' + fact + '\n';
+    const diary = '## What happened today' + body;
+    const memo = '## Your rules' + body;
+    f.app.vault.seedFile(logPath, diary);
+    await assert.rejects(f.submit(log));
+    await assert.rejects(f.submit(learn));
+    f.app.vault.seedFile(memoryPath, memo);
+    await assert.rejects(f.submit(rules));
+    assert.equal(await f.host.read(memoryPath), memo);
+    assert.equal(await f.host.read(logPath), diary);
+  }
+});
+
+test('same-name personal files remain untouched and recognizable legacy files keep their properties and line endings', async () => {
+  for (const newline of ['\n', '\r\n']) {
+    for (const content of ['# Smoke test\nPrivate body', '---\nkind: private\n---', '---\nkind: private\n---\n# User document', '']) {
+      const f = memoryVault();
+      const raw = content.replaceAll('\n', newline);
+      for (const path of [logPath, memoryPath]) f.app.vault.seedFile(path, raw);
+      await assert.rejects(f.submit(log));
+      await assert.rejects(f.submit(rules));
+      assert.equal(await f.host.read(memoryPath), raw);
+      assert.equal(await f.host.read(logPath), raw);
+    }
+    const f = memoryVault();
+    const header = ['---', 'tangrow_bot_log: 2026-12-27', '---'].join(newline);
+    const file = f.app.vault.seedFile(logPath, header);
+    await f.submit(log);
+    assert.ok(file.content.startsWith(header + newline + '## What happened today' + newline + fact));
+    const g = memoryVault();
+    const old = g.app.vault.seedFile(logPath, "## Today's events" + newline + '- Previous' + newline);
+    await g.submit(log);
+    assert.ok(old.content.includes('- Previous' + newline + fact));
+    assert.doesNotMatch(old.content, /What happened today/u);
   }
 });

@@ -398,10 +398,8 @@ export class EngineRuntime {
     if (!entry) throw new Error('Tangrow could not complete this action.');
     const previous = entry.record;
     entry.record = compactRecord(clone(record));
+    if (entry.source === 'bot') await this.deps.host.botRecorded?.(entry.record, previous);
     await this.deps.persist();
-    if (entry.source === 'bot' && previous.state !== record.state && (record.state === 'applied' || record.state === 'undone')) {
-      this.deps.host.botRecorded?.(entry.record);
-    }
   }
 
   /**

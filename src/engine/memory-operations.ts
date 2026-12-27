@@ -7,7 +7,7 @@ import { memoryFile, MEMORY_TASK } from '../memory-format';
 export function memoryOperations(host: ObsidianEngineHost, engine: EngineRuntime, options: {
   exclusions(): ContextExclusions | undefined;
   enabled(request: MemoryRequest, undo: boolean): boolean;
-  record(record: ChangeSetRecord): void;
+  record(record: ChangeSetRecord, previous: ChangeSetRecord): Promise<void> | undefined;
   folder(path: string): Promise<void>;
 }) {
   host.memoryAllowed = (request, undo) => {

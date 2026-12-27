@@ -8,7 +8,7 @@ import { CONNECTION_HEADINGS } from '../knowledge-index';
 import { carriedIndex, onlyRenamedLinksDiffer, renamedInsertion } from './renamed-links';
 import { revisionOf, revisionOfParts } from './revision';
 import { replaceTaskLine, taskWrite } from './task-changes';
-import { memoryProof, memoryResult } from './memory-changes';
+import { memoryProof, memoryResult, sectionRevision } from './memory-changes';
 import { MEMORY_TASK } from '../memory-format';
 import { changeExpiry, UNDO_WINDOW_MS } from './expiry';
 import { closeSelection } from './risk';
@@ -136,6 +136,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
     if (record.taskId !== MEMORY_TASK || change.edit.type === 'log' || fromEditor) throw new WriteConflict();
     const next = memoryResult(host, change, current);
     if (next === null || next === current) throw new WriteConflict();
+    item.memorySection = sectionRevision(host, change, next);
     const guard = () => !!host.memoryAllowed?.(change, false) && !!writeAllowed?.();
     return { predicted: revisionOf(host, next), run: async () => {
       if (!guard() || !await memoryProof(host, change)
@@ -567,7 +568,8 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       if (resuming && item.undoSource !== undefined && item.undoSource !== source) { await skip(); continue; }
       const restoresDeletion = edit.type === 'manual' && edit.row.after === null
         || edit.type === 'learn' && edit.rows.some(row => row.after === null);
-      if (restoresDeletion && revisionOf(host, current) !== item.after) { await skip(); continue; }
+      if (restoresDeletion && (item.memorySection
+        ? sectionRevision(host, change, current) !== item.memorySection : source !== item.after)) { await skip(); continue; }
       const next = memoryResult(host, change, current, true);
       if (next === null) { await skip(); continue; }
       item.undoExpected = revisionOf(host, next)!;

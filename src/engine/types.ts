@@ -179,6 +179,7 @@ export interface ItemState {
   /** Applied wiki content digest, retained in place of the new text after a completed write. */
   managedRevision?: string;
   undo?: UndoStatus;
+  memorySection?: string;
   undoExpected?: string;
   undoSource?: string;
 }
@@ -231,7 +232,7 @@ export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
 export interface EngineHost {
-  botRecorded?(record: ChangeSetRecord): void;
+  botRecorded?(record: ChangeSetRecord, previous: ChangeSetRecord): Promise<void> | undefined;
   memoryAllowed?(request: MemoryRequest, undo: boolean): boolean;
   writeMemory?(path: string, expected: string | null, next: string, current: () => boolean): Promise<boolean>;
   exists?(path: string): boolean;
