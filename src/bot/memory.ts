@@ -34,6 +34,7 @@ export class Memory {
   readonly journal: JournalLog;
   private ready = false;
   private initialDraft?: ReturnType<typeof calibration>;
+  private confirming?: ReturnType<typeof calibration>;
   failed = false;
   pending?: string;
   readonly learning: Learning;
@@ -217,18 +218,24 @@ export class Memory {
   async first(about?: string, focus?: string) {
     const access = this.active();
     if (!access?.writing?.first) return;
-    const { sources } = this.initial();
-    if (about?.trim()) {
-      const result = await this.remember(about, true);
-      if (result !== 'saved') return result;
+    const initial = this.initial();
+    if (this.confirming === initial) throw Error('Calibration pending');
+    this.confirming = initial;
+    try {
+      if (about?.trim()) {
+        const result = await this.remember(about, true);
+        if (result !== 'saved') return result;
+      }
+      if (this.active() !== access) throw Error('Access changed');
+      await saveFocus(this.host, access, initial.sources, focus, () => this.active() === access);
+      if (this.active() !== access) throw Error('Access changed');
+      setWriting(this.host, access, { first: undefined });
+      this.initialDraft = undefined;
+      this.host.changed?.();
+      return 'saved';
+    } finally {
+      if (this.confirming === initial) this.confirming = undefined;
     }
-    if (this.active() !== access) throw Error('Access changed');
-    await saveFocus(this.host, access, sources, focus, () => this.active() === access);
-    if (this.active() !== access) throw Error('Access changed');
-    setWriting(this.host, access, { first: undefined });
-    this.initialDraft = undefined;
-    this.host.changed?.();
-    return 'saved';
   }
 
   async command(goal: string, previous?: string) {

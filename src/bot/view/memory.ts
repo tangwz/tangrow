@@ -17,14 +17,26 @@ export class MemoryView {
     note(parent, this.t('Could not update memory. Finish editing the original note and check the file and access.')).setAttribute('role', 'alert');
   }
 
-  private action(parent: HTMLElement, label: string, run: Action, primary = false) {
+  private saving?: { draft: object; card: HTMLElement };
+
+  private action(parent: HTMLElement, label: string, run: Action, primary = false, form?: HTMLElement) {
     const vault = this.bot.vaultId;
     const el = button(parent, label, async () => {
       if (el.disabled || !el.isConnected || vault !== this.bot.vaultId || !this.bot.established) return;
-      el.disabled = true;
+      const controls = form ? Array.from(form.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button, textarea'))
+        .filter(control => !control.disabled) : [el];
+      form?.setAttribute('aria-busy', 'true');
+      for (const control of controls) control.disabled = true;
+      let failed = false;
       try { await run(); }
-      catch { this.error(parent); }
-      finally { el.disabled = false; }
+      catch {
+        failed = true;
+        if (el.isConnected && vault === this.bot.vaultId) this.error(parent);
+      } finally {
+        form?.setAttribute('aria-busy', 'false');
+        for (const control of controls) control.disabled = false;
+        if (failed && el.isConnected && form) (controls.find(control => control.tagName === 'TEXTAREA') ?? el).focus();
+      }
     }, primary);
     return el;
   }
@@ -57,7 +69,7 @@ export class MemoryView {
       const refresh = () => {
         if (!history || !history.isConnected) return;
         history.empty();
-        this.history(history, state);
+        this.history(history, state, parent);
       };
       for (const heading of [state.names.rules, state.names.about, ...[...state.sections.keys()].filter(projectName)]) {
         const rows = state.rows(heading).filter(row => !day || attribution(row.raw)?.day === day);
@@ -73,11 +85,11 @@ export class MemoryView {
           parent.createEl('h4', { text: heading === state.names.rules ? t('Your rules') : t('About you') });
           if (!rows.length) note(parent, t('No entries yet.'));
         }
-        for (const row of rows) this.entryRow(group, state, heading, row, !!day, refresh);
+        for (const row of rows) this.entryRow(group, state, heading, row, !!day, refresh, parent);
       }
       if (!day && state.history) {
         history = parent.createDiv();
-        this.history(history, state);
+        this.history(history, state, parent);
       }
       const links = parent.createDiv({ cls: 'tangrow-bot-actions' });
       if (day) {
@@ -90,7 +102,7 @@ export class MemoryView {
     } catch { this.error(parent); }
   }
 
-  private history(parent: HTMLElement, state: State) {
+  private history(parent: HTMLElement, state: State, page: HTMLElement) {
     const { t, bot: { memory } } = this;
     const items = memory.receipts.filter(({ record, undoable, retryable }) =>
       (undoable || retryable) && record.changes[0]?.target === state.path);
@@ -120,12 +132,12 @@ export class MemoryView {
         if (!this.bot.grants?.memory || !await (undo ? memory.undo(record.id) : memory.retry(record.id))) throw Error();
         if (box.isConnected) this.open();
       };
-      if (undoable) this.action(actions, t('Undo'), () => apply(true));
-      if (retryable) this.action(actions, t('Retry failed changes'), () => apply(false));
+      if (undoable) this.action(actions, t('Undo'), () => apply(true), false, page);
+      if (retryable) this.action(actions, t('Retry failed changes'), () => apply(false), false, page);
     }
   }
 
-  private entryRow(parent: HTMLElement, state: State, heading: string, original: Row, review: boolean, refresh: () => void) {
+  private entryRow(parent: HTMLElement, state: State, heading: string, original: Row, review: boolean, refresh: () => void, page: HTMLElement) {
     const { t, bot: { memory } } = this;
     const box = parent.createDiv({ cls: 'tangrow-bot-memory-row' });
     let row = original;
@@ -151,8 +163,8 @@ export class MemoryView {
         const restore = this.action(controls, t('Put back'), async () => {
           if (!deleted || !await memory.undo(deleted)) throw Error();
           deleted = undefined;
-          draw();
-        });
+          if (box.isConnected) draw();
+        }, false, page);
         if (focus) restore.focus();
         return;
       }
@@ -167,12 +179,16 @@ export class MemoryView {
             const value = input.value.trim();
             if (value !== text) {
               await memory.edit(state.path, heading, row, value);
+              if (!input.isConnected) return;
               row = { ...row, raw: '- ' + value };
             }
             draw();
-          }, true);
+          }, true, page);
           input.addEventListener('keydown', e => {
-            if (e.key === 'Escape' && !e.isComposing) { e.stopPropagation(); draw(); }
+            if (e.key === 'Escape' && !e.isComposing) {
+              e.stopPropagation();
+              if (!input.disabled && input.isConnected) draw();
+            }
           });
           input.focus();
         });
@@ -186,12 +202,12 @@ export class MemoryView {
           if (change?.kind !== 'update-bot-memory' || change.edit.type !== 'manual' || !change.edit.row.before
             || !await memory.undo(undo.record.id)) throw Error();
           row = { ...row, raw: change.edit.row.before };
-          draw();
-        });
+          if (box.isConnected) draw();
+        }, false, page);
         this.action(controls, t('Delete'), async () => {
           deleted = await memory.edit(state.path, heading, row, null) ?? undefined;
-          draw();
-        });
+          if (box.isConnected) draw();
+        }, false, page);
       }
       if (info) this.action(controls, t('See the log for that day'), () => this.host.revealSource(memory.paths(info.day).log));
     };
@@ -310,6 +326,10 @@ export class MemoryView {
   private first(parent: HTMLElement) {
     const { bot, t } = this;
     const { projects, tasks, draft } = bot.memory.initial();
+    if (this.saving?.draft === draft) {
+      parent.appendChild(this.saving.card);
+      return;
+    }
     const card = parent.createDiv({ cls: 'tangrow-bot-card tangrow-bot-memory' });
     const field = (key: 'about' | 'focus', label: string, value: string) => {
       const wrapper = card.createEl('label');
@@ -325,17 +345,20 @@ export class MemoryView {
     const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
     const finish = async (save: boolean) => {
       if (bot.memory.initial().draft !== draft) throw Error('Access changed');
-      const result = save ? await bot.memory.first(about.value, focus.value) : await bot.memory.first();
+      this.saving = { draft, card };
+      let result;
+      try { result = save ? await bot.memory.first(about.value, focus.value) : await bot.memory.first(); }
+      finally { if (this.saving?.card === card) this.saving = undefined; }
       if (result !== 'saved') {
         if (result === 'long') this.limit(card, (await bot.memory.read()).size);
         else this.error(card);
         return;
       }
       bot.briefs.resume();
-      this.main();
+      if (card.isConnected) this.main();
     };
-    this.action(actions, t('Skip'), () => finish(false));
-    this.action(actions, t('That’s right'), () => finish(true), true);
+    this.action(actions, t('Skip'), () => finish(false), false, card);
+    this.action(actions, t('That’s right'), () => finish(true), true, card);
     note(card, t('Choose “That’s right” to add these lines to Your rules. Nothing else changes.'));
   }
 
@@ -414,7 +437,7 @@ export class MemoryView {
       if (saved === 'saved') { this.main(); return; }
       if (saved === 'long') { card.empty(); this.limit(card, (await memory.read()).size); }
       else this.error(card);
-    }, true);
+    }, true, card);
     note(card, t('Remember adds one line at the end of Your rules. Nothing else changes.'));
     accept.focus();
     return true;

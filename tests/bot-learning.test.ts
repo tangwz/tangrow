@@ -870,3 +870,126 @@ test('English lookup and brief facts distinguish zero, singular and plural indep
   assert.match(await log(), /Prepared a daily brief with 1 item\./u);
   assert.match(await log(), /Prepared a daily brief with 2 items\./u);
 });
+
+class BoundElement extends ViewElement {
+  get isConnected(): boolean {
+    return !this.parent || this.parent.children.includes(this) && (this.parent as BoundElement).isConnected;
+  }
+  createEl(tag: string, options?: Parameters<ViewElement['createEl']>[1]) {
+    const el = new BoundElement(tag, options);
+    el.parent = this;
+    this.children.push(el);
+    return el;
+  }
+  appendChild(el: ViewElement) { el.parent = this; this.children.push(el); }
+  toggleClass() {}
+}
+
+function formBinding(f: ReturnType<typeof notebook>) {
+  const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
+  let opened = 0;
+  const page = new MemoryView(f.bot, host, key => key, () => {}, () => {}, () => {}, () => { opened++; });
+  const root = new BoundElement();
+  const body = root as unknown as HTMLElement;
+  const button = (label: string) => {
+    const result = root.all().find(el => el.tag === 'button' && el.text === label);
+    assert.ok(result, label + ' in ' + root.text);
+    return result;
+  };
+  const fields = () => root.all().filter(el => el.tag === 'textarea');
+  return { page, root, body, button, fields, opened: () => opened };
+}
+
+test('the bound memory editor locks save, cancel and Escape until settlement, then preserves failure and permits reopening', async t => {
+  const { f, memory } = await fixture(t);
+  await f.memory.first('Original');
+  const { page, root, body, button, fields } = formBinding(f);
+  await page.page(body);
+  button('Original').click();
+  button('Edit memory').click();
+  const edit = f.memory.edit.bind(f.memory);
+  for (const fail of [true, false]) {
+    const pending = Promise.withResolvers<void>();
+    let calls = 0;
+    f.memory.edit = async (...args) => { calls++; await pending.promise; return edit(...args); };
+    const input = fields()[0]!;
+    input.value = fail ? 'Unsaved draft' : 'New text';
+    const submit = button('Save edit');
+    const cancel = button('Cancel');
+    submit.click();
+    assert.ok(submit.disabled && input.disabled && cancel.disabled);
+    cancel.click();
+    input.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+    submit.click();
+    assert.equal(fields()[0], input);
+    assert.equal(calls, 1);
+    if (fail) pending.reject(Error('Temporary write failure'));
+    else pending.resolve();
+    for (let n = 0; n < 300 && submit.disabled; n++) await new Promise(resolve => setImmediate(resolve));
+    if (fail) {
+      assert.ok(!submit.disabled && !input.disabled && !cancel.disabled);
+      assert.equal(input.value, 'Unsaved draft');
+      assert.match(root.text, /Could not update memory/u);
+      cancel.click();
+      button('Edit memory').click();
+      assert.notEqual(fields()[0], input);
+      assert.equal(fields()[0]!.value, 'Original');
+    } else {
+      assert.equal(fields().length, 0);
+      assert.match(await memory(), /New text/u);
+      assert.ok(button('New text'));
+    }
+  }
+});
+
+test('pending calibration locks both fields and both choices through redraw and restores the draft on failure', async t => {
+  for (const skip of [false, true]) {
+    const { f, memory } = await fixture(t);
+    const { page, root, body, button, fields, opened } = formBinding(f);
+    const first = f.memory.first.bind(f.memory);
+    page.feed(body);
+    const original = fields();
+    original[0]!.value = 'Approved';
+    original[1]!.value = 'Temporary';
+    for (const el of original) el.dispatchEvent(new Event('input'));
+    for (const fail of [true, false]) {
+      let calls = 0;
+      const pending = Promise.withResolvers<void>();
+      f.memory.first = async (...args) => { calls++; await pending.promise; return first(...args); };
+      const save = button('That’s right');
+      const decline = button('Skip');
+      (skip ? decline : save).click();
+      root.empty();
+      page.feed(body);
+      assert.equal(fields()[0], original[0]);
+      assert.ok(fields().every(el => el.disabled) && save.disabled && decline.disabled);
+      (skip ? save : decline).click();
+      assert.equal(calls, 1);
+      if (fail) pending.reject(Error('Temporary write failure'));
+      else pending.resolve();
+      for (let n = 0; n < 300 && save.disabled; n++) await new Promise(resolve => setImmediate(resolve));
+      assert.ok(!save.disabled && !decline.disabled && fields().every(el => !el.disabled));
+      assert.deepEqual(fields().map(el => el.value), ['Approved', 'Temporary']);
+      assert.equal(opened(), Number(!fail));
+    }
+    assert.equal((await memory()).includes('Approved'), !skip);
+    assert.doesNotMatch(await memory(), /Temporary/u);
+  }
+});
+
+test('a second calibration cannot skip or replace a first confirmation that is still writing', async t => {
+  const { f, memory } = await fixture(t, true);
+  const pending = Promise.withResolvers<void>();
+  const remember = f.memory.remember.bind(f.memory);
+  f.memory.remember = async (...args) => { await pending.promise; return remember(...args); };
+  const first = f.memory.first('First approved', 'First focus');
+  await assert.rejects(f.memory.first(), /pending/u);
+  await assert.rejects(f.memory.first('Second rule', 'Unexpected'), /pending/u);
+  pending.resolve();
+  assert.equal(await first, 'saved');
+  assert.match(await memory(), /First approved/u);
+  assert.doesNotMatch(await memory(), /Second rule/u);
+  const access = load(f.host);
+  assert.ok(access && access !== 'removing');
+  assert.equal((await briefSources(f.host, access))?.data.focus, 'First focus');
+});
