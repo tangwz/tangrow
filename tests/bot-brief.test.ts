@@ -498,6 +498,39 @@ test('unique moved rows retain their counts and new line number without guessing
   bot.stop();
 });
 
+test('deleting the first overdue row preserves all eight shifted matches and their original suggestions', async () => {
+  for (const sameTitle of [false, true]) {
+    const f = fixture();
+    f.tasks[8]!.text = 'Original 8 📅 2026-12-27';
+    if (sameTitle) f.tasks[1]!.text = 'Original 0 📅 2026-12-25';
+    const bot = f.start();
+    await waitFor(() => bot.briefs.current);
+    assert.deepEqual(summarize(bot.briefs.items()), { important: 9, overdue: 7, folded: 2 });
+    const second = bot.briefs.items()[1]!;
+    f.tasks.shift();
+    for (const task of f.tasks) task.line--;
+    const remaining = bot.briefs.items();
+    assert.deepEqual(summarize(remaining), { important: 8, overdue: 6, folded: 1 });
+    assert.equal(remaining.length, 8);
+    assert.ok(second.kind === 'task');
+    assert.deepEqual(remaining[0], { ...second, task: { ...second.task, line: 0, key: JSON.stringify([f.path, 0]) } });
+    bot.stop();
+  }
+});
+
+test('an edited row with an ambiguous title cannot stand in for a deleted task', async () => {
+  const f = fixture();
+  f.tasks[1]!.text = 'Original 0 📅 2026-12-25';
+  const bot = f.start();
+  await waitFor(() => bot.briefs.current);
+  f.tasks.shift();
+  for (const task of f.tasks) task.line--;
+  f.tasks[0]!.text = 'Original 0 📅 2026-12-24';
+  assert.equal(bot.briefs.items().some(item => item.kind === 'task' && item.task.title === 'Original 0'), false);
+  assert.equal(bot.briefs.items().length, 7);
+  bot.stop();
+});
+
 test('a transient failure releasing a known unsent claim recovers on wake and still sends once today', async () => {
   const f = fixture();
   const request = f.host.request!;

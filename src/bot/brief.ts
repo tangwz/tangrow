@@ -166,35 +166,43 @@ export function rank(sources: Sources, output: unknown): BriefItem[] {
   return items.sort((a, b) => weight(a, sources.today) - weight(b, sources.today));
 }
 
+function uniqueTasks(tasks: Task[], field: 'raw' | 'title') {
+  const unique = new Map<string, Task | null>();
+  for (const task of tasks) {
+    const key = JSON.stringify([task.path, task[field]]);
+    unique.set(key, unique.has(key) ? null : task);
+  }
+  return (task: Task) => unique.get(JSON.stringify([task.path, task[field]]));
+}
+
 export function visibleItems(brief: Brief, index: BotIndex): BriefItem[] {
   const live = briefIndex(index, brief.day);
   if (live.loading) return [];
+  const prior = brief.items.flatMap(item => item.kind === 'task' ? [item.task] : []);
+  const priorRaw = uniqueTasks(prior, 'raw');
+  const liveRaw = uniqueTasks(live.tasks, 'raw');
+  const priorTitle = uniqueTasks(prior, 'title');
+  const liveTitle = uniqueTasks(live.tasks, 'title');
   const tasks = new Map(live.tasks.map(task => [task.key, task]));
-  const identity = (task: Task) => JSON.stringify([task.path, task.raw]);
-  const originals = new Map<string, Task | null>();
-  const unique = new Set<string>();
-  for (const task of live.tasks) {
-    const key = identity(task);
-    originals.set(key, originals.has(key) ? null : task);
-  }
-  for (const item of brief.items) {
-    if (item.kind !== 'task') continue;
-    const key = identity(item.task);
-    if (unique.has(key)) originals.set(key, null);
-    unique.add(key);
+  const matches = new Map<Task, Task>();
+  for (const task of prior) {
+    const exact = priorRaw(task) && liveRaw(task);
+    if (!exact) continue;
+    matches.set(task, exact);
+    tasks.delete(exact.key);
   }
   const projects = new Map(live.projects.map(project => [project.path, project]));
   const result: BriefItem[] = [];
   for (const item of brief.items) {
     if (item.kind === 'task') {
-      const sameLine = tasks.get(item.task.key);
-      const task = originals.get(identity(item.task)) ?? sameLine;
-      if (!task || !tasks.has(task.key)) continue;
-      tasks.delete(task.key);
+      const task = matches.get(item.task) ?? tasks.get(item.task.key);
+      if (!task) continue;
       if (task.raw === item.task.raw) result.push({ ...item, task });
-      else if (task.title === item.task.title) result.push({
+      else if (priorTitle(item.task) && liveTitle(item.task) === task) result.push({
         kind: 'task', task, group: task.current ? 'important' : 'later', suggest: false
       });
+      else continue;
+      tasks.delete(task.key);
     } else if (item.kind === 'project') {
       const project = projects.get(item.project.path);
       if (!project || project.name !== item.project.name) continue;
