@@ -618,6 +618,7 @@ export class EngineRuntime {
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
   retryable(entry: StoredChangeSet): boolean {
     return this.ownDevice(entry) && entry.record.state === 'applied'
+      && !(entry.record.taskId === TASK_EDIT_ID && Object.values(entry.record.items).some(item => item.undo))
       && Object.values(entry.record.items).some((item) => item.status === 'paused' && item.pause === 'error');
   }
 
@@ -628,7 +629,8 @@ export class EngineRuntime {
   retry(changeSetId: string): Promise<ApplySummary> {
     return this.exclusive(async () => {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
-      if (!entry || !this.visible(entry.record.taskId) || !this.ownDevice(entry)) throw new Error('This change set is no longer available.');
+      if (!entry || !this.visible(entry.record.taskId) || !this.ownDevice(entry)
+        || entry.record.taskId === TASK_EDIT_ID && !this.retryable(entry)) throw new Error('This change set is no longer available.');
       const record = clone(entry.record);
       if (!retryFailedItems(record)) throw new Error('Nothing here can be retried.');
       await this.saveRecord(record);
@@ -833,6 +835,24 @@ export class EngineRuntime {
 
   /** Targets and sources whose current revision no longer matches the proposal: changes on them will pause. */
   async staleTargets(proposal: StoredProposal['proposal']): Promise<Set<string>> {
+    if (proposal.source === 'bot') {
+      const stale = new Set<string>();
+      const host = this.deps.host;
+      const targets = new Map<string, string | null>();
+      for (const change of proposal.changes) {
+        if (change.kind !== 'edit-task' || !host.taskEnabled?.() || !host.taskAllowed?.(change, null, false)) {
+          stale.add(change.id);
+          continue;
+        }
+        if (!targets.has(change.target)) {
+          const state = host.readForWrite ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
+          targets.set(change.target, state.fromEditor ? null : state.content);
+        }
+        const content = targets.get(change.target);
+        if (!content || host.taskBusy?.(change, content) || !taskWrite(host, change, content)) stale.add(change.id);
+      }
+      return stale;
+    }
     const stale = await this.changedSources(proposal, proposal.changes.flatMap((change) => change.sources));
     for (const change of proposal.changes) {
       if (stale.has(change.target)) continue;

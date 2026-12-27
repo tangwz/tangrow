@@ -160,6 +160,7 @@
   "Show earlier changes": "查看更早的改动",
   "Task changes": "任务改动",
   "Undone": "已撤销",
+  "Undo paused. Finish typing and save the note, then try undo again.": "撤销已暂停。请结束输入并保存笔记，再点撤销。",
   "Left unchanged during undo. Check the note.": "撤销时已跳过，请核对笔记。",
   "Paused. Check the original task and open editors.": "已暂停。请核对任务原行和已打开的编辑器。",
   "Interrupted. Check the changes before continuing.": "操作中断。请先核对改动。",

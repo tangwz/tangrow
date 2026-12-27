@@ -207,6 +207,7 @@ export interface EngineHost {
   exists?(path: string): boolean;
   taskEnabled?(): boolean;
   taskAllowed?(change: EditTaskChange, content: string | null, undo: boolean): boolean;
+  taskBusy?(change: EditTaskChange, content: string): boolean;
   replaceTask?(change: EditTaskChange, expected: string, next: string, undo: boolean): Promise<boolean>;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;

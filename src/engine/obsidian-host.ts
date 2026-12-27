@@ -3,7 +3,7 @@
 // context reads and execution checks both go through `read`, so their revisions always agree.
 
 import { MarkdownView, TFile, TFolder, getFrontMatterInfo, normalizePath, parseYaml, stringifyYaml, type App, type Editor } from 'obsidian';
-import { WriteConflict } from './apply';
+import { TaskEditorBusy, WriteConflict } from './apply';
 import { replaceTaskLine } from './task-changes';
 import type { ChangeSetRecord, EditTaskChange, EngineHost, IndexedLinks, LinkFormat } from './types';
 import type { ValidationHost } from './validate';
@@ -106,15 +106,23 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     }
   }
 
+  taskBusy(change: EditTaskChange, content: string) {
+    const file = this.file(change.target);
+    return !!file && this.views(file).some(view => {
+      const editor = view.editor as Editor & { cm?: { composing?: boolean } };
+      return this.composing.has(view.containerEl) || editor?.cm?.composing || view.getViewData() !== content;
+    });
+  }
+
   async replaceTask(change: EditTaskChange, expected: string, next: string, undo: boolean): Promise<boolean> {
     const file = this.file(change.target);
     if (!file) return false;
     await this.app.vault.process(file, content => {
-      if (file.path !== change.target || this.file(change.target) !== file || content !== expected || replaceTaskLine(content, change, undo) !== next
-        || !this.taskAllowed?.(change, content, undo) || this.views(file).some(view => {
-          const editor = view.editor as Editor & { cm?: { composing?: boolean } };
-          return this.composing.has(view.containerEl) || editor?.cm?.composing || view.getViewData() !== content;
-        })) throw new WriteConflict();
+      if (file.path !== change.target || this.file(change.target) !== file || !this.taskAllowed?.(change, content, undo)) throw new WriteConflict();
+      if (this.taskBusy(change, content)) throw new TaskEditorBusy();
+      const verified = replaceTaskLine(content, change, undo);
+      if (undo && verified !== null && content !== expected) throw new TaskEditorBusy();
+      if (content !== expected || verified !== next) throw new WriteConflict();
       return next;
     });
     return true;

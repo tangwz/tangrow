@@ -19,6 +19,7 @@ import { monthlyUsageLabel, reportedCostLabel, runUsageLabel } from './usage-dis
 import { REPORT_SECTION_LABELS, reportMarkdown } from './run-report';
 
 export const ENGINE_REVIEW_VIEW_TYPE = 'tangrow-engine-review';
+const UNDO_BUSY = 'Undo paused. Finish typing and save the note, then try undo again.';
 
 export interface EngineReviewHost {
   app: App;
@@ -148,7 +149,7 @@ function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: Engine
   const skipped = items.filter((item) => item.undo === 'skipped').length;
   const parts = [ui.t(changeSetState(entry)), ui.t('Written · {count}', { count: ui.number(done) })];
   if (paused) parts.push(ui.t('Paused · {count}', { count: ui.number(paused) }));
-  if (record.state === 'undone') parts.push(ui.t('Undone · {count}', { count: ui.number(undone) }));
+  if (record.state === 'undone' || undone) parts.push(ui.t('Undone · {count}', { count: ui.number(undone) }));
   if (skipped) parts.push(ui.t('Skipped · {count}', { count: ui.number(skipped) }));
   row.createDiv({ cls: 'tangrow-engine-history-detail', text: parts.join(' · ') });
   if (!host.engine.ownDevice(entry)) {
@@ -162,9 +163,11 @@ function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: Engine
     }, { icon: 'rotate-ccw', level: 'text', cls: 'tangrow-engine-undo' });
   }
   if (host.engine.undoable(entry)) {
-    ui.button(row, record.state === 'undoing' ? 'Finish undo' : 'Undo these changes', async () => {
+    const waiting = record.state === 'applied' && items.some(item => item.undo === 'pending' || item.undo === 'writing');
+    if (waiting) row.createDiv({ cls: 'tangrow-muted', text: ui.t(UNDO_BUSY) });
+    ui.button(row, record.state === 'undoing' || waiting ? 'Finish undo' : 'Undo these changes', async () => {
       const summary = await host.engine.undo(record.id);
-      new Notice(ui.t('Undone · {count}', { count: ui.number(summary.undone.length) }));
+      new Notice(summary.pending?.length ? ui.t(UNDO_BUSY) : ui.t('Undone · {count}', { count: ui.number(summary.undone.length) }));
       onResult?.({ kind: 'undone', changeSetId: record.id, summary });
     }, { icon: 'undo-2', level: 'text', cls: 'tangrow-engine-undo' });
   }
@@ -237,7 +240,7 @@ export class TangrowEngineReview extends ItemView {
         this.deferred = true;
       }
       const stored = this.current();
-      if (stored?.proposal.taskId === 'wiki-compile' && this.loaded === this.fingerprint(stored)) this.inspectTargets(stored);
+      if ((stored?.proposal.taskId === 'wiki-compile' || stored?.proposal.source === 'bot') && this.loaded === this.fingerprint(stored)) this.inspectTargets(stored);
       this.refresh();
     });
     this.render();
@@ -415,7 +418,9 @@ export class TangrowEngineReview extends ItemView {
     if (expired && !readOnly) this.notice(root, 'clock', 'This proposal is more than 7 days old and has expired. Run the task again for a fresh one.');
     if (expired && readOnly) this.notice(root, 'clock', 'This result is more than 7 days old. Run the task again for a current one.');
     if (items.some((item) => item.suspicious)) this.notice(root, 'shield-alert', 'A source contains text that looks like instructions to the model. Changes based on it start unchecked; check them yourself before applying.');
-    if (this.stale.size) this.notice(root, 'file-warning', 'Some notes changed after this proposal was made. Changes to them will pause instead of overwriting.');
+    if (this.stale.size) this.notice(root, 'file-warning', stored.proposal.source === 'bot'
+      ? 'Only the marked task lines will pause. Check the original lines and open editors.'
+      : 'Some notes changed after this proposal was made. Changes to them will pause instead of overwriting.');
     if (locked) this.notice(root, 'lock', 'Activate Tangrow to apply proposals. Undo and recovery stay available.');
     if (stored.proposal.taskId === 'external' && stored.proposal.dropped.length) {
       const group = root.createDiv({ cls: 'tangrow-engine-group' });
@@ -531,7 +536,9 @@ export class TangrowEngineReview extends ItemView {
     badges.createSpan({ cls: 'tangrow-engine-badge', text: this.ui.t(CONFIDENCE_LABELS[change.confidence]) });
     if (item.suspicious) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Suspicious source') });
     if (stored.hints?.[change.id]?.duplicateOf?.length) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Possible duplicate') });
-    if (this.stale.has(change.target) || change.sources.some((source) => this.stale.has(source))) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Note changed') });
+    const stale = change.kind === 'edit-task' ? this.stale.has(change.id)
+      : this.stale.has(change.target) || change.sources.some((source) => this.stale.has(source));
+    if (stale) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t(change.kind === 'edit-task' ? 'Task needs review' : 'Note changed') });
 
     const target = row.createDiv({ cls: 'tangrow-engine-target' });
     const creates = change.kind === 'create-note';
@@ -800,6 +807,7 @@ export class TangrowEngineReview extends ItemView {
     const targets = new Map(entry?.record.changes.map((change) => [change.id, change]) ?? []);
     const describe = (id: string): string => {
       const change = targets.get(id);
+      if (change?.kind === 'edit-task') return this.ui.t('{path} · Line {line}', { path: change.target, line: change.line + 1 });
       return change ? `${this.ui.t(CHANGE_KIND_LABELS[change.kind])} · ${noteName(change.target)}` : id;
     };
     if (outcome.kind === 'applied' || outcome.kind === 'retried') {
@@ -827,6 +835,7 @@ export class TangrowEngineReview extends ItemView {
     } else {
       const { undone, skipped } = outcome.summary;
       box.createEl('strong', { text: this.ui.t('Undone · {count}', { count: this.ui.number(undone.length) }) });
+      if (outcome.summary.pending?.length) this.ui.paragraph(box, UNDO_BUSY);
       if (skipped.length) {
         this.ui.paragraph(box, 'These were edited after they were written, so they were left as they are:');
         const list = box.createEl('ul', { cls: 'tangrow-engine-outcome-list' });

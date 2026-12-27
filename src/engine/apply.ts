@@ -93,6 +93,7 @@ interface WritePlan {
 
 /** A write found the target changed since its revision check; the host may throw it too. */
 export class WriteConflict extends Error {}
+export class TaskEditorBusy extends WriteConflict {}
 class ManagedBlockChanged extends Error {}
 
 function bodyOf(host: EngineHost, content: string): { prefix: string; body: string; fields: Record<string, unknown> | null } {
@@ -193,7 +194,9 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
 /** Recognizes a write that already happened, for recovery after an interruption (step 3). */
 function alreadyApplied(host: EngineHost, record: ChangeSetRecord, change: Change, current: string | null): boolean {
   if (current === null) return false;
-  if (change.kind === 'edit-task') return record.items[change.id]?.predicted === revisionOf(host, current);
+  if (change.kind === 'edit-task') return record.items[change.id]?.predicted !== undefined
+    && !!host.taskAllowed?.(change, current, false) && !host.taskBusy?.(change, current)
+    && replaceTaskLine(current, change, true) !== null;
   if (change.kind === 'create-note') {
     const fields = bodyOf(host, current).fields;
     return fields?.tangrow_derivation_id === record.id && fields.tangrow_id === change.objectId;
@@ -256,7 +259,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
       await pause('dependency');
       continue;
     }
-    if (record.broken.includes(change.target)) { await pause('chain-broken'); continue; }
+    if (change.kind !== 'edit-task' && record.broken.includes(change.target)) { await pause('chain-broken'); continue; }
     // A source edited since the model read it makes this change stale. A source this change set writes itself
     // (such as a capture marked processed last) is compared with its own registered revision instead.
     const sourcesStale = async (): Promise<boolean> => {
@@ -279,11 +282,15 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     const { content: current, fromEditor } = (change.kind === 'update-managed-block' || change.kind === 'edit-task') && host.readForWrite
       ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
     const revision = revisionOf(host, current);
-    if (change.kind === 'edit-task' && (fromEditor || current === null)) { await pause(current === null ? 'missing' : 'conflict'); continue; }
+    if (change.kind === 'edit-task' && (fromEditor || current === null || host.taskBusy?.(change, current))) {
+      await pause(current === null ? 'missing' : 'conflict');
+      continue;
+    }
     const expected = change.kind === 'edit-task' && item.status === 'pending' && current !== null
       ? revision : record.chain[change.target];
     if (item.status === 'writing') {
-      if (item.predicted !== undefined && revision === item.predicted) {
+      if (change.kind === 'edit-task' ? alreadyApplied(host, record, change, current)
+        : item.predicted !== undefined && revision === item.predicted) {
         item.status = 'done';
         item.seq = nextSeq(record);
         item.after = revision ?? undefined;
@@ -292,7 +299,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
         continue;
       }
       if (revision !== expected) {
-        if (alreadyApplied(host, record, change, current)) {
+        if (change.kind !== 'edit-task' && alreadyApplied(host, record, change, current)) {
           // Written, then possibly edited, or interrupted before read-back: keep it, stop this file's chain.
           // Undo checks the exact inserted region or value and leaves later user edits alone.
           item.status = 'done';
@@ -335,7 +342,14 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
       // A conflict is raised only when nothing was written. Any other failure may come after the write landed:
       // a write that can be recognized counts as done (an edit since then breaks the chain below, as in recovery),
       // so it keeps its undo information instead of being paused as an error.
-      if (error instanceof WriteConflict || !alreadyApplied(host, record, change, await host.read(change.target))) {
+      const landed = async () => {
+        if (change.kind === 'edit-task' && host.readForWrite) {
+          const latest = await host.readForWrite(change.target);
+          return !latest.fromEditor && alreadyApplied(host, record, change, latest.content);
+        }
+        return alreadyApplied(host, record, change, await host.read(change.target));
+      };
+      if (error instanceof WriteConflict || !await landed()) {
         await pause(error instanceof WriteConflict ? 'conflict' : 'error');
         continue;
       }
@@ -349,7 +363,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     record.chain[change.target] = after;
     // Anything other than the predicted result means another edit raced this write.
     const matched = plan.readbackMatches ? plan.readbackMatches(actual) : after === item.predicted;
-    if (!matched && !record.broken.includes(change.target)) record.broken.push(change.target);
+    if (change.kind !== 'edit-task' && !matched && !record.broken.includes(change.target)) record.broken.push(change.target);
     await host.saveRecord(record);
   }
   record.state = 'applied';
@@ -385,7 +399,7 @@ export function canUndo(record: ChangeSetRecord, now: number): boolean {
     && record.changes.some((change) => record.items[change.id]?.status === 'done');
 }
 
-export interface UndoSummary { undone: string[]; skipped: string[] }
+export interface UndoSummary { undone: string[]; skipped: string[]; pending?: string[] }
 
 /** Reverts what this change set wrote, newest first, only where nothing changed since (step 5). */
 export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number): Promise<UndoSummary> {
@@ -445,12 +459,19 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     record.undoLinks = { ...saved, ...Object.fromEntries(resolved) };
     await host.saveRecord(record);
   }
+  const pending: string[] = [];
   for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
     const item = record.items[change.id]!;
     if (item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped') continue;
     const skip = async (): Promise<void> => { item.undo = 'skipped'; await host.saveRecord(record); };
     if (change.kind === 'edit-task' && !host.taskAllowed?.(change, null, true)) { await skip(); continue; }
-    const current = await host.read(change.target);
+    const { content: current, fromEditor } = change.kind === 'edit-task' && host.readForWrite
+      ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
+    if (change.kind === 'edit-task' && (fromEditor || current !== null && host.taskBusy?.(change, current))) {
+      item.undo ??= 'pending';
+      pending.push(change.id);
+      continue;
+    }
     const finish = async (): Promise<void> => { item.undo = 'done'; await host.saveRecord(record); };
     const resuming = item.undo === 'writing';
     const property = propertyTarget(change);
@@ -561,6 +582,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     let written: string | null;
     try { written = await run(); }
     catch (error) {
+      if (change.kind === 'edit-task' && error instanceof TaskEditorBusy) {
+        item.undo = 'pending';
+        pending.push(change.id);
+        continue;
+      }
       if (change.kind === 'edit-task' && !(error instanceof WriteConflict)) throw error;
       await skip();
       continue;
@@ -572,10 +598,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     item.undo = 'done';
     await host.saveRecord(record);
   }
-  record.state = 'undone';
+  record.state = pending.length ? 'applied' : 'undone';
   delete record.undoLinks;
   await host.saveRecord(record);
   const result: UndoSummary = { undone: [], skipped: [] };
+  if (pending.length) result.pending = pending;
   for (const change of record.changes) {
     const undo = record.items[change.id]?.undo;
     if (undo === 'done') result.undone.push(change.id);
