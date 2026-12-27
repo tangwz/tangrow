@@ -1,5 +1,5 @@
 import { looksLikeInstructions } from '../engine/injection';
-import { localDateKey, plainMemoryText } from '../memory-format';
+import { localDateKey, plainMemoryText, timeSlot } from '../memory-format';
 
 export function isSetting(text: string) {
   return /(?:简报|周末|brief|weekend).{0,16}(?:\d{1,2}[:：点时]|早上|晚上|时间|准备|不做|开启|关闭|开关|skip|disable|enable|schedule|time|on weekends)|(?:周末|weekends?).{0,12}(?:简报|brief)|(?:每天|每日|daily).{0,10}(?:最多|上限|预算|limit|budget)|(?:自动记忆|自动写入|日志开关)/iu.test(text);
@@ -19,13 +19,6 @@ export function preference(input: string) {
   const rule = text.replace(/^(?:以后|今后|从现在起)(?:都)?[，, ]*/u, '').replace(/^from now on,?\s+/iu, '')
     .replace(/简报(?:里)?(?:别列|不要列)/u, '简报不列').trim();
   if (rule && !/^(?:都)?(?:这样|那样)$/u.test(rule)) return { rule, explicit };
-}
-
-function timeSlot(value: string) {
-  const date = /^(?:今[天日]|明天|后天|(?:(?:下|本|这|每)?周|(?:下个?|本|这|每)?星期)[一二三四五六日天]|(?:\d{4}年)?(?:1[0-2]|0?[1-9])月(?:3[01]|[12]\d|0?[1-9])[日号]|\d{4}-(?:1[0-2]|0[1-9])-(?:3[01]|[12]\d|0[1-9]))/u;
-  const period = /^(?:清晨|早上|上午|中午|下午|傍晚|晚上|晚间)/u;
-  const rest = value.replace(date, '').trim().replace(period, '').trim();
-  return !!value && (!rest || /^(?:(?:[01]?\d|2[0-3])[:：][0-5]\d|(?:[01]?\d|2[0-3]|[一二三四五六七八九十]|十[一二])点(?:半|[0-5]?\d分)?)$/u.test(rest));
 }
 
 export function decision(input: string, hint?: string) {

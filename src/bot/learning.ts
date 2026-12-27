@@ -27,18 +27,9 @@ function decisionParts(raw: string, history: Map<string, Prior>, zh: boolean, se
     return text.startsWith(prefix) && text.length > prefix.length ? [...parts, text.slice(prefix.length)] : [];
   }
   if (!prior.before) return [text];
-  const before = attribution(prior.before);
-  if (!before) return [];
+  if (!attribution(prior.before)) return [];
   const parts = decisionParts(prior.before, history, zh, seen);
-  if (parts.length === 1) return [text];
-  for (const [i, part] of parts.entries()) {
-    const start = parts.slice(0, i).reduce((n, value) => n + value.length + separator.length, 0);
-    const end = start + part.length + text.length - before.text.length;
-    const replacement = text.slice(start, end);
-    const candidate = parts.map((value, n) => n === i ? replacement : value);
-    if (candidate.join(separator) === text && revisedDecision(parts, replacement, zh) === text) return candidate;
-  }
-  return [];
+  return revisedDecision(parts, { after: text }, zh)?.parts ?? [];
 }
 
 function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, verified: Map<string, Prior>) {
@@ -54,7 +45,7 @@ function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, ve
   const existing = attributed.filter(row => row.parts.length);
   const replacements = existing.flatMap(row => {
     const revised = count ? row.count && row.text === text ? text : undefined
-      : !row.count ? revisedDecision(row.parts, text, zh) : undefined;
+      : !row.count ? revisedDecision(row.parts, { next: text }, zh)?.text : undefined;
     return revised ? [{ ...row, revised }] : [];
   });
   const old = replacements.length === 1 ? replacements[0] : undefined;

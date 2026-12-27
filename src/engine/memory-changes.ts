@@ -1,4 +1,4 @@
-import { attribution, decisionFact, eventText, learnedText, observedActions, memoryFile, memoryNames, memorySections, memorySize, plainMemoryText, projectName, matchesDecisionRevision, type MemorySection } from '../memory-format';
+import { attribution, decisionFact, decisionSpans, eventText, learnedText, observedActions, memoryFile, memoryNames, memorySections, memorySize, plainMemoryText, projectName, revisedDecision, type MemorySection } from '../memory-format';
 import type { EngineHost, MemoryChange, MemoryEdit, MemoryRow } from './types';
 import { optedOut } from './context';
 import { revisionOfParts } from './revision';
@@ -153,8 +153,13 @@ export async function memoryProof(host: EngineHost, change: MemoryChange) {
     if (!evidence.startsWith(prefix)) return false;
     const next = evidence.slice(prefix.length);
     const before = additions[0]?.before;
-    const previous = before && attribution(before);
-    return next === item.text || !!previous && !previous.count && matchesDecisionRevision(previous.text, next, item.text, zh);
+    const consolidation = edit.rows.length > 1 && edit.rows.every(row => {
+      const source = row.before && attribution(row.before);
+      return source && !source.count && !decisionSpans(source.text).length;
+    });
+    if (!before || consolidation) return next === item.text;
+    const previous = attribution(before);
+    return !!previous && !previous.count && revisedDecision([previous.text], { next }, zh)?.text === item.text;
   }
   const action = observedActions(file.zh).findIndex(([event]) => event === evidence);
   return action >= 0 && edit.heading === memoryNames(zh).about && item.count >= 2 && item.text === observedActions(zh)[action]![1]

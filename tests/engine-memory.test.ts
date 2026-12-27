@@ -280,3 +280,30 @@ test('the recognized legacy English section supplies the same grounded decision 
   assert.equal(file.content.match(/Today's events/gu)?.length, 1);
   assert.doesNotMatch(file.content, /What happened today/u);
 });
+
+test('a decision proof only permits changing the named subject within its exact boundaries', async () => {
+  const meeting = 'the meeting is scheduled for Monday, May 4 at 9 AM';
+  const writing = 'writing is scheduled for Tuesday';
+  const next = 'writing is scheduled for Thursday';
+  const tail = 'and I chose a train as the example';
+  const before = '- ' + [meeting, writing, tail].join(', ') + ' (You said · 2026-12-26)';
+  const line = '- 10:30 User decision · About you: ' + next;
+  const extra = '- Independent note (You said · 2026-12-26)';
+  const body = '## Your rules\n\n## About you\n' + before + '\n' + extra + '\n';
+  const f = memoryVault();
+  f.app.vault.seedFile(memoryPath, body);
+  await f.submit({ ...log, facts: [line] });
+  const revise = (value: string) => f.submit({ ...learn, proof: { path: logPath, line },
+    rows: [{ at: 0, before, after: '- ' + value + ' (You said · 2026-12-27)' }] });
+  for (const value of [next, [meeting, next].join(', '), [meeting.replace('Monday', 'Friday'), next, tail].join(', ')]) {
+    await assert.rejects(revise(value));
+    assert.equal(await f.host.read(memoryPath), body);
+  }
+  await assert.rejects(f.submit({ ...learn, proof: { path: logPath, line }, rows: [
+    { at: 0, before, after: '- ' + next + ' (You said · 2026-12-27)' },
+    { at: 1, before: extra, after: null }
+  ] }));
+  assert.equal(await f.host.read(memoryPath), body);
+  assert.ok(await revise([meeting, next, tail].join(', ')));
+  assert.equal(await f.host.read(memoryPath), body.replace(writing, next).replace('2026-12-26', '2026-12-27'));
+});

@@ -1909,3 +1909,81 @@ test('a cached mixed first priority from before interval matching is never reuse
   assert.match(sent[0]!, /Escalate case/u);
   assert.doesNotMatch(sent[0]!, /4729|"focus":/u);
 });
+
+async function sendDecision(client: Awaited<ReturnType<typeof fixture>>, decision: string) {
+  client.replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+  await client.ask(decision);
+}
+
+test('a change preserves independent choices and unproven tails after either decision', async t => {
+  for (const [prefix, start, before, after, tail, end] of [
+    ['I decided ', 'the meeting is scheduled for Monday, ', 'writing is scheduled for Tuesday', 'writing is scheduled for Thursday', ', and I chose a train as the example', '.'],
+    ['I decided ', '', 'the meeting is scheduled for Monday, May 4 at 9 AM, in room 4', 'the meeting is scheduled for Friday', ', keep the review notes', '.'],
+    ['I decided ', '', 'the meeting is scheduled for Monday', 'the meeting is scheduled for Friday', ', use a train as the example, writing is scheduled for Tuesday', '.'],
+    ['我决定', '第二章的例子用火车，', '第三章的例子用公路', '第三章的例子用轮船', '，我决定最后附上原始数据', '。'],
+    ['我决定', '第二章的例子用火车，', '第三章的例子用公路', '第三章的例子用轮船', '，封面保留蓝色', '。'],
+    ['我决定', '', '项目评审定在周一，上午九点，在三号会议室', '项目评审定在周五', '，另外选择视频演示', '。']
+  ] as const) {
+    const client = await fixture(t);
+    await client.f.memory.first();
+    if (prefix === 'I decided ') client.f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n');
+    await sendDecision(client, prefix + start + before + tail + end);
+    const initial = await client.memory();
+    assert.ok(initial.includes(start + before + tail), initial);
+    await sendDecision(client, prefix + after + end);
+    assert.equal(await client.memory(), initial.replace(before, after));
+    assert.ok(await client.f.memory.undo(client.f.memory.receipts[0]!.record.id));
+    assert.equal(await client.memory(), initial);
+  }
+});
+
+test('a compound decision merged in either order supports successive corrections and exact undo', async t => {
+  const compound = 'the meeting is scheduled for Monday, writing is scheduled for Tuesday';
+  const single = 'review is scheduled for Friday';
+  for (const reverse of [false, true]) for (const fromLogs of [false, true]) {
+    const client = await fixture(t);
+    await client.f.memory.first();
+    client.f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n- ' + 'z'.repeat(865) + '\n');
+    const parts = reverse ? [single, compound] : [compound, single];
+    for (const part of parts) await sendDecision(client, 'I decided ' + part + '.');
+    const merged = await client.memory();
+    assert.ok(merged.includes(parts.join(', ')), merged.slice(-160));
+    assert.match(await client.log(), /合并|Merged/u);
+    client.f.flags.now += 86400000;
+    await sendDecision(client, 'I decided writing is scheduled for Thursday.');
+    const second = await client.memory();
+    assert.equal(second, merged.replace('Tuesday', 'Thursday').replace('2026-12-27', '2026-12-28'));
+    const third = fromLogs ? await fixture(t) : client;
+    third.f.flags.now = client.f.flags.now + 86400000;
+    if (fromLogs) {
+      await third.f.memory.first();
+      for (const file of client.f.files()) third.f.vault.app.vault.seedFile(file.path, file.content);
+      assert.equal(third.f.memory.receipts.length, 0);
+    } else third.f.restart();
+    await sendDecision(third, 'I decided review is scheduled for Monday.');
+    const updated = second.replace('Friday', 'Monday').replace('2026-12-28', '2026-12-29');
+    assert.equal(await third.memory(), updated);
+    assert.ok(await third.f.memory.undo(third.f.memory.receipts[0]!.record.id));
+    assert.equal(await third.memory(), second);
+  }
+});
+
+test('replaying a replacement needs an unchanged prefix, independent decisions and tail', async t => {
+  const before = 'the meeting is scheduled for Monday, writing is scheduled for Tuesday, keep the source data';
+  for (const modified of [
+    before.replace('Monday', 'Sunday').replace('Tuesday', 'Thursday'),
+    before.replace('Tuesday', 'Thursday').replace(', keep the source data', '')
+  ]) {
+    const client = await fixture(t);
+    await client.f.memory.first();
+    const old = before + ' (You said · 2026-12-25)';
+    const current = modified + ' (You said · 2026-12-26)';
+    const initial = '## Your rules\n\n## About you\n- ' + current + '\n';
+    const vault = client.f.vault.app.vault;
+    vault.seedFile('Helper/Bot memory.md', initial);
+    vault.seedFile('Helper/Bot log/2026-12-25.md', '## Recorded\n- 09:00 Added · About you: ' + old + '\n');
+    vault.seedFile('Helper/Bot log/2026-12-26.md', '## Recorded\n- 09:00 Replaced · About you: ' + current + ' Previously: ' + old + '\n');
+    await sendDecision(client, 'I decided the meeting is scheduled for Friday.');
+    assert.equal(await client.memory(), initial + '- the meeting is scheduled for Friday (You said · 2026-12-27)\n');
+  }
+});
