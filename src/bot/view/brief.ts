@@ -232,7 +232,7 @@ export class BriefPage {
     const row = parent.createDiv({ cls: 'tangrow-bot-brief-row' });
     if (item.kind === 'task') {
       const task = item.task;
-      const link = button(row, shortTitle(task), () => this.host.revealSource(task.path, task.raw, task.line));
+      const link = button(row, shortTitle(task), () => this.host.revealSource(task.path, task.raw, task.line + 1));
       link.title = t('Open original');
       const when = note(row, dates({ ...task, overdue: false }, t));
       if (task.overdue) when.createSpan({ cls: 'tangrow-bot-overdue', text: ' · ' + t('Overdue') });

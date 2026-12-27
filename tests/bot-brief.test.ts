@@ -3,6 +3,7 @@ import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import type { ItemView } from 'obsidian';
 import { dayKey } from '../src/model';
+import { locateQuoteIn } from '../src/engine/chat';
 import { createBot } from '../src/bot/entry';
 import { briefSources, rank, summarize, visibleItems } from '../src/bot/brief';
 import { Budget, localRecord } from '../src/bot/budget';
@@ -966,6 +967,37 @@ test('a confirmed plan and undo keep both same-title deadlines after reserving t
   update();
   assert.equal(host.files.get(f.path), original);
   assert.deepEqual(bot.briefs.items(), before);
+  bot.stop();
+});
+
+test('opening the second identical task selects its section without changing the zero-based plan rows', async () => {
+  const f = fixture();
+  const text = 'Check budget 📅 2026-12-27';
+  const raw = '- [ ] ' + text;
+  const body = ['# Review', '## First', raw, '', '## Second', raw].join('\n');
+  f.files.set(f.path, body);
+  f.tasks.splice(0, f.tasks.length, ...[2, 5].map(line => ({ path: f.path, line, text, done: false })));
+  const bot = f.start();
+  await waitFor(() => bot.briefs.current);
+  const opened: unknown[] = [];
+  const ui = {
+    language: () => 'en', setIcon() {},
+    async revealSource(path: string, quote: string, line: number) {
+      opened.push([path, quote, line, locateQuoteIn(body, quote, null, line)?.start]);
+    }
+  } as unknown as NonNullable<BotHost['ui']>;
+  const root = new ViewElement();
+  const createDiv = root.createDiv.bind(root);
+  root.createDiv = options => Object.assign(createDiv(options), { ownerDocument: { defaultView: null } });
+  const page = new BriefPage('brief', bot, ui, key => key, () => {}, () => {});
+  page.attach(root as unknown as HTMLElement);
+  const links = root.all().filter(el => el.tag === 'button' && el.text === 'Check budget');
+  assert.equal(links.length, 2);
+  links[1]!.click();
+  links[0]!.click();
+  assert.deepEqual(opened, [[f.path, raw, 6, body.lastIndexOf(raw)], [f.path, raw, 3, body.indexOf(raw)]]);
+  assert.deepEqual(bot.briefs.items().map(item => item.kind === 'task' && item.task.line), [2, 5]);
+  page.destroy();
   bot.stop();
 });
 
