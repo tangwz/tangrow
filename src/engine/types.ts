@@ -166,6 +166,7 @@ export interface ChangeSetRecord {
   taskVersion: number;
   appliedAt: string;
   state: ChangeSetState;
+  retrying?: true;
   /** Fixed, user-confirmed changes in execution order. */
   changes: Change[];
   items: Record<string, ItemState>;
@@ -209,7 +210,7 @@ export interface EngineHost {
   taskAllowed?(change: EditTaskChange, content: string | null, undo: boolean): boolean;
   taskBusy?(change: EditTaskChange, content: string): boolean;
   taskIndexPending?(change: EditTaskChange): boolean;
-  replaceTask?(change: EditTaskChange, expected: string, next: string, undo: boolean): Promise<boolean>;
+  replaceTask?(change: EditTaskChange, expected: string, next: string, undo: boolean, retryAllowed?: () => boolean): Promise<boolean>;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;
   /** Same current content, including whether an edit will use the editor and need a read-back revision. */

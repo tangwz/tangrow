@@ -5,7 +5,7 @@ export const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const RETRY_EXPIRED = 'The retry period has expired. Review and confirm a new proposal.';
 
 export function changeExpiry(record: ChangeSetRecord): number {
-  if (record.state !== 'applied') return Infinity;
+  if (record.state !== 'applied' && !(record.state === 'applying' && record.retrying)) return Infinity;
   const applied = Date.parse(record.appliedAt);
   return Number.isFinite(applied) ? applied + UNDO_WINDOW_MS + 1 : 0;
 }

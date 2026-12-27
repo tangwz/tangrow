@@ -675,6 +675,7 @@ export class EngineRuntime {
       const record = clone(entry.record);
       const expiry = changeExpiry(record);
       if (!retryFailedItems(record)) throw new Error('Nothing here can be retried.');
+      record.retrying = true;
       await this.saveRecord(record);
       let expired = false;
       const summary = await applyChangeSet(record, this.deps.host, {
@@ -704,7 +705,10 @@ export class EngineRuntime {
         if (task && (record.state === 'applying' || record.state === 'undoing')) this.deferredTasks.add(record.id);
         try {
           if (record.state === 'applying') {
-            await applyChangeSet(record, this.deps.host, { recovering: true });
+            const expiry = changeExpiry(record);
+            await applyChangeSet(record, this.deps.host, {
+              recovering: true, retryAllowed: record.retrying ? () => this.deps.now() < expiry : undefined
+            });
             if (task && record.state === 'applying') continue;
             resumed.push(record.id);
           }

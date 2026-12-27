@@ -129,7 +129,7 @@ function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown
   return list;
 }
 
-function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null, fromEditor: boolean): WritePlan {
+function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null, fromEditor: boolean, retryAllowed?: () => boolean): WritePlan {
   if (change.kind === 'create-note') {
     if (current !== null) throw new WriteConflict();
     const content = host.serialize(change.fields, change.body);
@@ -137,7 +137,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   }
   if (current === null) throw new WriteConflict();
   if (change.kind === 'edit-task') {
-    const plan = taskWrite(host, change, current);
+    const plan = taskWrite(host, change, current, false, retryAllowed);
     if (!plan) throw new WriteConflict();
     return { predicted: revisionOf(host, plan.next), run: async () => { if (!await plan.write()) throw new WriteConflict(); } };
   }
@@ -276,6 +276,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       }
       return false;
     };
+    if (item.status === 'pending' && options.retryAllowed && !options.retryAllowed()) { await pause('error'); continue; }
     if (item.status === 'pending' && await sourcesStale()) { await pause('source-changed'); continue; }
 
     if (recovering && change.kind === 'edit-task' && (deferred.has(change.target) || host.taskIndexPending?.(change))) {
@@ -330,8 +331,9 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       continue;
     }
 
+    if (options.retryAllowed && !options.retryAllowed()) { await pause('error'); continue; }
     let plan: WritePlan;
-    try { plan = planWrite(host, record, change, item, current, fromEditor); }
+    try { plan = planWrite(host, record, change, item, current, fromEditor, options.retryAllowed); }
     catch (error) {
       await pause(error instanceof WriteConflict ? 'conflict' : error instanceof ManagedBlockChanged ? 'managed-block-changed' : 'error');
       continue;
@@ -387,6 +389,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
     await host.saveRecord(record);
   }
   if (deferred.size) return summary(record);
+  delete record.retrying;
   record.state = 'applied';
   await host.saveRecord(record);
   return summary(record);

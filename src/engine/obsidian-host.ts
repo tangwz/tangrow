@@ -115,7 +115,7 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     });
   }
 
-  async replaceTask(change: EditTaskChange, expected: string, next: string, undo: boolean): Promise<boolean> {
+  async replaceTask(change: EditTaskChange, expected: string, next: string, undo: boolean, retryAllowed?: () => boolean): Promise<boolean> {
     const file = this.file(change.target);
     if (!file) return false;
     await this.app.vault.process(file, content => {
@@ -124,7 +124,7 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
       if (this.taskBusy(change, content)) throw new TaskEditorBusy();
       const verified = replaceTaskLine(content, change, undo);
       if (undo && verified !== null && content !== expected) throw new TaskEditorBusy();
-      if (content !== expected || verified !== next) throw new WriteConflict();
+      if (content !== expected || verified !== next || retryAllowed && !retryAllowed()) throw new WriteConflict();
       return next;
     });
     return true;

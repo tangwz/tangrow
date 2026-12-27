@@ -60,8 +60,8 @@ export function replaceTaskLine(content: string, change: EditTaskChange, undo = 
   return lines.join('\n');
 }
 
-export function taskWrite(host: EngineHost, change: EditTaskChange, content: string, undo = false) {
+export function taskWrite(host: EngineHost, change: EditTaskChange, content: string, undo = false, retryAllowed?: () => boolean) {
   const next = replaceTaskLine(content, change, undo);
   if (next === null || !host.taskAllowed?.(change, content, undo) || !host.replaceTask) return null;
-  return { next, write: () => host.replaceTask!(change, content, next, undo) };
+  return { next, write: () => host.replaceTask!(change, content, next, undo, retryAllowed) };
 }

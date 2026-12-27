@@ -54,6 +54,7 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
   if (!isRecord(value) || value.version !== 1) return null;
   if (!isSafeId(value.id) || typeof value.taskId !== 'string' || typeof value.taskVersion !== 'number') return null;
   if (typeof value.appliedAt !== 'string' || !STATES.includes(value.state as ChangeSetState)) return null;
+  if (value.retrying !== undefined && (value.retrying !== true || value.state !== 'applying')) return null;
   if (!Array.isArray(value.changes) || !isRecord(value.items) || !isRecord(value.chain) || !Array.isArray(value.broken)) return null;
   const changes = value.changes.map(value.taskId === TASK_EDIT_ID ? readTaskChange : readChange);
   if (changes.some((change) => change === null)) return null;
@@ -97,6 +98,7 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
   const undoLinks = (value.undoLinks ?? {}) as Record<string, string | null>;
   return {
     version: 1, id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, appliedAt: value.appliedAt,
+    ...(value.retrying === true ? { retrying: true } : {}),
     state: value.state as ChangeSetState, changes: changes as ChangeSetRecord['changes'], items, chain, broken: value.broken as string[], sources,
     ...(Object.keys(renamedFrom).length ? { renamedFrom } : {}),
     ...(renameLinkFormats.length ? { renameLinkFormats: [...new Set(renameLinkFormats)] } : {}),
