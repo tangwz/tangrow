@@ -20,6 +20,7 @@ export class TaskCards {
   private revision = -1;
   private day = '';
   private more = false;
+  followingQuestion = false;
 
   constructor(private root: HTMLElement, private tasks: TaskOperations, private ui: ViewHost, private t: Translate) {
     this.log = root.createDiv({ cls: 'tangrow-bot-task-history' });
@@ -37,6 +38,7 @@ export class TaskCards {
 
   private async run(action: () => Promise<void>) {
     if (this.destroyed || this.busy || !this.root.isConnected) return;
+    this.followingQuestion = false;
     this.busy = true;
     this.editor.inert = true;
     this.log.inert = true;
@@ -55,7 +57,7 @@ export class TaskCards {
       this.root.removeAttribute('aria-busy');
       if (!this.destroyed && this.root.isConnected) {
         this.refresh(true);
-        this.root.scrollIntoView({ block: 'end' });
+        if (!this.followingQuestion) this.root.scrollIntoView({ block: 'end' });
       }
     }
   }
@@ -142,6 +144,7 @@ export class TaskCards {
 
   begin({ task, kind }: TaskStart) {
     if (this.busy) return;
+    this.followingQuestion = false;
     const { t, tasks } = this;
     this.editor.empty();
     this.status.textContent = '';

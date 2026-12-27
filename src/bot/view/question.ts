@@ -67,6 +67,7 @@ export class QuestionView {
     void q.load(this.key).then(thread => {
       if (this.disposed) return;
       this.thread = thread;
+      if (this.cards && this.q.busy === this.key) this.cards.followingQuestion = true;
       if (conversation && !thread.edited && this.q.busy !== this.key) {
         thread.draft = conversation.draft;
         thread.selected = conversation.selected.slice();
@@ -175,8 +176,10 @@ export class QuestionView {
     this.chosen();
     this.icon(this.send, running ? 'square' : 'arrow-up', running ? t('Stop answering') : t('Send question'));
     this.sync();
+    const answerEnd = this.cards?.followingQuestion ? Math.max(0, this.feed.scrollHeight - this.feed.clientHeight) : undefined;
     this.cards?.attach(this.feed);
-    this.scroll();
+    if (answerEnd === undefined) this.scroll();
+    else this.feed.scrollTop = answerEnd;
   }
 
   private renderTurn(turn: Turn) {
@@ -394,6 +397,7 @@ export class QuestionView {
     this.preview = undefined;
     this.waiting = true;
     this.input.disabled = this.add.disabled = true;
+    if (this.cards) this.cards.followingQuestion = true;
     try {
       const turn = await this.q.send(plan, decision);
       if (turn.outcome?.blocks.length && this.conversation) {
