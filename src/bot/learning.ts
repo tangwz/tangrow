@@ -147,15 +147,17 @@ export class Learning {
     const local = sections?.get(memoryNames(file.zh).facts) ?? (!file.zh ? sections?.get("Today's events") : undefined);
     if (!local) return;
     const zh = memoryFile(this.memory.paths().memory)!.zh;
+    let accepted = !selected.length;
     for (const [i, [action]] of observedActions(file.zh).entries()) {
       const matches = facts.filter(line => eventText(line) === action);
       const line = matches.at(-1);
       if (!line || matches.length < 2 || !current() || !selected.includes(facts.lastIndexOf(line) + 1)) continue;
+      accepted = true;
       const all = local.rows.filter(row => eventText(row.raw) === action);
       if (all.length < matches.length || !all.some(row => row.raw === line)) return;
       await this.apply({ text: observedActions(zh)[i]![1], heading: memoryNames(zh).about, count: all.length, zh, proof: { path, line } }, authority);
     }
-    if (current() && this.memory.automatic && this.memory.settings?.id === authority) {
+    if (accepted && current() && this.memory.automatic && this.memory.settings?.id === authority) {
       await this.memory.journal.append(() => ({ review: true }), day, path);
     }
   }

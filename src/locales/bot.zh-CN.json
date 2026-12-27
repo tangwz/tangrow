@@ -345,5 +345,7 @@
   "Renamed project": "项目改名",
   "Merged entries": "合并条目",
   "Review or skip your suggestions in the main thread before preparing your first brief.": "先回主线校对或跳过建议，再准备第一份简报。",
-  "Review in main thread": "回主线校对"
+  "Review in main thread": "回主线校对",
+  "Use /remember followed by exactly what you want me to remember.": "请用「/记住 具体内容」直接写明要我记住的事。",
+  "{name} · 1 entry": "{name} · 1 条"
 }

@@ -289,7 +289,8 @@ export class Briefing {
               (output as { observations?: unknown }).observations, current);
           } catch { this.memory.failed = true; }
         }
-        if (sent && current()) await this.memory?.journal.fact('准备了今日简报，共 ' + items.length + ' 件。', 'Prepared a daily brief with ' + items.length + ' items.');
+        if (sent && current()) await this.memory?.journal.fact('准备了今日简报，共 ' + items.length + ' 件。',
+          'Prepared a daily brief with ' + items.length + (items.length === 1 ? ' item.' : ' items.'));
       }
       else { this.result = undefined; this.state = 'empty'; }
       return true;

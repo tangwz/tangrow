@@ -76,11 +76,19 @@ export function decisionFact(heading: string, text: string, zh: boolean) {
 
 export function revisedDecision(previous: string, next: string, zh: boolean) {
   const separator = zh ? '，' : ', ';
-  if (next.includes(separator)) return;
   const subject = (text: string) => /^(.*?(?:例子|案例|示例|方案|版本)(?:用|选)|.{2,}?(?:排在|约在|定在)|.+? (?:is )?scheduled for )\s*\S/iu.exec(text)?.[1]?.toLowerCase();
   const key = subject(next);
   if (!key) return;
-  const parts = previous.split(separator);
+  const clauses = (text: string) => {
+    const parts: string[] = [];
+    for (const part of text.split(separator)) {
+      if (!parts.length || subject(part)) parts.push(part);
+      else parts[parts.length - 1] += separator + part;
+    }
+    return parts;
+  };
+  if (clauses(next).length !== 1) return;
+  const parts = clauses(previous);
   const matches = parts.filter(part => subject(part) === key);
   if (matches.length !== 1) return;
   return parts.map(part => part === matches[0] ? next : part).join(separator);

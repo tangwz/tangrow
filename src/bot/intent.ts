@@ -50,6 +50,8 @@ export function decision(input: string, hint?: string) {
 }
 
 export function confirmedDetail(input: string) {
+  const own = /^(?:我(?:们)?(?:决定|有|要|将|想|在|需要|打算|计划|下周|明天|今年|的(?:健康|体检|手术|检查))|I (?:decided to|am|have|will|need|plan to|take|was diagnosed)\b|I['’](?:m|ll|ve)\b|my (?:health|appointment|surgery|checkup|blood pressure)\b)/iu;
+  if (!own.test(input.trim()) || /(?:听说|转述|听到|告诉我|看到|他说|她说|选择|帮我|\b(?:notes?|article|message|email|said|heard|told|read|choose|pick|select|someone|they|he|she)\b|for me|according to|asks? me)/iu.test(input)) return;
   const text = clean(input).replace(/^(?:我(?:们)?决定|决定)[：:，, ]*/u, '').replace(/^I decided to /iu, '').trim();
   if (!sensitive.test(text) || delegated.test(text) || isSetting(text) || looksLikeInstructions(text)
     || !plainMemoryText(text) || text.length > 200 || /[?？]|笔记|原文|网页|according to|the note says/iu.test(text)) return;

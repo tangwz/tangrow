@@ -1530,3 +1530,16 @@ test('a document title is a container for automatic memory while an authorized t
   assert.doesNotMatch(f.sent[0]!, /仅打开时看引言/u);
   assert.match(f.sent[1]!, /仅打开时看引言/u);
 });
+
+test('inline comments on real headings close the section without lifting exclusions under fake nested headings', async () => {
+  for (const annotation of ['<!-- archived -->', '%% archived %%']) {
+    const f = fixture();
+    Object.assign(f.scope, { memory: true, folders: [], onlySpecial: true });
+    f.index.projects = [...f.index.projects, { ...f.index.projects[0]!, name: 'Nightjar', path: 'Nightjar', status: 'archived' }];
+    f.files.set(memory, ['## About you', '- safe start', '## Project · Nightjar ' + annotation, '- private detail',
+      '<!--', '## About you', '-->', '~~~', '## Your rules', '~~~', '- still private', '## Your rules', '- safe end'].join('\n'));
+    await f.run(look(read('N1')), finish());
+    assert.match(f.sent[0]!, /safe start.*safe end/su);
+    assert.doesNotMatch(f.history.join('\n'), /Nightjar|private/u);
+  }
+});

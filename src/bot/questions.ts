@@ -257,7 +257,7 @@ export class Questions {
         if (this.grants() === grants) {
           const n = new Set(outcome.read.map(part => part.path)).size;
           await this.memory?.journal.fact('查找读了 ' + n + ' 篇笔记，用了 ' + outcome.requests + ' 步。',
-            'Lookup read ' + n + ' notes in ' + outcome.requests + ' steps.');
+            'Lookup read ' + n + (n === 1 ? ' note in ' : ' notes in ') + outcome.requests + (outcome.requests === 1 ? ' step.' : ' steps.'));
         }
       }
     }

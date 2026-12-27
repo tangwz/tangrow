@@ -66,7 +66,8 @@ export class MemoryView {
         let group = parent;
         if (!day && name) {
           const disclosure = parent.createEl('details', { cls: 'tangrow-bot-memory-project' });
-          disclosure.createEl('summary', { text: t('{name} · {count} entries', { name, count: rows.length }) });
+          disclosure.createEl('summary', { text: rows.length === 1
+            ? t('{name} · 1 entry', { name }) : t('{name} · {count} entries', { name, count: rows.length }) });
           group = disclosure;
         } else if (!day) {
           parent.createEl('h4', { text: heading === state.names.rules ? t('Your rules') : t('About you') });
@@ -392,7 +393,8 @@ export class MemoryView {
       return true;
     }
     if (result === 'invalid') {
-      note(parent, t('Enter a preference in plain text. Change your brief schedule and limits in settings.')).setAttribute('role', 'alert');
+      note(parent, /^(?:记住|remember)$/iu.test(draft.trim()) ? t('Use /remember followed by exactly what you want me to remember.')
+        : t('Enter a preference in plain text. Change your brief schedule and limits in settings.')).setAttribute('role', 'alert');
       return true;
     }
     if (result === 'long') {

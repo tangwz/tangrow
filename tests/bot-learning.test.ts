@@ -753,3 +753,120 @@ test('unclassified schedules accept only recognizable dates and time slots, neve
   assert.equal(await f.memory.command('/记住 会议排在透析之后'), 'saved');
   assert.match(await memory(), /会议排在透析之后/u);
 });
+
+test('edited and reordered first priorities retain source restrictions while genuinely added text survives', async t => {
+  for (const short of ['Verify BlueJay907', 'BlueJay907', 'Limits for BlueJay907', 'Verify B. limits', 'Rewritten goal']) {
+    const { f, replies, sent } = await fixture(t, true);
+    const names = ['Verify BlueJay907 limits', 'Check public schedule'];
+    for (const [i, title] of names.entries()) {
+      const task = { path: 'Work/' + i + '.md', line: 0, text: title + ' 📅 2026-12-27', done: false };
+      f.vault.app.vault.seedFile(task.path, '- [ ] ' + task.text);
+      f.tasks.push(task);
+    }
+    assert.deepEqual(f.memory.initial().tasks, names);
+    await f.memory.first('', [names[1], short, 'Independent priority.'].join('\n'));
+    f.restart();
+    let denied = false;
+    f.host.currentFields = async path => ({ fields: { tangrow_ai: !denied || path !== 'Work/0.md' } });
+    const access = load(f.host);
+    assert.ok(access && access !== 'removing');
+    assert.ok((await briefSources(f.host, access))?.data.focus?.includes(short));
+    f.host.clock!.desktop = false;
+    f.bot.briefs.start();
+    const request = f.host.request!;
+    f.host.request = async (...args) => { denied = true; return request(...args); };
+    await f.bot.briefs.refresh();
+    assert.equal(sent.length, 0);
+    const data = (await briefSources(f.host, access))!.data;
+    assert.equal(data.focus, 'Check public schedule\nIndependent priority.');
+    replies.push({ important: ['t1'], today: [], later: [] });
+    await f.bot.briefs.refresh();
+    assert.equal(sent.length, 1);
+    assert.ok(!sent[0]!.includes(short));
+    assert.match(sent[0]!, /Independent priority/u);
+  }
+});
+
+test('bare Remember requires a first-person detail and cannot adopt hearsay, delegated requests or unclear context', async t => {
+  const { f, memory, sent } = await fixture(t);
+  await f.memory.first();
+  for (const text of ['My notes say Alex is in the hospital.', 'Please choose a doctor for me.', 'Alex is in the hospital.',
+    'I read that Alex is in the hospital.', 'My coworker said he needs surgery.', 'Which doctor should I choose?',
+    'Health coverage today', '同事明天去医院。', '我看到小张要去体检。']) {
+    assert.equal(await f.memory.command('Remember', text), 'invalid', text);
+  }
+  assert.equal(await memory(), '');
+  assert.equal(await f.memory.command('Remember', 'I have a doctor appointment on Friday.'), 'saved');
+  assert.equal(await f.memory.command('/remember Please choose a doctor for me.'), 'saved');
+  assert.match(await memory(), /doctor appointment on Friday.*Please choose a doctor/su);
+  assert.equal(sent.length, 0);
+});
+
+test('natural date punctuation belongs to its decision, not an independent merged clause', async t => {
+  const { f, memory, replies, ask, log } = await fixture(t);
+  await f.memory.first();
+  f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n');
+  for (const ending of ['Monday, May 4', 'Tuesday', 'Friday, May 8']) {
+    const decision = 'I decided the meeting is scheduled for ' + ending + '.';
+    replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+    await ask(decision);
+    assert.equal((await memory()).split('## About you\n')[1], '- the meeting is scheduled for ' + ending + ' (You said · 2026-12-27)\n');
+  }
+  assert.match(await log(), /Tuesday.*Monday, May 4/u);
+  assert.ok(await f.memory.undo(f.memory.receipts[0]!.record.id));
+  assert.doesNotMatch(await memory(), /May/u);
+});
+
+test('a nonempty selection without a valid repeated event cannot finish a review', async t => {
+  for (const selected of [[0], [-1], [61], [1], [59], [0, 800], [60, 800], []]) {
+    const { f, memory } = await fixture(t, true);
+    await f.memory.first();
+    const facts = [...Array.from({ length: 58 }, (_, i) => '- 07:10 事件' + i + '。'), '- 09:00 改了任务的计划日期', '- 10:00 改了任务的计划日期'];
+    const file = f.vault.app.vault.seedFile('Helper/Bot 日志/2026-12-26.md', '## 今天发生的事\n' + facts.join('\n') + '\n## 记下的\n');
+    await f.memory.learning.review('2026-12-26', facts, selected, () => true);
+    await f.journal.flush();
+    assert.equal(file.content.includes('tangrow_bot_log_reviewed: true'), !selected.length || selected.includes(60));
+    assert.equal((await memory()).includes('见过 2 次'), selected.includes(60));
+  }
+});
+
+test('a natural date in one verified English schedule stays attached when changing the other merged schedule', async t => {
+  const { f, memory, replies, ask, log } = await fixture(t);
+  await f.memory.first();
+  f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n- ' + 'z'.repeat(885) + '\n');
+  for (const decision of ['I decided the meeting is scheduled for Monday, May 4.', 'I decided writing is scheduled for Tuesday.',
+    'I decided writing is scheduled for Wednesday.']) {
+    replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+    await ask(decision);
+  }
+  assert.match(await log(), /合并|Merged/u);
+  assert.match(await memory(), /Monday, May 4, writing is scheduled for Wednesday/u);
+  assert.ok(await f.memory.undo(f.memory.receipts[0]!.record.id));
+  assert.match(await memory(), /Monday, May 4, writing is scheduled for Tuesday/u);
+});
+
+test('English lookup and brief facts distinguish zero, singular and plural independently', async t => {
+  const { f, log, replies, ask } = await fixture(t, true);
+  await f.memory.first();
+  f.vault.app.vault.seedFile('Helper/Bot log/2026-12-27.md', '## What happened today\n\n## Recorded\n');
+  await ask('Find something');
+  assert.match(await log(), /Lookup read 0 notes in 1 step\./u);
+  for (const title of ['One', 'Two']) {
+    const path = 'Work/' + title + '.md';
+    f.vault.app.vault.seedFile(path, '- [ ] ' + title + ' 📅 2026-12-27');
+    f.tasks.push({ path, line: 0, text: title + ' 📅 2026-12-27', done: false });
+    const q = f.bot.questions;
+    const plan = await q.prepare({ goal: 'Use selected text', thread: 'main', selected: f.tasks.map(task => task.path) });
+    if (title === 'Two') replies.push({ action: 'look', calls: [{ tool: 'read', note: 'N1' }] });
+    const turn = await q.send(plan);
+    assert.equal(turn.outcome?.state, 'done');
+    if (title === 'One') { f.host.clock!.desktop = false; f.bot.briefs.start(); }
+    replies.push({ important: ['t1', 't2'], today: [], later: [] });
+    await f.bot.briefs.refresh();
+    await f.journal.flush();
+  }
+  assert.match(await log(), /Lookup read 1 note in 1 step\./u);
+  assert.match(await log(), /Lookup read 2 notes in 2 steps\./u);
+  assert.match(await log(), /Prepared a daily brief with 1 item\./u);
+  assert.match(await log(), /Prepared a daily brief with 2 items\./u);
+});

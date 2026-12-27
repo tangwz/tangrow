@@ -1754,3 +1754,17 @@ test('a live exclusion cannot retarget a link to a second file with the same suf
     bot.stop();
   }
 });
+
+test('real section headings with inline annotations end the preceding public section in the outgoing brief', async () => {
+  const f = fixture();
+  f.projects.push({ ...f.projects[0]!, path: 'Nightjar', name: 'Nightjar', status: 'archived' });
+  f.files.set('Support/Bot memory.md', ['## About you', '- Safe beginning', '## Project · Nightjar <!-- archived -->',
+    '- Private 1', '## Your rules', '- Safe middle', '## Project · Nightjar %% archived %%', '- Private 2',
+    '## About you', '- Safe end'].join('\n'));
+  save(f.host, f.route, { ...grants, memory: true }, undefined, schedule('inline'));
+  const bot = f.start();
+  await waitFor(() => f.sent.length);
+  assert.match(f.sent[0]!.data, /Safe beginning.*Safe middle.*Safe end/su);
+  assert.doesNotMatch(f.sent[0]!.data, /Private|Nightjar/u);
+  bot.stop();
+});
