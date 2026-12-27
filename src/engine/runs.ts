@@ -4,6 +4,7 @@
 import { PROPOSAL_TTL_MS, UNDO_WINDOW_MS } from './expiry';
 import { readChangeSetRecord } from './record';
 import { TASK_EDIT_ID } from './task-changes';
+import { MEMORY_TASK } from '../memory-format';
 import { readChange, readTaskChange } from './validate';
 import { readRunReport, type RunReport } from './run-report';
 import { readWikiState, type WikiState } from './wiki-state';
@@ -150,7 +151,7 @@ export function readProposal(value: unknown): Proposal | null {
   if (typeof value.createdAt !== 'string' || Number.isNaN(Date.parse(value.createdAt))) return null;
   if (!Array.isArray(value.changes) || !isRecord(value.revisions) || !Array.isArray(value.dropped)) return null;
   const tasks = value.source === 'bot';
-  if (tasks !== (value.taskId === TASK_EDIT_ID)) return null;
+  if (tasks !== (value.taskId === TASK_EDIT_ID) || value.taskId === MEMORY_TASK) return null;
   const changes = value.changes.map(tasks ? readTaskChange : readChange);
   if (changes.some((change) => change === null)) return null;
   const revisions: Record<string, string | null> = {};
@@ -236,7 +237,7 @@ export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUp
 function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
   const record = readChangeSetRecord(value.record);
-  if (record?.taskId === TASK_EDIT_ID && value.source !== 'bot') return null;
+  if ((record?.taskId === TASK_EDIT_ID || record?.taskId === MEMORY_TASK) && value.source !== 'bot') return null;
   const edited = readEdited(value.edited, record?.changes.map((change) => change.id) ?? []);
   return record ? { device: value.device, proposalId: value.proposalId, record,
     ...(value.source === 'bot' ? { source: value.source } : {}), ...(edited.length ? { edited } : {}) } : null;

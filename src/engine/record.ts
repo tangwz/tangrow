@@ -2,7 +2,8 @@
 // a half-understood recovery credential must not drive writes.
 
 import { TASK_EDIT_ID } from './task-changes';
-import { isSafeId, readChange, readTaskChange } from './validate';
+import { isSafeId, readChange, readMemoryChange, readTaskChange } from './validate';
+import { MEMORY_TASK } from '../memory-format';
 import type { ChangeSetRecord, ChangeSetState, ItemState, ItemStatus, LinkFormat, PauseReason, UndoStatus } from './types';
 
 const STATES: readonly ChangeSetState[] = ['applying', 'applied', 'undoing', 'undone'];
@@ -56,7 +57,9 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
   if (typeof value.appliedAt !== 'string' || !STATES.includes(value.state as ChangeSetState)) return null;
   if (value.retrying !== undefined && (value.retrying !== true || value.state !== 'applying')) return null;
   if (!Array.isArray(value.changes) || !isRecord(value.items) || !isRecord(value.chain) || !Array.isArray(value.broken)) return null;
-  const changes = value.changes.map(value.taskId === TASK_EDIT_ID ? readTaskChange : readChange);
+  const memory = value.taskId === MEMORY_TASK;
+  const changes = value.changes.map(value.taskId === TASK_EDIT_ID ? readTaskChange : memory ? readMemoryChange : readChange);
+  if (memory && (changes.length !== 1 || changes[0]?.kind !== 'update-bot-memory' || changes[0].edit.type === 'log')) return null;
   if (changes.some((change) => change === null)) return null;
   const items: Record<string, ItemState> = {};
   for (const change of changes) {

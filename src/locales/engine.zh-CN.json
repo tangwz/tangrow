@@ -11,6 +11,8 @@
   "Add connection": "添加连接",
   "Add task": "添加任务",
   "Edit task": "修改任务",
+  "Update memory": "更新记忆",
+  "Memory changes": "记忆改动",
   "{path} · Line {line}": "{path} · 第 {line} 行",
   "An earlier change to this note was edited afterwards.": "这篇笔记上较早的一项写入之后又被改动过。",
   "Append to section": "追加到小节",

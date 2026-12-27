@@ -48,6 +48,7 @@ export function replaceEditorText(editor: Editor, current: string, next: string)
 }
 
 export class ObsidianEngineHost implements EngineHost, ValidationHost {
+  memoryAllowed?: EngineHost['memoryAllowed'];
   taskEnabled?: EngineHost['taskEnabled'];
   taskAllowed?: EngineHost['taskAllowed'];
   taskIndexPending?: EngineHost['taskIndexPending'];
@@ -96,20 +97,42 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     await this.app.vault.create(target, content);
   }
 
-  private async ensureFolder(folder: string): Promise<void> {
+  private async ensureFolder(folder: string, allowed?: () => boolean): Promise<void> {
     let current = '';
     for (const part of folder.split('/')) {
       current = current ? `${current}/${part}` : part;
       const existing = this.app.vault.getAbstractFileByPath(current);
       if (existing instanceof TFolder) continue;
-      if (existing) throw new WriteConflict();
+      if (existing || allowed && !allowed()) throw new WriteConflict();
       await this.app.vault.createFolder(current);
     }
   }
 
+  async writeMemory(path: string, expected: string | null, next: string, current: () => boolean) {
+    if (!current() || normalizePath(path) !== path) return false;
+    if (expected === null) {
+      await this.ensureFolder(path.slice(0, path.lastIndexOf('/')), current);
+      if (!current() || this.exists(path)) return false;
+      await this.app.vault.create(path, next);
+      return true;
+    }
+    const file = this.file(path);
+    if (!file || file.path !== path) return false;
+    await this.app.vault.process(file, content => {
+      if (file.path !== path || this.file(path) !== file || content !== expected || !current()) throw new WriteConflict();
+      if (this.busy(file, content)) throw new TaskEditorBusy();
+      return next;
+    });
+    return true;
+  }
+
   taskBusy(change: EditTaskChange, content: string) {
     const file = this.file(change.target);
-    return !!file && this.views(file).some(view => {
+    return !!file && this.busy(file, content);
+  }
+
+  private busy(file: TFile, content: string) {
+    return this.views(file).some(view => {
       const editor = view.editor as Editor & { cm?: { composing?: boolean } };
       return this.composing.has(view.containerEl) || editor?.cm?.composing || view.getViewData() !== content;
     });

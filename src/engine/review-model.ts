@@ -104,6 +104,14 @@ const CONNECTION_ALIASES = ['connection', 'connections', '关联', '观点连接
 
 /** Where a body change lands in the current text and what it adds, without the change marker. */
 export function insertionPreview(change: Change, body: string, locale: 'zh-CN' | 'en'): InsertionPreview | null {
+  if (change.kind === 'update-bot-memory') {
+    const { edit } = change;
+    if (edit.type === 'log') return null;
+    if (edit.type === 'rules') return { position: 'section', before: [], after: [], added: edit.lines };
+    if (edit.type === 'rename') return { position: 'section', before: [], after: [], added: [edit.to], removed: [edit.from] };
+    const rows = edit.type === 'manual' ? [edit.row] : edit.rows;
+    return { position: 'section', before: [], after: [], added: rows.flatMap(r => r.after ?? []), removed: rows.flatMap(r => r.before ?? []) };
+  }
   if (change.kind === 'edit-task') return {
     position: 'task', before: [], after: [], added: [change.after], removed: [change.before]
   };

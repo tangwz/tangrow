@@ -44,6 +44,7 @@ export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
   'add-connection': 'Add connection',
   'add-task': 'Add task',
   'edit-task': 'Edit task',
+  'update-bot-memory': 'Update memory',
   'update-managed-block': 'Update managed block',
   'set-property': 'Set property',
   'mark-processed': 'Mark processed'
@@ -51,6 +52,7 @@ export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
 
 export const TASK_LABELS: Record<string, string> = {
   'bot-task-edit': 'Task changes',
+  'bot-memory': 'Memory changes',
   'daily-review': 'Daily review',
   'distill-cards': 'Distill cards',
   'para-file': 'PARA filing',

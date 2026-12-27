@@ -15,7 +15,10 @@ import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
-import { readChange, taskChange, validateTaskChanges, type ValidationHost } from './validate';
+import { readChange, taskChange, validateTaskChanges, readMemoryChange, validateMemoryChange, type ValidationHost } from './validate';
+import { memoryProof, memoryResult } from './memory-changes';
+import { MEMORY_TASK } from '../memory-format';
+import type { MemoryRequest } from './types';
 import { duplicateTaskResults, TASK_CHANGED, TASK_DUPLICATE, TASK_EDIT_ID, taskWrite } from './task-changes';
 import type { Proposal, TaskRequest } from './types';
 import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState } from './wiki-state';
@@ -101,6 +104,12 @@ export class EngineRuntime {
 
   private visible(taskId: string): boolean { return taskId !== TASK_EDIT_ID || !!this.deps.host.taskEnabled?.(); }
 
+  private available(record: ChangeSetRecord) {
+    if (record.taskId !== MEMORY_TASK) return this.visible(record.taskId);
+    const change = record.changes[0];
+    return change?.kind === 'update-bot-memory' && !!this.deps.host.memoryAllowed?.(change, true);
+  }
+
   proposals(): StoredProposal[] { return this.runs.proposals.filter(item => this.visible(item.proposal.taskId)).map(clone); }
 
   /**
@@ -159,17 +168,17 @@ export class EngineRuntime {
    */
   pendingCount(): number { return this.runs.proposals.filter((entry) => this.visible(entry.proposal.taskId) && !this.expired(entry) && proposalActionable(entry)).length; }
   expired(entry: StoredProposal): boolean { return proposalExpired(entry.proposal, this.deps.now()); }
-  changeSets(): StoredChangeSet[] { return this.runs.changeSets.filter(item => this.visible(item.record.taskId)).map(clone).reverse(); }
+  changeSets(): StoredChangeSet[] { return this.runs.changeSets.filter(item => this.available(item.record)).map(clone).reverse(); }
   changeSet(id: string): StoredChangeSet | undefined {
     const stored = this.runs.changeSets.find((entry) => entry.record.id === id);
-    return stored && this.visible(stored.record.taskId) ? clone(stored) : undefined;
+    return stored && this.available(stored.record) ? clone(stored) : undefined;
   }
   usage(): UsageTotals { return monthlyUsage(this.runs.usageLedger, this.runs.usage, this.deps.now()); }
   usageSummary(): UsageSummary { return summarizeUsage(this.runs.usageLedger, this.runs.usage); }
   ownDevice(entry: StoredChangeSet): boolean { return entry.device === this.deps.device(); }
   undoable(entry: StoredChangeSet): boolean {
     const current = this.runs.changeSets.find(item => item.record.id === entry.record.id);
-    return !!current && this.visible(current.record.taskId) && this.ownDevice(current) && canUndo(current.record, this.deps.now());
+    return !!current && this.available(current.record) && this.ownDevice(current) && canUndo(current.record, this.deps.now());
   }
 
   /** Resolves once every queued operation (such as a pending edit save) has settled. */
@@ -269,6 +278,44 @@ export class EngineRuntime {
     });
   }
 
+  submitMemory(request: MemoryRequest): Promise<string | null> {
+    const input = clone(request);
+    return this.gated(async () => {
+      const host = this.deps.host;
+      const change = readMemoryChange({ ...input, id: this.deps.id(), kind: 'update-bot-memory' });
+      if (!change || !host.memoryAllowed?.(change, false)) throw new Error('Memory access changed');
+      const { target, edit } = change;
+      const state = host.readForWrite ? await host.readForWrite(target) : { content: await host.read(target), fromEditor: false };
+      if (state.fromEditor) throw new Error('Finish editing the note first.');
+      const revision = revisionOf(host, state.content);
+      const plan: ContextPlan = { taskId: MEMORY_TASK, taskVersion: 1, createFolders: [], sources: [],
+        targets: [{ path: target, revision }], allowedChanges: ['update-bot-memory'] };
+      const { changes, dropped } = validateMemoryChange(change, plan, host);
+      const next = memoryResult(host, change, state.content);
+      if (changes.length !== 1 || next === null || !await memoryProof(host, change)) throw new Error('Memory changed');
+      const current = () => this.deps.canUse() && !!host.memoryAllowed?.(change, false);
+      if (!current()) throw new Error('Memory access changed');
+      if (edit.type === 'log') {
+        if (next !== state.content && !await host.writeMemory?.(target, state.content, next, current)) throw new Error('Log changed');
+        return null;
+      }
+      const now = new Date(this.deps.now()).toISOString();
+      const proposal: Proposal = { id: this.deps.id(), source: 'bot', taskId: MEMORY_TASK, taskVersion: 1,
+        createdAt: now, changes, dropped, revisions: { [target]: revision } };
+      const record = prepareChangeSet(proposal, new Set([change.id]), { id: this.deps.id(), now, locale: this.deps.locale() });
+      const entry: StoredChangeSet = { device: this.deps.device(), proposalId: proposal.id, source: 'bot', record: clone(record) };
+      this.runs.changeSets.push(entry);
+      try { await this.deps.persist(); }
+      catch (error) {
+        this.runs.changeSets.splice(this.runs.changeSets.indexOf(entry), 1);
+        throw error;
+      }
+      const result = await applyChangeSet(record, host, { now: () => this.deps.now() });
+      if (!result.done.length) throw new Error('Memory changed');
+      return record.id;
+    });
+  }
+
   private requireAccess(): void {
     if (!this.deps.canUse()) throw new Error(ACCESS_REQUIRED);
   }
@@ -313,6 +360,7 @@ export class EngineRuntime {
       const format = this.deps.host.linkFormat?.();
       for (const entry of this.runs.changeSets) {
         const record = entry.record;
+        if (record.taskId === MEMORY_TASK) continue;
         const paths = [...record.changes.map((change) => change.target), ...Object.keys(record.chain), ...Object.keys(record.sources), ...record.broken];
         if (!paths.some((path) => move(path) !== path)) continue;
         changed = true;
@@ -516,7 +564,7 @@ export class EngineRuntime {
   importExternal(input: NewExternalSubmission, proposal: StoredProposal['proposal'], sources: StoredProposal['sources'],
     hints?: StoredProposal['hints']): Promise<boolean> {
     proposal = clone(proposal);
-    if (this.knowsExternal(input.key) || proposal.source !== 'external' || proposal.taskId === TASK_EDIT_ID
+    if (this.knowsExternal(input.key) || proposal.source !== 'external' || proposal.taskId === TASK_EDIT_ID || proposal.taskId === MEMORY_TASK
       || proposal.changes.some(change => change.kind === 'edit-task' || !readChange(change))) return Promise.resolve(false);
     return this.exclusive(async () => {
       if (this.knowsExternal(input.key) || input.scope !== this.deps.externalScope?.()) return false;
@@ -642,7 +690,7 @@ export class EngineRuntime {
   undo(changeSetId: string): Promise<UndoSummary> {
     return this.exclusive(async () => {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
-      if (!entry || !this.visible(entry.record.taskId)) throw new Error('This change set is no longer available.');
+      if (!entry || !this.available(entry.record)) throw new Error('This change set is no longer available.');
       if (!this.ownDevice(entry)) throw new Error('Only the device that applied these changes can undo them.');
       if (!canUndo(entry.record, this.deps.now())) throw new Error('These changes can no longer be undone.');
       // An apply that reached the vault before its result save failed still needs its decision recorded.
@@ -658,7 +706,7 @@ export class EngineRuntime {
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
   retryable(entry: StoredChangeSet): boolean {
     const current = this.runs.changeSets.find(item => item.record.id === entry.record.id);
-    if (!current || !this.visible(current.record.taskId) || !this.ownDevice(current)) return false;
+    if (!current || !this.available(current.record) || !this.ownDevice(current)) return false;
     const { record } = current;
     return record.state === 'applied' && this.deps.now() < changeExpiry(record)
       && !(record.taskId === TASK_EDIT_ID && Object.values(record.items).some(item => item.undo))
@@ -676,8 +724,8 @@ export class EngineRuntime {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
       const current = entry?.record ?? requested;
       if (current && retryExpired(current, this.deps.now())) throw new Error(RETRY_EXPIRED);
-      if (!entry || !this.visible(entry.record.taskId) || !this.ownDevice(entry)
-        || entry.record.taskId === TASK_EDIT_ID && !this.retryable(entry)) throw new Error('This change set is no longer available.');
+      if (!entry || !this.available(entry.record) || !this.ownDevice(entry)
+        || (entry.record.taskId === TASK_EDIT_ID || entry.record.taskId === MEMORY_TASK) && !this.retryable(entry)) throw new Error('This change set is no longer available.');
       const record = clone(entry.record);
       if (!retryFailedItems(record)) throw new Error('Nothing here can be retried.');
       record.retrying = true;
@@ -698,7 +746,7 @@ export class EngineRuntime {
       const resumed: string[] = [];
       for (const entry of [...this.runs.changeSets]) {
         if (deferredOnly && !this.deferredTasks.has(entry.record.id)) continue;
-        if (!this.visible(entry.record.taskId) || !this.ownDevice(entry)) continue;
+        if (!this.available(entry.record) || !this.ownDevice(entry)) continue;
         const record = clone(entry.record);
         const task = record.taskId === TASK_EDIT_ID;
         if (task && (record.state === 'applying' || record.state === 'undoing')) this.deferredTasks.add(record.id);

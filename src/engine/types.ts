@@ -6,7 +6,7 @@ import type { CardRelation } from '../knowledge-index';
 export const CHANGE_KINDS = [
   'create-note', 'append-section', 'add-connection', 'add-task', 'update-managed-block', 'set-property', 'mark-processed'
 ] as const;
-export type ChangeKind = (typeof CHANGE_KINDS)[number] | 'edit-task';
+export type ChangeKind = (typeof CHANGE_KINDS)[number] | 'edit-task' | 'update-bot-memory';
 
 export type Confidence = 'high' | 'medium' | 'low';
 export type PropertyKey = `tangrow_${string}`;
@@ -61,7 +61,31 @@ export interface EditTaskChange extends ChangeBase, TaskRequest {
   after: string;
 }
 
+export interface MemoryRow {
+  at: number;
+  before: string | null;
+  after: string | null;
+}
+
+export type MemoryEdit =
+  | { type: 'rules'; lines: string[] }
+  | { type: 'manual'; heading: string; row: MemoryRow }
+  | { type: 'rename'; from: string; to: string }
+  | { type: 'learn'; heading: string; rows: MemoryRow[]; proof: { path: string; line: string } }
+  | { type: 'log'; day: string; facts: string[]; changes: string[]; review?: true };
+
+export interface MemoryRequest {
+  target: string;
+  authority: string;
+  edit: MemoryEdit;
+}
+
+export interface MemoryChange extends ChangeBase, MemoryRequest {
+  kind: 'update-bot-memory';
+}
+
 export type Change =
+  | MemoryChange
   | EditTaskChange
   | CreateNoteChange | AppendSectionChange | AddConnectionChange | AddTaskChange
   | UpdateManagedBlockChange | SetPropertyChange | MarkProcessedChange;
@@ -205,6 +229,8 @@ export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
 export interface EngineHost {
+  memoryAllowed?(request: MemoryRequest, undo: boolean): boolean;
+  writeMemory?(path: string, expected: string | null, next: string, current: () => boolean): Promise<boolean>;
   exists?(path: string): boolean;
   taskEnabled?(): boolean;
   taskAllowed?(change: EditTaskChange, content: string | null, undo: boolean): boolean;

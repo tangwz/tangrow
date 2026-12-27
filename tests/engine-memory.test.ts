@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readMemoryChange, validateChanges } from '../src/engine/validate';
+import { readChangeSetRecord } from '../src/engine/record';
+import { UNDO_WINDOW_MS } from '../src/engine/expiry';
+import { memoryFile } from '../src/memory-format';
+import { logPath, memoryPath, memoryVault } from './fixtures/bot-memory';
+
+const rules = { type: 'rules' as const, lines: ['- Ask before writing.'] };
+const fact = '- 12:10 Read 3 notes in 2 steps.';
+const log = { type: 'log' as const, day: '2026-12-27', facts: [fact], changes: [] };
+const entry = '- Use the December example. (You said · 2026-12-27)';
+const learn = { type: 'learn' as const, heading: 'About you', rows: [{ at: 0, before: null, after: entry }], proof: { path: logPath, line: fact } };
+
+test('internal changes are not admitted by ordinary validation, external intake or stored proposals', async () => {
+  const f = memoryVault();
+  await f.submit(rules);
+  const stored = f.engine.toJSON().changeSets[0]!;
+  const change = stored.record.changes[0]!;
+  const plan = { taskId: 'bot-memory', taskVersion: 1, sources: [], targets: [{ path: memoryPath, revision: null }], createFolders: [] };
+  assert.deepEqual(validateChanges([change], { ...plan, allowedChanges: ['update-bot-memory'] }, f.host).changes, []);
+  const external = { id: 'foreign', source: 'external' as const, taskId: 'external', taskVersion: 1, changes: [change],
+    createdAt: stored.record.appliedAt, dropped: [], revisions: { [memoryPath]: null } };
+  assert.equal(await f.engine.importExternal({ key: 'in', digest: 'd', path: 'in.json', submissionId: null }, external, []), false);
+  assert.equal(readChangeSetRecord({ ...stored.record, taskId: 'external' }), null);
+  assert.equal(readChangeSetRecord({ ...stored.record, changes: [{ ...change, target: 'Work/Note.md' }] }), null);
+  f.engine.load({ ...f.engine.toJSON(), changeSets: [{ ...stored, source: undefined }], proposals: [{ proposal: external, sources: [], usage: null }] });
+  assert.deepEqual(f.engine.changeSets(), []);
+  assert.deepEqual(f.engine.proposals(), []);
+});
+
+test('memory and daily log names are exact and tied to the active companion folder and a real local date', async () => {
+  const f = memoryVault();
+  for (const path of ['Bot memory.md', '/Helper/Bot memory.md', 'Helper/../Bot memory.md', 'Helper/Bot Memory.md',
+    'Helper//Bot memory.md', 'Helper\\Bot memory.md', 'Helper/Bot log/2026-02-29.md', 'Helper/Bot 日志/2026-12-27.md/other.md']) {
+    assert.equal(memoryFile(path), undefined);
+  }
+  for (const path of ['Notes/Bot memory.md', 'Helper/Bot memory.md ', 'Helper/Sub/Bot memory.md', logPath]) {
+    await assert.rejects(f.submit(rules, path));
+  }
+  for (const path of ['Outside/Bot log/2026-12-27.md', 'Helper/Bot 日志/2026-12-26.md', memoryPath]) await assert.rejects(f.submit(log, path));
+  for (const value of ['- a\n## Your rules', '- [[Private]]', '- #tag', '- <!-- id -->', '- [link](note.md)', '- ' + 'x'.repeat(2001)]) {
+    await assert.rejects(f.submit({ ...rules, lines: [value] }));
+    if (value.length < 2000) await assert.rejects(f.submit({ ...log, facts: ['- 12:00 ' + value] }));
+  }
+  assert.equal(await f.host.read(memoryPath), null);
+  await f.submit({ type: 'rules', lines: ['- 先核对日期'] }, 'Helper/Bot 记忆.md');
+  assert.equal(await f.host.read('Helper/Bot 记忆.md'), '## 你定的\n- 先核对日期\n\n## 关于你\n');
+});
+
+test('plain daily events append under the right headings without data.json, rewrites or duplicates', async () => {
+  const f = memoryVault();
+  await f.submit(log);
+  const file = f.app.vault.getMarkdownFiles()[0]!;
+  assert.match(file.content, /^---\ntangrow_bot_log: 2026-12-27\n---\n## What happened today\n- 12:10 .*\n\n## Recorded\n$/u);
+  file.content = file.content.replace('## Recorded', 'Hand edit\n\n## Recorded').replaceAll('\n', '\r\n');
+  const original = file.content;
+  await f.submit(log);
+  assert.equal(file.content, original);
+  const event = '- 12:40 Changed a planned date.';
+  await f.submit({ ...log, facts: [event] });
+  assert.equal(file.content, original.replace('Hand edit', 'Hand edit\r\n' + event));
+  await f.submit({ ...log, facts: [], review: true });
+  const result = file.content;
+  assert.match(result, /tangrow_bot_log_reviewed: true\r\n/u);
+  assert.match(result, /## Recorded\r\n- Nothing new was recorded that day\.\r\n$/u);
+  await f.submit({ ...log, facts: [], review: true });
+  assert.equal(file.content, result);
+  assert.equal(f.flags.saves, 0);
+  assert.deepEqual(f.engine.changeSets(), []);
+});
+
+test('automatic edits require a current same-day fact and cannot touch Your rules or arbitrary lines', async () => {
+  const f = memoryVault();
+  await f.submit(rules);
+  const original = await f.host.read(memoryPath);
+  await assert.rejects(f.submit(learn));
+  await f.submit(log);
+  for (const heading of ['Your rules', 'Other', 'Project · ']) await assert.rejects(f.submit({ ...learn, heading }));
+  for (const change of [{ proof: { path: 'Private.md', line: fact } }, { proof: { path: logPath, line: 'Other' } },
+    { rows: [{ at: 0, before: null, after: entry.replace('27', '26') }] },
+    { rows: [{ at: 0, before: '- Manual', after: entry }] },
+    { rows: [{ at: 0, before: null, after: entry.replace('Use', 'o'.repeat(1000)) }] }]) await assert.rejects(f.submit({ ...learn, ...change }));
+  assert.equal(await f.host.read(memoryPath), original);
+  const id = await f.submit(learn);
+  assert.ok(id);
+  assert.match((await f.host.read(memoryPath))!, /Ask before writing\.[\s\S]+About you\n- Use/u);
+  await f.restart().undo(id);
+  assert.equal(await f.host.read(memoryPath), original);
+  await f.submit({ ...log, facts: [], review: true });
+  await assert.rejects(f.submit(learn));
+});
+
+test('memory receipts survive the dormant build, preserve unrelated edits and refuse later changes to the line', async () => {
+  const f = memoryVault();
+  const original = '## Your rules\r\n- Existing\r\n\r\n## About you\r\n- Manual\r\n';
+  const file = f.app.vault.seedFile(memoryPath, original);
+  const id = (await f.submit(rules))!;
+  assert.equal(file.content, original.replace('Existing', 'Existing\r\n' + rules.lines[0]));
+  f.flags.allowed = false;
+  assert.deepEqual(f.restart().changeSets(), []);
+  assert.equal(f.engine.toJSON().changeSets.length, 1);
+  await assert.rejects(f.engine.undo(id));
+  f.flags.allowed = true;
+  f.flags.device = 'other';
+  await assert.rejects(f.engine.undo(id));
+  f.flags.device = 'local';
+  file.content += 'another line\r\n';
+  assert.equal((await f.engine.undo(id)).undone.length, 1);
+  assert.equal(file.content, original + 'another line\r\n');
+  const next = (await f.submit(rules))!;
+  file.content = file.content.replace('Ask before writing.', 'Hand edit');
+  assert.equal((await f.engine.undo(next)).skipped.length, 1);
+  assert.match(file.content, /Hand edit/u);
+  const del = (await f.submit({ type: 'manual', heading: 'Your rules', row: { at: 1, before: '- Hand edit', after: null } }))!;
+  assert.doesNotMatch(file.content, /Hand edit/u);
+  assert.equal((await f.engine.undo(del)).undone.length, 1);
+  assert.match(file.content, /Hand edit/u);
+  f.flags.now += UNDO_WINDOW_MS + 1;
+  await assert.rejects(f.engine.undo(id));
+  assert.deepEqual(f.restart().changeSets(), []);
+});
+
+test('a changed editor, day, grant or note between intent and commit is never overwritten', async () => {
+  for (const mode of ['busy', 'access', 'vault', 'file', 'expired']) {
+    const f = memoryVault();
+    const file = f.app.vault.seedFile(memoryPath, '## Your rules\n');
+    const view = f.open(memoryPath);
+    f.flags.persist = data => {
+      const set = data.changeSets.at(-1)?.record;
+      if (!set || !Object.values(set.items).some(i => i.status === 'writing')) return;
+      if (mode === 'busy') view.editor.setValue('draft');
+      if (mode === 'access') f.flags.allowed = false;
+      if (mode === 'vault') f.flags.vault = 'other';
+      if (mode === 'file') file.content = 'hand edit';
+      if (mode === 'expired') f.flags.now += UNDO_WINDOW_MS + 1;
+    };
+    await assert.rejects(f.submit(rules));
+    assert.equal(file.content, mode === 'file' ? 'hand edit' : '## Your rules\n');
+    if (mode === 'busy') assert.equal(view.editor.getValue(), 'draft');
+  }
+});
+
+test('memory persistence recovers an interrupted success once and never replays after removal', async () => {
+  for (const removed of [false, true]) {
+    const f = memoryVault();
+    f.flags.persist = data => {
+      const item = Object.values(data.changeSets[0]!.record.items)[0]!;
+      if (item.status === (removed ? 'writing' : 'done')) throw Error('power loss');
+    };
+    await assert.rejects(f.submit(rules));
+    f.flags.persist = () => {};
+    f.flags.allowed = !removed;
+    await f.restart().recover();
+    assert.equal(await f.host.read(memoryPath), removed ? null : '## Your rules\n- Ask before writing.\n\n## About you\n');
+    assert.equal(f.engine.changeSets().length, removed ? 0 : 1);
+    if (!removed) {
+      const change = f.engine.changeSets()[0]!.record.changes[0]!;
+      assert.ok(readMemoryChange(change));
+      assert.equal(f.engine.undoable(f.engine.changeSets()[0]!), true);
+    }
+  }
+});

@@ -8,6 +8,8 @@ import { CONNECTION_HEADINGS } from '../knowledge-index';
 import { carriedIndex, onlyRenamedLinksDiffer, renamedInsertion } from './renamed-links';
 import { revisionOf, revisionOfParts } from './revision';
 import { replaceTaskLine, taskWrite } from './task-changes';
+import { memoryProof, memoryResult } from './memory-changes';
+import { MEMORY_TASK } from '../memory-format';
 import { changeExpiry, UNDO_WINDOW_MS } from './expiry';
 import { closeSelection } from './risk';
 import { isSafeId } from './validate';
@@ -19,7 +21,7 @@ const CONNECTION_ALIASES = [...CONNECTION_HEADINGS];
 
 const ORDER: Record<ChangeKind, number> = {
   'create-note': 0, 'append-section': 1, 'add-connection': 1, 'add-task': 1, 'edit-task': 1,
-  'update-managed-block': 2, 'set-property': 3, 'mark-processed': 4
+  'update-bot-memory': 1, 'update-managed-block': 2, 'set-property': 3, 'mark-processed': 4
 };
 
 export class ChangeSetError extends Error {
@@ -130,6 +132,16 @@ function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown
 }
 
 function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null, fromEditor: boolean, writeAllowed?: () => boolean): WritePlan {
+  if (change.kind === 'update-bot-memory') {
+    if (record.taskId !== MEMORY_TASK || change.edit.type === 'log' || fromEditor) throw new WriteConflict();
+    const next = memoryResult(host, change, current);
+    if (next === null || next === current) throw new WriteConflict();
+    const guard = () => !!host.memoryAllowed?.(change, false) && !!writeAllowed?.();
+    return { predicted: revisionOf(host, next), run: async () => {
+      if (!guard() || !await memoryProof(host, change)
+        || !await host.writeMemory?.(change.target, current, next, guard)) throw new WriteConflict();
+    } };
+  }
   if (change.kind === 'create-note') {
     if (current !== null) throw new WriteConflict();
     const content = host.serialize(change.fields, change.body);
@@ -195,6 +207,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
 /** Recognizes a write that already happened, for recovery after an interruption (step 3). */
 function alreadyApplied(host: EngineHost, record: ChangeSetRecord, change: Change, current: string | null): boolean {
   if (current === null) return false;
+  if (change.kind === 'update-bot-memory') return record.items[change.id]?.predicted === revisionOf(host, current);
   if (change.kind === 'edit-task') return record.items[change.id]?.predicted !== undefined
     && !!host.taskAllowed?.(change, current, false) && !host.taskBusy?.(change, current)
     && replaceTaskLine(current, change, true) !== null;
@@ -294,8 +307,10 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       await pause(host.exists?.(change.target) === false ? 'missing' : 'conflict');
       continue;
     }
-    const { content: current, fromEditor } = (change.kind === 'update-managed-block' || change.kind === 'edit-task') && host.readForWrite
+    if (change.kind === 'update-bot-memory' && !host.memoryAllowed?.(change, false)) { await pause('conflict'); continue; }
+    const { content: current, fromEditor } = (change.kind === 'update-managed-block' || change.kind === 'edit-task' || change.kind === 'update-bot-memory') && host.readForWrite
       ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
+    if (change.kind === 'update-bot-memory' && fromEditor) { await pause('error'); continue; }
     const revision = revisionOf(host, current);
     if (change.kind === 'edit-task') {
       if (current === null) { await pause('missing'); continue; }
@@ -379,7 +394,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
         return alreadyApplied(host, record, change, await host.read(change.target));
       };
       if (error instanceof WriteConflict || !await landed()) {
-        await pause(error instanceof WriteConflict ? 'conflict' : 'error');
+        await pause(error instanceof WriteConflict && !(change.kind === 'update-bot-memory' && error instanceof TaskEditorBusy) ? 'conflict' : 'error');
         continue;
       }
     }
@@ -518,8 +533,10 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       continue;
     }
     if (change.kind === 'edit-task' && !host.taskAllowed?.(change, null, true)) { await skip(); continue; }
-    const { content: current, fromEditor } = change.kind === 'edit-task' && host.readForWrite
+    if (change.kind === 'update-bot-memory' && !host.memoryAllowed?.(change, true)) { await skip(); continue; }
+    const { content: current, fromEditor } = (change.kind === 'edit-task' || change.kind === 'update-bot-memory') && host.readForWrite
       ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
+    if (change.kind === 'update-bot-memory' && fromEditor) { wait(change.id); continue; }
     if (change.kind === 'edit-task' && (fromEditor || host.taskIndexPending?.(change) || current !== null && host.taskBusy?.(change, current))) {
       wait(change.id);
       continue;
@@ -543,6 +560,18 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     } else if (current === null) {
       await skip();
       continue;
+    } else if (change.kind === 'update-bot-memory') {
+      const { edit } = change;
+      if (resuming && revisionOf(host, current) === item.before) { await finish(); continue; }
+      const restoresDeletion = edit.type === 'manual' && edit.row.after === null
+        || edit.type === 'learn' && edit.rows.some(row => row.after === null);
+      if (restoresDeletion && revisionOf(host, current) !== item.after) { await skip(); continue; }
+      const next = memoryResult(host, change, current, true);
+      if (next === null) { await skip(); continue; }
+      run = async () => {
+        if (!await host.writeMemory?.(change.target, current, next, () => !!host.memoryAllowed?.(change, true))) throw new WriteConflict();
+        return next;
+      };
     } else if (change.kind === 'edit-task') {
       if (resuming && replaceTaskLine(current, change) !== null) { await finish(); continue; }
       const plan = taskWrite(host, change, current, true);
@@ -634,11 +663,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     let written: string | null;
     try { written = await run(); }
     catch (error) {
-      if (change.kind === 'edit-task' && error instanceof TaskEditorBusy) {
+      if ((change.kind === 'edit-task' || change.kind === 'update-bot-memory') && error instanceof TaskEditorBusy) {
         wait(change.id, true);
         continue;
       }
-      if (change.kind === 'edit-task' && !(error instanceof WriteConflict)) throw error;
+      if ((change.kind === 'edit-task' || change.kind === 'update-bot-memory') && !(error instanceof WriteConflict)) throw error;
       await skip();
       continue;
     }

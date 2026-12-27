@@ -5,6 +5,8 @@ import { CHANGE_KINDS, type Change, type EditTaskChange, type Confidence, type C
 import { CONNECTION_HEADINGS, type CardRelation } from '../knowledge-index';
 import { leavesBlockOpen } from './markdown-edit';
 import { changedTask, readAction } from './task-changes';
+import { validMemoryEdit } from './memory-changes';
+import type { MemoryChange, MemoryEdit } from './types';
 import { validManagedContent } from './managed-block';
 import { destinationAt, readMarkdownLinkTarget } from '../markdown-links';
 
@@ -153,6 +155,7 @@ function markdownOf(change: Change): string[] {
     case 'update-managed-block': return [change.content];
     case 'set-property': return [JSON.stringify(change.value)];
     case 'edit-task':
+    case 'update-bot-memory':
     case 'mark-processed': return [];
   }
 }
@@ -177,6 +180,19 @@ export function readTaskChange(value: unknown): EditTaskChange | null {
 
 export function validateTaskChanges(raw: readonly EditTaskChange[], plan: ContextPlan, host: ValidationHost) {
   return validate(raw, plan, host, {}, readTaskChange);
+}
+
+export function readMemoryChange(value: unknown): MemoryChange | null {
+  if (!isRecord(value) || value.kind !== 'update-bot-memory' || !isSafeId(value.id)
+    || !isSafeId(value.authority) || !text(value.target) || value.requires || value.dependsOn) return null;
+  const edit = value.edit as MemoryEdit;
+  if (!validMemoryEdit(value.target, edit)) return null;
+  return { id: value.id, kind: value.kind, authority: value.authority, target: value.target, edit,
+    reason: '', sources: [], confidence: 'high' };
+}
+
+export function validateMemoryChange(raw: MemoryChange, plan: ContextPlan, host: ValidationHost) {
+  return validate([raw], plan, host, {}, readMemoryChange);
 }
 
 export interface ValidationResult { changes: Change[]; dropped: DroppedChange[] }
