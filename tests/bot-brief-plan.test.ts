@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { preparePlan, submitPlan } from '../src/bot/view/plan';
+import { planCard, preparePlan, submitPlan } from '../src/bot/view/plan';
+import { ViewElement } from './fixtures/bot-view';
+import type { ViewHost } from '../src/bot/host';
 import type { TaskOperations, TaskTarget } from '../src/bot/host';
 import { taskChange } from '../src/engine/validate';
 import { taskSummary } from '../src/task-summary';
@@ -76,6 +78,41 @@ test('day changes, removal during confirmation, stale tasks and an empty selecti
   f.files.delete(target);
   assert.equal((await submitPlan(tasks, day, rows, () => true)).conflicts.length, 3);
   assert.deepEqual(f.writes, []);
+});
+
+test('the current-version hint belongs to its preview and each undo stays with the corresponding receipt', async () => {
+  for (const cancel of [false, true]) {
+    const { f, tasks, rows } = fixture();
+    const edited = original.replace('Original', 'My edit');
+    tasks.receipts = () => f.engine.changeSets().map(entry => ({ record: entry.record, undoable: true, retryable: false }));
+    tasks.undo = async id => { await f.engine.undo(id); };
+    const ui = { language: () => 'en' } as unknown as ViewHost;
+    const root = new ViewElement();
+    const button = (parent: ViewElement, name: string) => parent.all().find(el => el.tag === 'button' && el.textContent === name)!;
+    const apply = async (card: ViewElement, action: string) => {
+      const element = Object.assign(card, { isConnected: true, inert: false });
+      button(card, action).click();
+      for (let n = 0; element.inert && n < 100; n++) await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(element.inert, false);
+    };
+    planCard(root as unknown as HTMLElement, tasks, day, rows.slice(0, 2), ui, key => key, () => true, () => {});
+    const card = root.children[0]!;
+    f.files.set(target, edited);
+    await apply(card, 'Apply');
+    button(card, 'Use current version').click();
+    const nested = button(card, 'Apply').parent!.parent!;
+    assert.match(nested.text, /Check the current task before applying/);
+    await apply(nested, cancel ? 'Cancel' : 'Apply');
+    assert.doesNotMatch(root.text, /Check the current task before applying/);
+    if (!cancel) {
+      await apply(nested, 'Undo');
+      assert.match(nested.text, /Undone/);
+    }
+    await apply(card, 'Undo');
+    assert.equal(f.files.get(target), edited);
+    assert.equal(card.children.at(-1)?.text, 'Return to brief');
+    assert.equal(card.children.filter(child => child.attributes.role === 'status' && child.text === 'Undone').length, 1);
+  }
 });
 
 test('a changed proposal cannot redirect a confirmed plan to a different line or a deadline', async () => {

@@ -9,7 +9,8 @@ import { schedule } from '../src/bot/scheduler';
 import { save } from '../src/bot/store';
 import { QuestionView } from '../src/bot/view/question';
 import { ViewElement } from './fixtures/bot-view';
-import { watchBrief } from '../src/bot/view/brief';
+import { BriefPage, watchBrief } from '../src/bot/view/brief';
+import { taskHost } from './fixtures/task-host';
 import type { BotHost } from '../src/bot/host';
 
 const date = (day = 27, hour = 9) => new Date(2026, 11, day, hour).getTime();
@@ -684,6 +685,61 @@ test('an edited row with an ambiguous title cannot stand in for a deleted task',
   f.tasks[0]!.text = 'Original 0 📅 2026-12-24';
   assert.equal(bot.briefs.items().some(item => item.kind === 'task' && item.task.title === 'Original 0'), false);
   assert.equal(bot.briefs.items().length, 7);
+  bot.stop();
+});
+
+test('a confirmed plan and undo keep both same-title deadlines after reserving the other exact original', async () => {
+  const f = fixture();
+  f.tasks[0]!.text = 'Month end 📅 2026-12-22';
+  f.tasks[1]!.text = 'Month end 📅 2026-12-23';
+  f.tasks[8]!.text = 'Original 8 📅 2026-12-27';
+  const original = f.tasks.map(task => '- [ ] ' + task.text).join('\n');
+  const host = taskHost({ [f.path]: original });
+  const bot = f.start();
+  await waitFor(() => bot.briefs.current);
+  const before = bot.briefs.items();
+  const counts = { important: 9, overdue: 7, folded: 2 };
+  assert.deepEqual(summarize(before), counts);
+  const applied = await host.apply([{ target: f.path, line: 0, before: original.split('\n')[0]!,
+    action: { kind: 'plan', date: '2026-12-27' } }]);
+  const update = () => { f.tasks[0]!.text = host.files.get(f.path)!.split('\n')[0]!.slice(6); };
+  update();
+  const now = bot.briefs.items();
+  assert.deepEqual(summarize(now), counts);
+  assert.deepEqual(now.slice(0, 2).map(item => item.kind === 'task' && [item.task.line, item.task.due, item.suggest]),
+    [[0, '2026-12-22', false], [1, '2026-12-23', true]]);
+  await host.engine.undo(applied.changeSetId);
+  update();
+  assert.equal(host.files.get(f.path), original);
+  assert.deepEqual(bot.briefs.items(), before);
+  bot.stop();
+});
+
+test('a later task offers only the brief and short suggestion titles preserve the original block ID outside the title', async () => {
+  const f = fixture();
+  f.tasks.splice(1);
+  f.tasks[0]!.text = 'Month end ⏳ 2026-12-28 ^load  ';
+  const sources = (await briefSources(f.host, grants))!;
+  const bot = createBot(f.host)!;
+  const items = rank(sources, { important: [], today: [], later: ['t1'] });
+  const brief = { items, at: date(), day: f.host.today(), manual: false, access: 'new', read: false };
+  Object.defineProperty(bot.briefs, 'current', { get: () => brief });
+  const ui = { language: () => 'en', setIcon() {} } as unknown as NonNullable<BotHost['ui']>;
+  const render = (page: 'main' | 'start') => {
+    const root = new ViewElement();
+    new BriefPage(page, bot, ui, (key, values) => key.replace('{name}', String(values?.name)), () => {}, () => {}, items[0])
+      .attach(root as unknown as HTMLElement);
+    return root.text;
+  };
+  assert.match(render('main'), /See brief/);
+  assert.doesNotMatch(render('main'), /Start|picked out/);
+  assert.doesNotMatch(render('start'), /Plan for today/);
+  items.splice(0, items.length, ...rank(sources, { important: [], today: ['t1'], later: [] }));
+  assert.match(render('main'), /Start with Month end/);
+  assert.doesNotMatch(render('main'), /\^load/);
+  assert.match(render('start'), /Month end ⏳ 2026-12-28 \^load  /);
+  assert.match(render('start'), /Plan for today/);
+  assert.equal(sources.data.tasks[0]!.line, '- [ ] ' + f.tasks[0]!.text);
   bot.stop();
 });
 

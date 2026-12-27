@@ -181,8 +181,6 @@ export function visibleItems(brief: Brief, index: BotIndex): BriefItem[] {
   const prior = brief.items.flatMap(item => item.kind === 'task' ? [item.task] : []);
   const priorRaw = uniqueTasks(prior, 'raw');
   const liveRaw = uniqueTasks(live.tasks, 'raw');
-  const priorTitle = uniqueTasks(prior, 'title');
-  const liveTitle = uniqueTasks(live.tasks, 'title');
   const tasks = new Map(live.tasks.map(task => [task.key, task]));
   const matches = new Map<Task, Task>();
   for (const task of prior) {
@@ -191,6 +189,8 @@ export function visibleItems(brief: Brief, index: BotIndex): BriefItem[] {
     matches.set(task, exact);
     tasks.delete(exact.key);
   }
+  const priorTitle = uniqueTasks(prior.filter(task => !matches.has(task)), 'title');
+  const liveTitle = uniqueTasks([...tasks.values()], 'title');
   const projects = new Map(live.projects.map(project => [project.path, project]));
   const result: BriefItem[] = [];
   for (const item of brief.items) {

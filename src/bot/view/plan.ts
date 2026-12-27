@@ -45,6 +45,7 @@ export async function submitPlan(tasks: TaskOperations, day: string, rows: TaskT
 export function planCard(parent: HTMLElement, tasks: TaskOperations, day: string, rows: TaskTarget[],
   ui: ViewHost, t: Translate, active: () => boolean, close: () => void, nested = false) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card tangrow-bot-plan' });
+  if (nested) note(card, t('Check the current task before applying.'));
   const title = card.createEl('h4');
   const selected = new Set<TaskTarget>();
   const status = card.createDiv({ attr: { role: 'status' } });
@@ -100,14 +101,15 @@ export function planCard(parent: HTMLElement, tasks: TaskOperations, day: string
         }
         if (done.length < ids.length) note(card, t('Review changes in the main thread.'));
         if (receipt?.undoable) {
-          const undo = button(card, t('Undo'), async () => {
+          const outcome = card.createDiv({ attr: { role: 'status' } });
+          const undo = button(outcome, t('Undo'), async () => {
             if (card.inert || !card.isConnected || !active()) return;
             card.inert = true;
             try {
               await tasks.undo(receipt.record.id);
               const record = tasks.receipts().find(item => item.record.id === receipt.record.id)?.record;
               undo.remove();
-              note(card, record && ids.every(id => record.items[id]?.undo === 'done') ? t('Undone') : t('Review changes in the main thread.'));
+              note(outcome, record && ids.every(id => record.items[id]?.undo === 'done') ? t('Undone') : t('Review changes in the main thread.'));
             } catch { error(); }
             finally { card.inert = false; }
           });
@@ -128,7 +130,6 @@ export function planCard(parent: HTMLElement, tasks: TaskOperations, day: string
           button(actions, t('Use current version'), () => {
             skipped?.remove();
             box.empty();
-            note(box, t('Check the current task before applying.'));
             planCard(box, tasks, day, [now], ui, t, active, () => box.remove(), true);
           });
         }

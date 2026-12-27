@@ -1,5 +1,6 @@
 import type { Bot } from '../entry';
 import type { Briefing } from '../briefing';
+import { BLOCK_ID } from '../../task-edit';
 import { summarize, type BriefItem } from '../brief';
 import type { ViewHost } from '../host';
 import { button, note, type Action } from './controls';
@@ -8,6 +9,18 @@ import { planCard } from './plan';
 
 type Page = 'main' | 'results' | 'brief' | 'start';
 type Task = Extract<BriefItem, { kind: 'task' }>['task'];
+
+function shortTitle(task: Task) {
+  return BLOCK_ID.test(task.raw) ? task.title.replace(BLOCK_ID, '') || task.title : task.title;
+}
+
+function canStart(item: BriefItem): item is BriefItem & { group: 'ready' | 'important' } {
+  return item.group !== 'later';
+}
+
+function canPlan(item: BriefItem): item is Extract<BriefItem, { kind: 'task' }> {
+  return item.kind === 'task' && item.group !== 'later' && item.suggest;
+}
 
 function dates(task: Task, t: Translate) {
   return [task.planned ? t('Planned for {date}', { date: task.planned }) : t('Not planned'),
@@ -120,14 +133,18 @@ export class BriefPage {
       } else note(box, t('No results yet.'));
     } else if (available) {
       const { important, overdue, folded } = summarize(items);
-      const first = items[0]!;
       if (page === 'main') {
-        const ready = items.some(i => i.kind === 'task' && i.suggest);
+        const first = items.find(canStart);
+        const ready = items.some(canPlan);
         note(box, t('Ready at {time}', { time }));
         const text = important ? t('Morning. You have {count} important items today.', { count: important }) : t('Morning. Your brief is ready.');
         box.createDiv({ cls: 'tangrow-bot-bubble', text: ready ? text + (this.host.language() === 'en' ? ' ' : '') + t('I’ve picked out what to plan for today.') : text });
+        if (!first) {
+          button(box, t('See brief'), () => this.open('brief'));
+          return;
+        }
         const card = box.createDiv({ cls: 'tangrow-bot-card tangrow-bot-suggestion' });
-        const name = first.kind === 'task' ? first.task.title : first.kind === 'project' ? first.project.name : t('Today’s brief');
+        const name = first.kind === 'task' ? shortTitle(first.task) : first.project.name;
         const title = card.createDiv();
         this.host.setIcon(title.createSpan(), 'sparkles');
         title.createEl('strong', { text: t('Start with {name}', { name }) });
@@ -149,13 +166,13 @@ export class BriefPage {
       };
       if (page === 'start') {
         const selected = this.first;
-        const item = items.find(i => i.kind === 'task' && selected?.kind === 'task' ? i.task.key === selected.task.key && i.task.raw === selected.task.raw
-          : i.kind === 'project' && selected?.kind === 'project' ? i.project.path === selected.project.path : i.kind === 'counts' && selected?.kind === 'counts');
+        const item = items.filter(canStart).find(i => i.kind === 'task' && selected?.kind === 'task' ? i.task.key === selected.task.key && i.task.raw === selected.task.raw
+          : i.kind === 'project' && selected?.kind === 'project' && i.project.path === selected.project.path);
         if (item) {
           this.item(box, item);
           if (item.kind === 'task') {
             box.createEl('code', { text: item.task.raw });
-            if (item.task.planned !== brief.day) button(box, t('Plan for today'), () => plan([item.task]), true);
+            if (canPlan(item) && item.task.planned !== brief.day) button(box, t('Plan for today'), () => plan([item.task]), true);
           }
         } else note(box, t('The task is no longer available.'));
         button(box, t('See brief'), () => this.open('brief'));
@@ -165,7 +182,7 @@ export class BriefPage {
       title.createSpan({ cls: 'tangrow-bot-overdue', text: t('{count} overdue', { count: overdue }) });
       note(box, brief.day + ' · ' + t('Ready at {time}', { time }));
       const visible = this.expanded ? items : items.slice(0, 5);
-      const candidates = visible.flatMap(i => i.kind === 'task' && i.suggest ? [i.task] : []);
+      const candidates = visible.filter(canPlan).map(item => item.task);
       for (const group of ['important', 'ready', 'later'] as const) {
         const groupItems = visible.filter(i => i.group === group);
         const offer = group === 'ready' && candidates.length && bot.tasks;
@@ -215,7 +232,7 @@ export class BriefPage {
     const row = parent.createDiv({ cls: 'tangrow-bot-brief-row' });
     if (item.kind === 'task') {
       const task = item.task;
-      const link = button(row, task.title, () => this.host.revealSource(task.path, task.raw, task.line));
+      const link = button(row, shortTitle(task), () => this.host.revealSource(task.path, task.raw, task.line));
       link.title = t('Open original');
       const when = note(row, dates({ ...task, overdue: false }, t));
       if (task.overdue) when.createSpan({ cls: 'tangrow-bot-overdue', text: ' · ' + t('Overdue') });
