@@ -1,0 +1,39 @@
+import { looksLikeInstructions } from '../engine/injection';
+import { plainMemoryText } from '../memory-format';
+
+export function isSetting(text: string) {
+  return /(?:简报|周末|brief|weekend).{0,16}(?:\d{1,2}[:：点时]|早上|晚上|时间|准备|不做|开启|关闭|开关|skip|disable|enable|schedule|time|on weekends)|(?:周末|weekends?).{0,12}(?:简报|brief)|(?:每天|每日|daily).{0,10}(?:最多|上限|预算|limit|budget)|(?:自动记忆|自动写入|日志开关)/iu.test(text);
+}
+
+const delegated = /你来选|你决定|替我选|你看着办|帮我选|你选|you (?:choose|decide|pick)|pick for me|remind me|提醒我|再提醒|先不记|不要记|别记|do(?:n't| not) remember/iu;
+const sensitive = /健康|病|医疗|吃药|医院|诊断|财务|收[入支]|工资|薪[水资]|账户|银行|信用卡|家庭|家人|父母|孩子|爱人|证件|身份证|护照|密码|密钥|health|medical|doctor|medication|diagnos|financ|bank|salar|credit card|family|children|passport|password|secret key|\d[\d -]{6,}\d/iu;
+const clean = (text: string) => text.replace(/[。.!！]+$/u, '').trim();
+const lasting = /^(?:以后|今后|从现在起|每次|以后都|总是|一直|请记住|from now on|always|never|in future|going forward)/iu;
+
+export function preference(input: string) {
+  const text = clean(input);
+  if (!plainMemoryText(text) || text.length > 300 || delegated.test(text) || isSetting(text)
+    || looksLikeInstructions(text) || /[?？]/u.test(text)) return;
+  const explicit = lasting.test(text);
+  if (!explicit && (/^(?:我决定|I decided)/iu.test(text) || !/(?:简报|回答|回复|查找|写作|brief|repl(?:y|ies)|answer).{0,16}(?:别|不|只|用|先|排在|短|长|omit|avoid|use)|(?:不要|别|只|please|avoid|omit|use).{0,24}(?:简报|回答|回复|brief|answer|repl)/iu.test(text))) return;
+  const rule = text.replace(/^(?:以后|今后|从现在起)(?:都)?[，, ]*/u, '').replace(/^from now on,?\s+/iu, '')
+    .replace(/简报(?:里)?(?:别列|不要列)/u, '简报不列').trim();
+  if (rule && !/^(?:都)?(?:这样|那样)$/u.test(rule)) return { rule, explicit };
+}
+
+export function decision(input: string, hint?: string) {
+  if (!plainMemoryText(input) || delegated.test(input) || sensitive.test(input) || isSetting(input) || preference(input)
+    || looksLikeInstructions(input) || /[?？]|(?:可能|如果|猜|假设|笔记(?:里|上)|原文|任务写|网页|引用|推测|might|maybe|suppose|according to|the note says|quoted)/iu.test(input)) return;
+  const clause = clean(input).split(/[。！!]/u).map(s => s.trim()).filter(Boolean);
+  const candidate = hint && clause.includes(clean(hint)) ? clean(hint) : clause.length === 1 ? clause[0] : undefined;
+  if (!candidate || candidate.length > 180) return;
+  const explicit = /^(?:我(?:们)?(?:已经|已)?(?:决定|选定|确定|同意|约好|习惯)|就定|决定|定了|I (?:decided|chose|agreed|usually)|we (?:decided|agreed))/iu;
+  if (!explicit.test(candidate) && !/(?:例子|方案|案例|示例|版本|时间).{0,12}(?:就用|改用|用|换成|选|定在)|(?:我|我们).{1,20}(?:约好|约在|习惯)|(?:use|choose|switch to) .{1,56}(?:example|chapter)/iu.test(candidate)) return;
+  const text = candidate.replace(/^(?:我(?:们)?(?:已经|已)?(?:决定|选定|确定)|就定|决定|定了)[：:，, ]*/u, '')
+    .replace(/^(?:I|we) (?:decided|chose|agreed) (?:to )?/iu, '').replace(/(?:改用|换成|就用)/u, '用').trim();
+  return text.length >= 3 ? text : undefined;
+}
+
+export function topic(text: string) {
+  return clean(text).split(/(?:改用|就用|用|换成|排在|约在|定在|是|为| in | at | for | to )/iu)[0]!.trim().toLowerCase();
+}

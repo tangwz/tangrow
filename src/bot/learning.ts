@@ -1,0 +1,108 @@
+import { attribution, decisionFact, eventText, learnedText, memoryFile, memoryNames, memorySections, memorySize, observedActions } from '../memory-format';
+import type { MemoryRow } from '../engine/types';
+import type { Memory } from './memory';
+import { decision, topic } from './intent';
+import { accessibleProject } from './access';
+import type { BotHost } from './host';
+import { specialPaths } from './setup';
+
+type Proof = { path: string; line: string };
+type Entry = { heading: string; text: string; proof: Proof; count: number; zh: boolean };
+
+function plan(rows: { at: number; raw: string }[], entry: Entry, day: string) {
+  const { text, count, zh } = entry;
+  const existing = rows.flatMap(row => {
+    const source = attribution(row.raw);
+    return source ? [{ ...row, ...source }] : [];
+  });
+  if (existing.some(row => row.text === text && row.count === count && (!count || row.day === day))
+    || rows.some(row => row.raw === '- ' + text)) return;
+  const subject = topic(text);
+  const similar = existing.filter(row => !!row.count === !!count && subject.length >= 2 && subject === topic(row.text));
+  let after = learnedText(text, day, zh, count);
+  const merged: string[] = [];
+  const old = similar[0];
+  const edits: MemoryRow[] = [{ at: old?.at ?? (rows.at(-1)?.at ?? -1) + 1, before: old?.raw ?? null, after }];
+  const size = () => memorySize([after, ...rows.filter(row => !edits.some(edit => edit.before === row.raw)).map(row => row.raw)]);
+  if (size() > 1000) {
+    if (!old && !count) {
+      const shared = /排在|约在|定在|例子用|案例用|scheduled for|example/iu.exec(text)?.[0];
+      const related = existing.filter(row => !row.count && shared && row.text.includes(shared));
+      for (const row of related) {
+        if (size() <= 1000) break;
+        after = learnedText([...related.slice(0, merged.length + 1).map(r => r.text), text].join(zh ? '，' : ', '), day, zh);
+        if (!merged.length) edits[0] = { at: row.at, before: row.raw, after };
+        else {
+          edits[0]!.after = after;
+          edits.push({ at: row.at, before: row.raw, after: null });
+        }
+        merged.push(row.raw);
+      }
+    }
+    const oldest = existing.filter(row => !similar.includes(row) && !merged.includes(row.raw)).sort((a, b) => a.day.localeCompare(b.day));
+    for (const row of [...similar.slice(1), ...oldest]) {
+      if (size() <= 1000) break;
+      edits.push({ at: row.at, before: row.raw, after: null });
+      if (!edits[0]!.before && row.at < edits[0]!.at) edits[0]!.at--;
+    }
+  }
+  if (size() <= 1000) return { rows: edits, ...merged.length ? { merged } : {} };
+}
+
+export class Learning {
+  constructor(private host: BotHost, private memory: Memory) {}
+
+  private async apply(entry: Entry, authority: string) {
+    if (!this.memory.automatic || this.memory.settings?.id !== authority) return;
+    const { proof, heading } = entry;
+    const file = memoryFile(proof.path)!;
+    const day = file.day!;
+    const [note, log] = await Promise.all([this.memory.read(), this.host.read(proof.path)]);
+    if (!log || log.fields?.tangrow_bot_log_reviewed === true || note.zh !== entry.zh) return;
+    const changes = memorySections(log.body.split(/\r?\n/u))?.get(memoryNames(file.zh).changes)?.rows ?? [];
+    const added = changes.filter(row => /^(?:新记|顶掉|合并|Added|Replaced|Merged) · /u.test(eventText(row.raw) ?? ''));
+    if (added.length >= 5) return;
+    const update = plan(note.rows(heading), entry, day);
+    if (!update || !this.memory.automatic || this.memory.settings?.id !== authority) return;
+    const id = await this.host.memory!.submit({ authority, target: note.path, edit: { type: 'learn', heading, ...update, proof } });
+    await this.memory.journal.flush();
+    return id;
+  }
+
+  async answer(goal: string, hint?: string) {
+    const authority = this.memory.settings?.id;
+    if (!authority || !this.memory.journal.enabled) return;
+    const text = decision(goal, hint);
+    const index = this.host.index();
+    if (!text || !index.ready || index.tasks.some(task => task.text.includes(text))) return;
+    const zh = memoryFile(this.memory.paths().memory)!.zh;
+    const names = memoryNames(zh);
+    const matches = index.projects.filter(project => goal.includes(project.name));
+    const project = matches[0];
+    if (matches.length > 1 || project && !accessibleProject(index, project.path)) return;
+    const heading = project ? names.project + project.name : names.about;
+    const fact = await this.memory.journal.append(language => ({ facts: [decisionFact(heading, text, language)] }));
+    if (!fact?.facts[0] || project && accessibleProject(this.host.index(), project.path)?.name !== project.name) return;
+    return this.apply({ text, zh, heading, count: 0, proof: { path: fact.path, line: fact.facts[0] } }, authority);
+  }
+
+  async review(day: string, facts: string[], selected: unknown, current: () => boolean) {
+    const authority = this.memory.settings?.id;
+    if (!authority || !this.memory.automatic || !current()) return;
+    const { logPath: path, logDate } = specialPaths(this.host.index(), this.host.today());
+    if (!path || day !== logDate) return;
+    const file = memoryFile(path)!;
+    const note = await this.host.read(path);
+    if (!note || note.fields?.tangrow_bot_log_reviewed === true || !current()) return;
+    const zh = memoryFile(this.memory.paths().memory)!.zh;
+    for (const [i, [action]] of observedActions(file.zh).entries()) {
+      const matches = facts.filter(line => eventText(line) === action);
+      const line = matches.at(-1);
+      if (!line || matches.length < 2 || !current() || !Array.isArray(selected) || !selected.includes(facts.lastIndexOf(line) + 1)) continue;
+      await this.apply({ text: observedActions(zh)[i]![1], heading: memoryNames(zh).about, count: matches.length, zh, proof: { path, line } }, authority);
+    }
+    if (current() && this.memory.automatic && this.memory.settings?.id === authority) {
+      await this.memory.journal.append(() => ({ review: true }), day, path);
+    }
+  }
+}

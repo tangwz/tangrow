@@ -35,7 +35,7 @@ export class Questions {
 
   constructor(private host: BotHost, private grants: () => Authorization | null,
     private update: (connection: Connection, folders: string[], change?: string) => Authorization,
-    private persisted: PersistedAccess, private memory?: Memory) {
+    private persisted: PersistedAccess, readonly memory?: Memory) {
     this.threads = new Threads(host, persisted, () => this.notify());
   }
 
@@ -217,7 +217,10 @@ export class Questions {
     this.threads.save(plan.thread);
     this.notify();
     await this.threads.flush();
+    let hint: string | undefined;
+    const learn = plan.thread === 'main' && !plan.selected.length && this.memory?.automatic;
     const outcome = await runLoop({
+      onDecision: learn ? clause => { hint = clause; } : undefined,
       vault: this.host, confirmed: prepared.content, cache: this.cache, today: this.host.today(), goal: plan.goal, signal, locale: this.host.ui?.language() ?? 'zh-CN',
       scope: () => this.active === active && this.grants() === grants && this.connection(grants) ? scope : null,
       authorized: () => present() && this.current(grants) && this.host.index().ready,
@@ -248,6 +251,11 @@ export class Questions {
         const n = new Set(outcome.read.map(part => part.path)).size;
         await this.memory?.journal.fact('查找读了 ' + n + ' 篇笔记，用了 ' + outcome.requests + ' 步。',
           'Lookup read ' + n + ' notes in ' + outcome.requests + ' steps.');
+        if (learn && this.memory && this.grants() === grants && outcome.state === 'done' && !outcome.steps.some(step => step.suspicious)) {
+          try { await this.memory.learning.answer(plan.goal, hint); }
+          catch { this.memory.failed = true; }
+          this.notify();
+        }
       }
     }
     return turn;

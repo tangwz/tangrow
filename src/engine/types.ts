@@ -71,7 +71,7 @@ export type MemoryEdit =
   | { type: 'rules'; lines: string[] }
   | { type: 'manual'; heading: string; row: MemoryRow }
   | { type: 'rename'; from: string; to: string }
-  | { type: 'learn'; heading: string; rows: MemoryRow[]; proof: { path: string; line: string } }
+  | { type: 'learn'; heading: string; rows: MemoryRow[]; merged?: string[]; proof: { path: string; line: string } }
   | { type: 'log'; day: string; facts: string[]; changes: string[]; review?: true };
 
 export interface MemoryRequest {

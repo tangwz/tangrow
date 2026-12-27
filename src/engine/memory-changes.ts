@@ -45,7 +45,7 @@ export function validMemoryEdit(target: string, edit: MemoryEdit) {
       return !!log && !!log.day && log.folder === file.folder && oneLine(proof.line)
         && (edit.heading === about || projectHeading(edit.heading)) && Array.isArray(edit.rows)
         && edit.rows.length > 0 && edit.rows.some(row => row?.after)
-        && edit.rows.every(row => safeRow(row) && (row.before === null || !!attribution(row.before))
+        && edit.rows.every(row => safeRow(row) && (row.before === null || plainMemoryText(row.before) && !!attribution(row.before))
           && (row.after === null || attribution(row.after)?.day === log.day));
     }
     default: return false;
@@ -126,7 +126,10 @@ export async function memoryProof(host: EngineHost, change: MemoryChange) {
   const state = parsed(host, read.content);
   if (!state || state.fields?.tangrow_bot_log_reviewed === true
     || state.fields?.tangrow_bot_log !== undefined && state.fields.tangrow_bot_log !== file.day) return false;
-  const facts = state.sections.get(memoryNames(file.zh).facts)?.rows;
+  const names = memoryNames(file.zh);
+  const changes = state.sections.get(names.changes)?.rows ?? [];
+  if (changes.filter(row => /^(?:新记|顶掉|合并|Added|Replaced|Merged) · /u.test(eventText(row.raw) ?? '')).length >= 5) return false;
+  const facts = state.sections.get(names.facts)?.rows;
   if (!facts?.some(row => row.raw === edit.proof.line)) return false;
   const evidence = eventText(edit.proof.line);
   const additions = edit.rows.filter(row => row.after);
@@ -135,6 +138,16 @@ export async function memoryProof(host: EngineHost, change: MemoryChange) {
   if (!evidence || !item || additions.length !== 1) return false;
   const zh = memoryFile(change.target)!.zh;
   if (after !== learnedText(item.text, file.day, zh, item.count)) return false;
+  if (edit.merged !== undefined) {
+    if (item.count || !Array.isArray(edit.merged) || !edit.merged.length || new Set(edit.merged).size !== edit.merged.length) return false;
+    const parts = edit.merged.map(line => {
+      const source = attribution(line);
+      return source && !source.count && edit.rows.some(row => row.before === line) ? source.text : null;
+    });
+    const prefix = [...parts, ''].join(zh ? '，' : ', ');
+    return parts.every(Boolean) && item.text.startsWith(prefix) && item.text.length > prefix.length
+      && decisionFact(edit.heading, item.text.slice(prefix.length), file.zh) === evidence;
+  }
   if (!item.count) return decisionFact(edit.heading, item.text, file.zh) === evidence;
   const action = observedActions(file.zh).findIndex(([event]) => event === evidence);
   return action >= 0 && edit.heading === memoryNames(zh).about && item.count >= 2 && item.text === observedActions(zh)[action]![1]

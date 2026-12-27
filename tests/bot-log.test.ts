@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { LookupAccess } from '../src/bot/access';
 import { notebook } from './fixtures/bot-notebook';
 
 test('a legacy authorization gains no writes until confirmed and no idle day is created', async t => {
@@ -170,4 +171,53 @@ test('partial task completion, retry and partial undo record just each new succe
   assert.equal(text.match(/改了任务的计划日期/gu)?.length, 1);
   assert.equal(text.match(/改了任务的截止日期/gu)?.length, 1);
   assert.equal(text.match(/撤销了任务改动/gu)?.length, 1);
+});
+
+test('manual edits, deletions and undo do not flatten excluded links or labels into program logs', async t => {
+  for (const raw of ['- See [[Secret/ExcludedTitle671|PrivateAlias903]]', '- See [PrivateAlias903](../Secret/ExcludedTitle671.md)',
+    '- ![[Secret/ExcludedTitle671|PrivateAlias903]]', '- ![PrivateAlias903](../Secret/ExcludedTitle671.md)']) {
+    const f = notebook();
+    t.after(() => f.bot.stop());
+    f.exclusions.aiExcludedFolders.push('Secret');
+    f.vault.app.vault.seedFile('Secret/ExcludedTitle671.md', 'Secret');
+    const file = f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n' + raw + '\n');
+    assert.ok(await f.confirm());
+    for (const next of ['New', null]) {
+      const id = await f.memory.edit(file.path, 'Your rules', { raw, at: 0 }, next);
+      assert.ok(id);
+      assert.ok(await f.memory.undo(id));
+      assert.ok(file.content.includes(raw));
+      assert.ok(await f.journal.flush());
+      const access = new LookupAccess(f.host, () => ({ folders: ['Work'], channel: 'main', memory: true, log: true }), new AbortController().signal);
+      const log = await access.require(f.memory.paths().log);
+      assert.match(log.body, /撤销/u);
+      assert.doesNotMatch(log.original + log.body, /ExcludedTitle671|PrivateAlias903|Secret|\.md|\[|#tag/u);
+    }
+  }
+});
+
+test('events awaiting their first database transaction survive a read grant change only in their own vault and grant', async t => {
+  for (const mode of ['renew', 'remove', 'other']) {
+    const f = notebook();
+    t.after(() => f.bot.stop());
+    await f.confirm();
+    const db = f.host.databases;
+    f.host.databases = () => undefined;
+    assert.equal(await f.journal.fact('未保存', 'Not saved'), undefined);
+    assert.ok(f.journal.failed);
+    f.host.databases = db;
+    if (mode === 'other') {
+      f.flags.vault = 'other';
+      assert.equal(await f.journal.flush(), false);
+      assert.equal(f.files().length, 0);
+      f.flags.vault = 'main';
+    }
+    if (mode === 'remove') await f.bot.remove();
+    assert.ok(await f.confirm(true, false, true));
+    assert.ok(await f.journal.flush());
+    f.restart();
+    assert.ok(await f.journal.flush());
+    assert.equal(f.files().length, Number(mode !== 'remove'));
+    if (mode !== 'remove') assert.equal(f.files()[0]!.content.match(/未保存/gu)?.length, 1);
+  }
 });

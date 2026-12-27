@@ -28,10 +28,11 @@ const BLOCKS: JsonSchema = {
   }
 };
 
-function stepSchema(last: boolean): JsonSchema {
+function stepSchema(last: boolean, learning: boolean): JsonSchema {
   return {
-    type: 'object', additionalProperties: false, required: ['action', 'calls', 'complete', 'blocks', 'missing'],
+    type: 'object', additionalProperties: false, required: ['action', 'calls', 'complete', 'blocks', 'missing', ...learning ? ['decision'] : []],
     properties: {
+      ...learning ? { decision: { type: 'string', description: 'On finish only, one complete decision clause from this user request, verbatim. Empty for requests, delegated choices, sensitive facts, settings, notes, inference or no decision.' } } : {},
       action: { type: 'string', enum: last ? ['finish'] : ['look', 'finish'] },
       calls: {
         type: 'array', description: `For "look": 1 to ${MAX_CALLS} calls. For "finish": empty`,
@@ -83,6 +84,7 @@ export interface LoopRequest {
   confirmed?: readonly string[];
   authorized?(): boolean;
   onProgress?(step: StepRecord, history: DispatchHistory): void;
+  onDecision?(clause: string): void;
   onCalls?(step: number, calls: readonly ToolCall[]): void;
 }
 
@@ -191,7 +193,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       };
       let json: unknown;
       try {
-        const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last),
+        const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last, !!input.onDecision),
           maxTokens: MAX_OUTPUT, signal: input.signal, onUsage }, dispatch);
         if (!dispatched) throw new AccessChanged();
         onUsage(reply.usage);
@@ -201,7 +203,11 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         if (!dispatched || !(error instanceof ProviderError) || error.code !== 'invalid-output') throw error;
       }
       access.verifyNow();
-      if (answer(json, tools, outcome)) { record.calls = ['finish']; break; }
+      if (answer(json, tools, outcome)) {
+        record.calls = ['finish'];
+        if (object(json) && outcome.state === 'done') input.onDecision?.(str(json.decision));
+        break;
+      }
       const calls = callsFrom(json);
       record.calls = calls.length ? calls.map(c => c.tool) : ['invalid'];
       if (last) { if (calls.length) record.calls = ['refused']; break; }

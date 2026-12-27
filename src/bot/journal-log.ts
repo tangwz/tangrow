@@ -33,6 +33,7 @@ export function plainFact(text: string) {
 export class JournalLog {
   private writes = Promise.resolve();
   private waiting = new Map<string, Event>();
+  private waitingVault?: string;
   private timer?: ReturnType<typeof setTimeout>;
   private generation = 0;
   failed = false;
@@ -45,8 +46,10 @@ export class JournalLog {
     this.generation++;
     clearTimeout(this.timer);
     this.timer = undefined;
-    this.waiting.clear();
-    this.failed = false;
+    const authority = this.active()?.writing?.id;
+    if (!authority || this.host.vaultId() !== this.waitingVault) this.waiting.clear();
+    else for (const [key, item] of this.waiting) if (item.authority !== authority) this.waiting.delete(key);
+    this.failed = !!this.waiting.size;
   }
 
   start() {
@@ -124,6 +127,10 @@ export class JournalLog {
     const current = () => generation === this.generation && this.host.vaultId() === vault
       && this.enabled && this.active()?.writing?.id === authority;
     if (!current() || !authority || event && event.authority !== authority) return false;
+    if (this.waitingVault !== vault) {
+      this.waiting.clear();
+      this.waitingVault = vault;
+    }
     if (event) this.waiting.set(event.id, event);
     const dirty = [...this.waiting.values()].filter(e => e.authority === authority);
     if (dirty.length) {

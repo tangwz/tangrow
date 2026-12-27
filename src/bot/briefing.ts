@@ -195,7 +195,7 @@ export class Briefing {
     const access = this.access();
     const clock = this.host.clock;
     const ticket = this.generation;
-    if (!clock || !access || !this.settings) return false;
+    if (!clock || !access || !this.settings || access.writing?.first) return false;
     await this.restoring;
     if (this.releasing) await this.releasing;
     if (ticket !== this.generation || access !== this.access() || this.day !== day) return false;
@@ -253,7 +253,7 @@ export class Briefing {
         const send = async () => {
           if (charged || sent || !current() || !connection()) throw new Error('Access changed');
           const checked = await briefSources(this.host, access);
-          if (checked?.version !== sources.version || JSON.stringify(checked.data) !== fingerprint || !fresh()) {
+          if (checked?.version !== sources.version || checked.reviewDay !== sources.reviewDay || JSON.stringify(checked.data) !== fingerprint || !fresh()) {
             throw new Error('Sources changed');
           }
           if (!manual) {
@@ -282,7 +282,17 @@ export class Briefing {
       if (!current() || !connection()) return charged;
       if (items.length) {
         this.publish(brief);
-        if (sent) await this.memory?.journal.fact('准备了今日简报，共 ' + items.length + ' 件。', 'Prepared a daily brief with ' + items.length + ' items.');
+        if (sent && sources.data.focus && access.writing) {
+          await localRecord<string>(this.host, 'first-focus/' + access.writing.id, value =>
+            current() && value === sources.data.focus ? null : undefined).catch(() => {});
+        }
+        if (sent && sources.reviewDay && this.memory && !sources.suspicious && current() && currentSources(this.host, access, sources.version)) {
+          try {
+            await this.memory.learning.review(sources.reviewDay, sources.data.log?.facts ?? [],
+              (output as { observations?: unknown }).observations, current);
+          } catch { this.memory.failed = true; }
+        }
+        if (sent && current()) await this.memory?.journal.fact('准备了今日简报，共 ' + items.length + ' 件。', 'Prepared a daily brief with ' + items.length + ' items.');
       }
       else { this.result = undefined; this.state = 'empty'; }
       return true;
