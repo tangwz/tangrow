@@ -82,8 +82,11 @@ export function revisedDecision(previous: string, next: string, zh: boolean) {
   const clauses = (text: string) => {
     const parts: string[] = [];
     for (const part of text.split(separator)) {
-      if (!parts.length || subject(part)) parts.push(part);
-      else parts[parts.length - 1] += separator + part;
+      const last = parts.at(-1);
+      const date = last && !zh && /\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/iu.test(last)
+        && /^(?:January|February|March|April|May|June|July|August|September|October|November|December) (?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?$/iu.test(part);
+      if (date) parts[parts.length - 1] += separator + part;
+      else parts.push(part);
     }
     return parts;
   };

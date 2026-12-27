@@ -6,7 +6,7 @@ import { firstFocusKey, type Authorization } from './store';
 
 type Task = Review['tasks'][number];
 type Source = { key: string; title: string };
-type Focus = { version: 2; access: string; lines: { text: string; sources: Source[] }[] };
+type Focus = { version: 3; access: string; lines: { text: string; sources: Source[] }[] };
 
 const titleOf = (task: Task) => task.title.replace(/\s+\^[\w-]+$/u, '').trim();
 
@@ -24,24 +24,41 @@ export function calibration(host: BotHost, access: Authorization) {
 
 function bindPriorities(text: string, sources: Source[]) {
   const key = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-  const available = sources.map(source => ({ source, title: key(source.title) }));
+  const available = sources.map(source => ({
+    source, title: key(source.title), words: source.title.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+  }));
+  const located = new Set<Source>();
   const lines = text.trim().split(/\r?\n/u).map(text => {
     const normalized = key(text);
-    const exact = available.filter(item => item.title && item.title === normalized);
-    const matches = exact.length ? exact : available.filter(({ title }) => {
-      if (!normalized || !title) return false;
-      if (title.includes(normalized) || normalized.includes(title)) return true;
+    const full = available.filter(item => item.title && normalized.includes(item.title));
+    let remainder = normalized;
+    for (const item of full) {
+      located.add(item.source);
+      remainder = remainder.replaceAll(item.title, ' ');
+    }
+    const matches = available.filter(item => {
+      if (full.includes(item)) return true;
+      const { source, title, words } = item;
+      if (!title || !remainder.trim()) return false;
       const size = /[\p{Script=Han}]/u.test(title) ? 2 : 4;
-      for (let i = 0; i + size <= title.length; i++) if (normalized.includes(title.slice(i, i + size))) return true;
-      return false;
+      if (words.some(word => word.length >= 2 && remainder.includes(word))) {
+        located.add(source);
+        return true;
+      }
+      for (let i = 0; i + size <= title.length; i++) {
+        if (remainder.includes(title.slice(i, i + size))) {
+          located.add(source);
+          return true;
+        }
+      }
+      return title.includes(remainder.trim());
     });
     return { text, sources: matches.map(item => item.source) };
   });
-  const unmatched = sources.filter(source => !lines.some(line => line.sources.includes(source)));
-  if (unmatched.length) {
-    for (const line of lines.slice(0, sources.length)) {
-      if (line.text.trim() && !line.sources.length) line.sources = unmatched;
-    }
+  const unresolved = sources.filter(source => !located.has(source));
+  const separate = /^(?:另加|单独新增|独立(?:事项|重点|目标)|(?:independent|separate|unrelated)\b)/iu;
+  for (const line of lines) {
+    if (!line.sources.length && !separate.test(line.text.trim())) line.sources = unresolved;
   }
   return lines;
 }
@@ -50,14 +67,14 @@ export function saveFocus(host: BotHost, access: Authorization, sources: Source[
   const key = firstFocusKey(access);
   const lines = input && bindPriorities(input, sources);
   return localRecord<Focus>(host, key, () => !current() ? undefined : input?.trim() && lines
-    ? { version: 2, access: key, lines } : null);
+    ? { version: 3, access: key, lines } : null);
 }
 
 export async function loadFocus(host: BotHost, access: Authorization, tasks: Task[]) {
   if (!access.writing || access.writing.first) return;
   const key = firstFocusKey(access);
   const entry = await localRecord<Focus>(host, key);
-  if (entry?.version !== 2 || entry.access !== key || !Array.isArray(entry.lines)) return;
+  if (entry?.version !== 3 || entry.access !== key || !Array.isArray(entry.lines)) return;
   const available = new Map(tasks.map(task => [task.key, titleOf(task)]));
   const lines: string[] = [];
   for (const line of entry.lines) {

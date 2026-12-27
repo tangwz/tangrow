@@ -13,7 +13,7 @@ export class MemoryView {
   constructor(readonly bot: Bot, readonly host: ViewHost, readonly t: Translate,
     readonly open: Action, readonly settings: Action, readonly consent: Action, readonly main: Action) {}
 
-  private error(parent: HTMLElement) {
+  error(parent: HTMLElement) {
     note(parent, this.t('Could not update memory. Finish editing the original note and check the file and access.')).setAttribute('role', 'alert');
   }
 

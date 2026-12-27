@@ -50,9 +50,11 @@ export function decision(input: string, hint?: string) {
 }
 
 export function confirmedDetail(input: string) {
-  const own = /^(?:我(?:们)?(?:决定|有|要|将|想|在|需要|打算|计划|下周|明天|今年|的(?:健康|体检|手术|检查))|I (?:decided to|am|have|will|need|plan to|take|was diagnosed)\b|I['’](?:m|ll|ve)\b|my (?:health|appointment|surgery|checkup|blood pressure)\b)/iu;
-  if (!own.test(input.trim()) || /(?:听说|转述|听到|告诉我|看到|他说|她说|选择|帮我|\b(?:notes?|article|message|email|said|heard|told|read|choose|pick|select|someone|they|he|she)\b|for me|according to|asks? me)/iu.test(input)) return;
-  const text = clean(input).replace(/^(?:我(?:们)?决定|决定)[：:，, ]*/u, '').replace(/^I decided to /iu, '').trim();
+  const statement = clean(input);
+  const personal = /^我(?:决定|计划|打算|需要|准备|要|将|正在|已经|在)?(?:今天|明天|后天|今年|明年|下个月|(?:每|本|下)?(?:周|星期)[一二三四五六日天]?)?(?:上午|下午|晚上)?(?:要|将|需要|准备)?(?:去|在)?(?:体检|做体检|做手术|住院|医院(?:就诊|复诊)?|就诊|复诊|打疫苗|接种疫苗|吃药|接受治疗|做透析|做产检|还房贷|提前还房贷|还贷款)(?:了)?$/u;
+  const appointment = /^(?:I (?:have|had|need|will have|am having|decided to have) (?:a (?:doctor['’]s|doctor|medical) appointment|surgery|a medical checkup)|I (?:am|was) in (?:the )?hospital|my (?:surgery|doctor['’]s appointment|medical checkup) is)(?: (?:today|tomorrow|next week|(?:on |next )?(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)))?$/iu;
+  if (!personal.test(statement) && !appointment.test(statement)) return;
+  const text = statement.replace(/^(?:我(?:们)?决定|决定)[：:，, ]*/u, '').replace(/^I decided to /iu, '').trim();
   if (!sensitive.test(text) || delegated.test(text) || isSetting(text) || looksLikeInstructions(text)
     || !plainMemoryText(text) || text.length > 200 || /[?？]|笔记|原文|网页|according to|the note says/iu.test(text)) return;
   return text;

@@ -1153,3 +1153,127 @@ test('question progress keeps yesterday’s bound review editor, its draft and f
   for (let n = 0; n < 300 && submit.disabled; n++) await new Promise(resolve => setImmediate(resolve));
   assert.match(await memory(), /Draft through progress/u);
 });
+
+test('first priorities bind short names across insertions and splits and prefer complete titles over a shared word', async t => {
+  for (const [titles, text, expected] of [
+    [['Meet Ava', 'Email team'], 'Buy milk\nEmail team\nSee Ava', 'Buy milk\nEmail team'],
+    [['Meet Ava', 'Email team'], 'Email team\nMove this one\nCall instead', 'Email team'],
+    [['Meet Ava', 'Email team'], 'Email team\nMeet\nAva', 'Email team'],
+    [['Meet Ava', 'Email team'], 'Email team about Ava\nMeet Ava', undefined],
+    [['Meet Ava', 'Email team'], 'Email team\nBuy milk\nSee A\nva', 'Email team'],
+    [['Review slides', 'Review budget'], 'Review budget first\nReview slides', 'Review budget first'],
+    [['Review slides', 'Review budget'], 'Review budget and slides\nReview slides', undefined],
+    [['Review slides', 'Review budget'], 'Review slides and Review budget\nReview budget', 'Review budget'],
+    [['约小李', '核对清单'], '核对清单\n新买牛奶\n找小李', '核对清单\n新买牛奶']
+  ] as const) {
+    const { f, sent, replies } = await fixture(t, true);
+    for (const [n, title] of titles.entries()) {
+      const path = 'Work/' + n + '.md';
+      f.vault.app.vault.seedFile(path, '');
+      f.tasks.push({ path, line: 0, text: title + ' 📅 2026-12-27', done: false });
+    }
+    assert.deepEqual(f.memory.initial().tasks, titles);
+    await f.memory.first('', text);
+    f.restart();
+    const access = load(f.host);
+    assert.ok(access && access !== 'removing');
+    assert.equal((await briefSources(f.host, access))?.data.focus, text);
+    if (titles[0] === 'Review slides') f.tasks[0]!.done = true;
+    else f.host.currentFields = async path => ({ fields: { tangrow_ai: path !== 'Work/0.md' } });
+    const data = (await briefSources(f.host, access))!.data;
+    assert.equal(data.focus, expected, text);
+    f.host.clock!.desktop = false;
+    f.bot.briefs.start();
+    replies.push({ important: ['t1'], today: [], later: [] });
+    await f.bot.briefs.refresh();
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0]!.includes(JSON.stringify(data)));
+    assert.doesNotMatch(sent[0]!, /Ava|slides|小李|Call instead/u);
+  }
+});
+
+test('a prior version of saved first priorities cannot send unbound edited lines', async t => {
+  const { f, replies, sent } = await fixture(t, true);
+  await f.memory.first('', 'Initial');
+  const access = load(f.host);
+  assert.ok(access && access !== 'removing');
+  const key = firstFocusKey(access);
+  await localRecord(f.host, key, () => ({ version: 2, access: key, lines: [{ text: 'See Ava', sources: [] }] }));
+  f.vault.app.vault.seedFile('Work/Allowed.md', '');
+  f.tasks.push({ path: 'Work/Allowed.md', line: 0, text: 'Email team 📅 2026-12-27', done: false });
+  f.restart();
+  assert.equal((await briefSources(f.host, access))?.data.focus, undefined);
+  f.host.clock!.desktop = false;
+  f.bot.briefs.start();
+  replies.push({ important: ['t1'], today: [], later: [] });
+  await f.bot.briefs.refresh();
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0]!, /Ava/u);
+});
+
+test('a capacity merge keeps the independent example when its scheduled review changes', async t => {
+  const { f, memory, replies, ask, log } = await fixture(t);
+  await f.memory.first();
+  f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n- ' + 'z'.repeat(894) + '\n');
+  const decide = async (decision: string) => {
+    replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+    await ask(decision);
+  };
+  await decide('I decided the example review is scheduled for Monday.');
+  await decide('I decided to use a train as the example.');
+  const merged = await memory();
+  assert.match(merged, /scheduled for Monday, use a train as the example/u);
+  await decide('I decided the example review is scheduled for Friday.');
+  assert.equal(await memory(), merged.replace('Monday', 'Friday'));
+  assert.match(await log(), /Friday, use a train as the example.*Monday, use a train as the example/u);
+  assert.ok(await f.memory.undo(f.memory.receipts[0]!.record.id));
+  assert.equal(await memory(), merged);
+});
+
+test('bare confirmation requires the sensitive fact itself to be about the user, with explicit commands still available', async t => {
+  const { f, memory, log, sent } = await fixture(t);
+  await f.memory.first();
+  for (const message of ['我在群里读到小李要做手术。', '我在文档中得知小王住院了。', '我决定告诉小李去医院。',
+    '我下周去体检，小王住院了。', '我的体检报告提到同事的手术。', 'I have news of Alex’s surgery.',
+    'I am aware that Alex is in the hospital.', 'I have a doctor appointment on Friday and Alex needs surgery.']) {
+    assert.equal(await f.memory.command('记住', message), 'invalid', message);
+  }
+  assert.equal(await memory(), '');
+  assert.doesNotMatch(await log(), /手术|住院|Alex/u);
+  assert.equal(await f.memory.command('记住', '我明天去医院。'), 'saved');
+  assert.equal(await f.memory.command('Remember', 'I have a doctor appointment on Monday.'), 'saved');
+  assert.equal(await f.memory.command('/记住 我在群里读到小李要做手术。'), 'saved');
+  assert.match(await memory(), /我明天去医院.*on Monday.*小李要做手术/su);
+  assert.equal(sent.length, 0);
+});
+
+test('a failed local remember command keeps its composer draft, reports a memory error and retries without a model call', async t => {
+  const { f, sent, memory } = await fixture(t);
+  await f.memory.first('Original');
+  const editor = f.vault.open(f.memory.paths().memory);
+  editor.editor.setValue(editor.editor.getValue() + 'Unsaved\n');
+  const { page, root, body } = formBinding(f);
+  const q = f.bot.questions;
+  const view = new QuestionView(body, page.host, q, key => key, () => {}, () => {}, undefined, undefined, undefined, undefined, page);
+  t.after(() => view.destroy());
+  const thread = await q.load('main');
+  const input = root.all().find(el => el.attributes['aria-label'] === 'Message Bot…')!;
+  input.value = '/记住 先列三点';
+  input.dispatchEvent(new Event('input'));
+  const send = root.all().find(el => el.attributes['aria-label'] === 'Send question')!;
+  send.click();
+  for (let n = 0; n < 500 && send.disabled; n++) await new Promise(resolve => setImmediate(resolve));
+  assert.match(root.text, /Could not update memory/u);
+  assert.doesNotMatch(root.text, /A source or connection changed/u);
+  assert.equal(thread.draft, '/记住 先列三点');
+  assert.equal(input.value, thread.draft);
+  assert.doesNotMatch(await memory(), /先列三点/u);
+  assert.match(editor.editor.getValue(), /Unsaved/u);
+  await editor.save();
+  send.click();
+  for (let n = 0; n < 500 && input.value; n++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(input.value, '');
+  assert.equal(editor.file!.content.match(/先列三点/gu)?.length, 1);
+  assert.match(editor.file!.content, /Unsaved/u);
+  assert.equal(sent.length, 0);
+});

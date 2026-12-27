@@ -10,6 +10,8 @@ import { distinctFolders } from '../setup';
 import { button, check, note } from './controls';
 import type { Translate } from './labels';
 
+const memoryCommand = /^(?:\/(?:记住|remember)(?:\s|$)|记住$|remember$)/iu;
+
 export interface Conversation {
   id: string;
   anchor?: string;
@@ -339,7 +341,7 @@ export class QuestionView {
 
   private sync() {
     const running = this.q.busy === this.key;
-    const local = !!this.memory?.bot.memory.settings && /^(?:\/(?:记住|remember)(?:\s|$)|记住$|remember$)/iu.test(this.input.value.trim());
+    const local = !!this.memory?.bot.memory.settings && memoryCommand.test(this.input.value.trim());
     this.add.disabled = this.input.disabled || !!this.composition || !this.q.ready();
     this.send.disabled = !running && (this.waiting || !!this.composition || !this.q.ready() && !local || !!this.q.busy || !this.input.value.trim() || /(?:^|\s)@/u.test(this.input.value));
     this.input.rows = Math.min(4, Math.max(1, this.input.value.split('\n').length));
@@ -475,8 +477,15 @@ export class QuestionView {
       else this.folders(this.preview, plan);
       this.scroll();
       this.preview.focus({ preventScroll: true });
-    } catch { if (!this.disposed) this.error(); }
-    finally { this.waiting = false; this.sync(); }
+    } catch {
+      if (this.disposed) return;
+      if (this.memory && !selected.length && memoryCommand.test(draft.trim())) {
+        this.memory.error(this.feed);
+        this.scroll();
+        const doc = this.input.ownerDocument;
+        if (current() && doc && (doc.activeElement === doc.body || doc.activeElement === this.send)) this.input.focus();
+      } else this.error();
+    } finally { this.waiting = false; this.sync(); }
   }
 
   private async run(plan: Plan, decision?: { folders: string[]; remember: boolean; onlySpecial?: true }) {
