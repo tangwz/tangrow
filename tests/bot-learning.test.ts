@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { ItemView } from 'obsidian';
+import { BotPanel } from '../src/bot/view/panel';
+import { registerLabels } from '../src/bot/view/labels';
 import type { ViewHost } from '../src/bot/host';
 import { BriefPage } from '../src/bot/view/brief';
 import { MemoryView } from '../src/bot/view/memory';
@@ -881,6 +884,15 @@ test('English lookup and brief facts distinguish zero, singular and plural indep
 });
 
 class BoundElement extends ViewElement {
+  ownerDocument = { activeElement: null };
+  selectionStart = 0;
+  selectionEnd = 0;
+  selectionDirection = 'none';
+  setSelectionRange(start: number, end: number, direction: string) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+    this.selectionDirection = direction;
+  }
   focusCount = 0;
   focus() { this.focusCount++; }
   scrollIntoView() {}
@@ -1594,5 +1606,136 @@ test('preference acceptance and receipt undo refresh the main feed without repla
     check();
     assert.doesNotMatch(await memory(), /简报不列健康领域/u);
     assert.match(await memory(), /写作排在上午/u);
+  }
+});
+
+async function languagePanel(t: Parameters<typeof fixture>[0], review = false) {
+  registerLabels();
+  const { f, sent, memory } = await fixture(t, true);
+  await f.memory.first('Original rule');
+  await f.memory.learning.answer('我决定写作排在上午。');
+  await f.journal.flush();
+  f.flags.now += 86400000;
+  let language: 'en' | 'zh-CN' = 'en';
+  let update = () => {};
+  const host = {
+    language: () => language, setIcon() {}, observeStatusBar() {},
+    chat: () => ({ destroy() {}, mount() {}, refresh() {} }),
+    subscribe(fn: () => void) { update = fn; return () => {}; }
+  } as unknown as ViewHost;
+  const root = Object.assign(new BoundElement(), {
+    contains: () => false, removeClass() {},
+    querySelector(this: ViewElement, selector: string) { return this.querySelectorAll(selector)[0]; }
+  });
+  const panel = new BotPanel({ contentEl: root } as unknown as ItemView, host, f.bot, new EventTarget());
+  t.after(() => panel.destroy());
+  const change = (value: typeof language) => { language = value; update(); };
+  const find = (label: string) => root.all().find(el => el.tag === 'button' && el.text === label);
+  async function waitFor(condition: () => unknown) {
+    for (let n = 0; n < 500 && !condition(); n++) await new Promise(resolve => setImmediate(resolve));
+    assert.ok(condition(), root.text);
+  }
+  const click = async (name: string) => { await waitFor(() => find(name)); find(name)!.click(); };
+  const field = (name: string) => root.all().find(el => el.attributes['aria-label'] === name) as BoundElement | undefined;
+  const edit = async (label: string, draft: string) => {
+    const row = find(label)!.parent!;
+    if (!review) find(label)!.click();
+    row.all().find(el => el.text === 'Edit memory')!.click();
+    const input = row.all().find(el => el.tag === 'textarea') as BoundElement;
+    input.value = draft;
+    input.setSelectionRange(2, 6, 'backward');
+    input.dispatchEvent(new Event('input'));
+    return input;
+  };
+  panel.mount();
+  await f.bot.questions.load('main');
+  if (review) { panel.openBrief(); await click('Take a look'); }
+  else { panel.openSettings(); await click('Open memory'); }
+  await waitFor(() => find('写作排在上午'));
+  const draft = '每周二上午写作，周三下午核对数据。';
+  const editor = await edit('写作排在上午', draft);
+  const verify = () => {
+    assert.ok(editor.isConnected);
+    assert.equal(editor.value, draft);
+    assert.deepEqual([editor.selectionStart, editor.selectionEnd, editor.selectionDirection], [2, 6, 'backward']);
+    assert.equal(sent.length, 0);
+  };
+  return { f, root, memory, editor, change, edit, click, field, verify, waitFor, draft };
+}
+
+test('language changes wait for the last memory editor across switches, partial cancel and save', async t => {
+  const { root, editor, memory, change, edit, click, verify, waitFor, draft } = await languagePanel(t);
+  const rule = await edit('Original rule', 'Another draft');
+  for (const language of ['zh-CN', 'zh-CN', 'en', 'zh-CN'] as const) {
+    change(language);
+    verify();
+    assert.ok(rule.isConnected && rule.value === 'Another draft');
+    assert.deepEqual([rule.selectionStart, rule.selectionEnd], [2, 6]);
+  }
+  rule.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+  assert.ok(!rule.isConnected);
+  verify();
+  assert.ok(!(await memory()).includes(draft));
+  await click('Save edit');
+  await waitFor(() => root.text.includes('关于你') && root.text.includes(draft));
+  assert.ok(!editor.isConnected);
+  assert.equal((await memory()).split(draft).length, 2);
+  assert.match(await memory(), /Original rule/u);
+  assert.doesNotMatch(await memory(), /Another draft/u);
+});
+
+test('language changes during failed memory saves keep the review, the next question and both selections', async t => {
+  for (const review of [false, true]) {
+    const { f, root, editor, change, click, field, memory, verify, waitFor, draft } = await languagePanel(t, review);
+    const input = field('Message Bot…');
+    assert.equal(!!input, review);
+    if (input) {
+      input.value = 'My next question';
+      input.dispatchEvent(new Event('input'));
+      input.setSelectionRange(3, 7, 'forward');
+    }
+    const pending = Promise.withResolvers<void>();
+    const save = f.memory.edit.bind(f.memory);
+    f.memory.edit = async (...args) => { await pending.promise; return save(...args); };
+    const focuses = editor.focusCount;
+    await click('Save edit');
+    assert.ok(editor.disabled);
+    change('zh-CN');
+    verify();
+    pending.reject(Error('Write failed'));
+    await waitFor(() => !editor.disabled);
+    verify();
+    assert.ok(editor.focusCount > focuses);
+    assert.match(root.text, /Could not update memory/u);
+    assert.ok(!(await memory()).includes(draft));
+    if (input) {
+      assert.ok(input.isConnected && input.value === 'My next question');
+      assert.deepEqual([input.selectionStart, input.selectionEnd], [3, 7]);
+    }
+    await click('Cancel');
+    await waitFor(() => !editor.isConnected && (review ? field('给 Bot 留言…')?.disabled === false : root.text.includes('关于你')));
+    if (review) {
+      const next = field('给 Bot 留言…')!;
+      assert.equal(next.value, 'My next question');
+      assert.deepEqual([next.selectionStart, next.selectionEnd], [3, 7]);
+    }
+    assert.ok(!(await memory()).includes(draft));
+  }
+});
+
+test('deferred memory language updates never retain editors through a vault change, removal or revoked scope', async t => {
+  for (const mode of ['vault', 'remove', 'memory', 'log']) {
+    const { f, editor, change, root, draft, memory, verify } = await languagePanel(t, mode !== 'vault');
+    change('zh-CN');
+    verify();
+    if (mode === 'vault') f.flags.vault = 'next';
+    else if (mode === 'remove') await f.bot.remove();
+    else assert.ok(await f.confirm(true, mode !== 'memory', mode !== 'log', true));
+    change('zh-CN');
+    assert.ok(!editor.isConnected);
+    f.flags.vault = 'main';
+    change('en');
+    assert.ok(!root.all().some(el => el.value === draft));
+    assert.ok(!(await memory()).includes(draft));
   }
 });

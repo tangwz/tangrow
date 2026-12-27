@@ -47,7 +47,8 @@ export class QuestionView {
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
     private manage: () => void, private ordinary: () => void, private conversation?: Conversation, tasks?: TaskOperations,
-    private brief?: BriefPage, private refreshBrief?: () => void, private memory?: MemoryView) {
+    private brief?: BriefPage, private refreshBrief?: () => void, private memory?: MemoryView,
+    selection?: QuestionView['composerSelection']) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -85,7 +86,17 @@ export class QuestionView {
         thread.selected = conversation.selected.slice();
       }
       this.refresh();
+      if (selection && this.input.value === thread.draft) {
+        this.input.setSelectionRange(selection.start, selection.end, selection.direction);
+        if (selection.focused) this.input.focus({ preventScroll: true });
+      }
     }).catch(() => { if (!this.disposed) this.error(); });
+  }
+
+  get composerSelection() {
+    if (!this.input.value || this.input.value !== this.thread?.draft) return;
+    const { selectionStart: start, selectionEnd: end, selectionDirection: direction } = this.input;
+    return { start, end, direction, focused: this.input.ownerDocument?.activeElement === this.input };
   }
 
   reviewMemory(day: string, title: string) {

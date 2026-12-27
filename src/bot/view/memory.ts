@@ -11,7 +11,8 @@ type State = Awaited<ReturnType<Bot['memory']['read']>>;
 
 export class MemoryView {
   constructor(readonly bot: Bot, readonly host: ViewHost, readonly t: Translate,
-    readonly open: Action, readonly settings: Action, readonly consent: Action, readonly main: Action) {}
+    readonly open: Action, readonly settings: Action, readonly consent: Action, readonly main: Action,
+    private readonly editorsChanged?: (active: boolean) => void) {}
 
   error(parent: HTMLElement) {
     note(parent, this.t('Could not update memory. Finish editing the original note and check the file and access.')).setAttribute('role', 'alert');
@@ -19,7 +20,7 @@ export class MemoryView {
 
   private saving?: { draft: object; card: HTMLElement };
 
-  private action(parent: HTMLElement, label: string, run: Action, primary = false, form?: HTMLElement) {
+  private action(parent: HTMLElement, label: string, run: Action, primary = false, form?: HTMLElement, editor?: HTMLTextAreaElement) {
     const vault = this.bot.vaultId;
     const el = button(parent, label, async () => {
       if (el.disabled || !el.isConnected || vault !== this.bot.vaultId || !this.bot.established) return;
@@ -35,7 +36,7 @@ export class MemoryView {
       } finally {
         form?.setAttribute('aria-busy', 'false');
         for (const control of controls) control.disabled = false;
-        if (failed && el.isConnected && form) (controls.find(control => control.tagName === 'TEXTAREA') ?? el).focus();
+        if (failed && el.isConnected && form) (editor ?? controls.find(control => control.tagName === 'TEXTAREA') ?? el).focus();
       }
     }, primary);
     return el;
@@ -68,7 +69,9 @@ export class MemoryView {
       let history: HTMLElement | undefined;
       const reviewActions: HTMLButtonElement[] = [];
       const refresh = () => {
-        for (const control of reviewActions) control.disabled = !!parent.querySelectorAll('textarea').length;
+        const editing = !!parent.querySelectorAll('textarea').length;
+        if (parent.isConnected) this.editorsChanged?.(editing);
+        for (const control of reviewActions) control.disabled = editing;
         if (!history || !history.isConnected) return;
         history.empty();
         this.history(history, state, parent);
@@ -187,7 +190,7 @@ export class MemoryView {
               row = { ...row, raw: '- ' + value };
             }
             draw();
-          }, true, page);
+          }, true, page, input);
           input.addEventListener('keydown', e => {
             if (e.key === 'Escape' && !e.isComposing) {
               e.stopPropagation();

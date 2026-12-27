@@ -42,15 +42,18 @@ export class BotPanel {
   private brief?: BriefPage;
   private preferences?: () => void;
   private readonly memory: MemoryView;
+  private locale: ReturnType<ViewHost['language']>;
+  private editing?: string;
   private unread?: HTMLElement;
   private conversation?: Conversation;
 
   constructor(view: ItemView, private readonly host: ViewHost, private readonly bot: Bot,
     private readonly removal: EventTarget) {
     this.root = view.contentEl;
-    this.t = translator(host.language);
+    this.locale = host.language();
+    this.t = translator(() => this.locale);
     this.memory = new MemoryView(bot, host, this.t, () => this.show('memory'), () => this.show('settings'),
-      () => this.show('consent'), () => this.show('main'));
+      () => this.show('consent'), () => this.show('main'), active => this.editorsChanged(active));
     this.page = bot.established ? 'main' : 'ordinary';
     this.chat = host.chat(view, {
       sessions: box => this.entryButton(box),
@@ -72,12 +75,10 @@ export class BotPanel {
     this.root.addEventListener('keydown', this.onKey);
     this.removal.addEventListener('change', this.refreshIntro);
     this.show(this.page);
-    let locale = this.host.language();
     this.unsubscribe = this.host.subscribe(() => {
       if (this.vault !== this.bot.vaultId || (this.established && !this.bot.established && this.page !== 'consent')) {
         this.show('ordinary');
-      } else if (locale !== this.host.language()) {
-        locale = this.host.language();
+      } else if (this.editing ? this.editing !== this.editAccess() : this.locale !== this.host.language()) {
         this.show(this.page);
       } else if (this.page === 'ordinary') {
         this.chat.refresh();
@@ -231,12 +232,29 @@ export class BotPanel {
     this.badges();
   }
 
-  private show(page: Page, first?: BriefItem) {
+  private editAccess() {
+    const { bot } = this;
+    const grants = bot.grants;
+    return JSON.stringify([bot.vaultId, bot.memory.settings?.id, grants?.connection, grants?.memory, grants?.log]);
+  }
+
+  private editorsChanged(active: boolean) {
+    if (active) this.editing ??= this.editAccess();
+    else if (this.editing) {
+      const current = this.editing === this.editAccess();
+      this.editing = undefined;
+      if (this.locale !== this.host.language()) this.show(this.page, undefined, current ? this.question?.composerSelection : undefined);
+    }
+  }
+
+  private show(page: Page, first?: BriefItem, selection?: QuestionView['composerSelection']) {
     if (!this.mounted) return;
     if (this.vault !== undefined && this.vault !== this.bot.vaultId) {
       this.conversation = undefined;
       page = 'ordinary';
     }
+    this.editing = undefined;
+    this.locale = this.host.language();
     this.vault = this.bot.vaultId;
     this.established = this.bot.established;
     if (!this.established && !['ordinary', 'preview', 'consent'].includes(page)) page = 'ordinary';
@@ -305,7 +323,7 @@ export class BotPanel {
             this.show('brief');
             if (!this.bot.memory?.settings?.first) void this.bot.briefs.refresh();
           } : undefined,
-          page === 'main' && this.bot.memory?.available ? this.memory : undefined);
+          page === 'main' && this.bot.memory?.available ? this.memory : undefined, selection);
         break;
       case 'assigned':
         body.createEl('h3', { text: t('Tasks') });
