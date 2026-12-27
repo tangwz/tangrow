@@ -103,7 +103,7 @@ export function logFactLines(body: string, includeMemory = false, parsed = markd
   return lines;
 }
 
-function specialPaths(index: BotIndex, today: string) {
+export function specialPaths(index: BotIndex, today: string) {
   const { supportFolder, ...rules } = index.exclusions;
   const prefix = supportFolder + '/';
   const candidates = index.notes.filter(note => supportFolder && note.path.startsWith(prefix)

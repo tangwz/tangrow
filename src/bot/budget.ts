@@ -8,9 +8,10 @@ export interface DailyUsage {
   reported: number;
   brief?: true;
   briefReported?: true;
+  reservation?: string;
 }
 
-export function localRecord<T>(host: BotHost, key: string, update?: (current?: T) => T | null | undefined) {
+export function localRecord<T>(host: BotHost, key: string, update?: (current?: T) => T | null | undefined, existingVault?: string) {
   let result: T | undefined;
   return withStore(host, update ? 'readwrite' : 'readonly', store => {
     const read = store.get(key);
@@ -25,7 +26,7 @@ export function localRecord<T>(host: BotHost, key: string, update?: (current?: T
       else store.put(next, key);
       result = next ?? undefined;
     };
-  }).then(() => result);
+  }, existingVault).then(() => result);
 }
 
 function checked(value?: DailyUsage) {
@@ -44,15 +45,27 @@ export class Budget {
     return checked(await localRecord<DailyUsage>(this.host, 'usage/' + day));
   }
 
-  async reserve(day: string, limit: number, current: () => boolean) {
+  async reserve(day: string, limit: number, current: () => boolean, reservation?: string) {
     let granted = false;
     await localRecord<DailyUsage>(this.host, 'usage/' + day, value => {
       const usage: DailyUsage = checked(value);
       if (usage.brief || usage.count >= limit || ![20, 40, 60].includes(limit) || !current()) return;
       granted = true;
-      return { ...usage, count: usage.count + 1, brief: true };
+      return { ...usage, count: usage.count + 1, brief: true, ...(reservation ? { reservation } : {}) };
     });
     return granted;
+  }
+
+  async settle(day: string, reservation: string, sent: boolean, vault: string) {
+    await localRecord<DailyUsage>(this.host, 'usage/' + day, value => {
+      if (!value?.brief || value.reservation !== reservation) return;
+      delete value.reservation;
+      if (!sent && !value.briefReported) {
+        delete value.brief;
+        value.count--;
+      }
+      return value;
+    }, vault);
   }
 
   async report(day: string, usage: ProviderUsage, current: () => boolean) {

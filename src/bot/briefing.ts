@@ -1,6 +1,6 @@
 import { dayKey } from '../model';
 import { Budget, localRecord, type DailyUsage } from './budget';
-import { briefRequest, briefSources, hasWork, rank, visibleItems, type Brief } from './brief';
+import { briefRequest, briefSources, currentSources, hasWork, rank, visibleItems, type Brief } from './brief';
 import type { BotHost } from './host';
 import { DailyScheduler, due, validSchedule, type Preference } from './scheduler';
 import { connections } from './setup';
@@ -19,6 +19,8 @@ export class Briefing {
   private result?: Brief;
   private hidden = false;
   private generation = 0;
+  private revision = 0;
+  private retryAfter = 0;
   private vault?: string;
   private state: Status = 'idle';
   usage?: DailyUsage;
@@ -49,6 +51,8 @@ export class Briefing {
 
   private changed() { this.host.changed?.(); }
 
+  invalidate() { this.revision++; }
+
   private valid() {
     const access = this.access();
     return !!access && this.vault === this.host.vaultId() && JSON.stringify(load(this.host)) === JSON.stringify(access);
@@ -65,6 +69,7 @@ export class Briefing {
     this.cancel();
     this.restoring = undefined;
     this.day = undefined;
+    this.retryAfter = 0;
     this.vault = undefined;
     this.result = undefined;
     this.usage = undefined;
@@ -109,6 +114,7 @@ export class Briefing {
     const today = this.host.today();
     if (this.day !== today) {
       this.day = today;
+      this.retryAfter = 0;
       this.cancel();
       this.result = undefined;
       this.usage = undefined;
@@ -120,7 +126,7 @@ export class Briefing {
         if (ticket !== this.generation) return;
         this.usage = usage;
         if (stored && Array.isArray(stored.items)) this.publish(stored);
-        else if (usage.brief) this.state = 'failed';
+        else if (usage.brief && !usage.reservation) this.state = 'failed';
       }).catch(() => { if (ticket === this.generation) this.state = 'failed'; })
         .finally(() => { if (ticket === this.generation) { this.restoring = undefined; this.changed(); } });
       this.changed();
@@ -162,7 +168,8 @@ export class Briefing {
     if (!clock || !access || !this.settings) return false;
     await this.restoring;
     if (ticket !== this.generation || access !== this.access() || this.day !== day) return false;
-    if (!manual && (this.result || this.usage?.brief)) return true;
+    if (!manual && (this.result || this.usage?.brief && !this.usage.reservation)) return true;
+    if (!manual && this.retryAfter > clock.now()) return false;
     if (this.job) {
       if (!manual || this.job.manual) return false;
       this.cancel();
@@ -175,10 +182,20 @@ export class Briefing {
     const connection = () => connections(this.host).find(item => item.id === access.connection
       && item.model === access.model && item.recipient === access.recipient);
     let charged = false;
+    let sent = false;
+    const reservation = crypto.randomUUID();
+    const vault = this.host.vaultId();
+    const revision = this.revision;
     const active = () => ticket === this.generation && this.valid();
     const before = this.state;
     try {
       if (!current()) return false;
+      if (!manual && this.usage?.reservation) {
+        const updated = await this.budget.read(day);
+        if (!current()) return false;
+        this.usage = updated;
+        if (updated.brief) return !updated.reservation;
+      }
       const target = connection();
       if (!target || !this.host.request) {
         if (this.state !== 'unavailable') { this.state = 'unavailable'; this.changed(); }
@@ -196,19 +213,31 @@ export class Briefing {
         }
         const request = briefRequest(sources, signal, manual);
         request.onUsage = usage => {
-          if (charged && active()) void this.budget.report(day, usage, active).catch(() => {});
+          if (charged && sent && active()) void this.budget.report(day, usage, active).catch(() => {});
         };
         const fingerprint = JSON.stringify(sources.data);
+        const fresh = () => current() && !!connection() && revision === this.revision
+          && currentSources(this.host, access, sources.version);
         const send = async () => {
-          if (charged || !current() || !connection()) throw new Error('Access changed');
+          if (charged || sent || !current() || !connection()) throw new Error('Access changed');
+          const checked = await briefSources(this.host, access);
+          if (checked?.version !== sources.version || JSON.stringify(checked.data) !== fingerprint || !fresh()) {
+            throw new Error('Sources changed');
+          }
           if (!manual) {
-            charged = await this.budget.reserve(day, this.settings!.limit, current);
+            charged = await this.budget.reserve(day, this.settings!.limit, () => current() && revision === this.revision, reservation);
             if (!charged) throw new Error('Unavailable');
           }
-          const checked = await briefSources(this.host, access);
-          if (!current() || !connection() || JSON.stringify(checked?.data) !== fingerprint) throw new Error('Sources changed');
         };
-        const reply = await this.host.request(target, request, send, { background: !manual, current: () => current() && !!connection() });
+        const reply = await this.host.request(target, request, send, {
+          background: !manual, current: fresh,
+          dispatched: () => {
+            if (sent || !manual && !charged) throw new Error('Invalid dispatch');
+            sent = true;
+            if (charged) void this.budget.settle(day, reservation, true, vault).catch(() => {});
+          }
+        });
+        if (!sent) throw new Error('Dispatch interrupted');
         if (charged && active()) await this.budget.report(day, reply.usage, active);
         if (!current() || !connection()) return charged;
         output = reply.json;
@@ -222,9 +251,13 @@ export class Briefing {
       else { this.result = undefined; this.state = 'empty'; }
       return true;
     } catch {
-      if (this.job === job) this.state = 'failed';
-      return true;
+      if (this.job === job) {
+        if (!manual && !sent) this.retryAfter = clock.now() + 60000;
+        this.state = 'failed';
+      }
+      return sent;
     } finally {
+      if (charged && !sent) await this.budget.settle(day, reservation, false, vault).catch(() => {});
       if (charged && active()) {
         const usage = await this.budget.read(day).catch(() => undefined);
         if (active()) this.usage = usage;

@@ -5,7 +5,7 @@ import { previousDayKey } from '../model';
 import type { BotHost, BotIndex } from './host';
 import { VaultLinks } from './links';
 import { markdownBlocks } from './markdown';
-import { briefIndex, ordinaryNotes, review, type Review } from './setup';
+import { briefIndex, review, specialPaths, type Review } from './setup';
 import type { Grants } from './store';
 
 type Counts = Awaited<ReturnType<NonNullable<BotHost['counts']>>>;
@@ -50,11 +50,30 @@ async function journal(host: BotHost, index: BotIndex, notes: Map<string, number
   return filtered.body.split('\n');
 }
 
-export async function briefSources(host: BotHost, grants: Grants) {
-  const index = host.index();
+function snapshot(host: BotHost, grants: Grants, index: BotIndex) {
   if (!index.ready) return;
   const today = host.today();
-  const notes = ordinaryNotes(index);
+  const { tasks, projects, notes, loading } = briefIndex(index, today);
+  if (loading) return;
+  const { memoryPath, logPath } = specialPaths(index, today);
+  const journalPath = grants.folders.length ? host.journal?.(previousDayKey(today)) : undefined;
+  const paths = new Set([...tasks.map(task => task.path), ...projects.map(project => project.notePath),
+    grants.memory && memoryPath, grants.log && logPath, journalPath]);
+  const versions = [...paths].flatMap(path => path ? [[path, host.note(path)?.revision]] : []);
+  const links = index.notes.map(note => [note.path, note.modified, notes.has(note.path)]);
+  const version = JSON.stringify([today, tasks, projects, links, versions, index.exclusions, index.laterTag]);
+  return { today, notes, version };
+}
+
+export function currentSources(host: BotHost, grants: Grants, version: string) {
+  return snapshot(host, grants, host.index())?.version === version;
+}
+
+export async function briefSources(host: BotHost, grants: Grants) {
+  const index = host.index();
+  const ready = snapshot(host, grants, index);
+  if (!ready) return;
+  const { today, notes, version } = ready;
   const [sources, yesterday, counts] = await Promise.all([
     review(host, grants, index), journal(host, index, notes, grants, today), host.counts?.(notes)
   ]);
@@ -68,7 +87,7 @@ export async function briefSources(host: BotHost, grants: Grants) {
     ...(sources.log.length ? { log: { date: sources.logDate, facts: sources.log } } : {}),
     ...(yesterday.length ? { yesterday } : {})
   };
-  return { today, tasks, projects, counts, data };
+  return { today, tasks, projects, counts, data, version };
 }
 
 type Sources = NonNullable<Awaited<ReturnType<typeof briefSources>>>;

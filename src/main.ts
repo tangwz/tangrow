@@ -583,6 +583,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
               await dispatch();
               input.signal.throwIfAborted();
               if (!this.alive || !this.access.canUse() || !this.settings.aiEnabled || options && !options.current()) throw new Error('Access changed');
+              options?.dispatched();
               return provider.generate({ ...input, onUsage: usage => { input.onUsage?.(usage); request.onUsage?.(usage); } });
             }
           }, request.signal, { provider: id, tier: 'strong' }, 'bot', options?.background);
@@ -648,7 +649,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       refresh();
     }));
     this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
-      ownerBot: this.bot?.questions.invalidate(info.file?.path);
+      ownerBot: {
+        this.bot?.questions.invalidate(info.file?.path);
+        this.bot?.briefs.invalidate();
+      }
       this.lastEditorChange = Date.now(); this.recordEditingActivity(info);
     }));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu: Menu, editor, info) => {
@@ -2562,7 +2566,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return { path: file.path, name: file.basename, folder: file.parent?.path ?? '', modified: file.stat.mtime, kind: String(frontmatter?.tangrow_kind ?? ''), status: String(frontmatter?.tangrow_status ?? '') };
   }
   private invalidateNoteData(path?: string): void {
-    ownerBot: this.bot?.questions.invalidate(path);
+    ownerBot: {
+      this.bot?.questions.invalidate(path);
+      this.bot?.briefs.invalidate();
+    }
     this.wiki.invalidate(path);
     this.reportSource.invalidate(path);
     this.cachedSnapshot = null;

@@ -27,13 +27,16 @@ export function restoreDraft(thread: Thread, turn: Turn) {
   thread.edited = true;
 }
 
-export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void) {
+export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void, existingVault?: string) {
   return new Promise<void>((resolve, reject) => {
     const factory = host.databases();
     if (!factory) { reject(); return; }
-    const request = factory.open('tangrow:bot:v1:' + host.vaultId(), 1);
+    const request = factory.open('tangrow:bot:v1:' + (existingVault ?? host.vaultId()), 1);
     request.onerror = () => reject(request.error);
-    request.onupgradeneeded = () => request.result.createObjectStore('threads');
+    request.onupgradeneeded = () => {
+      if (existingVault !== undefined) request.transaction?.abort();
+      else request.result.createObjectStore('threads');
+    };
     request.onsuccess = () => {
       const db = request.result;
       try {

@@ -51,6 +51,7 @@ function fixture(legacy = false) {
     async request(_target, request, dispatch, options) {
       await dispatch();
       assert.equal(options?.current(), true);
+      options?.dispatched();
       sent.push({ background: !!options?.background, data: request.messages[0]!.content,
         signal: request.signal, count: (await new Budget(host).read(host.today())).count });
       return { json: output, usage: { input: 16, output: 2 } };
@@ -84,7 +85,7 @@ test('a brief uses only reviewed original lines and project metadata at zero fol
   assert.doesNotMatch(JSON.stringify(items), /invented|delete|Secret/u);
   assert.equal(items[0]!.kind === 'task' && items[0]!.task.title, 'Original 0');
   f.tasks[0]!.done = true;
-  assert.equal(summarize(bot.briefs.items()).overdue, 6);
+  assert.deepEqual(summarize(bot.briefs.items()), { important: 7, overdue: 6, folded: 1 });
   f.excluded.push('Project');
   assert.equal(visibleItems(bot.briefs.current!, f.host.index()).filter(i => i.kind !== 'counts').length, 0);
   bot.stop();
@@ -253,4 +254,130 @@ test('invalid responses and provider failures consume one attempt while injectio
     assert.equal(bot.briefs.current, undefined);
     bot.stop();
   }
+});
+
+test('during final collection, stale rows, projects, link targets, special files and the index all block dispatch without a debit', async () => {
+  for (const change of ['exclude', 'task', 'project', 'link', 'index', 'memory', 'log', 'journal', 'connection', 'editor']) {
+    const f = fixture();
+    const special = change === 'memory' ? 'Support/Bot memory.md' : change === 'log' ? 'Support/Bot log/2026-12-25.md'
+      : 'Journal/2026-12-26.md';
+    save(f.host, f.route, { ...grants, memory: true, log: true, folders: ['Journal'] }, undefined, schedule('grant'));
+    let revision = 'v1';
+    f.host.note = path => ({ revision: path === special ? revision : 'same', exclusions: {} });
+    let checks = 0;
+    f.host.counts = async () => {
+      if (++checks === 2) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        if (change === 'exclude') f.excluded.push('Project');
+        else if (change === 'task') f.tasks[0]!.text = 'Changed 📅 2026-12-25';
+        else if (change === 'project') f.projects[0]!.name = 'New';
+        else if (change === 'link') f.files.set('More/Atlas.md', 'duplicate');
+        else if (change === 'index') f.clock.ready = false;
+        else if (change === 'connection') f.route.model = 'another';
+        else if (change === 'editor') bot.briefs.invalidate();
+        else revision = 'v2';
+      }
+      return { captures: 0, cards: 0, proposals: 0, materials: 0 };
+    };
+    const bot = f.start();
+    await waitFor(() => bot.briefs.status === 'failed');
+    assert.equal(checks, 2, change);
+    assert.equal(f.sent.length, 0, change);
+    assert.equal((await new Budget(f.host).read(f.host.today())).count, 0, change);
+    bot.stop();
+  }
+});
+
+test('a change before dispatch does not consume the date, and a restart with valid sources can still prepare it', async () => {
+  for (const change of ['edit', 'exclude', 'unready']) {
+    const f = fixture();
+    const send = f.host.request!;
+    f.host.request = async (...args) => {
+      if (change === 'edit') f.tasks[0]!.text = 'Updated 📅 2026-12-26';
+      if (change === 'exclude') f.excluded.push('Project');
+      if (change === 'unready') f.clock.ready = false;
+      return send(...args);
+    };
+    const bot = f.start();
+    await waitFor(() => bot.briefs.status === 'failed');
+    assert.equal(f.sent.length, 0);
+    const usage = await new Budget(f.host).read(f.host.today());
+    assert.equal(usage.count, 0);
+    assert.equal(usage.brief, undefined);
+    bot.stop();
+    f.excluded.pop();
+    f.clock.ready = true;
+    f.host.request = send;
+    const restored = f.start();
+    await waitFor(() => restored.briefs.current);
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.sent[0]!.count, 1);
+    restored.stop();
+  }
+});
+
+test('the provider boundary rechecks after reservation, releases a cancelled debit, and never restores a removed vault', async () => {
+  for (const change of ['exclude', 'edit', 'ready', 'pause', 'remove', 'stop', 'recipient', 'vault']) {
+    const f = fixture();
+    const budget = new Budget(f.host);
+    const day = f.host.today();
+    const send = f.host.request!;
+    let checked = false;
+    f.host.request = async (_route, _request, dispatch, options) => {
+      await dispatch();
+      const held = await budget.read(day);
+      assert.equal(held.count, 1);
+      assert.ok(held.reservation);
+      if (change === 'exclude') f.excluded.push('Project');
+      if (change === 'edit') f.tasks[0]!.text += ' revised';
+      if (change === 'ready') f.clock.ready = false;
+      if (change === 'pause') bot.briefs.update({ proactive: false });
+      if (change === 'remove') await bot.remove();
+      if (change === 'stop') bot.stop();
+      if (change === 'recipient') f.route.recipient = 'new';
+      if (change === 'vault') f.host.vaultId = () => 'other';
+      checked = options?.current() === false;
+      throw new Error('did not dispatch');
+    };
+    const bot = f.start();
+    await waitFor(() => checked);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (change === 'remove') {
+      assert.deepEqual(await f.host.databases()!.databases(), []);
+    } else {
+      if (change === 'vault') {
+        assert.equal((await f.host.databases()!.databases()).some(db => db.name?.endsWith('other')), false);
+        f.host.vaultId = () => 'fixture';
+      }
+      const restored = await budget.read(day);
+      assert.equal(restored.count, 0, change);
+      assert.equal(restored.brief, undefined);
+      assert.equal(restored.reservation, undefined);
+    }
+    if (change === 'edit') {
+      f.host.request = send;
+      f.clock.now += 61000;
+      f.wake();
+      await waitFor(() => bot.briefs.current);
+      assert.equal(f.sent.length, 1);
+      assert.match(f.sent[0]!.data, /revised/);
+    }
+    bot.stop();
+  }
+});
+
+test('a competing reservation cannot be released by an earlier caller or after provider dispatch', async () => {
+  const f = fixture();
+  const budget = new Budget(f.host);
+  const day = f.host.today();
+  const vault = f.host.vaultId();
+  assert.ok(await budget.reserve(day, 40, () => true, 'one'));
+  await budget.settle(day, 'one', false, vault);
+  assert.ok(await budget.reserve(day, 40, () => true, 'two'));
+  await budget.settle(day, 'one', false, vault);
+  assert.equal((await budget.read(day)).reservation, 'two');
+  await budget.settle(day, 'two', true, vault);
+  await budget.settle(day, 'two', false, vault);
+  assert.equal((await budget.read(day)).count, 1);
+  assert.equal(await budget.reserve(day, 40, () => true, 'third'), false);
 });

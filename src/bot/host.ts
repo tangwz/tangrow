@@ -87,7 +87,7 @@ export interface BotHost {
     answered(id: string): void;
   };
   request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>,
-    options?: { background: boolean; current(): boolean }): Promise<GenerateResult>;
+    options?: { background: boolean; current(): boolean; dispatched(): void }): Promise<GenerateResult>;
   loadLocal(key: string): unknown;
   saveLocal(key: string, value: unknown): void;
   vaultId(): string;
