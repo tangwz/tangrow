@@ -727,6 +727,16 @@ export class EngineRuntime {
   private readonly deferredTasks = new Set<string>();
   get waitingForTasks() { return this.deferredTasks.size > 0; }
 
+  waitingForTask(path: string): boolean {
+    return this.waitingForTasks && this.runs.changeSets.some(({ record }) => this.deferredTasks.has(record.id)
+      && record.changes.some(change => {
+        if (change.target !== path) return false;
+        const item = record.items[change.id]!;
+        return record.state === 'applying' ? item.status === 'pending' || item.status === 'writing'
+          : record.state === 'undoing' && item.status === 'done' && item.undo !== 'done' && item.undo !== 'skipped';
+      }));
+  }
+
   /** Updates what is left of the proposal after a change set made from it has run. */
   private async settle(proposalId: string, record: ChangeSetRecord): Promise<void> {
     const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);

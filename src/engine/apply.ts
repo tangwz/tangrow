@@ -425,8 +425,10 @@ export interface UndoSummary { undone: string[]; skipped: string[]; pending?: st
 /** Reverts what this change set wrote, newest first, only where nothing changed since (step 5). */
 export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number, recovering = false): Promise<UndoSummary> {
   if (!canUndo(record, now)) throw new Error('This change set can no longer be undone.');
-  record.state = 'undoing';
-  await host.saveRecord(record);
+  if (record.state !== 'undoing') {
+    record.state = 'undoing';
+    await host.saveRecord(record);
+  }
   // Reverse of the order writes actually finished (a retried item may finish after later ones); records from before
   // the order was kept fall back to the proposal order.
   const position = new Map(record.changes.map((change, index) => [change.id, index]));
@@ -481,24 +483,35 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     await host.saveRecord(record);
   }
   const pending: string[] = [];
+  let pendingChanged = false;
+  const save = async () => {
+    await host.saveRecord(record);
+    pendingChanged = false;
+  };
+  const wait = (id: string, notWritten = false) => {
+    const item = record.items[id]!;
+    if (!item.undo || notWritten) {
+      item.undo = 'pending';
+      pendingChanged = true;
+    }
+    pending.push(id);
+  };
   for (const change of [...record.changes].sort((a, b) => finished(b) - finished(a) || position.get(b.id)! - position.get(a.id)!)) {
     const item = record.items[change.id]!;
     if (item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped') continue;
-    const skip = async (): Promise<void> => { item.undo = 'skipped'; await host.saveRecord(record); };
+    const skip = async (): Promise<void> => { item.undo = 'skipped'; await save(); };
     if (change.kind === 'edit-task' && host.taskIndexPending?.(change)) {
-      item.undo ??= 'pending';
-      pending.push(change.id);
+      wait(change.id);
       continue;
     }
     if (change.kind === 'edit-task' && !host.taskAllowed?.(change, null, true)) { await skip(); continue; }
     const { content: current, fromEditor } = change.kind === 'edit-task' && host.readForWrite
       ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
     if (change.kind === 'edit-task' && (fromEditor || host.taskIndexPending?.(change) || current !== null && host.taskBusy?.(change, current))) {
-      item.undo ??= 'pending';
-      pending.push(change.id);
+      wait(change.id);
       continue;
     }
-    const finish = async (): Promise<void> => { item.undo = 'done'; await host.saveRecord(record); };
+    const finish = async (): Promise<void> => { item.undo = 'done'; await save(); };
     const resuming = item.undo === 'writing';
     const property = propertyTarget(change);
     // Each write gives the note's new text when it knows it.
@@ -602,15 +615,14 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       run = async () => { if (!await host.replace(change.target, current, next)) throw new WriteConflict(); return next; };
     }
     item.undo = 'writing';
-    await host.saveRecord(record);
+    await save();
     // The index the checks still to come in this note go by, taken before the write Obsidian has yet to catch up with.
     const index = record.renamedFrom && links.indexedLinks && change.kind !== 'create-note' ? links.indexedLinks(change.target) : undefined;
     let written: string | null;
     try { written = await run(); }
     catch (error) {
       if (change.kind === 'edit-task' && error instanceof TaskEditorBusy) {
-        item.undo = 'pending';
-        pending.push(change.id);
+        wait(change.id, true);
         continue;
       }
       if (change.kind === 'edit-task' && !(error instanceof WriteConflict)) throw error;
@@ -622,11 +634,14 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       carried.set(change.target, after === null ? null : carriedIndex(host, index, current, after));
     }
     item.undo = 'done';
-    await host.saveRecord(record);
+    await save();
   }
-  record.state = pending.length ? recovering ? 'undoing' : 'applied' : 'undone';
-  delete record.undoLinks;
-  await host.saveRecord(record);
+  const state = pending.length ? recovering ? 'undoing' : 'applied' : 'undone';
+  if (state !== record.state || pendingChanged || record.undoLinks) {
+    record.state = state;
+    delete record.undoLinks;
+    await save();
+  }
   const result: UndoSummary = { undone: [], skipped: [] };
   if (pending.length) result.pending = pending;
   for (const change of record.changes) {

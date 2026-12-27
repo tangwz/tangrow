@@ -26,11 +26,22 @@ interface Options {
 
 function trackEditors({ app, host, MarkdownView, engine, enabled }: Options) {
   let retry: number | undefined;
+  let running = false;
+  let trailing = false;
+  let stopped = false;
   const resume = () => {
-    if (!engine.waitingForTasks || retry !== undefined) return;
-    retry = window.setTimeout(() => {
+    if (stopped || !engine.waitingForTasks || retry !== undefined) return;
+    if (running) { trailing = true; return; }
+    retry = window.setTimeout(async () => {
       retry = undefined;
-      if (enabled() && engine.waitingForTasks) void engine.recover(true).catch(error => console.error('Tangrow could not resume task changes', error));
+      if (stopped || !enabled() || !engine.waitingForTasks) return;
+      running = true;
+      try { await engine.recover(true); }
+      catch (error) { console.error('Tangrow could not resume task changes', error); }
+      finally {
+        running = false;
+        if (trailing) { trailing = false; resume(); }
+      }
     }, 80);
   };
   const documents = new Map<Document, () => void>();
@@ -57,11 +68,14 @@ function trackEditors({ app, host, MarkdownView, engine, enabled }: Options) {
   app.workspace.iterateAllLeaves(leaf => listen(leaf.view.containerEl?.ownerDocument));
   const open = app.workspace.on('window-open', (_, win) => listen(win.document));
   const close = app.workspace.on('window-close', (_, win) => documents.get(win.document)?.());
-  const changed = app.metadataCache.on('changed', resume);
+  const changed = app.metadataCache.on('changed', file => {
+    if (engine.waitingForTask(file.path)) resume();
+  });
   const resolved = app.metadataCache.on('resolved', resume);
   const removed = app.vault.on('delete', resume);
   const layout = app.workspace.on('layout-change', resume);
   return () => {
+    stopped = true;
     if (retry !== undefined) window.clearTimeout(retry);
     app.metadataCache.offref(changed);
     app.metadataCache.offref(resolved);
