@@ -6,6 +6,7 @@ import { describeError } from '../i18n';
 import { dayKey } from '../model';
 import { taskSummary, unchangedDateSummary } from '../task-summary';
 import { duplicateTaskResults, TASK_DUPLICATE } from './task-changes';
+import { changeExpiry, refreshAtExpiry, RETRY_EXPIRED, retryExpired } from './expiry';
 import { taskChange } from './validate';
 import type { Locale } from '../types';
 import { SidebarUI, icon } from '../ui';
@@ -158,7 +159,8 @@ function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: Engine
     row.createDiv({ cls: 'tangrow-muted', text: ui.t('Applied on another device; undo it there.') });
     return;
   }
-  if (host.engine.retryable(entry)) {
+  if (retryExpired(record, Date.now())) row.createDiv({ cls: 'tangrow-muted', text: ui.t(RETRY_EXPIRED) });
+  else if (host.engine.retryable(entry)) {
     ui.button(row, 'Retry failed writes', async () => {
       const summary = await host.engine.retry(record.id);
       onResult?.({ kind: 'retried', changeSetId: record.id, summary });
@@ -181,6 +183,7 @@ export class TangrowEngineReview extends ItemView {
   private editing: string | null = null;
   private taskEditor?: ReturnType<EngineRuntime['beginTaskEdit']>;
   private taskForm?: HTMLElement;
+  private cancelExpiry?: () => void;
   private outcome: Outcome | null = null;
   /**
    * The proposal on screen (or null for none) when the outcome was first drawn. The outcome box and its unnamed
@@ -262,6 +265,7 @@ export class TangrowEngineReview extends ItemView {
     this.flushEdit = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    this.cancelExpiry?.();
     this.closeTaskEditor();
     this.root = undefined;
     this.loaded = null;
@@ -356,8 +360,25 @@ export class TangrowEngineReview extends ItemView {
     const scroll = root.scrollTop;
     root.empty();
     this.build(root);
+    this.scheduleExpiry(root);
     root.scrollTop = scroll;
     if (focusedChange) this.focusChange(focusedChange);
+  }
+
+  private scheduleExpiry(root: HTMLElement) {
+    this.cancelExpiry?.();
+    const engine = this.host.engine;
+    const now = Date.now();
+    let expiry = Infinity;
+    for (const [index, entry] of engine.changeSets().entries()) {
+      if (index >= 5 && entry.record.id !== this.outcome?.changeSetId) continue;
+      const until = changeExpiry(entry.record);
+      if (until > now && until < expiry && (engine.retryable(entry) || engine.undoable(entry))) expiry = until;
+    }
+    this.cancelExpiry = refreshAtExpiry(root, expiry, () => {
+      this.deferred = true;
+      this.refresh();
+    });
   }
 
   private build(root: HTMLElement): void {
@@ -869,7 +890,8 @@ export class TangrowEngineReview extends ItemView {
         for (const item of paused) list.createEl('li', { text: `${describe(item.id)} — ${this.ui.t(PAUSE_LABELS[item.reason])}` });
         this.ui.paragraph(box, 'Nothing was overwritten. Run the task again or make these changes by hand.');
       }
-      if (entry && this.host.engine.retryable(entry)) {
+      if (entry && retryExpired(entry.record, Date.now())) this.ui.paragraph(box, RETRY_EXPIRED);
+      else if (entry && this.host.engine.retryable(entry)) {
         this.ui.button(box, 'Retry failed writes', async () => {
           const summary = await this.host.engine.retry(outcome.changeSetId);
           this.setOutcome({ kind: 'retried', changeSetId: outcome.changeSetId, summary });

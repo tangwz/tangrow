@@ -8,12 +8,13 @@ import { CONNECTION_HEADINGS } from '../knowledge-index';
 import { carriedIndex, onlyRenamedLinksDiffer, renamedInsertion } from './renamed-links';
 import { revisionOf, revisionOfParts } from './revision';
 import { replaceTaskLine, taskWrite } from './task-changes';
+import { UNDO_WINDOW_MS } from './expiry';
 import { closeSelection } from './risk';
 import { isSafeId } from './validate';
 import type { Change, ChangeKind, ChangeSetRecord, EngineHost, IndexedLinks, ItemState, PauseReason, Proposal } from './types';
 
 export const MAX_CREATED_PER_APPLY = 8;
-export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export { UNDO_WINDOW_MS };
 const CONNECTION_ALIASES = [...CONNECTION_HEADINGS];
 
 const ORDER: Record<ChangeKind, number> = {
@@ -237,8 +238,9 @@ function nextSeq(record: ChangeSetRecord): number {
 }
 
 /** Executes or resumes a change set (steps 2–4). Safe to call again after any interruption. */
-export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, recovering = false): Promise<ApplySummary> {
+export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, options: { recovering?: boolean; retryAllowed?: () => boolean } = {}): Promise<ApplySummary> {
   if (record.state !== 'applying') return summary(record);
+  const { recovering } = options;
   const deferred = new Set<string>();
   for (const change of record.changes) {
     const item = record.items[change.id]!;
@@ -346,6 +348,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
     if (plan.previousBlock !== undefined) item.previousBlock = plan.previousBlock;
     if (change.kind === 'update-managed-block') item.managedRevision = managedContentRevision(change.content);
     await host.saveRecord(record);
+    if (options.retryAllowed && !options.retryAllowed()) { await pause('error'); continue; }
     try { await plan.run(); }
     catch (error) {
       // A conflict is raised only when nothing was written. Any other failure may come after the write landed:

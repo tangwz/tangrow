@@ -3,6 +3,7 @@
 
 import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
 import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type EnginePrompt, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
+import { changeExpiry, RETRY_EXPIRED, retryExpired } from './expiry';
 import { leavesBlockOpen } from './markdown-edit';
 import { scopeReport, type RunReport } from './run-report';
 import { revisionOf } from './revision';
@@ -650,9 +651,12 @@ export class EngineRuntime {
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
   retryable(entry: StoredChangeSet): boolean {
-    return this.ownDevice(entry) && entry.record.state === 'applied'
-      && !(entry.record.taskId === TASK_EDIT_ID && Object.values(entry.record.items).some(item => item.undo))
-      && Object.values(entry.record.items).some((item) => item.status === 'paused' && item.pause === 'error');
+    const current = this.runs.changeSets.find(item => item.record.id === entry.record.id);
+    if (!current || !this.visible(current.record.taskId) || !this.ownDevice(current)) return false;
+    const { record } = current;
+    return record.state === 'applied' && this.deps.now() < changeExpiry(record)
+      && !(record.taskId === TASK_EDIT_ID && Object.values(record.items).some(item => item.undo))
+      && Object.values(record.items).some(item => item.status === 'paused' && item.pause === 'error');
   }
 
   /**
@@ -660,15 +664,27 @@ export class EngineRuntime {
    * Like recovery it finishes an operation already in flight, so it needs no access (section 12).
    */
   retry(changeSetId: string): Promise<ApplySummary> {
+    const requested = this.runs.changeSets.find(item => item.record.id === changeSetId)?.record;
+    if (requested && retryExpired(requested, this.deps.now())) return Promise.reject(new Error(RETRY_EXPIRED));
     return this.exclusive(async () => {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
+      const current = entry?.record ?? requested;
+      if (current && retryExpired(current, this.deps.now())) throw new Error(RETRY_EXPIRED);
       if (!entry || !this.visible(entry.record.taskId) || !this.ownDevice(entry)
         || entry.record.taskId === TASK_EDIT_ID && !this.retryable(entry)) throw new Error('This change set is no longer available.');
       const record = clone(entry.record);
+      const expiry = changeExpiry(record);
       if (!retryFailedItems(record)) throw new Error('Nothing here can be retried.');
       await this.saveRecord(record);
-      const summary = await applyChangeSet(record, this.deps.host);
+      let expired = false;
+      const summary = await applyChangeSet(record, this.deps.host, {
+        retryAllowed: () => {
+          expired ||= this.deps.now() >= expiry;
+          return !expired;
+        }
+      });
       await this.settle(entry.proposalId, record);
+      if (expired) throw new Error(RETRY_EXPIRED);
       return summary;
     });
   }
@@ -688,7 +704,7 @@ export class EngineRuntime {
         if (task && (record.state === 'applying' || record.state === 'undoing')) this.deferredTasks.add(record.id);
         try {
           if (record.state === 'applying') {
-            await applyChangeSet(record, this.deps.host, true);
+            await applyChangeSet(record, this.deps.host, { recovering: true });
             if (task && record.state === 'applying') continue;
             resumed.push(record.id);
           }

@@ -1,7 +1,7 @@
 // Engine run records (docs/AI-ENGINE.md sections 4, 6 and 7): pending proposals and change set credentials,
 // kept in plugin data under their own version. Anything malformed is dropped entry by entry.
 
-import { UNDO_WINDOW_MS } from './apply';
+import { PROPOSAL_TTL_MS, UNDO_WINDOW_MS } from './expiry';
 import { readChangeSetRecord } from './record';
 import { TASK_EDIT_ID } from './task-changes';
 import { readChange, readTaskChange } from './validate';
@@ -14,7 +14,7 @@ import { readLegacyUsage, readProposalUsage, readUsageLedger, type LegacyUsage, 
 
 export const ENGINE_RUNS_VERSION = 1;
 /** Proposals older than this are expired as a whole and can only be regenerated (section 6, item 6). */
-export const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export { PROPOSAL_TTL_MS };
 /** Expired proposals stay visible for a while so the user sees what lapsed, then are cleaned up. */
 export const PROPOSAL_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_CHANGE_SETS = 50;

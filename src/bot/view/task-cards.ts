@@ -1,5 +1,6 @@
 import { taskSummary, unchangedDateSummary } from '../../task-summary';
 import { duplicateTaskResults, TASK_DUPLICATE } from '../../engine/task-changes';
+import { changeExpiry, PROPOSAL_TTL_MS, refreshAtExpiry, RETRY_EXPIRED, retryExpired } from '../../engine/expiry';
 import { parseTaskDisplay } from '../../task-display';
 import { indexedTaskLabel } from '../../task-tools';
 import type { TaskRequest, EditTaskChange, Proposal } from '../../engine/types';
@@ -14,7 +15,8 @@ export class TaskCards {
   private readonly editor: HTMLElement;
   private readonly status: HTMLElement;
   private busy = false;
-  private timer?: number;
+  private cancelTimer?: () => void;
+  private destroyed = false;
   private revision = -1;
   private day = '';
   private more = false;
@@ -28,10 +30,13 @@ export class TaskCards {
 
   attach(feed: HTMLElement) { feed.appendChild(this.root); }
 
-  destroy() { this.root.ownerDocument.defaultView?.clearTimeout(this.timer); }
+  destroy() {
+    this.destroyed = true;
+    this.cancelTimer?.();
+  }
 
   private async run(action: () => Promise<void>) {
-    if (this.busy || !this.root.isConnected) return;
+    if (this.destroyed || this.busy || !this.root.isConnected) return;
     this.busy = true;
     this.editor.inert = true;
     this.log.inert = true;
@@ -40,14 +45,15 @@ export class TaskCards {
     try {
       await action();
       this.status.textContent = '';
-    } catch {
-      this.status.textContent = this.t('Could not finish. Check the original lines, permissions and open editors before trying again.');
+    } catch (error) {
+      this.status.textContent = this.t(error instanceof Error && error.message === RETRY_EXPIRED ? RETRY_EXPIRED
+        : 'Could not finish. Check the original lines, permissions and open editors before trying again.');
     } finally {
       this.busy = false;
       this.editor.inert = false;
       this.log.inert = false;
       this.root.removeAttribute('aria-busy');
-      if (this.root.isConnected) {
+      if (!this.destroyed && this.root.isConnected) {
         this.refresh(true);
         this.root.scrollIntoView({ block: 'end' });
       }
@@ -84,11 +90,11 @@ export class TaskCards {
   }
 
   refresh(force = false) {
-    if (this.busy || !force && this.tasks.revision() === this.revision && this.day === this.tasks.today()) return;
+    if (this.destroyed || this.busy || !force && this.tasks.revision() === this.revision && this.day === this.tasks.today()) return;
     this.revision = this.tasks.revision();
     this.day = this.tasks.today();
-    const win = this.root.ownerDocument.defaultView;
-    win?.clearTimeout(this.timer);
+    this.cancelTimer?.();
+    const now = Date.now();
     this.log.empty();
     const receipts = this.tasks.receipts();
     if (receipts.length > 3) button(this.log, this.more ? this.t('Show recent changes') : this.t('Show earlier changes'), () => {
@@ -112,11 +118,13 @@ export class TaskCards {
           : taskSummary(change, this.tasks.today(), this.ui.language(), true);
         row.createDiv({ text: status });
       }
-      if (undoable) {
-        expiry = Math.min(expiry, Date.parse(record.appliedAt) + 7 * 86400000 + 1);
+      const until = changeExpiry(record);
+      if (now < until && (undoable || retryable)) expiry = Math.min(expiry, until);
+      if (undoable && now < until) {
         button(row, this.t('Undo'), () => this.run(() => this.tasks.undo(record.id)));
       }
-      if (retryable) {
+      if (retryExpired(record, now)) note(row, this.t(RETRY_EXPIRED));
+      else if (retryable && now < until) {
         for (const change of record.changes) {
           if (change.kind === 'edit-task' && record.items[change.id]?.pause === 'error') this.diff(row, change);
         }
@@ -125,10 +133,11 @@ export class TaskCards {
       }
     }
     for (const { proposal, ids, editing } of this.tasks.pending()) {
-      expiry = Math.min(expiry, Date.parse(proposal.createdAt) + 7 * 86400000 + 1);
+      const until = Date.parse(proposal.createdAt) + PROPOSAL_TTL_MS + 1;
+      if (until > now) expiry = Math.min(expiry, until);
       this.card(proposal, ids, editing);
     }
-    if (Number.isFinite(expiry)) this.timer = win?.setTimeout(() => this.refresh(true), Math.max(100, expiry - Date.now()));
+    this.cancelTimer = refreshAtExpiry(this.root, expiry, () => this.refresh(true));
   }
 
   begin({ task, kind }: TaskStart) {
