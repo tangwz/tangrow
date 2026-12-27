@@ -225,3 +225,31 @@ test('a full section combines related attributed items before moving anything ou
   assert.ok(await f.memory.undo(f.memory.receipts[0]!.record.id));
   assert.equal(await memory(), original);
 });
+
+test('root Markdown and folder projects rename only their own heading, with conflicts and archives left untouched', async t => {
+  for (const mode of ['file', 'folder', 'duplicate', 'clash', 'nested', 'archive', 'other', 'missing']) {
+    const { f, memory } = await fixture(t);
+    const original = '## 你定的\n- Atlas.md\n## 项目 · Atlas\n- User text Atlas\n' + (mode === 'clash' ? '## 项目 · Beacon\n- Other\n' : '');
+    f.vault.app.vault.seedFile(f.memory.paths().memory, original);
+    const folder = mode === 'folder';
+    const root = mode === 'other' ? 'Work/' : mode === 'nested' ? 'Projects/Test/' : 'Projects/';
+    const from = root + 'Atlas' + (folder ? '' : '.md');
+    const to = root + 'Beacon' + (folder ? '' : '.md');
+    const project = { name: 'Atlas', status: mode === 'archive' ? 'archived' : 'open',
+      path: from, notePath: folder ? null : from, notes: [], tasks: [] };
+    if (mode !== 'missing') f.projects.push(project);
+    if (mode === 'duplicate') f.projects.push({ ...project, path: 'Projects/Atlas' });
+    await f.memory.renamed('Projects', from, to, folder);
+    assert.equal(await memory(), ['file', 'folder'].includes(mode) ? original.replace('项目 · Atlas', '项目 · Beacon') : original, mode);
+    f.bot.stop();
+  }
+});
+
+test('a decision is evaluated before a journal append can invalidate the host index', async t => {
+  const { f, ask, memory } = await fixture(t);
+  await f.memory.first();
+  const index = f.host.index;
+  f.host.index = () => ({ ...index(), ready: !f.files().some(file => file.content.includes('查找读了')) });
+  await ask(goal);
+  assert.match(await memory(), /第二章的例子/u);
+});

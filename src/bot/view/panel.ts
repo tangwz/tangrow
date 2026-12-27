@@ -7,10 +7,11 @@ import { consent } from './consent';
 import { button, note, type Action } from './controls';
 import { translator } from './labels';
 import { BriefPage } from './brief';
+import { MemoryView } from './memory';
 import { briefSettings } from './preferences';
 import type { BriefItem } from '../brief';
 
-type Page = 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove' | 'brief' | 'start';
+type Page = 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove' | 'brief' | 'start' | 'memory' | 'review';
 
 export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStatusBar']) {
   let observer = observe(root);
@@ -40,6 +41,8 @@ export class BotPanel {
   private question?: QuestionView;
   private brief?: BriefPage;
   private preferences?: () => void;
+  private readonly memory: MemoryView;
+  private previous?: { day: string; title: string };
   private unread?: HTMLElement;
   private conversation?: Conversation;
 
@@ -47,6 +50,8 @@ export class BotPanel {
     private readonly removal: EventTarget) {
     this.root = view.contentEl;
     this.t = translator(host.language);
+    this.memory = new MemoryView(bot, host, this.t, () => this.show('memory'), () => this.show('settings'),
+      () => this.show('consent'), () => this.show('main'));
     this.page = bot.established ? 'main' : 'ordinary';
     this.chat = host.chat(view, {
       sessions: box => this.entryButton(box),
@@ -130,13 +135,17 @@ export class BotPanel {
   private back() {
     if (this.page === 'lookup') this.show('ordinary');
     else if (this.page === 'brief') this.show('results');
+    else if (this.page === 'review') this.show('brief');
     else if (this.page === 'remove') this.show('settings');
     else if (this.page === 'consent') this.show(this.bot.established ? 'settings' : 'preview');
     else this.show(this.bot.established ? 'main' : 'ordinary');
   }
 
   private entryButton(parent: HTMLElement) {
-    if (this.bot.established) button(parent, this.t('Main thread'), () => this.show('main'));
+    if (this.bot.established) {
+      button(parent, this.t('Main thread'), () => this.show('main'));
+      if (this.bot.memory?.available) void this.memory.entry(parent);
+    }
     else button(parent, this.t('Set up Bot'), () => {
       if (!this.bot.removal) this.show('preview');
     }, true).hidden = !!this.bot.removal;
@@ -185,7 +194,7 @@ export class BotPanel {
 
   private header() {
     const bar = this.root.createDiv({ cls: 'tangrow-bot-header' });
-    const nested = ['preview', 'consent', 'settings', 'remove', 'brief', 'start'].includes(this.page);
+    const nested = ['preview', 'consent', 'settings', 'remove', 'brief', 'start', 'memory', 'review'].includes(this.page);
     if (nested) this.icon(bar, 'chevron-left', this.t('Back'), () => this.back());
     else this.icon(bar, 'menu', this.t('Conversations'), () => {
       if (this.page !== 'ordinary') this.show('ordinary');
@@ -250,7 +259,11 @@ export class BotPanel {
     const body = this.root.createDiv({ cls: 'tangrow-bot-body', attr: { tabindex: '-1' } });
     const t = this.t;
     if (page === 'main' || page === 'results' || page === 'brief' || page === 'start') {
-      this.brief = new BriefPage(page, this.bot, this.host, t, (next, item) => this.show(next, item), () => this.show('consent'), first);
+      this.brief = new BriefPage(page, this.bot, this.host, t, (next, item) => this.show(next, item), () => this.show('consent'), first,
+        this.bot.memory?.available ? parent => this.memory.footer(parent, (day, title) => {
+          this.previous = { day, title };
+          this.show('review');
+        }) : undefined);
     }
     switch (page) {
       case 'ordinary':
@@ -262,10 +275,13 @@ export class BotPanel {
         break;
       case 'preview': this.preview(body); break;
       case 'consent': void this.authorize(body, revision); break;
+      case 'memory': void this.memory.page(body); break;
+      case 'review': void this.memory.page(body, this.previous?.day, this.previous?.title); break;
       case 'settings':
         body.createEl('h3', { text: t('Bot settings') });
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
+        if (this.bot.memory?.available) this.memory.preferences(body);
         this.preferences = briefSettings(body, t, this.bot.briefs, () => this.show('consent'));
         button(body, t('Manage read access'), () => this.show('consent'));
         note(body, t('Undo task changes before switching back to an older 1.0.x release. It may discard the undo history.'));
@@ -285,7 +301,8 @@ export class BotPanel {
         this.connected = this.bot.authorized();
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, page === 'main' ? this.bot.tasks : undefined,
-          this.brief, page === 'main' ? () => { this.show('brief'); void this.bot.briefs.refresh(); } : undefined);
+          this.brief, page === 'main' ? () => { this.show('brief'); void this.bot.briefs.refresh(); } : undefined,
+          page === 'main' && this.bot.memory?.available ? this.memory : undefined);
         break;
       case 'assigned':
         body.createEl('h3', { text: t('Tasks') });
@@ -360,9 +377,10 @@ export class BotPanel {
         cancel: () => this.back(),
         refresh: () => this.show('consent'),
         schedule: access.schedule,
-        submit: async (choice, enable) => {
+        writing: this.bot.memory?.available ? !!access.writing : undefined,
+        submit: async (choice, enable, writing) => {
           try {
-            const saved = await this.bot.confirm(review, choice, enable);
+            const saved = await this.bot.confirm(review, choice, enable, writing);
             if (revision !== this.revision) return;
             if (saved) this.show('main');
             else {

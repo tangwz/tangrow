@@ -459,3 +459,19 @@ test('explicit memory and log choice works with zero folders and stays confined 
     bot.stop();
   }
 });
+
+test('the zero-folder card names exactly the permitted special sources in each authorization', async () => {
+  for (const [memory, log, label] of [[true, false, 'Use only allowed memory'], [false, true, 'Use only allowed logs'],
+    [true, true, 'Use only allowed memory and logs']] as const) {
+    const { bot } = await setup();
+    assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, memory, log }));
+    const { root, input, view } = await mount(bot.questions);
+    input.value = 'search';
+    input.dispatchEvent(new Event('input'));
+    root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(root.all().filter(el => el.tag === 'button' && el.text.startsWith('Use only')).map(el => el.text), [label]);
+    view.destroy();
+    bot.stop();
+  }
+});

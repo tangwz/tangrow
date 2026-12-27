@@ -2822,3 +2822,85 @@ button.tangrow-tag-tree-label {
 .tangrow-bot-view .tangrow-bot-preferences input[role="switch"]:checked::after { left: 17px; }
 .tangrow-bot-brief > code { margin-block: 10px 16px; }
 .tangrow-bot-brief > button + button { margin-inline-start: 6px; }
+
+.tangrow-bot-view .tangrow-bot-memory textarea {
+  display: block;
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  margin-block: 6px 12px;
+  padding: 9px 10px;
+  font: inherit;
+  line-height: 1.55;
+  border-radius: var(--radius-m);
+}
+
+.tangrow-bot-view .tangrow-bot-memory :is(h4, strong) {
+  display: block;
+  margin-block: 14px 4px;
+  font-weight: var(--font-semibold);
+}
+
+.tangrow-bot-view .tangrow-bot-memory-row {
+  margin-block: 0;
+  padding-block: 4px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.tangrow-bot-view button.tangrow-bot-memory-text {
+  display: block;
+  width: 100%;
+  padding: 7px 6px;
+  border: 0;
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-normal);
+  line-height: 1.55;
+  text-align: start;
+  color: var(--text-normal);
+  box-shadow: none;
+}
+
+.tangrow-bot-view .is-deleted .tangrow-bot-memory-text {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.tangrow-bot-view .tangrow-bot-memory-project summary {
+  cursor: pointer;
+  padding-block: 7px;
+  font-weight: var(--font-medium);
+}
+
+.tangrow-bot-view .tangrow-bot-memory-count {
+  margin-inline-start: 8px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.tangrow-bot-view .tangrow-bot-memory-footer,
+.tangrow-bot-view .tangrow-bot-memory-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block: 10px;
+  padding-block: 8px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.tangrow-bot-view .tangrow-bot-memory-footer > span,
+.tangrow-bot-view .tangrow-bot-memory-receipt > p {
+  flex: 1 1 130px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--font-ui-small);
+}
+
+.tangrow-bot-view .tangrow-bot-memory-preview {
+  max-height: 220px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding-inline-start: 20px;
+}

@@ -2,6 +2,9 @@ import { memoryFile, memoryText, memoryNames, memorySections, memorySize, plainM
 import { localRecord } from './budget';
 import { isSetting, preference } from './intent';
 import { Learning } from './learning';
+import { briefIndex, specialPaths } from './setup';
+import { attribution } from '../memory-format';
+import { exclusionReason } from '../engine/context';
 import type { ChangeSetRecord, MemoryEdit, MemoryRequest } from '../engine/types';
 import type { BotHost } from './host';
 import { JournalLog, notebookPaths } from './journal-log';
@@ -79,7 +82,35 @@ export class Memory {
     this.host.changed?.();
   }
 
-  paths() { return notebookPaths(this.host); }
+  paths(day?: string) { return notebookPaths(this.host, day); }
+  today() { return this.host.today(); }
+  hasLog() { return !!this.host.note(this.paths().log); }
+  get available() { return !!this.host.memory; }
+
+  initial() {
+    const { projects, tasks } = briefIndex(this.host.index(), this.host.today());
+    return { projects: projects.filter(p => plainMemoryText(p.name)).slice(0, 2).map(p => p.name),
+      tasks: tasks.filter(item => item.indexed && plainMemoryText(item.title)).slice(0, 3).map(item => item.title.replace(/\s+\^[\w-]+$/u, '')) };
+  }
+
+  async previous() {
+    const access = this.active();
+    if (!access?.log) return;
+    const { logPath: path, logDate: day, rules } = specialPaths(this.host.index(), this.today());
+    if (!path || !day) return;
+    const log = await this.host.read(path);
+    if (!log || exclusionReason(path, log.fields, rules) || this.active() !== access) return;
+    let count = 0;
+    if (access.memory) {
+      const state = await this.read();
+      if (!exclusionReason(state.path, this.host.note(state.path)?.fields, rules)) {
+        for (const section of state.sections.values()) if (section.heading !== state.names.rules) {
+          count += section.rows.filter(row => attribution(row.raw)?.day === day).length;
+        }
+      }
+    }
+    if (this.active() === access) return { day, path, count };
+  }
 
   get receipts() {
     return this.settings ? this.host.memory?.receipts() ?? [] : [];
@@ -126,8 +157,12 @@ export class Memory {
   async edit(path: string, heading: string, row: { raw: string; at: number }, input: string | null) {
     const text = input?.trim();
     if (input !== null && (!plainMemoryText(text) || isSetting(text))) throw Error('Invalid entry');
+    const id = this.settings?.id;
+    const state = await this.read();
+    const matches = state.rows(heading).filter(item => item.raw === row.raw);
+    if (state.path !== path || matches.length !== 1) throw Error('Entry changed');
     const after = text ? '- ' + text : null;
-    return this.submit(path, { type: 'manual', heading, row: { before: row.raw, at: row.at, after } }, this.settings?.id);
+    return this.submit(path, { type: 'manual', heading, row: { before: row.raw, at: matches[0]!.at, after } }, id);
   }
 
   undo(id: string) { return this.host.memory?.undo(id); }
@@ -171,6 +206,18 @@ export class Memory {
     if (this.settings?.id !== authority || !explicit && !twice) return;
     this.pending = rule;
     return explicit ? 'offer' : 'repeat';
+  }
+
+  async renamed(root: string, oldPath: string, path: string, folder: boolean) {
+    const direct = (value: string) => value.slice(0, value.lastIndexOf('/')) === root && (folder || value.endsWith('.md'));
+    if (!this.automatic || !direct(oldPath) || !direct(path)) return;
+    const name = (value: string) => value.slice(root.length + 1, folder ? undefined : -3);
+    const from = name(oldPath);
+    const to = name(path);
+    const matches = this.host.index().projects.filter(p => [from, to].some(n => n.normalize().toLowerCase() === p.name.normalize().toLowerCase()));
+    const project = matches[0];
+    if (matches.length !== 1 || !project || project.status !== 'open' || ![oldPath, path].includes(project.path)) return;
+    return this.rename(from, to);
   }
 
   async rename(from: string, to: string) {

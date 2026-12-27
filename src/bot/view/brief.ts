@@ -80,7 +80,7 @@ export class BriefPage {
   private first?: BriefItem;
   private reading?: ReturnType<typeof watchBrief>;
   constructor(private page: Page, private bot: Bot, private host: ViewHost, private t: Translate,
-    private open: (page: 'brief' | 'start', first?: BriefItem) => void, private consent: Action, first?: BriefItem) {
+    private open: (page: 'brief' | 'start', first?: BriefItem) => void, private consent: Action, first?: BriefItem, private footer?: (parent: HTMLElement) => Promise<void>) {
     this.first = first;
   }
 
@@ -225,6 +225,7 @@ export class BriefPage {
       button(box, t('Refresh brief'), () => service.refresh()).disabled = state === 'preparing';
       note(box, t('Run /brief in the main thread to prepare it now.'));
     }
+    if (page === 'brief' && this.footer) void this.footer(box.createDiv());
   }
 
   private item(parent: HTMLElement, item: BriefItem) {

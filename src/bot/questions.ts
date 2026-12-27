@@ -21,7 +21,7 @@ export interface Plan extends Question {
   folders: ReturnType<typeof folderOptions>;
   connection: string;
   suspicious: string[];
-  special?: boolean;
+  special?: 'memory' | 'log' | 'both';
 }
 
 interface Decision { folders: string[]; remember: boolean; onlySpecial?: true }
@@ -156,7 +156,8 @@ export class Questions {
     const anchor = project && accessibleProject(index, project.path)?.path || undefined;
     const kind = selected.length ? 'selected' : grants.folders.length || anchor ? 'direct' : 'folders';
     const plan: Plan = { thread: question.thread, goal: question.goal.trim(), anchor, selected, kind, connection: connection.label,
-      special: question.thread === 'main' && kind === 'folders' && (grants.memory || grants.log),
+      special: question.thread === 'main' && kind === 'folders'
+        ? grants.memory ? grants.log ? 'both' : 'memory' : grants.log ? 'log' : undefined : undefined,
       folders: kind === 'folders' ? folderOptions(ordinaryNotes(index)) : [], suspicious: [] };
     const content = selected.length ? await this.selection(plan, grants) : [];
     plan.suspicious = selected.filter((path, i) => looksLikeInstructions(path + '\n' + content[i]));
@@ -248,13 +249,15 @@ export class Questions {
       this.threads.save(plan.thread);
       this.notify();
       if (outcome.requests && this.current(grants)) {
-        const n = new Set(outcome.read.map(part => part.path)).size;
-        await this.memory?.journal.fact('查找读了 ' + n + ' 篇笔记，用了 ' + outcome.requests + ' 步。',
-          'Lookup read ' + n + ' notes in ' + outcome.requests + ' steps.');
         if (learn && this.memory && this.grants() === grants && outcome.state === 'done' && !outcome.steps.some(step => step.suspicious)) {
           try { await this.memory.learning.answer(plan.goal, hint); }
           catch { this.memory.failed = true; }
           this.notify();
+        }
+        if (this.grants() === grants) {
+          const n = new Set(outcome.read.map(part => part.path)).size;
+          await this.memory?.journal.fact('查找读了 ' + n + ' 篇笔记，用了 ' + outcome.requests + ' 步。',
+            'Lookup read ' + n + ' notes in ' + outcome.requests + ' steps.');
         }
       }
     }

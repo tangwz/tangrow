@@ -730,6 +730,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       refresh();
     }));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+      ownerBot: if (file instanceof TFolder || file instanceof TFile && file.extension === 'md') {
+        void this.bot?.memory.renamed(this.settings.projectFolder, oldPath, file.path, file instanceof TFolder);
+      }
       this.invalidateNoteData(file instanceof TFolder ? undefined : oldPath);
       if (file instanceof TFile) this.invalidateNoteData(file.path);
       if ((file instanceof TFile && (file.extension === 'md' || oldPath.endsWith('.md'))) || (file instanceof TFolder && this.app.vault.getMarkdownFiles().some((note) => inFolder(note.path, file.path)))) this.reportSource.markLinksDirty();
@@ -737,8 +740,6 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
       this.scanExternalProposals(file.path);
       this.chatSessions.renamed(oldPath, file.path);
-      ownerBot: if (file instanceof TFolder && oldPath.slice(0, oldPath.lastIndexOf('/')) === this.settings.projectFolder
-        && file.parent?.path === this.settings.projectFolder) void this.bot?.memory.rename(oldPath.split('/').at(-1)!, file.name);
       void this.engine.renamed(oldPath, file.path).catch((error: unknown) => { if (this.alive) new Notice(this.error(error)); });
       refresh();
     }));

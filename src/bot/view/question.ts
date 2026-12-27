@@ -1,3 +1,4 @@
+import type { MemoryView } from './memory';
 import { TaskCards } from './task-cards';
 import type { BriefPage } from './brief';
 import type { TaskOperations, TaskStart, ViewHost } from '../host';
@@ -41,7 +42,7 @@ export class QuestionView {
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
     private manage: () => void, private ordinary: () => void, private conversation?: Conversation, tasks?: TaskOperations,
-    private brief?: BriefPage, private refreshBrief?: () => void) {
+    private brief?: BriefPage, private refreshBrief?: () => void, private memory?: MemoryView) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -50,7 +51,10 @@ export class QuestionView {
     this.compose = body.createDiv({ cls: 'tangrow-bot-compose' });
     this.choices = this.compose.createDiv({ cls: 'tangrow-bot-picker' });
     this.chips = this.compose.createDiv({ cls: 'tangrow-bot-chips' });
-    note(this.compose, conversation ? t('AI can make mistakes. Review changes before writing.') : t('Bot can make mistakes. Review changes before writing.'));
+    const writes = this.memory?.bot.memory;
+    note(this.compose, writes?.automatic ? t('Bot automatically writes memory and daily logs. Review other changes first.')
+      : writes?.journal.enabled ? t('Bot automatically writes daily logs. Review other changes first.')
+        : conversation ? t('AI can make mistakes. Review changes before writing.') : t('Bot can make mistakes. Review changes before writing.'));
     const row = this.compose.createDiv({ cls: 'tangrow-bot-input' });
     this.add = button(row, '', () => this.mention());
     this.icon(this.add, 'plus', t('Add a source'));
@@ -158,7 +162,7 @@ export class QuestionView {
     if (!this.q.ready()) {
       note(this.feed, t('Review the connection and sources before sending questions.')).setAttribute('role', 'alert');
       button(this.feed, t('Manage read access'), this.manage, true);
-    } else if (!this.thread.turns.length) {
+    } else if (!this.thread.turns.length && !this.memory?.bot.memory.settings?.first) {
       const hello = this.feed.createDiv({ cls: 'tangrow-bot-bubble' });
       hello.createEl('p', { text: t('Ask about your notes. Use @ to choose exactly what I can read.') });
       button(hello, t('Who did I promise what this week?'), () => {
@@ -170,6 +174,7 @@ export class QuestionView {
       button(this.feed, t('Manage read access'), this.manage);
     }
     for (const turn of this.thread.turns) this.renderTurn(turn);
+    this.memory?.feed(this.feed);
     this.brief?.attach(this.feed);
     if (this.q.failedFor(this.key)) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     if (this.q.busy && !running) note(this.feed, t('Bot is answering in another conversation.'));
@@ -394,6 +399,18 @@ export class QuestionView {
     this.waiting = true;
     this.sync();
     try {
+      if (this.memory && selected.length && /^\/(?:记住|remember)(?:\s|$)/iu.test(draft.trim())) {
+        note(this.feed, this.t('Remove selected sources before adding a rule.')).setAttribute('role', 'alert');
+        this.scroll();
+        return;
+      }
+      if (this.memory && !selected.length && await this.memory.command(this.feed, draft, () => {
+        this.q.draft(this.key, '', []);
+        this.input.value = '';
+      })) {
+        this.scroll();
+        return;
+      }
       const plan = await this.q.prepare({ thread: this.key, goal: draft, selected, anchor: this.conversation?.anchor });
       if (this.disposed || this.revision !== revision || this.thread.draft !== draft || JSON.stringify(this.thread.selected) !== JSON.stringify(selected)) return;
       if (plan.kind === 'direct') { await this.run(plan); return; }
@@ -447,7 +464,8 @@ export class QuestionView {
     const t = this.t;
     note(card, t('I can’t read ordinary notes yet. Choose folders to search.'));
     card.createEl('h4', { text: t('Where should I look?') });
-    if (plan.special) button(card, t('Use only allowed memory and logs'), () =>
+    if (plan.special) button(card, plan.special === 'memory' ? t('Use only allowed memory')
+      : plan.special === 'log' ? t('Use only allowed logs') : t('Use only allowed memory and logs'), () =>
       this.run(plan, { folders: [], remember: false, onlySpecial: true }));
     const choices = card.createDiv({ cls: 'tangrow-bot-folders' });
     const inputs = new Map<string, HTMLInputElement>();

@@ -7,7 +7,8 @@ import type { Translate } from './labels';
 
 export function consent(parent: HTMLElement, t: Translate, review: Review, saved: Grants | null, actions: {
   schedule?: Schedule;
-  submit(grants: Grants, enable: boolean): Promise<void>;
+  writing?: boolean;
+  submit(grants: Grants, enable: boolean, writing: boolean): Promise<void>;
   cancel: Action;
   refresh: Action;
   settings: Action;
@@ -94,11 +95,20 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   }
   note(briefs, t('Each brief uses up to one request on your connection. Automatic requests count toward the daily limit on this device in this vault (default 40).'));
   note(briefs, t('Pause proactive help to stop new automatic requests. A request already sent cannot be recalled. Manual refresh still works.'));
+  let writing = actions.writing !== undefined && (!saved || actions.writing);
+  if (actions.writing !== undefined) {
+    const local = parent.createDiv({ cls: 'tangrow-bot-card' });
+    local.createEl('h4', { text: t('What Bot writes') });
+    note(local, t('I keep what I remember in Bot memory and what I do in daily logs. You can open, edit or delete them anytime.'));
+    note(local, t('I only write daily logs, About you and project sections automatically. Your rules always needs your approval. I’ll ask before writing anything else.'));
+    note(local, t('The choices above control reading. You can turn off automatic writing separately in Bot settings.'));
+    if (saved && !actions.writing) check(local, t('Allow Bot to write memory and daily logs'), false, enabled => { writing = enabled; });
+  }
   const buttons = parent.createDiv({ cls: 'tangrow-bot-actions' });
   button(buttons, t('Back'), actions.cancel);
   const confirm = button(buttons, saved ? t('Save access') : t('Agree and set up'), async () => {
     confirm.disabled = true;
-    try { await actions.submit({ ...choice, folders: [...choice.folders] }, enable); }
+    try { await actions.submit({ ...choice, folders: [...choice.folders] }, enable, writing); }
     finally { if (confirm.isConnected) changed(); }
   }, true);
   function changed() {
