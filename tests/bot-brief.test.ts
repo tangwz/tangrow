@@ -453,6 +453,67 @@ test('review and zero-folder briefs skip unresolvable reference links without re
   bot.stop();
 });
 
+test('shortcut, collapsed and full references use the same per-note metadata from preview through provider handoff', async () => {
+  const f = fixture();
+  const labels = ['Compare [Blue Book]', 'Hide [  BLUE   Book ][]', 'Hide [alias][blue book]', '![Blue Book]',
+    'Keep [draft] [Q2]', 'Keep `[Blue Book]`', 'Keep `[alias][Blue Book]`', 'Keep [Atlas][]', 'Keep [Blue Book]'];
+  for (const [line, name] of labels.entries()) f.tasks[line]!.text = name + ' 📅 2026-12-26';
+  f.tasks[8]!.path = 'Other.md';
+  f.files.set('Other.md', 'Other body');
+  const index = f.host.index;
+  const referenceLinks = [{ id: 'Blue Book', link: 'Private/Deny.md' }, { id: 'atlas', link: 'Atlas.md' }];
+  f.host.index = () => {
+    const state = index();
+    return { ...state, notes: state.notes.map(note => note.path === f.path ? { ...note, referenceLinks } : note) };
+  };
+  const bot = createBot(f.host)!;
+  const expected = f.tasks.slice(4).map(task => '- [ ] ' + task.text);
+  assert.deepEqual(bot.preview().tasks.map(t => t.raw), expected);
+  assert.deepEqual((await bot.review()).tasks.map(t => t.raw), expected);
+  f.reads.length = 0;
+  bot.briefs.start();
+  await waitFor(() => bot.briefs.current);
+  const data = f.sent[0]!.data;
+  assert.equal(data.match(/"line":/gu)?.length, expected.length);
+  for (const line of expected) assert.ok(data.includes(JSON.stringify(line)));
+  assert.doesNotMatch(data, /Compare|Hide|Private|Deny|!\[Blue Book\]/u);
+  assert.deepEqual(f.reads, []);
+  f.clock.ready = false;
+  assert.equal(bot.preview().loading, true);
+  assert.deepEqual(bot.preview().tasks, []);
+  assert.equal(await briefSources(f.host, grants), undefined);
+  bot.stop();
+});
+
+test('a newly indexed excluded definition invalidates both a pending review and the last dispatch check', async () => {
+  const f = fixture();
+  f.tasks[0]!.text = 'Compare [Blue Book] 📅 2026-12-26';
+  const index = f.host.index;
+  const referenceLinks: { id: string; link: string }[] = [];
+  f.host.index = () => {
+    const state = index();
+    return { ...state, notes: state.notes.map(note => ({ ...note, referenceLinks })) };
+  };
+  const bot = createBot(f.host)!;
+  const seen = await bot.review();
+  const excluded = { id: 'BLUE book', link: 'Private/Deny.md' };
+  referenceLinks.push(excluded);
+  assert.equal(await bot.confirm(seen, grants, true), false);
+  referenceLinks.length = 0;
+  let checked = false;
+  f.host.request = async (_target, _request, dispatch, options) => {
+    await dispatch();
+    referenceLinks.push(excluded);
+    checked = options?.current() === false;
+    throw new Error('Index changed');
+  };
+  bot.briefs.start();
+  await waitFor(() => bot.briefs.status === 'failed' && bot.briefs.usage?.count === 0);
+  assert.equal(checked, true);
+  assert.equal(f.sent.length, 0);
+  bot.stop();
+});
+
 test('a hidden heading closes the three journal suggestions even when the list is short', async () => {
   const f = fixture();
   for (const heading of ['## Notes <!-- draft -->', '## Notes', '**Notes** <!-- private -->', 'Other\n===']) {

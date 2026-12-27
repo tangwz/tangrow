@@ -599,7 +599,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           const notes = this.app.vault.getMarkdownFiles().map(file => {
             const cached = this.app.metadataCache.getFileCache(file);
             if (!cached) ready = false;
-            return { path: file.path, modified: file.stat.mtime, fields: cached?.frontmatter };
+            return { path: file.path, modified: file.stat.mtime, fields: cached?.frontmatter, referenceLinks: cached?.referenceLinks };
           });
           return {
             ready, laterTag: this.settings.laterTag,

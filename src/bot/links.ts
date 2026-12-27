@@ -89,13 +89,28 @@ export class VaultLinks {
     return refs;
   }
 
+  taskReferences(from: string, cached: readonly { id: string; link: string }[] = []) {
+    const definitions = new Map<string, string | null | undefined>();
+    for (const { id, link } of cached) {
+      const key = referenceId(id.normalize());
+      const target = this.target(from, link, false);
+      definitions.set(key, definitions.has(key) && definitions.get(key) !== target ? null : target);
+    }
+    return (label: string) => {
+      const refs: Reference[] = [];
+      this.inline(from, label, 0, definitions, new Set(), refs, true);
+      return refs;
+    };
+  }
+
   private inline(from: string, body: string, offset: number, definitions: Map<string, string | null | undefined>,
-    declared: Set<number>, refs: Reference[]) {
+    declared: Set<number>, refs: Reference[], task = false) {
     let openings: number[] = [];
     let code: { end: number; outer: number[] } | undefined;
     for (let i = 0; i < body.length; i++) {
       if (code && i >= code.end) { openings = code.outer; code = undefined; }
       if (body[i] === '\\') { i++; continue; }
+      if (task && body[i] === '`') { i = codeSpanEnd(body, i) - 1; continue; }
       if (!code && openings.length && body[i] === '`') {
         code = { end: codeSpanEnd(body, i), outer: openings };
         openings = [];
@@ -115,9 +130,11 @@ export class VaultLinks {
         if (!range) continue;
         target = this.target(from, body.slice(range.start, range.end), false);
         end = range.after;
-      } else if (definitions.size && !declared.has(offset + start)) {
+      } else if ((task || definitions.size) && !declared.has(offset + start)) {
         const label = labelAt(body, end);
-        target = definitions.get(referenceId(label?.label || body.slice(start + 1, i)));
+        const text = label?.label || body.slice(start + 1, i);
+        const id = referenceId(task ? text.normalize() : text);
+        target = task && label && !definitions.has(id) ? null : definitions.get(id);
         if (label) end = label.after;
       }
       if (body[start - 1] === '!') start--;

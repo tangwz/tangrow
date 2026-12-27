@@ -51,7 +51,12 @@ export interface BotIndex {
     tasks: readonly (TaskSummary & { sourceKind?: 'folder' | 'linked' | 'overview' })[];
     notes: readonly { path: string }[];
   }[];
-  notes: readonly { path: string; modified: number; fields?: Record<string, unknown> | null }[];
+  notes: readonly {
+    path: string;
+    modified: number;
+    fields?: Record<string, unknown> | null;
+    referenceLinks?: readonly { id: string; link: string }[];
+  }[];
   exclusions: ContextExclusions;
 }
 
