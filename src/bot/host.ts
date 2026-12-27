@@ -39,14 +39,17 @@ export type TaskEditRequest = import('../task-edit').TaskLineRef & {
 export interface TaskCards {
   /** Returns a stored proposal id. No approval or write is implied. */
   completeProject?(target: string, consent: string): Promise<void>;
+  manualRows?(): Array<Omit<TaskEditRequest, 'edit'>>;
+  manualBatch?(requests: readonly TaskEditRequest[]): Promise<void>;
   submitBatch(requests: readonly TaskEditRequest[], consent: string): Promise<string>;
   discardPending(): Promise<void>;
   revision(): number;
   list(): Array<{
     id: string;
+    deadline?: number;
     appliedAt?: number;
-    state: 'pending' | 'applied' | 'undone' | 'expired';
-    edits: Array<{ change: import('../engine/types').EditTaskChange; paused: boolean; skipped: boolean }>;
+    state: 'pending' | 'applied' | 'undoing' | 'undone' | 'expired';
+    edits: Array<{ change: import('../engine/types').EditTaskChange; restored?: boolean; paused: boolean; skipped: boolean }>;
     undoable: boolean;
     reviewing?: boolean;
     project?: { target: string; changeId: string; paused: boolean; skipped: boolean };

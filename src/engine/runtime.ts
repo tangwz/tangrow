@@ -3,7 +3,7 @@ import { completionEvents, writeJournal, type JournalEvent } from './journal';
 // Engine runtime inside the plugin: run → proposal → confirm → write → recover → undo.
 // Obsidian-free: the plugin passes in the host, persistence and the access check.
 
-import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
+import { taskWindowOpen, applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
 import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type EnginePrompt, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
 import { leavesBlockOpen } from './markdown-edit';
 import { scopeReport, type RunReport } from './run-report';
@@ -93,6 +93,79 @@ export class EngineRuntime {
   declare readonly submitProjectCompletion: (path: string, consent: string) => Promise<StoredProposal>;
 
   constructor(private readonly deps: EngineRuntimeDeps) {
+    ownerBot: this.deps.host.taskNow = () => this.deps.now();
+    ownerBot: {
+      // Only operations already interrupted at load are resumed on metadata/editor events.
+      // A newly rejected edit cannot be revived just because the user leaves the editor.
+      const waiting = new Set<string>();
+      let queued = false;
+      this.deferTask = id => { waiting.add(id); };
+      this.wakeTasks = () => {
+        if (!waiting.size || queued) return;
+        queued = true;
+        void this.exclusive(async () => {
+          queued = false;
+          for (const id of [...waiting]) {
+            const entry = this.runs.changeSets.find(e => e.record.id === id);
+            if (!entry || entry.source !== 'bot' || !this.ownDevice(entry) || entry.record.taskId !== 'edit-task'
+              || !['applying', 'undoing'].includes(entry.record.state)) { waiting.delete(id); continue; }
+            const record = clone(entry.record);
+            if ((record.state === 'undoing' || taskWindowOpen(record, this.deps.now())) && record.changes.some(c =>
+              c.kind === 'edit-task' && this.deps.host.taskReady?.(c) === 'busy')) continue;
+            if (record.state === 'undoing') await undoChangeSet(record, this.deps.host, this.deps.now());
+            else {
+              await applyChangeSet(record, this.deps.host);
+              await this.settle(entry.proposalId, record);
+            }
+            waiting.delete(id);
+          }
+        }).catch(error => console.error('Tangrow could not resume task edits', error));
+      };
+    }
+    ownerBot: this.beginTaskEdit = (id, changeId) => {
+      const entry = this.runs.proposals.find(p => p.proposal.id === id);
+      const change = entry?.proposal.changes.find(c => c.id === changeId);
+      if (this.taskDraft || !entry || this.expired(entry) || entry.proposal.source !== 'bot'
+        || change?.kind !== 'edit-task' || change.briefConsent || change.relaySchedule || change.edit.kind === 'link') return;
+      this.taskDraft = id;
+      let closed = false;
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        delete this.taskDraft;
+        this.changed();
+      };
+      this.changed();
+      return { close, save: edit => this.gated(async () => {
+        if (closed || !this.runs.proposals.includes(entry) || this.expired(entry)
+          || !entry.proposal.changes.includes(change) || edit.kind === 'link'
+          || (edit.kind === 'tag' && (!edit.present || edit.tag !== this.deps.host.laterTag?.()))
+          || (edit.kind === 'status' && !edit.done)) throw new Error('This change cannot be edited.');
+        const patch = taskPatch(change.line, change.original, { ...edit, precise: true });
+        if (!patch) throw new Error('This change cannot be edited.');
+        // Rotate the id. A button rendered before this edit must never approve the new result.
+        const updated = { ...change, ...patch, id: this.deps.id() };
+        const prior = entry.proposal.changes;
+        const edited = entry.edited;
+        const stage = () => {
+          entry.proposal.changes = prior.map(c => c === change ? updated : c);
+          entry.edited = [...(edited ?? []).filter(k => k !== changeId), updated.id];
+        };
+        const rollback = () => {
+          entry.proposal.changes = prior;
+          if (edited) entry.edited = edited;
+          else delete entry.edited;
+        };
+        if (this.deps.host.saveTaskEdit) await this.deps.host.saveTaskEdit(stage, rollback);
+        else {
+          stage();
+          try { await this.deps.persist(); } catch (error) { rollback(); throw error; }
+        }
+        const selected = this.checked.get(id);
+        if (selected?.delete(changeId)) selected.add(updated.id);
+        close();
+      }) };
+    };
     ownerBot: this.submitProjectCompletion = (path, consent) => this.gated(async () => {
       const { host } = this.deps;
       const changed = 'Project or access changed.';
@@ -154,6 +227,7 @@ export class EngineRuntime {
   private savedEdits = 0;
   checkedItems(proposalId: string): ReadonlySet<string> | undefined { return this.checked.get(proposalId); }
   check(proposalId: string, selected: ReadonlySet<string>): void {
+    ownerBot: if (this.taskDraft === proposalId) return;
     this.checked.set(proposalId, new Set(selected));
     this.changed();
   }
@@ -186,7 +260,13 @@ export class EngineRuntime {
   usage(): UsageTotals { return monthlyUsage(this.runs.usageLedger, this.runs.usage, this.deps.now()); }
   usageSummary(): UsageSummary { return summarizeUsage(this.runs.usageLedger, this.runs.usage); }
   ownDevice(entry: StoredChangeSet): boolean { return entry.device === this.deps.device(); }
-  undoable(entry: StoredChangeSet): boolean { return this.ownDevice(entry) && canUndo(entry.record, this.deps.now()); }
+  undoable(entry: StoredChangeSet): boolean {
+    ownerBot: if (entry.source === 'bot') {
+      const current = this.runs.changeSets.find(e => e.record.id === entry.record.id && e.source === 'bot');
+      return !!current && this.ownDevice(current) && canUndo(current.record, this.deps.now());
+    }
+    return this.ownDevice(entry) && canUndo(entry.record, this.deps.now());
+  }
 
   /** Resolves once every queued operation (such as a pending edit save) has settled. */
   whenIdle(): Promise<void> { return this.queue.then(() => undefined); }
@@ -236,7 +316,17 @@ export class EngineRuntime {
       this.busy++;
       this.changed();
       try { return await operation(); }
-      finally { this.busy--; this.changed(); }
+      finally {
+        // A 201st completed Bot group can evict either a task or an assignment.
+        // Expire both in memory as well as on disk, before the next queued action.
+        ownerBot: if (this.runs.assignmentReceipts?.length || this.runs.changeSets.some(e => e.source === 'bot')) {
+          const kept = pruneRuns(this.runs, this.deps.now());
+          this.runs.changeSets = kept.changeSets;
+          if (kept.assignmentReceipts) this.runs.assignmentReceipts = kept.assignmentReceipts;
+        }
+        this.busy--;
+        this.changed();
+      }
     });
     this.queue = next.catch(() => undefined);
     return next;
@@ -502,10 +592,16 @@ export class EngineRuntime {
     });
   }
 
+  declare wakeTasks?: () => void;
+  declare deferTask?: (id: string) => void;
+  declare taskDraft?: string;
+  declare beginTaskEdit?: (id: string, changeId: string) => { save(edit: TaskEdit): Promise<void>; close(): void } | undefined;
+
   /** Local task requests only. The engine reads and fixes the two lines before approval. */
   submitBot(requests: readonly (TaskLineRef & { path: string; edit: TaskEdit; relaySchedule?: true; original?: string })[], briefConsent?: string): Promise<StoredProposal> {
     ownerBot: {
       const input = clone(requests);
+      if (input.length > 50) return Promise.reject(new Error('Select up to 50 tasks.'));
       return this.gated(async () => {
         const { host } = this.deps;
         const targets = new Map<string, string>();
@@ -519,7 +615,7 @@ export class EngineRuntime {
           if (current === null || !host.allowTaskEdit?.(path, current) || rows.has(key)) throw new Error(changed);
           rows.add(key);
           const original = current.split('\n')[line]?.replace(/\r$/u, '');
-          const patch = taskPatch(line, original, edit);
+          const patch = taskPatch(line, original, { ...edit, precise: true });
           if (!patch || !original || (shown !== undefined && original !== shown) || editTaskLine(original, { line: 0, status, label }, patch.edit).content !== patch.replacement)
             throw new Error(changed);
           targets.set(path, revisionOf(host, current)!);
@@ -706,6 +802,17 @@ export class EngineRuntime {
         (checked.size !== selected.size || [...selected].some(id => !checked.has(id)))) {
         throw new Error('This proposal changed elsewhere. Check the items again, then apply.');
       }
+      ownerBot: if (stored.proposal.taskId === 'edit-task') {
+        if (this.taskDraft === proposalId || [...selected].some(id => !stored.proposal.changes.some(c => c.id === id)))
+          throw new Error('This proposal changed elsewhere. Check the items again, then apply.');
+        const results = new Set<string>();
+        for (const change of stored.proposal.changes) {
+          if (change.kind !== 'edit-task' || !selected.has(change.id)) continue;
+          const key = JSON.stringify([change.target, change.replacement]);
+          if (results.has(key)) throw new Error('Checked tasks would produce identical lines in one note.');
+          results.add(key);
+        }
+      }
       const refused = this.refusedEdits(proposalId, selected);
       if (refused.length) {
         throw new Error(refused.every((id) => this.editUnsaved(proposalId, id))
@@ -809,6 +916,7 @@ export class EngineRuntime {
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
   retryable(entry: StoredChangeSet): boolean {
+    ownerBot: if (entry.record.taskId === 'edit-task' && !taskWindowOpen(entry.record, this.deps.now())) return false;
     ownerBot: if (entry.source === 'bot' && ['para-file', 'distill-cards'].includes(entry.record.taskId)) return false;
     return this.ownDevice(entry) && entry.record.state === 'applied'
       && Object.values(entry.record.items).some((item) => item.status === 'paused' && item.pause === 'error');
@@ -824,6 +932,7 @@ export class EngineRuntime {
       if (!entry || !this.ownDevice(entry)) throw new Error('This change set is no longer available.');
       const record = clone(entry.record);
       ownerBot: if (entry.source === 'bot' && ['para-file', 'distill-cards'].includes(record.taskId)) throw new Error(ACCESS_REQUIRED);
+      ownerBot: if (record.taskId === 'edit-task' && !this.retryable(entry)) throw new Error('Nothing here can be retried.');
       if (!retryFailedItems(record)) throw new Error('Nothing here can be retried.');
       await this.saveRecord(record);
       const summary = await applyChangeSet(record, this.deps.host);
@@ -844,6 +953,12 @@ export class EngineRuntime {
         if (!this.ownDevice(entry)) continue;
         const record = clone(entry.record);
         try {
+          ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applying' || record.state === 'undoing')
+            && (record.state === 'undoing' || taskWindowOpen(record, this.deps.now())) && record.changes.some(c => c.kind === 'edit-task'
+              && this.deps.host.taskReady?.(c) === 'busy')) {
+            this.deferTask?.(record.id);
+            continue;
+          }
           if (record.state === 'applying') {
             // A restarted pile may have lost consent. Recognize completed writes
             // for undo, but never replay an interrupted write without fresh approval.
@@ -953,6 +1068,7 @@ export class EngineRuntime {
   }
 
   dismiss(proposalId: string): Promise<void> {
+    ownerBot: if (this.taskDraft === proposalId) return Promise.reject(new Error('This change cannot be edited.'));
     return this.exclusive(async () => {
       const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);
       if (index < 0) return;
@@ -1068,6 +1184,10 @@ export class EngineRuntime {
       if (stale.has(change.target)) continue;
       const content = await this.deps.host.read(change.target);
       if (change.kind === 'edit-task') {
+        ownerBot: if (proposal.source === 'bot') {
+          if (content === null || !patchedContent(this.deps.host, content, change)) stale.add(change.id);
+          continue;
+        }
         if (content === null || !patchedContent(this.deps.host, content, change)) stale.add(change.target);
         continue;
       }

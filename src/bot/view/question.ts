@@ -106,6 +106,7 @@ export class QuestionView {
   destroy() {
     this.composition?.flush();
     this.composition?.dispose();
+    this.clearTaskExpiry?.();
     this.disposed = true;
     this.unsubscribe();
   }
@@ -225,13 +226,27 @@ export class QuestionView {
 
   private taskList?: HTMLElement;
   private taskRevision?: number;
+  private clearTaskExpiry?: () => void;
   refreshTasks() {
     this.refreshSplits();
     const tasks = this.host.tasks;
     if (!tasks || !this.taskList || this.taskRevision === tasks.revision()) return;
     this.taskRevision = tasks.revision();
     this.taskList.empty();
-    renderTaskCards(this.taskList, this.t, tasks);
+    this.clearTaskExpiry?.();
+    const cards = tasks.list();
+    renderTaskCards(this.taskList, this.t, tasks, cards);
+    const win = this.taskList.ownerDocument?.defaultView;
+    const now = Date.now();
+    const next = Math.min(...cards.flatMap(c => c.deadline && c.deadline > now ? [c.deadline] : []));
+    if (win && Number.isFinite(next)) {
+      const timer = win.setTimeout(() => {
+        if (this.disposed) return;
+        this.taskRevision = undefined;
+        this.refreshTasks();
+      }, Math.min(next - now, 2147483647));
+      this.clearTaskExpiry = () => win.clearTimeout(timer);
+    }
     this.scroll();
   }
 

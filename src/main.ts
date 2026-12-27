@@ -76,7 +76,7 @@ import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
 import { SendPreviewModal, type PreviewAnswer } from './engine/send-preview';
 import { checkWikiFolder, WikiWorkbench } from './engine/wiki-workbench';
 import { QuickAddModal } from './quick-add';
-import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
+import { TASK_LINE, appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
 import { parseTaskDisplay } from './task-display';
 import { findSubmittedNote, readDraftSubmissions, readRecoveryDrafts, type DraftSubmission, type DraftSubmissions, type RecoveryLabel, type StoredRecoveryDraft, type SubmissionKind } from './draft-submissions';
 import { JOURNAL_PERIODS, JOURNAL_LABELS, defaultJournal, journalFormat, journalInterval, journalPath, journalTemplate, previewJournalPath, type JournalPeriod, type PeriodicSettingsPatch } from './periodic-notes';
@@ -104,6 +104,8 @@ import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, R
 import { addTranslations, translate, describeError, type TranslationValues } from './i18n';
 import { DEFAULT_WIKI_SUBFOLDER, wikiFolderPath } from './wiki-path';
 import type { NotMaterial } from './chat-organize';
+import { editTaskDialog } from './engine/task-dialog';
+import * as taskDates from './task-lists';
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type ConnectionEntry, type ConnectionState, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
@@ -354,6 +356,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       return this.agentKit.provider(connection, host);
     }
   });
+  declare editTaskDialog?: (id: string, change: import('./engine/types').EditTaskChange) => void;
   declare memoryEdited?: (path: string) => void;
   /** Organizing engine host over the vault and open editors; also answers validation lookups. */
   readonly engineHost = new ObsidianEngineHost(this.app, (record) => {
@@ -449,6 +452,22 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         if (content && /^---[ \t]*\r?\n/u.test(content) && (!fields || !journal)) return false;
         return !exclusionReason(path, fields, rules);
       };
+      // Keep failed task drafts out of every snapshot, even the next queued unload flush.
+      this.engineHost.saveTaskEdit = (stage, rollback) => {
+        const queue = this.persistenceCoordinator();
+        const save = queue.tail.then(async () => {
+          if (!this.alive || queue.owner !== this.persistenceOwner) throw new Error('Tangrow could not complete this action.');
+          stage();
+          try { await this.saveData(this.persistenceSnapshot()); }
+          catch (error) { rollback(); throw error; }
+        });
+        queue.tail = save.catch(() => undefined);
+        this.writes = save;
+        return save;
+      };
+      this.editTaskDialog = (id, change) => editTaskDialog(Modal, Notice, taskDates, this.app, this.engine, id, change,
+        this.settings.laterTag, key => this.t(key));
+      this.engineHost.laterTag = () => this.settings.laterTag;
       this.engineHost.allowTaskEdit = (path, content) => {
         if (!this.alive || !this.bot?.taskAccess()) return false;
         const { fields } = this.engineHost.split(content);
@@ -759,6 +778,22 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
               await this.engine.submitProjectCompletion(target, consent);
               await this.bot?.tab?.openTasks();
             },
+            manualRows: () => {
+              const index = botHost?.index();
+              if (!index?.ready) return [];
+              const allowed = new Set(index.notes.filter(n => !exclusionReason(n.path, n.fields, index.exclusions)).map(n => n.path));
+              return index.tasks.flatMap(task => {
+                if (task.done || task.labelPending || !allowed.has(task.path)) return [];
+                const original = index.original(task);
+                const match = original && TASK_LINE.exec(original);
+                if (!original || !match || ![' ', '/'].includes(match[2]!)) return [];
+                return [{ path: task.path, line: task.line, label: match[4] ?? '', status: match[2]!, original }];
+              });
+            },
+            manualBatch: async requests => {
+              await this.engine.submitBot(requests);
+              await this.bot?.tab?.openTasks();
+            },
             submitBatch: async (requests, consent) => {
               const stored = await this.engine.submitBot(requests, consent);
               await this.bot?.tab?.openTasks();
@@ -776,16 +811,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
               ...this.engine.changeSets().reverse().flatMap(entry => {
                 const { record } = entry;
                 if (entry.source !== 'bot' || !['edit-task', 'complete-project'].includes(record.taskId) || !this.engine.ownDevice(entry)
-                  || (record.state !== 'applied' && record.state !== 'undone')) return [];
+                  || (record.state !== 'applied' && record.state !== 'undone' && !(record.state === 'undoing' && record.taskId === 'edit-task'))) return [];
                 const edits = record.changes.flatMap(change => change.kind === 'edit-task'
-                  ? [{ change, paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' }] : []);
+                  ? [{ change, restored: record.items[change.id]?.undo === 'done', paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' }] : []);
                 const change = record.changes[0];
                 const project = change?.kind === 'set-property' ? { target: change.target, changeId: change.id,
                   paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' } : undefined;
-                return [{ id: record.id, appliedAt: Date.parse(record.appliedAt), state: record.state, edits, project, undoable: this.engine.undoable(entry) }];
+                return [{ id: record.id, deadline: record.state === 'undoing' ? undefined : Date.parse(record.appliedAt) + 604800001, appliedAt: Date.parse(record.appliedAt), state: record.state, edits, project, undoable: this.engine.undoable(entry) }];
               }),
               ...this.engine.proposals().flatMap(entry => entry.proposal.source === 'bot' && ['edit-task', 'complete-project'].includes(entry.proposal.taskId)
-                ? [{ id: entry.proposal.id, reviewing: this.engine.checkedItems(entry.proposal.id) !== undefined,
+                ? [{ id: entry.proposal.id, deadline: Date.parse(entry.proposal.createdAt) + 604800001, reviewing: this.engine.taskDraft === entry.proposal.id || this.engine.checkedItems(entry.proposal.id) !== undefined,
                   state: this.engine.expired(entry) ? 'expired' as const : 'pending' as const, undoable: false,
                   project: entry.proposal.taskId === 'complete-project' ? { target: entry.proposal.changes[0]!.target,
                     changeId: entry.proposal.changes[0]!.id, paused: false, skipped: false } : undefined,
@@ -931,6 +966,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     // Claudian announces every finished turn; only the session a workflow was sent to matters here.
     this.registerEvent((this.app.workspace as unknown as { on(name: string, callback: (event: { sessionId?: string }) => void): EventRef })
       .on(CLAUDIAN_TURN_ENDED, (event) => { void this.finishWorkflow(event?.sessionId); }));
+    ownerBot: if (this.bot?.established && this.engine.changeSets().some(e => e.record.taskId === 'edit-task' && ['applying', 'undoing'].includes(e.record.state))) {
+      const wake = () => this.engine.wakeTasks?.();
+      this.registerEvent(this.app.metadataCache.on('resolved', wake));
+      this.registerEvent(this.app.metadataCache.on('changed', wake));
+      this.registerEvent(this.app.workspace.on('layout-change', wake));
+    }
     this.registerEvent(this.app.workspace.on('window-open', (_workspaceWindow, win) => this.watchWindow(win)));
     if (typeof window !== 'undefined' && window.document) this.watchWindow(window);
     this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.knowledge.invalidate(); this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
@@ -2528,6 +2569,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private watchWindow(win: Window): void {
     if (this.watchedWindows.has(win) || typeof this.registerDomEvent !== 'function') return;
     this.watchedWindows.add(win);
+    ownerBot: if (this.bot?.established) this.registerDomEvent(win.document, 'compositionend', () => queueMicrotask(() => this.engine.wakeTasks?.()));
     this.registerDomEvent(win, 'focus', () => this.access.onResume('foreground'));
     this.registerDomEvent(win, 'blur', () => { this.lastActivityEvent = null; });
     this.registerDomEvent(win.document, 'visibilitychange', () => {

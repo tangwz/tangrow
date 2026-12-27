@@ -223,6 +223,10 @@ export interface EngineHost {
   factWritten?(id: string, version: string): void;
   allowFact?(edit: MemoryChange): boolean;
   allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
+  saveTaskEdit?(stage: () => void, rollback: () => void): Promise<void>;
+  taskReady?(change: EditTaskChange): 'busy' | 'blocked' | 'ready';
+  taskNow?(): number;
+  laterTag?(): string;
   allowTaskEdit?(path: string, content: string): boolean;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;

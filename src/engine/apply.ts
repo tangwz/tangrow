@@ -175,6 +175,13 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
         const linked = await host.read(change.edit.path);
         if (linked === null || !host.allowTaskEdit?.(change.edit.path, linked)) throw new WriteConflict();
       }
+      ownerBot: if (host.taskNow) {
+        const valid = () => allowed() && taskWindowOpen(record, host.taskNow!())
+          && (!host.taskReady || host.taskReady(change) === 'ready')
+          && (change.edit.kind !== 'tag' || !change.edit.present || !host.laterTag || change.edit.tag === host.laterTag().replace(/^#/u, ''));
+        if (!valid() || !await host.replace(change.target, current, next, valid)) throw new WriteConflict();
+        return;
+      }
       if (!allowed() || !await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
     } };
   }
@@ -374,6 +381,10 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       continue;
     }
 
+    ownerBot: if (change.kind === 'edit-task' && host.taskNow && !taskWindowOpen(record, host.taskNow())) {
+      await pause('conflict');
+      continue;
+    }
     let plan: WritePlan;
     try { plan = planWrite(host, record, change, item, current, fromEditor, guard); }
     catch (error) {
@@ -444,6 +455,11 @@ export function retryFailedItems(record: ChangeSetRecord): boolean {
   return retried;
 }
 
+export function taskWindowOpen(record: ChangeSetRecord, now: number) {
+  const elapsed = now - Date.parse(record.appliedAt);
+  return elapsed >= 0 && elapsed <= UNDO_WINDOW_MS;
+}
+
 export function canUndo(record: ChangeSetRecord, now: number): boolean {
   if (record.state === 'undoing') return true;
   if (record.state !== 'applied') return false;
@@ -457,6 +473,9 @@ export interface UndoSummary { undone: string[]; skipped: string[] }
 /** Reverts what this change set wrote, newest first, only where nothing changed since (step 5). */
 export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number): Promise<UndoSummary> {
   if (!canUndo(record, now)) throw new Error('This change set can no longer be undone.');
+  ownerBot: if (record.taskId === 'edit-task' &&
+    record.changes.some(c => c.kind === 'edit-task' && record.items[c.id]?.status === 'done' &&
+      !['done', 'skipped'].includes(record.items[c.id]?.undo ?? '') && host.taskReady?.(c) === 'busy')) throw new WriteConflict();
   record.state = 'undoing';
   await host.saveRecord(record);
   // Reverse of the order writes actually finished (a retried item may finish after later ones); records from before
@@ -578,6 +597,14 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         continue;
       }
       run = async () => {
+        ownerBot: if (host.taskNow) {
+          // The deadline admits a NEW undo in canUndo. An undo already begun
+          // must remain finishable after a crash, even when its week has elapsed.
+          const valid = () => !!host.allowTaskEdit?.(change.target, current)
+            && (!host.taskReady || host.taskReady(change) === 'ready');
+          if (!valid() || !await host.replace(change.target, current, next, valid)) throw new WriteConflict();
+          return next;
+        }
         if (!await host.replace(change.target, current, next, () => true)) throw new WriteConflict();
         return next;
       };
@@ -671,7 +698,10 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     const index = record.renamedFrom && links.indexedLinks && change.kind !== 'create-note' ? links.indexedLinks(change.target) : undefined;
     let written: string | null;
     try { written = await run(); }
-    catch { await skip(); continue; }
+    catch {
+      ownerBot: if (change.kind === 'edit-task' && host.taskReady?.(change) === 'busy') throw new WriteConflict();
+      await skip(); continue;
+    }
     ownerBot: if (change.kind === 'edit-task' && written !== null) await confirmTask(host, change.target, written, false);
     if (index !== undefined) {
       const after = written ?? await host.read(change.target);

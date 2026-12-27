@@ -1,4 +1,8 @@
 {
+  "Undo in progress": "撤销尚未完成",
+  "Include other tasks (up to 50)": "一起修改其他任务（最多 50 条）",
+  "Select up to 50 tasks.": "一次最多选择 50 条任务。",
+  "Checked tasks would produce identical lines in one note.": "勾选的任务会在同一篇笔记中产生重复行，请调整日期或选择。",
   "Use previous draft": "使用上一版草稿",
   "Bot will choose and explain. This choice will not go into memory.": "由 Bot 代选并说明原因。这次选择不记入记忆。",
   "Your selection · {text}": "你选择了 · {text}",

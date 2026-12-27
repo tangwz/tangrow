@@ -59,6 +59,9 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
   declare writeFact?: EngineHost['writeFact'];
   declare allowFact?: EngineHost['allowFact'];
   allowMemory?: EngineHost['allowMemory'];
+  declare saveTaskEdit?: EngineHost['saveTaskEdit'];
+  declare taskReady?: EngineHost['taskReady'];
+  declare laterTag?: EngineHost['laterTag'];
   allowTaskEdit?: EngineHost['allowTaskEdit'];
   declare saveTask?: EngineHost['saveTask'];
   constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {
@@ -110,6 +113,16 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
         || this.file(path) !== file || file.path !== path || !intact() || !permitted()
         || this.factVersion(path) !== version) return;
       return version;
+    };
+    ownerBot: this.taskReady = change => {
+      const file = this.file(change.target);
+      if (!file || file.path !== change.target) return 'blocked';
+      const views = this.views(file);
+      if (views.some(view => (view.editor as Editor & { cm?: { composing?: boolean } }).cm?.composing
+        || view.getViewData() !== views[0]!.getViewData())) return 'busy';
+      const cache = this.app.metadataCache.getFileCache(file);
+      if (!cache) return 'busy';
+      return cache.listItems?.some(i => i.position.start.line === change.line && i.task !== undefined) ? 'ready' : 'blocked';
     };
     ownerBot: this.saveTask = async (path, expected, valid, options) => {
       const file = this.file(path);
