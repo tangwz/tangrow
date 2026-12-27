@@ -245,7 +245,7 @@ test('invalid responses and provider failures consume one attempt while injectio
       return { ...result, json: null };
     };
     const bot = f.start();
-    await waitFor(() => bot.briefs.status === 'failed');
+    await waitFor(() => bot.briefs.status === (kind === 'suspicious' ? 'suspicious' : 'failed'));
     f.wake();
     assert.equal(f.sent.length, kind === 'suspicious' ? 0 : 1);
     const usage = await new Budget(f.host).read(f.host.today());
@@ -380,4 +380,120 @@ test('a competing reservation cannot be released by an earlier caller or after p
   await budget.settle(day, 'two', false, vault);
   assert.equal((await budget.read(day)).count, 1);
   assert.equal(await budget.reserve(day, 40, () => true, 'third'), false);
+});
+
+test('saving identical effective access keeps the single read brief, including after a restart', async () => {
+  for (const folders of [[], ['Journal', 'Project']]) {
+    const f = fixture();
+    save(f.host, f.route, { ...grants, folders }, undefined, schedule('initial'));
+    const bot = f.start();
+    await waitFor(() => bot.briefs.current);
+    await bot.briefs.markRead();
+    const original = bot.briefs.current;
+    const stored = await localRecord(f.host, 'brief');
+    assert.equal(await bot.confirm(await bot.review(), { ...grants, folders: folders.slice().reverse() }, true), true);
+    assert.equal(bot.briefs.settings?.id, 'initial');
+    assert.equal(bot.briefs.current, original);
+    assert.deepEqual(await localRecord(f.host, 'brief'), stored);
+    bot.stop();
+    const restored = f.start();
+    await waitFor(() => restored.briefs.current?.read);
+    assert.deepEqual(restored.briefs.current, original);
+    assert.equal(f.sent.length, 1);
+    restored.stop();
+  }
+});
+
+test('actual revocation and a new connection destination discard the old brief without resending', async () => {
+  for (const change of ['memory', 'log', 'folder', 'recipient', 'model']) {
+    const f = fixture();
+    const choice = { ...grants, memory: true, log: true, folders: ['Journal'] };
+    save(f.host, f.route, choice, undefined, schedule('initial'));
+    const bot = f.start();
+    await waitFor(() => bot.briefs.current);
+    if (change === 'recipient') f.route.recipient = 'another';
+    if (change === 'model') f.route.model = 'different';
+    if (change === 'memory') choice.memory = false;
+    if (change === 'log') choice.log = false;
+    if (change === 'folder') choice.folders = [];
+    assert.ok(await bot.confirm(await bot.review(), choice, true));
+    assert.notEqual(bot.briefs.settings?.id, 'initial');
+    await waitFor(() => bot.briefs.usage);
+    assert.equal(bot.briefs.current, undefined);
+    assert.equal(await localRecord(f.host, 'brief'), undefined);
+    assert.equal(f.sent.length, 1);
+    bot.stop();
+  }
+});
+
+test('a stale access screen cannot revive permission revoked in another window', async () => {
+  const f = fixture();
+  const bot = f.start();
+  await waitFor(() => bot.briefs.current);
+  const preview = await bot.review();
+  f.host.saveLocal('tangrow-bot-v1', null);
+  assert.equal(await bot.confirm(preview, grants, true), false);
+  assert.equal(bot.briefs.current, undefined);
+  bot.stop();
+});
+test('review and zero-folder briefs skip unresolvable reference links without reading the containing note', async () => {
+  const f = fixture();
+  const labels = ['Compare [Blue Book][blue]', '![Blue Book][]', 'Compare [draft] #work', 'plain [Q2] and [Q3]',
+    'Keep `[inline][code]`', 'Check [[Atlas]]'];
+  for (const [line, name] of labels.entries()) f.tasks[line]!.text = name + ' 📅 2026-12-26';
+  f.files.set(f.path, '[blue]: ../Private/Deny.md');
+  const bot = createBot(f.host)!;
+  const preview = await bot.review();
+  f.reads.length = 0;
+  const sources = (await briefSources(f.host, grants))!;
+  assert.deepEqual(sources.data.tasks.map(t => t.line), preview.tasks.map(t => t.raw));
+  assert.equal(sources.data.tasks.length, 7);
+  assert.doesNotMatch(JSON.stringify(sources.data), /Blue Book/u);
+  assert.deepEqual(f.reads, []);
+  bot.stop();
+});
+
+test('a hidden heading closes the three journal suggestions even when the list is short', async () => {
+  const f = fixture();
+  for (const heading of ['## Notes <!-- draft -->', '## Notes', '**Notes** <!-- private -->', 'Other\n===']) {
+    f.files.set('Journal/2026-12-26.md', '## 建议的三件事\n- One\n\n' + heading + '\n- Secret other\n- More');
+    const sources = await briefSources(f.host, { ...grants, folders: ['Journal'] });
+    assert.deepEqual(sources?.data.yesterday, ['- One']);
+  }
+});
+
+test('role markers are checked as original lines, stop automatic sends and flag manual data', async () => {
+  const f = fixture();
+  f.files.set('Support/Bot memory.md', '## Your rules\n[Assistant]\nordinary');
+  save(f.host, f.route, { ...grants, memory: true }, undefined, schedule('memory'));
+  const bot = f.start();
+  await waitFor(() => bot.briefs.status === 'suspicious');
+  assert.equal(f.sent.length, 0);
+  assert.equal(bot.briefs.usage?.count, 0);
+  await bot.briefs.refresh();
+  assert.equal(f.sent.length, 1);
+  assert.match(f.sent[0]!.data, /suspicious="true"/u);
+  assert.ok(bot.briefs.current?.suspicious);
+  bot.stop();
+});
+
+test('unique moved rows retain their counts and new line number without guessing between duplicates or notes', async () => {
+  const f = fixture();
+  f.tasks[8]!.text = 'Original 8 📅 2026-12-27';
+  const bot = f.start();
+  await waitFor(() => bot.briefs.current);
+  const before = summarize(bot.briefs.items());
+  assert.deepEqual(before, { important: 9, overdue: 7, folded: 2 });
+  for (const task of f.tasks) task.line += 3;
+  assert.deepEqual(summarize(bot.briefs.items()), before);
+  const first = bot.briefs.items()[0]!;
+  assert.equal(first.kind === 'task' && first.task.line, 3);
+  f.tasks.push({ ...f.tasks[0]!, line: 18 });
+  assert.equal(summarize(bot.briefs.items()).overdue, 6);
+  f.tasks[1]!.path = 'Elsewhere.md';
+  f.files.set('Elsewhere.md', 'another note');
+  assert.equal(summarize(bot.briefs.items()).overdue, 5);
+  f.excluded.push('Project');
+  assert.deepEqual(bot.briefs.items(), []);
+  bot.stop();
 });

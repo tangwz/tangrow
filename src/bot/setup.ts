@@ -1,10 +1,12 @@
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
 import { parseTaskDisplay } from '../task-display';
+import { indexedTaskLabel } from '../task-tools';
+import { codeSpanEnd } from '../markdown-links';
 import { isLater } from '../task-lists';
 import { dayKey } from '../model';
 import type { BotHost, BotIndex } from './host';
 import { VaultLinks } from './links';
-import { markdownBlocks } from './markdown';
+import { labelAt, markdownBlocks } from './markdown';
 import { validFolder, type Grants } from './store';
 
 const day = (date: Date | null) => date?.toISOString().slice(0, 10) ?? null;
@@ -13,6 +15,16 @@ const taskKey = (task: { path: string; line: number }) => JSON.stringify([task.p
 export function ordinaryNotes(index: BotIndex) {
   return new Map(index.notes.filter(note => !exclusionReason(note.path, note.fields, index.exclusions))
     .map(note => [note.path, note.modified]));
+}
+
+function needsDefinition(raw: string) {
+  const text = indexedTaskLabel(raw) ?? raw;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') { i++; continue; }
+    if (text[i] === '`') { i = codeSpanEnd(text, i) - 1; continue; }
+    if (text[i] === ']' && labelAt(text, i + 1)) return true;
+  }
+  return false;
 }
 
 function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, preview: boolean) {
@@ -35,6 +47,7 @@ function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, pr
     const raw = original ?? task.text;
     const key = taskKey(task);
     if (!raw || seen.has(key)) return [];
+    if (!preview && raw.includes('][') && needsDefinition(raw)) return [];
     if (!preview && (raw.includes('[[') || raw.includes(']('))) {
       links ??= new VaultLinks(index.notes);
       if (links.references(task.path, raw).some(ref => !ref.target || !notes.has(ref.target))) return [];

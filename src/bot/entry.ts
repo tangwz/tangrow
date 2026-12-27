@@ -4,7 +4,7 @@ import { Briefing } from './briefing';
 import { schedule, validSchedule } from './scheduler';
 import { registerTab } from './view';
 import type { BotHost } from './host';
-import { connections, permitted, preview, review, type Review, type Source } from './setup';
+import { connections, distinctFolders, permitted, preview, review, type Review, type Source } from './setup';
 import { clear, load, save, type Grants } from './store';
 
 export function createBot(input: BotHost | null) {
@@ -82,6 +82,14 @@ function controller(host: BotHost) {
       const connection = { ...selected };
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
+      if (JSON.stringify(load(host)) !== JSON.stringify(saved)) return false;
+      if (saved?.questions && (!enableBriefs || validSchedule(saved.briefing))
+        && saved.connection === connection.id && saved.model === connection.model && saved.recipient === connection.recipient
+        && saved.memory === grants.memory && saved.log === grants.log
+        && JSON.stringify(distinctFolders(saved.folders).sort()) === JSON.stringify(distinctFolders(grants.folders).sort())) {
+        cancel();
+        return true;
+      }
       saved = save(host, connection, grants, undefined, renew(enableBriefs));
       untrack ??= host.tasks?.track();
       questions.reset();

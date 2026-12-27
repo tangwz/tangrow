@@ -6,7 +6,7 @@ import { DailyScheduler, due, validSchedule, type Preference } from './scheduler
 import { connections } from './setup';
 import { configure, load, type Authorization } from './store';
 
-type Status = 'idle' | 'preparing' | 'waiting' | 'unavailable' | 'empty' | 'failed' | 'limit' | 'expired';
+type Status = 'idle' | 'preparing' | 'waiting' | 'unavailable' | 'empty' | 'failed' | 'limit' | 'expired' | 'suspicious';
 type Job = { controller: AbortController; manual: boolean; day: string };
 
 export class Briefing {
@@ -207,6 +207,7 @@ export class Briefing {
       if (!sources) { if (manual) this.state = 'waiting'; return false; }
       let output: unknown = { important: [], today: [], later: [] };
       if (hasWork(sources)) {
+        if (!manual && sources.suspicious) { this.state = 'suspicious'; return true; }
         if (!manual && this.usage && this.usage.count >= this.settings.limit) {
           this.state = 'limit';
           return false;
@@ -243,7 +244,8 @@ export class Briefing {
         output = reply.json;
       }
       const items = rank(sources, output);
-      const brief: Brief = { access: this.settings.id, day, manual, at: clock.now(), items, read: false };
+      const brief: Brief = { access: this.settings.id, day, manual, at: clock.now(), items, read: false,
+        ...(manual && sources.suspicious ? { suspicious: true } : {}) };
       if (!current() || !connection()) return charged;
       await localRecord<Brief>(this.host, 'brief', () => current() ? items.length ? brief : null : undefined);
       if (!current() || !connection()) return charged;

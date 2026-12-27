@@ -23,6 +23,7 @@ export interface Brief {
   access: string;
   read: boolean;
   manual: boolean;
+  suspicious?: boolean;
   items: BriefItem[];
 }
 
@@ -36,6 +37,7 @@ async function journal(host: BotHost, index: BotIndex, notes: Map<string, number
   const selected: number[] = [];
   let found = false;
   for (const [row, line] of parsed.lines.entries()) {
+    if (found && (line.kind === 'heading' || line.kind === 'setext' || line.hidden && /^\s*(?:#+\s|\*\*)/u.test(line.text))) break;
     if (line.hidden || line.container?.kind === 'quote' || line.kind === 'code') continue;
     if (line.kind === 'heading' || line.kind === 'setext' || /^\s*\*\*[^*]+\*\*\s*$/u.test(line.text)) {
       const label = line.text.replace(/^(?:#+\s*|\*\*)|(?:\*\*|[:：])$/gu, '').trim();
@@ -87,14 +89,16 @@ export async function briefSources(host: BotHost, grants: Grants) {
     ...(sources.log.length ? { log: { date: sources.logDate, facts: sources.log } } : {}),
     ...(yesterday.length ? { yesterday } : {})
   };
-  return { today, tasks, projects, counts, data, version };
+  const suspicious = [...data.tasks.map(task => task.line), ...data.projects.map(project => project.name),
+    ...sources.memory, ...sources.log, ...yesterday].some(looksLikeInstructions);
+  return { today, tasks, projects, counts, data, version, suspicious };
 }
 
 type Sources = NonNullable<Awaited<ReturnType<typeof briefSources>>>;
 
 export function briefRequest(sources: Sources, signal: AbortSignal, manual: boolean): GenerateRequest {
   const text = JSON.stringify(sources.data);
-  const suspicious = looksLikeInstructions(text);
+  const { suspicious } = sources;
   if (!manual && suspicious) throw new Error('Suspicious content');
   const blocks = [{ id: 'brief', label: 'Today', text, ...(suspicious ? { suspiciousSources: ['untrusted'] } : {}) }];
   const { notice, data } = renderContextData({ blocks, notes: [], titleOnly: [] }, 'en');
@@ -166,12 +170,26 @@ export function visibleItems(brief: Brief, index: BotIndex): BriefItem[] {
   const live = briefIndex(index, brief.day);
   if (live.loading) return [];
   const tasks = new Map(live.tasks.map(task => [task.key, task]));
+  const identity = (task: Task) => JSON.stringify([task.path, task.raw]);
+  const originals = new Map<string, Task | null>();
+  const unique = new Set<string>();
+  for (const task of live.tasks) {
+    const key = identity(task);
+    originals.set(key, originals.has(key) ? null : task);
+  }
+  for (const item of brief.items) {
+    if (item.kind !== 'task') continue;
+    const key = identity(item.task);
+    if (unique.has(key)) originals.set(key, null);
+    unique.add(key);
+  }
   const projects = new Map(live.projects.map(project => [project.path, project]));
   const result: BriefItem[] = [];
   for (const item of brief.items) {
     if (item.kind === 'task') {
-      const task = tasks.get(item.task.key);
-      if (!task) continue;
+      const sameLine = tasks.get(item.task.key);
+      const task = originals.get(identity(item.task)) ?? sameLine;
+      if (!task || !tasks.has(task.key)) continue;
       tasks.delete(task.key);
       if (task.raw === item.task.raw) result.push({ ...item, task });
       else if (task.title === item.task.title) result.push({
