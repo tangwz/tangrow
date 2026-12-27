@@ -34,14 +34,14 @@ function controller(host: BotHost) {
   const persisted = () => !removal && !!saved && savedVault === host.vaultId() && sameGrant(saved, load(host));
   const active = () => !stopped && persisted() ? saved : null;
   const briefs = new Briefing(host, active);
-  function renew(enable = false, prior = saved?.briefing) {
+  function renew(enable: boolean, prior: Authorization['briefing']) {
     if (validSchedule(prior)) return { ...prior, id: crypto.randomUUID() };
     return enable ? schedule(crypto.randomUUID()) : undefined;
   }
 
   const questions = new Questions(host, active, (connection, folders, change) => {
     if (!saved || !currentAccess()) throw new Error('Access changed');
-    saved = save(host, connection, { ...saved, folders }, change, renew());
+    saved = save(host, connection, { ...saved, folders }, change, renew(false, saved.briefing));
     briefs.reset();
     cancel();
     return saved;
@@ -132,7 +132,11 @@ function controller(host: BotHost) {
         && access.connection === connection.id && access.model === connection.model && access.recipient === connection.recipient
         && access.memory === grants.memory && access.log === grants.log
         && JSON.stringify(distinctFolders(access.folders).sort()) === JSON.stringify(distinctFolders(grants.folders).sort())) {
-        if (saved && savedVault === vault) { cancel(); return true; }
+        if (saved && savedVault === vault) {
+          cancel();
+          briefs.resume();
+          return true;
+        }
         saved = access;
       } else saved = save(host, connection, grants, undefined, renew(enableBriefs, access?.briefing));
       const switched = savedVault !== vault;

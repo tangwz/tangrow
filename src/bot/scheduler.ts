@@ -59,8 +59,14 @@ export class DailyScheduler {
   constructor(private clock: BriefClock, private settings: () => Schedule | undefined,
     private check: (day: string) => Promise<boolean>, private refresh: () => void) {}
 
-  start() {
-    if (this.stopListening || !this.settings()) return;
+  start(resuming = false) {
+    if (this.stopListening) return;
+    const settings = this.settings();
+    if (!settings) return;
+    if (resuming) {
+      const now = this.clock.now();
+      if (due(settings, now)) this.handled = dayKey(now);
+    }
     this.stopListening = this.clock.listen(this.wake);
     this.wake();
   }

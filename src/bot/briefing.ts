@@ -66,6 +66,10 @@ export class Briefing {
     this.scheduler?.start();
   }
 
+  resume() {
+    if (this.layout) this.scheduler?.start(true);
+  }
+
   reset() {
     this.scheduler?.stop();
     if (!this.access()) this.unsent.clear();

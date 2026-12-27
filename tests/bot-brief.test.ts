@@ -130,6 +130,77 @@ test('legacy grants require explicit opt-in and do not start an automatic reader
   assert.equal(f.listeners.size, 0);
 });
 
+function vaultFixture() {
+  const f = fixture();
+  const grantsByVault = new Map([['fixture', f.host.loadLocal('tangrow-bot-v1')]]);
+  f.host.loadLocal = () => structuredClone(grantsByVault.get(f.host.vaultId()));
+  f.host.saveLocal = (_, value) => { grantsByVault.set(f.host.vaultId(), structuredClone(value)); };
+  return f;
+}
+
+for (const previous of ['questions', 'none', 'enabled']) {
+  test('renewal uses only the reviewed vault’s brief consent with previous access ' + previous, async () => {
+    for (const enable of [false, true]) {
+      const f = vaultFixture();
+      f.clock.now = date(27, 7);
+      const bot = f.start();
+      bot.briefs.update({ time: '10:30', limit: 20 });
+      f.host.vaultId = () => 'second';
+      const own = { ...schedule('second'), time: '06:30', daily: false };
+      if (previous !== 'none') save(f.host, f.route, grants, undefined, previous === 'enabled' ? own : undefined);
+      const seen = await bot.review();
+      assert.ok(await bot.confirm(seen, { ...grants, memory: true }, enable));
+      const settings = bot.briefs.settings;
+      const expected = previous === 'enabled' ? own : enable ? schedule('default') : undefined;
+      assert.deepEqual(settings, expected && { ...expected, id: settings?.id });
+      assert.equal(f.listeners.size, expected ? 1 : 0);
+      if (settings) {
+        assert.ok(!['new', 'second'].includes(settings.id));
+        assert.ok(await bot.confirm(await bot.review(), grants, false));
+        assert.notEqual(bot.briefs.settings?.id, settings.id);
+        assert.deepEqual(bot.briefs.settings, { ...settings, id: bot.briefs.settings?.id });
+      }
+      const reader = createBot(f.host)!;
+      assert.deepEqual(reader.briefs.settings, bot.briefs.settings);
+      reader.stop();
+      bot.stop();
+    }
+  });
+}
+
+test('returning after a cancelled vault review rebinds once without replaying a missed brief', async () => {
+  for (const alreadySent of [false, true]) {
+    const f = vaultFixture();
+    if (!alreadySent) f.clock.now = date(27, 7);
+    let binds = 0;
+    const listen = f.host.clock!.listen;
+    f.host.clock!.listen = fn => { binds++; return listen(fn); };
+    const bot = f.start();
+    await waitFor(() => alreadySent ? bot.briefs.current : bot.briefs.usage);
+    const home = f.host.vaultId;
+    f.host.vaultId = () => 'second';
+    await bot.review();
+    bot.cancel();
+    assert.equal(f.listeners.size, 0);
+    f.clock.now = date();
+    f.host.vaultId = home;
+    for (let i = 0; i < 2; i++) assert.ok(await bot.confirm(await bot.review(), grants));
+    assert.equal(f.listeners.size, 1);
+    assert.equal(binds, 2);
+    f.wake();
+    await waitFor(() => alreadySent ? bot.briefs.current : bot.briefs.usage);
+    await bot.briefs.refresh();
+    assert.equal(bot.briefs.current?.manual, true);
+    assert.deepEqual(f.sent.map(item => item.background), alreadySent ? [true, false] : [false]);
+    f.clock.now = date(28);
+    f.wake(); f.wake();
+    await waitFor(() => bot.briefs.current?.day === f.host.today());
+    assert.equal(f.sent.filter(item => item.background).length, alreadySent ? 2 : 1);
+    bot.stop();
+    assert.equal(f.listeners.size, 0);
+  }
+});
+
 test('restoring a quiet brief and a read receipt never sends twice and a new day replaces it once', async () => {
   const f = fixture();
   f.clock.quiet = true;
