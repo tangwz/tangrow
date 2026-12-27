@@ -131,7 +131,10 @@ export class EngineRuntime {
   usage(): UsageTotals { return monthlyUsage(this.runs.usageLedger, this.runs.usage, this.deps.now()); }
   usageSummary(): UsageSummary { return summarizeUsage(this.runs.usageLedger, this.runs.usage); }
   ownDevice(entry: StoredChangeSet): boolean { return entry.device === this.deps.device(); }
-  undoable(entry: StoredChangeSet): boolean { return this.ownDevice(entry) && canUndo(entry.record, this.deps.now()); }
+  undoable(entry: StoredChangeSet): boolean {
+    const current = this.runs.changeSets.find(item => item.record.id === entry.record.id);
+    return !!current && this.ownDevice(current) && canUndo(current.record, this.deps.now());
+  }
 
   /** Resolves once every queued operation (such as a pending edit save) has settled. */
   whenIdle(): Promise<void> { return this.queue.then(() => undefined); }
@@ -181,7 +184,11 @@ export class EngineRuntime {
       this.busy++;
       this.changed();
       try { return await operation(); }
-      finally { this.busy--; this.changed(); }
+      finally {
+        this.runs.changeSets = pruneRuns(this.runs, this.deps.now()).changeSets;
+        this.busy--;
+        this.changed();
+      }
     });
     this.queue = next.catch(() => undefined);
     return next;
