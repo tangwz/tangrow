@@ -78,13 +78,30 @@ function decisionSubject(text: string) {
   return /^(.*?(?:例子|案例|示例|方案|版本)(?:用|选)|.{2,}?(?:排在|约在|定在)|.+? (?:is )?scheduled for )\s*\S/iu.exec(text)?.[1]?.toLowerCase();
 }
 
+function decisionSpans(text: string) {
+  const spans: { key: string; start: number; end: number }[] = [];
+  for (const match of text.matchAll(/(^|[,，]\s*)([^,，]+)/gu)) {
+    const key = decisionSubject(match[2]!);
+    if (!key) continue;
+    const previous = spans.at(-1);
+    if (previous) previous.end = match.index;
+    spans.push({ key, start: match.index + match[1]!.length, end: text.length });
+  }
+  return spans;
+}
+
 export function revisedDecision(parts: string[], next: string, zh: boolean) {
-  const key = decisionSubject(next);
-  if (!key || parts.filter(part => decisionSubject(part) === key).length !== 1) return;
-  return parts.map(part => decisionSubject(part) === key ? next : part).join(zh ? '，' : ', ');
+  const [change, other] = decisionSpans(next);
+  if (!change || change.start || other) return;
+  const matches = parts.flatMap((part, index) => decisionSpans(part)
+    .filter(span => span.key === change.key).map(span => ({ ...span, index })));
+  if (matches.length !== 1) return;
+  const { start, end, index } = matches[0]!;
+  return parts.map((part, i) => i === index ? part.slice(0, start) + next + part.slice(end) : part).join(zh ? '，' : ', ');
 }
 
 export function matchesDecisionRevision(before: string, next: string, after: string, zh: boolean) {
+  if (revisedDecision([before], next, zh) === after) return true;
   const separator = zh ? '，' : ', ';
   const key = decisionSubject(next);
   if (!key) return false;

@@ -16,12 +16,13 @@ function decisionParts(raw: string, history: Map<string, Prior>, zh: boolean, se
   const text = attribution(raw)!.text;
   const prior = history.get(raw);
   const separator = zh ? '，' : ', ';
-  if (!prior || !text.includes(separator)) return [text];
-  if (seen.has(raw)) return [];
+  if (!prior || seen.has(raw)) return [];
   seen.add(raw);
   if (prior.merged) {
     if (!prior.merged.length || !prior.merged.every(row => attribution(row))) return [];
-    const parts = prior.merged.flatMap(row => decisionParts(row, history, zh, seen));
+    const groups = prior.merged.map(row => decisionParts(row, history, zh, seen));
+    if (groups.some(parts => !parts.length)) return [];
+    const parts = groups.flat();
     const prefix = [...parts, ''].join(separator);
     return text.startsWith(prefix) && text.length > prefix.length ? [...parts, text.slice(prefix.length)] : [];
   }
@@ -42,15 +43,18 @@ function decisionParts(raw: string, history: Map<string, Prior>, zh: boolean, se
 
 function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, verified: Map<string, Prior>) {
   const { text, count, zh } = entry;
-  const existing = rows.flatMap(row => {
+  const attributed = rows.flatMap(row => {
     const source = attribution(row.raw);
-    return source && verified.has(row.raw) ? [{ ...row, ...source }] : [];
+    if (!source || !verified.has(row.raw)) return [];
+    const parts = source.count ? [source.text] : decisionParts(row.raw, verified, zh);
+    return [{ ...row, ...source, parts }];
   });
-  if (existing.some(row => row.text === text && row.count === count && (!count || row.day === day))
+  if (attributed.some(row => row.text === text && row.count === count && (!count || row.day === day))
     || rows.some(row => row.raw === '- ' + text)) return;
+  const existing = attributed.filter(row => row.parts.length);
   const replacements = existing.flatMap(row => {
     const revised = count ? row.count && row.text === text ? text : undefined
-      : !row.count ? revisedDecision(decisionParts(row.raw, verified, zh), text, zh) : undefined;
+      : !row.count ? revisedDecision(row.parts, text, zh) : undefined;
     return revised ? [{ ...row, revised }] : [];
   });
   const old = replacements.length === 1 ? replacements[0] : undefined;
@@ -124,7 +128,6 @@ export class Learning {
         for (const row of edit.rows) if (row.after) known.set(row.after, { before: row.before, merged: edit.merged });
       }
     }
-    const separator = memoryFile(path)!.zh ? '，' : ', ';
     const days = new Map<string, string[]>();
     const fromLog = async (raw: string, day: string) => {
       const path = this.memory.paths(day).log;
@@ -165,7 +168,11 @@ export class Learning {
         if (match[1] === '合并' || match[1] === 'Merged') {
           return { merged: old?.split(' ｜ ').map(row => '- ' + row) ?? [] };
         }
-        return { before: old && '- ' + old };
+        if (match[1] === '顶掉' || match[1] === 'Replaced') {
+          if (!old) continue;
+          return { before: '- ' + old };
+        }
+        return {};
       }
     };
     const pending = new Set(rows.map(row => row.raw));
@@ -175,10 +182,9 @@ export class Learning {
       const prior: Prior | undefined = known.get(raw) ?? await fromLog(raw, info.day);
       if (!prior) continue;
       known.set(raw, prior);
-      if (info.text.includes(separator)) {
-        if (prior.merged) for (const item of prior.merged) pending.add(item);
-        else if (prior.before) pending.add(prior.before);
-      }
+      if (info.count) continue;
+      if (prior.merged) for (const item of prior.merged) pending.add(item);
+      else if (prior.before) pending.add(prior.before);
     }
     return known;
   }

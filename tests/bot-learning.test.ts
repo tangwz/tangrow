@@ -1739,3 +1739,132 @@ test('deferred memory language updates never retain editors through a vault chan
     assert.ok(!(await memory()).includes(draft));
   }
 });
+
+test('residual identifiers in combined first priorities keep every source across punctuation and spacing', async t => {
+  for (const [title, alias] of [
+    ['Verify AC-4729', 'AC4729'], ['Verify AC4729', 'AC-4729'], ['Verify AC 4729', 'AC.4729'],
+    ['Verify K-77-Q', 'K77Q'], ['Verify AB.5720', 'ab 57-20'], ['Verify north.star', 'NorthStar']
+  ] as const) {
+    const combined = 'Email support about ' + alias;
+    await dispatchedFocus(t, [title, 'Email support'], combined);
+    await dispatchedFocus(t, [title, 'Email support'], [title, combined, 'Email support', 'Buy milk'].join('\n'), 'Email support\nBuy milk');
+  }
+  await dispatchedFocus(t, ['Verify AC-4729', 'Email support'], 'Email support about the other item');
+  await dispatchedFocus(t, ['Verify AC-4729', 'Email support'], 'Verify AC-4729\nEmail support about AC47290', 'Email support about AC47290');
+});
+
+test('one spoken decision can contain two explicit subjects with dates and places attached to each', async t => {
+  for (const [language, first, second, changedFirst, changedSecond] of [
+    ['en', 'the meeting is scheduled for Monday', 'writing is scheduled for Tuesday',
+      'the meeting is scheduled for Friday', 'writing is scheduled for Thursday'],
+    ['en', 'the meeting is scheduled for Monday, May 4 at 9 AM, in room 4', 'writing is scheduled for Tuesday, in Paris',
+      'the meeting is scheduled for Friday, at noon', 'writing is scheduled for Sunday, May 10'],
+    ['zh', '第二章的例子用火车', '第三章的例子用公路', '第二章的例子用轮船', '第三章的例子用飞机']
+  ] as const) {
+    const { f, memory, replies, ask, log } = await fixture(t);
+    await f.memory.first();
+    if (language === 'en') f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n');
+    const separator = language === 'en' ? ', ' : '，';
+    const say = async (text: string) => {
+      const decision = language === 'en' ? 'I decided ' + text + '.' : '我决定' + text + '。';
+      replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+      await ask(decision);
+    };
+    await say(first + separator + second);
+    const before = await memory();
+    assert.ok(before.includes(first + separator + second), before);
+    await say(changedFirst);
+    const updated = before.replace(first, changedFirst);
+    assert.equal(await memory(), updated);
+    assert.ok((await log()).includes(first + separator + second));
+    f.restart();
+    await say(changedSecond);
+    assert.equal(await memory(), updated.replace(second, changedSecond));
+    assert.ok(await f.memory.undo(f.memory.receipts[0]!.record.id));
+    assert.equal(await memory(), updated);
+  }
+});
+
+test('an unsynced earlier merge protects the current decision from replacement, consolidation and eviction', async t => {
+  for (const example of [false, true]) for (const full of [false, true]) {
+    const { f, memory, replies, ask } = await fixture(t);
+    await f.memory.first();
+    const filler = '- ' + 'z'.repeat(example ? 894 : 887) + '\n';
+    const note = f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n' + filler);
+    const say = async (part: string) => {
+      const decision = 'I decided ' + part + '.';
+      replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+      await ask(decision);
+    };
+    const subject = example ? 'the example review is scheduled for ' : 'the meeting is scheduled for ';
+    const first = subject + (example ? 'Monday' : 'Monday, May 4 at 9 AM');
+    const second = example ? 'use a train as the example' : 'writing is scheduled for Tuesday';
+    await say(first);
+    await say(second);
+    assert.ok((await memory()).includes(first + ', ' + second));
+    const originalLog = f.memory.paths().log;
+    if (!full) note.content = note.content.replace(filler, '');
+    f.flags.now += 86400000;
+    await say(example ? subject + 'Friday' : 'writing is scheduled for Friday');
+    const revised = example ? subject + 'Friday, ' + second : first + ', writing is scheduled for Friday';
+    const raw = (await memory()).split('\n').find(line => line.startsWith('- ' + revised))!;
+    assert.ok(raw);
+    const copied = [f.memory.paths().memory, f.memory.paths().log];
+    const { f: client, ask: askRemote, memory: local, replies: remoteReplies } = await fixture(t);
+    client.flags.now = f.flags.now + 86400000;
+    await client.memory.first();
+    for (const path of copied) client.vault.app.vault.seedFile(path, (await f.vault.host.read(path))!);
+    assert.ok(!client.host.note(originalLog) && !client.memory.receipts.length);
+    const before = await local();
+    const decision = 'I decided ' + subject + 'Wednesday.';
+    remoteReplies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+    await askRemote(decision);
+    const body = await local();
+    assert.ok(body.split('\n').includes(raw), body.slice(-200));
+    if (full) assert.equal(body, before);
+    else {
+      assert.ok(body.includes('- ' + subject + 'Wednesday (You said · '));
+      assert.ok(await client.memory.undo(client.memory.receipts[0]!.record.id));
+      assert.equal(await local(), before);
+    }
+  }
+});
+
+test('a cached first priority with only the public half of a mixed line is discarded before dispatch', async t => {
+  const { f, sent, replies } = await fixture(t, true);
+  f.vault.app.vault.seedFile('Work/Allowed.md', '');
+  f.tasks.push({ path: 'Work/Allowed.md', line: 0, text: 'Email support 📅 2026-12-27', done: false });
+  const { sources } = f.memory.initial();
+  assert.deepEqual(sources.map(source => source.title), ['Email support']);
+  await f.memory.first('', 'Email support');
+  const access = load(f.host);
+  assert.ok(access && access !== 'removing');
+  const key = firstFocusKey(access);
+  await localRecord(f.host, key, () => ({ version: 4, access: key, lines: [{ text: 'Email support about AC4729', sources }] }));
+  f.restart();
+  f.host.clock!.desktop = false;
+  f.bot.briefs.start();
+  replies.push({ important: ['t1'], today: [], later: [] });
+  await f.bot.briefs.refresh();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /Email support/u);
+  assert.doesNotMatch(sent[0]!, /AC4729|"focus":/u);
+});
+
+test('repeated subjects or an ambiguous correction never pick a decision to overwrite', async t => {
+  const subject = 'the meeting is scheduled for ';
+  for (const [first, change] of [
+    [subject + 'Monday, ' + subject + 'Tuesday', subject + 'Friday'],
+    [subject + 'Monday', subject + 'Friday, writing is scheduled for Saturday']
+  ] as const) {
+    const { f, memory, replies, ask } = await fixture(t);
+    await f.memory.first();
+    for (const part of [first, change]) {
+      const decision = 'I decided ' + part + '.';
+      replies.push({ action: 'finish', decision, blocks: [{ text: 'OK' }] });
+      await ask(decision);
+      assert.ok((await memory()).includes('- ' + first + '（你说的'));
+    }
+    assert.ok((await memory()).includes('- ' + change + '（你说的'));
+  }
+});
