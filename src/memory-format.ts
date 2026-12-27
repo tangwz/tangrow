@@ -92,27 +92,43 @@ function scheduleDetail(text: string) {
     || /^在[\p{Script=Han}\d]{1,12}(?:室|馆|厅|楼|站|中心)$/u.test(text);
 }
 
-const pairs = new Map(['《》', '〈〉', '「」', '『』', '“”', '‘’', '""', "''", '()', '（）', '【】', '[]', '{}']
+function scheduleSubject(subject: string) {
+  if (!subject.split(' ').every(word => /^\p{L}[\p{L}\d'’-]*$/u.test(word))) return false;
+  for (const space of subject.matchAll(/ /gu)) {
+    if (scheduleDetail(subject.slice(0, space.index))) return false;
+  }
+  return true;
+}
+
+const quotes = ['《》', '〈〉', '「」', '『』', '“”', '‘’', '""', "''"];
+const pairs = new Map([...quotes, '()', '（）', '【】', '[]', '{}']
   .map(pair => [pair[0]!, pair[1]!] as const));
 const closing = new Set(pairs.values());
+const decisionVerb = /(?:例子|案例|示例|方案|版本)(?:用|选)|(排在|约在|定在)|( (?:is )?scheduled for )/giu;
 
 function outerClauses(text: string) {
-  const stack: string[] = [];
+  const stack: { close: string; start: number; quoted: boolean }[] = [];
   const outer = text.split('');
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!;
-    if (stack.length) outer[i] = '_';
+    const current = stack.at(-1);
     const previous = text[i - 1] ?? '';
     if ((c === "'" || c === '’') && /[\p{Script=Latin}\d]/u.test(previous)) {
       if (/[\p{Script=Latin}\d]/u.test(text[i + 1] ?? '')) continue;
-      if (stack.at(-1) !== c) {
+      if (current?.close !== c) {
         if (/s/iu.test(previous)) continue;
         return;
       }
     }
     const close = pairs.get(c);
-    if (stack.at(-1) === c) stack.pop();
-    else if (close) stack.push(close);
+    if (current?.close === c) {
+      stack.pop();
+      if (!current.quoted) {
+        const note = outer.slice(current.start + 1, i).join('');
+        if ((' ' + note).search(decisionVerb) >= 0 || note.split(/[,，]/u).some(part => independentDecision(part.trim()))) return;
+      }
+      outer.fill('_', current.start + 1, i + 1);
+    } else if (close) stack.push({ close, start: i, quoted: current?.quoted || quotes.includes(c + close) });
     else if (closing.has(c)) return;
   }
   if (!stack.length) return outer.join('').split(/[,，]/u);
@@ -139,14 +155,17 @@ export function decisionSpans(text: string): DecisionSpan[] | undefined {
     const start = end - outer.length;
     const clause = text.slice(start, end);
     if (!clause) return;
-    const [verb, extra] = outer.matchAll(/(?:例子|案例|示例|方案|版本)(?:用|选)|(排在|约在|定在)|( (?:is )?scheduled for )/giu);
-    if (extra || verb?.[2] && /\band\b/iu.test(outer)) return;
+    const [verb, extra] = outer.matchAll(decisionVerb);
+    if (extra) return;
     const previous = spans.at(-1);
     if (verb) {
-      const key = clause.slice(0, verb.index + verb[0].length).toLowerCase();
-      if (!clause.slice(key.length).trim() || verb[1] && verb.index < 2 || clauses.length > 1 && !workTopic.test(key)) return;
-      if (from && verb[2] && !/^\p{L}[\p{L}'’ -]*$/u.test(outer.slice(0, verb.index))) return;
-      spans.push({ key, schedule: !!(verb[1] || verb[2]), start, end });
+      const skip = from && verb[2] ? /^and +/iu.exec(outer)?.[0].length ?? 0 : 0;
+      if (verb[2] && /\band\b/iu.test(outer.slice(skip))) return;
+      if (from && verb[2] && !scheduleSubject(outer.slice(skip, verb.index))) return;
+      const keyEnd = verb.index + verb[0].length;
+      const key = clause.slice(skip, keyEnd).toLowerCase();
+      if (!clause.slice(keyEnd).trim() || verb[1] && verb.index < 2 || clauses.length > 1 && !workTopic.test(key)) return;
+      spans.push({ key, schedule: !!(verb[1] || verb[2]), start: start + skip, end });
     } else if (previous?.schedule && previous.end === from - 1 && scheduleDetail(clause)) previous.end = end;
     else if (clauses.length > 1 && !independentDecision(clause)) return;
     from = end + 1;

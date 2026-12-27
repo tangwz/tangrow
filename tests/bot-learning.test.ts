@@ -2048,6 +2048,8 @@ test('uncertain comma tails and unbalanced delimiters cannot splice, merge or ev
   const en = 'I decided the meeting is scheduled for ';
   const zh = '我决定第二章的例子用';
   for (const [first, next] of [
+    ['我决定项目评审定在周一（演示方案用精简版）', '我决定项目评审定在周五'],
+    ['我决定项目评审定在周一(演示方案用精简版)', '我决定项目评审定在周五'],
     [en + 'Monday, near the east entrance.', en + 'Friday at 2 PM.'],
     [en + 'Monday, 25:71.', en + 'Friday.'],
     [en + 'Monday, 9 AM, locally.', en + 'Friday.'],
@@ -2215,6 +2217,10 @@ for (const [scenario, first, next] of [
     'the review is scheduled for Friday'],
   ['a clock before another subject', 'the review is scheduled for Tuesday, 9:30 AM while writing is scheduled for Wednesday',
     'the review is scheduled for Friday, 2 PM'],
+  ['a time phrase before another subject', 'the review is scheduled for Tuesday, at noon while writing is scheduled for Wednesday',
+    'the review is scheduled for Friday at 2 PM'],
+  ['a parenthetical schedule', 'the meeting is scheduled for Monday (the review is scheduled for Tuesday)',
+    'the meeting is scheduled for Friday'],
   ['a time joined to the next subject', "the meeting is scheduled for Monday, 9 AM and the clients' review is scheduled for Tuesday",
     'the meeting is scheduled for Friday, 2 PM']
 ] as const) test('an uncertain decision stays intact with ' + scenario, async t => {
@@ -2259,4 +2265,25 @@ test('a separate schedule or quoted predicate does not block a single correction
   await checkDecisionChange(t, "I decided the meeting is scheduled for Monday, 9 AM, the clients' review is scheduled for Tuesday.",
     'I decided the meeting is scheduled for Friday at 2 PM.', "the meeting is scheduled for Friday at 2 PM, the clients' review is scheduled for Tuesday");
   await checkDecisionChange(t, '我决定第二章的例子用《开篇，“第三章的例子用火车”》', '我决定第二章的例子用《春天》', '第二章的例子用《春天》');
+  await checkDecisionChange(t, '我决定第二章的例子用《开篇（演示方案用精简版）》', '我决定第二章的例子用《春天》', '第二章的例子用《春天》');
 });
+
+for (const [join, review] of [[', and ', 'the review'], [', ', 'the Q4 review']] as const) {
+  test('either schedule can change across the comma in Monday' + join + review, async t => {
+    const client = await fixture(t);
+    await client.f.memory.first();
+    client.f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n');
+    const first = 'the meeting is scheduled for Monday' + join + review + ' is scheduled for Tuesday';
+    await sendDecision(client, 'I decided ' + first + '.');
+    const original = await client.memory();
+    assert.ok(original.includes(first));
+    await sendDecision(client, 'I decided the meeting is scheduled for Friday.');
+    const friday = original.replace('Monday', 'Friday');
+    assert.equal(await client.memory(), friday);
+    client.f.restart();
+    await sendDecision(client, 'I decided ' + review + ' is scheduled for Thursday.');
+    assert.equal(await client.memory(), friday.replace('Tuesday', 'Thursday'));
+    assert.ok(await client.f.memory.undo(client.f.memory.receipts[0]!.record.id));
+    assert.equal(await client.memory(), friday);
+  });
+}
