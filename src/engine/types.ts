@@ -243,6 +243,7 @@ export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 export interface EngineHost {
   botRecorded?(record: ChangeSetRecord, previous: ChangeSetRecord): Promise<void> | undefined;
   memoryAllowed?(request: MemoryRequest, undo: boolean): boolean;
+  memoryParts?(path: string, heading: string, rows: { raw: string }[]): Promise<Map<string, string[]>>;
   writeMemory?(path: string, expected: string | null, next: string, current: () => boolean): Promise<boolean>;
   exists?(path: string): boolean;
   taskEnabled?(): boolean;

@@ -101,8 +101,14 @@ function clauseEnds(text: string) {
   const ends: number[] = [];
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!;
-    if ((c === "'" || c === '’') && /[\p{Script=Latin}\d]/u.test(text[i - 1] ?? '')
-      && /\p{Script=Latin}/u.test(text[i + 1] ?? '')) continue;
+    const previous = text[i - 1] ?? '';
+    if ((c === "'" || c === '’') && /[\p{Script=Latin}\d]/u.test(previous)) {
+      if (/[\p{Script=Latin}\d]/u.test(text[i + 1] ?? '')) continue;
+      if (stack.at(-1) !== c) {
+        if (/s/iu.test(previous)) continue;
+        return;
+      }
+    }
     const close = pairs.get(c);
     if (stack.at(-1) === c) stack.pop();
     else if (close) stack.push(close);
@@ -112,7 +118,13 @@ function clauseEnds(text: string) {
   if (!stack.length) return [...ends, text.length];
 }
 
-const independentDecision = /^(?:(?:and )?(?:(?:I|we) (?:chose|decided|agreed)|keep|use) |我(?:们)?决定|\p{Script=Han}+(?:选择|保留))\S/iu;
+export const workTopic = /例子|方案|案例|示例|版本|章节|项目|计划日期|截止日期|评审|会议|写作|复盘|文章|任务|发布|文档|排期|需求|交付|线稿|example|chapter|project|writing|task|meeting|release|review|deadline|document/iu;
+
+function independentDecision(clause: string) {
+  return /^(?:and )?(?:(?:I|we) chose|use) (?:an?|the) [\p{L}'’-]+(?: [\p{L}'’-]+)* (?:as (?:an?|the) example|for chapter [\p{L}\d]+)$/iu.test(clause)
+    || /^keep the (?:[\p{L}-]+ )*(?:notes|data)$/iu.test(clause)
+    || /^(?:我(?:们)?决定(?:最后)?附上|\p{Script=Han}+(?:选择|保留))\p{Script=Han}+$/u.test(clause);
+}
 
 type DecisionSpan = { key: string; schedule: boolean; start: number; end: number };
 
@@ -126,10 +138,11 @@ export function decisionSpans(text: string): DecisionSpan[] | undefined {
     if (!clause) return;
     const subject = /^(?:(.*?(?:例子|案例|示例|方案|版本)(?:用|选))|(.{2,}?(?:排在|约在|定在)|.+? (?:is )?scheduled for ))\s*\S/iu.exec(clause);
     const key = (subject?.[1] ?? subject?.[2])?.toLowerCase();
+    if (key && ends.length > 1 && !workTopic.test(key)) return;
     const previous = spans.at(-1);
     if (key) spans.push({ key, schedule: !!subject?.[2], start: end - clause.length, end });
     else if (previous?.schedule && previous.end === from - 1 && scheduleDetail(clause)) previous.end = end;
-    else if (ends.length > 1 && !independentDecision.test(clause)) return;
+    else if (ends.length > 1 && !independentDecision(clause)) return;
     from = end + 1;
   }
   return spans;
@@ -158,7 +171,7 @@ export function revisedDecision(parts: string[], change: Revision, zh: boolean) 
     if (other || replacement?.key !== key || replacement.start !== 0 || replacement.end !== next.length) continue;
     const updated = parts.map((part, i) => i === index ? part.slice(0, start) + next + part.slice(end) : part);
     const text = updated.join(separator);
-    if ('next' in change || text === change.after) return { text, parts: updated };
+    if ('next' in change || text === change.after) return { text, parts: updated, next };
   }
 }
 

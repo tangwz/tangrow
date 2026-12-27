@@ -121,6 +121,19 @@ export async function memoryProof(host: EngineHost, change: MemoryChange) {
   if (edit.type !== 'learn') return true;
   const file = memoryFile(edit.proof.path);
   if (!file?.day || !host.memoryAllowed?.(change, false)) return false;
+  const additions = edit.rows.filter(row => row.after);
+  const before = additions[0]?.before;
+  const after = additions[0]?.after;
+  const item = after && attribution(after);
+  if (!item || additions.length !== 1) return false;
+  const zh = memoryFile(change.target)!.zh;
+  const originals = edit.rows.flatMap(row => row.before ? [{ raw: row.before }] : []);
+  const history = originals.length && host.memoryParts ? await host.memoryParts(change.target, edit.heading, originals) : undefined;
+  if (history && originals.some(({ raw }) => {
+    const parts = history.get(raw);
+    return !parts?.length || parts.join(zh ? '，' : ', ') !== attribution(raw)?.text
+      || parts.some(part => !decisionSpans(part));
+  })) return false;
   const read = host.readForWrite ? await host.readForWrite(edit.proof.path) : { content: await host.read(edit.proof.path), fromEditor: false };
   if (read.fromEditor || !read.content) return false;
   const state = parsed(host, read.content);
@@ -132,12 +145,7 @@ export async function memoryProof(host: EngineHost, change: MemoryChange) {
   const facts = (state.sections.get(names.facts) ?? (!file.zh ? state.sections.get("Today's events") : undefined))?.rows;
   if (!facts?.some(row => row.raw === edit.proof.line)) return false;
   const evidence = eventText(edit.proof.line);
-  const additions = edit.rows.filter(row => row.after);
-  const after = additions[0]?.after;
-  const item = after && attribution(after);
-  if (!evidence || !item || additions.length !== 1) return false;
-  const zh = memoryFile(change.target)!.zh;
-  if (after !== learnedText(item.text, file.day, zh, item.count)) return false;
+  if (!evidence || after !== learnedText(item.text, file.day, zh, item.count)) return false;
   if (edit.merged !== undefined) {
     if (item.count || !Array.isArray(edit.merged) || !edit.merged.length || new Set(edit.merged).size !== edit.merged.length) return false;
     const parts = edit.merged.map(line => {
@@ -152,14 +160,15 @@ export async function memoryProof(host: EngineHost, change: MemoryChange) {
     const prefix = decisionFact(edit.heading, '', file.zh);
     if (!evidence.startsWith(prefix)) return false;
     const next = evidence.slice(prefix.length);
-    const before = additions[0]?.before;
     const consolidation = edit.rows.length > 1 && edit.rows.every(row => {
-      const source = row.before && attribution(row.before);
-      return source && !source.count && decisionSpans(source.text)?.length === 0;
+      if (!row.before) return false;
+      const source = attribution(row.before);
+      return source && !source.count && (history?.get(row.before) ?? [source.text]).every(part => decisionSpans(part)?.length === 0);
     });
     if (!before || consolidation) return next === item.text;
     const previous = attribution(before);
-    return !!previous && !previous.count && revisedDecision([previous.text], { next }, zh)?.text === item.text;
+    if (!previous || previous.count) return false;
+    return revisedDecision(history?.get(before) ?? [previous.text], { after: item.text }, zh)?.next === next;
   }
   const action = observedActions(file.zh).findIndex(([event]) => event === evidence);
   return action >= 0 && edit.heading === memoryNames(zh).about && item.count >= 2 && item.text === observedActions(zh)[action]![1]

@@ -32,12 +32,12 @@ function decisionParts(raw: string, history: Map<string, Prior>, zh: boolean, se
   return revisedDecision(parts, { after: text }, zh)?.parts ?? [];
 }
 
-function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, verified: Map<string, Prior>) {
+function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, verified: Map<string, string[]>) {
   const { text, count, zh } = entry;
   const attributed = rows.flatMap(row => {
     const source = attribution(row.raw);
-    if (!source || !verified.has(row.raw)) return [];
-    const parts = source.count ? [source.text] : decisionParts(row.raw, verified, zh);
+    const parts = verified.get(row.raw);
+    if (!source || !parts) return [];
     return [{ ...row, ...source, parts }];
   });
   if (attributed.some(row => row.text === text && row.count === count && (!count || row.day === day))
@@ -181,6 +181,17 @@ export class Learning {
     return known;
   }
 
+  async verifiedParts(path: string, heading: string, rows: { raw: string }[]) {
+    const history = await this.verified(path, heading, rows);
+    const zh = memoryFile(path)!.zh;
+    const parts = new Map<string, string[]>();
+    for (const { raw } of rows) {
+      const source = attribution(raw);
+      if (source && history.has(raw)) parts.set(raw, source.count ? [source.text] : decisionParts(raw, history, zh));
+    }
+    return parts;
+  }
+
   private async apply(entry: Entry, authority: string) {
     if (!this.memory.automatic || this.memory.settings?.id !== authority) return;
     const { proof, heading } = entry;
@@ -192,7 +203,7 @@ export class Learning {
     const added = changes.filter(row => /^(?:新记|顶掉|合并|Added|Replaced|Merged) · /u.test(eventText(row.raw) ?? ''));
     if (added.length >= 5) return;
     const rows = note.rows(heading);
-    const update = plan(rows, entry, day, await this.verified(note.path, heading, rows));
+    const update = plan(rows, entry, day, await this.verifiedParts(note.path, heading, rows));
     if (!update || !this.memory.automatic || this.memory.settings?.id !== authority) return;
     const id = await this.host.memory!.submit({ authority, target: note.path, edit: { type: 'learn', heading, ...update, proof } });
     await this.memory.journal.flush();

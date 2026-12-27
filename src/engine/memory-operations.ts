@@ -7,6 +7,7 @@ import { memoryFile, MEMORY_TASK } from '../memory-format';
 export function memoryOperations(host: ObsidianEngineHost, engine: EngineRuntime, options: {
   exclusions(): ContextExclusions | undefined;
   enabled(request: MemoryRequest, undo: boolean): boolean;
+  parts: NonNullable<ObsidianEngineHost['memoryParts']>;
   record(record: ChangeSetRecord, previous: ChangeSetRecord): Promise<void> | undefined;
   folder(path: string): Promise<void>;
 }) {
@@ -18,6 +19,7 @@ export function memoryOperations(host: ObsidianEngineHost, engine: EngineRuntime
     return allowed(request.target) && (request.edit.type !== 'learn' || allowed(request.edit.proof.path));
   };
   host.botRecorded = options.record;
+  host.memoryParts = options.parts;
   const receipts = () => engine.changeSets().flatMap(entry => {
     if (entry.record.taskId !== MEMORY_TASK || !engine.ownDevice(entry)) return [];
     return [{ record: entry.record, undoable: engine.undoable(entry), retryable: engine.retryable(entry) }];

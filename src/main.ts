@@ -499,6 +499,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         memory: memoryOperations(this.engineHost, this.engine, {
           exclusions: () => this.alive && this.access.canUse() && hasValidSupportFolder(this.settings) ? this.engineExclusions() : undefined,
           enabled: (request, undo) => !!this.bot?.memory.allowed(request, undo),
+          parts: async (path, heading, rows) => this.bot?.memory.learning.verifiedParts(path, heading, rows) ?? new Map<string, string[]>(),
           record: (record, previous) => this.bot?.memory.recorded(record, previous),
           folder: async path => {
             const file = this.app.vault.getFileByPath(path);

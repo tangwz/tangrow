@@ -37,6 +37,7 @@ export function notebook(app?: Parameters<typeof memoryVault>[0], device?: strin
     bot?.stop();
     host.memory = memoryOperations(vault.host, vault.restart(), {
       exclusions: () => exclusions, record: (record, previous) => bot.memory.recorded(record, previous),
+      parts: (path, heading, rows) => bot.memory.learning.verifiedParts(path, heading, rows),
       enabled: (request, undo) => bot.memory.allowed(request, undo), folder: async () => {}
     });
     bot = createBot(host)!;

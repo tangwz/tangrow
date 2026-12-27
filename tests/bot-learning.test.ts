@@ -2081,3 +2081,127 @@ test('uncertain comma tails and unbalanced delimiters cannot splice, merge or ev
     }
   }
 });
+
+test('plural possessives never hide an independent choice between apostrophes', async t => {
+  for (const mark of ["'", '’']) {
+    const client = await fixture(t);
+    await client.f.memory.first();
+    client.f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n');
+    const when = 'Monday at the clients' + mark + ' office';
+    const choice = 'and I chose the editors' + mark + ' draft for chapter two';
+    await sendDecision(client, 'I decided the meeting is scheduled for ' + when + ', ' + choice + '.');
+    const original = await client.memory();
+    assert.ok(original.includes(when + ', ' + choice));
+    await sendDecision(client, 'I decided the meeting is scheduled for Friday.');
+    assert.equal(await client.memory(), original.replace(when, 'Friday'));
+    assert.ok(await client.f.memory.undo(client.f.memory.receipts[0]!.record.id));
+    assert.equal(await client.memory(), original);
+  }
+  for (const title of ["'It's spring, again'", '‘The client’s notes, revised’', "《序（'A, B'），后记》"]) {
+    await checkDecisionChange(t, '我决定第二章的例子用' + title, '我决定第二章的例子用《春天》', '第二章的例子用《春天》');
+  }
+});
+
+test('a dependent clause in one utterance stays with its original schedule', async t => {
+  for (const tail of ['and we agreed to start it at 9 AM', 'and I decided to move it to noon', 'and I chose it',
+    'it is scheduled for 9 AM', 'and we agreed it is scheduled for 9 AM',
+    'use it at noon', "at the clients' office, 'in room 4", 'a train as the example for chapter two']) {
+    const meeting = tail.startsWith('a train') ? 'the review of the examples is scheduled for ' : 'the meeting is scheduled for ';
+    const client = await fixture(t);
+    await client.f.memory.first();
+    const file = client.f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n');
+    await sendDecision(client, 'I decided ' + meeting + 'Monday, ' + tail + '.');
+    const original = await client.memory();
+    assert.ok(original.includes(meeting + 'Monday, ' + tail), tail);
+    const next = meeting + 'Friday, 2 PM';
+    await sendDecision(client, 'I decided ' + next + '.');
+    assert.equal(await client.memory(), original + '- ' + next + ' (You said · 2026-12-27)\n');
+    assert.ok(await client.f.memory.undo(client.f.memory.receipts[0]!.record.id));
+    assert.equal(await client.memory(), original);
+    const row = original.split('\n').find(line => line.startsWith('- '))!;
+    const full = original.replace(row, '- ' + 'z'.repeat(1000 - memorySize([row])) + '\n' + row);
+    file.content = full;
+    await sendDecision(client, 'I decided ' + meeting + 'Sunday.');
+    assert.equal(await client.memory(), full);
+  }
+});
+
+test('a verified merge keeps a plain example in either order across days, replay and undo', async t => {
+  const review = 'the review of the examples is scheduled for ';
+  const train = 'a train as the example for chapter two';
+  for (const reverse of [false, true]) for (const synced of [false, true]) {
+    const writer = await fixture(t);
+    await writer.f.memory.first();
+    writer.f.vault.app.vault.seedFile('Helper/Bot memory.md', '## Your rules\n\n## About you\n- ' + 'z'.repeat(880) + '\n');
+    const inputs = ['I decided ' + review + 'Monday.', 'I chose ' + train + '.'];
+    if (reverse) inputs.reverse();
+    await sendDecision(writer, inputs[0]!);
+    const first = await writer.memory();
+    await sendDecision(writer, inputs[1]!);
+    const merged = await writer.memory();
+    assert.ok(merged.includes(reverse ? train + ', ' + review + 'Monday' : review + 'Monday, ' + train));
+    assert.match(await writer.log(), /合并|Merged/u);
+    const merge = writer.f.memory.receipts[0]!.record.id;
+    const client = synced ? await fixture(t) : writer;
+    if (synced) {
+      await client.f.memory.first();
+      for (const file of writer.f.files()) client.f.vault.app.vault.seedFile(file.path, file.content);
+      assert.equal(client.f.memory.receipts.length, 0);
+    } else {
+      const log = writer.f.files().find(file => file.path === writer.f.memory.paths().log)!;
+      log.content = log.content.replace(/^- .*合并 · .*$/mu, '');
+      assert.doesNotMatch(await writer.log(), /合并|Merged/u);
+    }
+    const states = [merged];
+    const undo: string[] = [];
+    for (const [from, to] of [['Monday', 'Friday'], ['Friday', 'Sunday']] as const) {
+      const previousDay = client.f.host.today();
+      client.f.flags.now += 86400000;
+      client.f.restart();
+      await sendDecision(client, 'I decided ' + review + to + '.');
+      const next = states.at(-1)!.replace(from, to).replace(previousDay, client.f.host.today());
+      assert.equal(await client.memory(), next);
+      assert.match(await client.log(), /顶掉|Replaced/u);
+      undo.push(client.f.memory.receipts[0]!.record.id);
+      states.push(next);
+    }
+    while (undo.length) {
+      assert.ok(await client.f.memory.undo(undo.pop()!));
+      states.pop();
+      assert.equal(await client.memory(), states.at(-1));
+    }
+    if (!synced) {
+      assert.ok(await writer.f.memory.undo(merge));
+      assert.equal(await writer.memory(), first);
+    }
+  }
+});
+
+test('the engine checks the same merge at write time and cannot infer it from the displayed comma', async t => {
+  const review = 'the review of the examples is scheduled for ';
+  const first = review + 'Monday';
+  const next = review + 'Friday';
+  for (const tail of ['writing is scheduled for Tuesday', 'a train as the example for chapter two']) {
+    const client = await fixture(t);
+    const { f } = client;
+    await f.memory.first();
+    const before = first + ', ' + tail + ' (You said · 2026-12-26)';
+    const original = '## Your rules\n\n## About you\n- ' + before + '\n';
+    f.vault.app.vault.seedFile('Helper/Bot memory.md', original);
+    const source = first + ' (You said · 2026-12-26)';
+    const log = f.vault.app.vault.seedFile('Helper/Bot log/2026-12-26.md',
+      '## Recorded\n- 09:00 Added · About you: ' + source + '\n- 10:00 Merged · About you: ' + before + ' Previously: ' + source + '\n');
+    let writing = false;
+    f.flags.persist = data => {
+      if (data.changeSets.some(set => Object.values(set.record.items).some(item => item.status === 'writing'))) {
+        writing = true;
+        log.content = '## Recorded\n';
+      }
+    };
+    await sendDecision(client, 'I decided ' + next + '.');
+    assert.equal(writing, true);
+    assert.equal(await client.memory(), original);
+    assert.ok((await client.log()).includes(next));
+    assert.doesNotMatch(await client.log(), /顶掉|Replaced/u);
+  }
+});

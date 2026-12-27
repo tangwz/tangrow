@@ -1,5 +1,5 @@
 import { looksLikeInstructions } from '../engine/injection';
-import { localDateKey, plainMemoryText, timeSlot } from '../memory-format';
+import { localDateKey, plainMemoryText, timeSlot, workTopic } from '../memory-format';
 
 export function isSetting(text: string) {
   return /(?:简报|周末|brief|weekend).{0,16}(?:\d{1,2}[:：点时]|早上|晚上|时间|准备|不做|开启|关闭|开关|skip|disable|enable|schedule|time|on weekends)|(?:周末|weekends?).{0,12}(?:简报|brief)|(?:每天|每日|daily).{0,10}(?:最多|上限|预算|limit|budget)|(?:自动记忆|自动写入|日志开关)/iu.test(text);
@@ -28,8 +28,7 @@ export function decision(input: string, hint?: string) {
   const matched = hint && clauses.includes(clean(hint)) ? clean(hint) : undefined;
   const candidate = matched ?? (clauses.length === 1 ? clauses[0] : undefined);
   if (!candidate || candidate.length > 180) return;
-  const work = /例子|方案|案例|示例|版本|章节|项目|计划日期|截止日期|评审|会议|写作|复盘|文章|任务|发布|文档|排期|需求|交付|线稿|example|chapter|project|writing|task|meeting|release|review|deadline|document/iu;
-  if (!work.test(candidate)) return;
+  if (!workTopic.test(candidate)) return;
   const slot = /^(?:我(?:们)?决定)?(?:写作|会议|评审|复盘)排在(.+)$/u.exec(candidate)?.[1];
   if (slot && !timeSlot(slot.trim())) return;
   const day = slot && /^\d{4}-\d\d-\d\d/u.exec(slot.trim())?.[0];
