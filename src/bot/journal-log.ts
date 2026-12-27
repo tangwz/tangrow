@@ -163,7 +163,7 @@ export class JournalLog {
 
   flush() { return this.save(); }
 
-  async append(make: (zh: boolean) => Contents, day = this.host.today(), path?: string, id?: string) {
+  async append(make: (zh: boolean) => Contents, day = this.host.today(), path?: string, id?: string, at?: number) {
     const authority = this.active()?.writing?.id;
     if (!authority || !this.enabled) return;
     let target: string;
@@ -176,7 +176,7 @@ export class JournalLog {
     const file = memoryFile(target);
     if (!file || file.day !== day) return;
     const data = make(file.zh);
-    const now = new Date(this.host.clock?.now() ?? Date.now());
+    const now = new Date(at ?? this.host.clock?.now() ?? Date.now());
     const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
     const stamp = time + '.' + String(now.getMilliseconds()).padStart(3, '0');
     const rows = (items?: string[]) => (items ?? []).map(plainFact).filter(plainMemoryText).map(text => '- ' + stamp + ' ' + text);

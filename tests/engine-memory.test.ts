@@ -270,3 +270,13 @@ test('same-name personal files remain untouched and recognizable legacy files ke
     assert.doesNotMatch(old.content, /What happened today/u);
   }
 });
+
+test('the recognized legacy English section supplies the same grounded decision proof as the current heading', async () => {
+  const f = memoryVault();
+  const file = f.app.vault.seedFile(logPath, "## Today's events\n- First\n\n## Recorded\n");
+  await f.submit(log);
+  assert.ok(await f.submit(learn));
+  assert.match((await f.host.read(memoryPath))!, /Use the December example/u);
+  assert.equal(file.content.match(/Today's events/gu)?.length, 1);
+  assert.doesNotMatch(file.content, /What happened today/u);
+});

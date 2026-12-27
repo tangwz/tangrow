@@ -68,7 +68,7 @@ export interface MemoryRow {
 }
 
 export type MemoryEdit =
-  | { type: 'rules'; lines: string[] }
+  | { type: 'rules'; lines: string[]; initial?: true }
   | { type: 'manual'; heading: string; row: MemoryRow }
   | { type: 'rename'; from: string; to: string }
   | { type: 'learn'; heading: string; rows: MemoryRow[]; merged?: string[]; proof: { path: string; line: string } }
@@ -153,7 +153,15 @@ export type ItemStatus = 'pending' | 'writing' | 'done' | 'paused';
 export type UndoStatus = 'pending' | 'writing' | 'done' | 'skipped';
 export type PauseReason = 'conflict' | 'source-changed' | 'dependency' | 'missing' | 'chain-broken' | 'unsupported' | 'managed-block-changed' | 'error';
 
+export interface LogIntent {
+  authority: string;
+  path: string;
+  at: number;
+  undo: boolean;
+}
+
 export interface ItemState {
+  logIntents?: LogIntent[];
   status: ItemStatus;
   pause?: PauseReason;
   /** Revision of the target right before this item was written. */

@@ -77,18 +77,33 @@ export function distinctFolders(folders: string[]): string[] {
   return [...new Set(folders)].filter(path => !folders.some(parent => path.startsWith(parent + '/')));
 }
 
-export function memoryPreview(body: string, relevant: Set<string>, projects?: Set<string>) {
-  let include = false;
-  const lines: string[] = [];
-  for (const text of body.split(/\r?\n/)) {
-    const heading = /^ {0,3}#{1,2}[ \t]+(.+)$/u.exec(text)?.[1]?.trim();
-    if (heading) {
-      const project = /^(?:项目|Project)\s*·\s*(.+)$/.exec(heading)?.[1];
-      include = project ? relevant.has(project) : ['你定的', '关于你', 'Your rules', 'About you'].includes(heading);
-      if (include || project && (!projects || projects.has(project))) lines.push(heading);
-    } else if (include && text.trim()) lines.push(text);
+export function projectedRows(body: string, projects: Set<string>, relevant?: Set<string>) {
+  const visible: number[] = [];
+  const lines = body.split(/\r?\n/u);
+  const stack: { depth: number; hidden: boolean }[] = [];
+  const parsed = markdownBlocks(body, true);
+  for (const [i, text] of lines.entries()) {
+    const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)\s*$/u.exec(text);
+    if (heading || parsed.lines[i]?.kind === 'setext') {
+      const depth = heading?.[1]?.length ?? 1;
+      while (stack.length && stack.at(-1)!.depth >= depth) stack.pop();
+      const name = heading?.[2]?.replace(/[ \t]+#+$/u, '').trim() ?? '';
+      const project = /^(?:项目|Project)\s*·\s*(.+)$/u.exec(name)?.[1];
+      const known = ['你定的', '关于你', 'Your rules', 'About you'].includes(name);
+      const hidden = !!stack.at(-1)?.hidden || (project ? !projects.has(project) : !known && !(depth === 1 && /^(?:Bot memory|Bot 记忆)$/iu.test(name)));
+      stack.push({ depth, hidden: hidden || !heading || !!project && !!relevant && !relevant.has(project) });
+      if (heading && !hidden && (known || project || !relevant)) visible.push(i);
+    } else if (stack.length ? !stack.at(-1)?.hidden : !relevant) visible.push(i);
   }
-  return lines;
+  return visible;
+}
+
+export function memoryPreview(body: string, relevant: Set<string>, projects = new Set<string>()) {
+  const lines = body.split(/\r?\n/u);
+  return projectedRows(body, projects, relevant).flatMap(row => {
+    const text = lines[row]!.replace(/^ {0,3}#{1,6}[ \t]+/u, '');
+    return text.trim() ? [text] : [];
+  });
 }
 
 export function logFactLines(body: string, includeMemory = false, parsed = markdownBlocks(body, true)) {
@@ -132,12 +147,13 @@ async function readAllowed(host: BotHost, rules: ContextExclusions, path?: strin
 }
 
 export async function filterLog(links: VaultLinks, path: string, body: string, allowed: (target: string) => Promise<boolean>, includeMemory = false,
-  project?: (name: string) => boolean) {
+  project?: (name: string) => Promise<boolean>) {
   const parsed = markdownBlocks(body, true);
-  const rows = logFactLines(body, includeMemory, parsed).flatMap(({ text, row }) => {
-    const name = /(?:项目|Project)\s*·\s*([^：:]+)[：:]/u.exec(text)?.[1]?.trim();
-    return !name || project?.(name) ? [row] : [];
-  });
+  const rows: number[] = [];
+  for (const { text, row } of logFactLines(body, includeMemory, parsed)) {
+    const names = [...text.matchAll(/(?:项目|Project)\s*·\s*([^：:→]+)(?=[:：→]|$)/gu)].map(m => m[1]!.trim());
+    if (!names.length || project && (await Promise.all(names.map(project))).every(Boolean)) rows.push(row);
+  }
   return { ...await links.filter(path, body, allowed, rows, parsed), rows };
 }
 

@@ -173,7 +173,7 @@ export class ReadTools {
       const path = [...entries.keys()].find(path => specialSource(path, index.exclusions)?.kind === 'memory');
       const source = path && await this.access.open(path);
       if (source) {
-        const text = memoryPreview(source.body, new Set(anchor ? [anchor.name] : [])).join('\n');
+        const text = memoryPreview(source.body, new Set(anchor ? [anchor.name] : []), new Set(index.projects.map(item => item.name))).join('\n');
         if (text) {
           this.access.track(source);
           const part = this.fragment(source.path, 'part', text);

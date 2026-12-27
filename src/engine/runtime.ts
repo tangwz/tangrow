@@ -398,7 +398,14 @@ export class EngineRuntime {
     if (!entry) throw new Error('Tangrow could not complete this action.');
     const previous = entry.record;
     entry.record = compactRecord(clone(record));
-    if (entry.source === 'bot') await this.deps.host.botRecorded?.(entry.record, previous);
+    if (entry.source === 'bot') {
+      for (const [id, item] of Object.entries(entry.record.items)) {
+        const pending = previous.items[id]?.logIntents;
+        if (pending) item.logIntents = clone(pending);
+        else delete item.logIntents;
+      }
+      await this.deps.host.botRecorded?.(entry.record, previous);
+    }
     await this.deps.persist();
   }
 
@@ -749,6 +756,9 @@ export class EngineRuntime {
       for (const entry of [...this.runs.changeSets]) {
         if (deferredOnly && !this.deferredTasks.has(entry.record.id)) continue;
         if (!this.available(entry.record) || !this.ownDevice(entry)) continue;
+        if (entry.source === 'bot' && this.deps.host.botRecorded && Object.values(entry.record.items).some(item => item.logIntents)) {
+          await this.saveRecord(entry.record);
+        }
         const record = clone(entry.record);
         const task = record.taskId === TASK_EDIT_ID;
         if (task && (record.state === 'applying' || record.state === 'undoing')) this.deferredTasks.add(record.id);

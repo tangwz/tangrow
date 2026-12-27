@@ -5,7 +5,7 @@ import { Learning } from './learning';
 import { briefIndex, specialPaths } from './setup';
 import { attribution } from '../memory-format';
 import { exclusionReason } from '../engine/context';
-import type { ChangeSetRecord, MemoryEdit, MemoryRequest } from '../engine/types';
+import type { Change, ChangeSetRecord, MemoryEdit, MemoryRequest, LogIntent } from '../engine/types';
 import type { BotHost } from './host';
 import { JournalLog, notebookPaths } from './journal-log';
 import { setWriting, type Authorization } from './store';
@@ -138,18 +138,26 @@ export class Memory {
     return this.host.memory.submit({ authority, target, edit });
   }
 
-  async remember(input: string) {
+  async remember(input: string, initial = false) {
     const authority = this.settings?.id;
     if (!authority) return 'consent';
     const lines = input.split(/\r?\n/u).map(text => text.trim()).filter(Boolean);
     if (!lines.length || lines.some(text => isSetting(text) || !plainMemoryText(text))) return 'invalid';
     const memory = await this.read();
     const entries = lines.map(text => '- ' + text);
+    if (initial && this.receipts.some(({ record }) => {
+      const change = record.changes[0];
+      if (change?.kind !== 'update-bot-memory' || change.authority !== authority || change.target !== memory.path
+        || change.edit.type !== 'rules' || !change.edit.initial || JSON.stringify(change.edit.lines) !== JSON.stringify(entries)) return false;
+      const item = record.items[change.id];
+      return item?.status === 'done' && !item.undo
+        && entries.every(line => memory.rows(memory.names.rules).filter(row => row.raw === line).length === 1);
+    })) return 'saved';
     if (memory.size + memorySize(entries) > 2000) {
       this.pending = input;
       return 'long';
     }
-    await this.submit(memory.path, { type: 'rules', lines: entries }, authority);
+    await this.submit(memory.path, { type: 'rules', lines: entries, ...initial ? { initial: true } : {} }, authority);
     this.pending = undefined;
     return 'saved';
   }
@@ -174,11 +182,11 @@ export class Memory {
     if (!access?.writing?.first) return;
     const id = access.writing.id;
     if (about?.trim()) {
-      const result = await this.remember(about);
+      const result = await this.remember(about, true);
       if (result !== 'saved') return result;
     }
     if (this.active() !== access) throw Error('Access changed');
-    if (focus?.trim()) await localRecord<string>(this.host, 'first-focus/' + id, () => this.active() === access ? focus.trim() : undefined);
+    await localRecord<string>(this.host, 'first-focus/' + id, () => this.active() === access ? focus?.trim() || null : undefined);
     if (this.active() !== access) throw Error('Access changed');
     setWriting(this.host, access, { first: undefined });
     this.host.changed?.();
@@ -231,35 +239,53 @@ export class Memory {
     } catch { this.failed = true; this.host.changed?.(); }
   }
 
+  private event(change: Change, undo: boolean, zh: boolean) {
+    if (change.kind === 'edit-task') {
+      const label = { plan: ['计划日期', 'planned date'], due: ['截止日期', 'deadline'],
+        later: ['以后标签', 'later tag'], complete: ['完成状态', 'completion'] }[change.action.kind];
+      return { facts: [zh ? (undo ? '撤销了任务改动 · ' : '改了任务的') + label[0]
+        : (undo ? 'Undid task change · ' : 'Changed task ') + label[1]] };
+    }
+    if (change.kind !== 'update-bot-memory') return {};
+    const { edit } = change;
+    const prefix = undo ? zh ? '撤销 · ' : 'Undid · ' : '';
+    if (edit.type === 'rules') {
+      const text = edit.lines.map(memoryText).join(' · ');
+      return { facts: [zh ? (undo ? '撤销了「你定的」里的新增内容：' : '「你定的」里加了：') + text
+        : (undo ? 'Undid addition to Your rules: ' : 'Added to Your rules: ') + text] };
+    }
+    if (edit.type === 'learn') return { changes: changes(edit, zh).map(line => prefix + line) };
+    if (edit.type === 'rename') return { changes: [prefix + (zh ? '项目记忆小节已改名' : 'Renamed project memory section')] };
+    if (edit.type !== 'manual') return {};
+    return { facts: [prefix + (zh ? edit.row.after ? '修改记忆' : '删除记忆' : edit.row.after ? 'Edited memory' : 'Deleted memory')] };
+  }
+
   async recorded(record: ChangeSetRecord, previous: ChangeSetRecord) {
-    if (!this.journal.enabled) return;
+    const authority = this.settings?.id;
+    if (!authority || !this.journal.enabled) return;
     for (const change of record.changes) {
       const item = record.items[change.id];
       const old = previous.items[change.id];
-      if (!item || !old) continue;
+      if (!item || !old || item.status !== 'done') continue;
+      if (change.kind !== 'edit-task' && !(change.kind === 'update-bot-memory' && this.allowed(change, true))) continue;
       const undo = item.undo === 'done' && old.undo !== 'done';
-      if (!undo && (item.status !== 'done' || old.status === 'done')) continue;
-      const id = JSON.stringify([record.id, record.appliedAt, change.id, undo]);
-      if (change.kind === 'edit-task') {
-        const label = { plan: ['计划日期', 'planned date'], due: ['截止日期', 'deadline'],
-          later: ['以后标签', 'later tag'], complete: ['完成状态', 'completion'] }[change.action.kind];
-        await this.journal.fact((undo ? '撤销了任务改动 · ' : '改了任务的') + label[0], (undo ? 'Undid task change · ' : 'Changed task ') + label[1], id);
+      const intents: LogIntent[] = (item.logIntents ?? []).filter(i => i.authority === authority);
+      if (undo || old.status !== 'done') {
+        let path: string;
+        try {
+          path = !undo && change.kind === 'update-bot-memory' && change.edit.type === 'learn'
+            ? change.edit.proof.path : this.paths().log;
+        } catch { this.failed = true; continue; }
+        intents.push({ authority, path, undo, at: this.host.clock?.now() ?? Date.now() });
       }
-      if (change.kind !== 'update-bot-memory' || !this.allowed(change, true)) continue;
-      const { edit } = change;
-      if (edit.type === 'rules') {
-        const text = edit.lines.map(memoryText).join(' · ');
-        await this.journal.fact((undo ? '撤销了「你定的」里的新增内容：' : '「你定的」里加了：') + text,
-          (undo ? 'Undid addition to Your rules: ' : 'Added to Your rules: ') + text, id);
-      } else if (edit.type === 'learn') {
-        const day = memoryFile(edit.proof.path)!.day;
-        await this.journal.append(zh => ({ changes: changes(edit, zh).map(line => undo ? (zh ? '撤销 · ' : 'Undid · ') + line : line) }),
-          undo ? this.host.today() : day, undo ? undefined : edit.proof.path, id);
-      } else if (edit.type === 'rename') {
-        await this.journal.append(zh => ({ changes: [(undo ? zh ? '撤销 · ' : 'Undid · ' : '') + (zh ? '项目记忆小节已改名' : 'Renamed project memory section')] }), this.host.today(), undefined, id);
-      } else if (edit.type === 'manual') {
-        await this.journal.fact((undo ? '撤销 · ' : '') + (edit.row.after ? '修改记忆' : '删除记忆'),
-          (undo ? 'Undid · ' : '') + (edit.row.after ? 'Edited memory' : 'Deleted memory'), id);
+      delete item.logIntents;
+      for (const intent of intents) {
+        if (this.settings?.id !== authority) break;
+        const id = JSON.stringify([record.id, record.appliedAt, change.id, intent.undo]);
+        const day = memoryFile(intent.path)?.day;
+        if (!day || intent.undo && item.undo !== 'done') continue;
+        const saved = await this.journal.append(zh => this.event(change, intent.undo, zh), day, intent.path, id, intent.at);
+        if (!saved) (item.logIntents ??= []).push(intent);
       }
     }
   }

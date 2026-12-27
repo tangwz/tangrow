@@ -1459,3 +1459,46 @@ test('archiving a project before the next dispatch stops history replay as well 
   await f.run(look(read('N1')), finish());
   assert.doesNotMatch(f.history.slice(2).join('\n'), /private detail|Project · Atlas/u);
 });
+
+test('nested headings, live metadata and legacy project renames stay scoped through every dispatch and selection', async () => {
+  for (const level of [1, 2, 3, 4, 5, 6]) {
+    const f = fixture();
+    const path = 'Projects/Nightjar.md';
+    f.files.set(path, 'Never send this project page.');
+    f.index.projects = [...f.index.projects, { ...f.index.projects[0]!, name: 'Nightjar', notePath: path, path: 'Projects/Nightjar' }];
+    f.files.set(memory, ['## About you', '- allowed', '#'.repeat(level) + ' Project · Nightjar', '- nestedsecret',
+      '###### Project · Atlas', '- childsecret', '## Private', '- hiddensecret', '# Your rules', '- safe'].join('\n'));
+    f.files.set(log, "## Today's events\n- Safe event\n## Recorded\n- 12:00 Project · Nightjar → Project · Atlas\n- 13:00 撤销 · 项目 · Atlas → 项目 · Nightjar");
+    Object.assign(f.scope, { memory: true, log: true, folders: [], onlySpecial: true });
+    f.denied.add(path);
+    const result = await f.run(look(read('N1')), look(search('nestedsec')), finish());
+    assert.equal(result.state, 'done');
+    assert.match(f.sent[0]!, /allowed.*safe/su);
+    assert.match(f.sent[2]!, /Nothing found/u);
+    f.scope.onlySpecial = undefined;
+    f.scope.selected = [memory, log];
+    await f.run(look(read('N2')), finish());
+    assert.doesNotMatch(f.history.join('\n'), /Nightjar|nestedsecret|hiddensecret|Never send this project page/u);
+    if (level < 6) assert.doesNotMatch(f.history.join('\n'), /childsecret/u);
+    f.denied.delete(path);
+    await f.run(finish());
+    assert.match(f.sent.at(-1)!, /Project · Nightjar → Project · Atlas/u);
+    f.denied.add(agenda);
+    await f.run(finish());
+    assert.doesNotMatch(f.sent.at(-1)!, /→/u);
+  }
+});
+
+test('a new opt-out on a project page invalidates an already assembled history before dispatch', async () => {
+  const f = fixture();
+  f.scope.memory = true;
+  let count = 0;
+  f.input.request = async (_, send) => {
+    if (count) f.denied.add(agenda);
+    await send();
+    count++;
+    return { json: look(read('N1')), usage: { input: 1, output: 1 } };
+  };
+  assert.equal((await runLoop(f.input)).state, 'excluded');
+  assert.equal(count, 1);
+});

@@ -32,7 +32,7 @@ export function validMemoryEdit(target: string, edit: MemoryEdit) {
   const projectHeading = (value: string) => plainMemoryText(value) && value.startsWith(project) && !!projectName(value)?.trim();
   switch (edit.type) {
     case 'rules':
-      return Array.isArray(edit.lines) && edit.lines.length > 0 && edit.lines.every(line =>
+      return (edit.initial === undefined || edit.initial === true) && Array.isArray(edit.lines) && edit.lines.length > 0 && edit.lines.every(line =>
         plainMemoryText(line) && /^- \S/u.test(line)) && memorySize(edit.lines) <= 2000;
     case 'manual':
       return (edit.heading === rules || edit.heading === about || projectHeading(edit.heading))
@@ -129,7 +129,7 @@ export async function memoryProof(host: EngineHost, change: MemoryChange) {
   const names = memoryNames(file.zh);
   const changes = state.sections.get(names.changes)?.rows ?? [];
   if (changes.filter(row => /^(?:新记|顶掉|合并|Added|Replaced|Merged) · /u.test(eventText(row.raw) ?? '')).length >= 5) return false;
-  const facts = state.sections.get(names.facts)?.rows;
+  const facts = (state.sections.get(names.facts) ?? (!file.zh ? state.sections.get("Today's events") : undefined))?.rows;
   if (!facts?.some(row => row.raw === edit.proof.line)) return false;
   const evidence = eventText(edit.proof.line);
   const additions = edit.rows.filter(row => row.after);

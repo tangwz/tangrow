@@ -625,6 +625,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           return { exclusions: this.engineExclusions(), revision: file.stat.mtime + '/' + file.stat.size + '/' + this.bot?.questions.revision(path),
             fields: cached.frontmatter };
         },
+        currentFields: async path => {
+          const text = await this.engineHost.read(path);
+          if (text === null) return null;
+          const { fields } = this.engineHost.split(text);
+          return !fields && /^---[ \t]*\r?\n/u.test(text) ? null : { fields };
+        },
         read: async path => {
           const text = await this.engineHost.read(path);
           if (text === null) return null;

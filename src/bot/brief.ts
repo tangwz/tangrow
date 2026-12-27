@@ -73,8 +73,19 @@ export function currentSources(host: BotHost, grants: Grants, version: string) {
 }
 
 export async function briefSources(host: BotHost, grants: Grants) {
-  const index = host.index();
+  let index = host.index();
   const ready = snapshot(host, grants, index);
+  if (ready && host.currentFields) {
+    const hidden = new Set<string>();
+    const source = briefIndex(index, host.today());
+    for (const { notePath: path } of source.projects) {
+      if (!path) continue;
+      const note = await host.currentFields(path);
+      if (!note || exclusionReason(path, note.fields, index.exclusions)
+        || note.fields?.tangrow_status && note.fields.tangrow_status !== 'open') hidden.add(path);
+    }
+    if (hidden.size) index = { ...index, notes: index.notes.filter(n => !hidden.has(n.path)) };
+  }
   if (!ready) return;
   const { today, notes, version } = ready;
   const [sources, yesterday, counts] = await Promise.all([

@@ -1693,3 +1693,13 @@ test('brief dispatch keeps the open project section but excludes archived and op
   assert.equal(f.files.get(path), original);
   bot.stop();
 });
+
+test('brief projection checks live project properties and hides private descendants under nested project headings', async () => {
+  const f = fixture();
+  const path = 'Support/Bot memory.md';
+  f.files.set(path, '## About you\n- Public\n### Project · Nightjar\n- hidden\n#### About you\n- secret\n## Project · Atlas\n- Sensitive\n## Personal\n- Redacted');
+  f.host.currentFields = async path => ({ fields: { tangrow_ai: path !== f.path } });
+  const data = (await briefSources(f.host, { ...grants, memory: true }))!.data;
+  assert.match(JSON.stringify(data), /Public/u);
+  assert.doesNotMatch(JSON.stringify(data), /Nightjar|hidden|secret|Sensitive|Atlas|Redacted|Original/u);
+});

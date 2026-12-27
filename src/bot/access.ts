@@ -1,11 +1,11 @@
 import { VaultLinks } from './links';
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
 import type { BotHost, BotIndex } from './host';
-import { filterLog } from './setup';
+import { filterLog, projectedRows } from './setup';
 import { memoryFile } from '../memory-format';
 import { validFolder } from './store';
 
-export type LookupVault = Pick<BotHost, 'index' | 'note' | 'read'>;
+export type LookupVault = Pick<BotHost, 'index' | 'note' | 'read' | 'currentFields'>;
 
 export interface LookupScope {
   folders: readonly string[];
@@ -147,25 +147,31 @@ export class LookupAccess {
     return JSON.stringify([project.path, project.notePath, file.revision]);
   }
 
-  private includeProject(name: string) {
+  private async includeProject(name: string) {
     const key = this.activeProject(name, this.index);
     if (!key) return false;
+    const project = this.index.projects.find(p => p.name === name);
+    if (project?.notePath) {
+      const path = project.notePath;
+      const current = await (this.vault.currentFields?.(path) ?? this.vault.read(path)).catch(() => null);
+      this.check();
+      if (!current || exclusionReason(path, current.fields, this.index.exclusions)
+        || current.fields?.tangrow_status && current.fields.tangrow_status !== 'open') return false;
+      if (this.activeProject(name, this.vault.index()) !== key) throw new AccessChanged();
+    }
     if (this.memoryProjects.has(name) && this.memoryProjects.get(name) !== key) throw new AccessChanged();
     this.memoryProjects.set(name, key);
     return true;
   }
 
   private async memoryRows(path: string, body: string, allowed: (path: string) => Promise<boolean>) {
-    let include = true;
     const lines = body.split(/\r?\n/u);
-    const rows = lines.flatMap((text, i) => {
-      const heading = /^ {0,3}#{1,2}[ \t]+(.+?)\s*$/u.exec(text)?.[1];
-      if (heading) {
-        const name = /^(?:项目|Project)\s*·\s*(.*)$/u.exec(heading)?.[1];
-        include = name === undefined || this.includeProject(name);
-      }
-      return include ? [i] : [];
-    });
+    const names = new Set<string>();
+    for (const line of lines) {
+      const name = /^ {0,3}#{1,6}[ \t]+(?:项目|Project)\s*·\s*(.+?)\s*$/u.exec(line)?.[1]?.replace(/[ \t]+#+$/u, '').trim();
+      if (name && !names.has(name) && await this.includeProject(name)) names.add(name);
+    }
+    const rows = projectedRows(body, names);
     if (rows.length === lines.length) return this.links.filter(path, body, allowed);
     return { ...await this.links.filter(path, body, allowed, rows), rows };
   }

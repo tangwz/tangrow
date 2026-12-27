@@ -6,7 +6,7 @@ export function isSetting(text: string) {
 }
 
 const delegated = /你来选|你决定|替我选|你看着办|帮我选|你选|you (?:choose|decide|pick)|pick for me|remind me|提醒我|再提醒|先不记|不要记|别记|do(?:n't| not) remember/iu;
-const sensitive = /健康|病|医疗|吃药|医院|诊断|财务|收[入支]|工资|薪[水资]|账户|银行|信用卡|家庭|家人|父母|孩子|爱人|证件|身份证|护照|密码|密钥|health|medical|doctor|medication|diagnos|financ|bank|salar|credit card|family|children|passport|password|secret key|\d[\d -]{6,}\d/iu;
+const sensitive = /健康|病|医疗|吃药|医院|诊断|手术|体检|复诊|药物|就诊|治疗|血压|怀孕|贷款|还款|房贷|投资|资产|理财|保险|预算余额|女儿|儿子|妻子|丈夫|伴侣|爸|妈|爷爷|奶奶|兄弟|姐妹|财务|收[入支]|工资|薪[水资]|账户|银行|信用卡|家庭|家人|父母|孩子|爱人|证件|身份证|护照|密码|密钥|health|medical|doctor|medication|diagnos|surg|hospital|treatment|pregnan|therapy|mortgage|debt|investment|loan|credit|wife|husband|sibling|mother|father|daughter|\bson\b|financ|bank|salar|credit card|family|children|passport|password|secret key|\d[\d -]{6,}\d/iu;
 const clean = (text: string) => text.replace(/[。.!！]+$/u, '').trim();
 const lasting = /^(?:以后|今后|从现在起|每次|以后都|总是|一直|请记住|from now on|always|never|in future|going forward)/iu;
 
@@ -27,6 +27,9 @@ export function decision(input: string, hint?: string) {
   const clause = clean(input).split(/[。！!]/u).map(s => s.trim()).filter(Boolean);
   const candidate = hint && clause.includes(clean(hint)) ? clean(hint) : clause.length === 1 ? clause[0] : undefined;
   if (!candidate || candidate.length > 180) return;
+  const work = /例子|方案|案例|示例|版本|章节|项目|计划日期|截止日期|评审|会议|写作|复盘|文章|任务|发布|文档|排期|需求|交付|线稿|example|chapter|project|writing|task|meeting|release|review|deadline|document/iu;
+  if (!work.test(candidate)) return;
+  if ((!hint || clean(hint) !== candidate) && !/(?:例子|方案|案例|示例|版本|时间).{0,12}(?:就用|改用|用|换成|选|定在)|(?:写作|会议|评审|复盘)排在|(?:use|choose|switch to) .{1,56}(?:example|chapter)/iu.test(candidate)) return;
   const explicit = /^(?:我(?:们)?(?:已经|已)?(?:决定|选定|确定|同意|约好|习惯)|就定|决定|定了|I (?:decided|chose|agreed|usually)|we (?:decided|agreed))/iu;
   if (!explicit.test(candidate) && !/(?:例子|方案|案例|示例|版本|时间).{0,12}(?:就用|改用|用|换成|选|定在)|(?:我|我们).{1,20}(?:约好|约在|习惯)|(?:use|choose|switch to) .{1,56}(?:example|chapter)/iu.test(candidate)) return;
   const text = candidate.replace(/^(?:我(?:们)?(?:已经|已)?(?:决定|选定|确定)|就定|决定|定了)[：:，, ]*/u, '')

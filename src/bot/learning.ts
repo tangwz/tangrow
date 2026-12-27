@@ -9,11 +9,11 @@ import { specialPaths } from './setup';
 type Proof = { path: string; line: string };
 type Entry = { heading: string; text: string; proof: Proof; count: number; zh: boolean };
 
-function plan(rows: { at: number; raw: string }[], entry: Entry, day: string) {
+function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, verified: Set<string>) {
   const { text, count, zh } = entry;
   const existing = rows.flatMap(row => {
     const source = attribution(row.raw);
-    return source ? [{ ...row, ...source }] : [];
+    return source && verified.has(row.raw) ? [{ ...row, ...source }] : [];
   });
   if (existing.some(row => row.text === text && row.count === count && (!count || row.day === day))
     || rows.some(row => row.raw === '- ' + text)) return;
@@ -52,6 +52,36 @@ function plan(rows: { at: number; raw: string }[], entry: Entry, day: string) {
 export class Learning {
   constructor(private host: BotHost, private memory: Memory) {}
 
+  private async verified(path: string, heading: string, rows: { raw: string }[]) {
+    const known = new Set<string>();
+    for (const receipt of this.memory.receipts) {
+      for (const change of receipt.record.changes) {
+        if (change.kind !== 'update-bot-memory' || change.target !== path || change.edit.type !== 'learn' || change.edit.heading !== heading) continue;
+        const item = receipt.record.items[change.id];
+        if (item?.status !== 'done' || item.undo === 'done') continue;
+        for (const row of change.edit.rows) if (row.after) known.add(row.after);
+      }
+    }
+    const days = new Map<string, string[]>();
+    for (const { raw } of rows) {
+      const info = attribution(raw);
+      if (!info || known.has(raw)) continue;
+      const path = this.memory.paths(info.day).log;
+      const zh = memoryFile(path)!.zh;
+      let recorded = days.get(path);
+      if (!recorded) {
+        const log = await this.host.read(path);
+        const entries = log && memorySections(log.body.split(/\r?\n/u))?.get(memoryNames(zh).changes)?.rows;
+        recorded = (entries ?? []).map(row => eventText(row.raw) ?? '');
+        days.set(path, recorded);
+      }
+      const value = heading + (zh ? '：' : ': ') + raw.slice(2);
+      if (recorded.some(line => /^(?:新记|顶掉|合并|Added|Replaced|Merged) · /u.test(line)
+        && line.split(/ 原来是：| Previously: /u)[0]!.endsWith(' · ' + value))) known.add(raw);
+    }
+    return known;
+  }
+
   private async apply(entry: Entry, authority: string) {
     if (!this.memory.automatic || this.memory.settings?.id !== authority) return;
     const { proof, heading } = entry;
@@ -62,7 +92,8 @@ export class Learning {
     const changes = memorySections(log.body.split(/\r?\n/u))?.get(memoryNames(file.zh).changes)?.rows ?? [];
     const added = changes.filter(row => /^(?:新记|顶掉|合并|Added|Replaced|Merged) · /u.test(eventText(row.raw) ?? ''));
     if (added.length >= 5) return;
-    const update = plan(note.rows(heading), entry, day);
+    const rows = note.rows(heading);
+    const update = plan(rows, entry, day, await this.verified(note.path, heading, rows));
     if (!update || !this.memory.automatic || this.memory.settings?.id !== authority) return;
     const id = await this.host.memory!.submit({ authority, target: note.path, edit: { type: 'learn', heading, ...update, proof } });
     await this.memory.journal.flush();

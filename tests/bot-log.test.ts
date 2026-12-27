@@ -221,3 +221,43 @@ test('events awaiting their first database transaction survive a read grant chan
     if (mode !== 'remove') assert.equal(f.files()[0]!.content.match(/未保存/gu)?.length, 1);
   }
 });
+
+test('failed first log transaction is recoverable from the item receipt across restart, but not removal or another vault', async t => {
+  for (const mode of ['restore', 'remove', 'other']) {
+    const f = notebook();
+    t.after(() => f.bot.stop());
+    assert.ok(await f.confirm());
+    const db = f.host.databases;
+    const { memory, log } = f.memory.paths();
+    f.host.databases = () => undefined;
+    const id = await f.host.memory!.submit({ authority: f.memory.settings!.id, target: memory,
+      edit: { type: 'rules', lines: ['- Keep links separate.'] } });
+    assert.ok(id);
+    const item = () => Object.values(f.vault.engine.toJSON().changeSets[0]!.record.items)[0]!;
+    assert.equal(item().status, 'done');
+    assert.equal(item().logIntents?.length, 1);
+    f.host.databases = db;
+    if (mode === 'remove') { await f.bot.remove(); assert.ok(await f.confirm()); }
+    f.flags.now += 86400000;
+    f.restart();
+    if (mode === 'other') {
+      f.flags.vault = 'other';
+      await f.vault.engine.recover();
+      assert.equal(await f.journal.flush(), false);
+      assert.equal(await f.host.read(log), null);
+      f.flags.vault = 'main';
+    }
+    for (let i = 0; i < 2; i++) {
+      await f.vault.engine.recover();
+      await f.journal.flush();
+    }
+    assert.equal(await f.host.read(f.memory.paths().log), null);
+    const result = await f.host.read(log);
+    if (mode === 'remove') assert.equal(result, null);
+    else {
+      assert.equal(result!.body.match(/Keep links separate/gu)?.length, 1);
+      assert.match(result!.body, /11:22:33\.123/u);
+      assert.equal(item().logIntents, undefined);
+    }
+  }
+});

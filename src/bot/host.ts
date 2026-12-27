@@ -110,5 +110,6 @@ export interface BotHost {
   index(): BotIndex;
   note(path: string): { revision?: string; exclusions: ContextExclusions; fields?: Record<string, unknown> | null } | null;
   connections(): Connection[];
+  currentFields?(path: string): Promise<{ fields: Record<string, unknown> | null } | null>;
   read(path: string): Promise<{ fields: Record<string, unknown> | null; body: string; lineOffset?: number } | null>;
 }

@@ -218,6 +218,7 @@ test('a full section combines related attributed items before moving anything ou
   await f.memory.first();
   const original = '## 关于你\n- ' + '字'.repeat(960) + '\n- 会议排在下午（你说的 · 2026-12-25）\n';
   f.vault.app.vault.seedFile(f.memory.paths().memory, original);
+  f.vault.app.vault.seedFile('Helper/Bot 日志/2026-12-25.md', '## 记下的\n- 11:30 新记 · 关于你：会议排在下午（你说的 · 2026-12-25）\n');
   await ask('我决定写作排在上午。');
   assert.match(await memory(), /会议排在下午，写作排在上午/u);
   assert.match(await log(), /合并.*原来.*会议排在下午/u);
@@ -252,4 +253,54 @@ test('a decision is evaluated before a journal append can invalidate the host in
   f.host.index = () => ({ ...index(), ready: !f.files().some(file => file.content.includes('查找读了')) });
   await ask(goal);
   assert.match(await memory(), /第二章的例子/u);
+});
+
+test('empty, unrelated or verbatim model fields cannot turn sensitive personal decisions into memory or log text', async t => {
+  const { f, ask, memory, log, replies } = await fixture(t);
+  await f.memory.first();
+  for (const text of ['我决定下周去体检。', '我决定明年提前还房贷。', '我决定星期一带女儿去上学。', '我决定下个月做手术。',
+    'I decided to have surgery next week.', 'I decided to pay off my mortgage this year.', '我决定写作计划先考虑孩子。']) {
+    for (const decision of ['', 'Use a project plan.', text]) {
+      replies.push({ action: 'finish', decision, blocks: [{ text: 'Fine' }] });
+      await ask(text);
+    }
+  }
+  assert.equal(await memory(), '');
+  assert.doesNotMatch(await log(), /决定|mortgage|surgery|孩子|体检|房贷|女儿|手术/u);
+  assert.equal(await f.memory.command('/记住 下周去体检'), 'saved');
+  assert.match(await memory(), /下周去体检/u);
+});
+
+test('a hand-edited line retaining an attribution is never treated as the original on replacement', async t => {
+  const { f, ask, memory } = await fixture(t);
+  await f.memory.first();
+  await ask('我决定第二章的例子用去年会议。');
+  const file = f.files().find(note => note.path === f.memory.paths().memory)!;
+  file.content = file.content.replace('去年会议', '手写的去年会议');
+  f.restart();
+  await ask('我决定第二章的例子改用今年会议。');
+  assert.match(await memory(), /手写的去年会议.*你说的/u);
+  assert.match(await memory(), /今年会议.*你说的/u);
+});
+
+test('retrying interrupted calibration uses only a completed matching setup receipt and never duplicates rules or logs', async t => {
+  const { f, memory, log } = await fixture(t, true);
+  const databases = f.host.databases;
+  f.host.databases = () => undefined;
+  await assert.rejects(f.memory.first('Start with goals.', 'Focus212'));
+  assert.ok(f.memory.settings?.first);
+  assert.match(await memory(), /Start with goals/u);
+  f.host.databases = databases;
+  f.restart();
+  await f.vault.engine.recover();
+  assert.equal(await f.memory.first('Start with goals.', 'Focus212'), 'saved');
+  await f.journal.flush();
+  assert.equal(f.memory.settings?.first, undefined);
+  assert.equal((await memory()).match(/Start with goals/gu)?.length, 1);
+  assert.equal((await log()).match(/Start with goals/gu)?.length, 1);
+  assert.doesNotMatch(await memory() + await log(), /Focus212/u);
+  const other = await fixture(t, true);
+  await other.f.memory.remember('Start with goals.');
+  await assert.rejects(other.f.memory.first('Start with goals.', 'Focus212'));
+  assert.ok(other.f.memory.settings?.first);
 });
