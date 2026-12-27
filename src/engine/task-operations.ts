@@ -15,6 +15,7 @@ interface Options {
   host: ObsidianEngineHost;
   engine: EngineRuntime;
   enabled(): boolean;
+  indexReady(): boolean;
   rules(): ContextExclusions;
   laterTag(): string;
   tasks(): readonly TaskSummary[];
@@ -23,7 +24,15 @@ interface Options {
   review(id: string): Promise<void>;
 }
 
-function trackEditors({ app, host, MarkdownView }: Options) {
+function trackEditors({ app, host, MarkdownView, engine, enabled }: Options) {
+  let retry: number | undefined;
+  const resume = () => {
+    if (!engine.waitingForTasks || retry !== undefined) return;
+    retry = window.setTimeout(() => {
+      retry = undefined;
+      if (enabled() && engine.waitingForTasks) void engine.recover(true).catch(error => console.error('Tangrow could not resume task changes', error));
+    }, 80);
+  };
   const documents = new Map<Document, () => void>();
   const listen = (doc: Document) => {
     if (!doc?.addEventListener || documents.has(doc)) return;
@@ -33,7 +42,7 @@ function trackEditors({ app, host, MarkdownView }: Options) {
         const view = leaf.view;
         if (!(view instanceof MarkdownView) || !path.includes(view.containerEl)) return;
         if (event.type === 'compositionstart') host.composing.add(view.containerEl);
-        else host.composing.delete(view.containerEl);
+        else { host.composing.delete(view.containerEl); resume(); }
       });
     };
     doc.addEventListener('compositionstart', update, true);
@@ -48,7 +57,16 @@ function trackEditors({ app, host, MarkdownView }: Options) {
   app.workspace.iterateAllLeaves(leaf => listen(leaf.view.containerEl?.ownerDocument));
   const open = app.workspace.on('window-open', (_, win) => listen(win.document));
   const close = app.workspace.on('window-close', (_, win) => documents.get(win.document)?.());
+  const changed = app.metadataCache.on('changed', resume);
+  const resolved = app.metadataCache.on('resolved', resume);
+  const removed = app.vault.on('delete', resume);
+  const layout = app.workspace.on('layout-change', resume);
   return () => {
+    if (retry !== undefined) window.clearTimeout(retry);
+    app.metadataCache.offref(changed);
+    app.metadataCache.offref(resolved);
+    app.vault.offref?.(removed);
+    app.workspace.offref?.(layout);
     for (const dispose of documents.values()) dispose();
     app.workspace.offref?.(open);
     app.workspace.offref?.(close);
@@ -69,6 +87,12 @@ export function taskOperations(options: Options) {
     return before ? { target: path, line, before } : undefined;
   }
   host.taskEnabled = enabled;
+  host.taskIndexPending = change => {
+    const file = app.vault.getAbstractFileByPath(change.target);
+    if (!(file instanceof TFile) || file.path !== change.target || !enabled()) return false;
+    const cached = app.metadataCache.getFileCache(file);
+    return !cached || !options.indexReady() && !cached.listItems?.some(item => item.position.start.line === change.line && item.task !== undefined);
+  };
   host.taskAllowed = (change, content, undo) => {
     if (!enabled()) return false;
     if (!undo && change.action.kind === 'later' && change.action.tag !== options.laterTag()) return false;

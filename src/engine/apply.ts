@@ -237,8 +237,9 @@ function nextSeq(record: ChangeSetRecord): number {
 }
 
 /** Executes or resumes a change set (steps 2–4). Safe to call again after any interruption. */
-export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost): Promise<ApplySummary> {
+export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, recovering = false): Promise<ApplySummary> {
   if (record.state !== 'applying') return summary(record);
+  const deferred = new Set<string>();
   for (const change of record.changes) {
     const item = record.items[change.id]!;
     if (item.status === 'done' || item.status === 'paused') continue;
@@ -275,6 +276,10 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     };
     if (item.status === 'pending' && await sourcesStale()) { await pause('source-changed'); continue; }
 
+    if (recovering && change.kind === 'edit-task' && (deferred.has(change.target) || host.taskIndexPending?.(change))) {
+      deferred.add(change.target);
+      continue;
+    }
     if (change.kind === 'edit-task' && !host.taskAllowed?.(change, null, false)) {
       await pause(host.exists?.(change.target) === false ? 'missing' : 'conflict');
       continue;
@@ -282,9 +287,13 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     const { content: current, fromEditor } = (change.kind === 'update-managed-block' || change.kind === 'edit-task') && host.readForWrite
       ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
     const revision = revisionOf(host, current);
-    if (change.kind === 'edit-task' && (fromEditor || current === null || host.taskBusy?.(change, current))) {
-      await pause(current === null ? 'missing' : 'conflict');
-      continue;
+    if (change.kind === 'edit-task') {
+      if (current === null) { await pause('missing'); continue; }
+      if (fromEditor || host.taskBusy?.(change, current) || host.taskIndexPending?.(change)) {
+        if (recovering) deferred.add(change.target);
+        else await pause('conflict');
+        continue;
+      }
     }
     const expected = change.kind === 'edit-task' && item.status === 'pending' && current !== null
       ? revision : record.chain[change.target];
@@ -342,6 +351,10 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
       // A conflict is raised only when nothing was written. Any other failure may come after the write landed:
       // a write that can be recognized counts as done (an edit since then breaks the chain below, as in recovery),
       // so it keeps its undo information instead of being paused as an error.
+      if (recovering && change.kind === 'edit-task' && error instanceof TaskEditorBusy) {
+        deferred.add(change.target);
+        continue;
+      }
       const landed = async () => {
         if (change.kind === 'edit-task' && host.readForWrite) {
           const latest = await host.readForWrite(change.target);
@@ -366,6 +379,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost):
     if (change.kind !== 'edit-task' && !matched && !record.broken.includes(change.target)) record.broken.push(change.target);
     await host.saveRecord(record);
   }
+  if (deferred.size) return summary(record);
   record.state = 'applied';
   await host.saveRecord(record);
   return summary(record);
@@ -402,7 +416,7 @@ export function canUndo(record: ChangeSetRecord, now: number): boolean {
 export interface UndoSummary { undone: string[]; skipped: string[]; pending?: string[] }
 
 /** Reverts what this change set wrote, newest first, only where nothing changed since (step 5). */
-export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number): Promise<UndoSummary> {
+export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number, recovering = false): Promise<UndoSummary> {
   if (!canUndo(record, now)) throw new Error('This change set can no longer be undone.');
   record.state = 'undoing';
   await host.saveRecord(record);
@@ -464,10 +478,15 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     const item = record.items[change.id]!;
     if (item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped') continue;
     const skip = async (): Promise<void> => { item.undo = 'skipped'; await host.saveRecord(record); };
+    if (change.kind === 'edit-task' && host.taskIndexPending?.(change)) {
+      item.undo ??= 'pending';
+      pending.push(change.id);
+      continue;
+    }
     if (change.kind === 'edit-task' && !host.taskAllowed?.(change, null, true)) { await skip(); continue; }
     const { content: current, fromEditor } = change.kind === 'edit-task' && host.readForWrite
       ? await host.readForWrite(change.target) : { content: await host.read(change.target), fromEditor: false };
-    if (change.kind === 'edit-task' && (fromEditor || current !== null && host.taskBusy?.(change, current))) {
+    if (change.kind === 'edit-task' && (fromEditor || host.taskIndexPending?.(change) || current !== null && host.taskBusy?.(change, current))) {
       item.undo ??= 'pending';
       pending.push(change.id);
       continue;
@@ -598,7 +617,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     item.undo = 'done';
     await host.saveRecord(record);
   }
-  record.state = pending.length ? 'applied' : 'undone';
+  record.state = pending.length ? recovering ? 'undoing' : 'applied' : 'undone';
   delete record.undoLinks;
   await host.saveRecord(record);
   const result: UndoSummary = { undone: [], skipped: [] };

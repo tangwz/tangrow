@@ -19,7 +19,7 @@ import { monthlyUsageLabel, reportedCostLabel, runUsageLabel } from './usage-dis
 import { REPORT_SECTION_LABELS, reportMarkdown } from './run-report';
 
 export const ENGINE_REVIEW_VIEW_TYPE = 'tangrow-engine-review';
-const UNDO_BUSY = 'Undo paused. Finish typing and save the note, then try undo again.';
+const UNDO_BUSY = 'Undo paused. Wait for indexing to finish and save any edits, then try undo again.';
 const FINISH_TASK = 'Finish or cancel the task edit in review before continuing.';
 
 export interface EngineReviewHost {

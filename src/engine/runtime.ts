@@ -664,24 +664,39 @@ export class EngineRuntime {
    * Finishes change sets interrupted while applying or undoing, from their fixed content only:
    * no model call, no access check. Returns the ids that were resumed.
    */
-  recover(): Promise<string[]> {
+  recover(deferredOnly = false): Promise<string[]> {
     return this.exclusive(async () => {
       const resumed: string[] = [];
       for (const entry of [...this.runs.changeSets]) {
+        if (deferredOnly && !this.deferredTasks.has(entry.record.id)) continue;
         if (!this.visible(entry.record.taskId) || !this.ownDevice(entry)) continue;
         const record = clone(entry.record);
+        const task = record.taskId === TASK_EDIT_ID;
+        if (task && (record.state === 'applying' || record.state === 'undoing')) this.deferredTasks.add(record.id);
         try {
           if (record.state === 'applying') {
-            await applyChangeSet(record, this.deps.host);
+            await applyChangeSet(record, this.deps.host, true);
+            if (task && record.state === 'applying') continue;
             resumed.push(record.id);
           }
           if (record.state === 'applied') await this.settle(entry.proposalId, record);
-          else if (record.state === 'undoing') { await undoChangeSet(record, this.deps.host, this.deps.now()); resumed.push(record.id); }
-        } catch (error) { console.error('Tangrow could not resume an organizing change set', error); }
+          else if (record.state === 'undoing') {
+            const result = await undoChangeSet(record, this.deps.host, this.deps.now(), true);
+            if (result.pending?.length) continue;
+            resumed.push(record.id);
+          }
+          this.deferredTasks.delete(record.id);
+        } catch (error) {
+          this.deferredTasks.delete(record.id);
+          console.error('Tangrow could not resume an organizing change set', error);
+        }
       }
       return resumed;
     });
   }
+
+  private readonly deferredTasks = new Set<string>();
+  get waitingForTasks() { return this.deferredTasks.size > 0; }
 
   /** Updates what is left of the proposal after a change set made from it has run. */
   private async settle(proposalId: string, record: ChangeSetRecord): Promise<void> {

@@ -103,7 +103,7 @@ export class TaskCards {
         const title = parseTaskDisplay(indexedTaskLabel(change.before) ?? change.before).title;
         note(row, label + ' · ' + title);
         const status = item.undo === 'done' ? this.t('Undone') : item.undo === 'skipped' ? this.t('Left unchanged during undo. Check the note.')
-          : item.undo === 'pending' || item.undo === 'writing' ? this.t('Undo paused. Finish typing and save the note, then try undo again.')
+          : item.undo === 'pending' || item.undo === 'writing' ? this.t('Undo paused. Wait for indexing to finish and save any edits, then try undo again.')
           : item.status === 'paused' ? this.t('Paused. Check the original task and open editors.')
           : item.status !== 'done' || record.state === 'undoing' ? this.t('Interrupted. Check the changes before continuing.')
           : taskSummary(change, this.tasks.today(), this.ui.language(), true);

@@ -42,7 +42,7 @@
   "Note changed": "笔记已改动",
   "Task needs review": "请核对任务行",
   "Only the marked task lines will pause. Check the original lines and open editors.": "已标出的任务行会暂停。请核对任务原行和已打开的编辑器。",
-  "Undo paused. Finish typing and save the note, then try undo again.": "撤销已暂停。请结束输入并保存笔记，再点撤销。",
+  "Undo paused. Wait for indexing to finish and save any edits, then try undo again.": "撤销已暂停。请等索引就绪、结束输入并保存笔记，再点撤销。",
   "Nothing to confirm": "没有待确认的提案",
   "Nothing to confirm.": "没有待确认的提案。",
   "Nothing was overwritten. Run the task again or make these changes by hand.": "没有覆盖任何内容。可以重新运行任务，或手动处理这些项。",

@@ -50,6 +50,7 @@ export function replaceEditorText(editor: Editor, current: string, next: string)
 export class ObsidianEngineHost implements EngineHost, ValidationHost {
   taskEnabled?: EngineHost['taskEnabled'];
   taskAllowed?: EngineHost['taskAllowed'];
+  taskIndexPending?: EngineHost['taskIndexPending'];
   readonly composing = new WeakSet<EventTarget>();
   constructor(private readonly app: App, private readonly save: (record: ChangeSetRecord) => Promise<void>) {}
 
@@ -118,6 +119,7 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     const file = this.file(change.target);
     if (!file) return false;
     await this.app.vault.process(file, content => {
+      if (this.taskIndexPending?.(change)) throw new TaskEditorBusy();
       if (file.path !== change.target || this.file(change.target) !== file || !this.taskAllowed?.(change, content, undo)) throw new WriteConflict();
       if (this.taskBusy(change, content)) throw new TaskEditorBusy();
       const verified = replaceTaskLine(content, change, undo);

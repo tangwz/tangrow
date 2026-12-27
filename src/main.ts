@@ -495,6 +495,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       botHost = {
         tasks: taskOperations({
           app: this.app, MarkdownView, TFile, host: this.engineHost, engine: this.engine,
+          indexReady: botIndexReady,
           enabled: () => this.alive && this.access.canUse() && !!this.bot?.tasks,
           rules: () => this.engineExclusions(), laterTag: () => this.settings.laterTag,
           tasks: () => this.snapshot().tasks, original: (path, line) => this.taskLabels.get(path)?.lines.get(line),
