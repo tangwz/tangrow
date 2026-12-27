@@ -215,10 +215,8 @@ export class Threads {
       const baseline = JSON.stringify(stored);
       const thread: Thread = stored || { draft: '', selected: [], turns: [] };
       thread.edited ??= !!thread.draft || thread.selected.length > 0;
-      let interrupted = false;
       for (const turn of thread.turns) {
         if (!turn.outcome) {
-          interrupted = true;
           const last = turn.progress;
           const history = turn.history ?? {
             steps: last ? [last] : [],
@@ -234,7 +232,6 @@ export class Threads {
       }
       if (this.current() && this.loading.get(key) === read) {
         this.data.set(key, { thread, baseline });
-        if (interrupted) this.save(key);
       }
       return thread;
     }).finally(() => {
