@@ -378,6 +378,13 @@ export class QuestionView {
     const revision = this.revision;
     const draft = this.thread.draft;
     if (this.refreshBrief && /^\/(?:简报|brief)$/iu.test(draft.trim())) {
+      if (this.thread.selected.length) {
+        this.preview?.remove();
+        this.preview = note(this.feed, this.t('Briefs use the full approved scope. Remove the selected sources before running this command.'));
+        this.preview.setAttribute('role', 'alert');
+        this.scroll();
+        return;
+      }
       this.q.draft(this.key, '', this.thread.selected);
       this.refreshBrief();
       return;

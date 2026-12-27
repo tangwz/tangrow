@@ -23,7 +23,7 @@ export function validFolder(path: unknown): path is string {
   return typeof path === 'string' && path.split('/').every(part => part && part !== '.' && part !== '..' && !part.includes('\\'));
 }
 
-export function load(host: BotHost): Authorization | 'removing' | null {
+export function load(host: BotHost, strict = false): Authorization | 'removing' | null {
   try {
     const value = host.loadLocal(KEY) as (Partial<Authorization> & { removing?: boolean }) | null;
     if (value?.version === 1 && value.removing === true) return 'removing';
@@ -32,7 +32,10 @@ export function load(host: BotHost): Authorization | 'removing' | null {
       || !Array.isArray(value.folders) || !value.folders.every(validFolder)
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
     return value as Authorization;
-  } catch { return null; }
+  } catch (error) {
+    if (strict) throw error;
+    return null;
+  }
 }
 
 export function save(host: BotHost, connection: Connection, choice: Grants, scopeChange?: string, briefing?: Schedule): Authorization {

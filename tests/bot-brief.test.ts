@@ -7,6 +7,8 @@ import { briefSources, rank, summarize, visibleItems } from '../src/bot/brief';
 import { Budget, localRecord } from '../src/bot/budget';
 import { schedule } from '../src/bot/scheduler';
 import { save } from '../src/bot/store';
+import { QuestionView } from '../src/bot/view/question';
+import { ViewElement } from './fixtures/bot-view';
 import type { BotHost } from '../src/bot/host';
 
 const date = (day = 27, hour = 9) => new Date(2026, 11, day, hour).getTime();
@@ -436,6 +438,98 @@ test('a stale access screen cannot revive permission revoked in another window',
   assert.equal(bot.briefs.current, undefined);
   bot.stop();
 });
+test('a fresh review can replace changed or removed access without reviving an earlier screen', async () => {
+  for (const revoked of [false, true]) {
+    const f = fixture();
+    const bot = createBot(f.host)!;
+    const old = await bot.review();
+    const other = createBot(f.host)!;
+    const next = { ...grants, memory: true };
+    if (revoked) await other.remove();
+    else {
+      assert.ok(await other.confirm(await other.review(), next, true));
+      other.briefs.update({ daily: false, time: '09:00' });
+    }
+    const stored = f.host.loadLocal('tangrow-bot-v1');
+    assert.equal(await bot.confirm(old, grants, true), false);
+    assert.equal(bot.authorized(), false);
+    const fresh = await bot.review();
+    assert.deepEqual(bot.reviewed(fresh)?.grants, revoked ? null : next);
+    assert.equal(bot.reviewed(fresh)?.schedule?.time, revoked ? undefined : '09:00');
+    assert.equal(bot.established, false);
+    assert.deepEqual(f.host.loadLocal('tangrow-bot-v1'), stored);
+    assert.equal(await bot.confirm(old, grants, true), false);
+    assert.equal(await bot.confirm(fresh, { ...next, log: true }, true), true);
+    assert.equal(bot.briefs.settings?.daily, revoked);
+    assert.equal(bot.briefs.settings?.time, revoked ? '08:30' : '09:00');
+    assert.equal(bot.grants?.log, true);
+    assert.equal(f.sent.length, 0);
+    bot.stop();
+    other.stop();
+  }
+});
+
+test('only a stable review in this vault can save and removal cannot be mistaken for fresh consent', async () => {
+  const f = fixture();
+  const bot = createBot(f.host)!;
+  const key = 'tangrow-bot-v1';
+  const before = f.host.loadLocal(key);
+  const change = await bot.review();
+  bot.briefs.update({ time: '09:00' });
+  assert.equal(await bot.confirm(change, { ...grants, memory: true }, true), false);
+  const pending = bot.review();
+  f.host.saveLocal(key, { version: 1, removing: true });
+  assert.equal(await bot.confirm(await pending, grants, true), false);
+  const blocked = await bot.review();
+  assert.equal(bot.reviewed(blocked), undefined);
+  f.host.saveLocal(key, null);
+  assert.equal(await bot.confirm(blocked, grants, true), false);
+  const revoked = await bot.review();
+  const confirming = bot.confirm(revoked, grants, true);
+  f.host.saveLocal(key, before);
+  assert.equal(await confirming, false);
+  const fresh = await bot.review();
+  f.host.vaultId = () => 'another';
+  assert.equal(await bot.confirm(fresh, { ...grants, log: true }, true), false);
+  assert.deepEqual(f.host.loadLocal(key), before);
+  f.host.loadLocal = () => { throw new Error('unavailable'); };
+  await assert.rejects(bot.review(), /unavailable/);
+  bot.stop();
+});
+
+test('brief commands keep selected sources and text, and run only after the sources are removed', async () => {
+  for (const command of ['/简报', '/brief']) {
+    const f = fixture();
+    const bot = createBot(f.host)!;
+    const q = bot.questions;
+    const thread = await q.load('main');
+    q.draft('main', command, [f.path]);
+    const root = new ViewElement();
+    const ui = { language: () => 'en', setIcon() {} } as unknown as NonNullable<BotHost['ui']>;
+    let refreshes = 0;
+    const view = new QuestionView(root as unknown as HTMLElement, ui, q, key => key, () => {}, () => {},
+      undefined, undefined, undefined, () => { refreshes++; });
+    const button = () => root.all().find(el => el.attributes['aria-label'] === 'Send question');
+    await waitFor(() => button()?.disabled === false);
+    const send = button()!;
+    send.click();
+    send.click();
+    assert.match(root.text, /Remove the selected sources/);
+    assert.equal(thread.draft, command);
+    assert.deepEqual(thread.selected, [f.path]);
+    assert.equal(refreshes, 0);
+    assert.equal(q.busy, undefined);
+    assert.equal(f.sent.length, 0);
+    root.all().find(el => el.textContent === '@ ' + f.path + ' ×')!.click();
+    assert.doesNotMatch(root.text, /Remove the selected sources/);
+    send.click();
+    assert.equal(refreshes, 1);
+    assert.equal(thread.draft, '');
+    view.destroy();
+    bot.stop();
+  }
+});
+
 test('review and zero-folder briefs skip unresolvable reference links without reading the containing note', async () => {
   const f = fixture();
   const labels = ['Compare [Blue Book][blue]', '![Blue Book][]', 'Compare [draft] #work', 'plain [Q2] and [Q3]',

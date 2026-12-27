@@ -5,7 +5,7 @@ import { schedule, validSchedule } from './scheduler';
 import { registerTab } from './view';
 import type { BotHost } from './host';
 import { connections, distinctFolders, permitted, preview, review, type Review, type Source } from './setup';
-import { clear, load, save, type Grants } from './store';
+import { clear, load, save, type Authorization, type Grants } from './store';
 
 export function createBot(input: BotHost | null) {
   if (!input) return null;
@@ -18,14 +18,13 @@ function controller(host: BotHost) {
   const initial = load(host);
   let saved = initial === 'removing' ? null : initial;
   let generation = 0;
-  let pending: { seen: Review; snapshot: string } | null = null;
+  let pending: { seen: Review; snapshot: string; access: Authorization | null; version: string; vault: string } | null = null;
   let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
   let stopped = false;
   let untrack = saved?.questions ? host.tasks?.track() : undefined;
 
   const briefs = new Briefing(host, () => stopped || removal ? null : saved);
-  function renew(enable = false) {
-    const prior = saved?.briefing;
+  function renew(enable = false, prior = saved?.briefing) {
     if (validSchedule(prior)) return { ...prior, id: crypto.randomUUID() };
     return enable ? schedule(crypto.randomUUID()) : undefined;
   }
@@ -43,23 +42,29 @@ function controller(host: BotHost) {
     pending = null;
   }
 
+  function currentAccess() {
+    return !stopped && !removal && !!saved && JSON.stringify(load(host)) === JSON.stringify(saved);
+  }
+
   function authorized() {
-    return !stopped && !removal && !!saved && connections(host).some(c =>
+    return currentAccess() && connections(host).some(c =>
       c.id === saved?.connection && c.recipient === saved.recipient && c.model === saved.model);
+  }
+
+  function grantsFor(access: Authorization | null): Grants | null {
+    if (!access) return null;
+    const { connection, folders, memory, log } = access;
+    return { connection, folders: [...folders], memory, log };
   }
 
   return {
     briefs,
     get waitingForDecision() { return 0; },
     questions,
-    get tasks() { return !stopped && !removal && saved?.questions ? host.tasks : undefined; },
+    get tasks() { return saved?.questions && currentAccess() ? host.tasks : undefined; },
     get established() { return saved !== null; },
     get removal() { return removal; },
-    get grants(): Grants | null {
-      if (!saved) return null;
-      const { connection, folders, memory, log } = saved;
-      return { connection, folders: [...folders], memory, log };
-    },
+    get grants() { return grantsFor(saved); },
     authorized,
     async permits(source: Source, selected?: readonly string[]) {
       const grants = saved;
@@ -70,28 +75,50 @@ function controller(host: BotHost) {
     async review() {
       cancel();
       const ticket = generation;
+      const vault = host.vaultId();
+      const access = load(host, true);
+      const version = JSON.stringify(access);
+      if (removal === 'retry' && access === null && initial === 'removing') removal = null;
+      const available = !stopped && !removal && access !== 'removing';
+      if (saved && version !== JSON.stringify(saved)) {
+        saved = null;
+        untrack?.();
+        untrack = undefined;
+        questions.reset(true);
+        briefs.reset();
+      }
       const result = await review(host);
-      if (generation === ticket && !stopped && !removal) pending = { seen: result, snapshot: JSON.stringify(result) };
+      if (available && generation === ticket && !stopped && !removal && vault === host.vaultId()
+        && version === JSON.stringify(load(host, true))) {
+        pending = { seen: result, snapshot: JSON.stringify(result), access, version, vault };
+      }
       return result;
+    },
+    reviewed(seen: Review) {
+      if (pending?.seen !== seen) return;
+      const config = pending.access?.briefing;
+      return { grants: grantsFor(pending.access), schedule: validSchedule(config) ? { ...config } : undefined };
     },
     cancel,
     async confirm(seen: Review, choice: Grants, enableBriefs = false) {
       if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
+      const { access, version, vault } = pending;
+      const unchanged = () => host.vaultId() === vault && JSON.stringify(load(host, true)) === version;
+      if (!unchanged()) { cancel(); return false; }
       const grants = { ...choice, folders: [...choice.folders] };
       const selected = seen.connections.find(c => c.id === grants.connection);
       if (!selected || grants.folders.some(folder => !seen.folders.some(f => f.path === folder))) return false;
       const connection = { ...selected };
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
-      if (JSON.stringify(load(host)) !== JSON.stringify(saved)) return false;
-      if (saved?.questions && (!enableBriefs || validSchedule(saved.briefing))
-        && saved.connection === connection.id && saved.model === connection.model && saved.recipient === connection.recipient
-        && saved.memory === grants.memory && saved.log === grants.log
-        && JSON.stringify(distinctFolders(saved.folders).sort()) === JSON.stringify(distinctFolders(grants.folders).sort())) {
-        cancel();
-        return true;
-      }
-      saved = save(host, connection, grants, undefined, renew(enableBriefs));
+      if (!unchanged()) { cancel(); return false; }
+      if (access?.questions && (!enableBriefs || validSchedule(access.briefing))
+        && access.connection === connection.id && access.model === connection.model && access.recipient === connection.recipient
+        && access.memory === grants.memory && access.log === grants.log
+        && JSON.stringify(distinctFolders(access.folders).sort()) === JSON.stringify(distinctFolders(grants.folders).sort())) {
+        if (saved) { cancel(); return true; }
+        saved = access;
+      } else saved = save(host, connection, grants, undefined, renew(enableBriefs, access?.briefing));
       untrack ??= host.tasks?.track();
       questions.reset();
       briefs.reset();

@@ -331,11 +331,17 @@ export class BotPanel {
         button(body, this.t('Check again'), () => this.show('consent'));
         return;
       }
-      consent(body, this.t, review, this.bot.grants, {
+      const access = this.bot.reviewed(review);
+      if (!access) {
+        note(body, this.t('Sources or connection changed. Review them before confirming.')).setAttribute('role', 'alert');
+        button(body, this.t('Review again'), () => this.show('consent'));
+        return;
+      }
+      consent(body, this.t, review, access.grants, {
         settings: () => this.host.openSettings(),
         cancel: () => this.back(),
         refresh: () => this.show('consent'),
-        schedule: this.bot.briefs.settings,
+        schedule: access.schedule,
         submit: async (choice, enable) => {
           try {
             const saved = await this.bot.confirm(review, choice, enable);

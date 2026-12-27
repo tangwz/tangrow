@@ -213,6 +213,7 @@
   "Your connection covers the cost. Manual requests do not count toward this limit.": "费用走你自己的连接。手动请求不占这个上限。",
   "Refresh brief": "手动刷新",
   "Run /brief in the main thread to prepare it now.": "也可以在主线输入 /简报 立即准备。",
+  "Briefs use the full approved scope. Remove the selected sources before running this command.": "简报会使用已授权的完整范围。请先移除选中的来源，再发送简报命令。",
   "Preparing today’s brief…": "正在准备今日简报…",
   "No updates today.": "今天没有需要提醒的事。",
   "Could not prepare the brief. Check access and try refreshing manually.": "简报没准备好。请检查授权后手动刷新。",
