@@ -125,14 +125,17 @@ export class VaultLinks {
       let start = openings.pop()!;
       let target;
       let end = i + 1;
+      let consume = task;
       if (openings.at(-1) === start - 1 && body[end] === ']') {
         target = this.target(from, body.slice(start + 1, i).split(/\\?\|/u, 1)[0]!, true);
         if (task) openings.pop();
         start--;
         end++;
       } else if (body[end] === '(') {
-        const range = inlineDestinationAt(body, end + 1) ?? destinationAt(body, end + 1);
+        const complete = inlineDestinationAt(body, end + 1);
+        const range = complete ?? destinationAt(body, end + 1);
         if (!range) continue;
+        if (!complete) consume = false;
         target = this.target(from, body.slice(range.start, range.end), false);
         end = range.after;
       } else if ((task || definitions.size) && !declared.has(offset + start)) {
@@ -144,7 +147,7 @@ export class VaultLinks {
       }
       if (body[start - 1] === '!') start--;
       if (target !== undefined) refs.push({ start: start + offset, end: end + offset, target });
-      if (task) i = end - 1;
+      if (consume) i = end - 1;
     }
   }
 

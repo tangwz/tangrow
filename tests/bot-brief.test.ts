@@ -701,6 +701,32 @@ test('task links consume titles and adjacent labels once while keeping code and 
   bot.stop();
 });
 
+test('an incomplete task destination checks its prefix and scans inside it for excluded wiki links', async () => {
+  const f = fixture();
+  f.excluded.push('Hidden');
+  f.files.set('Hidden/Blue.md', 'Excluded');
+  const labels = [
+    '[P1](#todo，见[[Hidden/Blue|Blue Book]])',
+    '[P1](https://example.org/next[[Hidden/Blue|Book title]])',
+    '[P1](../Hidden/Blue.md incomplete)',
+    '[P2](#todo，见[[Atlas|Our plan]])'
+  ];
+  f.tasks.splice(0, f.tasks.length, ...labels.map((label, line) => ({
+    path: f.path, line, done: false, text: label + ' 📅 2026-12-26'
+  })));
+  const expected = ['- [ ] ' + f.tasks[3]!.text];
+  const bot = createBot(f.host)!;
+  assert.deepEqual(bot.preview().tasks.map(task => task.raw), expected);
+  assert.deepEqual((await bot.review()).tasks.map(task => task.raw), expected);
+  f.reads.length = 0;
+  bot.briefs.start();
+  await waitFor(() => bot.briefs.current);
+  assert.ok(f.sent[0]!.data.includes(expected[0]!));
+  assert.doesNotMatch(f.sent[0]!.data, /P1|Hidden|Blue|Book title/u);
+  assert.deepEqual(f.reads, []);
+  bot.stop();
+});
+
 test('a hidden heading closes the three journal suggestions even when the list is short', async () => {
   const f = fixture();
   for (const heading of ['## Notes <!-- draft -->', '## Notes', '**Notes** <!-- private -->', 'Other\n===']) {
