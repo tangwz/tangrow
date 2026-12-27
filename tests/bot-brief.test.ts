@@ -644,6 +644,185 @@ test('a failed local edit protects only its own thread during a remote preferenc
   other.stop();
 });
 
+test('a stale controller cannot reopen removed storage or save after a grant replacement', async () => {
+  for (const change of ['remove', 'replace', 'revoke', 'queued']) {
+    const f = fixture();
+    const first = createBot(f.host)!;
+    const other = createBot(f.host)!;
+    const q = first.questions;
+    await q.load('main');
+    const db = f.host.databases()!;
+    if (change === 'remove') await other.remove();
+    if (change === 'replace') save(f.host, f.route, grants, undefined, schedule('replacement'));
+    if (change === 'revoke') f.host.saveLocal('tangrow-bot-v1', null);
+    q.draft('main', 'Old text', [f.path]);
+    if (change === 'queued') save(f.host, f.route, { ...grants, memory: true }, undefined, schedule('new'));
+    await q.flush();
+    if (change === 'remove') assert.deepEqual(await db.databases(), []);
+    else assert.equal(await localRecord(f.host, 'main'), undefined);
+    await assert.rejects(q.load('main'));
+    await assert.rejects(q.load('chat/other'));
+    assert.equal(first.established, false);
+    assert.equal(first.grants, null);
+    if (change === 'remove') assert.deepEqual(await db.databases(), []);
+    first.stop();
+    other.stop();
+  }
+});
+
+test('a thread write checks persistent access again after IndexedDB opens and tolerates a time-only change', async () => {
+  for (const revoke of [false, true]) {
+    const f = fixture();
+    const first = createBot(f.host)!;
+    const other = createBot(f.host)!;
+    const q = first.questions;
+    await q.load('main');
+    const db = f.host.databases()!;
+    const open = db.open.bind(db);
+    let changed = false;
+    db.open = (name, version) => {
+      const request = open(name, version);
+      db.open = open;
+      if (revoke) f.host.saveLocal('tangrow-bot-v1', null);
+      else other.briefs.update({ time: '09:00' });
+      changed = true;
+      return request;
+    };
+    q.draft('main', 'Just typed', [f.path]);
+    await q.flush();
+    assert.equal(changed, true);
+    const stored = await localRecord<{ draft: string }>(f.host, 'main');
+    assert.equal(stored?.draft, revoke ? undefined : 'Just typed');
+    first.stop();
+    other.stop();
+  }
+});
+
+test('unloading finishes an already queued authorized draft but accepts no new edits', async () => {
+  const f = fixture();
+  const bot = createBot(f.host)!;
+  await bot.questions.load('main');
+  bot.questions.draft('main', 'Authorized draft', [f.path]);
+  bot.stop();
+  bot.questions.draft('main', 'Too late');
+  await bot.questions.flush();
+  const reader = createBot(f.host)!;
+  const thread = await reader.questions.load('main');
+  assert.equal(thread.draft, 'Authorized draft');
+  assert.deepEqual(thread.selected, [f.path]);
+  reader.stop();
+});
+
+test('a preference review detaches a delayed question before it can overwrite another window’s newer draft', async () => {
+  const f = fixture();
+  const first = createBot(f.host)!;
+  const other = createBot(f.host)!;
+  const q = first.questions;
+  const plan = await q.prepare({ thread: 'main', selected: [], goal: 'Old question' });
+  let sent = false;
+  let release!: () => void;
+  const response = new Promise<void>(resolve => { release = resolve; });
+  f.host.request = async (_, _request, dispatch) => {
+    await dispatch();
+    sent = true;
+    await response;
+    throw new Error('Late failure');
+  };
+  const pending = q.send(plan, { folders: ['Project'], remember: false });
+  await waitFor(() => sent);
+  await q.flush();
+  await other.questions.load('main');
+  other.questions.draft('main', 'Newer draft', ['Inbox/ref.md']);
+  await other.questions.flush();
+  other.briefs.update({ time: '09:00' });
+  await first.review();
+  release();
+  assert.equal((await pending).outcome?.state, 'stopped');
+  await q.flush();
+  const third = createBot(f.host)!;
+  for (const bot of [third, first]) {
+    const thread = await bot.questions.load('main');
+    assert.equal(thread.draft, 'Newer draft');
+    assert.deepEqual(thread.selected, ['Inbox/ref.md']);
+    assert.equal(thread.turns.length, 1);
+  }
+  first.stop();
+  other.stop();
+  third.stop();
+});
+
+test('a deferred draft can resume only on return to the same vault and persistent authorization', async () => {
+  for (const replaced of [false, true]) {
+    const f = fixture();
+    const first = createBot(f.host)!;
+    const q = first.questions;
+    const vault = f.host.vaultId;
+    await q.load('main');
+    q.draft('main', 'Original vault only', [f.path]);
+    f.host.vaultId = () => 'other';
+    await q.flush();
+    await first.review();
+    await assert.rejects(q.load('main'));
+    assert.equal(await localRecord(f.host, 'main'), undefined);
+    f.host.vaultId = vault;
+    if (replaced) save(f.host, f.route, grants, undefined, schedule('replacement'));
+    await q.flush();
+    if (replaced) await assert.rejects(q.load('main'));
+    else assert.equal((await q.load('main')).draft, 'Original vault only');
+    const reader = createBot(f.host)!;
+    const stored = await reader.questions.load('main');
+    assert.equal(stored.draft, replaced ? '' : 'Original vault only');
+    assert.deepEqual(stored.selected, replaced ? [] : [f.path]);
+    first.stop();
+    reader.stop();
+  }
+});
+
+test('a pending read rejected in another vault releases its promise for a fresh read back home', async () => {
+  const f = fixture();
+  const first = createBot(f.host)!;
+  const vault = f.host.vaultId;
+  const pending = first.questions.load('main');
+  f.host.vaultId = () => 'other';
+  await assert.rejects(pending);
+  f.host.vaultId = vault;
+  await localRecord(f.host, 'main', () => ({ draft: 'Current text', selected: [f.path], turns: [] }));
+  const thread = await first.questions.load('main');
+  assert.equal(thread.draft, 'Current text');
+  assert.deepEqual(thread.selected, [f.path]);
+  assert.equal(first.questions.failed, false);
+  first.stop();
+});
+
+test('consent survives same-vault review but a change of vault removes the previous preview', async () => {
+  const f = fixture();
+  const bot = createBot(f.host)!;
+  const root = Object.assign(new ViewElement(), {
+    ownerDocument: { activeElement: null }, contains: () => false, removeClass() {},
+    querySelector(this: ViewElement, selector: string) { return this.querySelectorAll(selector)[0]; }
+  });
+  let update = () => {};
+  const host = {
+    language: () => 'en', setIcon() {}, observeStatusBar() {},
+    chat: () => ({ destroy() {}, mount() {} }),
+    subscribe(fn: () => void) { update = fn; return () => {}; }
+  } as unknown as NonNullable<BotHost['ui']>;
+  const view = new BotPanel({ contentEl: root } as unknown as ItemView, host, bot, new EventTarget());
+  view.mount();
+  await waitFor(() => root.text.includes('Manage read access'));
+  root.all().find(el => el.tag === 'button' && el.text === 'Manage read access')!.click();
+  await waitFor(() => root.text.includes('Original 0'));
+  save(f.host, f.route, grants, undefined, schedule('other'));
+  update();
+  assert.ok(root.text.includes('Original 0'));
+  f.host.vaultId = () => 'other';
+  update();
+  assert.doesNotMatch(root.text, /Original 0|Atlas|Save access/u);
+  assert.ok(root.text.includes('Set up Bot'));
+  view.destroy();
+  bot.stop();
+});
+
 test('a different vault, replacement grant or revoked scope cannot inherit queued drafts', async () => {
   for (const changed of ['vault', 'id', 'scope', 'remove']) {
     const f = fixture();

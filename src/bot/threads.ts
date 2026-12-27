@@ -28,15 +28,17 @@ export function restoreDraft(thread: Thread, turn: Turn) {
   thread.edited = true;
 }
 
-export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void, existingVault?: string) {
+export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void,
+  existingVault?: string, current?: () => boolean) {
   return new Promise<void>((resolve, reject) => {
     const vault = existingVault ?? host.vaultId();
     const factory = host.databases();
+    if (current && !current()) throw new AccessChanged();
     if (!factory) { reject(); return; }
     const request = factory.open('tangrow:bot:v1:' + vault, 1);
     request.onerror = () => reject(request.error);
     request.onupgradeneeded = () => {
-      if (existingVault !== undefined) request.transaction?.abort();
+      if (existingVault !== undefined || current && !current()) request.transaction?.abort();
       else request.result.createObjectStore('threads');
     };
     request.onsuccess = () => {
@@ -45,7 +47,10 @@ export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: 
         const tx = db.transaction('threads', mode);
         tx.onabort = () => reject(tx.error);
         tx.oncomplete = () => resolve();
-        try { run(tx.objectStore('threads')); }
+        try {
+          if (current && !current()) throw new AccessChanged();
+          run(tx.objectStore('threads'));
+        }
         catch (error) { tx.abort(); throw error; }
       } catch (error) { reject(error); }
       finally { db.close(); }
@@ -87,19 +92,17 @@ export class Threads {
   private retriesLoaded = false;
   private writes = Promise.resolve();
   private dirty = new Map<string, symbol>();
+  private deferred = new Set<string>();
   private closed = false;
   failed = false;
 
-  constructor(private host: BotHost, private readonly vault = host.vaultId()) {}
+  constructor(private host: BotHost, private persisted: () => boolean, private readonly vault = host.vaultId()) {}
 
-  current() { return !this.closed && this.vault === this.host.vaultId(); }
+  private current() { return !this.closed && this.vault === this.host.vaultId() && this.persisted(); }
 
   private async store(mode: IDBTransactionMode, run: (store: IDBObjectStore) => void) {
     if (!this.current()) throw new AccessChanged();
-    await withStore(this.host, mode, store => {
-      if (!this.current()) throw new AccessChanged();
-      run(store);
-    });
+    await withStore(this.host, mode, run, undefined, () => this.current());
   }
 
   async prepareDelete(id: string) {
@@ -110,7 +113,7 @@ export class Threads {
     let marked = false;
     await this.store('readwrite', store => {
       const read = store.get(key);
-      read.onsuccess = () => { marked = writeRetry(store, key, read.result); };
+      read.onsuccess = () => { if (this.current()) marked = writeRetry(store, key, read.result); };
     });
     if (marked) this.retrying.add(key);
   }
@@ -182,7 +185,10 @@ export class Threads {
 
   load(key: string) {
     const existing = this.data.get(key);
-    if (existing) return Promise.resolve(existing);
+    if (existing) {
+      if (this.current() && this.deferred.delete(key)) this.save(key);
+      return Promise.resolve(existing);
+    }
     const pending = this.loading.get(key);
     if (pending) return pending;
     const read = this.read(key).catch(() => {
@@ -208,29 +214,36 @@ export class Threads {
         }
       }
       if (this.current() && this.loading.get(key) === read) {
-        this.loading.delete(key);
         this.data.set(key, thread);
         if (interrupted) this.save(key);
       }
       return thread;
+    }).finally(() => {
+      if (this.loading.get(key) === read) this.loading.delete(key);
     });
     this.loading.set(key, read);
     return read;
   }
 
   save(key: string, needsRetry = false) {
+    this.deferred.delete(key);
     if (needsRetry) this.retrying.add(key);
     const ticket = Symbol();
     this.dirty.set(key, ticket);
     this.writes = this.writes.then(async () => {
       const value = this.data.get(key);
-      if (!this.current() || !value || this.failed) return;
-      await this.store('readwrite', store => {
-        store.put(value, key);
-        if (this.retrying.has(key)) writeRetry(store, key, value);
-      });
-      if (this.dirty.get(key) === ticket) this.dirty.delete(key);
-    }).catch(() => { if (this.current()) this.failed = true; });
+      if (this.closed || !value || this.failed) return;
+      try {
+        await this.store('readwrite', store => {
+          store.put(value, key);
+          if (this.retrying.has(key)) writeRetry(store, key, value);
+        });
+        if (this.dirty.get(key) === ticket) this.dirty.delete(key);
+      } catch {
+        if (this.current()) this.failed = true;
+        else if (!this.closed && this.vault !== this.host.vaultId() && this.dirty.get(key) === ticket) this.deferred.add(key);
+      }
+    });
   }
 
   draft(key: string, text: string, selected?: string[]) {
@@ -263,15 +276,18 @@ export class Threads {
     this.questions.delete(id);
   }
 
-  flush() { return this.writes; }
+  flush() {
+    if (this.deferred.size && this.current()) for (const key of this.deferred) this.save(key);
+    return this.writes;
+  }
 
   owns(key: string, thread: Thread) {
     return this.current() && this.data.get(key) === thread;
   }
 
-  refresh(active?: string) {
+  refresh() {
     for (const key of this.data.keys()) {
-      if (key !== active && !this.dirty.has(key)) this.data.delete(key);
+      if (!this.dirty.has(key)) this.data.delete(key);
     }
     this.questions = new Map();
     this.loading.clear();

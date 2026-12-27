@@ -35,6 +35,7 @@ export class BotPanel {
   private waiting = false;
   private mounted = false;
   private established = false;
+  private vault?: string;
   private connected = false;
   private question?: QuestionView;
   private brief?: BriefPage;
@@ -69,7 +70,7 @@ export class BotPanel {
     this.show(this.page);
     let locale = this.host.language();
     this.unsubscribe = this.host.subscribe(() => {
-      if (this.established && !this.bot.established && this.page !== 'consent') {
+      if (this.vault !== this.bot.vaultId || (this.established && !this.bot.established && this.page !== 'consent')) {
         this.show('ordinary');
       } else if (locale !== this.host.language()) {
         locale = this.host.language();
@@ -225,6 +226,11 @@ export class BotPanel {
 
   private show(page: Page, first?: BriefItem) {
     if (!this.mounted) return;
+    if (this.vault !== undefined && this.vault !== this.bot.vaultId) {
+      this.conversation = undefined;
+      page = 'ordinary';
+    }
+    this.vault = this.bot.vaultId;
     this.established = this.bot.established;
     if (!this.established && !['ordinary', 'preview', 'consent'].includes(page)) page = 'ordinary';
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
@@ -335,6 +341,7 @@ export class BotPanel {
     try {
       const review = await this.bot.review();
       if (revision !== this.revision) return;
+      if (this.vault !== this.bot.vaultId) { this.show('ordinary'); return; }
       status.remove();
       if (review.loading) {
         this.waiting = true;

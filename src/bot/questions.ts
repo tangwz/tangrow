@@ -32,8 +32,9 @@ export class Questions {
   private prepared?: { plan: Plan; snapshot: string; authorization: Authorization; content: string[] };
 
   constructor(private host: BotHost, private grants: () => Authorization | null,
-    private update: (connection: Connection, folders: string[], change?: string) => Authorization) {
-    this.threads = new Threads(host);
+    private update: (connection: Connection, folders: string[], change?: string) => Authorization,
+    private persisted: () => boolean) {
+    this.threads = new Threads(host, persisted);
   }
 
   private connection(access = this.grants()) {
@@ -102,16 +103,17 @@ export class Questions {
   }
   private notify() { for (const fn of this.listeners) fn(); }
   stop() { this.active?.controller.abort(); }
-  reset(scope: 'plan' | 'preferences' | 'all' = 'plan') {
+  reset(scope: 'plan' | 'reload' | 'all' = 'plan') {
     this.prepared = undefined;
     this.stop();
     this.cache.invalidate();
-    if (scope === 'all' || !this.threads.current()) {
-      this.changes.clear();
-      this.active = undefined;
+    if (scope === 'plan') return;
+    this.changes.clear();
+    this.active = undefined;
+    if (scope === 'all') {
       this.threads.close();
-      this.threads = new Threads(this.host);
-    } else if (scope === 'preferences') this.threads.refresh(this.active?.key);
+      this.threads = new Threads(this.host, this.persisted);
+    } else this.threads.refresh();
   }
 
   candidates(query: string) {
