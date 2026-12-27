@@ -15,6 +15,10 @@ function referenceId(label: string) {
   return label.trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
+function taskReferenceId(label: string) {
+  return referenceId(label.normalize()).toUpperCase().normalize();
+}
+
 function resolve(folder: string[], path: string) {
   const parts = folder.slice();
   for (const segment of path.split('/')) {
@@ -92,7 +96,7 @@ export class VaultLinks {
   taskReferences(from: string, cached: readonly { id: string; link: string }[] = []) {
     const definitions = new Map<string, string | null | undefined>();
     for (const { id, link } of cached) {
-      const key = referenceId(id.normalize());
+      const key = taskReferenceId(id);
       const target = this.target(from, link, false);
       definitions.set(key, definitions.has(key) && definitions.get(key) !== target ? null : target);
     }
@@ -123,6 +127,7 @@ export class VaultLinks {
       let end = i + 1;
       if (openings.at(-1) === start - 1 && body[end] === ']') {
         target = this.target(from, body.slice(start + 1, i).split(/\\?\|/u, 1)[0]!, true);
+        if (task) openings.pop();
         start--;
         end++;
       } else if (body[end] === '(') {
@@ -133,12 +138,13 @@ export class VaultLinks {
       } else if ((task || definitions.size) && !declared.has(offset + start)) {
         const label = labelAt(body, end);
         const text = label?.label || body.slice(start + 1, i);
-        const id = referenceId(task ? text.normalize() : text);
+        const id = task ? taskReferenceId(text) : referenceId(text);
         target = task && label && !definitions.has(id) ? null : definitions.get(id);
         if (label) end = label.after;
       }
       if (body[start - 1] === '!') start--;
       if (target !== undefined) refs.push({ start: start + offset, end: end + offset, target });
+      if (task) i = end - 1;
     }
   }
 

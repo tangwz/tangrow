@@ -610,6 +610,41 @@ test('a newly indexed excluded definition invalidates both a pending review and 
   bot.stop();
 });
 
+test('task links consume titles and adjacent labels once while keeping code and rejecting excluded or ambiguous references', async () => {
+  const f = fixture();
+  const allowed = [
+    '[Plan][p][Docs](https://example.org)', '[Plan][p][Docs][u]', '[Plan][p]`[Straße]`',
+    '[Guide](https://example.org "Press ` to open") `cmd`', 'Plain [draft] [Q2]', '`[Hidden][secret]`'
+  ];
+  const denied = [
+    '[Guide](https://example.org "Press ` to open") [[Private/Deny]] `cmd`',
+    '[Straße]', '![Straße][]', '[Plan][p][Docs][secret]', '[Plan][p][Docs](../Private/Deny.md)',
+    '[Plan][p][[Private/Deny]]', '[Plan][p][unknown][missing]', '[Straße][STRASSE]', '[Fuß]'
+  ];
+  const rows = (label: string) => label + ' 📅 2026-12-26';
+  f.tasks.splice(0, f.tasks.length, ...[...denied, ...allowed].map((label, line) => ({
+    path: f.path, line, done: false, text: rows(label)
+  })));
+  const index = f.host.index;
+  const defs = [
+    { id: 'p', link: 'Atlas.md' }, { id: 'u', link: 'Atlas.md' },
+    { id: 'STRASSE', link: 'Private/Deny.md' }, { id: 'secret', link: 'Private/Deny.md' },
+    { id: 'FUSS', link: 'Atlas.md' }, { id: 'fuß', link: 'Private/Deny.md' }
+  ];
+  f.host.index = () => {
+    const state = index();
+    return { ...state, notes: state.notes.map(n => ({ ...n, referenceLinks: defs })) };
+  };
+  const expected = allowed.map(label => '- [ ] ' + rows(label));
+  const bot = createBot(f.host)!;
+  assert.deepEqual(bot.preview().tasks.map(task => task.raw), expected);
+  assert.deepEqual((await bot.review()).tasks.map(task => task.raw), expected);
+  f.reads.length = 0;
+  assert.deepEqual((await briefSources(f.host, grants))?.data.tasks.map(task => task.line), expected);
+  assert.deepEqual(f.reads, []);
+  bot.stop();
+});
+
 test('a hidden heading closes the three journal suggestions even when the list is short', async () => {
   const f = fixture();
   for (const heading of ['## Notes <!-- draft -->', '## Notes', '**Notes** <!-- private -->', 'Other\n===']) {
