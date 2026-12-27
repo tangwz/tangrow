@@ -20,6 +20,7 @@ import { REPORT_SECTION_LABELS, reportMarkdown } from './run-report';
 
 export const ENGINE_REVIEW_VIEW_TYPE = 'tangrow-engine-review';
 const UNDO_BUSY = 'Undo paused. Finish typing and save the note, then try undo again.';
+const FINISH_TASK = 'Finish or cancel the task edit in review before continuing.';
 
 export interface EngineReviewHost {
   app: App;
@@ -177,6 +178,8 @@ export class TangrowEngineReview extends ItemView {
   private readonly ui: SidebarUI;
   private proposalId: string | null = null;
   private editing: string | null = null;
+  private taskEditor?: ReturnType<EngineRuntime['beginTaskEdit']>;
+  private taskForm?: HTMLElement;
   private outcome: Outcome | null = null;
   /**
    * The proposal on screen (or null for none) when the outcome was first drawn. The outcome box and its unnamed
@@ -215,6 +218,10 @@ export class TangrowEngineReview extends ItemView {
   getState(): Record<string, unknown> { return { ...(this.proposalId ? { proposal: this.proposalId } : {}) }; }
   async setState(state: unknown, result: ViewStateResult): Promise<void> {
     const proposal = (state as { proposal?: unknown } | null)?.proposal;
+    if (this.taskEditor) {
+      if (proposal !== this.proposalId) new Notice(this.ui.t(FINISH_TASK));
+      return;
+    }
     if (typeof proposal === 'string' && proposal !== this.proposalId) {
       // Another proposal opened programmatically removes a focused field without blur or change events: keep what was typed.
       this.flushEdit?.();
@@ -238,6 +245,7 @@ export class TangrowEngineReview extends ItemView {
         this.flushEdit = undefined;
         this.editing = null;
         this.deferred = true;
+        this.closeTaskEditor();
       }
       const stored = this.current();
       if ((stored?.proposal.taskId === 'wiki-compile' || stored?.proposal.source === 'bot') && this.loaded === this.fingerprint(stored)) this.inspectTargets(stored);
@@ -252,6 +260,7 @@ export class TangrowEngineReview extends ItemView {
     this.flushEdit = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    this.closeTaskEditor();
     this.root = undefined;
     this.loaded = null;
     this.loadGeneration++;
@@ -328,7 +337,8 @@ export class TangrowEngineReview extends ItemView {
     // Nothing checked is not the same as never checked (the defaults show): both must redraw when they change.
     const checks = (id: string): string[] | null => { const saved = engine.checkedItems(id); return saved ? [...saved].sort() : null; };
     // The checks are shared with the conversation and other windows: a change there redraws the boxes here.
-    return JSON.stringify([engine.proposals().map((entry) => [entry.proposal, entry.usage, checks(entry.proposal.id)]), engine.changeSets().map((entry) => entry.record),
+    return JSON.stringify([engine.proposals().map((entry) => [entry.proposal, entry.usage, checks(entry.proposal.id),
+      entry.proposal.source === 'bot' && engine.taskEditing(entry.proposal.id)]), engine.changeSets().map((entry) => entry.record),
       engine.usage(), engine.working, this.host.access.canUse(), this.host.settings.language]);
   }
 
@@ -336,7 +346,7 @@ export class TangrowEngineReview extends ItemView {
     const root = this.root;
     if (!root) return;
     // Never rebuild an edit field under the user's cursor or an IME composition; render once they leave it.
-    if (this.editingFocused()) { this.deferred = true; return; }
+    if (this.taskForm || this.editingFocused()) { this.deferred = true; return; }
     this.deferred = false;
     this.rendered = this.signature();
     const active = this.contentEl.ownerDocument?.activeElement as HTMLElement | null | undefined;
@@ -383,11 +393,12 @@ export class TangrowEngineReview extends ItemView {
     proposals.forEach((entry, index) => {
       const label = `${index + 1} · ${this.ui.t(TASK_LABELS[entry.proposal.taskId] ?? entry.proposal.taskId)}`;
       this.ui.userButton(nav, label, () => {
+        if (this.taskEditor) return;
         this.proposalId = entry.proposal.id;
         this.editing = null;
         this.setOutcome(null);
         this.render();
-      }, { cls: 'tangrow-chip', pressed: entry.proposal.id === this.proposalId });
+      }, { cls: 'tangrow-chip', pressed: entry.proposal.id === this.proposalId, disabled: !!this.taskEditor });
     });
   }
 
@@ -455,15 +466,17 @@ export class TangrowEngineReview extends ItemView {
     if (judge.length) this.renderGroup(list, 'Needs your call', judge, items, selected, stored, expired);
 
     const tasks = stored.proposal.source === 'bot';
+    const editingTask = tasks && this.host.engine.taskEditing(stored.proposal.id);
+    if (editingTask) this.ui.paragraph(root, FINISH_TASK, 'tangrow-muted');
     if (tasks) this.ui.paragraph(root, 'Only checked task lines will change. Other text stays as it is. Undo on this device for 7 days, up to 200 groups.', 'tangrow-muted');
     const footer = root.createDiv({ cls: 'tangrow-engine-footer' });
     const apply = this.ui.button(footer, 'Apply checked', () => this.apply(stored), {
-      icon: 'check', level: 'primary', disabled: expired || selected.size === 0 || tasks && !!this.editing
+      icon: 'check', level: 'primary', disabled: expired || selected.size === 0 || editingTask
     });
     apply.dataset.tangrowAction = 'engine-apply';
     // Linked items are counted here, so the number matches what applying writes.
     footer.createSpan({ cls: 'tangrow-muted tangrow-engine-count', text: this.ui.t('Writes {count} items', { count: this.ui.number(selected.size) }) });
-    this.ui.button(footer, 'Dismiss proposal', () => this.dismiss(stored), { icon: 'x', level: 'text' });
+    this.ui.button(footer, 'Dismiss proposal', () => this.dismiss(stored), { icon: 'x', level: 'text', disabled: editingTask });
     this.ui.paragraph(root, 'J/K to move · Space to check · E to edit · ⌘/Ctrl+Enter to apply · Esc to close and keep the proposal', 'tangrow-muted tangrow-engine-keys');
   }
 
@@ -527,7 +540,8 @@ export class TangrowEngineReview extends ItemView {
     const top = row.createEl('label', { cls: 'tangrow-engine-item-top' });
     const box = top.createEl('input', { cls: 'tangrow-engine-check', attr: { type: 'checkbox' } });
     box.checked = selected.has(change.id);
-    box.disabled = expired || this.protectedBlock(change);
+    const locked = change.kind === 'edit-task' && this.host.engine.taskEditing(stored.proposal.id);
+    box.disabled = expired || locked || this.protectedBlock(change);
     box.dataset.changeId = change.id;
     box.addEventListener('change', () => this.toggle(stored, items, change.id, box.checked));
     top.createEl('strong', { cls: 'tangrow-engine-kind', text: this.ui.t(CHANGE_KIND_LABELS[change.kind]) });
@@ -561,7 +575,7 @@ export class TangrowEngineReview extends ItemView {
     if (this.editing === change.id && editable(change)) this.renderEditor(row, stored, change);
     else this.renderPreview(row, change);
     if (editable(change) && !expired && this.editing !== change.id) {
-      this.ui.button(row, 'Edit', () => this.startEdit(change.id), { icon: 'pencil', level: 'text', cls: 'tangrow-engine-edit' });
+      this.ui.button(row, 'Edit', () => this.startEdit(change.id), { icon: 'pencil', level: 'text', cls: 'tangrow-engine-edit', disabled: locked });
     }
   }
 
@@ -609,6 +623,9 @@ export class TangrowEngineReview extends ItemView {
   private renderEditor(row: HTMLElement, stored: StoredProposal, change: Change): void {
     const form = row.createDiv({ cls: 'tangrow-engine-editor' });
     if (change.kind === 'edit-task') {
+      const editor = this.taskEditor;
+      if (!editor) return;
+      this.taskForm = form;
       const kind = form.createEl('select', { attr: { 'aria-label': this.ui.t('Edit task') } });
       const tag = this.host.settings.laterTag;
       for (const [value, label] of [['plan', 'Plan date'], ['due', 'Due date'], ['later', 'Move to Later'], ['complete', 'Mark complete']] as const) {
@@ -627,10 +644,11 @@ export class TangrowEngineReview extends ItemView {
           return;
         }
         try {
-          await this.host.engine.edit(stored.proposal.id, change.id, { action: next.action });
-          this.finishEdit(change.id, true);
+          await editor.save(change.id, next.action);
+          if (this.taskEditor === editor) this.finishEdit(change.id, true);
         } catch (error) { this.showEditError(error); }
       }, { icon: 'check', level: 'text' });
+      this.ui.button(form, 'Cancel', () => this.finishEdit(change.id), { level: 'text' });
       const refresh = () => {
         date.hidden = kind.value !== 'plan' && kind.value !== 'due';
         date.setAttribute('aria-label', this.ui.t(kind.value === 'plan' ? 'Plan date' : 'Due date'));
@@ -710,8 +728,21 @@ export class TangrowEngineReview extends ItemView {
   }
 
   private startEdit(id: string): void {
+    const stored = this.current();
+    if (stored?.proposal.source === 'bot') {
+      if (this.taskEditor) return;
+      this.taskEditor = this.host.engine.beginTaskEdit(stored.proposal.id);
+      if (!this.taskEditor) return;
+    }
     this.editing = id;
     this.render();
+  }
+
+  private closeTaskEditor() {
+    const editor = this.taskEditor;
+    this.taskForm = undefined;
+    this.taskEditor = undefined;
+    editor?.close();
   }
 
   /**
@@ -724,6 +755,7 @@ export class TangrowEngineReview extends ItemView {
     this.flushEdit = undefined;
     (this.contentEl.ownerDocument?.activeElement as HTMLElement | null)?.blur?.();
     this.editing = null;
+    this.closeTaskEditor();
     this.render();
     this.focusChange(id);
   }
@@ -852,7 +884,10 @@ export class TangrowEngineReview extends ItemView {
   }
 
   private onKey(event: KeyboardEvent): void {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.isContentEditable || /^(select|option|button|a|summary)$/i.test(target?.tagName ?? '')
+      || target?.closest?.('select, button, a, summary, [role="button"]')) return;
     if (isTextField(event.target)) {
       if (event.key === 'Escape' && this.editing) {
         event.preventDefault();
@@ -860,6 +895,7 @@ export class TangrowEngineReview extends ItemView {
       }
       return;
     }
+    if (this.taskEditor) return;
     const boxes = this.checkboxes();
     const focused = boxes.findIndex((box) => box === event.target);
     const mod = event.metaKey || event.ctrlKey;

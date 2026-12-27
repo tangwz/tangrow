@@ -65,17 +65,18 @@ export class TaskCards {
     note(parent, this.t('Only the lines shown will change. Other text stays as it is. Undo on this device for 7 days, up to 200 groups.'));
   }
 
-  private card(proposal: Proposal, ids: string[]) {
+  private card(proposal: Proposal, ids: string[], editing = false) {
     const day = this.tasks.today();
     const card = this.log.createDiv({ cls: 'tangrow-bot-card tangrow-bot-approval' });
     card.createEl('strong', { text: this.t('Change {count} task lines', { count: ids.length }) });
     for (const change of proposal.changes) if (change.kind === 'edit-task' && ids.includes(change.id)) this.diff(card, change);
     this.scope(card);
+    if (editing) note(card, this.t('Finish or cancel the task edit in review before continuing.'));
     const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
     button(actions, this.t('Expand review'), () => this.run(() => this.tasks.review(proposal.id)));
     button(actions, this.t('Allow once'), () => this.run(async () => {
       if (day === this.tasks.today()) await this.tasks.apply(proposal, ids);
-    }), true).disabled = !ids.length;
+    }), true).disabled = editing || !ids.length;
     this.log.createDiv({ cls: 'tangrow-bot-bubble tangrow-bot-guarantee', text: this.t('I’ll only write to your vault when you confirm.') });
   }
 
@@ -120,9 +121,9 @@ export class TaskCards {
         button(row, this.t('Retry failed changes'), () => this.run(() => this.tasks.retry(record.id)));
       }
     }
-    for (const { proposal, ids } of this.tasks.pending()) {
+    for (const { proposal, ids, editing } of this.tasks.pending()) {
       expiry = Math.min(expiry, Date.parse(proposal.createdAt) + 7 * 86400000 + 1);
-      this.card(proposal, ids);
+      this.card(proposal, ids, editing);
     }
     if (Number.isFinite(expiry)) this.timer = win?.setTimeout(() => this.refresh(true), Math.max(100, expiry - Date.now()));
   }

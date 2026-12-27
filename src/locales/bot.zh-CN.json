@@ -159,6 +159,7 @@
   "Show recent changes": "只看最近的改动",
   "Show earlier changes": "查看更早的改动",
   "Task changes": "任务改动",
+  "Finish or cancel the task edit in review before continuing.": "请先在审阅中完成或取消当前任务编辑。",
   "Undone": "已撤销",
   "Undo paused. Finish typing and save the note, then try undo again.": "撤销已暂停。请结束输入并保存笔记，再点撤销。",
   "Left unchanged during undo. Check the note.": "撤销时已跳过，请核对笔记。",

@@ -260,6 +260,7 @@
   "This change could not be saved. Choose Done to apply it as edited, or edit it again.": "这一项的修改没能保存。点「完成」按修改后的内容应用，或再改一次。",
   "A checked change could not be saved. Open the review and choose Done there to apply it as edited, or edit it again.": "已勾选的一项修改没能保存。请打开完整审阅，点「完成」按修改后的内容应用，或再改一次。",
   "Task changes": "任务改动",
+  "Finish or cancel the task edit in review before continuing.": "请先在审阅中完成或取消当前任务编辑。",
   "Plan date": "计划日期",
   "Mark complete": "勾完成",
   "Only checked task lines will change. Other text stays as it is. Undo on this device for 7 days, up to 200 groups.": "只改勾选的任务行，其他文字不变。本设备 7 天内可撤销，最多保留 200 组。",

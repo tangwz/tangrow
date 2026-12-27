@@ -104,6 +104,24 @@ export class EngineRuntime {
    * in (docs/AI-WORKSPACE.md 4.5). In memory only; unset until the user changes a box, so the risk defaults apply.
    */
   private readonly checked = new Map<string, Set<string>>();
+  private readonly taskEditors = new Map<string, symbol>();
+
+  taskEditing(id: string) { return this.taskEditors.has(id); }
+
+  beginTaskEdit(id: string) {
+    if (this.taskEditing(id) || this.proposal(id)?.proposal.source !== 'bot') return;
+    const editor = Symbol();
+    this.taskEditors.set(id, editor);
+    this.changed();
+    return {
+      save: (changeId: string, action: TaskRequest['action']) => this.edit(id, changeId, { action }, editor),
+      close: () => {
+        if (this.taskEditors.get(id) !== editor) return;
+        this.taskEditors.delete(id);
+        this.changed();
+      }
+    };
+  }
   /**
    * Per proposal and change, the fields whose last edit was turned down, by error, and whether applying has since been
    * refused because of them (the user was told to fix the change or keep its saved content). In memory only, like the checks.
@@ -114,6 +132,7 @@ export class EngineRuntime {
   private savedEdits = 0;
   checkedItems(proposalId: string): ReadonlySet<string> | undefined { return this.checked.get(proposalId); }
   check(proposalId: string, selected: ReadonlySet<string>): void {
+    if (this.taskEditing(proposalId)) return;
     this.checked.set(proposalId, new Set(selected));
     this.changed();
   }
@@ -548,6 +567,7 @@ export class EngineRuntime {
 
   /** Fixes the selection into a change set and executes it (section 7). Needs access. */
   apply(proposalId: string, selected: ReadonlySet<string>, preview?: Proposal): Promise<ApplyResult> {
+    if (this.taskEditing(proposalId)) return Promise.reject(new Error(TASK_CHANGED));
     const snapshot = preview && JSON.stringify(preview);
     selected = new Set(selected);
     return this.gated(async () => {
@@ -556,7 +576,7 @@ export class EngineRuntime {
       if (!stored) throw new Error('This proposal is no longer available.');
       if (stored.proposal.source === 'bot') {
         const checked = this.checked.get(proposalId);
-        if (!this.visible(stored.proposal.taskId) || snapshot !== JSON.stringify(stored.proposal)
+        if (this.taskEditing(proposalId) || !this.visible(stored.proposal.taskId) || snapshot !== JSON.stringify(stored.proposal)
           || checked && (checked.size !== selected.size || [...selected].some(id => !checked.has(id)))) throw new Error(TASK_CHANGED);
       }
       if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
@@ -720,7 +740,9 @@ export class EngineRuntime {
   }
 
   dismiss(proposalId: string): Promise<void> {
+    if (this.taskEditing(proposalId)) return Promise.reject(new Error(TASK_CHANGED));
     return this.exclusive(async () => {
+      if (this.taskEditing(proposalId)) throw new Error(TASK_CHANGED);
       const index = this.runs.proposals.findIndex((entry) => entry.proposal.id === proposalId);
       if (index < 0) return;
       const [removed] = this.runs.proposals.splice(index, 1);
@@ -740,7 +762,8 @@ export class EngineRuntime {
    * memory at once, so a save queued afterwards (including the final one on unload) carries it; a failed save
    * keeps the text rather than discarding what the user typed.
    */
-  edit(proposalId: string, changeId: string, patch: ProposalEdit): Promise<void> {
+  edit(proposalId: string, changeId: string, patch: ProposalEdit, editor?: symbol): Promise<void> {
+    if (this.taskEditors.get(proposalId) !== editor) return Promise.reject(new Error(TASK_CHANGED));
     const key = editKey(proposalId, changeId);
     const field = Object.keys(patch).join();
     try {

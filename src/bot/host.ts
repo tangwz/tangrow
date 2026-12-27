@@ -21,7 +21,7 @@ export interface TaskOperations {
   dismiss(id: string): Promise<void>;
   review(id: string): Promise<void>;
   undo(id: string): Promise<void>;
-  pending(): { proposal: Proposal; ids: string[] }[];
+  pending(): { proposal: Proposal; ids: string[]; editing?: boolean }[];
   receipts(): { record: ChangeSetRecord; undoable: boolean; retryable: boolean }[];
   retry(id: string): Promise<void>;
   revision(): number;

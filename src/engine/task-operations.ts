@@ -107,7 +107,7 @@ export function taskOperations(options: Options) {
       const proposal = entry.proposal;
       if (proposal.source !== 'bot' || engine.expired(entry)) return [];
       const ids = [...engine.checkedItems(proposal.id) ?? proposal.changes.map(change => change.id)];
-      return [{ proposal, ids }];
+      return [{ proposal, ids, editing: engine.taskEditing(proposal.id) }];
     }),
     receipts: () => engine.changeSets().flatMap(entry => {
       if (entry.record.taskId !== TASK_EDIT_ID || !engine.ownDevice(entry)) return [];
