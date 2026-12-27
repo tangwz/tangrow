@@ -1,4 +1,5 @@
 import type { BotHost } from './host';
+import { AccessChanged } from './access';
 import type { DispatchHistory, LoopOutcome, StepRecord } from './loop';
 
 export interface Turn {
@@ -29,9 +30,10 @@ export function restoreDraft(thread: Thread, turn: Turn) {
 
 export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void, existingVault?: string) {
   return new Promise<void>((resolve, reject) => {
+    const vault = existingVault ?? host.vaultId();
     const factory = host.databases();
     if (!factory) { reject(); return; }
-    const request = factory.open('tangrow:bot:v1:' + (existingVault ?? host.vaultId()), 1);
+    const request = factory.open('tangrow:bot:v1:' + vault, 1);
     request.onerror = () => reject(request.error);
     request.onupgradeneeded = () => {
       if (existingVault !== undefined) request.transaction?.abort();
@@ -53,17 +55,6 @@ export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: 
 
 const retryPrefix = 'retry/';
 const chatRetryPrefix = retryPrefix + 'chat/';
-
-async function transaction(host: BotHost, key: string, value?: Thread, needsRetry = false) {
-  let read: IDBRequest<Thread | undefined> | undefined;
-  await withStore(host, value === undefined ? 'readonly' : 'readwrite', store => {
-    if (value) {
-      store.put(value, key);
-      if (needsRetry) writeRetry(store, key, value);
-    } else read = store.get(key);
-  });
-  return read?.result;
-}
 
 function dispatched(turn: Turn) {
   const count = turn?.progress?.step ?? turn?.outcome?.requests ?? 0;
@@ -95,17 +86,29 @@ export class Threads {
   private retrying = new Set<string>();
   private retriesLoaded = false;
   private writes = Promise.resolve();
-  private generation = 0;
+  private dirty = new Map<string, symbol>();
+  private closed = false;
   failed = false;
 
-  constructor(private host: BotHost) {}
+  constructor(private host: BotHost, private readonly vault = host.vaultId()) {}
+
+  current() { return !this.closed && this.vault === this.host.vaultId(); }
+
+  private async store(mode: IDBTransactionMode, run: (store: IDBObjectStore) => void) {
+    if (!this.current()) throw new AccessChanged();
+    await withStore(this.host, mode, store => {
+      if (!this.current()) throw new AccessChanged();
+      run(store);
+    });
+  }
 
   async prepareDelete(id: string) {
     const key = 'chat/' + id;
     await this.loading.get(key);
     await this.flush();
+    if (!this.current()) return;
     let marked = false;
-    await withStore(this.host, 'readwrite', store => {
+    await this.store('readwrite', store => {
       const read = store.get(key);
       read.onsuccess = () => { marked = writeRetry(store, key, read.result); };
     });
@@ -116,7 +119,7 @@ export class Threads {
     const key = 'chat/' + id;
     if (!this.retriesLoaded && !this.retrying.has(key)) await this.retryChats();
     if (!this.retrying.delete(key)) return;
-    const clear = () => withStore(this.host, 'readwrite', store => { store.delete(retryPrefix + key); });
+    const clear = () => this.store('readwrite', store => { store.delete(retryPrefix + key); });
     try {
       await this.flush();
       await clear().catch(clear);
@@ -127,9 +130,8 @@ export class Threads {
   }
 
   async retryChats() {
-    const ticket = this.generation;
     const retries: { id: string; at: number }[] = [];
-    await withStore(this.host, 'readonly', store => {
+    await this.store('readonly', store => {
       const keys = store.getAllKeys();
       keys.onsuccess = () => {
         for (const key of keys.result) {
@@ -145,7 +147,7 @@ export class Threads {
         }
       };
     });
-    if (ticket !== this.generation) return [];
+    if (!this.current()) return [];
     this.retriesLoaded = true;
     for (const { id } of retries) this.retrying.add('chat/' + id);
     return retries;
@@ -161,15 +163,21 @@ export class Threads {
     }
     if (missing.length) {
       try {
-        await withStore(this.host, 'readonly', store => {
+        await this.store('readonly', store => {
           for (const id of missing) {
             const read = store.get('chat/' + id);
             read.onsuccess = () => index.set(id, dispatchedQuestions(this.data.get('chat/' + id) ?? read.result));
           }
         });
-      } catch { return this.questions; }
+      } catch { return this.current() ? this.questions : new Map<string, string>(); }
     }
-    return this.questions;
+    return this.current() ? this.questions : new Map<string, string>();
+  }
+
+  private async read(key: string) {
+    let request: IDBRequest<Thread | undefined> | undefined;
+    await this.store('readonly', store => { request = store.get(key); });
+    return request?.result;
   }
 
   load(key: string) {
@@ -177,9 +185,8 @@ export class Threads {
     if (existing) return Promise.resolve(existing);
     const pending = this.loading.get(key);
     if (pending) return pending;
-    const ticket = this.generation;
-    const read = transaction(this.host, key).catch(() => {
-      if (this.generation === ticket) this.failed = true;
+    const read = this.read(key).catch(() => {
+      if (this.current() && this.loading.get(key) === read) this.failed = true;
     }).then(stored => {
       const thread: Thread = stored || { draft: '', selected: [], turns: [] };
       thread.edited ??= !!thread.draft || thread.selected.length > 0;
@@ -200,7 +207,7 @@ export class Threads {
           restoreDraft(thread, turn);
         }
       }
-      if (this.generation === ticket) {
+      if (this.current() && this.loading.get(key) === read) {
         this.loading.delete(key);
         this.data.set(key, thread);
         if (interrupted) this.save(key);
@@ -213,11 +220,17 @@ export class Threads {
 
   save(key: string, needsRetry = false) {
     if (needsRetry) this.retrying.add(key);
-    const ticket = this.generation;
+    const ticket = Symbol();
+    this.dirty.set(key, ticket);
     this.writes = this.writes.then(async () => {
       const value = this.data.get(key);
-      if (ticket === this.generation && value && !this.failed) await transaction(this.host, key, value, this.retrying.has(key));
-    }).catch(() => { if (ticket === this.generation) this.failed = true; });
+      if (!this.current() || !value || this.failed) return;
+      await this.store('readwrite', store => {
+        store.put(value, key);
+        if (this.retrying.has(key)) writeRetry(store, key, value);
+      });
+      if (this.dirty.get(key) === ticket) this.dirty.delete(key);
+    }).catch(() => { if (this.current()) this.failed = true; });
   }
 
   draft(key: string, text: string, selected?: string[]) {
@@ -233,31 +246,36 @@ export class Threads {
     const key = 'chat/' + id;
     await this.loading.get(key);
     await this.flush();
+    if (!this.current()) return;
     const thread = this.data.get(key);
-    const ticket = this.generation;
     this.data.delete(key);
     try {
-      await withStore(this.host, 'readwrite', store => {
+      await this.store('readwrite', store => {
         store.delete(key);
         store.delete(retryPrefix + key);
       });
     } catch (error) {
-      if (thread && ticket === this.generation) this.data.set(key, thread);
+      if (thread && this.current()) this.data.set(key, thread);
       throw error;
     }
+    this.dirty.delete(key);
     this.retrying.delete(key);
     this.questions.delete(id);
   }
 
   flush() { return this.writes; }
 
-  clear() {
-    this.generation++;
-    this.data.clear();
+  owns(key: string, thread: Thread) {
+    return this.current() && this.data.get(key) === thread;
+  }
+
+  refresh(active?: string) {
+    for (const key of this.data.keys()) {
+      if (key !== active && !this.dirty.has(key)) this.data.delete(key);
+    }
     this.questions = new Map();
     this.loading.clear();
-    this.retrying.clear();
-    this.retriesLoaded = false;
-    this.failed = false;
   }
+
+  close() { this.closed = true; }
 }

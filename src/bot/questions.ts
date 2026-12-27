@@ -25,7 +25,7 @@ export interface Plan extends Question {
 interface Decision { folders: string[]; remember: boolean }
 
 export class Questions {
-  private readonly threads: Threads;
+  private threads: Threads;
   private readonly cache = new SearchCache();
   private readonly listeners = new Set<() => void>();
   private active?: { key: string; controller: AbortController };
@@ -49,11 +49,15 @@ export class Questions {
   label() { return this.connection()?.label; }
   get busy() { return this.active?.key; }
   get failed() { return this.threads.failed; }
-  load(key: string) {
+  async load(key: string) {
     if (!this.grants()) throw new AccessChanged();
-    return this.threads.load(key);
+    const thread = await this.threads.load(key);
+    if (!this.grants() || !this.threads.owns(key, thread)) throw new AccessChanged();
+    return thread;
   }
-  draft(key: string, text: string, selected?: string[]) { this.threads.draft(key, text, selected); }
+  draft(key: string, text: string, selected?: string[]) {
+    if (this.grants()) this.threads.draft(key, text, selected);
+  }
   searchQuestions(ids: string[]) { return this.grants() ? this.threads.searchQuestions(ids) : undefined; }
   prepareDelete(id: string) {
     if (!this.grants()) return;
@@ -98,15 +102,16 @@ export class Questions {
   }
   private notify() { for (const fn of this.listeners) fn(); }
   stop() { this.active?.controller.abort(); }
-  reset(clear = false) {
+  reset(scope: 'plan' | 'preferences' | 'all' = 'plan') {
     this.prepared = undefined;
     this.stop();
     this.cache.invalidate();
-    if (clear) {
+    if (scope === 'all' || !this.threads.current()) {
       this.changes.clear();
       this.active = undefined;
-      this.threads.clear();
-    }
+      this.threads.close();
+      this.threads = new Threads(this.host);
+    } else if (scope === 'preferences') this.threads.refresh(this.active?.key);
   }
 
   candidates(query: string) {

@@ -34,6 +34,7 @@ export class BotPanel {
   private revision = 0;
   private waiting = false;
   private mounted = false;
+  private established = false;
   private connected = false;
   private question?: QuestionView;
   private brief?: BriefPage;
@@ -68,7 +69,9 @@ export class BotPanel {
     this.show(this.page);
     let locale = this.host.language();
     this.unsubscribe = this.host.subscribe(() => {
-      if (locale !== this.host.language()) {
+      if (this.established && !this.bot.established && this.page !== 'consent') {
+        this.show('ordinary');
+      } else if (locale !== this.host.language()) {
         locale = this.host.language();
         this.show(this.page);
       } else if (this.page === 'ordinary') {
@@ -222,6 +225,8 @@ export class BotPanel {
 
   private show(page: Page, first?: BriefItem) {
     if (!this.mounted) return;
+    this.established = this.bot.established;
+    if (!this.established && !['ordinary', 'preview', 'consent'].includes(page)) page = 'ordinary';
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
     this.bot.cancel();
     if (this.page === 'ordinary') this.chat.destroy();

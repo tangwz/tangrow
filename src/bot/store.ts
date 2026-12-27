@@ -56,14 +56,15 @@ export function configure(host: BotHost, access: Authorization, patch: Preferenc
 }
 
 export async function clear(host: BotHost, blocked: () => void): Promise<void> {
+  const vault = host.vaultId();
   host.saveLocal(KEY, { version: 1, removing: true });
   const factory = host.databases();
   if (!factory) throw new Error('IndexedDB unavailable');
   await new Promise<void>((resolve, reject) => {
-    const request = factory.deleteDatabase('tangrow:bot:v1:' + host.vaultId());
+    const request = factory.deleteDatabase('tangrow:bot:v1:' + vault);
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
     request.onblocked = blocked;
   });
-  host.saveLocal(KEY, null);
+  if (vault === host.vaultId()) host.saveLocal(KEY, null);
 }

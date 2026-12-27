@@ -17,7 +17,7 @@ export function createBot(input: BotHost | null) {
 function controller(host: BotHost) {
   const initial = load(host);
   let saved = initial === 'removing' ? null : initial;
-  let savedVault = saved ? host.vaultId() : undefined;
+  let savedVault = initial ? host.vaultId() : undefined;
   let generation = 0;
   let pending: { seen: Review; snapshot: string; access: Authorization | null; version: string; vault: string } | null = null;
   let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
@@ -64,9 +64,9 @@ function controller(host: BotHost) {
     get waitingForDecision() { return 0; },
     questions,
     get tasks() { return saved?.questions && currentAccess() ? host.tasks : undefined; },
-    get established() { return saved !== null; },
+    get established() { return !!active(); },
     get removal() { return removal; },
-    get grants() { return grantsFor(saved); },
+    get grants() { return grantsFor(active()); },
     authorized,
     async permits(source: Source, selected?: readonly string[]) {
       const grants = saved;
@@ -92,7 +92,7 @@ function controller(host: BotHost) {
           untrack?.();
           untrack = undefined;
         }
-        questions.reset(!preferencesOnly);
+        questions.reset(preferencesOnly ? 'preferences' : 'all');
         briefs.reset();
       }
       const result = await review(host);
@@ -135,14 +135,14 @@ function controller(host: BotHost) {
       return true;
     },
     async remove(onBlocked?: () => void) {
-      if (stopped || (!saved && removal !== 'retry')) return;
+      if (stopped || savedVault !== host.vaultId() || (!saved && removal !== 'retry')) return;
       cancel();
       saved = null;
       removal = 'pending';
       briefs.reset();
       untrack?.();
       untrack = undefined;
-      questions.reset(true);
+      questions.reset('all');
       try {
         await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
         removal = null;

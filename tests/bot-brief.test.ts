@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
+import type { ItemView } from 'obsidian';
 import { dayKey } from '../src/model';
 import { createBot } from '../src/bot/entry';
 import { briefSources, rank, summarize, visibleItems } from '../src/bot/brief';
@@ -8,6 +9,7 @@ import { Budget, localRecord } from '../src/bot/budget';
 import { schedule } from '../src/bot/scheduler';
 import { save } from '../src/bot/store';
 import { QuestionView } from '../src/bot/view/question';
+import { BotPanel } from '../src/bot/view/panel';
 import { ViewElement } from './fixtures/bot-view';
 import { BriefPage, watchBrief } from '../src/bot/view/brief';
 import { taskHost } from './fixtures/task-host';
@@ -505,6 +507,141 @@ for (const failed of [false, true]) {
     other.stop();
   });
 }
+
+test('a queued draft cannot open or write the next vault before anyone reviews access', async () => {
+  const f = fixture();
+  const bot = createBot(f.host)!;
+  const q = bot.questions;
+  await q.load('main');
+  const db = f.host.databases()!;
+  q.draft('main', 'Only in the first vault', [f.path]);
+  f.host.vaultId = () => 'other';
+  await q.flush();
+  assert.deepEqual((await db.databases()).map(database => database.name), ['tangrow:bot:v1:fixture']);
+  assert.equal(bot.established, false);
+  assert.equal(bot.grants, null);
+  assert.equal(bot.authorized(), false);
+  await assert.rejects(q.load('main'));
+  q.draft('main', 'Stale window', [f.path]);
+  await q.flush();
+  const next = createBot(f.host)!;
+  const stored = await next.questions.load('main');
+  assert.equal(stored.draft, '');
+  assert.deepEqual(stored.selected, []);
+  next.questions.draft('main', 'Second vault', []);
+  await next.questions.flush();
+  await bot.remove();
+  assert.ok(await bot.confirm(await bot.review(), grants, true));
+  assert.equal((await q.load('main')).draft, 'Second vault');
+  bot.stop();
+  next.stop();
+});
+
+test('an open or newly mounted panel leaves the old vault before routing to a Bot thread', async () => {
+  for (const mounted of [false, true]) {
+    const f = fixture();
+    const bot = createBot(f.host)!;
+    const root = Object.assign(new ViewElement(), {
+      ownerDocument: { activeElement: null }, contains: () => false, removeClass() {},
+      querySelector(this: ViewElement, selector: string) { return this.querySelectorAll(selector)[0]; }
+    });
+    let update = () => {};
+    let ordinary = 0;
+    const host = {
+      language: () => 'en', setIcon() {}, observeStatusBar() {},
+      chat: () => ({ destroy() {}, mount() { ordinary++; } }),
+      subscribe(fn: () => void) { update = fn; return () => {}; }
+    } as unknown as NonNullable<BotHost['ui']>;
+    const view = new BotPanel({ contentEl: root } as unknown as ItemView, host, bot, new EventTarget());
+    if (mounted) {
+      view.mount();
+      await bot.questions.load('main');
+      assert.ok(root.all().some(el => el.tag === 'textarea'));
+    }
+    f.host.vaultId = () => 'other';
+    if (mounted) update();
+    else view.mount();
+    assert.equal(ordinary, 1);
+    assert.ok(!root.all().some(el => el.tag === 'nav' || el.tag === 'textarea'));
+    assert.ok(root.text.includes('Set up Bot'));
+    assert.ok(!(await f.host.databases()!.databases()).some(db => db.name?.endsWith(':other')));
+    view.destroy();
+    bot.stop();
+  }
+});
+
+test('an old vault cannot finish a pending read or delete the next vault’s lookup', async () => {
+  const f = fixture();
+  const bot = createBot(f.host)!;
+  const other = createBot({ ...f.host, vaultId: () => 'other' })!;
+  const key = 'chat/one';
+  await other.questions.load(key);
+  other.questions.draft(key, 'Second vault', [f.path]);
+  await other.questions.flush();
+  const loading = bot.questions.load('main');
+  const deleting = bot.questions.forget('one');
+  f.host.vaultId = () => 'other';
+  await assert.rejects(loading);
+  await deleting;
+  const reader = createBot(f.host)!;
+  assert.equal((await reader.questions.load(key)).draft, 'Second vault');
+  bot.stop();
+  other.stop();
+  reader.stop();
+});
+
+test('a remote time change reloads clean threads after another window saved a draft and sources', async () => {
+  const f = fixture();
+  const bot = createBot(f.host)!;
+  const other = createBot(f.host)!;
+  const q = bot.questions;
+  const empty = await q.load('main');
+  await q.load('chat/one');
+  q.draft('chat/one', 'Already saved');
+  await q.flush();
+  for (const key of ['main', 'chat/one']) {
+    await other.questions.load(key);
+    other.questions.draft(key, 'Latest ' + key, [f.path]);
+  }
+  await other.questions.flush();
+  other.briefs.update({ time: '09:00' });
+  assert.ok(await bot.confirm(await bot.review(), grants, true));
+  const reader = createBot(f.host)!;
+  const current = await q.load('main');
+  assert.notEqual(current, empty);
+  assert.equal(current.draft, 'Latest main');
+  assert.deepEqual(current.selected, [f.path]);
+  assert.deepEqual(current, await reader.questions.load('main'));
+  assert.deepEqual(await q.load('chat/one'), await reader.questions.load('chat/one'));
+  assert.equal(q.failed, false);
+  assert.equal(f.sent.length, 0);
+  bot.stop();
+  other.stop();
+  reader.stop();
+});
+
+test('a failed local edit protects only its own thread during a remote preference change', async () => {
+  const f = fixture();
+  const bot = createBot(f.host)!;
+  const other = createBot(f.host)!;
+  await bot.questions.load('chat/one');
+  await bot.questions.load('main');
+  await other.questions.load('main');
+  other.questions.draft('main', 'New from elsewhere', [f.path]);
+  await other.questions.flush();
+  const db = f.host.databases;
+  f.host.databases = () => undefined;
+  bot.questions.draft('chat/one', 'Keep this edit', [f.path]);
+  await bot.questions.flush();
+  f.host.databases = db;
+  other.briefs.update({ daily: false });
+  assert.ok(await bot.confirm(await bot.review(), grants, true));
+  assert.equal((await bot.questions.load('chat/one')).draft, 'Keep this edit');
+  assert.equal((await bot.questions.load('main')).draft, 'New from elsewhere');
+  assert.equal(bot.questions.failed, true);
+  bot.stop();
+  other.stop();
+});
 
 test('a different vault, replacement grant or revoked scope cannot inherit queued drafts', async () => {
   for (const changed of ['vault', 'id', 'scope', 'remove']) {
