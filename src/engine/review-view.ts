@@ -641,18 +641,26 @@ export class TangrowEngineReview extends ItemView {
       const preview = form.createDiv();
       const draft = () => taskChange({ ...change, action: { kind: kind.value, tag, date: date.value } }, change.id);
       const done = this.ui.button(form, 'Done', async () => {
+        if (editor.saving || this.taskEditor !== editor) return;
         const next = draft();
         if (!next || this.shown?.view !== this.currentView(stored.proposal.id)) {
           new Notice(this.ui.t('This proposal changed elsewhere. Check the items again, then apply.'));
           this.finishEdit(change.id);
           return;
         }
+        cancel.disabled = done.disabled = date.disabled = kind.disabled = true;
         try {
           await editor.save(change.id, next.action);
           if (this.taskEditor === editor) this.finishEdit(change.id, true);
-        } catch (error) { this.showEditError(error); }
+        } catch (error) {
+          if (this.taskEditor !== editor) return;
+          cancel.disabled = done.disabled = date.disabled = kind.disabled = false;
+          this.showEditError(error);
+        }
       }, { icon: 'check', level: 'text' });
-      this.ui.button(form, 'Cancel', () => this.finishEdit(change.id), { level: 'text' });
+      const cancel = this.ui.button(form, 'Cancel', () => {
+        if (this.taskEditor === editor) this.finishEdit(change.id);
+      }, { level: 'text' });
       const refresh = () => {
         date.hidden = kind.value !== 'plan' && kind.value !== 'due';
         date.setAttribute('aria-label', this.ui.t(kind.value === 'plan' ? 'Plan date' : 'Due date'));
@@ -755,6 +763,7 @@ export class TangrowEngineReview extends ItemView {
    * nothing up (#141). Fields still changed save as the editor closes and record a new rejection if they fail again.
    */
   private finishEdit(id: string, done = false): void {
+    if (this.taskEditor?.saving) return;
     if (done && this.proposalId !== null) this.host.engine.keepSaved(this.proposalId, id);
     this.flushEdit = undefined;
     (this.contentEl.ownerDocument?.activeElement as HTMLElement | null)?.blur?.();

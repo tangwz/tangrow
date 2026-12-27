@@ -21,10 +21,13 @@ import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState
 
 export const ACCESS_REQUIRED = 'Activate Tangrow to use this feature.';
 
+export type TaskEditSave = (save: () => Promise<void>) => Promise<void>;
+
 export interface EngineRuntimeDeps {
   host: EngineHost & ValidationHost;
   /** Writes plugin data through the shared persistence queue; rejects when nothing was saved. */
   persist(): Promise<void>;
+  persistTaskEdit?(transaction: TaskEditSave): Promise<void>;
   canUse(): boolean;
   device(): string;
   now(): number;
@@ -111,15 +114,24 @@ export class EngineRuntime {
   beginTaskEdit(id: string) {
     if (this.taskEditing(id) || this.proposal(id)?.proposal.source !== 'bot') return;
     const editor = Symbol();
+    let closed = false;
+    let saving = false;
+    const release = () => {
+      if (saving || !closed || this.taskEditors.get(id) !== editor) return;
+      this.taskEditors.delete(id);
+      this.changed();
+    };
     this.taskEditors.set(id, editor);
     this.changed();
     return {
-      save: (changeId: string, action: TaskRequest['action']) => this.edit(id, changeId, { action }, editor),
-      close: () => {
-        if (this.taskEditors.get(id) !== editor) return;
-        this.taskEditors.delete(id);
-        this.changed();
-      }
+      get saving() { return saving; },
+      save: async (changeId: string, action: TaskRequest['action']) => {
+        if (saving || closed) throw new Error(TASK_CHANGED);
+        saving = true;
+        try { await this.saveTaskAction(id, changeId, clone(action)); }
+        finally { saving = false; release(); }
+      },
+      close: () => { closed = true; release(); }
     };
   }
   /**
@@ -755,6 +767,29 @@ export class EngineRuntime {
     });
   }
 
+  private saveTaskAction(id: string, changeId: string, action: TaskRequest['action']) {
+    return this.exclusive(async () => {
+      const index = this.runs.proposals.findIndex(entry => entry.proposal.id === id);
+      const stored = this.runs.proposals[index];
+      if (!stored || stored.proposal.source !== 'bot' || !this.visible(stored.proposal.taskId)) throw new Error(TASK_CHANGED);
+      const updated = clone(stored);
+      const change = updated.proposal.changes.find(item => item.id === changeId);
+      if (change?.kind !== 'edit-task') throw new Error(TASK_CHANGED);
+      const next = taskChange({ ...change, action }, changeId);
+      if (!next || !this.deps.host.taskAllowed?.(next, null, false)) throw new Error(TASK_CHANGED);
+      change.action = next.action;
+      change.after = next.after;
+      if (!updated.edited?.includes(changeId)) updated.edited = [...updated.edited ?? [], changeId];
+      const transaction: TaskEditSave = async save => {
+        this.runs.proposals[index] = updated;
+        try { await save(); }
+        catch (error) { this.runs.proposals[index] = stored; throw error; }
+      };
+      if (this.deps.persistTaskEdit) await this.deps.persistTaskEdit(transaction);
+      else await transaction(() => this.deps.persist());
+    });
+  }
+
   dismiss(proposalId: string): Promise<void> {
     if (this.taskEditing(proposalId)) return Promise.reject(new Error(TASK_CHANGED));
     return this.exclusive(async () => {
@@ -778,20 +813,20 @@ export class EngineRuntime {
    * memory at once, so a save queued afterwards (including the final one on unload) carries it; a failed save
    * keeps the text rather than discarding what the user typed.
    */
-  edit(proposalId: string, changeId: string, patch: ProposalEdit, editor?: symbol): Promise<void> {
-    if (this.taskEditors.get(proposalId) !== editor) return Promise.reject(new Error(TASK_CHANGED));
+  edit(proposalId: string, changeId: string, patch: ProposalEdit): Promise<void> {
+    if (this.taskEditing(proposalId)) return Promise.reject(new Error(TASK_CHANGED));
+    if (this.runs.proposals.some(entry => entry.proposal.id === proposalId && entry.proposal.source === 'bot')) {
+      const editor = patch.action && this.beginTaskEdit(proposalId);
+      if (!editor || !patch.action) return Promise.reject(new Error(TASK_CHANGED));
+      return editor.save(changeId, patch.action).finally(editor.close);
+    }
     const key = editKey(proposalId, changeId);
     const field = Object.keys(patch).join();
     try {
       const stored = this.runs.proposals.find((entry) => entry.proposal.id === proposalId);
       const change = stored?.proposal.changes.find((item) => item.id === changeId);
       if (!stored || !change) throw new Error('This proposal is no longer available.');
-      if (change.kind === 'edit-task' && stored.proposal.source === 'bot' && patch.action) {
-        const next = taskChange({ ...change, action: patch.action }, change.id);
-        if (!next || !this.visible(stored.proposal.taskId) || !this.deps.host.taskAllowed?.(next, null, false)) throw new Error(TASK_CHANGED);
-        change.action = next.action;
-        change.after = next.after;
-      } else if (change.kind === 'create-note' && stored.proposal.taskId !== 'wiki-compile') {
+      if (change.kind === 'create-note' && stored.proposal.taskId !== 'wiki-compile') {
         const target = patch.title !== undefined ? this.renamedTarget(stored, change.id, change.target, patch.title) : change.target;
         if (patch.body !== undefined) change.body = patch.body;
         // A heading the task wrote from the old title follows the new one; a heading the user changed stays (#146).

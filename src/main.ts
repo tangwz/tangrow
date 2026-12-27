@@ -44,7 +44,7 @@ import { validateEndpoint } from './engine/providers/openai-compatible';
 import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ModelTier, type ProviderPresetId } from './engine/providers/presets';
 import type { Provider } from './engine/providers/types';
 import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
-import { EngineRuntime } from './engine/runtime';
+import { EngineRuntime, type TaskEditSave } from './engine/runtime';
 import { PROPOSAL_TTL_MS, proposalOpen, type EngineRuns } from './engine/runs';
 import { CHANGE_KIND_LABELS, ENGINE_REVIEW_VIEW_TYPE, TASK_LABELS, TangrowEngineReview } from './engine/review-view';
 import { REPORT_SECTION_LABELS } from './engine/run-report';
@@ -370,6 +370,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   readonly engine: EngineRuntime = new EngineRuntime({
     host: this.engineHost,
     persist: () => this.persistEngine(),
+    persistTaskEdit: transaction => this.persistEngine(transaction),
     canUse: () => this.access?.canUse() ?? false,
     device: () => this.engineDevice(),
     now: () => Date.now(),
@@ -1218,8 +1219,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()], tasksSince: this.tasksSince, tagPreferences: this.tagPrefs, taskViewState: this.taskViewPrefs, engine: this.engine.toJSON(), flomo: this.flomo });
   }
   /** Persists engine records; rejects unless this instance actually wrote them, so no file is touched unrecorded. */
-  private async persistEngine(): Promise<void> {
-    await this.persist();
+  private async persistEngine(transaction?: TaskEditSave): Promise<void> {
+    await this.persist(false, undefined, transaction);
     if (!this.alive || this.persistenceCoordinator().owner !== this.persistenceOwner) throw new Error('Tangrow could not complete this action.');
   }
   /** Identifies this device for change set ownership; shared by every vault on the device. */
@@ -2042,7 +2043,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     // The suggestion stays until the run actually went to the model, so a cancelled preview keeps it.
     if (await this.runOrganizeTask(followUp.task, followUp.path)) await this.engine.takeFollowUp(proposalId, path);
   }
-  private persist(finalFlush = false, settle?: Promise<unknown>): Promise<void> {
+  private persist(finalFlush = false, settle?: Promise<unknown>, transaction?: TaskEditSave): Promise<void> {
     if (!this.alive && !finalFlush) return Promise.resolve();
     const coordinator = this.persistenceCoordinator();
     if (!this.persistenceClaimed) {
@@ -2053,7 +2054,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (settle) await settle;
       if (coordinator.owner !== this.persistenceOwner || (!this.alive && !finalFlush)) return;
       // Earlier failed transactions must roll back before the final reload flush reads state.
-      await this.saveData(this.persistenceSnapshot());
+      const save = () => this.saveData(this.persistenceSnapshot());
+      if (transaction) await transaction(save);
+      else await save();
     });
     coordinator.tail = next.then(() => undefined, () => undefined);
     this.writes = next;
