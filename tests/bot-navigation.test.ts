@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import type { ItemView } from 'obsidian';
 import type { Bot } from '../src/bot/entry';
@@ -39,4 +41,29 @@ test('the middle Bot button and heading name Tasks in both languages and describ
   update();
   verify(['Chats', 'Tasks', 'Results'], 'No tasks for Bot yet.');
   view.destroy();
+});
+
+test('the interactive design and PRD call the Bot destination Tasks and keep delegation actions distinct', () => {
+  const design = (name: string) => readFileSync(new URL('../docs/design/personal-agent-' + name + '-v1.html', import.meta.url), 'utf8');
+  const ui = design('ui');
+  const packed = /^const boards = (.*);$/mu.exec(ui)![1]!;
+  const boards: Record<string, { html: string; is_interactive?: boolean }> = JSON.parse(packed);
+  const board = (key: string) => gunzipSync(Buffer.from(boards[key]!.html, 'base64')).toString();
+  for (const [key, from, to] of [['ProtoLean', 'x3', 't1'], ['Main', 's2a', 's4a']] as const) {
+    const screens = JSON.parse(board(key)) as Record<string, string>;
+    const tab = screens[from]!.split('data-action="go.' + to + '"')[1]?.split('</button>')[0];
+    assert.match(tab ?? '', />任务<\/span>/u);
+    assert.match(screens[to]!, />任务<\/h1>/u);
+    assert.ok(screens[to]!.includes('交给 Bot'));
+    assert.ok(ui.includes(to + ":'任务'"));
+  }
+  assert.match(board('English'), />Tasks<\/h1>/u);
+  assert.ok(board('English').includes('Delegate to Bot'));
+  for (const key of Object.keys(boards)) {
+    const text = boards[key]!.is_interactive ? Object.values(JSON.parse(board(key))).join('') : board(key);
+    assert.doesNotMatch(text, />(?:交办|Delegated)<\/(?:span|h1)>|返回交办|交办页签/u, key);
+  }
+  const prd = design('prd');
+  assert.match(prd, /底部三个页签是「会话 \/ 任务 \/ 成果」/u);
+  assert.ok(prd.includes('「任务」页签只看 Bot 接手的事'));
 });
