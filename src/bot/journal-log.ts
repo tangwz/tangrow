@@ -3,7 +3,9 @@ import { withStore } from './threads';
 import type { JournalEvent } from '../engine/journal';
 
 const prefix = 'journal/';
-export function journal(host: BotHost, grant: () => string | undefined) {
+export function journal(host: BotHost, authorization: () => string | undefined) {
+  const vault = host.vaultId();
+  const grant = () => host.vaultId() === vault ? authorization() : undefined;
   let tail = Promise.resolve();
   // Resolve the companion root at delivery, even for pre-migration engine receipts.
   // Keep the original localized filename so an existing receipt stays idempotent.
@@ -29,7 +31,8 @@ export function journal(host: BotHost, grant: () => string | undefined) {
         if (!row || row.grant !== token || grant() !== token) continue;
         try { await host.memory.log(relocate(row)); }
         catch { continue; }
-        await withStore(host, 'readwrite', store => { store.delete(key); });
+        if (grant() !== token) return;
+        await withStore(host, 'readwrite', store => { store.delete(key); }, 'strict', () => grant() === token);
       }
     };
     tail = tail.then(write, write);
@@ -48,8 +51,8 @@ export function journal(host: BotHost, grant: () => string | undefined) {
   }
   async function send(row: JournalEvent) {
     await withStore(host, 'readwrite', store => {
-      if (grant() === row.grant) store.put(relocate(row), prefix + row.day + '/' + row.time + '/' + row.id);
-    }, 'strict');
+      store.put(relocate(row), prefix + row.day + '/' + row.time + '/' + row.id);
+    }, 'strict', () => !!row.grant && grant() === row.grant);
     await flush();
   }
   async function record(event: JournalEvent['event']) {
@@ -61,7 +64,16 @@ export function journal(host: BotHost, grant: () => string | undefined) {
     if (!token) return;
     return Object.assign(async (event: JournalEvent['event']) => {
       if (token === grant()) await record(event);
-    }, { token, make, send, flush,
+    }, { token, flush,
+      make(event: JournalEvent['event'], source?: { day: string; id: string }) {
+        return grant() === token ? make(event, source) : undefined;
+      },
+      async send(row: JournalEvent) {
+        // A deferred write must never borrow a newer consent. Rejecting here
+        // also keeps the engine's recovery copy until a durable queue commit.
+        if (row.grant !== token || grant() !== token) throw new Error('Log access changed');
+        await send(row);
+      },
       retry(store: IDBObjectStore, row: JournalEvent) {
         if (token === grant() && row.grant === token) store.put(row, prefix + row.day + '/' + row.time + '/' + row.id);
       },

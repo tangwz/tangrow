@@ -31,10 +31,11 @@ const BLOCKS: JsonSchema = {
   }
 };
 
-function stepSchema(last: boolean, assignment: boolean): JsonSchema {
+function stepSchema(last: boolean, assignment: boolean, learning: boolean): JsonSchema {
   return {
-    type: 'object', additionalProperties: false, required: ['action', 'calls', 'complete', 'blocks', 'missing', ...(assignment ? ['nextOwner', 'nextStep', 'options'] : [])],
+    type: 'object', additionalProperties: false, required: ['action', 'calls', 'complete', 'blocks', 'missing', ...(learning ? ['decision'] : []), ...(assignment ? ['nextOwner', 'nextStep', 'options'] : [])],
     properties: {
+      ...(learning ? { decision: { type: 'string', description: 'On finish only, one complete decision clause from this user request, verbatim. Empty for requests, delegated choices, sensitive facts, settings, notes, inference or no decision.' } } : {}),
       ...(assignment ? {
         options: { type: 'array', items: { type: 'string' }, description: 'Two short answer labels for a clarification, otherwise []' },
         nextOwner: { type: 'string', enum: ['bot', 'user', 'done'] },
@@ -93,6 +94,7 @@ export interface LoopRequest {
   background?: boolean;
   confirmed?: readonly string[];
   taskData?: string;
+  onDecision?(clause: string): void;
   onAccess?(access: LookupAccess): void;
   authorized?(): boolean;
   onProgress?(step: StepRecord, history: DispatchHistory): void;
@@ -224,7 +226,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       };
       let json: unknown;
       try {
-        const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last, !!input.taskData),
+        const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last, !!input.taskData, !!input.onDecision),
           maxTokens: MAX_OUTPUT, signal: input.signal, onUsage }, dispatch);
         if (!dispatched) throw new AccessChanged();
         onUsage(reply.usage);
@@ -236,6 +238,8 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       access.verifyNow();
       if (answer(json, tools, outcome, limit, !!input.taskData, input.locale === 'en')) {
         if (input.taskData && !outcome.question && object(json)) outcome.next = suggestion(json.nextOwner, json.nextStep);
+        if (input.onDecision && object(json) && outcome.state === 'done' && !outcome.steps.some(step => step.suspicious))
+          input.onDecision(str(json.decision));
         record.calls = ['finish'];
         break;
       }

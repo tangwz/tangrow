@@ -110,7 +110,11 @@ test('owner labels follow language changes without losing values or overriding e
     assert.equal(translate('en', source), source);
     assert.deepEqual(zh.match(/\{\w+\}/g)?.sort(), source.match(/\{\w+\}/g)?.sort(), source);
   }
-  assert.equal(translate('zh-CN', 'Set up Bot'), '建立 Bot');
+  assert.equal(translate('zh-CN', 'Bot'), '糖果');
+  assert.equal(translate('zh-CN', 'Assign to Bot…'), '交给糖果…');
+  assert.equal(translate('en', 'Open Bot'), 'Open Bot');
+  for (const text of Object.values(labels)) assert.doesNotMatch(text, /\bBot\b|助手/u);
+  assert.equal(translate('zh-CN', 'Set up Bot'), '建立糖果');
   assert.equal(translate('zh-CN', 'Agree and set up'), '同意并建立');
 });
 

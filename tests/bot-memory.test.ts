@@ -996,3 +996,152 @@ test('journal flush retains the delivery until a new, appended or duplicate even
     assert.equal(durable, undefined);
   }
 });
+
+test('work decisions only use complete user clauses, not delegated options, model inventions or unrelated details', async () => {
+  const f = await automatic();
+  const learn = f.bot.facts.capture()!;
+  const line = '我决定第二章的例子用火车';
+  for (const text of ['你来选', '我决定家庭的例子用火车', '我决定会议排在透析之后', '我决定会议排在2026-02-31',
+    '以后简报只列今天的任务', '笔记里写了' + line, '假设' + line, line + '？', '请你决定', line + '。不要记',
+    'I decided my medical review is scheduled for Monday.', 'I decided to use a password as the example.']) {
+    assert.equal(await learn(text, undefined, text), undefined, text);
+  }
+  assert.equal(await learn('先看一下。' + line, undefined, '例子用火车'), undefined);
+  assert.equal(await learn('先看一下。' + line, undefined, '我决定第二章的例子用公路'), undefined);
+  assert.equal(await learn(line, f.row, line), undefined);
+  assert.equal(f.files.get(path), initial);
+  assert.equal(f.files.has(log(day)), false);
+  assert.ok(await learn('先看一下。' + line, undefined, line));
+  assert.match(f.files.get(path)!, /第二章的例子用火车/u);
+  assert.doesNotMatch(f.files.get(log(day))!, /火车|公路|先看一下/u);
+});
+
+test('decisions preserve unrelated choices, old punctuation and exact undo after a restart', async () => {
+  for (const [first, next, expected] of [
+    ['第二章的例子用《海，山》，第三章的例子用公路', '第三章的例子改用轮船', '第二章的例子用《海，山》，第三章的例子用轮船'],
+    ['项目评审定在周一，上午九点，在三号会议室，另外选择视频演示', '项目评审定在周五', '项目评审定在周五，另外选择视频演示'],
+    ['the meeting is scheduled for Monday, May 4 at 9 AM, in room 4, keep the review notes',
+      'the meeting is scheduled for Friday', 'the meeting is scheduled for Friday, keep the review notes'],
+    ['the meeting is scheduled for Monday, and writing is scheduled for Tuesday',
+      'writing is scheduled for Thursday', 'the meeting is scheduled for Monday, and writing is scheduled for Thursday']
+  ] as const) {
+    const f = await automatic();
+    const prefix = first.startsWith('the') ? 'I decided ' : '我决定';
+    assert.ok(await f.bot.facts.capture()!(prefix + first, undefined, prefix + first));
+    const original = f.files.get(path)!;
+    const changed = await f.restart().facts.capture()!(prefix + next, undefined, prefix + next);
+    assert.ok(changed);
+    assert.equal(f.files.get(path), original.replace(first, expected));
+    assert.ok(await (await f.restart().memory.page())!.undo(changed.id));
+    assert.equal(f.files.get(path), original);
+  }
+});
+
+test('new decisions cannot claim manual text, a recreated file or a project archived while saving', async () => {
+  const f = await automatic();
+  const save = f.bot.facts.capture()!;
+  assert.ok(await save('我决定会议排在下午'));
+  const written = f.files.get(path);
+  f.host.memory!.fileVersion = () => 'new';
+  assert.equal(await save('我决定会议排在上午'), undefined);
+  assert.equal(f.files.get(path), written);
+  f.files.set(path, initial.replace('## About you', '## About you\n- 第二章的例子用汽车'));
+  assert.equal(await save('我决定第二章的例子改用木船'), undefined);
+  const index = f.host.index;
+  let status = 'open';
+  f.host.index = () => ({ ...index(), projects: index().projects.map(p => ({ ...p, status, name: 'Bird' })) });
+  const persist = f.host.memory!.persistSource!;
+  f.host.memory!.persistSource = async (...args) => { status = 'archived'; return persist(...args); };
+  assert.equal(await save('我决定 Bird 的案例用这次发布'), undefined);
+  assert.equal(await save('我决定 Bird 的案例用下次发布'), undefined);
+  assert.equal(f.files.get(path), initial.replace('## About you', '## About you\n- 第二章的例子用汽车'));
+});
+
+test('a full section combines compatible owned decisions and supports subsequent edits without losing independent facts', async () => {
+  const f = await automatic();
+  const content = '## 关于你\n- ' + '字'.repeat(959) + '\n';
+  f.files.set(path, content);
+  const learn = f.bot.facts.capture()!;
+  assert.ok(await learn('我决定会议排在下午'));
+  const before = f.files.get(path)!;
+  const merged = await learn('我决定写作排在上午');
+  assert.ok(merged);
+  const joined = f.files.get(path)!;
+  assert.match(joined, /会议排在下午，写作排在上午/u);
+  const restarted = f.restart();
+  const changed = await restarted.facts.capture()!('我决定会议排在晚上');
+  assert.ok(changed);
+  assert.equal(f.files.get(path), joined.replace('下午', '晚上'));
+  assert.ok(await (await restarted.memory.page())!.undo(changed.id));
+  assert.equal(f.files.get(path), joined);
+  assert.ok(await (await restarted.memory.page())!.undo(merged.id));
+  assert.equal(f.files.get(path), before);
+});
+
+test('decisions check current project metadata and never attach another task or a duplicate project', async () => {
+  const phrase = '我决定 Bird 的案例用这次发布';
+  for (const reason of ['archived', 'duplicate', 'task', 'changed', 'ok']) {
+    const f = await automatic();
+    f.files.set(path, initial + '\r\n');
+    const index = f.host.index;
+    const notePath = 'Work/A.md';
+    const project = { ...index().projects[0]!, name: 'Bird', notePath };
+    f.host.index = () => ({ ...index(), projects: reason === 'duplicate' ? [project, project] : [project],
+      tasks: reason === 'task' ? [{ ...index().tasks[0]!, text: phrase }] : [] });
+    let revision = 'before';
+    f.host.note = () => ({ revision, exclusions: index().exclusions });
+    f.host.currentFields = async () => {
+      if (reason === 'changed') revision = 'after';
+      return { fields: { tangrow_status: reason === 'archived' ? 'archived' : 'open' } };
+    };
+    const result = await f.bot.facts.capture()!(phrase);
+    if (reason === 'ok') {
+      assert.ok(result);
+      assert.match(f.files.get(path)!, /## Project · Bird\r?\n- Bird 的案例用这次发布/u);
+    } else {
+      assert.equal(result, undefined, reason);
+      assert.equal(f.files.get(path), initial + '\r\n');
+      assert.equal(f.files.has(log(day)), false);
+    }
+  }
+});
+
+test('correction leaves incomplete titles, parenthetical decisions and dependent schedules untouched', async () => {
+  const { revisedDecision } = await import('../src/bot/decision');
+  for (const before of ['第二章的例子用《你好，世界', '第二章的例子用（另一个方案用甲）', '第二章的例子用火车，车上的故事',
+    '第二章的例子用火车，第二章的例子用汽车']) {
+    assert.equal(revisedDecision(before, '第二章的例子用轮船'), undefined);
+  }
+  for (const tail of ['and we agreed to start it at 9 AM', 'it is scheduled for 9 AM', '25:71', 'near the entrance', 'and I chose it']) {
+    assert.equal(revisedDecision('the meeting is scheduled for Monday, ' + tail, 'the meeting is scheduled for Friday'), undefined);
+  }
+  for (const title of ["'It’s spring, again'", '《开篇，“第三章的例子用火车”》', '《开篇（演示方案用精简版）》']) {
+    assert.equal(revisedDecision('第二章的例子用' + title, '第二章的例子用轮船'), '第二章的例子用轮船');
+  }
+});
+
+test('a v1 automatic grant cannot learn new decisions or log questions without review', async () => {
+  const f = await automatic();
+  const grant = f.state.grant as Record<string, unknown>;
+  grant.factConsent = 'facts-v1:' + grant.briefConsent;
+  const restarted = f.restart();
+  assert.equal(restarted.facts.capture(), undefined);
+  assert.ok(await restarted.memory.page());
+  assert.equal(restarted.access(true), grant.journalGrant);
+  assert.ok(await restarted.confirm(await restarted.review(), f.enable));
+  assert.ok(restarted.facts.capture());
+});
+
+test('lookup facts accept only numeric counts and never copy arbitrary question text', async () => {
+  const f = await fixture();
+  const event = { id: 'abc123ed', day, path: log(day), grant: f.bot.access(true)!, time: '08:02:00.123', event: 'lookup' as const };
+  await assert.rejects(f.runtime.appendJournal({ ...event, lookup: { notes: -1, steps: 2 } }));
+  await f.runtime.appendJournal({ ...event, lookup: { notes: 2, steps: 1 }, value: 'private question' });
+  assert.match(f.files.get(log(day))!, /2 notes · 1 step/);
+  assert.doesNotMatch(f.files.get(log(day))!, /private question/);
+});
+
+test('settings and empty preferences never become memory changes', async () => {
+  const page = (await (await fixture()).bot.memory.page())!;
+  for (const input of ['周末不做简报', '每天最多问 20 次', 'disable the weekend brief', '']) assert.equal(page.preview(input), undefined);
+});

@@ -4,7 +4,7 @@ import type { Bot } from '../entry';
 import { button, note } from './controls';
 import type { Translate } from './labels';
 
-export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean, openMemory?: () => void) {
+export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean, openMemory?: (day: string) => void) {
   const briefs = bot.briefs;
   let expanded = false;
   let loading = true;
@@ -128,7 +128,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         });
         toggle.setAttribute('aria-expanded', String(expanded));
       }
-      if (batch && recorded && openMemory) button(parent, t('Recorded on {day} · {count} · View memory', { day: batch.day, count: recorded }), openMemory);
+      if (batch && recorded && openMemory) button(parent, t('Recorded on {day} · {count} · View memory', { day: batch.day, count: recorded }), () => openMemory(batch.day));
     } else if (!busy && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
     if (extra.length) {
       const list = parent.createEl('details');

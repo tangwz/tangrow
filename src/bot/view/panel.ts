@@ -1,3 +1,4 @@
+import { focusCard } from './focus';
 import { memoryPage } from './memory';
 import type { ItemView } from 'obsidian';
 import type { ChatSource } from '../../engine/chat';
@@ -47,6 +48,8 @@ export class BotPanel {
   delegateTask(row: Row, kind?: 'relay' | 'proactive') { this.show('assigned', false, '', undefined, row, kind); }
   private results?: ReturnType<typeof results>;
   private question?: QuestionView;
+  private memoryEditing?: () => boolean;
+  private delayedLanguage = false;
   private conversation?: Conversation;
 
   constructor(view: ItemView, private readonly host: ViewHost, private readonly bot: Bot,
@@ -85,6 +88,10 @@ export class BotPanel {
       this.releaseAssignments?.refresh();
       if (locale !== this.host.language()) {
         locale = this.host.language();
+        if (this.memoryEditing?.() || this.root.querySelector('.tangrow-bot-focus[data-editing]')) {
+          this.delayedLanguage = true;
+          return;
+        }
         this.show(this.page);
       } else if (this.page === 'results') this.results?.render();
       else if (this.page === 'ordinary') this.chat.refresh();
@@ -132,6 +139,14 @@ export class BotPanel {
     if (this.bot.authorized()) {
       void this.bot.delegate?.restore().catch(() => {});
       this.bot.splits?.ensure();
+    }
+    if (this.page === 'main' && !this.bot.focus?.pending) {
+      const card = this.root.querySelector('.tangrow-bot-focus');
+      card?.remove();
+      if (card && this.delayedLanguage) {
+        this.show('main');
+        return;
+      }
     }
     const briefs = this.bot.briefs;
     if (this.page === 'settings' && this.settingsKey !== JSON.stringify(briefs.settings)) {
@@ -252,8 +267,10 @@ export class BotPanel {
     }
   }
 
-  private show(page: Page, prepare = false, seed = '', draft?: string, row?: Row, kind?: 'relay' | 'proactive') {
-    if (!this.mounted) return;
+  private show(page: Page, prepare = false, seed = '', draft?: string, row?: Row, kind?: 'relay' | 'proactive', reviewDay?: string) {
+    if (!this.mounted || this.bot.established && this.bot.access(false) && this.memoryEditing?.()) return;
+    this.memoryEditing = undefined;
+    this.delayedLanguage = false;
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
     this.bot.cancel();
     if (this.page === 'ordinary') this.chat.destroy();
@@ -284,11 +301,13 @@ export class BotPanel {
       case 'preview': this.preview(body); break;
       case 'consent': void this.authorize(body, revision); break;
       case 'memory':
-        memoryPage(body, this.bot, this.host, t, () => this.show('consent'), seed,
+        this.memoryEditing = memoryPage(body, this.bot, this.host, t, () => this.show('consent'), seed,
           () => {
             if (draft && this.bot.established) void this.bot.questions.load('main').then(thread => {
               if (thread.draft === draft && this.bot.established) this.bot.questions.draft('main', '', []);
             }).catch(() => {});
+          }, reviewDay, () => this.show('memory'), () => {
+            if (this.delayedLanguage && this.revision === revision) this.show('memory', false, '', undefined, undefined, undefined, reviewDay);
           });
         break;
       case 'settings':
@@ -317,6 +336,7 @@ export class BotPanel {
         void this.bot.delegate?.restore().catch(() => {});
         this.connected = this.bot.authorized();
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
+        if (page === 'main') focusCard(body, this.bot, t);
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft),
           this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined, this.bot.followUps, this.bot.relays, parent => {
@@ -339,7 +359,7 @@ export class BotPanel {
           });
           this.releasePiles = () => { disposed = true; release?.(); };
         }
-        this.results = results(body.createDiv(), this.bot, t, () => this.show('consent'), prepare, () => this.show('memory'));
+        this.results = results(body.createDiv(), this.bot, t, () => this.show('consent'), prepare, day => this.show('memory', false, '', undefined, undefined, undefined, day));
         if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true);
         break;
       }
@@ -411,24 +431,9 @@ export class BotPanel {
         submit: async (choice, automatic, follow, pile, work) => {
           try {
             const first = !this.bot.established;
-            const saved = await this.bot.confirm(review, choice, automatic, follow, { pile, ...work });
+            const saved = await this.bot.confirm(review, choice, automatic, follow, { pile, ...work, calibrate: first });
             if (revision !== this.revision) return;
-            if (saved) {
-              this.show('main');
-              const projects = review.projects.slice(0, 2).map(project => project.name).join(' · ');
-              const feed = this.root.querySelector<HTMLElement>('.tangrow-bot-body');
-              if (first && choice.memory && projects && feed) {
-                const card = feed.createDiv({ cls: 'tangrow-bot-card tangrow-bot-memory' });
-                feed.prepend(card);
-                note(card, this.t('What I know about you'));
-                const input = card.createEl('input', { attr: { type: 'text', 'aria-label': this.t('New preference') } });
-                input.value = this.t('I work on {projects}.', { projects });
-                note(card, this.t('Recent focus · {count} current tasks. Only the preference above can be saved.',
-                  { count: review.tasks.filter(task => task.current).length }));
-                button(card, this.t('Preview preference'), () => this.show('memory', false, input.value));
-                button(card, this.t('Maybe later'), () => card.remove());
-              }
-            }
+            if (saved) this.show('main');
             else {
               note(body, this.t('Sources or connection changed. Review them before confirming.')).setAttribute('role', 'alert');
               button(body, this.t('Review again'), () => this.show('consent'));

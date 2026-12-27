@@ -1,3 +1,4 @@
+import { isSetting } from './intent';
 import { dateInputValue } from '../task-lists';
 import { previousDayKey } from '../model';
 import { exclusionReason } from '../engine/context';
@@ -19,6 +20,7 @@ export interface MemoryPort {
   sourceStamp?(path: string): string | undefined;
   source?(row: import('../engine/journal').JournalEvent): Promise<string | undefined>;
   receipts(grant: string): string[];
+  receiptTime?(id: string): string | undefined;
   undo(id: string): Promise<boolean>;
   folder(path: string): Promise<void>;
 }
@@ -38,6 +40,7 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
     const groups = sections(content);
     const receipts = port.receipts(grant);
     function preview(text: string | null, row?: { title: string; line: number }) {
+      if (text && isSetting(text)) return;
       if (!row && text && /(?:简报.{0,6}(?:[0-9一二三四五六七八九十]+点|时间)|每天最多问|周末.{0,4}简报|brief.{0,5}\d{1,2}:\d{2})/iu.test(text)) return;
       const group = groups.find(g => row ? g.title === row.title : rules(g.title));
       if (!group || (!row && !text) || (text !== null && !plainEntry(text.trim()))) return;
@@ -63,7 +66,8 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       if (access(false) !== grant || !service.receipts(grant).includes(id) || !await service.undo(id)) return false;
       return true;
     }
-    return { path, exists: current !== null, groups, receipts, preview, undo };
+    return { path, exists: current !== null, groups, receipts, preview, undo,
+      time: (id: string) => receipts.includes(id) && access(false) === grant ? service.receiptTime?.(id) : undefined };
   }
   function previousLog() {
     if (!port || !canOpen()) return;
