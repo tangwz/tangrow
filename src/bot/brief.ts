@@ -79,15 +79,17 @@ export async function briefSources(host: BotHost, grants: Grants) {
     const hidden = new Set<string>();
     const source = briefIndex(index, host.today());
     const projects = new Set(source.projects.map(p => p.notePath).filter((path): path is string => !!path));
-    for (const path of new Set([...projects, ...source.tasks.map(task => task.path)])) {
+    for (const path of new Set([...projects, ...source.dependencies, ...source.tasks.map(task => task.path)])) {
       const note = await host.currentFields(path);
       if (!note || exclusionReason(path, note.fields, index.exclusions)
         || projects.has(path) && note.fields?.tangrow_status && note.fields.tangrow_status !== 'open') hidden.add(path);
     }
-    if (hidden.size) index = { ...index, notes: index.notes.filter(n => !hidden.has(n.path)) };
+    if (hidden.size) index = { ...index, notes: index.notes.map(note => hidden.has(note.path)
+      ? { ...note, fields: { ...note.fields, tangrow_ai: false } } : note) };
   }
   if (!ready) return;
-  const { today, notes, version } = ready;
+  const { today, version } = ready;
+  const notes = host.currentFields ? briefIndex(index, today).notes : ready.notes;
   const [sources, yesterday, counts] = await Promise.all([
     review(host, grants, index), journal(host, index, notes, grants, today), host.counts?.(notes)
   ]);

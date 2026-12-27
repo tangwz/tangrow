@@ -1520,3 +1520,13 @@ test('comments and fenced headings stay inside archived memory in main, selected
     assert.doesNotMatch(f.history.join('\n'), /Nightjar|privateafterfence|hiddenchild/u);
   }
 });
+
+test('a document title is a container for automatic memory while an authorized tool can open the introduction', async () => {
+  const f = fixture();
+  Object.assign(f.scope, { memory: true, folders: [], onlySpecial: true });
+  f.files.set(memory, '# Bot 记忆\n仅打开时看引言\n## 你定的\n- 可以发这句');
+  await f.run(look(read('N1')), finish());
+  assert.match(f.sent[0]!, /可以发这句/u);
+  assert.doesNotMatch(f.sent[0]!, /仅打开时看引言/u);
+  assert.match(f.sent[1]!, /仅打开时看引言/u);
+});

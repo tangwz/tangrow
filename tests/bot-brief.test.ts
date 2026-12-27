@@ -1720,3 +1720,37 @@ test('literal headings inside comments and fences never reopen an archived proje
   assert.equal(f.files.get(path), body);
   bot.stop();
 });
+
+test('a document title does not authorize its introduction for automatic briefs', async () => {
+  const f = fixture();
+  f.files.set('Support/Bot memory.md', '# Bot memory\nPrivate introduction\n## Your rules\n- keep this\n## About you\n- also safe');
+  const data = (await briefSources(f.host, { ...grants, memory: true }))!.data;
+  assert.deepEqual(data.memory, ['Your rules', '- keep this', 'About you', '- also safe']);
+});
+
+test('a live exclusion cannot retarget a link to a second file with the same suffix before or during dispatch', async () => {
+  for (const late of [false, true]) {
+    const f = fixture();
+    f.files.set('Copy/' + f.path, 'decoy');
+    f.files.set('Inbox/ref.md', '');
+    f.tasks.splice(0, f.tasks.length, ...['See [[Project/Atlas|Hidden207]]', 'Allowed'].map((title, line) =>
+      ({ path: 'Inbox/ref.md', line, done: false, text: title + ' 📅 2026-12-26' })));
+    let hidden = !late;
+    f.host.currentFields = async path => ({ fields: { tangrow_ai: !(hidden && path === f.path) } });
+    const request = f.host.request!;
+    f.host.request = async (...args) => { hidden = true; return request(...args); };
+    f.host.clock!.desktop = false;
+    const bot = f.start();
+    await bot.briefs.refresh();
+    if (late) {
+      assert.equal(f.sent.length, 0);
+      await bot.briefs.refresh();
+    }
+    assert.equal(f.sent.length, 1);
+    assert.doesNotMatch(f.sent[0]!.data, /Hidden207|Atlas/u);
+    assert.match(f.sent[0]!.data, /Allowed/u);
+    const data = (await briefSources(f.host, grants))!.data;
+    assert.doesNotMatch(JSON.stringify(data), /Hidden207|Atlas/u);
+    bot.stop();
+  }
+});

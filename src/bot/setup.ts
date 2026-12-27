@@ -17,7 +17,7 @@ export function ordinaryNotes(index: BotIndex) {
     .map(note => [note.path, note.modified]));
 }
 
-function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, preview: boolean) {
+function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, preview: boolean, dependencies?: Set<string>) {
   const now = Date.parse(today);
   const next = day(new Date(now + 86400000))!;
   const soon = day(new Date(now + 3 * 86400000))!;
@@ -46,7 +46,9 @@ function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, pr
       definitions ??= new Map(index.notes.map(note => [note.path, note.referenceLinks]));
       const resolve = resolvers.get(task.path) ?? links.taskReferences(task.path, definitions.get(task.path));
       resolvers.set(task.path, resolve);
-      if (resolve(label).some(ref => !ref.target || !notes.has(ref.target))) return [];
+      const targets = resolve(label);
+      if (targets.some(ref => !ref.target || !notes.has(ref.target))) return [];
+      for (const ref of targets) if (ref.target) dependencies?.add(ref.target);
     }
     seen.add(key);
     return [{
@@ -79,7 +81,7 @@ export function distinctFolders(folders: string[]): string[] {
 
 export function projectedRows(body: string, projects: Set<string>, relevant?: Set<string>) {
   const visible: number[] = [];
-  const stack: { depth: number; hidden: boolean }[] = [];
+  const stack: { depth: number; hidden: boolean; include: boolean }[] = [];
   const parsed = markdownBlocks(body, true);
   for (const [i, line] of parsed.lines.entries()) {
     if (line.hidden || line.kind === 'code') continue;
@@ -91,9 +93,10 @@ export function projectedRows(body: string, projects: Set<string>, relevant?: Se
       const project = /^(?:项目|Project)\s*·\s*(.+)$/u.exec(name)?.[1];
       const known = ['你定的', '关于你', 'Your rules', 'About you'].includes(name);
       const hidden = !!stack.at(-1)?.hidden || (project ? !projects.has(project) : !known && !(depth === 1 && /^(?:Bot memory|Bot 记忆)$/iu.test(name)));
-      stack.push({ depth, hidden: hidden || !heading || !!project && !!relevant && !relevant.has(project) });
+      const restricted = hidden || !heading || !!project && !!relevant && !relevant.has(project);
+      stack.push({ depth, hidden: restricted, include: !restricted && (!relevant || known || !!project) });
       if (heading && !hidden && (known || project || !relevant)) visible.push(i);
-    } else if (stack.length ? !stack.at(-1)?.hidden : !relevant) visible.push(i);
+    } else if (stack.at(-1)?.include ?? !relevant) visible.push(i);
   }
   return visible;
 }
@@ -185,7 +188,8 @@ export function connections(host: Pick<BotHost, 'connections'>) {
 
 export function briefIndex(index: BotIndex, today: string) {
   const notes = ordinaryNotes(index);
-  const { tasks, loading } = tasksFor(index, notes, today, false);
+  const dependencies = new Set<string>();
+  const { tasks, loading } = tasksFor(index, notes, today, false, dependencies);
   const current = new Set(tasks.filter(t => t.current).map(t => t.key));
   const relevant = new Set<string>();
   const seen = new Set<string>();
@@ -201,7 +205,7 @@ export function briefIndex(index: BotIndex, today: string) {
     return [{ path: project.path, notePath: project.notePath, name: project.name,
       open: new Set(open.map(taskKey)).size, modified: modified ? dayKey(modified) : null }];
   });
-  return { today, loading, tasks, projects, notes, relevant };
+  return { today, loading, tasks, projects, notes, relevant, dependencies };
 }
 
 export async function review(host: BotHost, grants?: Grants, index = host.index()) {

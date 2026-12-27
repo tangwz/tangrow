@@ -128,7 +128,14 @@ export class Memory {
   }
 
   get receipts() {
-    return this.settings ? this.host.memory?.receipts() ?? [] : [];
+    const authority = this.settings?.id;
+    if (!authority || !this.host.memory) return [];
+    const { supportFolder } = this.host.index().exclusions;
+    return this.host.memory.receipts().filter(({ record }) => {
+      const change = record.changes[0];
+      return record.changes.length === 1 && change?.kind === 'update-bot-memory' && change.authority === authority
+        && change.edit.type !== 'log' && memoryFile(change.target)?.folder === supportFolder;
+    });
   }
 
   async read() {
@@ -145,7 +152,9 @@ export class Memory {
     }
     const rows = (heading: string) => sections.get(heading)?.rows ?? [];
     const size = memorySize(rows(names.rules).map(row => row.raw));
-    return { path: memory, zh, names, sections, exists: !!note, size, rows };
+    const { rules } = specialPaths(this.host.index(), this.today());
+    const history = access.memory && !exclusionReason(memory, note?.fields, rules);
+    return { path: memory, zh, names, sections, exists: !!note, size, rows, history };
   }
 
   private submit(target: string, edit: MemoryEdit, authority?: string) {
@@ -188,8 +197,12 @@ export class Memory {
     return this.submit(path, { type: 'manual', heading, row: { before: row.raw, at: matches[0]!.at, after } }, id);
   }
 
-  undo(id: string) { return this.host.memory?.undo(id); }
-  retry(id: string) { return this.host.memory?.retry(id); }
+  undo(id: string) {
+    return this.receipts.some(item => item.record.id === id && item.undoable) && this.host.memory?.undo(id);
+  }
+  retry(id: string) {
+    return this.receipts.some(item => item.record.id === id && item.retryable) && this.host.memory?.retry(id);
+  }
   async folder() {
     const access = this.active();
     if (!access) throw Error('Access changed');

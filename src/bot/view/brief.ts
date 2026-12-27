@@ -80,7 +80,8 @@ export class BriefPage {
   private first?: BriefItem;
   private reading?: ReturnType<typeof watchBrief>;
   constructor(private page: Page, private bot: Bot, private host: ViewHost, private t: Translate,
-    private open: (page: 'brief' | 'start', first?: BriefItem) => void, private consent: Action, first?: BriefItem, private footer?: (parent: HTMLElement) => Promise<void>) {
+    private open: (page: 'brief' | 'start', first?: BriefItem) => void, private consent: Action, first?: BriefItem, private footer?: (parent: HTMLElement) => Promise<void>,
+    private calibrate?: Action) {
     this.first = first;
   }
 
@@ -105,13 +106,19 @@ export class BriefPage {
     if (!force && this.editing && brief && brief === this.previous && bot.tasks) return;
     const items = service.items();
     const available = !!brief && !!items.length;
-    const key = JSON.stringify([items, brief?.at, page === 'results' && brief?.read, service.status, brief?.suspicious, !!service.settings, bot.authorized()]);
+    const pending = !!bot.memory?.settings?.first;
+    const key = JSON.stringify([pending, items, brief?.at, page === 'results' && brief?.read, service.status, brief?.suspicious, !!service.settings, bot.authorized()]);
     if (!force && this.signature === key && this.previous === brief) return;
     this.signature = key;
     this.previous = brief;
     this.editing = false;
     box.empty();
     if (page === 'main' && !available) return;
+    if (pending && this.calibrate) {
+      note(box, t('Review or skip your suggestions in the main thread before preparing your first brief.')).setAttribute('role', 'status');
+      button(box, t('Review in main thread'), this.calibrate, true);
+      return;
+    }
     if (!service.settings) {
       note(box, t('Your earlier permission only covered questions. Review the sources and opt in to use briefs.'));
       button(box, t('Review and enable daily briefs'), this.consent);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ViewHost } from '../src/bot/host';
+import { BriefPage } from '../src/bot/view/brief';
 import { MemoryView } from '../src/bot/view/memory';
 import { QuestionView } from '../src/bot/view/question';
 import { ViewElement } from './fixtures/bot-view';
@@ -588,4 +589,167 @@ test('edited calibration fields survive a new view only in the current vault and
   await f.memory.first();
   assert.equal(show().length, 0);
   assert.equal(f.files().length, 0);
+});
+
+test('old memory changes remain undoable across new writes and restart without exposing log records or a prior grant', async t => {
+  const { f, memory, log } = await fixture(t);
+  await f.memory.first();
+  await f.memory.remember('First approved rule');
+  const first = f.memory.receipts[0]!.record.id;
+  await f.memory.remember('Later rule');
+  await f.journal.flush();
+  f.restart();
+  assert.equal(f.memory.receipts.length, 2);
+  assert.ok(f.memory.receipts.every(({ record }) => record.changes[0]?.kind === 'update-bot-memory'
+    && record.changes[0].edit.type !== 'log'));
+  assert.ok(await f.memory.undo(first));
+  await f.journal.flush();
+  assert.match(await memory(), /Later rule/u);
+  assert.doesNotMatch(await memory(), /First approved/u);
+  assert.match(await log(), /撤销.*First approved rule/u);
+  const second = f.memory.receipts.find(r => r.undoable)!.record.id;
+  assert.ok(await f.confirm(true, false, true));
+  assert.equal((await f.memory.read()).history, false);
+  await f.bot.remove();
+  assert.ok(await f.confirm());
+  assert.deepEqual(f.memory.receipts, []);
+  assert.ok(!await f.memory.undo(second));
+  assert.match(await memory(), /Later rule/u);
+});
+
+test('switching between access previews replaces the old action and still checks live sources', async t => {
+  const { f } = await fixture(t);
+  await f.memory.first('Approved');
+  const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
+  let changed = false;
+  const page = new MemoryView(f.bot, host, key => key, () => {}, () => { changed = true; }, () => {}, () => {});
+  const root = new ViewElement();
+  page.preferences(root as unknown as HTMLElement);
+  const click = async (label: string) => {
+    const matches = root.all().filter(el => el.tag === 'button' && el.text === label);
+    assert.equal(matches.length, 1, label);
+    Object.assign(matches[0]!, { isConnected: true });
+    matches[0]!.click();
+    for (let i = 0; i < 200 && matches[0]!.disabled; i++) await new Promise(resolve => setImmediate(resolve));
+  };
+  await click('Preview memory');
+  await click('Preview log facts');
+  await click('Exclude this source');
+  assert.equal(changed, true);
+  assert.deepEqual(f.bot.grants, { connection: 'local', folders: [], memory: true, log: false });
+  await click('Preview memory');
+  const note = f.files().find(n => n.path === f.memory.paths().memory)!;
+  note.content += '- New private line\n';
+  changed = false;
+  await click('Exclude this source');
+  assert.match(root.text, /Sources or connection changed/u);
+  assert.equal(changed, false);
+  assert.equal(f.bot.grants!.memory, true);
+});
+
+test('a manual brief while calibration is pending provides an explicit way back without calling the model', async t => {
+  const { f, sent } = await fixture(t, true);
+  const ui = { language: () => 'en', setIcon() {} } as unknown as ViewHost;
+  f.host.clock!.desktop = false;
+  f.bot.briefs.start();
+  for (const where of ['results', 'brief'] as const) {
+    const root = new ViewElement();
+    const create = root.createDiv.bind(root);
+    root.createDiv = options => Object.assign(create(options), { ownerDocument: { defaultView: null } });
+    let opened = false;
+    const page = new BriefPage(where, f.bot, ui, key => key, () => {}, () => {}, undefined, undefined, () => { opened = true; });
+    page.attach(root as unknown as HTMLElement);
+    assert.match(root.text, /Review or skip/u);
+    assert.doesNotMatch(root.text, /Refresh brief/u);
+    root.all().find(el => el.textContent === 'Review in main thread')!.click();
+    assert.equal(opened, true);
+    await f.bot.briefs.refresh();
+    assert.equal(sent.length, 0);
+    page.destroy();
+  }
+});
+
+test('an older automatic observation can be undone after a new rule without undoing the log or changing its review flag', async t => {
+  const { f, memory } = await fixture(t, true);
+  await f.memory.first();
+  const facts = ['- 08:50 改了任务的计划日期', '- 09:50 改了任务的计划日期'];
+  const file = f.vault.app.vault.seedFile('Helper/Bot 日志/2026-12-26.md', '## 今天发生的事\n' + facts.join('\n') + '\n## 记下的\n');
+  await f.memory.learning.review('2026-12-26', facts, [2], () => true);
+  await f.memory.remember('New rule');
+  await f.journal.flush();
+  f.restart();
+  const older = f.memory.receipts.find(entry => entry.record.changes.some(change => change.kind === 'update-bot-memory' && change.edit.type === 'learn'));
+  assert.ok(older?.undoable);
+  const original = file.content;
+  assert.match(original, /tangrow_bot_log_reviewed: true/u);
+  assert.match(await memory(), /见过 2 次/u);
+  assert.ok(await f.memory.undo(older.record.id));
+  assert.match(await memory(), /New rule/u);
+  assert.doesNotMatch(await memory(), /见过 2 次/u);
+  assert.equal(file.content, original);
+});
+
+test('seven daily decisions leave two only in the log and disabling automatic memory preserves existing read access', async t => {
+  const { f, ask, memory, log, sent } = await fixture(t);
+  await f.memory.first('Keep it short');
+  for (const number of '一二三四五六七') await ask('我决定第' + number + '个案例选一月份。');
+  assert.equal((await memory()).match(/你说的/gu)?.length, 5);
+  assert.doesNotMatch(await memory(), /第[六七]个/u);
+  assert.match(await log(), /第六个案例[\s\S]*第七个案例/u);
+  f.memory.update('memory', false);
+  f.flags.now += 86400000;
+  const before = await memory();
+  await ask('我决定第八个案例选一月份。');
+  assert.equal(await memory(), before);
+  assert.match(sent.at(-1)!, /Keep it short.*第五个案例/su);
+  assert.doesNotMatch(sent.at(-1)!, /第[六七]个案例/u);
+});
+
+test('replacement follows only completed rename receipts on this file and never overwrites a manual variant or a reused heading', async t => {
+  for (const mode of ['renamed', 'manual', 'reused', 'undone']) {
+    const { f, ask, memory, log } = await fixture(t);
+    await f.memory.first();
+    const path = 'Projects/Bird.md';
+    f.vault.app.vault.seedFile(path, 'Preview');
+    f.projects.push({ name: 'Bird', path, notePath: path, status: 'open', tasks: [], notes: [{ path }] });
+    await ask('我决定第二章的例子用 Bird 初稿。');
+    const file = f.files().find(note => note.path === f.memory.paths().memory)!;
+    await f.memory.rename('Bird', 'Atlas');
+    if (mode === 'undone') {
+      assert.ok(await f.memory.undo(f.memory.receipts[0]!.record.id));
+      file.content = file.content.replace('项目 · Bird', '项目 · Atlas');
+    }
+    if (mode === 'manual') file.content = file.content.replace('Bird 初稿', 'Bird 初稿手改');
+    if (mode === 'reused') {
+      file.content += '\n## 项目 · Bird\n- 第二章的例子用 Bird 初稿（你说的 · 2026-12-27）\n';
+      await ask('我决定第二章的例子改用 Bird 终稿。');
+      assert.equal((await memory()).match(/Bird 初稿/gu)?.length, 2);
+      continue;
+    }
+    f.projects[0]!.name = 'Atlas';
+    f.restart();
+    await ask('我决定第二章的例子改用 Atlas 终稿。');
+    assert.match(await memory(), /## 项目 · Atlas[\s\S]*Atlas 终稿/u);
+    if (mode === 'renamed') {
+      assert.doesNotMatch(await memory(), /Bird 初稿/u);
+      assert.match(await log(), /顶掉.*Atlas 终稿.*原来是.*Bird 初稿/u);
+    } else assert.match(await memory(), mode === 'manual' ? /Bird 初稿手改/u : /Bird 初稿/u);
+  }
+});
+
+test('unclassified schedules accept only recognizable dates and time slots, never contextual personal events', async t => {
+  const { f, ask, memory, log, replies } = await fixture(t);
+  await f.memory.first();
+  for (const when of ['透析之后', '产检之后', '咨询结束以后', '每次复查后', '下午去缴费后', '一件私事之前']) {
+    replies.push({ action: 'finish', decision: '', blocks: [{ text: 'done' }] });
+    await ask('我决定会议排在' + when + '。');
+  }
+  assert.equal(await memory(), '');
+  assert.doesNotMatch(await log(), /透析|产检|咨询|复查|缴费|私事/u);
+  for (const when of ['下午', '下周三上午', '2026-12-30', '15:30']) {
+    await ask('我决定会议排在' + when + '。');
+    assert.ok((await memory()).includes('会议排在' + when));
+  }
+  assert.equal(await f.memory.command('/记住 会议排在透析之后'), 'saved');
+  assert.match(await memory(), /会议排在透析之后/u);
 });

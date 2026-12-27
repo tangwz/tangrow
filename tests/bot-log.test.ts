@@ -261,3 +261,40 @@ test('failed first log transaction is recoverable from the item receipt across r
     }
   }
 });
+
+test('one failed log replay neither drops its intent nor prevents a subsequent interrupted undo from recovering', async t => {
+  const f = notebook();
+  t.after(() => f.bot.stop());
+  assert.ok(await f.confirm());
+  const db = f.host.databases;
+  f.host.databases = () => undefined;
+  await f.memory.remember('One');
+  await f.memory.remember('Two');
+  const undo = f.memory.receipts[0]!.record.id;
+  f.flags.persist = data => {
+    const item = Object.values(data.changeSets.find(entry => entry.record.id === undo)!.record.items)[0]!;
+    if (item.undo === 'writing') throw Error('Interrupted');
+  };
+  await assert.rejects(async () => f.memory.undo(undo));
+  f.host.databases = db;
+  f.flags.persist = () => {};
+  f.restart();
+  const engine = f.vault.engine;
+  const replay = f.vault.host.botRecorded!;
+  let failed = false;
+  f.vault.host.botRecorded = async (record, previous) => {
+    if (!failed && record.id !== undo) {
+      failed = true;
+      delete Object.values(record.items)[0]!.logIntents;
+      throw Error('Temporary log store error');
+    }
+    return replay(record, previous);
+  };
+  assert.deepEqual(await engine.recover(), [undo]);
+  assert.ok(failed);
+  assert.equal(Object.values(engine.toJSON().changeSets[0]!.record.items)[0]!.logIntents?.length, 1);
+  assert.doesNotMatch((await f.host.read(f.memory.paths().memory))!.body, /Two/u);
+  await engine.recover();
+  await f.journal.flush();
+  assert.equal((await f.host.read(f.memory.paths().log))!.body.match(/One/gu)?.length, 1);
+});

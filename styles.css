@@ -2841,10 +2841,16 @@ button.tangrow-tag-tree-label {
   font-weight: var(--font-semibold);
 }
 
-.tangrow-bot-view .tangrow-bot-memory-row {
+.tangrow-bot-view .tangrow-bot-memory-row,
+.tangrow-bot-view .tangrow-bot-memory-change {
   margin-block: 0;
   padding-block: 4px;
   border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.tangrow-bot-view .tangrow-bot-memory-change {
+  overflow-wrap: anywhere;
+  padding-block: 10px;
 }
 
 .tangrow-bot-view button.tangrow-bot-memory-text {

@@ -44,13 +44,21 @@ export class MemoryView {
     const { bot, t } = this;
     const memory = bot.memory;
     parent.addClass('tangrow-bot-memory');
-    if (day) note(parent, t('I recorded these myself. Please check them.'));
+    if (day) note(parent, day === previousDayKey(memory.today()) ? t('I recorded these yesterday. Please check them.')
+      : t('I recorded these on {date}. Please check them.', { date: day }));
     parent.createEl('h3', { text: title ?? t('Memory') });
     note(parent, day ? t('Edit and Delete change only that line in Bot memory.') : t('Choose an entry to edit it, delete it or check its source.'));
     try {
       const state = await memory.read();
+      if (day && (!state.history || !bot.grants?.log)) throw Error('Access changed');
       if (!memory.settings) this.action(parent, t('Review writing access'), this.consent);
-      if (state.size > 2000) this.limit(parent, state.size);
+      if (!day && state.size > 2000) this.limit(parent, state.size);
+      let history: HTMLElement | undefined;
+      const refresh = () => {
+        if (!history || !history.isConnected) return;
+        history.empty();
+        this.history(history, state);
+      };
       for (const heading of [state.names.rules, state.names.about, ...[...state.sections.keys()].filter(projectName)]) {
         const rows = state.rows(heading).filter(row => !day || attribution(row.raw)?.day === day);
         if (day && !rows.length) continue;
@@ -64,7 +72,11 @@ export class MemoryView {
           parent.createEl('h4', { text: heading === state.names.rules ? t('Your rules') : t('About you') });
           if (!rows.length) note(parent, t('No entries yet.'));
         }
-        for (const row of rows) this.entryRow(group, state, heading, row, !!day);
+        for (const row of rows) this.entryRow(group, state, heading, row, !!day, refresh);
+      }
+      if (!day && state.history) {
+        history = parent.createDiv();
+        this.history(history, state);
       }
       const links = parent.createDiv({ cls: 'tangrow-bot-actions' });
       if (day) {
@@ -77,13 +89,49 @@ export class MemoryView {
     } catch { this.error(parent); }
   }
 
-  private entryRow(parent: HTMLElement, state: State, heading: string, original: Row, review: boolean) {
+  private history(parent: HTMLElement, state: State) {
+    const { t, bot: { memory } } = this;
+    const items = memory.receipts.filter(({ record, undoable, retryable }) =>
+      (undoable || retryable) && record.changes[0]?.target === state.path);
+    if (!items.length) return;
+    const group = parent.createEl('details', { cls: 'tangrow-bot-memory-project tangrow-bot-memory-history' });
+    group.createEl('summary', { text: t('Memory changes · {count}', { count: items.length }) });
+    for (const { record, undoable, retryable } of items) {
+      const change = record.changes[0];
+      if (change?.kind !== 'update-bot-memory' || change.edit.type === 'log') continue;
+      const { edit } = change;
+      const box = group.createDiv({ cls: 'tangrow-bot-memory-change' });
+      const title = edit.type === 'rules' ? t('Your rules')
+        : edit.type === 'rename' ? t('Renamed project') : edit.heading;
+      const date = new Date(record.appliedAt).toLocaleDateString(this.host.language());
+      box.createEl('strong', { text: title + ' · ' + date });
+      if (edit.type === 'rename') note(box, edit.from + ' → ' + edit.to);
+      else if (edit.type === 'rules') for (const line of edit.lines) note(box, '+ ' + memoryText(line));
+      else {
+        if (edit.type === 'learn' && edit.merged) note(box, t('Merged entries'));
+        for (const row of edit.type === 'manual' ? [edit.row] : edit.rows) {
+          if (row.before) note(box, '− ' + memoryText(row.before));
+          if (row.after) note(box, '+ ' + memoryText(row.after));
+        }
+      }
+      const actions = box.createDiv({ cls: 'tangrow-bot-actions' });
+      const apply = async (undo: boolean) => {
+        if (!this.bot.grants?.memory || !await (undo ? memory.undo(record.id) : memory.retry(record.id))) throw Error();
+        if (box.isConnected) this.open();
+      };
+      if (undoable) this.action(actions, t('Undo'), () => apply(true));
+      if (retryable) this.action(actions, t('Retry failed changes'), () => apply(false));
+    }
+  }
+
+  private entryRow(parent: HTMLElement, state: State, heading: string, original: Row, review: boolean, refresh: () => void) {
     const { t, bot: { memory } } = this;
     const box = parent.createDiv({ cls: 'tangrow-bot-memory-row' });
     let row = original;
     let deleted: string | undefined;
     let expanded = review;
     const draw = (focus = true) => {
+      if (focus) refresh();
       box.empty();
       box.toggleClass('is-deleted', !!deleted);
       const info = heading === state.names.rules ? undefined : attribution(row.raw);
@@ -173,6 +221,7 @@ export class MemoryView {
       note(parent, t('Automatic writing is off. Your earlier access did not include it.'));
       this.action(parent, t('Review writing access'), this.consent);
     }
+    let activePreview: HTMLElement | undefined;
     for (const source of ['memory', 'log'] as const) {
       const card = parent.createDiv({ cls: 'tangrow-bot-card' });
       card.createEl('h4', { text: source === 'memory' ? t('Memory') : t('Daily logs') });
@@ -196,7 +245,11 @@ export class MemoryView {
       if (source === 'memory') this.action(actions, t('Open memory'), this.open);
       else this.action(actions, t('Open today’s log'), () => this.host.revealSource(memory.paths().log)).disabled = !memory.hasLog();
       const detail = card.createDiv();
-      this.action(actions, source === 'memory' ? t('Preview memory') : t('Preview log facts'), () => this.preview(detail, source));
+      this.action(actions, source === 'memory' ? t('Preview memory') : t('Preview log facts'), () => {
+        activePreview?.empty();
+        activePreview = detail;
+        return this.preview(detail.createDiv(), source);
+      });
     }
     this.status(parent.createDiv());
   }

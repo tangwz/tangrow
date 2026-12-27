@@ -144,8 +144,8 @@
   "Always allow changes read access for future questions, briefs and organizing. You can change it back.": "选「以后都可以读」会更改可读范围，以后提问、准备简报和整理笔记时也能读。可以改回去。",
   "Selected notes · {count}. Text goes to {name}.": "已选 {count} 篇。读到的正文会发给「{name}」。",
   "Main thread questions include approved memory and can search older log facts. Ordinary conversations skip both. With @ only the confirmed sources are sent.": "主线提问会带上已获准的记忆并可查找历次日志事实。普通会话默认不带这两类内容。用 @ 指定时只发送逐篇确认的来源。",
-  "Removing Bot clears its access and local conversation state for this vault. Notes, tasks, memory, logs, ordinary chats and organizing history stay. Undo any task changes you want to reverse before removing Bot.": "移除后会清除这个库在本设备上的 Bot 授权和会话状态。笔记、任务、记忆、日志、普通会话和整理记录都会保留。想撤销的任务改动，请先撤销再移除。",
-  "Undo task changes before switching back to an older 1.0.x release. It may discard the undo history.": "换回较早的 1.0.x 正式版可能会丢失撤销记录。想撤销的任务改动，请先撤销再切换。",
+  "Removing Bot clears its access and local conversation state for this vault. Notes, tasks, memory, logs, ordinary chats and organizing history stay. Undo any task and memory changes you want to reverse before removing Bot.": "移除后会清除这个库在本设备上的 Bot 授权和会话状态。笔记、任务、记忆、日志、普通会话和整理记录都会保留。想撤销的任务或记忆改动，请先撤销再移除。",
+  "Undo task and memory changes before switching back to an older 1.0.x release. It may discard the undo history.": "换回较早的 1.0.x 正式版可能会丢失撤销记录。想撤销的任务或记忆改动，请先撤销再切换。",
   "⏳ Plan…": "⏳ 改计划…",
   "📅 Due…": "📅 改截止…",
   "Move to Later…": "移到以后…",
@@ -268,7 +268,8 @@
   "Memory": "记忆",
   "Your rules · {rules}   I recorded · {count}": "你定的 {rules} 条，我记的 {count} 条",
   "Open memory": "打开记忆",
-  "I recorded these myself. Please check them.": "这些是我自己记的，你看看对不对。",
+  "I recorded these yesterday. Please check them.": "这些是我昨天自己记的，你看看对不对。",
+  "I recorded these on {date}. Please check them.": "这些是我在 {date} 自己记的，你看看对不对。",
   "Edit and Delete change only that line in Bot memory.": "「改」和「删掉」只动「Bot 记忆」里的那一行。",
   "Choose an entry to edit it, delete it or check its source.": "点一条可以改、删，或看它从哪来。",
   "Review writing access": "查看写入授权",
@@ -339,5 +340,10 @@
   "Bot automatically writes memory and daily logs. Review other changes first.": "Bot 会自动写记忆和每天的日志，其他改动请先过目。",
   "Bot automatically writes daily logs. Review other changes first.": "Bot 会自动写每天的日志，其他改动请先过目。",
   "Remove selected sources before adding a rule.": "请先移除指定来源，再添加到「你定的」。",
-  "Undo edit": "撤销编辑"
+  "Undo edit": "撤销编辑",
+  "Memory changes · {count}": "记忆改动 · {count} 项",
+  "Renamed project": "项目改名",
+  "Merged entries": "合并条目",
+  "Review or skip your suggestions in the main thread before preparing your first brief.": "先回主线校对或跳过建议，再准备第一份简报。",
+  "Review in main thread": "回主线校对"
 }

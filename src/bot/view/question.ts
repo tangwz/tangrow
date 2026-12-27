@@ -36,6 +36,8 @@ export class QuestionView {
   private preview?: HTMLElement;
   private disposed = false;
   private composition?: DraftComposition;
+  private calibrating = false;
+  private review?: { day: string; title: string };
   private cancelled?: DraftComposition;
   private revision = 0;
   private highlighted = 0;
@@ -80,6 +82,31 @@ export class QuestionView {
       }
       this.refresh();
     }).catch(() => { if (!this.disposed) this.error(); });
+  }
+
+  reviewMemory(day: string, title: string) {
+    this.review = { day, title };
+    if (this.thread) this.attachReview();
+  }
+
+  private attachReview() {
+    const review = this.review;
+    if (!review || !this.memory?.bot.grants?.memory || !this.memory.bot.grants.log) return;
+    const card = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
+    void this.memory.page(card, review.day, review.title).then(() => {
+      if (this.disposed || !card.isConnected || this.review !== review) return;
+      card.scrollIntoView({ block: 'start' });
+      card.focus({ preventScroll: true });
+    });
+  }
+
+  showCalibration() {
+    this.calibrating = true;
+    if (!this.thread) return;
+    this.calibrating = false;
+    const card = this.feed.querySelector<HTMLElement>('.tangrow-bot-memory');
+    card?.scrollIntoView({ block: 'start' });
+    card?.querySelector('textarea')?.focus({ preventScroll: true });
   }
 
   editTask(start: TaskStart) { this.cards?.begin(start); }
@@ -189,6 +216,8 @@ export class QuestionView {
     if (this.memory?.bot.memory.settings?.first && !this.thread.turns.length) this.feed.scrollTop = 0;
     else if (answerEnd === undefined) this.scroll();
     else this.feed.scrollTop = answerEnd;
+    if (this.calibrating) this.showCalibration();
+    if (this.review) this.attachReview();
   }
 
   private renderTurn(turn: Turn) {
@@ -382,6 +411,7 @@ export class QuestionView {
   private async submit() {
     if (this.q.busy === this.key) { this.q.stop(); return; }
     if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
+    this.review = undefined;
     const revision = this.revision;
     const draft = this.thread.draft;
     if (this.refreshBrief && /^\/(?:简报|brief)$/iu.test(draft.trim())) {

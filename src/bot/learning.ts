@@ -64,14 +64,21 @@ export class Learning {
 
   private async verified(path: string, heading: string, rows: { raw: string }[]) {
     const known = new Set<string>();
-    for (const receipt of this.memory.receipts) {
-      for (const change of receipt.record.changes) {
-        if (change.kind !== 'update-bot-memory' || change.target !== path || change.edit.type !== 'learn' || change.edit.heading !== heading) continue;
-        const item = receipt.record.items[change.id];
-        if (item?.status !== 'done' || item.undo === 'done') continue;
-        for (const row of change.edit.rows) if (row.after) known.add(row.after);
+    let previous: string | undefined = heading;
+    for (const { record } of this.memory.receipts) {
+      const change = record.changes[0];
+      if (change?.kind !== 'update-bot-memory' || change.target !== path) continue;
+      const item = record.items[change.id];
+      if (item?.status !== 'done' || item.undo) continue;
+      const { edit } = change;
+      if (edit.type === 'rename') {
+        if (edit.from === previous) { previous = undefined; break; }
+        if (edit.to === previous) previous = edit.from;
+      } else if (edit.type === 'learn' && edit.heading === previous) {
+        for (const row of edit.rows) if (row.after) known.add(row.after);
       }
     }
+    if (previous !== heading) return known;
     const days = new Map<string, string[]>();
     for (const { raw } of rows) {
       const info = attribution(raw);

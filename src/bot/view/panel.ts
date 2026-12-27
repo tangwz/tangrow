@@ -11,7 +11,7 @@ import { MemoryView } from './memory';
 import { briefSettings } from './preferences';
 import type { BriefItem } from '../brief';
 
-type Page = 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove' | 'brief' | 'start' | 'memory' | 'review';
+type Page = 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove' | 'brief' | 'start' | 'memory';
 
 export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStatusBar']) {
   let observer = observe(root);
@@ -42,7 +42,6 @@ export class BotPanel {
   private brief?: BriefPage;
   private preferences?: () => void;
   private readonly memory: MemoryView;
-  private previous?: { day: string; title: string };
   private unread?: HTMLElement;
   private conversation?: Conversation;
 
@@ -135,7 +134,6 @@ export class BotPanel {
   private back() {
     if (this.page === 'lookup') this.show('ordinary');
     else if (this.page === 'brief') this.show('results');
-    else if (this.page === 'review') this.show('brief');
     else if (this.page === 'remove') this.show('settings');
     else if (this.page === 'consent') this.show(this.bot.established ? 'settings' : 'preview');
     else this.show(this.bot.established ? 'main' : 'ordinary');
@@ -194,7 +192,7 @@ export class BotPanel {
 
   private header() {
     const bar = this.root.createDiv({ cls: 'tangrow-bot-header' });
-    const nested = ['preview', 'consent', 'settings', 'remove', 'brief', 'start', 'memory', 'review'].includes(this.page);
+    const nested = ['preview', 'consent', 'settings', 'remove', 'brief', 'start', 'memory'].includes(this.page);
     if (nested) this.icon(bar, 'chevron-left', this.t('Back'), () => this.back());
     else this.icon(bar, 'menu', this.t('Conversations'), () => {
       if (this.page !== 'ordinary') this.show('ordinary');
@@ -261,9 +259,12 @@ export class BotPanel {
     if (page === 'main' || page === 'results' || page === 'brief' || page === 'start') {
       this.brief = new BriefPage(page, this.bot, this.host, t, (next, item) => this.show(next, item), () => this.show('consent'), first,
         this.bot.memory?.available ? parent => this.memory.footer(parent, (day, title) => {
-          this.previous = { day, title };
-          this.show('review');
-        }) : undefined);
+          this.show('main');
+          this.question?.reviewMemory(day, title);
+        }) : undefined, () => {
+          this.show('main');
+          this.question?.showCalibration();
+        });
     }
     switch (page) {
       case 'ordinary':
@@ -276,7 +277,6 @@ export class BotPanel {
       case 'preview': this.preview(body); break;
       case 'consent': void this.authorize(body, revision); break;
       case 'memory': void this.memory.page(body); break;
-      case 'review': void this.memory.page(body, this.previous?.day, this.previous?.title); break;
       case 'settings':
         body.createEl('h3', { text: t('Bot settings') });
         this.connected = this.bot.authorized();
@@ -284,13 +284,13 @@ export class BotPanel {
         if (this.bot.memory?.available) this.memory.preferences(body);
         this.preferences = briefSettings(body, t, this.bot.briefs, () => this.show('consent'));
         button(body, t('Manage read access'), () => this.show('consent'));
-        note(body, t('Undo task changes before switching back to an older 1.0.x release. It may discard the undo history.'));
+        note(body, t('Undo task and memory changes before switching back to an older 1.0.x release. It may discard the undo history.'));
         button(body, t('Connection settings'), () => this.host.openSettings());
         button(body, t('Remove Bot'), () => this.show('remove')).addClass('is-danger');
         break;
       case 'remove': {
         body.createEl('h3', { text: t('Remove Bot?') });
-        note(body, t('Removing Bot clears its access and local conversation state for this vault. Notes, tasks, memory, logs, ordinary chats and organizing history stay. Undo any task changes you want to reverse before removing Bot.'));
+        note(body, t('Removing Bot clears its access and local conversation state for this vault. Notes, tasks, memory, logs, ordinary chats and organizing history stay. Undo any task and memory changes you want to reverse before removing Bot.'));
         const actions = body.createDiv({ cls: 'tangrow-bot-actions' });
         button(actions, t('Cancel'), () => this.show('settings'));
         button(actions, t('Remove Bot'), () => this.remove(), true);
@@ -301,7 +301,10 @@ export class BotPanel {
         this.connected = this.bot.authorized();
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, page === 'main' ? this.bot.tasks : undefined,
-          this.brief, page === 'main' ? () => { this.show('brief'); void this.bot.briefs.refresh(); } : undefined,
+          this.brief, page === 'main' ? () => {
+            this.show('brief');
+            if (!this.bot.memory?.settings?.first) void this.bot.briefs.refresh();
+          } : undefined,
           page === 'main' && this.bot.memory?.available ? this.memory : undefined);
         break;
       case 'assigned':
