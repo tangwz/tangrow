@@ -91,7 +91,7 @@ export class QuestionView {
       if (!host.composition || !(event as InputEvent).isComposing) this.edit();
     });
     this.input.addEventListener('keydown', e => this.keydown(e));
-    this.unsubscribe = q.subscribe(() => this.refresh());
+    this.unsubscribe = q.subscribe(() => this.refresh(), this.key);
     void q.load(this.key).then(thread => {
       if (this.disposed) return;
       this.thread = thread;

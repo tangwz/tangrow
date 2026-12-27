@@ -1307,3 +1307,33 @@ test('official deletion after an interrupted owner prepare suppresses recovery, 
   assert.equal((await rawRecords(device.db, 'chat')).size, 0);
   assert.equal((await rawRecords(device.db, 'bot')).has('retry/chat/' + id), false);
 });
+
+test('authorization loss during coordinated deletion restores the parent and retryable Bot lookup', async t => {
+  const run = withLookups();
+  let id = '';
+  await run(async (plugin, host) => {
+    const parent = await savedLookup(plugin, host, 'kept');
+    id = parent.id;
+    const q = plugin.bot.questions;
+    const forget = q.forget.bind(q);
+    const read = host.loadLocal;
+    const fault = t.mock.method(q, 'forget', async (key: string, coordinated: boolean) => {
+      assert.equal(coordinated, true);
+      const deleting = forget(key, coordinated);
+      host.loadLocal = () => { throw new Error('temporarily offline'); };
+      try { await deleting; }
+      finally { host.loadLocal = read; }
+    });
+    await assert.rejects(plugin.chatSessions.remove(parent), /could not be deleted/);
+    fault.mock.restore();
+    await checkLookup(plugin, id, 'kept');
+  });
+  await run(async plugin => {
+    await checkLookup(plugin, id, 'kept');
+    await plugin.chatSessions.remove(plugin.chatSessions.get(id)!);
+  });
+  await run(async plugin => {
+    await checkLookup(plugin, id);
+    assert.deepEqual(plugin.chatSessions.list(), []);
+  });
+});

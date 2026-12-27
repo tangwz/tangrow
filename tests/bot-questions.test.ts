@@ -546,3 +546,54 @@ test('log-only history never sends recorded memory or hidden sections, and stops
     if (scenario === 'allowed') assert.match(sent[2]!, /facts safe/);
   }
 });
+
+test('open lookup leaves stay bound after another leaf renews access and send only the new input', async () => {
+  const { bot, host, sent } = await setup();
+  const q = bot.questions;
+  const a = await mount(q, conversation([path], 'before'));
+  const b = await mount(q, conversation([path], 'before'));
+  a.view.destroy();
+  assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, log: false }));
+  b.input.value = 'after renewal';
+  b.input.dispatchEvent(new Event('input'));
+  await q.flush();
+  assert.equal(b.thread.draft, 'after renewal');
+  assert.equal(await q.load('chat/A'), b.thread);
+  assert.equal((await createBot(host)!.questions.load('chat/A')).draft, 'after renewal');
+  assert.deepEqual(sent, []);
+  const turn = await q.send(await q.prepare({ thread: 'chat/A', goal: b.thread.draft, selected: b.thread.selected }));
+  assert.equal(turn.question, 'after renewal');
+  assert.match(sent[0]!, /after renewal/);
+  b.view.destroy();
+});
+
+test('a mounted composer recovers an interrupted lookup on renewal and ignores its late response', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  const a = await mount(q, conversation([path], 'pending'));
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    started.resolve();
+    await finish.promise;
+    return { json: { action: 'finish', complete: true, blocks: [{ text: 'Late' }] }, usage: { input: 1, output: 1 } };
+  };
+  const pending = q.send(await q.prepare({ thread: 'chat/A', goal: 'pending', selected: [path] }));
+  await started.promise;
+  await q.flush();
+  assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, log: false }));
+  assert.equal(a.input.value, 'pending');
+  assert.equal(a.input.disabled, false);
+  a.input.value = 'replacement';
+  a.input.dispatchEvent(new Event('input'));
+  finish.resolve();
+  await pending;
+  await q.flush();
+  const saved = await createBot(host)!.questions.load('chat/A');
+  for (const thread of [a.thread, saved]) {
+    assert.equal(thread.draft, 'replacement');
+    assert.equal(thread.turns[0]?.outcome?.state, 'stopped');
+  }
+  a.view.destroy();
+});

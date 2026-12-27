@@ -33,7 +33,7 @@ function asksAboutHistory(goal: string) {
 export class Questions {
   private threads: Threads;
   private readonly cache = new SearchCache();
-  private readonly listeners = new Set<() => void>();
+  private readonly listeners = new Map<() => void, string>();
   private active?: { key: string; controller: AbortController };
   private prepared?: { plan: Plan; snapshot: string; authorization: Authorization; content: string[] };
 
@@ -107,11 +107,11 @@ export class Questions {
     if (path) this.changes.set(path, this.revision(path) + 1);
   }
   revision(path: string) { return this.changes.get(path) ?? 0; }
-  subscribe(fn: () => void) {
-    this.listeners.add(fn);
+  subscribe(fn: () => void, key: string) {
+    this.listeners.set(fn, key);
     return () => { this.listeners.delete(fn); };
   }
-  private notify() { for (const fn of this.listeners) fn(); }
+  private notify() { for (const fn of this.listeners.keys()) fn(); }
   stop() { this.active?.controller.abort(); }
   reset(scope: 'plan' | 'reload' | 'all' = 'plan') {
     this.prepared = undefined;
@@ -123,7 +123,10 @@ export class Questions {
     if (scope === 'all') {
       this.threads.close();
       this.threads = new Threads(this.host, this.persisted, () => this.notify());
-    } else this.threads.refresh();
+    } else {
+      this.threads.refresh(new Set(this.listeners.values()));
+      this.notify();
+    }
   }
 
   candidates(query: string) {

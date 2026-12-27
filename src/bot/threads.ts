@@ -88,6 +88,24 @@ function writeRetry(store: IDBObjectStore, key: string, thread?: Thread) {
   return at !== undefined;
 }
 
+function recoverInterrupted(thread: Thread) {
+  for (const turn of thread.turns) {
+    if (!turn.outcome) {
+      const last = turn.progress;
+      const history = turn.history ?? {
+        steps: last ? [last] : [],
+        read: last?.sent.filter(part => part.how !== 'title') ?? [],
+        listed: last?.sent.filter(part => part.how === 'title') ?? []
+      };
+      turn.outcome = { state: 'stopped', blocks: [], missing: '', ...history,
+        requests: last?.step ?? 0, usage: { input: 0, output: 0 }, dropped: 0 };
+      delete turn.history;
+      delete turn.progress;
+      restoreDraft(thread, turn);
+    }
+  }
+}
+
 export class Threads {
   private data = new Map<string, { thread: Thread; baseline?: string }>();
   private questions = new Map<string, string>();
@@ -216,21 +234,7 @@ export class Threads {
       const baseline = JSON.stringify(stored);
       const thread: Thread = stored || { draft: '', selected: [], turns: [] };
       thread.edited ??= !!thread.draft || thread.selected.length > 0;
-      for (const turn of thread.turns) {
-        if (!turn.outcome) {
-          const last = turn.progress;
-          const history = turn.history ?? {
-            steps: last ? [last] : [],
-            read: last?.sent.filter(part => part.how !== 'title') ?? [],
-            listed: last?.sent.filter(part => part.how === 'title') ?? []
-          };
-          turn.outcome = { state: 'stopped', blocks: [], missing: '', ...history,
-            requests: last?.step ?? 0, usage: { input: 0, output: 0 }, dropped: 0 };
-          delete turn.history;
-          delete turn.progress;
-          restoreDraft(thread, turn);
-        }
-      }
+      recoverInterrupted(thread);
       if (this.current() && this.loading.get(key) === read) {
         this.data.set(key, { thread, baseline });
       }
@@ -300,7 +304,9 @@ export class Threads {
     const key = 'chat/' + id;
     await this.loading.get(key);
     await this.flush();
-    if (!this.current()) return;
+    // A coordinated caller has already removed the parent. Reject a skipped
+    // delete so it can restore the parent before reporting the failure.
+    if (!this.current()) throw new AccessChanged();
     const thread = this.data.get(key);
     this.data.delete(key);
     try {
@@ -328,12 +334,21 @@ export class Threads {
     return this.current() && this.data.get(key)?.thread === thread;
   }
 
-  refresh() {
-    for (const key of this.data.keys()) {
-      if (!this.dirty.has(key)) this.data.delete(key);
+  refresh(mounted: ReadonlySet<string>) {
+    // Mounted composers hold the Thread itself. Keep their object and its
+    // baseline together, including a read still pending at authorization time.
+    for (const [key, { thread }] of this.data) {
+      if (!mounted.has(key) && !this.dirty.has(key)) { this.data.delete(key); continue; }
+      // Detach the cancelled request before restoring its draft. A late
+      // provider response must not mutate the mounted thread after renewal.
+      const last = thread.turns.at(-1);
+      if (last && !last.outcome) {
+        thread.turns[thread.turns.length - 1] = { ...last };
+        recoverInterrupted(thread);
+      }
     }
     this.questions = new Map();
-    this.loading.clear();
+    for (const key of this.loading.keys()) if (!mounted.has(key)) this.loading.delete(key);
   }
 
   close() { this.closed = true; }
