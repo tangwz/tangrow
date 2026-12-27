@@ -204,11 +204,12 @@ export class BotPanel {
   private tabs() {
     const nav = this.root.createEl('nav', { cls: 'tangrow-bot-tabs', attr: { 'aria-label': this.t('Bot') } });
     for (const [page, label, icon] of [
-      ['main', 'Chats', 'messages-square'], ['assigned', 'Assignments', 'list-checks'], ['results', 'Results', 'files']
+      ['main', 'Chats', 'messages-square'], ['assigned', 'Tasks', 'list-checks'], ['results', 'Results', 'files']
     ] as const) {
       const active = page === this.page || (page === 'results' && this.page === 'brief')
         || (page === 'main' && (this.page === 'ordinary' || this.page === 'lookup' || this.page === 'start'));
       const item = button(nav, '', () => this.show(page));
+      item.title = this.t(label);
       const symbol = item.createSpan({ attr: { 'aria-hidden': 'true' } });
       this.host.setIcon(symbol, icon);
       item.createSpan({ text: this.t(label) });
@@ -276,9 +277,9 @@ export class BotPanel {
           this.brief, page === 'main' ? () => { this.show('brief'); void this.bot.briefs.refresh(); } : undefined);
         break;
       case 'assigned':
-        body.createEl('h3', { text: t('Assignments') });
+        body.createEl('h3', { text: t('Tasks') });
         body.createEl('h4', { text: t('Waiting for my decision · {count}', { count: this.bot.waitingForDecision }) });
-        note(body, t('No assignments yet.'));
+        note(body, t('No tasks for Bot yet.'));
         break;
       case 'start':
       case 'brief':
