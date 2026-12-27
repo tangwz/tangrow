@@ -218,13 +218,18 @@ test('moving a missed brief to a future time after returning runs it once unless
     assert.equal(f.sent.length, sent ? 1 : 0);
     bot.briefs.update({ time: '10:00' });
     assert.equal(bot.briefs.settings?.skip, undefined);
+    const scheduler = bot.briefs['scheduler']!;
     f.clock.now = date(27, 10);
     f.wake(); f.wake();
-    await waitFor(() => bot.briefs.current);
+    await waitFor(() => scheduler['handled'] === f.host.today() && !scheduler['checking']);
+    assert.equal(bot.briefs.current?.day, '2026-12-27');
+    assert.deepEqual(f.sent.map(item => item.background), [true]);
     f.clock.now = date(28, 10);
     f.wake(); f.wake();
-    await waitFor(() => bot.briefs.current?.day === f.host.today());
+    await waitFor(() => scheduler['handled'] === f.host.today() && !scheduler['checking']);
+    assert.equal(bot.briefs.current?.day, '2026-12-28');
     assert.equal(f.sent.length, 2);
+    assert.deepEqual(f.sent.map(item => item.background), [true, true]);
     bot.stop();
   }
 });
@@ -924,6 +929,50 @@ for (const resume of ['load', 'flush']) {
     }
   });
 }
+
+test('a fresh edit after renewal can replace a deferred edit but not another writer’s record', async () => {
+  for (const action of ['selected', 'text', 'direct', 'competing']) {
+    const f = vaultFixture();
+    const bot = createBot(f.host)!;
+    const q = bot.questions;
+    const home = f.host.vaultId;
+    await q.load('main');
+    q.draft('main', 'Old pending text', [f.path]);
+    f.host.vaultId = () => 'second';
+    await q.flush();
+    await bot.review();
+    bot.cancel();
+    f.host.vaultId = home;
+    if (action === 'competing') {
+      const other = createBot(f.host)!;
+      await other.questions.load('main');
+      other.questions.draft('main', 'Other window', ['Other.md']);
+      await other.questions.flush();
+      other.stop();
+    }
+    const before = await localRecord(f.host, 'main');
+    assert.ok(await bot.confirm(await bot.review(), { ...grants, memory: true }, true));
+    if (action !== 'direct') await q.load('main');
+    await q.flush();
+    assert.deepEqual(await localRecord(f.host, 'main'), before);
+    assert.equal(q.failed, true);
+    const selected = action === 'text' ? undefined : ['Fresh.md'];
+    q.draft('main', 'Fresh text', selected);
+    await q.flush();
+    assert.equal(q.failed, action === 'competing');
+    const local = await q.load('main');
+    assert.equal(local.draft, 'Fresh text');
+    assert.deepEqual(local.selected, selected ?? []);
+    await q.flush();
+    const restarted = createBot(f.host)!;
+    const saved = await restarted.questions.load('main');
+    assert.equal(saved.draft, action === 'competing' ? 'Other window' : 'Fresh text');
+    assert.deepEqual(saved.selected, action === 'competing' ? ['Other.md'] : selected ?? []);
+    assert.deepEqual(saved.turns, []);
+    bot.stop();
+    restarted.stop();
+  }
+});
 
 test('a deferred edit can resume against its own last committed thread', async () => {
   const f = vaultFixture();

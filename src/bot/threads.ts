@@ -4,7 +4,7 @@ import type { DispatchHistory, LoopOutcome, StepRecord } from './loop';
 import type { Authorization } from './store';
 
 export type PersistedAccess = (expected?: Authorization) => Authorization | null | undefined;
-type PendingWrite = { access: Authorization; state: 'queued' | 'deferred' | 'conflict' };
+type PendingWrite = { access: Authorization; state: 'queued' | 'deferred' | 'expired' | 'conflict' };
 
 export interface Turn {
   question: string;
@@ -241,10 +241,10 @@ export class Threads {
     return read;
   }
 
-  save(key: string, needsRetry = false) {
+  save(key: string, needsRetry = false, renewed?: Authorization) {
     const pending = this.dirty.get(key);
-    if (pending?.state === 'conflict' || this.closed) return;
-    const access = pending?.access ?? this.access();
+    if (this.closed || pending?.state === 'conflict' || pending?.state === 'expired' && !renewed) return;
+    const access = renewed ?? pending?.access ?? this.access();
     if (!access) return;
     if (needsRetry) this.retrying.add(key);
     const ticket: PendingWrite = { access, state: 'queued' };
@@ -255,7 +255,7 @@ export class Threads {
       let written: string | undefined;
       const current = () => {
         const grant = this.access(access);
-        if (!grant) ticket.state = grant === undefined ? 'deferred' : 'conflict';
+        if (!grant) ticket.state = grant === undefined ? 'deferred' : 'expired';
         return !!grant;
       };
       try {
@@ -279,17 +279,20 @@ export class Threads {
         if (this.closed || this.dirty.get(key) !== ticket) return;
         if (ticket.state === 'queued') this.storageFailed = true;
       }
-      if ((this.failedFor(key) || pending?.state === 'deferred') && this.current()) this.changed?.();
+      if ((this.failedFor(key) || pending?.state === 'deferred' || renewed) && this.current()) this.changed?.();
     });
   }
 
   draft(key: string, text: string, selected?: string[]) {
     const thread = this.data.get(key)?.thread;
     if (!thread) return;
+    const pending = this.dirty.get(key);
+    const renewed = pending && pending.state !== 'conflict' && (pending.state === 'expired' || this.access(pending.access) === null)
+      ? this.access() ?? undefined : undefined;
     thread.edited = true;
     thread.draft = text;
-    if (selected) thread.selected = [...selected];
-    this.save(key);
+    if (selected || renewed) thread.selected = selected?.slice() ?? [];
+    this.save(key, false, renewed);
   }
 
   async forget(id: string) {
