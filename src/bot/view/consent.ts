@@ -1,11 +1,13 @@
 import { untested } from '../connections';
 import { distinctFolders, type Review } from '../setup';
 import type { Grants } from '../store';
+import type { Schedule } from '../scheduler';
 import { button, check, disclosure, note, type Action } from './controls';
 import type { Translate } from './labels';
 
 export function consent(parent: HTMLElement, t: Translate, review: Review, saved: Grants | null, actions: {
-  submit(grants: Grants): Promise<void>;
+  schedule?: Schedule;
+  submit(grants: Grants, enable: boolean): Promise<void>;
   cancel: Action;
   refresh: Action;
   settings: Action;
@@ -34,7 +36,8 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   const sources = parent.createDiv({ cls: 'tangrow-bot-card' });
   sources.createEl('h4', { text: t('Task lines and project names') });
   note(sources, t('These are separate from ordinary notes, even if you select no folders.'));
-  disclosure(sources, t('Task lines ({count})', { count: review.tasks.length }), review.tasks.map(item => item.raw), t('No matching tasks.'));
+  const indexed = review.tasks.filter(task => task.indexed);
+  disclosure(sources, t('Task lines ({count})', { count: indexed.length }), indexed.map(item => item.raw), t('No matching tasks.'));
   disclosure(sources, t('Active projects ({count})', { count: review.projects.length }), review.projects.map(p =>
     t('{name} · {count} open · {date}', { name: p.name, count: p.open, date: p.modified ?? t('No recent edits') })), t('No active projects.'));
   const previous = parent.createDiv({ cls: 'tangrow-bot-card' });
@@ -74,12 +77,28 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   }
   summarize();
   note(scope, t('Archived and excluded notes and notes that opt out of AI stay excluded.'));
-  note(parent, t('Only questions you send use the connection. Lookups are read-only. Bot can search allowed folders and the conversation’s project, send titles, text and task lines, and read approved memory and log facts. Task changes stay local and require your confirmation each time. No background work or automatic writes.'));
+  note(parent, t('Questions can search allowed folders and the conversation’s project, send titles, text and task lines, and read approved memory and log facts. Lookups are read-only. Task changes are local and require confirmation each time.'));
+  const briefs = parent.createDiv({ cls: 'tangrow-bot-card' });
+  briefs.createEl('h4', { text: t('Daily brief') });
+  let enable = !saved || !!actions.schedule;
+  if (saved && !enable) {
+    note(briefs, t('Your earlier permission only covered questions. Review the sources and opt in to use briefs.'));
+    check(briefs, t('Allow daily briefs and automatic preparation'), false, on => { enable = on; });
+  }
+  note(briefs, t('Even without folders, briefs can send the task lines and project details above. With access to Journal, they can also send yesterday’s three suggestions.'));
+  note(briefs, t('On desktop, Bot prepares a brief once a day at 08:30 by default. You can change the time or turn it off.'));
+  if (actions.schedule) {
+    const config = actions.schedule;
+    note(briefs, [t('Current schedule · {time}', { time: config.time }), !config.proactive && t('Paused'),
+      !config.daily && t('Only automatic briefs are off. Your time is saved.')].filter(Boolean).join(' · '));
+  }
+  note(briefs, t('Each brief uses up to one request on your connection. Automatic requests count toward the daily limit on this device in this vault (default 40).'));
+  note(briefs, t('Pause proactive help to stop new automatic requests. A request already sent cannot be recalled. Manual refresh still works.'));
   const buttons = parent.createDiv({ cls: 'tangrow-bot-actions' });
   button(buttons, t('Back'), actions.cancel);
   const confirm = button(buttons, saved ? t('Save access') : t('Agree and set up'), async () => {
     confirm.disabled = true;
-    try { await actions.submit({ ...choice, folders: [...choice.folders] }); }
+    try { await actions.submit({ ...choice, folders: [...choice.folders] }, enable); }
     finally { if (confirm.isConnected) changed(); }
   }, true);
   function changed() {

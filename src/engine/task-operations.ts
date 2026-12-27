@@ -128,6 +128,23 @@ export function taskOperations(options: Options) {
     today: () => dayKey(),
     laterTag: options.laterTag,
     target,
+    async planTargets(rows: Pick<TaskRequest, 'target' | 'line' | 'before'>[], day: string) {
+      const files = new Map<string, string | null>();
+      for (const { target: path, line } of rows) {
+        if (files.has(path) || !target(path, line)) continue;
+        const state = await host.readForWrite(path);
+        files.set(path, state.fromEditor ? null : state.content);
+      }
+      return rows.map(row => {
+        const body = files.get(row.target);
+        if (!body || !enabled()) return;
+        const before = body.split(/\r?\n/u)[row.line];
+        if (!before) return;
+        const current = { target: row.target, line: row.line, before };
+        const change = taskChange({ ...current, action: { kind: 'plan', date: day } }, 'preview');
+        if (change && host.taskAllowed?.(change, body, false)) return current;
+      });
+    },
     targets: () => enabled() ? options.tasks().flatMap(task => {
       if (task.done || task.labelPending) return [];
       return target(task.path, task.line) ?? [];

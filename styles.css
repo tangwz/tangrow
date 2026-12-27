@@ -2660,3 +2660,149 @@ button.tangrow-tag-tree-label {
 }
 .tangrow-bot-view .tangrow-bot-approval button.tangrow-bot-action { padding-inline: 4px; }
 .tangrow-bot-view .tangrow-bot-approval + .tangrow-bot-guarantee { width: fit-content; }
+
+.tangrow-sidebar .tangrow-today-header .tangrow-bot-today {
+  flex: 1 0 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  text-align: start;
+  border-radius: 12px;
+  padding: 8px 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.status-bar-item .tangrow-bot-indicator {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  background: transparent;
+  padding: 2px;
+  height: auto;
+  box-shadow: none;
+}
+.tangrow-bot-indicator.is-paused { opacity: .66; }
+.tangrow-bot-indicator.is-paused::after { content: "Ⅱ"; font-size: 11px; }
+.tangrow-bot-indicator svg { width: 16px; height: 16px; }
+.tangrow-bot-badge:not([hidden]) {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding-inline: 5px;
+  border-radius: 9px;
+  background: var(--text-normal);
+  color: var(--background-primary);
+}
+.tangrow-bot-view .is-primary .tangrow-bot-badge,
+.tangrow-bot-tabs button[aria-pressed="true"] .tangrow-bot-badge {
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+.tangrow-bot-brief { min-width: 0; overflow-wrap: anywhere; }
+.tangrow-bot-brief:empty, .tangrow-bot-preferences p:empty { display: none; }
+.tangrow-bot-brief > section { margin-block: 18px 12px; }
+.tangrow-bot-brief > section h4 { color: var(--text-muted); }
+.tangrow-bot-brief h3 { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.tangrow-bot-brief h3 > span { font-size: var(--font-ui-small); font-weight: var(--font-medium); }
+.tangrow-bot-view .tangrow-bot-brief .tangrow-bot-overdue { color: var(--text-error); }
+.tangrow-bot-brief-row { padding-block: 6px; border-top: 1px solid var(--background-modifier-border); }
+.tangrow-bot-brief-row .tangrow-bot-note { margin: 2px 0; }
+.tangrow-bot-view .tangrow-bot-brief-row button.tangrow-bot-action {
+  border: 0;
+  text-align: start;
+  justify-content: flex-start;
+  min-height: 28px;
+  background: transparent;
+  padding: 2px 0;
+  border-radius: 4px;
+  font-weight: var(--font-semibold);
+}
+.tangrow-bot-suggestion > :first-child,
+.tangrow-bot-view button.tangrow-bot-pin {
+  display: flex;
+  align-items: center;
+  text-align: start;
+  gap: 8px;
+}
+.tangrow-bot-view button.tangrow-bot-pin {
+  justify-content: flex-start;
+  width: 100%;
+  border-radius: 14px;
+  padding: 12px;
+  margin: 4px 0 16px;
+}
+.tangrow-bot-pin span:last-child > span { display: block; color: var(--text-muted); font-weight: normal; }
+.tangrow-bot-setting-row,
+.tangrow-bot-fold {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin: 8px 0 12px;
+}
+.tangrow-bot-fold { border-top: 1px solid var(--background-modifier-border); padding-top: 10px; }
+.tangrow-bot-setting-row :is(input, select) { max-width: 100%; min-width: 0; }
+.tangrow-bot-view .tangrow-bot-setting-row input:disabled,
+.tangrow-bot-preferences .tangrow-bot-check:has(input:disabled) { opacity: .6; }
+.tangrow-bot-preferences .tangrow-bot-check { font-weight: var(--font-semibold); }
+.tangrow-bot-view .tangrow-bot-brief code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tangrow-bot-brief .tangrow-bot-plan:focus { outline: none; }
+.tangrow-bot-brief .tangrow-bot-plan .tangrow-bot-plan { padding-inline: 6px; }
+@container (min-width: 235px) {
+  .tangrow-bot-suggestion .tangrow-bot-actions { flex-direction: row; }
+  .tangrow-bot-suggestion .tangrow-bot-actions .tangrow-bot-action { flex: 1; }
+}
+.tangrow-bot-status-menu {
+  position: fixed;
+  inset: auto 12px 36px auto;
+  max-width: calc(100vw - 24px);
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  color: var(--text-normal);
+}
+.tangrow-bot-status-menu button {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 32px;
+  white-space: normal;
+  text-align: start;
+  box-shadow: none;
+  background: transparent;
+}
+.tangrow-bot-status-menu button:hover,
+.tangrow-bot-status-menu button:focus-visible { background: var(--background-modifier-hover); }
+.tangrow-bot-view .tangrow-bot-preferences .tangrow-bot-check {
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+}
+.tangrow-bot-view .tangrow-bot-preferences input[role="switch"] {
+  position: relative;
+  appearance: none;
+  width: 34px;
+  height: 20px;
+  border: none;
+  border-radius: 12px;
+  background: var(--background-modifier-border-hover);
+  margin: 0;
+}
+.tangrow-bot-view .tangrow-bot-preferences input[role="switch"]:checked { background: var(--text-normal); }
+.tangrow-bot-view .tangrow-bot-preferences input[role="switch"]::after {
+  content: "";
+  display: block;
+  position: absolute;
+  inset: 3px auto auto 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--background-primary);
+  mask: none;
+}
+.tangrow-bot-view .tangrow-bot-preferences input[role="switch"]:checked::after { left: 17px; }
+.tangrow-bot-brief > code { margin-block: 10px 16px; }
+.tangrow-bot-brief > button + button { margin-inline-start: 6px; }

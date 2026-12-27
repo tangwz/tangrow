@@ -6,8 +6,11 @@ import { QuestionView, type Conversation } from './question';
 import { consent } from './consent';
 import { button, note, type Action } from './controls';
 import { translator } from './labels';
+import { BriefPage } from './brief';
+import { briefSettings } from './preferences';
+import type { BriefItem } from '../brief';
 
-type Page = 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove';
+type Page = 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove' | 'brief' | 'start';
 
 export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStatusBar']) {
   let observer = observe(root);
@@ -33,6 +36,9 @@ export class BotPanel {
   private mounted = false;
   private connected = false;
   private question?: QuestionView;
+  private brief?: BriefPage;
+  private preferences?: () => void;
+  private unread?: HTMLElement;
   private conversation?: Conversation;
 
   constructor(view: ItemView, private readonly host: ViewHost, private readonly bot: Bot,
@@ -68,7 +74,12 @@ export class BotPanel {
       } else if (this.page === 'ordinary') this.chat.refresh();
       else if ((this.page === 'main' || this.page === 'lookup' || this.page === 'settings') && this.connected !== this.bot.authorized()) this.show(this.page);
       else if (this.waiting && !this.bot.preview().loading) this.show(this.page);
-      else if (this.page === 'main') this.question?.refreshTasks();
+      else {
+        if (this.page === 'main') this.question?.refreshTasks();
+        this.brief?.refresh();
+        this.preferences?.();
+        this.badges();
+      }
     });
   }
 
@@ -85,6 +96,10 @@ export class BotPanel {
     this.root.empty();
     this.root.removeClass('tangrow-bot-view');
   }
+
+  openBrief() { if (this.bot.established) this.show('brief'); }
+  openDecisions() { if (this.bot.established) this.show('assigned'); }
+  openSettings() { if (this.bot.established) this.show('settings'); }
 
   editTask(start: TaskStart) {
     if (!this.bot.tasks) return;
@@ -106,6 +121,7 @@ export class BotPanel {
 
   private back() {
     if (this.page === 'lookup') this.show('ordinary');
+    else if (this.page === 'brief') this.show('results');
     else if (this.page === 'remove') this.show('settings');
     else if (this.page === 'consent') this.show(this.bot.established ? 'settings' : 'preview');
     else this.show(this.bot.established ? 'main' : 'ordinary');
@@ -161,7 +177,7 @@ export class BotPanel {
 
   private header() {
     const bar = this.root.createDiv({ cls: 'tangrow-bot-header' });
-    const nested = ['preview', 'consent', 'settings', 'remove'].includes(this.page);
+    const nested = ['preview', 'consent', 'settings', 'remove', 'brief', 'start'].includes(this.page);
     if (nested) this.icon(bar, 'chevron-left', this.t('Back'), () => this.back());
     else this.icon(bar, 'menu', this.t('Conversations'), () => {
       if (this.page !== 'ordinary') this.show('ordinary');
@@ -174,27 +190,41 @@ export class BotPanel {
     else this.icon(bar, 'settings', this.t('Connection settings'), () => this.host.openSettings());
   }
 
+  private badges() {
+    if (!this.unread) return;
+    const service = this.bot.briefs;
+    this.unread.hidden = !service.current || service.current.read || !service.items().length;
+    this.unread.textContent = this.unread.hidden ? '' : '1';
+  }
+
   private tabs() {
     const nav = this.root.createEl('nav', { cls: 'tangrow-bot-tabs', attr: { 'aria-label': this.t('Bot') } });
     for (const [page, label, icon] of [
       ['main', 'Chats', 'messages-square'], ['assigned', 'Assignments', 'list-checks'], ['results', 'Results', 'files']
     ] as const) {
-      const active = page === this.page || (page === 'main' && (this.page === 'ordinary' || this.page === 'lookup'));
+      const active = page === this.page || (page === 'results' && this.page === 'brief')
+        || (page === 'main' && (this.page === 'ordinary' || this.page === 'lookup' || this.page === 'start'));
       const item = button(nav, '', () => this.show(page));
       const symbol = item.createSpan({ attr: { 'aria-hidden': 'true' } });
       this.host.setIcon(symbol, icon);
       item.createSpan({ text: this.t(label) });
+      if (page === 'results') this.unread = item.createSpan({ cls: 'tangrow-bot-badge' });
+      if (page === 'assigned' && this.bot.waitingForDecision) item.createSpan({ cls: 'tangrow-bot-badge', text: String(this.bot.waitingForDecision) });
       item.setAttribute('aria-pressed', String(active));
     }
+    this.badges();
   }
 
-  private show(page: Page) {
+  private show(page: Page, first?: BriefItem) {
     if (!this.mounted) return;
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
     this.bot.cancel();
     if (this.page === 'ordinary') this.chat.destroy();
     this.question?.destroy();
     this.question = undefined;
+    this.brief = undefined;
+    this.preferences = undefined;
+    this.unread = undefined;
     this.page = page;
     this.waiting = false;
     const revision = ++this.revision;
@@ -202,6 +232,9 @@ export class BotPanel {
     this.header();
     const body = this.root.createDiv({ cls: 'tangrow-bot-body', attr: { tabindex: '-1' } });
     const t = this.t;
+    if (page === 'main' || page === 'results' || page === 'brief' || page === 'start') {
+      this.brief = new BriefPage(page, this.bot, this.host, t, (next, item) => this.show(next, item), () => this.show('consent'), first);
+    }
     switch (page) {
       case 'ordinary':
         if (!this.bot.established) {
@@ -216,6 +249,7 @@ export class BotPanel {
         body.createEl('h3', { text: t('Bot settings') });
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
+        this.preferences = briefSettings(body, t, this.bot.briefs, () => this.show('consent'));
         button(body, t('Manage read access'), () => this.show('consent'));
         note(body, t('Undo task changes before switching back to an older 1.0.x release. It may discard the undo history.'));
         button(body, t('Connection settings'), () => this.host.openSettings());
@@ -233,15 +267,21 @@ export class BotPanel {
       case 'main':
         this.connected = this.bot.authorized();
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
-          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, page === 'main' ? this.bot.tasks : undefined);
+          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, page === 'main' ? this.bot.tasks : undefined,
+          this.brief, page === 'main' ? () => { this.show('brief'); void this.bot.briefs.refresh(); } : undefined);
         break;
       case 'assigned':
+        body.createEl('h3', { text: t('Assignments') });
+        body.createEl('h4', { text: t('Waiting for my decision · {count}', { count: this.bot.waitingForDecision }) });
+        note(body, t('No assignments yet.'));
+        break;
+      case 'start':
+      case 'brief':
       case 'results':
-        body.createEl('h3', { text: page === 'assigned' ? t('Assignments') : t('Results') });
-        note(body, page === 'assigned' ? t('No assignments yet.') : t('No results yet.'));
+        this.brief?.attach(body);
         break;
     }
-    if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results'].includes(page)) this.tabs();
+    if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results', 'brief', 'start'].includes(page)) this.tabs();
     if (moveFocus) body.focus({ preventScroll: true });
   }
 
@@ -295,9 +335,10 @@ export class BotPanel {
         settings: () => this.host.openSettings(),
         cancel: () => this.back(),
         refresh: () => this.show('consent'),
-        submit: async choice => {
+        schedule: this.bot.briefs.settings,
+        submit: async (choice, enable) => {
           try {
-            const saved = await this.bot.confirm(review, choice);
+            const saved = await this.bot.confirm(review, choice, enable);
             if (revision !== this.revision) return;
             if (saved) this.show('main');
             else {

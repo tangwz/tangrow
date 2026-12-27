@@ -1,4 +1,5 @@
 import { TaskCards } from './task-cards';
+import type { BriefPage } from './brief';
 import type { TaskOperations, TaskStart, ViewHost } from '../host';
 import { renderSafeReply } from '../../ai-chat-view';
 import type { DraftComposition } from '../../draft-composition';
@@ -39,7 +40,8 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, tasks?: TaskOperations) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, tasks?: TaskOperations,
+    private brief?: BriefPage, private refreshBrief?: () => void) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -169,6 +171,7 @@ export class QuestionView {
     }
     if (this.q.failed) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     for (const turn of this.thread.turns) this.renderTurn(turn);
+    this.brief?.attach(this.feed);
     if (this.q.busy && !running) note(this.feed, t('Bot is answering in another conversation.'));
     if (!this.composition) this.input.value = this.thread.draft;
     this.input.disabled = running || !this.q.ready();
@@ -374,6 +377,11 @@ export class QuestionView {
     if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
     const revision = this.revision;
     const draft = this.thread.draft;
+    if (this.refreshBrief && /^\/(?:简报|brief)$/iu.test(draft.trim())) {
+      this.q.draft(this.key, '', this.thread.selected);
+      this.refreshBrief();
+      return;
+    }
     const selected = [...this.thread.selected];
     this.preview?.remove();
     this.waiting = true;

@@ -50,6 +50,7 @@ function controller(host: BotHost) {
 
   return {
     briefs,
+    get waitingForDecision() { return 0; },
     questions,
     get tasks() { return !stopped && !removal && saved?.questions ? host.tasks : undefined; },
     get established() { return saved !== null; },

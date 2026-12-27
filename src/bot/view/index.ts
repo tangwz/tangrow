@@ -5,6 +5,8 @@ import type { TaskStart, TaskTarget, ViewHost } from '../host';
 import { registerLabels, translator } from './labels';
 import { BotPanel } from './panel';
 import { singleTab } from './tab';
+import { summarize } from '../brief';
+import { statusBar } from './status';
 
 const TYPE = 'tangrow-bot';
 const ICON = 'tangrow-bot-sprout';
@@ -29,6 +31,11 @@ export function registerTab(host: ViewHost, bot: Bot) {
       this.panel.mount();
     }
     editTask(start: TaskStart) { this.panel?.editTask(start); }
+    show(page: 'brief' | 'settings' | 'assigned') {
+      if (page === 'brief') this.panel?.openBrief();
+      if (page === 'settings') this.panel?.openSettings();
+      if (page === 'assigned') this.panel?.openDecisions();
+    }
     ask(source: ChatSource) { this.panel?.ask(source); }
     async onClose() {
       this.panel?.destroy();
@@ -45,8 +52,22 @@ export function registerTab(host: ViewHost, bot: Bot) {
       if (!disposed && leaf.isDeferred) await leaf.loadIfDeferred();
     }
   });
+  const show = async (page: 'brief' | 'settings' | 'assigned') => {
+    if (disposed || !bot.established) return;
+    const leaf = await reveal();
+    if (!disposed && leaf.view instanceof BotView) leaf.view.show(page);
+  };
+  const status = statusBar(host, bot, ICON, t, show);
   return {
     icon: ICON,
+    refreshStatus: status.update,
+    get today() {
+      const items = bot.briefs.items();
+      if (!items.length) return;
+      const label = t('Today’s brief · {count} important', { count: summarize(items).important });
+      const count = bot.waitingForDecision;
+      return { label: count ? label + ' · ' + t('Waiting for my decision · {count}', { count }) : label, open: () => show('brief') };
+    },
     get label() { return t('Bot'); },
     get detail() { return t('Open alongside'); },
     get command() { return t('Open Bot'); },
@@ -71,6 +92,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
     },
     dispose() {
       disposed = true;
+      status.dispose();
     }
   };
 }

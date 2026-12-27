@@ -16,6 +16,7 @@ export interface TaskOperations {
   today(): string;
   laterTag(): string;
   target(path: string, line: number): TaskTarget | undefined;
+  planTargets?(rows: TaskTarget[], day: string): Promise<(TaskTarget | undefined)[]>;
   targets(): TaskTarget[];
   preview(request: TaskRequest): EditTaskChange | null;
   submit(requests: TaskRequest[]): Promise<Proposal>;
@@ -55,6 +56,7 @@ export interface BotIndex {
 }
 
 export interface ViewHost {
+  statusBar?(): HTMLElement;
   ItemView: typeof ItemView;
   composition?(input: HTMLTextAreaElement): DraftComposition;
   observeStatusBar(root: HTMLElement): ResizeObserver | undefined;

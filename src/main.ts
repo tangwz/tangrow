@@ -500,7 +500,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           quiet: () => !!this.focus?.endsAt || !!this.immersiveCapture || !!this.noteImmersion
             || Date.now() - this.lastEditorChange < EDITING_QUIET_MS
         },
-        changed: () => { if (this.alive) this.notify(); },
+        changed: () => {
+          if (!this.alive) return;
+          this.bot?.tab?.refreshStatus();
+          this.notify();
+        },
         journal: day => journalPath(this.settings, 'daily', day, (value, pattern) => dateTime(value).format(pattern)),
         counts: async allowed => {
           const index = this.knowledge.ready();
@@ -539,6 +543,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         },
         ui: {
           ItemView, setIcon, observeStatusBar,
+          statusBar: Platform.isDesktopApp && typeof this.addStatusBarItem === 'function' ? () => this.addStatusBarItem() : undefined,
           composition: tracksComposition() ? input => new DraftComposition(input) : undefined,
           registerIcon: (id, svg) => { addIcon(id, svg); this.register(() => removeIcon(id)); },
           registerView: (type, make) => this.registerView(type, make),
@@ -744,7 +749,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }, 1000));
     this.app.workspace.onLayoutReady(() => {
       if (!this.alive) return;
-      ownerBot: this.bot?.briefs.start();
+      ownerBot: {
+        this.bot?.tab?.refreshStatus();
+        this.bot?.briefs.start();
+      }
       // Interrupted change sets finish from their fixed content once the vault is indexed, whatever the access state.
       void this.recoverEngine();
       this.externalInboxReady = true;

@@ -37,6 +37,7 @@ export class Briefing {
   }
 
   get desktop() { return this.host.clock?.desktop === true; }
+  get skipping() { return this.settings?.skip === this.host.today(); }
   get status() { return this.state; }
   get current() {
     const result = this.result;
