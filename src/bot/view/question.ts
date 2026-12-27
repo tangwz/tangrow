@@ -406,7 +406,7 @@ export class QuestionView {
     finally { this.waiting = false; this.sync(); }
   }
 
-  private async run(plan: Plan, decision?: { folders: string[]; remember: boolean }) {
+  private async run(plan: Plan, decision?: { folders: string[]; remember: boolean; onlySpecial?: true }) {
     if (this.disposed || this.composition || this.q.busy) return;
     this.preview?.remove();
     this.preview = undefined;
@@ -447,6 +447,8 @@ export class QuestionView {
     const t = this.t;
     note(card, t('I can’t read ordinary notes yet. Choose folders to search.'));
     card.createEl('h4', { text: t('Where should I look?') });
+    if (plan.special) button(card, t('Use only allowed memory and logs'), () =>
+      this.run(plan, { folders: [], remember: false, onlySpecial: true }));
     const choices = card.createDiv({ cls: 'tangrow-bot-folders' });
     const inputs = new Map<string, HTMLInputElement>();
     let folders: string[] = [];

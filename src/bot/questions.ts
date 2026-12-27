@@ -21,9 +21,10 @@ export interface Plan extends Question {
   folders: ReturnType<typeof folderOptions>;
   connection: string;
   suspicious: string[];
+  special?: boolean;
 }
 
-interface Decision { folders: string[]; remember: boolean }
+interface Decision { folders: string[]; remember: boolean; onlySpecial?: true }
 
 export class Questions {
   private threads: Threads;
@@ -155,6 +156,7 @@ export class Questions {
     const anchor = project && accessibleProject(index, project.path)?.path || undefined;
     const kind = selected.length ? 'selected' : grants.folders.length || anchor ? 'direct' : 'folders';
     const plan: Plan = { thread: question.thread, goal: question.goal.trim(), anchor, selected, kind, connection: connection.label,
+      special: question.thread === 'main' && kind === 'folders' && (grants.memory || grants.log),
       folders: kind === 'folders' ? folderOptions(ordinaryNotes(index)) : [], suspicious: [] };
     const content = selected.length ? await this.selection(plan, grants) : [];
     plan.suspicious = selected.filter((path, i) => looksLikeInstructions(path + '\n' + content[i]));
@@ -193,18 +195,19 @@ export class Questions {
     if (this.active || !present() || !this.current(grants) || prepared.snapshot !== JSON.stringify(plan)) throw new AccessChanged();
     const turn: Turn = { question: plan.goal, at: Date.now(), selected: [...plan.selected], connection: plan.connection };
     if (plan.kind === 'folders') {
-      if (!decision?.folders.length) throw new AccessChanged();
+      if (!decision || (decision.onlySpecial ? !plan.special || decision.remember || decision.folders.length : !decision.folders.length)) throw new AccessChanged();
       const index = this.host.index();
       const choices = folderOptions(ordinaryNotes(index));
       if (!index.ready || JSON.stringify(choices) !== JSON.stringify(plan.folders)
         || decision.folders.some(folder => !choices.some(item => item.path === folder))) throw new AccessChanged();
-      turn.folders = distinctFolders(decision.folders);
+      if (!decision.onlySpecial) turn.folders = distinctFolders(decision.folders);
       if (decision.remember) {
         turn.change = crypto.randomUUID();
-        grants = this.update(connection, turn.folders, turn.change);
+        grants = this.update(connection, turn.folders!, turn.change);
       }
     } else if (decision) throw new AccessChanged();
     const scope = this.scope(plan, grants, turn.folders ?? grants.folders);
+    if (decision?.onlySpecial) scope.onlySpecial = true;
     const active = this.active = { key: plan.thread, controller: new AbortController() };
     const signal = active.controller.signal;
     thread.turns.push(turn);

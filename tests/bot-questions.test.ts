@@ -434,3 +434,28 @@ test('a failed explicit question saves the retry text and sources together', asy
   assert.deepEqual(thread.selected, [path]);
   assert.equal((await next.prepare({ ...prompt, selected: thread.selected })).kind, 'selected');
 });
+
+test('explicit memory and log choice works with zero folders and stays confined through tools and resends', async () => {
+  for (const [memory, log] of [[true, false], [false, true], [true, true]] as const) {
+    const { bot, sent } = await setup();
+    assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, memory, log }));
+    const q = bot.questions;
+    const choice = { folders: [], remember: false, onlySpecial: true as const };
+    for (let i = 0; i < 2; i++) {
+      const plan = await q.prepare(prompt);
+      assert.ok(plan.special);
+      assert.equal((await q.send(plan, choice)).outcome?.state, 'done');
+      assert.equal(sent.at(-2)!.includes('short'), memory);
+      assert.equal(sent.at(-1)!.includes('2026-12-12'), log);
+      assert.doesNotMatch(sent.join('\n'), /Projects|Atlas|Other|Work\//u);
+    }
+    assert.deepEqual(bot.grants?.folders, []);
+    const ordinary = await q.prepare({ ...prompt, thread: 'chat:A' });
+    assert.ok(!ordinary.special);
+    await assert.rejects(q.send(ordinary, choice));
+    const named = await q.prepare({ ...prompt, selected: [path] });
+    await q.send(named);
+    assert.doesNotMatch(sent.slice(4).join('\n'), /short|2026-12-12/u);
+    bot.stop();
+  }
+});

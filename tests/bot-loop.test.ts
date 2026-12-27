@@ -1419,3 +1419,43 @@ test('log details require both grants and an available memory, and an explicit c
   assert.match(f.sent.at(-1)!, /short answers/);
   assert.doesNotMatch(f.sent.at(-1)!, /lunch/);
 });
+
+test('only open visible project sections survive memory projection, tool reads, search and selected sources', async () => {
+  for (const state of ['closed', 'excluded', 'missing', 'open']) {
+    const f = fixture();
+    f.scope.memory = true;
+    const path = 'Projects/Nightjar.md';
+    f.files.set(path, 'Project page');
+    f.files.set(memory, f.files.get(memory) + '\n## Project · Nightjar\n- violet decision\n### Details\n- another violet');
+    const original = f.files.get(memory);
+    if (state !== 'missing') f.index.projects = [...f.index.projects, { ...f.index.projects[0]!,
+      name: 'Nightjar', notePath: path, path: 'Projects/Nightjar', status: state === 'closed' ? 'archived' : 'open' }];
+    if (state === 'excluded') Object.defineProperty(f.index, 'notes', { value: f.index.notes.map(n =>
+      n.path === path ? { ...n, fields: { tangrow_ai: false } } : n) });
+    const result = await f.run(look(read('N1')), look(search('violet')), finish());
+    assert.equal(result.state, 'done');
+    assert.match(f.sent[0]!, /Project · Atlas/u);
+    assert.match(f.sent[1]!, /private detail/u);
+    assert.equal(f.sent[0]!.includes('Nightjar'), state === 'open');
+    assert.equal(f.sent[1]!.includes('violet decision'), state === 'open');
+    assert.equal(f.sent[2]!.includes('Nothing found'), state !== 'open');
+    f.scope.selected = [memory];
+    await f.run(finish());
+    assert.equal(f.sent.at(-1)!.includes('violet decision'), state === 'open');
+    if (state !== 'open') assert.doesNotMatch(f.history.join('\n'), /Nightjar|violet decision|another violet/u);
+    assert.equal(f.files.get(memory), original);
+  }
+});
+
+test('archiving a project before the next dispatch stops history replay as well as subsequent tool calls', async () => {
+  const f = fixture();
+  f.scope.memory = true;
+  const result = await f.run(look(read('N1')), () => {
+    f.index.projects[0]!.status = 'closed';
+    return look(search('alpha'));
+  }, finish());
+  assert.equal(result.state, 'excluded');
+  assert.equal(f.history.length, 2);
+  await f.run(look(read('N1')), finish());
+  assert.doesNotMatch(f.history.slice(2).join('\n'), /private detail|Project · Atlas/u);
+});

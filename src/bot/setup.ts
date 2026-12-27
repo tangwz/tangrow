@@ -7,6 +7,7 @@ import type { BotHost, BotIndex } from './host';
 import { VaultLinks } from './links';
 import { markdownBlocks } from './markdown';
 import { validFolder, type Grants } from './store';
+import { localDateKey } from '../memory-format';
 
 const day = (date: Date | null) => date?.toISOString().slice(0, 10) ?? null;
 const taskKey = (task: { path: string; line: number }) => JSON.stringify([task.path, task.line]);
@@ -80,7 +81,7 @@ export function memoryPreview(body: string, relevant: Set<string>, projects?: Se
   let include = false;
   const lines: string[] = [];
   for (const text of body.split(/\r?\n/)) {
-    const heading = /^#+\s+(.+)$/.exec(text)?.[1]?.trim();
+    const heading = /^ {0,3}#{1,2}[ \t]+(.+)$/u.exec(text)?.[1]?.trim();
     if (heading) {
       const project = /^(?:项目|Project)\s*·\s*(.+)$/.exec(heading)?.[1];
       include = project ? relevant.has(project) : ['你定的', '关于你', 'Your rules', 'About you'].includes(heading);
@@ -105,7 +106,7 @@ export function logFactLines(body: string, includeMemory = false, parsed = markd
       continue;
     }
     if (!include || hidden) continue;
-    if (!includeMemory && /你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) continue;
+    if (!includeMemory && /你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|(?:Project|项目)\s*·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) continue;
     lines.push({ row, text });
   }
   return lines;
@@ -119,7 +120,7 @@ export function specialPaths(index: BotIndex, today: string) {
   const memory = candidates.find(note => ['Bot 记忆.md', 'Bot memory.md'].includes(note.path.slice(prefix.length)));
   const logs = candidates.flatMap(note => {
     const date = /^(?:Bot 日志|Bot log)\/(\d{4}-\d{2}-\d{2})\.md$/.exec(note.path.slice(prefix.length))?.[1];
-    return date && date < today ? [{ path: note.path, date }] : [];
+    return date && localDateKey(date) && date < today ? [{ path: note.path, date }] : [];
   }).sort((a, b) => b.date.localeCompare(a.date));
   return { rules, memoryPath: memory?.path, logPath: logs[0]?.path, logDate: logs[0]?.date };
 }
@@ -130,9 +131,13 @@ async function readAllowed(host: BotHost, rules: ContextExclusions, path?: strin
   return note && !exclusionReason(path, note.fields, rules) ? note.body : null;
 }
 
-export async function filterLog(links: VaultLinks, path: string, body: string, allowed: (target: string) => Promise<boolean>, includeMemory = false) {
+export async function filterLog(links: VaultLinks, path: string, body: string, allowed: (target: string) => Promise<boolean>, includeMemory = false,
+  project?: (name: string) => boolean) {
   const parsed = markdownBlocks(body, true);
-  const rows = logFactLines(body, includeMemory, parsed).map(line => line.row);
+  const rows = logFactLines(body, includeMemory, parsed).flatMap(({ text, row }) => {
+    const name = /(?:项目|Project)\s*·\s*([^：:]+)[：:]/u.exec(text)?.[1]?.trim();
+    return !name || project?.(name) ? [row] : [];
+  });
   return { ...await links.filter(path, body, allowed, rows, parsed), rows };
 }
 

@@ -2,6 +2,7 @@ import { VaultLinks } from './links';
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
 import type { BotHost, BotIndex } from './host';
 import { filterLog } from './setup';
+import { memoryFile } from '../memory-format';
 import { validFolder } from './store';
 
 export type LookupVault = Pick<BotHost, 'index' | 'note' | 'read'>;
@@ -9,6 +10,7 @@ export type LookupVault = Pick<BotHost, 'index' | 'note' | 'read'>;
 export interface LookupScope {
   folders: readonly string[];
   channel: 'main' | 'chat';
+  onlySpecial?: true;
   anchor?: string;
   selected?: readonly string[];
   memory: boolean;
@@ -21,12 +23,9 @@ type Project = BotIndex['projects'][number];
 export class AccessChanged extends Error {}
 
 export function specialSource(path: string, rules: ContextExclusions) {
-  const prefix = rules.supportFolder && rules.supportFolder + '/';
-  if (!prefix || !path.startsWith(prefix)) return null;
-  const name = path.slice(prefix.length);
-  if (/^Bot (?:memory|记忆)\.md$/u.test(name)) return { kind: 'memory' } as const;
-  const date = /^Bot (?:log|日志)\/(\d{4}-\d{2}-\d{2})\.md$/u.exec(name)?.[1];
-  return date ? { kind: 'log', date } as const : null;
+  const file = memoryFile(path);
+  if (!file || file.folder !== rules.supportFolder) return null;
+  return file.day ? { kind: 'log', date: file.day } as const : { kind: 'memory' } as const;
 }
 
 export function projectFiles(project: Project) {
@@ -53,7 +52,7 @@ export function allowedSource(path: string, fields: Fields, rules: ContextExclus
     if (scope.channel === 'chat' && !scope.selected) return false;
     return scope[special.kind] && !exclusionReason(path, fields, { ...rules, supportFolder: undefined });
   }
-  return !exclusionReason(path, fields, rules) && (!!scope.selected || project?.has(path)
+  return !scope.onlySpecial && !exclusionReason(path, fields, rules) && (!!scope.selected || project?.has(path)
     || scope.folders.some(folder => validFolder(folder) && path.startsWith(folder + '/')));
 }
 
@@ -78,11 +77,15 @@ export class LookupAccess {
   private readonly key: string;
   private readonly links: VaultLinks;
   private readonly projects = new Map<string, string>();
+  private readonly memoryProjects = new Map<string, string>();
   private readonly tracked = new Map<string, SourceText>();
 
   constructor(private vault: LookupVault, private current: () => LookupScope | null, private signal: AbortSignal) {
     const scope = current();
-    if (!scope || signal.aborted || (!scope.selected?.length && !scope.anchor && !scope.folders.some(validFolder))) throw new AccessChanged();
+    if (!scope || signal.aborted) throw new AccessChanged();
+    if (scope.onlySpecial) {
+      if (scope.channel !== 'main' || scope.anchor || scope.selected || scope.folders.length || !(scope.memory || scope.log)) throw new AccessChanged();
+    } else if (!scope.selected?.length && !scope.anchor && !scope.folders.some(validFolder)) throw new AccessChanged();
     this.scope = { ...scope, folders: [...scope.folders], selected: scope.selected?.slice() };
     this.key = JSON.stringify(scope);
     this.index = vault.index();
@@ -134,17 +137,52 @@ export class LookupAccess {
     return { text, now };
   }
 
+  private activeProject(name: string, index: BotIndex) {
+    const matches = index.projects.filter(p => p.name === name);
+    const project = index.ready && matches.length === 1 && accessibleProject(index, matches[0]!.path);
+    if (!project) return;
+    if (!project.notePath) return project.path;
+    const file = this.vault.note(project.notePath);
+    if (!file || exclusionReason(project.notePath, file.fields, file.exclusions)) return;
+    return JSON.stringify([project.path, project.notePath, file.revision]);
+  }
+
+  private includeProject(name: string) {
+    const key = this.activeProject(name, this.index);
+    if (!key) return false;
+    if (this.memoryProjects.has(name) && this.memoryProjects.get(name) !== key) throw new AccessChanged();
+    this.memoryProjects.set(name, key);
+    return true;
+  }
+
+  private async memoryRows(path: string, body: string, allowed: (path: string) => Promise<boolean>) {
+    let include = true;
+    const lines = body.split(/\r?\n/u);
+    const rows = lines.flatMap((text, i) => {
+      const heading = /^ {0,3}#{1,2}[ \t]+(.+?)\s*$/u.exec(text)?.[1];
+      if (heading) {
+        const name = /^(?:项目|Project)\s*·\s*(.*)$/u.exec(heading)?.[1];
+        include = name === undefined || this.includeProject(name);
+      }
+      return include ? [i] : [];
+    });
+    if (rows.length === lines.length) return this.links.filter(path, body, allowed);
+    return { ...await this.links.filter(path, body, allowed, rows), rows };
+  }
+
   async open(path: string): Promise<SourceText | null> {
     const source = await this.raw(path);
     if (!source) return null;
     const { text, now } = source;
-    const isLog = specialSource(path, now.exclusions)?.kind === 'log';
+    const kind = specialSource(path, now.exclusions)?.kind;
+    const isLog = kind === 'log';
     const memory = isLog && this.scope.memory && [...this.entries.keys()].find(p => specialSource(p, now.exclusions)?.kind === 'memory');
     const includeMemory = memory && await this.raw(memory);
-    const tags = isLog ? '' : String(text.fields?.tags ?? '');
+    const tags = kind ? '' : String(text.fields?.tags ?? '');
     const allowed = async (target: string) => target === path || !!await this.raw(target);
-    const visible = isLog ? await filterLog(this.links, path, text.body, allowed, !!includeMemory)
-      : await this.links.filter(path, text.body, allowed);
+    const visible = isLog ? await filterLog(this.links, path, text.body, allowed, !!includeMemory, name => this.includeProject(name))
+      : kind === 'memory' ? await this.memoryRows(path, text.body, allowed)
+        : await this.links.filter(path, text.body, allowed);
     this.check();
     const file = this.live(path);
     if (!file || file.revision !== now.revision) throw new AccessChanged();
@@ -173,8 +211,9 @@ export class LookupAccess {
 
   verifyNow() {
     this.check();
-    if (this.projects.size) {
+    if (this.projects.size || this.memoryProjects.size) {
       const index = this.vault.index();
+      for (const [name, key] of this.memoryProjects) if (this.activeProject(name, index) !== key) throw new AccessChanged();
       for (const [path, snapshot] of this.projects) {
         const project = index.ready && accessibleProject(index, path);
         if (!project || this.projectKey(project, index) !== snapshot) throw new AccessChanged();

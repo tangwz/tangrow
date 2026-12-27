@@ -1677,3 +1677,19 @@ test('a delayed release respects another window, persisted claims of unknown ori
     bot.stop();
   }
 });
+
+test('brief dispatch keeps the open project section but excludes archived and opted-out project memory', async () => {
+  const f = fixture();
+  const path = 'Support/Bot memory.md';
+  const original = f.files.get(path) + '\n## Project · Nightjar\n- violet decision\n## 项目 · 隐藏\n- 不得发送';
+  f.files.set(path, original);
+  f.projects.push({ ...f.projects[0]!, path: 'Nightjar', name: 'Nightjar', status: 'archived' },
+    { ...f.projects[0]!, path: 'Opt', name: '隐藏', notePath: 'No.md' });
+  save(f.host, f.route, { ...grants, memory: true, log: true }, undefined, schedule('explicit'));
+  const bot = f.start();
+  await waitFor(() => f.sent.length);
+  assert.match(f.sent[0]!.data, /Project · Atlas.*- today/u);
+  assert.doesNotMatch(f.sent[0]!.data, /Nightjar|violet|隐藏|不得发送/u);
+  assert.equal(f.files.get(path), original);
+  bot.stop();
+});

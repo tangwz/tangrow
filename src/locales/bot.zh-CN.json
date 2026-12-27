@@ -135,6 +135,7 @@
   "Send only these sources to {name}?": "只把以下来源发给「{name}」？",
   "No other notes, memory, logs or earlier replies will be added.": "不会附加其他笔记、记忆、日志或历史回答。",
   "Confirm and send": "确认发送",
+  "Use only allowed memory and logs": "仅用已允许的记忆和日志",
   "I can’t read ordinary notes yet. Choose folders to search.": "我现在读不了普通笔记正文，你还没选目录。选好我就去找。",
   "Where should I look?": "在哪些目录里找？",
   "No available folders. Use @ to choose an allowed note.": "没有可选目录，可以用 @ 指定获准的笔记。",
