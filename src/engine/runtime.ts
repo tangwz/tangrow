@@ -646,7 +646,11 @@ export class EngineRuntime {
       if (!canUndo(entry.record, this.deps.now())) throw new Error('These changes can no longer be undone.');
       // An apply that reached the vault before its result save failed still needs its decision recorded.
       if (this.runs.external?.submissions.some(({ proposalId }) => proposalId === entry.proposalId)) await this.settle(entry.proposalId, entry.record);
-      return undoChangeSet(clone(entry.record), this.deps.host, this.deps.now());
+      const record = clone(entry.record);
+      const result = await undoChangeSet(record, this.deps.host, this.deps.now());
+      if (record.taskId === TASK_EDIT_ID && record.state === 'undoing') this.deferredTasks.add(record.id);
+      else this.deferredTasks.delete(record.id);
+      return result;
     });
   }
 
@@ -706,7 +710,7 @@ export class EngineRuntime {
           }
           if (record.state === 'applied') await this.settle(entry.proposalId, record);
           else if (record.state === 'undoing') {
-            const result = await undoChangeSet(record, this.deps.host, this.deps.now(), true);
+            const result = await undoChangeSet(record, this.deps.host, this.deps.now());
             if (result.pending?.length) continue;
             resumed.push(record.id);
           }

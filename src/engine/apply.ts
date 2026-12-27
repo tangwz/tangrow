@@ -435,9 +435,10 @@ export function canUndo(record: ChangeSetRecord, now: number): boolean {
 export interface UndoSummary { undone: string[]; skipped: string[]; pending?: string[] }
 
 /** Reverts what this change set wrote, newest first, only where nothing changed since (step 5). */
-export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number, recovering = false): Promise<UndoSummary> {
+export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number): Promise<UndoSummary> {
   if (!canUndo(record, now)) throw new Error('This change set can no longer be undone.');
-  if (record.state !== 'undoing') {
+  const continuing = record.state === 'undoing';
+  if (!continuing) {
     record.state = 'undoing';
     await host.saveRecord(record);
   }
@@ -648,7 +649,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     item.undo = 'done';
     await save();
   }
-  const state = pending.length ? recovering ? 'undoing' : 'applied' : 'undone';
+  const state = pending.length ? continuing ? 'undoing' : 'applied' : 'undone';
   if (state !== record.state || pendingChanged || record.undoLinks) {
     record.state = state;
     delete record.undoLinks;
