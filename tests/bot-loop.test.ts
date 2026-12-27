@@ -1389,3 +1389,18 @@ test('instruction guard: the initial task is checked before the first background
   f.input.taskData = '- [ ] Summarize the weekly outline #bot';
   assert.equal((await f.run(finish())).requests, 1);
 });
+
+test('concept comparisons ask for primary definitions only during ordinary scoped lookup', async () => {
+  for (const mode of ['ordinary', 'background', 'selected', 'assignment', 'preparation']) {
+    const f = fixture();
+    if (mode === 'selected') f.scope.selected = [agenda];
+    if (mode === 'background') f.input.background = true;
+    if (mode === 'assignment') f.input.taskData = 'Explain the difference';
+    if (mode === 'preparation') f.input.preparation = true;
+    let prompt = '';
+    await f.run((req: GenerateRequest) => { prompt = req.system; return finish(); });
+    assert.match(prompt, /only in the notes the user allowed/);
+    assert.equal(prompt.includes('defining each concept'), mode === 'ordinary', mode);
+    assert.doesNotMatch(prompt, /重试预算|打散时间/);
+  }
+});
