@@ -47,6 +47,7 @@ export class Briefs extends EventTarget {
   get settings() { return schedule(this.host); }
   get active() { return this.settings.active; }
   get started() { return this.ready && !this.stopped; }
+  get unreadItem(): object | undefined { return this.current; }
   get unread() { return !!this.current?.unread && !!this.page(false); }
 
   private local() {
@@ -140,10 +141,10 @@ export class Briefs extends EventTarget {
       const log = this.capture?.();
       const result = await driver.tick('brief', permit => prepareBrief(this.host, {
         ...permit,
-        dispatch: async () => {
+        dispatch: async check => {
           if (!valid()) throw new Error('Brief superseded');
           this.autoDispatched = true;
-          await permit.dispatch();
+          await permit.dispatch(check);
         },
         beforeDelivery: async verify => {
           verifyDelivery = async () => {
@@ -181,7 +182,7 @@ export class Briefs extends EventTarget {
       this.current = result;
       this.loaded = day;
       if (result) await log?.flush().catch(() => {});
-      if (result?.factBatch && valid()) await this.settle?.(result).catch(() => {});
+      if (this.active && result?.factBatch && valid()) await this.settle?.(result).catch(() => {});
     } finally {
       this.polling = false;
       if (this.autoDispatched && driver === this.driver) {
@@ -200,9 +201,13 @@ export class Briefs extends EventTarget {
       const read = store.get(key);
       read.onsuccess = () => {
         if (this.current === current && this.approved && read.result?.consent === current.consent
-          && read.result.preparedAt === current.preparedAt) store.put(current, key);
+          && read.result.preparedAt === current.preparedAt) store.put({ ...read.result, unread: false }, key);
       };
-    }).catch(() => { /* An unavailable store can leave the badge unread after restart. */ });
+    }, 'strict', () => this.approved).catch(() => {
+      if (this.current !== current || !this.approved) return;
+      current.unread = true;
+      this.changed();
+    });
     this.changed();
   }
 
@@ -236,6 +241,15 @@ export class Briefs extends EventTarget {
     if (this.current?.factBatch && this.active) await this.settle?.(this.current).catch(() => {});
   }
 
+  async openOriginal(key: string, raw: string) {
+    const task = this.page(true)?.visible.find(item => item.key === key && item.raw === raw);
+    const index = this.host.index();
+    const row = index.tasks.find(item => taskKey(item) === key);
+    if (!task || !row || !index.ready || index.original(row) !== raw || !this.host.ui) throw new Error('Task changed');
+    // Only the quote viewer uses one-based lines. Edits retain the index coordinate.
+    await this.host.ui.revealSource(row.path, raw, row.line + 1);
+  }
+
   async answerCompletion(keyOfTask: string, raw: string, source: NonNullable<Brief['tasks'][number]['completed']>, done: boolean) {
     const current = this.current;
     const task = this.page(true)?.visible.find(t => t.key === keyOfTask);
@@ -267,18 +281,18 @@ export class Briefs extends EventTarget {
     return this.current && this.approved ? briefPage(this.current, this.host, expanded) : undefined;
   }
 
-  async refresh() {
-    if (!this.approved || !this.active || this.busy || !this.host.index().ready) return;
+  async refresh(explicit = false) {
+    if (!this.approved || (!explicit && !this.active) || this.busy || !this.host.index().ready) return;
     const revision = ++this.revision;
     const controller = this.request = new AbortController();
     const day = this.host.today();
-    const epoch = this.settings.epoch;
+    const { epoch, active } = this.settings;
     const valid = () => revision === this.revision && !controller.signal.aborted && this.approved
-      && day === this.host.today() && this.active && this.settings.epoch === epoch;
+      && day === this.host.today() && this.active === active && this.settings.epoch === epoch;
     try {
       this.changed();
       const log = this.capture?.();
-      const result = await prepareBrief(this.host, { day, signal: controller.signal });
+      const result = await prepareBrief(this.host, { day, signal: controller.signal, explicit });
       if (!valid() || !this.host.index().ready) return;
       if (result) result.preparedAt = this.host.automatic?.now().getTime() ?? Date.now();
       await withStore(this.host, 'readwrite', store => {

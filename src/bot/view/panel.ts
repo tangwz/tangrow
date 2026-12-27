@@ -239,7 +239,7 @@ export class BotPanel {
   private tabs() {
     const nav = this.root.createEl('nav', { cls: 'tangrow-bot-tabs', attr: { 'aria-label': this.t('Bot') } });
     for (const [page, label, icon] of [
-      ['main', 'Chats', 'messages-square'], ['assigned', 'Assignments', 'list-checks'], ['results', 'Results', 'files']
+      ['main', 'Chats', 'messages-square'], ['assigned', 'Tasks', 'list-checks'], ['results', 'Results', 'files']
     ] as const) {
       const active = page === this.page || (page === 'main' && (this.page === 'ordinary' || this.page === 'lookup'));
       const item = button(nav, '', () => this.show(page));

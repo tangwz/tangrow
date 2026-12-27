@@ -40,7 +40,7 @@ export function validFolder(path: unknown): path is string {
   return typeof path === 'string' && path.split('/').every(part => part && part !== '.' && part !== '..' && !part.includes('\\'));
 }
 
-export function load(host: BotHost): Authorization | 'removing' | null {
+export function load(host: BotHost, strict = false): Authorization | 'removing' | null {
   try {
     const value = host.loadLocal(KEY) as (Partial<Authorization> & { removing?: boolean }) | null;
     if (value?.version === 1 && value.removing === true) return 'removing';
@@ -73,11 +73,11 @@ export function load(host: BotHost): Authorization | 'removing' | null {
       return manual as Authorization;
     }
     return value as Authorization;
-  } catch { return null; }
+  } catch (error) { if (strict) throw error; return null; }
 }
 
 export function save(host: BotHost, connection: Connection, choice: Grants, reviewed: boolean, scopeChange?: string, automatic = false, followUps = false, pile = false, work: { proactive?: boolean; autoTag?: boolean } = {}): Authorization {
-  const previous = load(host);
+  const previous = load(host, true);
   const briefConsent = !reviewed && (!previous || previous === 'removing' || !previous.briefConsent)
     ? undefined : crypto.randomUUID();
   const prior = previous && previous !== 'removing' && previous.connection === connection.id
@@ -115,9 +115,11 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
 }
 
 export async function clear(host: BotHost, blocked: () => void): Promise<void> {
+  const vault = host.vaultId();
   host.saveLocal(KEY, { version: 1, removing: true });
   // Leave the removal marker durable until both stores have been cleared.
   await host.ui?.tasks?.discardPending();
+  if (vault !== host.vaultId()) throw new Error('Vault changed');
   const factory = host.databases();
   if (!factory) throw new Error('IndexedDB unavailable');
   await new Promise<void>((resolve, reject) => {
@@ -126,6 +128,7 @@ export async function clear(host: BotHost, blocked: () => void): Promise<void> {
     request.onerror = () => reject(request.error);
     request.onblocked = blocked;
   });
+  if (vault !== host.vaultId()) throw new Error('Vault changed');
   host.saveLocal('tangrow-pause-override', null);
   host.saveLocal(SCHEDULE_KEY, null);
   host.saveLocal(KEY, null);

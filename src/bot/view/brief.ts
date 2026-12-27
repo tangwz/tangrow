@@ -11,7 +11,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   let failed = false;
   async function refresh() {
     failed = false;
-    try { await briefs.refresh(); }
+    try { await briefs.refresh(true); }
     catch { failed = true; }
     render();
   }
@@ -22,9 +22,13 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     visible = !!entries.at(-1)?.isIntersecting;
     seen();
   });
+  let attempted: object | undefined;
   function seen() {
     if (!disposed && visible && !parent.ownerDocument.hidden && parent.getClientRects().length
-      && parent.querySelector('h4') && briefs.unread) briefs.markRead();
+      && parent.querySelector('h4') && briefs.unread && attempted !== briefs.unreadItem) {
+      attempted = briefs.unreadItem;
+      briefs.markRead();
+    }
   }
   visibility.observe(parent);
   const doc = parent.ownerDocument;
@@ -77,7 +81,13 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         const card = parent.createDiv({ cls: 'tangrow-bot-card' });
         card.createEl('strong', { text: t(label) });
         for (const task of rows) {
-          card.createEl('p', { text: task.raw });
+          const label = task.duplicate ? t('Line {line} · {title}', { line: task.line + 1, title: task.title }) : task.raw;
+          const link = button(card.createDiv(), label, async () => {
+            try { await briefs.openOriginal(task.key, task.raw); }
+            catch { render(); if (!disposed) note(parent, t('Could not open this task. Refresh the brief.')); }
+          });
+          link.title = t('Open original task');
+          link.addClass('tangrow-brief-original');
           evidence(card, briefs, task, t);
           if (task.overdue) note(card, t('Overdue'));
           const match = activeKeys.get(task.key);
@@ -90,6 +100,9 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
           }
           if (task.planToday) note(card, t('Suggested for today'));
         }
+      }
+      if (page.visible.some(task => task.duplicate)) {
+        note(parent, t('Identical tasks in this note. Make the lines distinct before scheduling them.'));
       }
       if (page.planToday.length && !busy) {
         const review = button(parent, t('Review plans for today · {count}', { count: page.planToday.length }), async () => {
@@ -137,8 +150,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     }
     if (failed) note(parent, t('Could not prepare the brief. Check access and local storage.')).setAttribute('role', 'alert');
     if (!active) {
-      note(parent, t('Briefs are paused. Resume in Bot settings.'));
-      return;
+      note(parent, t('Automatic briefs are paused. You can still prepare one manually.'));
     }
     if (busy) note(parent, t('Preparing today’s brief…')).setAttribute('role', 'status');
     else {
@@ -157,7 +169,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   briefs.addEventListener('change', render);
   bot.piles?.addEventListener('change', render);
   render();
-  const requested = prepare && bot.authorized() && briefs.approved && briefs.active && !bot.preview().loading;
+  const requested = prepare && bot.authorized() && briefs.approved && !bot.preview().loading;
   void briefs.restore().catch(() => { failed = true; }).finally(() => {
     loading = false;
     if (requested && !disposed && !failed) void refresh();

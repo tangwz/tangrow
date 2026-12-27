@@ -5,7 +5,7 @@ import type { BotHost, Connection } from './host';
 import { runLoop } from './loop';
 import { connections, distinctFolders, folderOptions, ordinaryNotes } from './setup';
 import { load, type Authorization } from './store';
-import { restoreDraft, Threads, type Turn } from './threads';
+import { restoreDraft, Threads, type PersistedAccess, type Turn } from './threads';
 import { SearchCache } from './tools';
 
 export interface Question {
@@ -31,15 +31,16 @@ function asksAboutHistory(goal: string) {
 }
 
 export class Questions {
-  private readonly threads: Threads;
+  private threads: Threads;
   private readonly cache = new SearchCache();
   private readonly listeners = new Set<() => void>();
   private active?: { key: string; controller: AbortController };
   private prepared?: { plan: Plan; snapshot: string; authorization: Authorization; content: string[] };
 
   constructor(private host: BotHost, private grants: () => Authorization | null,
-    private update: (connection: Connection, folders: string[], change?: string) => Authorization) {
-    this.threads = new Threads(host);
+    private update: (connection: Connection, folders: string[], change?: string) => Authorization,
+    private persisted: PersistedAccess) {
+    this.threads = new Threads(host, persisted, () => this.notify());
   }
 
   private connection(access = this.grants()) {
@@ -55,11 +56,16 @@ export class Questions {
   label() { return this.connection()?.label; }
   get busy() { return this.active?.key; }
   get failed() { return this.threads.failed; }
-  load(key: string) {
+  failedFor(key: string) { return this.threads.failedFor(key); }
+  async load(key: string) {
     if (!this.grants()) throw new AccessChanged();
-    return this.threads.load(key);
+    const thread = await this.threads.load(key);
+    if (!this.grants() || !this.threads.owns(key, thread)) throw new AccessChanged();
+    return thread;
   }
-  draft(key: string, text: string, selected?: string[]) { this.threads.draft(key, text, selected); }
+  draft(key: string, text: string, selected?: string[]) {
+    if (this.grants()) this.threads.draft(key, text, selected);
+  }
   searchQuestions(ids: string[]) { return this.grants() ? this.threads.searchQuestions(ids) : undefined; }
   prepareDelete(id: string, protect: () => Promise<void>) {
     if (!this.grants()) return;
@@ -107,15 +113,17 @@ export class Questions {
   }
   private notify() { for (const fn of this.listeners) fn(); }
   stop() { this.active?.controller.abort(); }
-  reset(clear = false) {
+  reset(scope: 'plan' | 'reload' | 'all' = 'plan') {
     this.prepared = undefined;
     this.stop();
     this.cache.invalidate();
-    if (clear) {
-      this.changes.clear();
-      this.active = undefined;
-      this.threads.clear();
-    }
+    if (scope === 'plan') return;
+    if (scope === 'all') this.changes.clear();
+    this.active = undefined;
+    if (scope === 'all') {
+      this.threads.close();
+      this.threads = new Threads(this.host, this.persisted, () => this.notify());
+    } else this.threads.refresh();
   }
 
   candidates(query: string) {

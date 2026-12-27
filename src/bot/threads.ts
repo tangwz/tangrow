@@ -1,5 +1,10 @@
 import type { BotHost } from './host';
+import { AccessChanged } from './access';
 import type { DispatchHistory, LoopOutcome, StepRecord } from './loop';
+import type { Authorization } from './store';
+
+export type PersistedAccess = (expected?: Authorization) => Authorization | null | undefined;
+type PendingWrite = { access: Authorization; state: 'queued' | 'deferred' | 'expired' | 'conflict' };
 
 export interface Turn {
   question: string;
@@ -27,20 +32,29 @@ export function restoreDraft(thread: Thread, turn: Turn) {
   thread.edited = true;
 }
 
-export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void, durability: IDBTransactionDurability = 'default') {
+export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void,
+  durability: IDBTransactionDurability = 'default', current?: () => boolean) {
   return new Promise<void>((resolve, reject) => {
+    const vault = host.vaultId();
     const factory = host.databases();
+    if (current && !current()) throw new AccessChanged();
     if (!factory) { reject(); return; }
-    const request = factory.open('tangrow:bot:v1:' + host.vaultId(), 1);
+    const request = factory.open('tangrow:bot:v1:' + vault, 1);
     request.onerror = () => reject(request.error);
-    request.onupgradeneeded = () => request.result.createObjectStore('threads');
+    request.onupgradeneeded = () => {
+      if (current && !current()) request.transaction?.abort();
+      else request.result.createObjectStore('threads');
+    };
     request.onsuccess = () => {
       const db = request.result;
       try {
         const tx = db.transaction('threads', mode, { durability });
         tx.onabort = () => reject(tx.error);
         tx.oncomplete = () => resolve();
-        try { run(tx.objectStore('threads')); }
+        try {
+          if (current && !current()) throw new AccessChanged();
+          run(tx.objectStore('threads'));
+        }
         catch (error) { tx.abort(); throw error; }
       } catch (error) { reject(error); }
       finally { db.close(); }
@@ -50,17 +64,6 @@ export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: 
 
 const retryPrefix = 'retry/';
 const chatRetryPrefix = retryPrefix + 'chat/';
-
-async function transaction(host: BotHost, key: string, value?: Thread, needsRetry = false) {
-  let read: IDBRequest<Thread | undefined> | undefined;
-  await withStore(host, value === undefined ? 'readonly' : 'readwrite', store => {
-    if (value) {
-      store.put(value, key);
-      if (needsRetry) writeRetry(store, key, value);
-    } else read = store.get(key);
-  });
-  return read?.result;
-}
 
 function dispatched(turn: Turn) {
   const count = turn?.progress?.step ?? turn?.outcome?.requests ?? 0;
@@ -86,29 +89,49 @@ function writeRetry(store: IDBObjectStore, key: string, thread?: Thread) {
 }
 
 export class Threads {
-  private data = new Map<string, Thread>();
+  private data = new Map<string, { thread: Thread; baseline?: string }>();
   private questions = new Map<string, string>();
   private loading = new Map<string, Promise<Thread>>();
   private retrying = new Set<string>();
   private retriesLoaded = false;
   private writes = Promise.resolve();
-  private generation = 0;
-  failed = false;
+  private dirty = new Map<string, PendingWrite>();
+  private closed = false;
+  private storageFailed = false;
 
-  constructor(private host: BotHost) {}
+  constructor(private host: BotHost, private persisted: PersistedAccess, private changed?: () => void,
+    private readonly vault = host.vaultId()) {}
+
+  get failed() { return this.storageFailed || [...this.dirty.values()].some(write => write.state !== 'queued'); }
+
+  failedFor(key: string) {
+    const pending = this.dirty.get(key);
+    return this.storageFailed || !!pending && pending.state !== 'queued';
+  }
+
+  private access(expected?: Authorization) {
+    if (this.closed) return null;
+    if (this.vault !== this.host.vaultId()) return undefined;
+    return this.persisted(expected);
+  }
+
+  private current() { return !!this.access(); }
+
+  private async store(mode: IDBTransactionMode, run: (store: IDBObjectStore) => void, current = () => this.current()) {
+    if (!current()) throw new AccessChanged();
+    await withStore(this.host, mode, run, undefined, current);
+  }
 
   async prepareDelete(id: string, protect: () => Promise<void>) {
     const key = 'chat/' + id;
     await this.loading.get(key);
     await this.flush();
-    // The parent can still be deleted in another build after this step.
-    // Never mark a retry until its existing ordinary parent is accounted for.
-    if (lastDispatch(await transaction(this.host, key)) === undefined) return;
+    if (!this.current() || lastDispatch(await this.read(key)) === undefined) return;
     await protect();
     let marked = false;
-    await withStore(this.host, 'readwrite', store => {
+    await this.store('readwrite', store => {
       const read = store.get(key);
-      read.onsuccess = () => { marked = writeRetry(store, key, read.result); };
+      read.onsuccess = () => { if (this.current()) marked = writeRetry(store, key, read.result); };
     });
     if (marked) this.retrying.add(key);
   }
@@ -117,7 +140,7 @@ export class Threads {
     const key = 'chat/' + id;
     if (!this.retriesLoaded && !this.retrying.has(key)) await this.retryChats();
     if (!this.retrying.delete(key)) return;
-    const clear = () => withStore(this.host, 'readwrite', store => { store.delete(retryPrefix + key); });
+    const clear = () => this.store('readwrite', store => { store.delete(retryPrefix + key); });
     try {
       await this.flush();
       await clear().catch(clear);
@@ -128,9 +151,8 @@ export class Threads {
   }
 
   async retryChats() {
-    const ticket = this.generation;
     const retries: { id: string; at: number }[] = [];
-    await withStore(this.host, 'readonly', store => {
+    await this.store('readonly', store => {
       const keys = store.getAllKeys();
       keys.onsuccess = () => {
         for (const key of keys.result) {
@@ -146,7 +168,7 @@ export class Threads {
         }
       };
     });
-    if (ticket !== this.generation) return [];
+    if (!this.current()) return [];
     this.retriesLoaded = true;
     for (const { id } of retries) this.retrying.add('chat/' + id);
     return retries;
@@ -157,37 +179,45 @@ export class Threads {
     const missing: string[] = [];
     for (const id of ids) {
       const current = this.data.get('chat/' + id);
-      if (current) index.set(id, dispatchedQuestions(current));
+      if (current) index.set(id, dispatchedQuestions(current.thread));
       else if (!index.has(id)) missing.push(id);
     }
     if (missing.length) {
       try {
-        await withStore(this.host, 'readonly', store => {
+        await this.store('readonly', store => {
           for (const id of missing) {
             const read = store.get('chat/' + id);
-            read.onsuccess = () => index.set(id, dispatchedQuestions(this.data.get('chat/' + id) ?? read.result));
+            read.onsuccess = () => index.set(id, dispatchedQuestions(this.data.get('chat/' + id)?.thread ?? read.result));
           }
         });
-      } catch { return this.questions; }
+      } catch { return this.current() ? this.questions : new Map<string, string>(); }
     }
-    return this.questions;
+    return this.current() ? this.questions : new Map<string, string>();
+  }
+
+  private async read(key: string) {
+    let request: IDBRequest<Thread | undefined> | undefined;
+    await this.store('readonly', store => { request = store.get(key); });
+    return request?.result;
   }
 
   load(key: string) {
     const existing = this.data.get(key);
-    if (existing) return Promise.resolve(existing);
+    if (existing) {
+      if (this.dirty.get(key)?.state === 'deferred') this.save(key);
+      if (this.dirty.has(key)) return this.writes.then(() => existing.thread);
+      return Promise.resolve(existing.thread);
+    }
     const pending = this.loading.get(key);
     if (pending) return pending;
-    const ticket = this.generation;
-    const read = transaction(this.host, key).catch(() => {
-      if (this.generation === ticket) this.failed = true;
+    const read = this.read(key).catch(() => {
+      if (this.current() && this.loading.get(key) === read) this.storageFailed = true;
     }).then(stored => {
+      const baseline = JSON.stringify(stored);
       const thread: Thread = stored || { draft: '', selected: [], turns: [] };
       thread.edited ??= !!thread.draft || thread.selected.length > 0;
-      let interrupted = false;
       for (const turn of thread.turns) {
         if (!turn.outcome) {
-          interrupted = true;
           const last = turn.progress;
           const history = turn.history ?? {
             steps: last ? [last] : [],
@@ -201,64 +231,110 @@ export class Threads {
           restoreDraft(thread, turn);
         }
       }
-      if (this.generation === ticket) {
-        this.loading.delete(key);
-        this.data.set(key, thread);
-        if (interrupted) this.save(key);
+      if (this.current() && this.loading.get(key) === read) {
+        this.data.set(key, { thread, baseline });
       }
       return thread;
+    }).finally(() => {
+      if (this.loading.get(key) === read) this.loading.delete(key);
     });
     this.loading.set(key, read);
     return read;
   }
 
-  save(key: string, needsRetry = false) {
+  save(key: string, needsRetry = false, renewed?: Authorization) {
+    const pending = this.dirty.get(key);
+    if (this.closed || pending?.state === 'conflict' || pending?.state === 'expired' && !renewed) return;
+    const access = renewed ?? pending?.access ?? this.access();
+    if (!access) return;
     if (needsRetry) this.retrying.add(key);
-    const ticket = this.generation;
+    const ticket: PendingWrite = { access, state: 'queued' };
+    this.dirty.set(key, ticket);
     this.writes = this.writes.then(async () => {
       const value = this.data.get(key);
-      if (ticket === this.generation && value && !this.failed) await transaction(this.host, key, value, this.retrying.has(key));
-    }).catch(() => { if (ticket === this.generation) this.failed = true; });
+      if (this.closed || !value || this.storageFailed || this.dirty.get(key) !== ticket) return;
+      let written: string | undefined;
+      const current = () => {
+        const grant = this.access(access);
+        if (!grant) ticket.state = grant === undefined ? 'deferred' : 'expired';
+        return !!grant;
+      };
+      try {
+        await this.store('readwrite', store => {
+          const read = store.get(key);
+          read.onsuccess = () => {
+            if (!current()) { store.transaction.abort(); return; }
+            if (JSON.stringify(read.result) !== value.baseline) return;
+            written = JSON.stringify(value.thread);
+            store.put(value.thread, key);
+            if (this.retrying.has(key)) writeRetry(store, key, value.thread);
+          };
+        }, current);
+        if (written === undefined) {
+          this.dirty.set(key, { access, state: 'conflict' });
+        } else {
+          value.baseline = written;
+          if (this.dirty.get(key) === ticket) this.dirty.delete(key);
+        }
+      } catch {
+        if (this.closed || this.dirty.get(key) !== ticket) return;
+        if (ticket.state === 'queued') this.storageFailed = true;
+      }
+      if ((this.failedFor(key) || pending?.state === 'deferred' || renewed) && this.current()) this.changed?.();
+    });
   }
 
   draft(key: string, text: string, selected?: string[]) {
-    const thread = this.data.get(key);
+    const thread = this.data.get(key)?.thread;
     if (!thread) return;
+    const pending = this.dirty.get(key);
+    const renewed = pending && pending.state !== 'conflict' && (pending.state === 'expired' || this.access(pending.access) === null)
+      ? this.access() ?? undefined : undefined;
     thread.edited = true;
     thread.draft = text;
-    if (selected) thread.selected = [...selected];
-    this.save(key);
+    if (selected || renewed) thread.selected = selected?.slice() ?? [];
+    this.save(key, false, renewed);
   }
 
   async forget(id: string) {
     const key = 'chat/' + id;
     await this.loading.get(key);
     await this.flush();
+    if (!this.current()) return;
     const thread = this.data.get(key);
-    const ticket = this.generation;
     this.data.delete(key);
     try {
-      await withStore(this.host, 'readwrite', store => {
+      await this.store('readwrite', store => {
         store.delete(key);
         store.delete(retryPrefix + key);
       });
     } catch (error) {
-      if (thread && ticket === this.generation) this.data.set(key, thread);
+      if (thread && this.current()) this.data.set(key, thread);
       throw error;
     }
+    this.dirty.delete(key);
     this.retrying.delete(key);
     this.questions.delete(id);
   }
 
-  flush() { return this.writes; }
+  flush() {
+    for (const [key, pending] of this.dirty) {
+      if (pending.state === 'deferred' && this.access(pending.access)) this.save(key);
+    }
+    return this.writes;
+  }
 
-  clear() {
-    this.generation++;
-    this.data.clear();
+  owns(key: string, thread: Thread) {
+    return this.current() && this.data.get(key)?.thread === thread;
+  }
+
+  refresh() {
+    for (const key of this.data.keys()) {
+      if (!this.dirty.has(key)) this.data.delete(key);
+    }
     this.questions = new Map();
     this.loading.clear();
-    this.retrying.clear();
-    this.retriesLoaded = false;
-    this.failed = false;
   }
+
+  close() { this.closed = true; }
 }

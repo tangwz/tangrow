@@ -841,7 +841,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         today: () => dayKey(),
         yesterdayJournal: day => journalPath(this.settings, 'daily', previousDayKey(day),
           (value, pattern) => dateTime(value).format(pattern)),
-        connections: () => !this.settings.aiEnabled ? [] : this.connectionList().flatMap(({ id, state, isDefault }) => {
+        connections: () => !this.access.canUse() || !this.settings.aiEnabled ? [] : this.connectionList().flatMap(({ id, state, isDefault }) => {
           if (state !== 'ready' || !(isAgentId(id) || isProviderPresetId(id))) return [];
           try {
             const config = this.aiProviderConfig('strong', undefined, id);
@@ -873,7 +873,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           const notes = this.app.vault.getMarkdownFiles().map(file => {
             const cached = this.app.metadataCache.getFileCache(file);
             if (!cached) ready = false;
-            return { path: file.path, modified: file.stat.mtime, fields: cached?.frontmatter };
+            return { path: file.path, modified: file.stat.mtime, fields: cached?.frontmatter, referenceLinks: cached?.referenceLinks };
           });
           return {
             ready, laterTag: this.settings.laterTag,

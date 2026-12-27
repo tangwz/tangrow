@@ -290,8 +290,8 @@ export class QuestionView {
       });
       button(this.feed, t('Manage read access'), this.manage);
     }
-    if (this.q.failed) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     for (const turn of this.thread.turns) this.renderTurn(turn);
+    if (this.q.failedFor(this.key)) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     if ((!conversation || conversation.anchor) && this.host.tasks) {
       this.relaySlot = this.feed.createDiv();
       this.relayCards.clear();
@@ -546,7 +546,14 @@ export class QuestionView {
       return;
     }
     const selected = [...this.thread.selected];
-    if (!this.conversation && !selected.length && this.brief && /^\/(?:简报|brief)$/iu.test(draft.trim())) {
+    if (!this.conversation && this.brief && /^\/(?:简报|brief)$/iu.test(draft.trim())) {
+      if (selected.length) {
+        this.preview?.remove();
+        this.preview = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { role: 'alert' } });
+        note(this.preview, this.t('Briefs use the full approved scope. Remove the selected sources before running this command.'));
+        this.scroll();
+        return;
+      }
       this.q.draft(this.key, '', []);
       this.brief();
       return;

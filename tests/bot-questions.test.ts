@@ -311,6 +311,47 @@ for (const key of ['main', 'chat/A']) {
   });
 }
 
+test('opening an in-flight question only saves a recovered copy after a real edit', async () => {
+  for (const edit of [false, true]) {
+    const { bot, host } = await setup();
+    const q = bot.questions;
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    host.request = async (_, _request, dispatch) => {
+      await dispatch();
+      started.resolve();
+      await finish.promise;
+      return { json: { action: 'finish', complete: true, blocks: [{ text: 'Final answer' }] }, usage: { input: 1, output: 1 } };
+    };
+    const pending = q.send(await q.prepare({ ...prompt, selected: [path] }));
+    await started.promise;
+    await q.flush();
+    const reader = createBot(host)!;
+    const recovered = await reader.questions.load('main');
+    assert.equal(recovered.turns[0]?.outcome?.state, 'stopped');
+    assert.equal(recovered.draft, prompt.goal);
+    assert.deepEqual(recovered.selected, [path]);
+    if (edit) reader.questions.draft('main', 'New draft', ['Work/Other.md']);
+    await reader.questions.flush();
+    assert.equal(reader.questions.failed, false);
+    finish.resolve();
+    const answer = await pending;
+    await q.flush();
+    assert.equal(answer.outcome?.state, 'done');
+    assert.equal(q.failed, edit);
+    const restarted = createBot(host)!;
+    const saved = await restarted.questions.load('main');
+    assert.equal(saved.draft, edit ? 'New draft' : '');
+    assert.deepEqual(saved.selected, edit ? ['Work/Other.md'] : []);
+    assert.equal(saved.turns.length, 1);
+    assert.equal(saved.turns[0]?.outcome?.state, edit ? 'stopped' : 'done');
+    if (!edit) assert.equal(saved.turns[0]?.outcome?.blocks[0]?.text, 'Final answer');
+    bot.stop();
+    reader.stop();
+    restarted.stop();
+  }
+});
+
 test('a restart recovers the cumulative dispatch history without retaining note or tool text', async () => {
   const { bot, host, files } = await setup();
   const q = bot.questions;

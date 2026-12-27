@@ -1,5 +1,6 @@
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
 import { parseTaskDisplay } from '../task-display';
+import { indexedTaskLabel } from '../task-tools';
 import { isLater } from '../task-lists';
 import { dayKey } from '../model';
 import type { BotHost, BotIndex } from './host';
@@ -20,6 +21,10 @@ function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, pr
   const next = day(new Date(now + 86400000))!;
   const soon = day(new Date(now + 3 * 86400000))!;
   let loading = !index.ready;
+  const seen = new Set<string>();
+  let links: VaultLinks | undefined;
+  let definitions: Map<string, BotIndex['notes'][number]['referenceLinks']> | undefined;
+  const resolvers = new Map<string, ReturnType<VaultLinks['taskReferences']>>();
   const tasks = index.tasks.flatMap(task => {
     if (task.done || !notes.has(task.path)) return [];
     if (task.labelPending) { loading = true; return []; }
@@ -29,8 +34,22 @@ function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, pr
     const due = day(display.due);
     const current = !!((planned && planned <= today) || (due && due <= today));
     if (!current && (preview || (planned !== next && (!due || due > soon)))) return [];
+    const original = index.original(task);
+    const raw = original ?? task.text;
+    const key = taskKey(task);
+    if (!raw || seen.has(key)) return [];
+    const label = indexedTaskLabel(raw) ?? raw;
+    if (label.includes('[')) {
+      if (!index.ready) return [];
+      links ??= new VaultLinks(index.notes);
+      definitions ??= new Map(index.notes.map(note => [note.path, note.referenceLinks]));
+      const resolve = resolvers.get(task.path) ?? links.taskReferences(task.path, definitions.get(task.path));
+      resolvers.set(task.path, resolve);
+      if (resolve(label).some(ref => !ref.target || !notes.has(ref.target))) return [];
+    }
+    seen.add(key);
     return [{
-      key: taskKey(task), title: display.title || task.text, raw: index.original(task) ?? task.text,
+      key, title: display.title || task.text, raw,
       planned, due, overdue: !!due && due < today, current
     }];
   });
@@ -165,13 +184,17 @@ export function reviewSignals(host: BotHost) {
   const { tasks, loading } = tasksFor(index, notes, today, false);
   const current = new Set(tasks.filter(t => t.current).map(t => t.key));
   const relevant = new Set<string>();
+  const seen = new Set<string>();
   const projects = index.projects.flatMap(project => {
     if (project.status !== 'open' || folderExclusion(project.path, index.exclusions)
       || (project.notePath && !notes.has(project.notePath))) return [];
     const modified = [project.notePath, ...project.notes.map(note => note.path)]
       .reduce((latest, path) => path ? Math.max(latest, notes.get(path) ?? 0) : latest, 0);
     if (!modified && project.notes.length) return [];
-    const open = project.tasks.filter(task => !task.done && notes.has(task.path));
+    if (seen.has(project.path)) return [];
+    seen.add(project.path);
+    const open = [...new Map(project.tasks.filter(task => !task.done && notes.has(task.path))
+      .map(task => [taskKey(task), task])).values()];
     if (open.some(task => current.has(taskKey(task)))) relevant.add(project.name);
     return [{ name: project.name, open: open.length, modified: modified ? dayKey(modified) : null }];
   });

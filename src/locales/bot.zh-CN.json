@@ -1,4 +1,11 @@
 {
+  "Automatic briefs are paused. You can still prepare one manually.": "自动简报已暂停，仍可手动准备一次。",
+  "Identical tasks in this note. Make the lines distinct before scheduling them.": "这篇笔记有相同任务，请先区分原文再排期。",
+  "Line {line} · {title}": "第 {line} 行 · {title}",
+  "Tasks": "任务",
+  "Open original task": "打开任务原文",
+  "Could not open this task. Refresh the brief.": "未能打开任务，请刷新简报。",
+  "Briefs use the full approved scope. Remove the selected sources before running this command.": "简报会使用已授权的全部范围，请先移除所选资料。",
   "Undo in progress": "撤销尚未完成",
   "Include other tasks (up to 50)": "一起修改其他任务（最多 50 条）",
   "Select up to 50 tasks.": "一次最多选择 50 条任务。",

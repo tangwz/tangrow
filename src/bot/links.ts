@@ -15,6 +15,10 @@ function referenceId(label: string) {
   return label.trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
+function taskReferenceId(label: string) {
+  return referenceId(label.normalize()).toUpperCase().normalize();
+}
+
 function resolve(folder: string[], path: string) {
   const parts = folder.slice();
   for (const segment of path.split('/')) {
@@ -89,13 +93,28 @@ export class VaultLinks {
     return refs;
   }
 
+  taskReferences(from: string, cached: readonly { id: string; link: string }[] = []) {
+    const definitions = new Map<string, string | null | undefined>();
+    for (const { id, link } of cached) {
+      const key = taskReferenceId(id);
+      const target = this.target(from, link, false) ?? null;
+      definitions.set(key, definitions.has(key) && definitions.get(key) !== target ? null : target);
+    }
+    return (label: string) => {
+      const refs: Reference[] = [];
+      this.inline(from, label, 0, definitions, new Set(), refs, true);
+      return refs;
+    };
+  }
+
   private inline(from: string, body: string, offset: number, definitions: Map<string, string | null | undefined>,
-    declared: Set<number>, refs: Reference[]) {
+    declared: Set<number>, refs: Reference[], task = false) {
     let openings: number[] = [];
     let code: { end: number; outer: number[] } | undefined;
     for (let i = 0; i < body.length; i++) {
       if (code && i >= code.end) { openings = code.outer; code = undefined; }
       if (body[i] === '\\') { i++; continue; }
+      if (task && body[i] === '`') { i = codeSpanEnd(body, i) - 1; continue; }
       if (!code && openings.length && body[i] === '`') {
         code = { end: codeSpanEnd(body, i), outer: openings };
         openings = [];
@@ -106,23 +125,43 @@ export class VaultLinks {
       let start = openings.pop()!;
       let target;
       let end = i + 1;
+      let consume = task;
       if (openings.at(-1) === start - 1 && body[end] === ']') {
         target = this.target(from, body.slice(start + 1, i).split(/\\?\|/u, 1)[0]!, true);
+        if (task) target ??= null;
+        if (task) openings.pop();
         start--;
         end++;
       } else if (body[end] === '(') {
-        const range = inlineDestinationAt(body, end + 1) ?? destinationAt(body, end + 1);
+        const complete = inlineDestinationAt(body, end + 1);
+        const range = complete ?? destinationAt(body, end + 1);
+        if (task && !complete) refs.push({ start: offset + start, end: offset + end, target: null });
         if (!range) continue;
-        target = this.target(from, body.slice(range.start, range.end), false);
+        if (!complete) consume = false;
+        const path = body.slice(range.start, range.end);
+        target = this.target(from, path, false);
+        if (task) target ??= null;
+        if (task && complete && path.includes('[[')) {
+          for (const match of path.matchAll(/\\.|!?\[\[((?:\\.|[^\[\]\\\r\n])+)\]\]/gu)) {
+            if (!match[1]) continue;
+            const nested = this.target(from, match[1].split(/\\?\|/u, 1)[0]!, true);
+            const at = offset + range.start + match.index;
+            if (nested !== undefined) refs.push({ start: at, end: at + match[0].length, target: nested });
+          }
+        }
         end = range.after;
-      } else if (definitions.size && !declared.has(offset + start)) {
+      } else if ((task || definitions.size) && !declared.has(offset + start)) {
         const label = labelAt(body, end);
-        target = definitions.get(referenceId(label?.label || body.slice(start + 1, i)));
+        const text = label?.label || body.slice(start + 1, i);
+        const id = task ? taskReferenceId(text) : referenceId(text);
+        target = task && !definitions.has(id) ? null : definitions.get(id);
         if (label) end = label.after;
       }
       if (body[start - 1] === '!') start--;
       if (target !== undefined) refs.push({ start: start + offset, end: end + offset, target });
+      if (consume) i = end - 1;
     }
+    if (task && openings.length) refs.push({ start: offset + openings[0]!, end: offset + body.length, target: null });
   }
 
   async filter(path: string, body: string, allowed: (target: string) => Promise<boolean>, rows?: readonly number[],

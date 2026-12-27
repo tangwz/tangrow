@@ -762,3 +762,114 @@ test('instruction guard: journal, memory and log cannot reintroduce rejected tas
   assert.doesNotMatch(sent[0]!, /RED|BLUE|GREEN/);
   for (const word of ['preference', 'event', 'write']) assert.ok(sent[0]!.includes(word));
 });
+
+test('brief opens the second duplicate at its one-based quote line and leaves approval coordinates untouched', async () => {
+  const { host, bot, tasks } = await fixture();
+  tasks.splice(2);
+  tasks[0]!.line = 1;
+  tasks[1]!.line = 4;
+  tasks[1]!.text = tasks[0]!.text;
+  const calls: unknown[][] = [];
+  host.ui = { revealSource: async (...args: unknown[]) => { calls.push(args); } } as unknown as BotHost['ui'];
+  await bot.briefs.refresh();
+  const row = bot.briefs.page(true)!.visible[1]!;
+  assert.deepEqual(JSON.parse(row.key), ['Work/List.md', 4]);
+  await bot.briefs.openOriginal(row.key, row.raw);
+  assert.deepEqual(calls, [['Work/List.md', row.raw, 5]]);
+  tasks[1]!.done = true;
+  await assert.rejects(bot.briefs.openOriginal(row.key, row.raw));
+  assert.equal(calls.length, 1);
+});
+
+test('brief reserves unchanged moved tasks before matching a date change and clears obsolete plans', async () => {
+  const { host, tasks, tick } = await fixture();
+  const brief = (await tick())!;
+  tasks.shift();
+  tasks.forEach(t => t.line--);
+  const page = () => briefPage(brief, host, true)!;
+  assert.equal(page().visible.length, 8);
+  assert.deepEqual(JSON.parse(page().planToday[0]!.key), ['Work/List.md', 7]);
+  // A date edit is only matched in place, never guessed across two simultaneous changes.
+  tasks.forEach(t => t.line++);
+  tasks.at(-1)!.text = tasks.at(-1)!.text.replace('12-26', '12-25');
+  assert.equal(page().visible.length, 8);
+  assert.equal(page().planToday.length, 0);
+  tasks.at(-1)!.text = 'Another task 📅 2026-12-25';
+  assert.equal(page().visible.length, 7);
+});
+
+test('explicit manual refresh while paused never starts automatic work or uses a daily slot', async () => {
+  const { host, bot, sent, tick } = await fixture();
+  bot.briefs.setActive(false);
+  await bot.briefs.refresh(true);
+  assert.ok(bot.briefs.page(true));
+  assert.equal(await tick(), undefined);
+  assert.equal(sent.length, 1);
+  assert.equal((await budget(host, host.today())).used, 0);
+  assert.equal(bot.briefs.active, false);
+});
+
+test('brief resolves full, collapsed and shortcut references using only current note metadata', async () => {
+  const { host, tasks, sent, tick, reads, bot } = await fixture();
+  const index = host.index;
+  let link = '../Journal/24.md';
+  host.index = () => {
+    const value = index();
+    return { ...value, notes: value.notes.map(note => ({ ...note, referenceLinks: [{ id: 'ref', link }] })) };
+  };
+  tasks[0]!.text += ' [local][ref] [ref][] [ref]';
+  const review = await bot.review();
+  assert.ok(bot.preview().tasks.some(t => t.raw.includes('[local]')));
+  link = '../Private/No.md';
+  assert.equal(await bot.confirm(review, bot.grants!), false);
+  assert.ok(!bot.preview().tasks.some(t => t.raw.includes('[local]')));
+  link = '../Journal/24.md';
+  reads.length = 0;
+  await tick();
+  assert.match(sent[0]!, /\[local\]/);
+  assert.deepEqual(reads, []);
+});
+
+test('a refused brief before provider handoff releases only its own daily reservation', async () => {
+  const { scheduler, host, tick, sent } = await fixture();
+  await assert.rejects(scheduler.tick('brief', p => p.dispatch(() => { throw new AccessChanged(); })), AccessChanged);
+  assert.equal((await budget(host, host.today())).used, 0);
+  assert.ok(await tick());
+  assert.equal(sent.length, 1);
+  assert.equal((await budget(host, host.today())).used, 1);
+});
+
+test('a stale settings screen cannot undo another window granting narrower access', async () => {
+  const { bot, host } = await fixture(true);
+  const review = await bot.review();
+  const old = bot.grants!;
+  const other = createBot(host)!;
+  assert.ok(await other.confirm(await other.review(), { connection: 'custom', folders: [], log: false, memory: false }));
+  assert.equal(await bot.confirm(review, old), false);
+  assert.equal(bot.grants, null);
+  assert.equal(bot.authorized(), false);
+  assert.equal(createBot(host)!.grants?.log, false);
+});
+
+test('a duplicate source stays readable but never offers a batch the shared undo engine would reject', async () => {
+  const { tasks, bot } = await fixture();
+  tasks[7]!.text = tasks[8]!.text;
+  await bot.briefs.refresh();
+  const page = bot.briefs.page(true)!;
+  assert.equal(page.visible.filter(row => row.duplicate).length, 2);
+  assert.deepEqual(page.planToday, []);
+});
+
+test('a failed unsent refund can recover on the next tick without clearing a dispatched claim', async () => {
+  const { scheduler, host, tick, sent } = await fixture();
+  const databases = host.databases;
+  await assert.rejects(scheduler.tick('brief', p => p.dispatch(() => {
+    host.databases = () => { throw new Error('unavailable'); };
+    throw new AccessChanged();
+  })));
+  host.databases = databases;
+  assert.ok(await tick());
+  assert.equal(await tick(), undefined);
+  assert.equal(sent.length, 1);
+  assert.equal((await budget(host, host.today())).used, 1);
+});
