@@ -125,6 +125,7 @@ export interface RunRecordView {
 
 /** One line for a change: the task text or the property it sets, so two changes to one note can be told apart. */
 export function changeDetail(change: Change): string {
+  if (change.kind === 'edit-task') return change.replacement;
   if (change.kind === 'add-task') return change.text;
   if (change.kind === 'set-property') return `${change.key}: ${Array.isArray(change.value) ? change.value.join(', ') : typeof change.value === 'object' && change.value !== null ? JSON.stringify(change.value) : String(change.value)}`;
   return '';
@@ -299,7 +300,7 @@ const isString = (value: unknown): value is string => typeof value === 'string';
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const optional = (value: unknown, check: (value: unknown) => boolean): boolean => value === undefined || check(value);
 const RUN_STATES = new Set<string>(['context', 'generating', 'waiting', 'proposal', 'empty', 'cancelled', 'stopped', 'error']);
-const CHANGE_KINDS = new Set<string>(['create-note', 'append-section', 'add-connection', 'add-task', 'update-managed-block', 'set-property', 'mark-processed']);
+const CHANGE_KINDS = new Set<string>(['edit-task', 'create-note', 'append-section', 'add-connection', 'add-task', 'update-managed-block', 'set-property', 'mark-processed']);
 
 function readResult(value: unknown): RunResult | null {
   if (!isRecord(value) || !isCount(value.created) || !isCount(value.modified) || !Array.isArray(value.changes)) return null;

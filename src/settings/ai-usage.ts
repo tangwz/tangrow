@@ -14,7 +14,7 @@ const groups = [
 ] as const;
 
 /** Conversations are shown on their own, apart from manually started organizing tasks (docs/AI-WORKSPACE.md 9). */
-const KIND_LABELS: Record<string, string> = { chat: 'Conversations', manual: 'Manual organizing' };
+const KIND_LABELS: Record<string, string> = { chat: 'Conversations', bot: 'Bot', manual: 'Manual organizing' };
 
 class ClearUsageConfirmation extends Modal {
   constructor(private readonly host: TangrowPlugin, private readonly clear: () => Promise<void>, private readonly closed: () => void) {

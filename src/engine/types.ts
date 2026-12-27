@@ -6,7 +6,23 @@ import type { CardRelation } from '../knowledge-index';
 export const CHANGE_KINDS = [
   'create-note', 'append-section', 'add-connection', 'add-task', 'update-managed-block', 'set-property', 'mark-processed'
 ] as const;
-export type ChangeKind = (typeof CHANGE_KINDS)[number];
+// The collaboration schema intentionally enumerates only the public kinds above.
+export type ChangeKind = (typeof CHANGE_KINDS)[number] | 'edit-task' | 'update-bot-memory';
+export type MemoryChange = ChangeBase & import('./memory-patch').MemoryEdit & {
+  kind: 'update-bot-memory';
+  grant: string;
+};
+export interface EditTaskChange extends ChangeBase {
+  kind: 'edit-task';
+  /** Only brief suggestions expire on day or consent changes. */
+  briefConsent?: string;
+  /** A relay shortcut promises a scheduled list, so Later must not take precedence. */
+  relaySchedule?: true;
+  line: number;
+  original: string;
+  edit: import('../task-edit').TaskEdit;
+  replacement: string;
+}
 
 export type Confidence = 'high' | 'medium' | 'low';
 export type PropertyKey = `tangrow_${string}`;
@@ -42,6 +58,7 @@ export interface AddTaskChange extends ChangeBase { kind: 'add-task'; text: stri
 export interface UpdateManagedBlockChange extends ChangeBase { kind: 'update-managed-block'; content: string }
 export interface SetPropertyChange extends ChangeBase {
   kind: 'set-property';
+  projectConsent?: string;
   key: PropertyKey;
   value: unknown;
   /** Merge into a list instead of replacing; existing items and order are kept. */
@@ -50,7 +67,7 @@ export interface SetPropertyChange extends ChangeBase {
 export interface MarkProcessedChange extends ChangeBase { kind: 'mark-processed'; at: string }
 
 export type Change =
-  | CreateNoteChange | AppendSectionChange | AddConnectionChange | AddTaskChange
+  | MemoryChange | EditTaskChange | CreateNoteChange | AppendSectionChange | AddConnectionChange | AddTaskChange
   | UpdateManagedBlockChange | SetPropertyChange | MarkProcessedChange;
 
 export interface ContextSource {
@@ -96,8 +113,8 @@ export interface Proposal {
   id: string;
   taskId: string;
   taskVersion: number;
-  /** Present on proposals admitted from the external collaboration inbox. */
-  source?: 'external';
+  /** Origin assigned by the submission entry point. Absent on legacy and manual runs. */
+  source?: 'external' | 'bot';
   createdAt: string;
   changes: Change[];
   /** Revisions of every source and target, fixed at context selection. */
@@ -142,6 +159,8 @@ export interface ItemState {
   /** Applied wiki content digest, retained in place of the new text after a completed write. */
   managedRevision?: string;
   undo?: UndoStatus;
+  /** Actual memory revisions bracketing undo, including any intervening user edits. */
+  undoMemory?: { from: string; to: string };
 }
 
 export type ChangeSetState = 'applying' | 'applied' | 'undoing' | 'undone';
@@ -191,13 +210,33 @@ export type LinkFormat = 'shortest' | 'relative' | 'absolute';
 
 /** Host operations the executor needs. The Obsidian adapter implements them over the vault and editors. */
 export interface EngineHost {
+  allowProjectCompletion?(path: string, consent: string, fields?: Record<string, unknown> | null): boolean;
+  allowRelaySchedule?(original: string): boolean;
+  allowBriefPlan?(consent: string, edit: EditTaskChange['edit']): boolean;
+  journal?(): import('./journal').JournalDelivery | undefined;
+  memoryUndoGrant?(): string | undefined;
+  factUndo?(path: string, id: string, revision: string): Promise<{
+    valid(): boolean; committed(next: string, version: string): Promise<void>;
+  } | undefined>;
+  writeFact?(path: string, expected: string | null, next: string, valid: () => boolean,
+    permitted: () => boolean): Promise<string | undefined>;
+  factWritten?(id: string, version: string): void;
+  allowFact?(edit: MemoryChange): boolean;
+  allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
+  saveTaskEdit?(stage: () => void, rollback: () => void): Promise<void>;
+  taskReady?(change: EditTaskChange): 'busy' | 'blocked' | 'ready';
+  taskNow?(): number;
+  laterTag?(): string;
+  allowTaskEdit?(path: string, content: string): boolean;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;
+  /** Flush the expected buffer and check every view and disk. Recovery only verifies. */
+  saveTask?(path: string, expected: string, valid: () => boolean, options?: { verifyOnly?: boolean; settle?: () => Promise<void> }): Promise<boolean>;
   /** Same current content, including whether an edit will use the editor and need a read-back revision. */
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
-  create(path: string, content: string): Promise<void>;
+  create(path: string, content: string, guard?: () => boolean): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
-  replace(path: string, expected: string, next: string): Promise<boolean>;
+  replace(path: string, expected: string, next: string, taskGuard?: () => boolean): Promise<boolean>;
   /**
    * Update properties through the host's properties API in one atomic step. When `unchanged` is given, the update
    * runs only if it holds for the note's content at that moment (unsaved editor text included); returns false,
@@ -208,7 +247,7 @@ export interface EngineHost {
    * Move to the vault trash (`.trash`), never a permanent delete, only if the file's content still equals
    * `expected` at that moment. Returns false (and leaves the file) when it changed.
    */
-  trash(path: string, expected: string): Promise<boolean>;
+  trash(path: string, expected: string, valid?: () => boolean): Promise<boolean>;
   split(content: string): { fields: Record<string, unknown> | null; body: string };
   serialize(fields: Record<string, unknown>, body: string): string;
   saveRecord(record: ChangeSetRecord): Promise<void>;

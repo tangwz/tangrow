@@ -1,6 +1,7 @@
 // Engine run records (docs/AI-ENGINE.md sections 4, 6 and 7): pending proposals and change set credentials,
 // kept in plugin data under their own version. Anything malformed is dropped entry by entry.
 
+import { receipt, type AssignmentReceipt } from './assignment-history';
 import { UNDO_WINDOW_MS } from './apply';
 import { readChangeSetRecord } from './record';
 import { readChange } from './validate';
@@ -17,6 +18,7 @@ export const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Expired proposals stay visible for a while so the user sees what lapsed, then are cleaned up. */
 export const PROPOSAL_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_CHANGE_SETS = 50;
+export const MAX_BOT_CHANGE_SETS = 200;
 
 export interface StoredProposal {
   proposal: Proposal;
@@ -36,6 +38,8 @@ export interface StoredProposal {
 }
 
 export interface StoredChangeSet {
+  logging?: string;
+  source?: 'bot';
   /** Device that applied it: only that device resumes or undoes it (section 7, step 5). */
   device: string;
   proposalId: string;
@@ -73,6 +77,9 @@ interface ExternalState {
 }
 
 export interface EngineRuns {
+  assignmentReceipts?: AssignmentReceipt[];
+  /** Durable handoff to local IndexedDB. No task text or undo credentials. */
+  pendingLog?: { device: string; id: string; row: import('./journal').JournalEvent }[];
   version: typeof ENGINE_RUNS_VERSION;
   proposals: StoredProposal[];
   changeSets: StoredChangeSet[];
@@ -147,7 +154,17 @@ export function readProposal(value: unknown): Proposal | null {
   if (typeof value.createdAt !== 'string' || Number.isNaN(Date.parse(value.createdAt))) return null;
   if (!Array.isArray(value.changes) || !isRecord(value.revisions) || !Array.isArray(value.dropped)) return null;
   const changes = value.changes.map(readChange);
-  if (changes.some((change) => change === null)) return null;
+  if (changes.some(change => !change)) return null;
+  ownerBot: {
+    const project = changes.some(c => c?.kind === 'set-property' && c.projectConsent);
+    if (project !== (value.taskId === 'complete-project') || (project && changes.length !== 1)) return null;
+  }
+  if ((value.taskId === 'update-bot-memory' || changes.some(c => c?.kind === 'update-bot-memory'))
+    && (value.source !== 'bot' || value.taskId !== 'update-bot-memory' || changes.length !== 1 || changes[0]?.kind !== 'update-bot-memory')) return null;
+  if (changes.some(change => change?.kind === 'edit-task') &&
+    (value.source !== 'bot' || value.taskId !== 'edit-task' || changes.some(change => change?.kind !== 'edit-task')
+      || new Set(changes.map(change => change!.id)).size !== changes.length)) return null;
+  ownerBot: if (value.taskId === 'complete-project' && value.source !== 'bot') return null;
   const revisions: Record<string, string | null> = {};
   for (const [path, revision] of Object.entries(value.revisions)) {
     if (revision !== null && typeof revision !== 'string') return null;
@@ -157,7 +174,7 @@ export function readProposal(value: unknown): Proposal | null {
   if (!dropped) return null;
   return {
     id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, createdAt: value.createdAt,
-    changes: changes as Proposal['changes'], revisions, dropped, ...(value.source === 'external' ? { source: value.source } : {})
+    changes: changes as Proposal['changes'], revisions, dropped, ...(value.source === 'external' || value.source === 'bot' ? { source: value.source } : {})
   };
 }
 
@@ -231,8 +248,12 @@ export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUp
 function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
   const record = readChangeSetRecord(value.record);
+  ownerBot: if (record?.taskId === 'complete-project' && value.source !== 'bot') return null;
+  if (value.source !== 'bot' && record?.changes.some(c => c.kind === 'edit-task' || c.kind === 'update-bot-memory')) return null;
   const edited = readEdited(value.edited, record?.changes.map((change) => change.id) ?? []);
-  return record ? { device: value.device, proposalId: value.proposalId, record, ...(edited.length ? { edited } : {}) } : null;
+  return record ? { device: value.device, proposalId: value.proposalId, record,
+    ...(value.source === 'bot' && typeof value.logging === 'string' ? { logging: value.logging } : {}),
+    ...(value.source === 'bot' ? { source: value.source } : {}), ...(edited.length ? { edited } : {}) } : null;
 }
 
 /** Reads stored runs; a record that cannot be read whole is dropped, never half-used for writes. */
@@ -251,6 +272,13 @@ export function readEngineRuns(value: unknown, now: number): EngineRuns {
       const stored = readStoredChangeSet(entry);
       if (stored && !runs.changeSets.some((item) => item.record.id === stored.record.id)) runs.changeSets.push(stored);
     }
+  }
+  ownerBot: if (Array.isArray(value.assignmentReceipts)) {
+    runs.assignmentReceipts = value.assignmentReceipts.filter(receipt);
+  }
+  ownerBot: if (Array.isArray(value.pendingLog)) {
+    runs.pendingLog = value.pendingLog.filter(p => isRecord(p) && typeof p.device === 'string' && typeof p.id === 'string'
+      && isRecord(p.row) && ['grant', 'id', 'path', 'day', 'time', 'event'].every(k => typeof (p.row as Record<string, unknown>)[k] === 'string'));
   }
   runs.usage = readLegacyUsage(value.usage);
   runs.usageLedger = readUsageLedger(value.usageLedger);
@@ -280,13 +308,42 @@ export function pruneRuns(runs: EngineRuns, now: number): EngineRuns {
   });
   const awaitingSummary = (entry: StoredChangeSet) => runs.external?.submissions.some((submission) => submission.proposalId === entry.proposalId
     && !submission.batches.some(({ changeSetId }) => changeSetId === entry.record.id));
-  const active = runs.changeSets.filter((entry) => !changeSetFinished(entry.record) || awaitingSummary(entry));
-  const finished = runs.changeSets.filter((entry) => {
-    if (!changeSetFinished(entry.record) || awaitingSummary(entry)) return false;
+  const keep = new Set<StoredChangeSet>();
+  const remaining = { user: MAX_CHANGE_SETS, bot: MAX_BOT_CHANGE_SETS };
+  const bucket = (entry: StoredChangeSet) => entry.source === 'bot' ? 'bot' : 'user';
+  for (const entry of runs.changeSets) {
+    if (!changeSetFinished(entry.record) || awaitingSummary(entry)) {
+      keep.add(entry);
+      remaining[bucket(entry)]--;
+    }
+  }
+  ownerBot: if (runs.assignmentReceipts?.length) {
+    // Merge by approval time without changing user history or evicting unfinished writes.
+    // An interrupted inverse can be the only proof allowing the remaining
+    // result note to be removed. Reserve its slot until completion or expiry.
+    const live = runs.assignmentReceipts.filter(r => r.at <= now && now - r.at <= UNDO_WINDOW_MS);
+    const receipts = live.filter(r => r.reverting && !r.reverted);
+    const available = Math.max(0, remaining.bot - receipts.length);
+    const groups = [
+      ...live.filter(r => !r.reverting || r.reverted).map(r => ({ at: r.at, group: r })),
+      ...runs.changeSets.filter(e => !keep.has(e) && e.source === 'bot')
+        .map(e => ({ at: Date.parse(e.record.appliedAt), group: e })).filter(e => now - e.at <= UNDO_WINDOW_MS)
+    ].sort((a, b) => a.at - b.at);
+    for (const { group } of groups.slice(Math.max(0, groups.length - available))) {
+      if ('record' in group) keep.add(group);
+      else receipts.push(group);
+    }
+    remaining.bot = 0;
+    runs = { ...runs, assignmentReceipts: receipts };
+  }
+  for (const entry of [...runs.changeSets].reverse()) {
+    if (keep.has(entry) || remaining[bucket(entry)] <= 0) continue;
     const applied = Date.parse(entry.record.appliedAt);
-    return Number.isFinite(applied) && now - applied <= UNDO_WINDOW_MS;
-  }).slice(-Math.max(0, MAX_CHANGE_SETS - active.length));
-  const keep = new Set([...active, ...finished]);
+    if (Number.isFinite(applied) && now - applied <= UNDO_WINDOW_MS) {
+      keep.add(entry);
+      remaining[bucket(entry)]--;
+    }
+  }
   return { ...runs, proposals, changeSets: runs.changeSets.filter((entry) => keep.has(entry)) };
 }
 

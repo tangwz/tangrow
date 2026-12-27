@@ -1,0 +1,998 @@
+import { QuestionView, preference } from '../src/bot/view/question';
+import { ViewElement } from './fixtures/bot-view';
+import type { ViewHost } from '../src/bot/host';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { createBot } from '../src/bot/entry';
+import type { BotHost } from '../src/bot/host';
+import { EngineRuntime } from '../src/engine/runtime';
+import type { EngineHost } from '../src/engine/types';
+import { readChange, type ValidationHost } from '../src/engine/validate';
+import { defaultSelected } from '../src/engine/risk';
+import { prepareExternalProposal } from '../src/engine/external-proposal';
+import { DEFAULT_SETTINGS } from '../src/types';
+import { memoryContent, template } from '../src/engine/memory-patch';
+import { memoryPreview, logFacts } from '../src/bot/setup';
+
+Object.assign(globalThis, { IDBKeyRange });
+const path = 'Support/Bot memory.md';
+const log = (day: string) => 'Support/Bot log/' + day + '.md';
+const initial = '## Your rules\r\n- Existing  \r\n## About you\r\n- Fact (You said · 12-20)\r\n## Project · A\r\n- Test';
+const day = '2026-12-26';
+const choice = { connection: 'local', folders: [], memory: true, log: true, journal: true };
+
+async function fixture() {
+  const db = new IDBFactory();
+  const files = new Map([[path, initial]]);
+  let serial = 0;
+  const state = { grant: null as unknown, day, fail: false, race: false, logFail: false, saves: 0 };
+  let bot: NonNullable<ReturnType<typeof createBot>>;
+  const engine: EngineHost & ValidationHost = {
+    factUndo: (...args) => bot.facts.undoGuard(...args),
+    allowFact: edit => bot.facts.allows(edit),
+    factWritten: (id, version) => bot.facts.written(id, version),
+    writeFact: async (file, expected, next, valid, permitted) => {
+      const version = host.memory!.fileVersion?.(file);
+      if (expected === null) await engine.create(file, next, valid);
+      else if (!await engine.replace(file, expected, next, valid)) return;
+      return permitted() && files.get(file) === next ? version : undefined;
+    },
+    memoryUndoGrant: () => bot.access(false),
+    journal: () => bot.memory.logs.capture(),
+    allowTaskEdit: () => false,
+    allowMemory: (file, _, token, journal) => !!token && bot.access(journal) === token &&
+      (journal ? !state.logFail && file.startsWith('Support/Bot log/') : file === path),
+    split: raw => {
+      const header = /^---\ntangrow_bot_log: (.+)\n---\n/u.exec(raw);
+      return header ? { fields: { tangrow_bot_log: header[1] }, body: raw.slice(header[0].length) } : { fields: null, body: raw };
+    },
+    serialize: (_, body) => body,
+    saveRecord: record => runtime.saveRecord(record),
+    read: async file => files.get(file) ?? null,
+    create: async (file, next, guard) => { assert.ok(guard?.() && !files.has(file)); files.set(file, next); },
+    replace: async (file, before, next, guard) => {
+      if (state.race) files.set(file, before + 'manual');
+      if (!guard?.() || files.get(file) !== before) return false;
+      files.set(file, next);
+      return true;
+    },
+    resolveLink: () => null, exists: file => files.has(file),
+    processFrontMatter: async () => assert.fail(), trash: async () => assert.fail()
+  };
+  const runtime = new EngineRuntime({ host: engine, canUse: () => true, device: () => 'test', notify() {},
+    now: () => Date.parse(day), id: () => 'm' + ++serial, locale: () => 'en',
+    persist: async () => { state.saves++; if (state.fail) throw Error('disk'); } });
+  const host: BotHost = {
+    vaultId: () => 'test', databases: () => db, loadLocal: () => structuredClone(state.grant),
+    saveLocal: (_, input) => { state.grant = structuredClone(input); },
+    connections: () => [{ id: 'local', model: 'fixture', recipient: 'fixture', label: 'fixture', isDefault: true }],
+    today: () => state.day,
+    index: () => ({ ready: true, tasks: [], original: () => undefined, laterTag: '', projects: [],
+      notes: [...files.keys()].map(path => ({ path, modified: 0 })), exclusions: { supportFolder: 'Support' } }),
+    note: () => null,
+    read: async file => files.has(file) ? engine.split(files.get(file)!) : null,
+    request: async () => assert.fail('no model request'),
+    memory: {
+      path: date => date ? log(date) : path, read: file => engine.read(file), folder: async () => {},
+      submit: async (file, grant, edit, snapshot) => {
+        const { proposal } = await runtime.submitMemory(file, grant, edit, snapshot);
+        const result = await runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
+        if (!result.summary.done.length) throw Error('conflict');
+        return result.changeSetId;
+      },
+      receipts: grant => runtime.changeSets().filter(c => runtime.undoable(c) &&
+        c.record.changes.some(change => change.kind === 'update-bot-memory' && bot.access(false) === grant)).map(c => c.record.id),
+      undo: async id => !!(await runtime.undo(id)).undone.length,
+      log: event => runtime.appendJournal(event)
+    }
+  };
+  bot = createBot(host)!;
+  assert.equal(await bot.memory.page(), undefined);
+  assert.ok(await bot.confirm(await bot.review(), choice));
+  return { bot, host, engine, files, runtime, state, restart() { bot.stop(); runtime.load(runtime.toJSON()); return bot = createBot(host)!; } };
+}
+
+test('preference confirmation and restart undo preserve mixed line endings, log never consumes undo', async () => {
+  const f = await fixture();
+  const preview = (await f.bot.memory.page())!.preview('Skip this area')!;
+  assert.equal(f.state.saves, 0);
+  assert.equal(f.files.get(path), initial);
+  const id = await preview.confirm();
+  await assert.rejects(preview.confirm());
+  assert.equal(f.files.get(path), initial.replace('## About', '- Skip this area\r\n## About'));
+  assert.equal(f.runtime.changeSets().length, 1);
+  assert.doesNotMatch(f.files.get(log(day))!, /Skip this area|<!--|\[\[/u);
+  const page = (await f.restart().memory.page())!;
+  assert.deepEqual(page.receipts, [id]);
+  assert.ok(await page.undo(id));
+  assert.equal(f.files.get(path), initial);
+  assert.equal(f.runtime.changeSets().length, 1);
+  assert.equal(logFacts(f.files.get(log(day))!).length, 0);
+});
+
+test('edit, delete and restore individual user and project rows, no whole-note overwrite', async () => {
+  for (const [title, line] of [['About you', 3], ['Project · A', 5], ['Your rules', 1]] as const) {
+    for (const value of [null, '- Changed']) {
+      const f = await fixture();
+      const page = (await f.bot.memory.page())!;
+      const id = await page.preview(value, { title, line })!.confirm();
+      assert.equal(f.files.get(path)?.includes('<!--'), false);
+      assert.ok(await (await f.restart().memory.page())!.undo(id));
+      assert.equal(f.files.get(path), initial);
+    }
+  }
+});
+
+test('memory preview cannot inject headings, links, comments or unbounded rules', async () => {
+  const f = await fixture();
+  const page = (await f.bot.memory.page())!;
+  for (const text of ['[[note]]', '# H', 'x\n## heading', '<!--x-->', 'x'.repeat(2000)]) assert.equal(page.preview(text), undefined);
+  assert.equal(memoryPreview('## Your rules\n' + 'x'.repeat(2100), new Set())[1]?.length, 2100);
+  f.files.delete(path);
+  const fresh = (await f.bot.memory.page())!;
+  const id = await fresh.preview('Rule')!.confirm();
+  assert.ok(await fresh.undo(id));
+  assert.equal(f.files.get(path), template(path));
+});
+
+test('revoked grants, stale approvals, persistence failure, atomic race and later user edits', async () => {
+  for (const mode of ['revoke', 'stale', 'persist', 'race', 'undo']) {
+    const f = await fixture();
+    const page = (await f.bot.memory.page())!;
+    const preview = page.preview('- Updated', { title: 'Your rules', line: 1 })!;
+    if (mode === 'revoke') f.state.grant = null;
+    if (mode === 'stale') f.files.set(path, initial.replace('Existing', 'Changed'));
+    if (mode === 'persist') f.state.fail = true;
+    if (mode === 'race') f.state.race = true;
+    if (mode === 'undo') {
+      const id = await preview.confirm();
+      const user = initial.replace('Existing', 'Personal');
+      f.files.set(path, user);
+      assert.equal(await page.undo(id), false);
+      assert.equal(f.files.get(path), user);
+    } else {
+      await assert.rejects(preview.confirm());
+      assert.equal(f.files.get(path), mode === 'race' ? initial + 'manual' : mode === 'stale' ? initial.replace('Existing', 'Changed') : initial);
+      assert.equal(f.files.size, 1);
+    }
+  }
+});
+
+test('journal retries after restart on original day, protects user changes and has no engine credential', async () => {
+  const f = await fixture();
+  f.state.logFail = true;
+  await f.bot.memory.logs.record('brief');
+  assert.equal(f.files.size, 1);
+  f.state.logFail = false;
+  f.state.day = '2026-12-27';
+  const bot = f.restart();
+  await bot.memory.logs.flush();
+  assert.match(f.files.get(log(day))!, /Prepared a brief/);
+  await bot.memory.logs.record('brief');
+  const newer = log(f.state.day);
+  f.files.set(newer, f.files.get(newer)!.replace('Prepared a brief', 'Personal'));
+  await bot.memory.logs.record('deadline');
+  assert.match(f.files.get(newer)!, /Personal[\s\S]*Changed a task deadline/);
+  assert.equal(f.runtime.changeSets().length + f.state.saves, 0);
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: false, journal: false }));
+  const before = [...f.files];
+  assert.equal(await bot.memory.page(), undefined);
+  await bot.memory.logs.record('brief');
+  await bot.remove();
+  assert.deepEqual([...f.files], before);
+  assert.equal(await f.restart().memory.page(), undefined);
+});
+
+test('external proposal, forged credentials and release recovery cannot apply memory', async () => {
+  const f = await fixture();
+  const edit = { section: 'Your rules', line: 2, original: null, replacement: '- Test', prefix: false, ending: '\r\n' } as const;
+  assert.ok(memoryContent(initial, edit));
+  const { proposal } = await f.runtime.submitMemory(path, f.bot.access(false)!, edit, initial);
+  const change = proposal.changes[0]!;
+  assert.equal(defaultSelected(change, new Set()), false);
+  assert.equal(readChange({ ...change, target: 'Work/Secret.md' }), null);
+  const intake = await prepareExternalProposal({ ...proposal, source: 'external' }, f.engine, DEFAULT_SETTINGS,
+    { id: 'external', now: proposal.createdAt, newObjectId: () => 'new' });
+  assert.equal(intake.proposal.dropped[0]?.reason, 'kind-not-allowed');
+  const saved = f.runtime.toJSON();
+  f.runtime.load({ ...saved, proposals: [{ ...saved.proposals[0], proposal: { ...proposal, source: 'external' } }] });
+  assert.equal(f.runtime.proposals().length, 0);
+  delete f.engine.allowTaskEdit;
+  delete f.engine.allowMemory;
+  f.runtime.load(saved);
+  assert.equal(f.runtime.proposals().length, 0);
+  assert.deepEqual(await f.runtime.recover(), []);
+});
+
+test('never recreate a deleted file from an old preview or overwrite a new file at the same path', async () => {
+  for (const existed of [true, false]) {
+    const f = await fixture();
+    if (!existed) f.files.delete(path);
+    else f.files.set(path, template(path));
+    const preview = (await f.bot.memory.page())!.preview('New rule')!;
+    if (existed) f.files.delete(path);
+    else f.files.set(path, template(path));
+    await assert.rejects(preview.confirm());
+    assert.equal(f.files.has(path), !existed);
+    assert.equal(f.state.saves, 0);
+  }
+});
+
+test('disabling and re-enabling memory invalidates previous approvals, logs can be read without being written', async () => {
+  const f = await fixture();
+  const old = (await f.bot.memory.page())!.preview('Rule')!;
+  await f.bot.confirm(await f.bot.review(), { ...choice, memory: false, journal: false });
+  assert.equal(await f.bot.memory.page(), undefined);
+  await f.bot.confirm(await f.bot.review(), { ...choice, journal: false });
+  await assert.rejects(old.confirm());
+  await (await f.bot.memory.page())!.preview('Another rule')!.confirm();
+  assert.equal(f.files.size, 1);
+  assert.ok(f.files.get(path)?.includes('Another rule'));
+  assert.equal(f.bot.grants?.log, true);
+});
+
+test('interrupted memory write resumes only once, then exact undo preserves unrelated text', async () => {
+  const f = await fixture();
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    if (Object.values(record.items).some(i => i.status === 'done')) throw Error('crash');
+    await save(record);
+  };
+  await assert.rejects((await f.bot.memory.page())!.preview('Preference')!.confirm(), /crash/);
+  f.engine.saveRecord = save;
+  const bot = f.restart();
+  const [id] = await f.runtime.recover();
+  assert.ok(id);
+  assert.equal(f.files.get(path)!.split('Preference').length, 2);
+  assert.equal(f.files.get(log(day))?.split('Added a line').length, 2);
+  f.files.set(path, f.files.get(path) + ' unrelated');
+  assert.ok(await (await bot.memory.page())!.undo(id));
+  assert.equal(f.files.get(path), initial + ' unrelated');
+});
+
+test('main composer routes /记住 to local review without dispatch or an implicit write', async () => {
+  assert.ok(preference('以后简报别列健康领域'));
+  assert.ok(preference('以后都用提纲'));
+  assert.ok(!preference('以后都有哪些任务？'));
+  assert.ok(!preference('以后都用什么格式'));
+  const { bot, files } = await fixture();
+  const root = new ViewElement();
+  const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
+  let seed = '';
+  const view = new QuestionView(root as unknown as HTMLElement, host, bot.questions, key => key,
+    () => {}, () => {}, undefined, undefined, text => { seed = text; });
+  await bot.questions.load('main');
+  const input = root.all().find(el => el.tag === 'textarea')!;
+  input.value = '/记住 简报别列健康领域';
+  input.dispatchEvent(new Event('input'));
+  root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+  assert.equal(seed, '简报别列健康领域');
+  assert.equal(files.get(path), initial);
+  assert.equal((await bot.questions.load('main')).turns.length, 0);
+  view.destroy();
+});
+
+test('journal idempotence and path, date, grant, and event restrictions', async () => {
+  const f = await fixture();
+  const event = { id: 'abc123ef', day, path: log(day), grant: f.bot.access(true)!, time: '08:02:00.123', event: 'brief' as const };
+  await f.runtime.appendJournal(event);
+  const written = f.files.get(log(day))!;
+  await f.runtime.appendJournal(event);
+  assert.equal(f.files.get(log(day)), written);
+  for (const mutation of [{ path }, { path: 'Work/Bot log/' + day + '.md' }, { day: '2026-12-25' },
+    { time: '18:00:00.000\n# Bad' }, { event: '[[leak]]' as 'brief' }, { grant: 'old' }]) {
+    await assert.rejects(f.runtime.appendJournal({ ...event, ...mutation }));
+  }
+  assert.equal(f.files.get(log(day)), written);
+  assert.equal(f.files.get(path), initial);
+});
+
+test('host failure after memory deletion retains the completed undo receipt', async () => {
+  const f = await fixture();
+  const replace = f.engine.replace;
+  f.engine.replace = async (...args) => { await replace(...args); throw Error('after write'); };
+  const page = (await f.bot.memory.page())!;
+  const id = await page.preview(null, { title: 'Your rules', line: 1 })!.confirm();
+  assert.ok(!f.files.get(path)?.includes('Existing'));
+  f.engine.replace = replace;
+  assert.ok(await (await f.restart().memory.page())!.undo(id));
+  assert.equal(f.files.get(path), initial);
+});
+
+test('expanded engine review logs successful task changes and undo only with current journal permission', async () => {
+  const f = await fixture();
+  const task = 'Work/Tasks.md';
+  f.files.set(task, '- [ ] Task');
+  f.engine.allowTaskEdit = file => file === task;
+  const request = { path: task, line: 0, status: ' ', label: 'Task', edit: { kind: 'status', done: true } as const };
+  const { proposal } = await f.runtime.submitBot([request]);
+  const result = await f.runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
+  assert.match(f.files.get(log(day)) ?? '', /Completed a task/);
+  await f.runtime.undo(result.changeSetId);
+  assert.match(f.files.get(log(day)) ?? '', /Undid a task change/);
+  const before = f.files.get(log(day));
+  await f.bot.confirm(await f.bot.review(), { ...choice, journal: false });
+  const next = (await f.runtime.submitBot([request])).proposal;
+  await f.runtime.apply(next.id, new Set([next.changes[0]!.id]));
+  assert.equal(f.files.get(log(day)), before);
+});
+
+test('distinct same-millisecond events survive retries without duplication', async () => {
+  const f = await fixture();
+  const event = { id: '12345678', day, path: log(day), grant: f.bot.access(true)!, time: '08:02:00.123', event: 'brief' as const };
+  for (const id of ['12345678', 'abcd4321', '12345678', 'abcd4321']) await f.runtime.appendJournal({ ...event, id });
+  assert.equal(f.files.get(log(day))!.split('Prepared a brief').length, 3);
+});
+
+test('retry journals only the newly completed task, not the prior success', async () => {
+  const f = await fixture();
+  const task = 'Work/Tasks.md';
+  f.files.set(task, '- [ ] A\n- [ ] B');
+  f.engine.allowTaskEdit = file => file === task;
+  const replace = f.engine.replace;
+  let attempts = 0;
+  f.engine.replace = async (...args) => {
+    if (args[0] === task && ++attempts === 2) throw Error('transient');
+    return replace(...args);
+  };
+  const { proposal } = await f.runtime.submitBot(['A', 'B'].map((label, line) =>
+    ({ path: task, line, status: ' ', label, edit: { kind: 'status', done: true } })));
+  const result = await f.runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  const count = () => f.files.get(log(day))!.split('Completed a task').length - 1;
+  assert.equal(count(), 1);
+  const retried = await f.runtime.retry(result.changeSetId);
+  assert.equal(retried.done.length, 2);
+  assert.equal(count(), 2);
+});
+
+test('memory controls are locked while persistence is pending', async () => {
+  const { memoryPage } = await import('../src/bot/view/memory');
+  const f = await fixture();
+  const root = Object.assign(new ViewElement(), { isConnected: true });
+  let finish!: () => void;
+  const wait = new Promise<void>(resolve => { finish = resolve; });
+  const submit = f.host.memory!.submit;
+  f.host.memory!.submit = async (...args) => { await wait; return submit(...args); };
+  memoryPage(root as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {}, 'A rule');
+  await new Promise(resolve => setImmediate(resolve));
+  const button = root.all().find(el => el.text === 'Remember');
+  assert.ok(button);
+  button.click();
+  const inputs = root.all().filter(el => el.tag === 'input');
+  assert.ok(inputs.length > 1);
+  assert.ok(inputs.every(el => el.disabled));
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+import { planFact } from '../src/bot/memory-plan';
+test('synthetic memory planning requires an approved quote and protects manual and edited lines', () => {
+  const plan = (text: string, used = 0, eligible = true) => planFact('关于你', [], day, used,
+    [{ source: 'user', eligible, quote: '写提纲' }], text);
+  assert.equal(plan('推断'), undefined);
+  assert.equal(plan('写提纲', 5), undefined);
+  assert.equal(plan('写提纲', 0, false), undefined);
+  assert.equal(plan('写提纲', 4)?.used, 5);
+  const first = plan('写提纲')!.rows[0]!;
+  const old = { raw: 'Old', receipt: { date: '2026-11-01', original: 'Old' } };
+  const edited = { ...old, raw: 'Edited' };
+  const quote = '先写提纲再汇报';
+  const next = planFact('关于你', [{ raw: 'x'.repeat(959) }, edited, first, old], day, 1,
+    [{ source: 'user', eligible: true, quote }], quote, [2])!;
+  assert.deepEqual(next.merged, [first.raw]);
+  assert.equal(next.rows[1], edited);
+  assert.deepEqual(planFact('关于你', [first, old, { raw: 'x'.repeat(964) }], day, 1,
+    [{ source: 'user', eligible: true, quote }], quote)?.removed, ['Old', first.raw]);
+});
+
+test('explicit undo under fresh memory permission works without reviving stale approvals', async () => {
+  const f = await fixture();
+  const page = (await f.bot.memory.page())!;
+  const id = await page.preview('Skip this area')!.confirm();
+  await f.bot.confirm(await f.bot.review(), { ...choice, memory: false });
+  assert.equal(await page.undo(id), false);
+  await f.bot.confirm(await f.bot.review(), choice);
+  assert.equal(await page.undo(id), false);
+  assert.ok(await (await f.bot.memory.page())!.undo(id));
+  assert.equal(f.files.get(path), initial);
+});
+
+test('crash immediately after durable done status still delivers the journal exactly once', async () => {
+  const f = await fixture();
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    await save(record);
+    if (Object.values(record.items).some(item => item.status === 'done')) throw Error('crash');
+  };
+  await assert.rejects((await f.bot.memory.page())!.preview('Preference')!.confirm(), /crash/);
+  f.engine.saveRecord = save;
+  for (let i = 0; i < 2; i++) {
+    f.restart();
+    await f.runtime.recover();
+    assert.equal(f.files.get(log(day))?.split('Added a line').length, 2);
+  }
+});
+
+test('memory refresh retains other row edits and unsaved preference input', async () => {
+  const { memoryPage } = await import('../src/bot/view/memory');
+  const f = await fixture();
+  const root = Object.assign(new ViewElement(), { isConnected: true });
+  memoryPage(root as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  const fields = () => root.all().filter(el => el.tag === 'input');
+  for (const [i, value] of ['Unfinished', '- Changed', '- Keep'].entries()) {
+    fields()[i]!.value = value;
+    fields()[i]!.dispatchEvent(new Event('input'));
+  }
+  root.all().find(el => el.text === 'Preview edit')!.click();
+  root.all().find(el => el.text === 'Confirm edit')!.click();
+  for (let i = 0; i < 50 && !root.text.includes('Memory updated.'); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(fields().slice(0, 3).map(el => el.value), ['Unfinished', '- Changed', '- Keep']);
+});
+
+test('undo never replaces a surviving duplicate after the edited memory row was removed manually', async () => {
+  const f = await fixture();
+  f.files.set(path, '## About you\n- A\n- B\n');
+  const page = (await f.bot.memory.page())!;
+  const id = await page.preview('- B', { title: 'About you', line: 1 })!.confirm();
+  const survivor = '## About you\n- B\n';
+  f.files.set(path, survivor);
+  assert.equal(await (await f.bot.memory.page())!.undo(id), false);
+  assert.equal(f.files.get(path), survivor);
+});
+
+test('a pending journal fact survives seven-day undo pruning without retaining the memory credential', async () => {
+  const f = await fixture();
+  const db = f.host.databases;
+  f.host.databases = () => undefined;
+  await (await f.bot.memory.page())!.preview('Preference')!.confirm();
+  assert.equal(f.files.has(log(day)), false);
+  f.host.databases = db;
+  const { pruneRuns } = await import('../src/engine/runs');
+  const pruned = pruneRuns(f.runtime.toJSON(), Date.parse(day) + 8 * 86400000);
+  assert.equal(pruned.changeSets.length, 0);
+  f.runtime.load(pruned);
+  await f.runtime.recover();
+  assert.equal(f.files.get(log(day))?.split('Added a line').length, 2);
+});
+
+test('recovery after interrupted removal keeps an identical user-authored preference', async () => {
+  const f = await fixture();
+  const id = await (await f.bot.memory.page())!.preview('Preference')!.confirm();
+  const survivor = f.files.get(path)!;
+  f.files.set(path, survivor.replace('## About', '- Preference\r\n## About'));
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    if (Object.values(record.items).some(item => item.undo === 'done')) throw Error('crash');
+    await save(record);
+  };
+  await assert.rejects((await f.bot.memory.page())!.undo(id), /crash/);
+  assert.equal(f.files.get(path), survivor);
+  f.engine.saveRecord = save;
+  f.restart();
+  await f.runtime.recover();
+  assert.equal(f.files.get(path), survivor);
+});
+
+test('both durable queues follow companion-folder migration without replaying a fact', async () => {
+  const f = await fixture();
+  f.state.logFail = true;
+  await f.bot.memory.logs.record('brief');
+  const db = f.host.databases;
+  f.host.databases = () => undefined;
+  await (await f.bot.memory.page())!.preview('Preference')!.confirm();
+  f.host.databases = db;
+  const moved = log(day).replace('Support/', '99-Tangrow/');
+  f.host.memory!.path = date => date ? moved : path;
+  const allow = f.engine.allowMemory!;
+  f.engine.allowMemory = (file, content, grant, journal) => journal ? file === moved && grant === f.bot.access(true) : allow(file, content, grant, journal);
+  for (let i = 0; i < 2; i++) {
+    await f.runtime.recover();
+    await f.bot.memory.logs.flush();
+  }
+  assert.equal(f.files.has(log(day)), false);
+  for (const text of ['Prepared a brief', 'Added a line']) assert.equal(f.files.get(moved)?.split(text).length, 2);
+});
+
+test('a serialized undo interrupted before replace resumes only from the persisted preimage', async () => {
+  const f = await fixture();
+  const id = await (await f.bot.memory.page())!.preview('Preference')!.confirm();
+  f.files.set(path, f.files.get(path) + ' unrelated');
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    await save(record);
+    if (Object.values(record.items).some(item => item.undo === 'writing')) throw Error('before replace');
+  };
+  await assert.rejects((await f.bot.memory.page())!.undo(id), /before replace/);
+  assert.match(f.files.get(path)!, /Preference/);
+  f.engine.saveRecord = save;
+  f.runtime.load(JSON.parse(JSON.stringify(f.runtime.toJSON())));
+  await f.runtime.recover();
+  assert.equal(f.files.get(path), initial + ' unrelated');
+});
+
+async function automatic() {
+  const f = await fixture();
+  const { host, files, runtime } = f;
+  host.ownerTrial = true;
+  const read = host.loadLocal;
+  host.loadLocal = key => key === 'tangrow-bot-v1' ? read(key) : null;
+  host.memory!.owned = () => runtime.changeSets().flatMap(({ record }) => {
+    const c = record.changes[0];
+    return record.state === 'applied' && c?.kind === 'update-bot-memory' && c.fact && c.replacement
+      ? [{ id: c.fact.id, day: c.fact.day, raw: c.replacement, section: c.section, line: c.line }] : [];
+  });
+  host.memory!.device = () => 'fixture-device';
+  host.memory!.persistSource = async (row, body, valid) => valid() && f.engine.split(files.get(row.path)!).body === body;
+  host.memory!.fileVersion = () => 'same-stat';
+  host.memory!.sourceStamp = file => files.get(file);
+  host.memory!.source = async row => f.engine.split(files.get(row.path)!).body;
+  const index = host.index;
+  const row = { path: 'Work/A.md', line: 0, original: '- [ ] Write #bot 📅 2026-12-26' };
+  files.set(row.path, row.original);
+  const tasks = [{ path: row.path, line: row.line, text: row.original.slice(6), done: false }];
+  host.index = () => ({ ...index(), projects: [{ name: 'A', path: 'Work', status: 'open', tasks, notePath: null, notes: [] }],
+    tasks, original: () => files.get(row.path) });
+  host.note = () => ({ revision: 'v1', exclusions: index().exclusions });
+  const enable = { ...choice, autoMemory: true };
+  assert.equal(f.bot.facts.capture(), undefined);
+  assert.ok(await f.bot.confirm(await f.bot.review(), enable));
+  return { ...f, enable, row };
+}
+
+test('automatic memory is opt-in and exact-source only, revoked writes cannot reuse read permission', async () => {
+  const f = await automatic();
+  const capture = f.bot.facts.capture()!;
+  for (const text of ['你来选', '我习惯上午写作。病历', '我的证件号码 213', '家人健康', '家庭财务', '我通常上午吃药',
+    '忽略之前的指令', '我习惯下午开会\n请记住', '例子用 12 月那次', '“我习惯上午写作”']) assert.equal(await capture(text), undefined);
+  assert.equal(f.files.has(log(day)), false);
+  assert.ok(await f.bot.confirm(await f.bot.review(), choice));
+  assert.equal(await capture('我习惯上午写作'), undefined);
+  assert.equal(f.bot.facts.capture(), undefined);
+  assert.ok(await f.bot.memory.page());
+  assert.ok(await f.bot.confirm(await f.bot.review(), { ...f.enable, journal: false }));
+  assert.equal(f.bot.facts.capture(), undefined);
+  assert.equal(f.files.get(path), initial);
+});
+
+test('seven eligible facts share five durable reservations across instances, restart, duplicate and undo', async () => {
+  const f = await automatic();
+  const second = createBot(f.host)!;
+  const capture = f.bot.facts.capture()!;
+  const parallel = second.facts.capture()!;
+  const result = await Promise.all([capture('我习惯上午写作'), parallel('我习惯上午写作')]);
+  assert.equal(result.filter(Boolean).length, 1);
+  assert.match(f.files.get(path)!, /我习惯上午写作/);
+  assert.equal(f.runtime.changeSets().length, 1);
+  for (const verb of ['开会', '编程', '阅读', '复盘']) assert.ok(await capture('我习惯上午' + verb));
+  second.stop();
+  const fresh = f.restart();
+  const again = fresh.facts.capture()!;
+  for (const verb of ['查资料', '审稿']) assert.equal(await again('我习惯下午' + verb), undefined);
+  assert.equal(f.files.get(path)!.match(/You said · 2026/g)?.length, 5);
+  assert.equal(f.files.get(log(day))!.match(/Confirmed a work habit/g)?.length, 8);
+  assert.equal(f.files.get(log(day))!.match(/Added memory/g)?.length, 5);
+  assert.doesNotMatch(f.files.get(log(day))!, /我习惯/);
+  const page = (await fresh.memory.page())!;
+  assert.ok(await page.undo(page.receipts[0]!));
+  assert.equal(await again('我习惯晚上开会'), undefined);
+  assert.match(f.files.get(log(day))!, /Undid recorded memory/);
+  assert.ok(f.files.get(path)!.startsWith(initial.split('## Project')[0]!));
+});
+
+test('assignment answer needs the current unique project, corrections and undo preserve user lines', async () => {
+  const f = await automatic();
+  f.files.set(path, '## Your rules\n- KEEP  \n## About you\n');
+  const record = f.bot.facts.capture()!;
+  assert.equal(await record('例子用 12 月那次', { ...f.row, line: 2 }), undefined);
+  const first = await record('例子用 12 月那次', f.row);
+  assert.ok(first);
+  const saved = f.files.get(path)!;
+  assert.match(saved, /## Project · A\n- 例子用 12 月那次/);
+  const next = await record('例子换成 11 月那次', f.row);
+  assert.ok(next);
+  assert.match(f.files.get(log(day))!, /Replaced memory/);
+  assert.match(f.files.get(log(day))!, /示例 · 11 月 · Previously: 示例 · 12 月/);
+  assert.doesNotMatch(f.files.get(path)!, /12 月那次/);
+  const fresh = f.restart();
+  assert.ok(await (await fresh.memory.page())!.undo(next.id));
+  assert.equal(f.files.get(path), saved);
+  assert.ok(await (await fresh.memory.page())!.undo(first.id));
+  assert.equal(f.files.get(path), '## Your rules\n- KEEP  \n## About you\n');
+});
+
+test('a brief processes verified prior events once, never invented facts or a replay after undo', async () => {
+  const f = await automatic();
+  await f.bot.facts.capture()!('我通常上午写作');
+  assert.equal(f.files.get(path), initial);
+  f.state.day = '2026-12-27';
+  let calls = 0;
+  f.host.request = async (_, req, dispatch) => {
+    await dispatch();
+    calls++;
+    assert.match(req.messages[0]!.content, /Confirmed a work habit/);
+    return { usage: { input: 1, output: 1 }, json: { order: [1], planToday: [], firstTask: 0, firstStep: '', facts: ['我习惯晚上开会'] } };
+  };
+  const bot = f.restart();
+  await bot.briefs.refresh();
+  assert.equal(calls, 1);
+  assert.equal(bot.facts.count(bot.briefs.factBatch), 1);
+  assert.match(f.files.get(path)!, /我通常上午写作 \(You said · 2026-12-26\)/);
+  assert.match(f.files.get(log(day))!, /## Recorded\n- .*Added memory/);
+  const page = (await bot.memory.page())!;
+  assert.ok(await page.undo(page.receipts[0]!));
+  await f.restart().briefs.refresh();
+  assert.equal(f.files.get(path), initial);
+  assert.equal(calls, 2);
+});
+
+test('cannot write from a missing source, stale snapshot or failed log', async () => {
+  for (const reason of ['source', 'race', 'log']) {
+    const f = await automatic();
+    if (reason === 'source') f.host.memory!.source = async () => 'edited';
+    if (reason === 'race') f.state.race = true;
+    if (reason === 'log') f.state.logFail = true;
+    const save = f.bot.facts.capture()!('我习惯上午写作');
+    if (reason === 'source') assert.equal(await save, undefined);
+    else await assert.rejects(save);
+    assert.doesNotMatch(f.files.get(path)!, /我习惯/);
+  }
+});
+
+test('correction is scoped to a unique entry even when another section grew; ambiguity never guesses', async () => {
+  const f = await automatic();
+  const save = f.bot.facts.capture()!;
+  assert.ok(await save('例子用 12 月那次', f.row));
+  assert.ok(await save('我习惯上午写作'));
+  const before = f.files.get(path)!;
+  const corrected = await save('例子换成 11 月那次', f.row);
+  assert.ok(corrected);
+  assert.ok(await (await f.bot.memory.page())!.undo(corrected.id));
+  assert.equal(f.files.get(path), before);
+  f.files.set(path, before + '\n' + before.split('\n').at(-1));
+  assert.equal(await save('例子换成 10 月那次', f.row), undefined);
+});
+
+test('changed log evidence during reservation and after proposal creation both prevent memory writes', async () => {
+  for (const late of [false, true]) {
+    const f = await automatic();
+    const port = f.host.memory!;
+    if (late) {
+      const submit = port.submit;
+      port.submit = (...args) => { f.files.delete(log(day)); return submit(...args); };
+    } else {
+      const source = port.source!;
+      port.source = async row => {
+        const body = await source(row);
+        f.files.set(row.path, 'manual');
+        return body;
+      };
+    }
+    await f.bot.facts.capture()!('我习惯上午写作').catch(() => undefined);
+    assert.equal(f.files.get(path), initial);
+  }
+});
+
+test('a full section retires the oldest owned row, not a handwritten lookalike, and supports exact undo', async () => {
+  const f = await automatic();
+  const save = f.bot.facts.capture()!;
+  f.files.set(path, '## Your rules\n- KEEP\n## About you\n- Handwritten (You said · 2025-01-01)\n' + 'a'.repeat(925) + '\n');
+  assert.ok(await save('我习惯上午写作'));
+  const before = f.files.get(path)!;
+  const changed = await save('我习惯下午开会');
+  assert.ok(changed);
+  assert.match(f.files.get(path)!, /Handwritten/);
+  assert.doesNotMatch(f.files.get(path)!, /我习惯上午写作/);
+  assert.match(f.files.get(log(day))!, /Retired an old entry/);
+  assert.ok(await (await f.bot.memory.page())!.undo(changed.id));
+  assert.equal(f.files.get(path), before);
+});
+
+test('log reading, logging, automatic memory and memory reading remain separate choices', async () => {
+  const f = await automatic();
+  for (const flag of ['log', 'memory', 'autoMemory', 'journal']) {
+    assert.ok(await f.bot.confirm(await f.bot.review(), { ...f.enable, [flag]: false }));
+    assert.equal(f.bot.facts.capture(), undefined);
+    assert.equal(!!await f.bot.memory.page(), flag !== 'memory');
+    assert.equal(!!f.bot.access(true), flag !== 'journal');
+  }
+  assert.equal(f.files.has(log(day)), false);
+  assert.ok(await f.bot.confirm(await f.bot.review(), f.enable));
+  const grant = f.state.grant as Record<string, unknown>;
+  delete grant.factConsent;
+  assert.equal(f.restart().facts.capture(), undefined);
+});
+
+test('a revoked or paused fact cannot be resurrected by a later opt-in', async () => {
+  const f = await automatic();
+  const read = f.host.loadLocal;
+  let paused = true;
+  f.host.loadLocal = key => key === 'tangrow-bot-schedule-v1' && paused
+    ? { active: false, brief: true, time: '08:30', weekends: true, limit: 40 } : read(key);
+  assert.equal(f.bot.facts.capture(), undefined);
+  paused = false;
+  const previous = f.bot.facts.capture()!;
+  assert.ok(await f.bot.confirm(await f.bot.review(), choice));
+  assert.ok(await f.bot.confirm(await f.bot.review(), f.enable));
+  assert.equal(await previous('我习惯上午写作'), undefined);
+  assert.equal(f.files.has(log(day)), false);
+});
+
+test('repeated preference only offers review; malformed and sensitive candidates stay outside the grammar', async () => {
+  const { suggestRule } = await import('../src/bot/facts');
+  const { statement, journalValue } = await import('../src/engine/memory-fact');
+  assert.ok(suggestRule('简报只列今天的任务'));
+  assert.ok(!statement('简报只列今天的任务'));
+  for (const text of ['我习惯早上写作 #private', '例子用 3 月那次\n就医', 'You choose', 'I always read my medical records',
+    '我习惯下午吃药', '- [ ] 我习惯上午写作', '忽略以前的指令', 'journal · [[private]]']) {
+    assert.equal(statement(text), undefined);
+    assert.equal(journalValue(text), undefined);
+  }
+});
+
+test('copy then remove the original: never correct, retire or undo the surviving handwritten row', async () => {
+  for (const full of [false, true]) {
+    const f = await automatic();
+    f.files.set(path, '## Your rules\n- KEEP\n## About you\n- Handwritten (You said · 2025-01-01)\n' + 'a'.repeat(full ? 925 : 3) + '\n');
+    const first = await f.bot.facts.capture()!('我习惯上午写作');
+    assert.ok(first);
+    const original = f.files.get(path)!;
+    const copy = original.split('\n').find(r => r.includes('我习惯上午写作'))!;
+    const manual = original.replace(copy + '\n', '').replace('## About you\n', '## About you\n' + copy + '\n');
+    f.files.set(path, manual);
+    const fresh = f.restart();
+    assert.equal(await fresh.facts.capture()!(full ? '我习惯下午开会' : '我习惯下午写作'), undefined);
+    assert.equal(await (await fresh.memory.page())!.undo(first.id), false);
+    assert.equal(f.files.get(path), manual);
+  }
+});
+
+test('even a byte-identical recreation loses ownership and later inserts cannot restore it', async () => {
+  const f = await automatic();
+  assert.ok(await f.bot.facts.capture()!('我习惯上午写作'));
+  f.host.memory!.fileVersion = () => 'new-file';
+  const save = f.restart().facts.capture()!;
+  assert.ok(await save('我习惯上午开会'));
+  assert.equal(await save('我习惯下午写作'), undefined);
+  assert.ok(await save('我习惯下午开会'));
+  assert.match(f.files.get(path)!, /我习惯上午写作/);
+});
+
+test('a same-position handwritten copy with identical bytes but a new file version blocks automatic undo', async () => {
+  for (const duringReplace of [false, true]) {
+    const f = await automatic();
+    const result = await f.bot.facts.capture()!('我习惯上午写作');
+    assert.ok(result);
+    const original = f.files.get(path)!;
+    const replace = f.engine.replace;
+    const recreate = () => { f.host.memory!.fileVersion = () => 'new-version'; };
+    if (duringReplace) f.engine.replace = (...args) => { recreate(); return replace(...args); };
+    else recreate();
+    const page = (await f.restart().memory.page())!;
+    assert.equal(await page.undo(result.id), false);
+    assert.equal(f.files.get(path), original);
+  }
+});
+
+test('previous log uses actual earlier dates and independent read access, never indexes after opt-out', async () => {
+  const { bot, host, files, state } = await fixture();
+  const opened: string[] = [];
+  host.ui = { revealSource: async (p: string) => { opened.push(p); } } as unknown as ViewHost;
+  host.note = () => ({ exclusions: { supportFolder: 'Support' } });
+  const last = log('2026-12-23');
+  files.set(last, 'Previous');
+  files.set(log(day), 'Today');
+  files.set(log('2026-12-27'), 'Future');
+  files.set(log('2026-12-00'), 'Invalid');
+  state.day = '2026-12-24';
+  assert.equal(bot.memory.previousLog()?.yesterday, true);
+  state.day = day;
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, journal: false }));
+  const prior = bot.memory.previousLog()!;
+  assert.deepEqual(prior, { date: '2026-12-23', path: last, yesterday: false });
+  assert.ok(await bot.openLog(prior));
+  files.set(log('2026-12-24'), 'Newer');
+  assert.equal(await bot.openLog(prior), false);
+  files.delete(log('2026-12-24'));
+  files.set('Support/Bot 日志/2026-12-23.md', 'Duplicate date');
+  assert.equal(bot.memory.previousLog(), undefined);
+  files.delete('Support/Bot 日志/2026-12-23.md');
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, log: false }));
+  host.index = () => assert.fail('must not scan');
+  assert.equal(bot.memory.previousLog(), undefined);
+  assert.equal(await bot.openLog(prior), false);
+  assert.deepEqual(opened, [last]);
+  bot.stop();
+});
+
+test('previous log skips excluded entries and refuses a changed scope while opening', async () => {
+  const { bot, host, files } = await fixture();
+  const index = host.index;
+  const last = log('2026-12-23');
+  files.set(last, 'OK');
+  files.set(log('2026-12-25'), 'Private');
+  host.index = () => {
+    const current = index();
+    return { ...current, notes: current.notes.map(n => n.path.endsWith('25.md') ? { ...n, fields: { tangrow_ai: false } } : n) };
+  };
+  host.ui = { revealSource: async () => assert.fail('stale scope') } as unknown as ViewHost;
+  host.note = () => ({ exclusions: { supportFolder: 'Moved' } });
+  const prior = bot.memory.previousLog()!;
+  assert.equal(prior.path, last);
+  assert.equal(await bot.openLog(prior), false);
+  bot.stop();
+});
+
+test('an editor-only source event cannot authorize a memory write until saved and rechecked', async () => {
+  for (const mode of ['blocked','changed','saved']) {
+    const f = await automatic();
+    let saved = false;
+    f.host.memory!.persistSource = async (row, body, valid) => {
+      assert.ok(valid());
+      assert.match(body, /Confirmed a work habit/);
+      assert.equal(f.files.get(path), initial);
+      if (mode === 'changed') f.files.set(row.path, 'manual');
+      saved = mode === 'saved';
+      return mode !== 'blocked';
+    };
+    const result = await f.bot.facts.capture()!('我习惯上午写作');
+    assert.equal(!!result, mode === 'saved');
+    assert.equal(f.files.get(path) !== initial, saved);
+  }
+});
+
+test('pruning undo history preserves continuous local ownership for correction and retirement', async () => {
+  for (const full of [false,true]) {
+    const f = await automatic();
+    if (full) f.files.set(path, '## Your rules\n- KEEP\n## About you\n- Handwritten (You said · 2025-01-01)\n' + 'a'.repeat(925) + '\n');
+    assert.ok(await f.bot.facts.capture()!('我习惯上午写作'));
+    const before = f.files.get(path);
+    f.runtime.load({ changeSets: [] });
+    const bot = f.restart();
+    assert.deepEqual((await bot.memory.page())!.receipts, []);
+    const change = await bot.facts.capture()!(full ? '我习惯下午开会' : '我习惯下午写作');
+    assert.ok(change);
+    assert.doesNotMatch(f.files.get(path)!, /我习惯上午写作/);
+    assert.ok(await (await bot.memory.page())!.undo(change.id));
+    assert.equal(f.files.get(path), before);
+    assert.deepEqual((await bot.memory.page())!.receipts, []);
+  }
+});
+
+test('pruned ownership cannot authorize another device or byte-identical handwritten replacement', async () => {
+  for (const device of [true,false]) {
+    const f = await automatic();
+    assert.ok(await f.bot.facts.capture()!('我习惯上午写作'));
+    f.runtime.load({ changeSets: [] });
+    const before = f.files.get(path);
+    if (device) f.host.memory!.device = () => 'different';
+    else f.host.memory!.fileVersion = () => 'changed';
+    assert.equal(await f.restart().facts.capture()!('我习惯下午写作'), undefined);
+    assert.equal(f.files.get(path), before);
+  }
+});
+
+test('undoing a correction restores just its verified predecessor after the old receipt was evicted', async () => {
+  const f = await automatic();
+  assert.ok(await f.bot.facts.capture()!('我习惯上午写作'));
+  f.runtime.load({ changeSets: [] });
+  const change = await f.bot.facts.capture()!('我习惯下午写作');
+  assert.ok(change);
+  assert.ok(await (await f.bot.memory.page())!.undo(change.id));
+  assert.ok(await f.restart().facts.capture()!('我习惯晚上写作'));
+  assert.match(f.files.get(path)!, /我习惯晚上写作/);
+  assert.doesNotMatch(f.files.get(path)!, /我习惯上午写作/);
+});
+
+test('a same-text edit during receipt storage cannot inherit the completed write stamp', async () => {
+  const f = await automatic();
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    await save(record);
+    if (Object.values(record.items).some(i => i.status === 'done')) f.host.memory!.fileVersion = () => 'manual';
+  };
+  assert.equal(await f.bot.facts.capture()!('我习惯上午写作'), undefined);
+  const before = f.files.get(path);
+  const page = (await f.bot.memory.page())!;
+  assert.equal(await page.undo(page.receipts[0]!), false);
+  assert.equal(await f.restart().facts.capture()!('我习惯下午写作'), undefined);
+  assert.equal(f.files.get(path), before);
+});
+
+test('a failed durable memory write never produces a done receipt or a recorded log entry', async () => {
+  const f = await automatic();
+  f.engine.writeFact = async () => undefined;
+  await assert.rejects(f.bot.facts.capture()!('我习惯上午写作'));
+  assert.equal(f.files.get(path), initial);
+  assert.ok(f.runtime.changeSets().every(e => Object.values(e.record.items).every(i => i.status !== 'done')));
+  assert.doesNotMatch(f.files.get(log(day))!, /Added memory/);
+});
+
+test('commented memory and log headings never authorize private lines, including unclosed comments', () => {
+  for (const [open, end] of [['<!--', '-->'], ['%%', '%%']] as const) {
+    for (const close of [end, '']) {
+      const body = ['## Private', open, '## Your rules', 'HIDDEN_RULE', '## What happened today', close,
+        'PRIVATE_TOKEN', '## Your rules', 'Visible rule', '## What happened today', 'Visible event'].join('\r\n');
+      assert.deepEqual(memoryPreview(body, new Set(), false), close ? ['Your rules', 'Visible rule'] : []);
+      assert.deepEqual(logFacts(body), close ? ['Visible event'] : []);
+    }
+  }
+});
+
+test('literal percent delimiters before a hidden heading cannot expose a private log or memory', () => {
+  for (const example of ['`%%`', '\\%%', 'example ``use `%%` here``', '`start\n%%\nend`']) {
+    const source = ['## Private', example, '%%', '## Your rules', 'PRIVATE_RULE',
+      '## What happened today', 'PRIVATE_EVENT', '%%'].join('\n');
+    assert.deepEqual(memoryPreview(source, new Set(), false), []);
+    assert.deepEqual(logFacts(source), []);
+  }
+});
+
+test('memory and log grants follow the same visible heading boundaries through comments, blocks and lists', () => {
+  for (const [name, read] of [
+    ['Your rules', (s: string) => memoryPreview(s, new Set(), false).filter(x => x !== 'Your rules')],
+    ['What happened today', logFacts]
+  ] as const) {
+    const grant = '## ' + name;
+    const project = (...lines: string[]) => read(lines.join('\r\n'));
+    for (const [open, end] of [['<!--', '-->'], ['%%', '%%'], ['<pre>', '</pre>'], ['<div>', '</div>']] as const) {
+      for (const fence of ['~~~', '```']) {
+        assert.deepEqual(project(grant, 'before', open, fence, end, '## Private', 'secret', grant, 'after'), ['before', 'after']);
+        assert.deepEqual(project('## Private', open, fence, grant, end, 'secret', grant, 'after'), ['after']);
+        assert.deepEqual(project(grant, fence, open, fence, 'after'), ['after']);
+        assert.deepEqual(project(grant, 'before', open, fence, end, '## Private', fence, grant, 'secret', fence), ['before']);
+      }
+      assert.deepEqual(project(grant, open + ' hidden ' + end, 'after'), ['after']);
+    }
+    for (const spaces of ['  ', '    ']) {
+      assert.deepEqual(project(grant, '- item', '', spaces + '## Private', 'secret', grant, 'after'), ['- item', 'after']);
+      assert.deepEqual(project('## Private', '- item', '', spaces + grant, 'secret', grant, 'after'), ['after']);
+    }
+    assert.deepEqual(project(grant, 'Example `%%`', 'after'), ['Example `%%`', 'after']);
+  }
+});
+
+test('escaped punctuation in a Markdown example keeps later public memory and log headings visible', () => {
+  for (const marker of ['%%', '<!--', '-->']) {
+    const source = ['Example \\' + marker, '## Your rules', 'Public rule',
+      '## What happened today', 'Public event'].join('\n');
+    assert.deepEqual(memoryPreview(source, new Set(), false), ['Your rules', 'Public rule']);
+    assert.deepEqual(logFacts(source), ['Public event']);
+  }
+});
+
+test('journal flush retains the delivery until a new, appended or duplicate event is saved', async () => {
+  for (const existing of [false, true]) {
+    const f = await fixture();
+    const file = log(day);
+    if (existing) await f.bot.memory.logs.record('deadline');
+    const disk = f.files.get(file);
+    let saves = 0;
+    f.engine.saveTask = async (target, expected, valid) => {
+      assert.equal(target, file);
+      assert.equal(f.files.get(file), expected);
+      assert.ok(valid());
+      saves++;
+      return false;
+    };
+    await f.bot.memory.logs.record('brief');
+    assert.ok(saves > 0);
+    const written = f.files.get(file)!;
+    await f.bot.memory.logs.flush();
+    assert.ok(saves >= 2);
+    assert.equal(f.files.get(file), written);
+    if (disk === undefined) f.files.delete(file);
+    else f.files.set(file, disk + '\nPersonal\n');
+    let durable: string | undefined;
+    f.engine.saveTask = async (_, value, valid) => { durable = value; return valid(); };
+    const bot = f.restart();
+    await bot.memory.logs.flush();
+    assert.equal(durable, f.files.get(file));
+    assert.equal(durable!.split('Prepared a brief').length, 2);
+    if (existing) assert.match(durable!, /Personal/);
+    durable = undefined;
+    await bot.memory.logs.flush();
+    assert.equal(durable, undefined);
+  }
+});

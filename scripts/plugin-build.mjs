@@ -5,7 +5,18 @@ export const root = fileURLToPath(new URL('../', import.meta.url));
 const { version } = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
 const notice = 'GPL-3.0-or-later | Copyright (c) 2026 Terence | See LICENSE and NOTICE';
 
+const omitBot = {
+  name: 'omit-bot',
+  setup(builder) {
+    builder.onResolve({ filter: /^\.\/bot\/entry$/ }, () => ({
+      path: fileURLToPath(new URL('../src/bot/absent.ts', import.meta.url))
+    }));
+  }
+};
+
 export const buildOptions = {
+  plugins: [omitBot],
+  dropLabels: ['ownerBot'],
   absWorkingDir: root,
   entryPoints: ['src/main.ts'],
   outfile: 'main.js',
@@ -23,7 +34,9 @@ export const ownerBanner = `/* Tangrow ${version} owner build, no access checks 
 /** For the maintainer's own vaults: access is never restricted and no license requests are made. Never packaged. */
 export const ownerBuildOptions = {
   ...buildOptions,
-  define: { __TANGROW_OWNER_BUILD__: 'true', __TANGROW_DEV_TASKS__: 'true' },
+  plugins: [],
+  dropLabels: [],
+  define: { __TANGROW_SYNTHETIC_VAULT__: 'null', __TANGROW_OWNER_BUILD__: 'true', __TANGROW_DEV_TASKS__: 'true' },
   banner: { js: `${ownerBanner} ${notice} */` }
 };
 

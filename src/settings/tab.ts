@@ -166,6 +166,14 @@ export class TangrowSettings extends PluginSettingTab {
           const chevron = row.createSpan({ cls: 'tangrow-settings-entry-icon', attr: { 'aria-hidden': 'true' } });
           setIcon(chevron, 'chevron-right');
           row.onclick = () => this.navigate(id);
+          ownerBot: if (id === 'ai' && this.host.assistantEntry?.()?.openSettings) {
+            const bot = sectionList.createEl('button', { cls: 'tangrow-settings-link tangrow-settings-entry', attr: { type: 'button' } });
+            bot.createSpan({ text: t('Bot settings') });
+            bot.onclick = () => {
+              closeNativeSettings(this.host.app);
+              void this.host.assistantEntry()?.openSettings();
+            };
+          }
         }
       }
       this.refreshAccess = () => { for (const refresh of showStatus) refresh(); };

@@ -1,0 +1,178 @@
+import { Proactive } from './proactive';
+import { Piles } from './piles';
+import { allowsCompletion } from './project-completion';
+import { FollowUps } from './follow-up';
+import { Delegate } from './delegate';
+import { Splits } from './split';
+import { Relays } from './relay';
+import { Briefs } from './briefs';
+import { facts } from './facts';
+import { memory } from './memory';
+import { Questions } from './questions';
+import { registerTab } from './view';
+import type { BotHost } from './host';
+import { connections, permitted, preview, review, type Review, type Source } from './setup';
+import { clear, load, save, type Authorization, type Grants } from './store';
+import { planToday, type BriefTaskRow } from './task-approval';
+
+export function createBot(input: BotHost | null) {
+  if (!input) return null;
+  const bot = controller(input);
+  return Object.assign(bot, { tab: input.ui ? registerTab(input.ui, bot) : null });
+}
+
+function controller(host: BotHost) {
+  const vault = host.vaultId();
+  const initial = load(host);
+  let saved = initial === 'removing' ? null : initial;
+  let generation = 0;
+  let pending: { seen: Review; snapshot: string; version: string } | null = null;
+  let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
+  let stopped = false;
+
+  const persisted = (expected?: Authorization) => {
+    if (!saved || removal || vault !== host.vaultId() || expected && expected !== saved) return null;
+    try { return JSON.stringify(load(host, true)) === JSON.stringify(saved) ? saved : null; }
+    catch { return undefined; }
+  };
+  const active = () => stopped ? null : persisted() ?? null;
+  const briefs = new Briefs(host, () => active()?.briefConsent, () => notes.logs.capture(),
+    async brief => { await learned.settle(brief); });
+  const piles = new Piles(host, () => authorized() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
+  briefs.addEventListener('active-change', () => { piles.invalidate(); proactive.invalidate(); });
+  const questions = new Questions(host, active, (connection, folders, change) => {
+    if (!saved || stopped || removal || JSON.stringify(load(host)) !== JSON.stringify(saved)) throw new Error('Access changed');
+    saved = save(host, connection, { ...saved, folders }, false, change);
+    briefs.invalidate(); piles.invalidate(); proactive.invalidate();
+    cancel();
+    return saved;
+  }, persisted);
+
+  function cancel() {
+    generation++;
+    pending = null;
+  }
+
+  function authorized() {
+    return !!active() && connections(host).some(c =>
+      c.id === saved?.connection && c.recipient === saved.recipient && c.model === saved.model);
+  }
+
+  function access(log: boolean) {
+    if (!saved || !authorized() || !questions.ready() || JSON.stringify(load(host)) !== JSON.stringify(saved)) return;
+    return log ? saved.journal === true ? saved.journalGrant : undefined : saved.memory ? saved.memoryGrant : undefined;
+  }
+  const delegate = new Delegate(host, () => authorized() && questions.ready() ? saved : null, (connection, folders) => {
+    if (!saved || !authorized() || JSON.stringify(load(host)) !== JSON.stringify(saved)) throw new Error('Access changed');
+    saved = save(host, connection, { ...saved, folders }, false);
+    briefs.invalidate(); piles.invalidate(); proactive.invalidate();
+    questions.reset();
+    cancel();
+    return saved;
+  }, () => notes.logs.capture(), (row): boolean => !!splits.group(row));
+  const proactive = new Proactive(host, briefs, delegate, piles);
+  const splits = new Splits(host, delegate, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
+  const followUps = new FollowUps(host, briefs, splits, () => notes.logs.capture());
+  const notes = memory(host, access, () => !!saved?.log && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved));
+  const learned = facts(host, () => saved?.autoMemory && access(false) && access(true) ? saved.briefConsent : undefined,
+    () => access(false), () => notes.logs.capture());
+  if (saved?.journalGrant && host.memory) void notes.logs.flush().catch(() => {});
+
+  return {
+    questions, briefs, proactive, piles, followUps, delegate, splits,
+    relays: new Relays(host, delegate, splits, briefs.first, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved)),
+    start() { if (!stopped) { briefs.start(); piles.start(); proactive.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
+    memory: notes, facts: learned,
+    async openLog(previous?: { date: string; path: string }) {
+      if (previous && notes.previousLog()?.path !== previous.path) return false;
+      const path = await notes.logPath(previous?.date);
+      if (!path || !host.ui || (previous && (previous.path !== path || notes.previousLog()?.path !== path))) return false;
+      await host.ui.revealSource(path);
+      return true;
+    },
+    access,
+    get established() { return !!active(); },
+    get removal() { return removal; },
+    get grants(): Grants | null {
+      if (!saved || !active()) return null;
+      const { connection, folders, memory, log } = saved;
+      return { connection, folders: [...folders], memory, log, ...(saved.autoMemory ? { autoMemory: true } : {}), ...(saved.journal ? { journal: true } : {}) };
+    },
+    authorized,
+    taskAccess: () => questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved),
+    allowsCompletion(path: string, consent: string, fields?: Record<string, unknown> | null) {
+      return !!host.automatic && !!saved && briefs.approved && saved.briefConsent === consent
+        && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved)
+        && allowsCompletion(host.index(), saved, path, fields);
+    },
+    allowsPlan(day: string, consent: string) {
+      return day === host.today() && briefs.approved && saved?.briefConsent === consent && authorized();
+    },
+    async planToday(day: string, rows: readonly BriefTaskRow[]) {
+      const page = briefs.page(true);
+      if (!page || !authorized() || briefs.busy || day !== page.day || !rows.length
+        || JSON.stringify(rows) !== JSON.stringify(page.planToday)) return null;
+      return planToday(host, day, rows, page.consent);
+    },
+    async permits(source: Source, selected?: readonly string[]) {
+      const grants = saved;
+      if (!grants || !authorized() || JSON.stringify(load(host)) !== JSON.stringify(grants)) return false;
+      return await permitted(host, grants, source, selected) && saved === grants && authorized() && JSON.stringify(load(host)) === JSON.stringify(grants);
+    },
+    preview: () => preview(host),
+    async review(): Promise<Review> {
+      if (vault !== host.vaultId() || stopped) throw new Error('Access changed');
+      cancel();
+      const ticket = generation;
+      const previous = load(host, true);
+      if (removal || previous === 'removing') return {
+        today: host.today(), loading: true, tasks: [], projects: [], folders: [], connections: [],
+        memory: [], memoryPath: undefined, log: [], logPath: undefined, logDate: undefined
+      } satisfies Review;
+      const version = JSON.stringify(previous);
+      const result = await review(host);
+      if (generation === ticket && !stopped && !removal && vault === host.vaultId()
+        && version === JSON.stringify(load(host, true))) pending = { seen: result, snapshot: JSON.stringify(result), version };
+      return result;
+    },
+    cancel,
+    async confirm(seen: Review, choice: Grants, automatic = false, follow = false, options: { pile?: boolean; proactive?: boolean; autoTag?: boolean } = {}) {
+      if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
+      const unchanged = () => vault === host.vaultId() && pending?.version === JSON.stringify(load(host, true));
+      if (!unchanged()) return false;
+      const grants = { ...choice, folders: [...choice.folders] };
+      const selected = seen.connections.find(c => c.id === grants.connection);
+      if (!selected || grants.folders.some(folder => !seen.folders.some(f => f.path === folder))) return false;
+      const connection = { ...selected };
+      const current = await review(host);
+      if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current) || !unchanged()) return false;
+      splits.cancel();
+      delegate.cancel();
+      saved = save(host, connection, grants, true, undefined, automatic, follow, options.pile === true, options);
+      splits.ensure(); briefs.invalidate(); piles.invalidate(); proactive.invalidate();
+      questions.reset('reload');
+      cancel();
+      return true;
+    },
+    async remove(onBlocked?: () => void) {
+      if (stopped || vault !== host.vaultId() || (!active() && removal !== 'retry')) return;
+      cancel();
+      saved = null;
+      removal = 'pending';
+      splits.cancel(true);
+      delegate.cancel(true);
+      briefs.invalidate(); piles.invalidate(); proactive.invalidate();
+      questions.reset('all');
+      try {
+        await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
+        removal = null;
+      } catch (error) {
+        removal = 'retry';
+        throw error;
+      }
+    },
+    stop() { splits.cancel(true); delegate.cancel(); proactive.stop(); piles.stop(); briefs.stop(); questions.stop(); stopped = true; cancel(); }
+  };
+}
+
+export type Bot = ReturnType<typeof controller>;

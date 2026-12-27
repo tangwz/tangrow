@@ -127,10 +127,10 @@ export interface ParaFileInput {
   plainNotes?: readonly string[];
   destinations: readonly ParaDestination[];
   /**
-   * `taskOverviewPath` from settings: registered for `add-task`, never sent. When the note does not exist yet,
+   * `taskOverviewPath` from settings: registered for `add-task`; null when outside the authorized scope. When the note does not exist yet,
    * its folder is offered for `create-note` instead, so filing can create it first.
    */
-  taskOverviewPath: string;
+  taskOverviewPath: string | null;
   /** Titles of notes linked to each project to show. Default 5. */
   memberLimit?: number;
 }
@@ -186,12 +186,12 @@ export async function paraFileContext(input: ParaFileInput, deps: ContextDeps): 
   }
   // A task overview that does not exist yet (a fresh vault) is not a write target: its folder is offered for
   // creation instead, so the proposal can create the note before adding tasks to it, with the user's review.
-  const overview = normalizePath(input.taskOverviewPath);
+  const overview = normalizePath(input.taskOverviewPath ?? '');
   const overviewFolder = overview.includes('/') ? overview.slice(0, overview.lastIndexOf('/')) : '';
   const overviewMissing = overview.endsWith('.md') && !folderExclusion(overview, deps.exclusions)
     && (await deps.loader.load(overview)).content === null;
   const targets: TargetRequest[] = [
-    ...(overviewMissing ? [] : [{ path: overview, role: 'task-target' }]),
+    ...(overviewMissing || input.taskOverviewPath === null ? [] : [{ path: overview, role: 'task-target' }]),
     ...destinations.flatMap((destination) => destination.notePath ? [{ path: destination.notePath, role: destination.kind }] : [])
   ];
   return selectContext({
