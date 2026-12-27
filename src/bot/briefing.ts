@@ -21,6 +21,8 @@ export class Briefing {
   private generation = 0;
   private revision = 0;
   private retryAfter = 0;
+  private unsent = new Map<string, { day: string; vault: string }>();
+  private releasing?: Promise<void>;
   private vault?: string;
   private state: Status = 'idle';
   usage?: DailyUsage;
@@ -66,6 +68,7 @@ export class Briefing {
 
   reset() {
     this.scheduler?.stop();
+    if (!this.access()) this.unsent.clear();
     this.generation++;
     this.cancel();
     this.restoring = undefined;
@@ -101,6 +104,21 @@ export class Briefing {
     this.changed();
   }
 
+  private retryReleases() {
+    if (!this.unsent.size || this.releasing) return;
+    const ticket = this.generation;
+    const jobs = [...this.unsent].map(async ([id, { day, vault }]) => {
+      await this.budget.settle(day, id, false, vault);
+      this.unsent.delete(id);
+      if (ticket !== this.generation || this.day !== day || !this.valid()) return;
+      const usage = await this.budget.read(day);
+      if (ticket !== this.generation || !this.valid()) return;
+      this.usage = usage;
+      this.changed();
+    });
+    this.releasing = Promise.allSettled(jobs).then(() => { this.releasing = undefined; });
+  }
+
   private tick() {
     this.vault ??= this.host.vaultId();
     if (!this.valid()) {
@@ -132,6 +150,7 @@ export class Briefing {
         .finally(() => { if (ticket === this.generation) { this.restoring = undefined; this.changed(); } });
       this.changed();
     }
+    this.retryReleases();
     if (this.hidden && this.settings?.proactive && this.settings.daily && !this.host.clock?.quiet()) {
       this.hidden = false;
       this.changed();
@@ -168,6 +187,7 @@ export class Briefing {
     const ticket = this.generation;
     if (!clock || !access || !this.settings) return false;
     await this.restoring;
+    if (this.releasing) await this.releasing;
     if (ticket !== this.generation || access !== this.access() || this.day !== day) return false;
     if (!manual && (this.result || this.usage?.brief && !this.usage.reservation)) return true;
     if (!manual && this.retryAfter > clock.now()) return false;
@@ -260,7 +280,10 @@ export class Briefing {
       }
       return sent;
     } finally {
-      if (charged && !sent) await this.budget.settle(day, reservation, false, vault).catch(() => {});
+      if (charged && !sent) {
+        try { await this.budget.settle(day, reservation, false, vault); }
+        catch { if (this.access() && vault === this.vault) this.unsent.set(reservation, { day, vault }); }
+      }
       if (charged && active()) {
         const usage = await this.budget.read(day).catch(() => undefined);
         if (active()) this.usage = usage;

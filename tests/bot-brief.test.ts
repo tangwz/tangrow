@@ -497,3 +497,67 @@ test('unique moved rows retain their counts and new line number without guessing
   assert.deepEqual(bot.briefs.items(), []);
   bot.stop();
 });
+
+test('a transient failure releasing a known unsent claim recovers on wake and still sends once today', async () => {
+  const f = fixture();
+  const request = f.host.request!;
+  const databases = f.host.databases;
+  let failed = false;
+  let attempts = 0;
+  f.host.request = async (...args) => {
+    if (++attempts > 1) return request(...args);
+    await args[2]();
+    f.host.databases = () => {
+      f.host.databases = databases;
+      failed = true;
+      return undefined;
+    };
+    throw new Error('cancelled before provider');
+  };
+  const bot = f.start();
+  await waitFor(() => failed && bot.briefs.usage?.reservation);
+  assert.equal(f.sent.length, 0);
+  assert.equal((await new Budget(f.host).read(f.host.today())).count, 1);
+  f.clock.now += 65000;
+  f.wake();
+  await waitFor(() => bot.briefs.current && bot.briefs.usage?.reported);
+  for (let i = 0; i < 6; i++) { f.clock.now += 65000; f.wake(); }
+  assert.equal(attempts, 2);
+  assert.equal(f.sent.length, 1);
+  assert.equal(bot.briefs.usage?.count, 1);
+  assert.equal(bot.briefs.usage?.reservation, undefined);
+  bot.stop();
+});
+
+test('a delayed release respects another window, persisted claims of unknown origin and a completed removal', async () => {
+  for (const action of ['compete', 'restart', 'remove']) {
+    const f = fixture();
+    const budget = new Budget(f.host);
+    const day = f.host.today();
+    const databases = f.host.databases;
+    f.host.request = async (_, _input, dispatch) => {
+      await dispatch();
+      f.host.databases = () => { f.host.databases = databases; return undefined; };
+      throw new Error('not sent');
+    };
+    let bot = f.start();
+    await waitFor(() => bot.briefs.usage?.reservation);
+    const id = bot.briefs.usage!.reservation!;
+    if (action === 'remove') {
+      await bot.remove();
+      f.wake();
+      assert.deepEqual(await databases()!.databases(), []);
+    } else {
+      if (action === 'compete') {
+        await budget.settle(day, id, false, 'fixture');
+        assert.ok(await budget.reserve(day, 40, () => true, 'other-window'));
+      } else { bot.stop(); bot = f.start(); }
+      f.clock.now += 8 * 3600000;
+      f.wake();
+      await waitFor(() => bot.briefs.usage?.reservation === (action === 'compete' ? 'other-window' : id));
+      assert.equal((await budget.read(day)).count, 1);
+      assert.equal(f.sent.length, 0);
+    }
+    bot.stop();
+  }
+});
