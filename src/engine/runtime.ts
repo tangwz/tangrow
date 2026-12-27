@@ -103,6 +103,7 @@ export class EngineRuntime {
       this.wakeTasks = () => {
         if (!waiting.size || queued) return;
         queued = true;
+        const resumed: string[] = [];
         void this.exclusive(async () => {
           queued = false;
           for (const id of [...waiting]) {
@@ -118,7 +119,12 @@ export class EngineRuntime {
               await this.settle(entry.proposalId, record);
             }
             waiting.delete(id);
+            resumed.push(id);
           }
+        }).finally(async () => {
+          // Delivery may itself enqueue an engine operation. Release the lock first,
+          // including when a later group failed after earlier groups completed.
+          for (const id of resumed) await this.deliver(id);
         }).catch(error => console.error('Tangrow could not resume task edits', error));
       };
     }
@@ -187,7 +193,10 @@ export class EngineRuntime {
       catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
       return clone(stored);
     });
-    ownerBot: this.hasAssignment = id => !!history(this.runs, this.deps.device(), this.deps.now, this.deps.persist).find(id);
+    ownerBot: this.hasAssignment = id => {
+      const saved = history(this.runs, this.deps.device(), this.deps.now, this.deps.persist).find(id);
+      return !!saved && !saved.reverted;
+    };
   }
 
   load(value: unknown): void {
@@ -647,8 +656,11 @@ export class EngineRuntime {
   assignment(action: AssignmentAction, dest: Destination, allowed: () => boolean, settle?: () => Promise<void>): Promise<void> {
     ownerBot: {
       const request = clone(action);
-      return this.gated(() => applyAssignment(this.deps.host, request, dest, () => this.deps.canUse() && allowed(), settle,
-        history(this.runs, this.deps.device(), this.deps.now, this.deps.persist).authorize));
+      return this.gated(async () => {
+        const receipts = history(this.runs, this.deps.device(), this.deps.now, this.deps.persist);
+        await applyAssignment(this.deps.host, request, dest, () => this.deps.canUse() && allowed(), settle, receipts.authorize);
+        await receipts.finish(request);
+      });
     }
     return Promise.reject(new Error(ACCESS_REQUIRED));
   }

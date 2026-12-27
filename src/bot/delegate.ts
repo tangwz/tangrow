@@ -135,7 +135,7 @@ export class Delegate extends EventTarget {
           const { patch, collecting } = draft;
           try {
             if (draft.unfiling && draft.collected) {
-              await port.apply({ kind: 'check-unfile', patch, output: draft.collected }, { ...destination, tag: patch.tag }, valid);
+              await port.apply({ kind: 'check-unfile', patch, output: draft.collected, receipt: draft.collectionId }, { ...destination, tag: patch.tag }, valid);
               if (!valid()) return;
               Object.assign(draft, this.returned(draft));
               changed = true;
@@ -144,7 +144,7 @@ export class Delegate extends EventTarget {
               continue;
             }
             if (draft.undoing) {
-              await port.apply({ kind: 'check-undo', patch }, { ...destination, tag: patch.tag }, valid);
+              await port.apply({ kind: 'check-undo', patch, receipt: draft.id }, { ...destination, tag: patch.tag }, valid);
               if (!valid()) return;
               if (draft.pendingFact) facts.push(draft.pendingFact);
               retired.add(draft);
@@ -541,7 +541,8 @@ export class Delegate extends EventTarget {
   async unfile(item: Draft) {
     await this.exclusive(async signal => {
       const { port, grants, destination } = this.context();
-      const valid = () => !signal.aborted && this.list.includes(item) && this.context().grants === grants && this.canUndo(item);
+      const active = () => !signal.aborted && this.list.includes(item) && this.context().grants === grants;
+      const valid = () => active() && this.canUndo(item);
       const output = item.collected;
       if (!output || item.state !== 'filed' || item.filed !== output.path || !valid()) return fail();
       const log = this.capture();
@@ -551,7 +552,8 @@ export class Delegate extends EventTarget {
       await this.save(this.items);
       await port.apply({ kind: 'unfile', patch: item.patch, output, receipt: item.collectionId },
         { ...destination, tag: item.patch.tag }, valid);
-      if (!valid()) fail();
+      // Successful removal has consumed the inverse credential.
+      if (!active()) fail();
       await this.save([{ ...this.returned(item), pendingFact: undefined }, ...this.items.filter(d => d !== item)],
         log, undefined, item.pendingFact ? [item.pendingFact] : []);
     });

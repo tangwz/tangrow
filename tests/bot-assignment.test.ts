@@ -1909,3 +1909,42 @@ test('assignment start and undo require disk confirmation for an existing task a
     else assert.equal(saved.list[0]?.starting, false);
   }
 });
+
+test('an unfinished unfile keeps its credential across 200 newer Bot groups and restart until trash succeeds', async () => {
+  const { host, delegate, row, files, engine } = await fixture();
+  let now = Date.now();
+  let data: ReturnType<EngineRuntime['toJSON']>;
+  const adapter = { ...engine, resolveLink: () => null, exists: (path: string) => files.has(path) };
+  const runtime = new EngineRuntime({
+    host: adapter, now: () => now, id: () => crypto.randomUUID(), device: () => 'local', locale: () => 'en',
+    canUse: () => true, notify() {}, persist: async () => { data = JSON.parse(JSON.stringify(runtime.toJSON())); }
+  });
+  host.assignment!.retained = id => runtime.hasAssignment(id);
+  host.assignment!.apply = (action, dest, valid) => runtime.assignment(action, dest, valid);
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const plan = delegate.collection(draft!);
+  await plan.approve();
+  const filed = delegate.list[0]!;
+  const id = filed.collectionId!;
+  adapter.trash = async () => false;
+  await assert.rejects(delegate.unfile(filed));
+  assert.equal(files.get(task), filed.patch.after);
+  assert.ok(files.has(plan.output.path));
+  assert.ok(runtime.toJSON().assignmentReceipts?.find(r => r.id === id)?.reverting);
+  const fill = () => Array.from({ length: 200 }, () => ({
+    id: crypto.randomUUID(), device: 'local', at: ++now, digest: 'r:' + '1'.repeat(64)
+  }));
+  runtime.load({ ...data!, assignmentReceipts: [...data!.assignmentReceipts!, ...fill()] });
+  runtime.load(JSON.parse(JSON.stringify(runtime.toJSON())));
+  const restored = createBot(host)!.delegate;
+  await restored.restore();
+  assert.equal(runtime.toJSON().assignmentReceipts?.length, 200);
+  assert.ok(restored.canUndo(restored.list[0]!));
+  adapter.trash = engine.trash;
+  await restored.unfile(restored.list[0]!);
+  assert.equal(files.has(plan.output.path), false);
+  assert.equal(files.get(task), filed.patch.after);
+  assert.equal(restored.list[0]?.state, 'returned');
+  runtime.load({ ...data!, assignmentReceipts: [...data!.assignmentReceipts!, ...fill()] });
+  assert.equal(runtime.hasAssignment(id), false);
+});

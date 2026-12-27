@@ -644,3 +644,38 @@ test('the 201st group removes live Bot undo without evicting an unfinished recov
   await assert.rejects(runtime.undo('edit-0'));
   assert.ok(state.text.includes(plan.date));
 });
+
+test('deferred task undo delivers its journal event after the engine queue, without another restart', async () => {
+  const { runtime, host, state } = fixture();
+  const sent: string[] = [];
+  const token = 'grant';
+  const queue = Object.assign(async () => {}, {
+    token,
+    make: (event: import('../src/engine/journal').JournalEvent['event']) => ({
+      id: crypto.randomUUID(), path: 'Log.md', grant: token, event, day: '2026-12-26', time: '10:00'
+    }),
+    send: async (row: import('../src/engine/journal').JournalEvent) => {
+      await runtime.whenIdle();
+      sent.push(row.event);
+    }
+  });
+  host.journal = () => queue;
+  const { proposal } = await runtime.submitBot([request()]);
+  await runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
+  assert.deepEqual(sent, ['scheduled']);
+  const data = runtime.toJSON();
+  data.changeSets[0]!.record.state = 'undoing';
+  runtime.load(data);
+  host.taskReady = () => 'busy';
+  assert.deepEqual(await runtime.recover(), []);
+  host.taskReady = () => 'ready';
+  for (let i = 0; i < 10; i++) runtime.wakeTasks!();
+  await runtime.whenIdle();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state.text, original);
+  assert.deepEqual(sent, ['scheduled', 'taskUndo']);
+  assert.equal(runtime.toJSON().pendingLog?.length ?? 0, 0);
+  runtime.load(runtime.toJSON());
+  await runtime.recover();
+  assert.deepEqual(sent, ['scheduled', 'taskUndo']);
+});
