@@ -2221,6 +2221,10 @@ for (const [scenario, first, next] of [
     'the review is scheduled for Friday at 2 PM'],
   ['a parenthetical schedule', 'the meeting is scheduled for Monday (the review is scheduled for Tuesday)',
     'the meeting is scheduled for Friday'],
+  ['an external note after the date', 'the meeting is scheduled for Monday (we agreed to keep the meeting notes), and the review is scheduled for Tuesday',
+    'the meeting is scheduled for Friday'],
+  ['a modifier before a numbered subject', 'the meeting is scheduled for Monday, in the morning while the Q4 review is scheduled for Tuesday',
+    'the meeting is scheduled for Friday at 2 PM'],
   ['a time joined to the next subject', "the meeting is scheduled for Monday, 9 AM and the clients' review is scheduled for Tuesday",
     'the meeting is scheduled for Friday, 2 PM']
 ] as const) test('an uncertain decision stays intact with ' + scenario, async t => {
@@ -2268,7 +2272,7 @@ test('a separate schedule or quoted predicate does not block a single correction
   await checkDecisionChange(t, '我决定第二章的例子用《开篇（演示方案用精简版）》', '我决定第二章的例子用《春天》', '第二章的例子用《春天》');
 });
 
-for (const [join, review] of [[', and ', 'the review'], [', ', 'the Q4 review']] as const) {
+for (const [join, review] of [[', and ', 'the review'], [', ', 'the Q4 review'], [', ', "the clients' review"], [', and ', 'writing']] as const) {
   test('either schedule can change across the comma in Monday' + join + review, async t => {
     const client = await fixture(t);
     await client.f.memory.first();

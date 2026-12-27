@@ -92,19 +92,17 @@ function scheduleDetail(text: string) {
     || /^在[\p{Script=Han}\d]{1,12}(?:室|馆|厅|楼|站|中心)$/u.test(text);
 }
 
-function scheduleSubject(subject: string) {
-  if (!subject.split(' ').every(word => /^\p{L}[\p{L}\d'’-]*$/u.test(word))) return false;
-  for (const space of subject.matchAll(/ /gu)) {
-    if (scheduleDetail(subject.slice(0, space.index))) return false;
-  }
-  return true;
-}
-
 const quotes = ['《》', '〈〉', '「」', '『』', '“”', '‘’', '""', "''"];
 const pairs = new Map([...quotes, '()', '（）', '【】', '[]', '{}']
   .map(pair => [pair[0]!, pair[1]!] as const));
 const closing = new Set(pairs.values());
-const decisionVerb = /(?:例子|案例|示例|方案|版本)(?:用|选)|(排在|约在|定在)|( (?:is )?scheduled for )/giu;
+const choiceVerb = /(?:例子|案例|示例|方案|版本)(?:用|选)/u;
+const titlePrefix = new RegExp(choiceVerb.source + '$', 'u');
+const decisionVerb = new RegExp(choiceVerb.source + '|(排在|约在|定在)|( (?:is )?scheduled for )', 'giu');
+
+function completeTitle(text: string, start: number, end: number) {
+  return titlePrefix.test(text.slice(0, start).trimEnd()) && /^\s*(?:[,，]|$)/u.test(text.slice(end));
+}
 
 function outerClauses(text: string) {
   const stack: { close: string; start: number; quoted: boolean }[] = [];
@@ -124,6 +122,7 @@ function outerClauses(text: string) {
     if (current?.close === c) {
       stack.pop();
       if (!current.quoted) {
+        if (!stack.length && !completeTitle(text, current.start, i + 1)) return;
         const note = outer.slice(current.start + 1, i).join('');
         if ((' ' + note).search(decisionVerb) >= 0 || note.split(/[,，]/u).some(part => independentDecision(part.trim()))) return;
       }
@@ -135,6 +134,13 @@ function outerClauses(text: string) {
 }
 
 export const workTopic = /例子|方案|案例|示例|版本|章节|项目|计划日期|截止日期|评审|会议|写作|复盘|文章|任务|发布|文档|排期|需求|交付|线稿|example|chapter|project|writing|task|meeting|release|review|deadline|document/iu;
+const workNoun = new RegExp('^(?:' + workTopic.source + ')$', 'iu');
+
+function scheduleSubject(subject: string) {
+  const [, determiner, modifier, noun] = /^(?:(the|an?|our) )?(?:(\p{L}[\p{L}-]*(?:\d+|['’]s?)?) )?(\p{L}+)$/iu.exec(subject) ?? [];
+  if (!noun || !workNoun.test(noun)) return false;
+  return !modifier || !!determiner || workNoun.test(modifier) || /(?:\d|['’]s?)$/iu.test(modifier);
+}
 
 function independentDecision(clause: string) {
   return /^(?:and )?(?:(?:I|we) chose|use) (?:an?|the) [\p{L}'’-]+(?: [\p{L}'’-]+)* (?:as (?:an?|the) example|for chapter [\p{L}\d]+)$/iu.test(clause)
