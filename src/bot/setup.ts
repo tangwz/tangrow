@@ -107,8 +107,12 @@ export function projectedRows(body: string, projects: Set<string>, relevant?: Se
 
 export function memoryPreview(body: string, relevant: Set<string>, projects = new Set<string>()) {
   const lines = body.split(/\r?\n/u);
-  return projectedRows(body, projects, relevant).flatMap(row => {
-    const text = lines[row]!.replace(/^ {0,3}#{1,6}[ \t]+/u, '');
+  return previewLines(projectedRows(body, projects, relevant).map(row => lines[row]!));
+}
+
+function previewLines(lines: string[]) {
+  return lines.flatMap(line => {
+    const text = line.replace(/^ {0,3}#{1,6}[ \t]+/u, '');
     return text.trim() ? [text] : [];
   });
 }
@@ -164,24 +168,42 @@ export async function filterLog(links: VaultLinks, path: string, body: string, a
   return { ...await links.filter(path, body, allowed, rows, parsed), rows };
 }
 
-async function logPreview(index: BotIndex, notes: ReadonlyMap<string, number>, path: string, body: string) {
-  if (!body.includes('[')) return logFactLines(body).slice(-60).map(line => line.text);
-  const preview = await filterLog(new VaultLinks(index.notes), path, body, async target => notes.has(target));
-  return preview.body ? preview.body.split('\n').slice(-60) : [];
+export function briefLinks(host: BotHost, index: BotIndex, notes: ReadonlyMap<string, number>, checked?: Set<string>) {
+  const targets = new Map<string, Promise<boolean>>();
+  const allowed = async (path: string) => {
+    if (!notes.has(path)) return false;
+    if (!host.currentFields || checked?.has(path)) return true;
+    let pending = targets.get(path);
+    if (!pending) {
+      pending = host.currentFields(path).then(note => !!note && !exclusionReason(path, note.fields, index.exclusions), () => false);
+      targets.set(path, pending);
+    }
+    return pending;
+  };
+  let links: VaultLinks | undefined;
+  return async (path: string, body: string, rows?: number[]) => {
+    if (!body.includes('[')) {
+      if (!rows) return body;
+      const lines = body.split(/\r?\n/u);
+      return rows.map(row => lines[row]!).join('\n');
+    }
+    links ??= new VaultLinks(index.notes);
+    return (await links.filter(path, body, allowed, rows)).body;
+  };
 }
 
-async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>, notes: ReadonlyMap<string, number>,
+async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>, filter: ReturnType<typeof briefLinks>,
   projects: Set<string>, grants?: Grants) {
   const { rules, memoryPath, logPath, logDate } = specialPaths(index, today);
   const [content, log] = await Promise.all([
     grants && !grants.memory ? null : readAllowed(host, rules, memoryPath),
     grants && !grants.log ? null : readAllowed(host, rules, logPath)
   ]);
-  const memory = memoryPath && content?.includes('[')
-    ? (await new VaultLinks(index.notes).filter(memoryPath, content, async path => notes.has(path))).body : content;
+  const memory = memoryPath && content ? await filter(memoryPath, content, projectedRows(content, projects, relevant)) : '';
+  const facts = log && logPath ? await filter(logPath, log, logFactLines(log).slice(-60).map(line => line.row)) : '';
   return {
-    memory: memoryPreview(memory ?? '', relevant, projects), memoryPath: content === null ? undefined : memoryPath,
-    log: log && logPath ? await logPreview(index, notes, logPath, log) : [],
+    memory: previewLines(memory.split('\n')), memoryPath: content === null ? undefined : memoryPath,
+    log: facts ? facts.split('\n') : [],
     logPath: log === null ? undefined : logPath, logDate: log === null ? undefined : logDate
   };
 }
@@ -212,9 +234,9 @@ export function briefIndex(index: BotIndex, today: string) {
   return { today, loading, tasks, projects, notes, relevant, dependencies };
 }
 
-export async function review(host: BotHost, grants?: Grants, index = host.index()) {
+export async function review(host: BotHost, grants?: Grants, index = host.index(), filter?: ReturnType<typeof briefLinks>) {
   const { today, notes, tasks, projects, loading, relevant } = briefIndex(index, host.today());
-  const special = await specialSources(host, index, today, relevant, notes, new Set(projects.map(item => item.name)), grants);
+  const special = await specialSources(host, index, today, relevant, filter ?? briefLinks(host, index, notes), new Set(projects.map(item => item.name)), grants);
   return { today, loading, tasks, projects, folders: folderOptions(notes), connections: connections(host), ...special };
 }
 

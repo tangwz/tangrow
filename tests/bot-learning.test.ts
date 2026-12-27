@@ -872,6 +872,9 @@ test('English lookup and brief facts distinguish zero, singular and plural indep
 });
 
 class BoundElement extends ViewElement {
+  focusCount = 0;
+  focus() { this.focusCount++; }
+  scrollIntoView() {}
   get isConnected(): boolean {
     return !this.parent || this.parent.children.includes(this) && (this.parent as BoundElement).isConnected;
   }
@@ -885,10 +888,10 @@ class BoundElement extends ViewElement {
   toggleClass() {}
 }
 
-function formBinding(f: ReturnType<typeof notebook>) {
+function formBinding(f: ReturnType<typeof notebook>, reopen = () => {}) {
   const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
   let opened = 0;
-  const page = new MemoryView(f.bot, host, key => key, () => {}, () => {}, () => {}, () => { opened++; });
+  const page = new MemoryView(f.bot, host, key => key, reopen, () => {}, () => {}, () => { opened++; });
   const root = new BoundElement();
   const body = root as unknown as HTMLElement;
   const button = (label: string) => {
@@ -992,4 +995,161 @@ test('a second calibration cannot skip or replace a first confirmation that is s
   const access = load(f.host);
   assert.ok(access && access !== 'removing');
   assert.equal((await briefSources(f.host, access))?.data.focus, 'First focus');
+});
+
+test('manually entered first-brief priorities also recheck live link targets without loading unrelated notes', async t => {
+  const { f, sent, replies } = await fixture(t, true);
+  await f.memory.first('', '[[Secret/Private|Private190]]\nIndependent');
+  f.vault.app.vault.seedFile('Secret/Private.md', '');
+  f.vault.app.vault.seedFile('Unrelated.md', '');
+  f.vault.app.vault.seedFile('Work/Today.md', '');
+  f.tasks.push({ path: 'Work/Today.md', line: 0, done: false, text: 'Due 📅 2026-12-27' });
+  const checked: string[] = [];
+  f.host.currentFields = async path => { checked.push(path); return path.includes('Secret') ? null : { fields: {} }; };
+  f.host.clock!.desktop = false;
+  f.bot.briefs.start();
+  replies.push({ important: ['t1'], today: [], later: [] });
+  await f.bot.briefs.refresh();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /Independent/u);
+  assert.doesNotMatch(sent[0]!, /Secret|Private190/u);
+  assert.ok(!checked.includes('Unrelated.md'));
+});
+
+test('post-rename changes from another device need exact new-heading log evidence before correction', async t => {
+  for (const mode of ['next day', 'same day', 'manual', 'old log']) {
+    const { f, memory, log, ask } = await fixture(t);
+    await f.memory.first();
+    const path = 'Projects/Bird.md';
+    f.vault.app.vault.seedFile(path, '');
+    f.projects.push({ name: 'Bird', path, notePath: path, status: 'open', tasks: [], notes: [{ path }] });
+    await ask('我决定第二章的例子用 Bird 初稿。');
+    await f.memory.rename('Bird', 'Atlas');
+    f.projects[0]!.name = 'Atlas';
+    const remote = notebook(f.vault.app, 'remote');
+    t.after(() => remote.bot.stop());
+    remote.projects.push(...f.projects);
+    remote.flags.now += mode === 'next day' ? 86400000 : 60000;
+    assert.ok(await remote.confirm());
+    await remote.memory.first();
+    await remote.memory.learning.answer('我决定第三章的例子用 Atlas 方案甲。');
+    await remote.journal.flush();
+    const note = f.files().find(file => file.path === f.memory.paths().memory)!;
+    assert.match(note.content, /第三章的例子用 Atlas 方案甲/u);
+    note.content += '- 手写备注\n';
+    if (mode === 'manual') note.content = note.content.replace('方案甲', '手改甲');
+    if (mode === 'old log') {
+      const file = f.files().find(file => file.path === remote.memory.paths().log)!;
+      file.content = file.content.replace(/11:23:33\.123/gu, '11:20:33.123');
+    }
+    f.flags.now = remote.flags.now + 60000;
+    f.restart();
+    await ask('我决定第三章的例子改用 Atlas 终稿。');
+    const body = await memory();
+    assert.match(body, /第二章的例子用 Bird 初稿/u);
+    assert.match(body, /手写备注/u);
+    assert.match(body, /第三章的例子用 Atlas 终稿/u);
+    if (mode === 'manual' || mode === 'old log') {
+      assert.match(body, mode === 'manual' ? /手改甲/u : /方案甲/u);
+      assert.doesNotMatch(await log(), /顶掉.*第三章/u);
+    } else {
+      assert.equal(body.match(/第三章/gu)?.length, 1);
+      assert.match(await log(), /顶掉.*第三章.*Atlas 终稿.*原来是.*Atlas 方案甲/u);
+    }
+  }
+});
+
+test('explicit weekday work slots accept next and recurring weeks but reject personal context with exact hints', async t => {
+  const { f, replies, ask, memory, log } = await fixture(t);
+  await f.memory.first();
+  for (const when of ['每周一上午透析之后', '下个星期三上午去医院后', '每周一上午开车回来后', '下个星期三上午，接孩子前', '每周一上午或下午',
+    '下个星期三上午', '每周一上午']) {
+    const phrase = '我决定会议排在' + when + '。';
+    replies.push({ action: 'finish', decision: phrase, blocks: [{ text: 'done' }] });
+    await ask(phrase);
+    if (['下个星期三上午', '每周一上午'].includes(when)) assert.ok((await memory()).includes('会议排在' + when));
+    else assert.equal(await memory(), '');
+  }
+  assert.doesNotMatch(await log(), /透析|医院|开车|孩子|或下午/u);
+  assert.match(await log(), /顶掉.*每周一上午.*下个星期三上午/u);
+});
+
+test('history undo waits for all open row editors, then changes only the selected entry', async t => {
+  const { f, memory } = await fixture(t);
+  await f.memory.first('Original rule');
+  await f.memory.learning.answer('我决定写作排在上午。');
+  const state = await f.memory.read();
+  await f.memory.edit(state.path, '关于你', state.rows('关于你')[0]!, '写作排在晚上');
+  let redraw = 0;
+  const { page, body, button, root, fields } = formBinding(f, () => { redraw++; });
+  await page.page(body);
+  button('Original rule').click();
+  button('Edit memory').click();
+  const input = fields()[0]!;
+  input.value = 'Draft of rule';
+  input.dispatchEvent(new Event('input'));
+  const undo = () => root.all().find(el => el.tag === 'button' && el.text === 'Undo' && el.parent?.parent?.text.includes('写作排在晚上'))!;
+  assert.ok(undo().disabled);
+  undo().click();
+  assert.equal(fields()[0], input);
+  assert.equal(input.value, 'Draft of rule');
+  assert.equal(redraw, 0);
+  button('写作排在晚上').click();
+  button('Edit memory').click();
+  assert.equal(fields().length, 2);
+  root.all().reverse().find(el => el.tag === 'button' && el.text === 'Cancel')!.click();
+  assert.equal(fields()[0], input);
+  assert.ok(undo().disabled);
+  const save = button('Save edit');
+  save.click();
+  for (let n = 0; n < 300 && save.disabled; n++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(!undo().disabled);
+  undo().click();
+  for (let n = 0; n < 300 && !redraw; n++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(redraw, 1);
+  assert.match(await memory(), /Draft of rule.*写作排在上午/su);
+  assert.doesNotMatch(await memory(), /写作排在晚上/u);
+});
+
+test('question progress keeps yesterday’s bound review editor, its draft and focus through the final answer', async t => {
+  const { f, ask, memory } = await fixture(t);
+  await f.memory.first();
+  await f.memory.learning.answer('我决定写作排在上午。');
+  const day = f.host.today();
+  f.flags.now += 86400000;
+  const { page, body, button, root, fields } = formBinding(f);
+  const view = new QuestionView(body, page.host, f.bot.questions, key => key, () => {}, () => {},
+    undefined, undefined, undefined, undefined, page);
+  t.after(() => view.destroy());
+  view.reviewMemory(day, 'Yesterday');
+  const editor = () => fields().find(el => el.attributes['aria-label'] === 'Edit entry');
+  const focused = () => root.all().reduce((n, el) => n + (el as BoundElement).focusCount, 0);
+  for (let n = 0; n < 300 && !root.text.includes('Edit memory'); n++) await new Promise(resolve => setImmediate(resolve));
+  button('Edit memory').click();
+  const input = editor()!;
+  input.value = 'Draft through progress';
+  input.dispatchEvent(new Event('input'));
+  const count = focused();
+  const request = f.host.request!;
+  const pending = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  f.host.request = async (...args) => {
+    const reply = await request(...args);
+    reached.resolve();
+    await pending.promise;
+    return reply;
+  };
+  const sending = ask('What did I decide?');
+  await reached.promise;
+  const during = editor();
+  pending.resolve();
+  await sending;
+  assert.ok(during === input && editor() === input);
+  assert.equal(focused(), count);
+  assert.equal(input.value, 'Draft through progress');
+  assert.equal(root.all().filter(el => el.textContent === 'Yesterday').length, 1);
+  const submit = button('Save edit');
+  submit.click();
+  for (let n = 0; n < 300 && submit.disabled; n++) await new Promise(resolve => setImmediate(resolve));
+  assert.match(await memory(), /Draft through progress/u);
 });

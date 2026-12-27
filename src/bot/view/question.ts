@@ -21,6 +21,7 @@ export interface Conversation {
 
 export class QuestionView {
   private thread?: Thread;
+  private viewport: HTMLElement;
   private feed: HTMLElement;
   private cards?: TaskCards;
   private compose: HTMLElement;
@@ -37,7 +38,7 @@ export class QuestionView {
   private disposed = false;
   private composition?: DraftComposition;
   private calibrating = false;
-  private review?: { day: string; title: string };
+  private review?: { day: string; title: string; vault: string; card?: HTMLElement };
   private cancelled?: DraftComposition;
   private revision = 0;
   private highlighted = 0;
@@ -48,7 +49,8 @@ export class QuestionView {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
-    this.feed = body.createDiv({ cls: 'tangrow-bot-feed', attr: { tabindex: '0', 'aria-label': t('Chats') } });
+    this.viewport = body.createDiv({ cls: 'tangrow-bot-feed', attr: { tabindex: '0', 'aria-label': t('Chats') } });
+    this.feed = memory ? this.viewport.createDiv() : this.viewport;
     if (tasks) this.cards = new TaskCards(this.feed.createDiv({ cls: 'tangrow-bot-task-cards' }), tasks, host, t);
     this.compose = body.createDiv({ cls: 'tangrow-bot-compose' });
     this.choices = this.compose.createDiv({ cls: 'tangrow-bot-picker' });
@@ -85,16 +87,25 @@ export class QuestionView {
   }
 
   reviewMemory(day: string, title: string) {
-    this.review = { day, title };
+    if (!this.memory || this.review?.card?.querySelectorAll('textarea').length) return;
+    this.review?.card?.remove();
+    this.review = { day, title, vault: this.memory.bot.vaultId };
     if (this.thread) this.attachReview();
   }
 
   private attachReview() {
     const review = this.review;
-    if (!review || !this.memory?.bot.grants?.memory || !this.memory.bot.grants.log) return;
-    const card = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
+    if (!review || !this.memory) return;
+    if (review.vault !== this.memory.bot.vaultId || !this.memory.bot.grants?.memory || !this.memory.bot.grants.log) {
+      review.card?.remove();
+      this.review = undefined;
+      return;
+    }
+    if (review.card) return;
+    const card = review.card = this.viewport.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
+    const focused = card.ownerDocument?.activeElement;
     void this.memory.page(card, review.day, review.title).then(() => {
-      if (this.disposed || !card.isConnected || this.review !== review) return;
+      if (this.disposed || !card.isConnected || this.review !== review || card.ownerDocument?.activeElement !== focused) return;
       card.scrollIntoView({ block: 'start' });
       card.focus({ preventScroll: true });
     });
@@ -170,7 +181,7 @@ export class QuestionView {
     this.scroll();
   }
 
-  private scroll() { this.feed.scrollTop = this.feed.scrollHeight; }
+  private scroll() { this.viewport.scrollTop = this.viewport.scrollHeight; }
 
   private refresh() {
     if (this.disposed || !this.thread) return;
@@ -211,11 +222,15 @@ export class QuestionView {
     this.chosen();
     this.icon(this.send, running ? 'square' : 'arrow-up', running ? t('Stop answering') : t('Send question'));
     this.sync();
-    const answerEnd = this.cards?.followingQuestion ? Math.max(0, this.feed.scrollHeight - this.feed.clientHeight) : undefined;
+    const answerEnd = this.cards?.followingQuestion ? Math.max(0, this.feed.scrollHeight - this.viewport.clientHeight) : undefined;
     this.cards?.attach(this.feed);
-    if (this.memory?.bot.memory.settings?.first && !this.thread.turns.length) this.feed.scrollTop = 0;
+    if (this.review?.card) {
+      this.attachReview();
+      if (this.review?.card) return;
+    }
+    if (this.memory?.bot.memory.settings?.first && !this.thread.turns.length) this.viewport.scrollTop = 0;
     else if (answerEnd === undefined) this.scroll();
-    else this.feed.scrollTop = answerEnd;
+    else this.viewport.scrollTop = answerEnd;
     if (this.calibrating) this.showCalibration();
     if (this.review) this.attachReview();
   }
@@ -411,7 +426,10 @@ export class QuestionView {
   private async submit() {
     if (this.q.busy === this.key) { this.q.stop(); return; }
     if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
-    this.review = undefined;
+    if (!this.review?.card?.querySelectorAll('textarea').length) {
+      this.review?.card?.remove();
+      this.review = undefined;
+    }
     const revision = this.revision;
     const draft = this.thread.draft;
     if (this.refreshBrief && /^\/(?:简报|brief)$/iu.test(draft.trim())) {

@@ -3,9 +3,8 @@ import { looksLikeInstructions } from '../engine/injection';
 import type { GenerateRequest } from '../engine/providers/types';
 import { previousDayKey } from '../model';
 import type { BotHost, BotIndex } from './host';
-import { VaultLinks } from './links';
 import { markdownBlocks } from './markdown';
-import { briefIndex, review, specialPaths, type Review } from './setup';
+import { briefIndex, briefLinks, review, specialPaths, type Review } from './setup';
 import type { Authorization, Grants } from './store';
 import { loadFocus } from './focus';
 
@@ -28,7 +27,7 @@ export interface Brief {
   items: BriefItem[];
 }
 
-async function journal(host: BotHost, index: BotIndex, notes: Map<string, number>, grants: Grants, today: string) {
+async function journal(host: BotHost, index: BotIndex, notes: Map<string, number>, grants: Grants, today: string, filter: ReturnType<typeof briefLinks>) {
   if (!grants.folders.length) return [];
   const path = host.journal?.(previousDayKey(today));
   if (!path || !notes.has(path) || !grants.folders.some(folder => path.startsWith(folder + '/'))) return [];
@@ -49,8 +48,7 @@ async function journal(host: BotHost, index: BotIndex, notes: Map<string, number
     } else if (found && line.text.trim()) break;
   }
   if (!selected.length) return [];
-  const filtered = await new VaultLinks(index.notes).filter(path, note.body, async target => notes.has(target), selected, parsed);
-  return filtered.body.split('\n');
+  return (await filter(path, note.body, selected)).split('\n');
 }
 
 function snapshot(host: BotHost, grants: Grants, index: BotIndex) {
@@ -75,11 +73,15 @@ export function currentSources(host: BotHost, grants: Grants, version: string) {
 export async function briefSources(host: BotHost, grants: Grants) {
   let index = host.index();
   const ready = snapshot(host, grants, index);
-  if (ready && host.currentFields) {
+  if (!ready) return;
+  const checked = new Set<string>();
+  if (host.currentFields) {
     const hidden = new Set<string>();
     const source = briefIndex(index, host.today());
     const projects = new Set(source.projects.map(p => p.notePath).filter((path): path is string => !!path));
-    for (const path of new Set([...projects, ...source.dependencies, ...source.tasks.map(task => task.path)])) {
+    for (const path of [...projects, ...source.dependencies, ...source.tasks.map(task => task.path)]) {
+      if (checked.has(path)) continue;
+      checked.add(path);
       const note = await host.currentFields(path);
       if (!note || exclusionReason(path, note.fields, index.exclusions)
         || projects.has(path) && note.fields?.tangrow_status && note.fields.tangrow_status !== 'open') hidden.add(path);
@@ -87,24 +89,26 @@ export async function briefSources(host: BotHost, grants: Grants) {
     if (hidden.size) index = { ...index, notes: index.notes.map(note => hidden.has(note.path)
       ? { ...note, fields: { ...note.fields, tangrow_ai: false } } : note) };
   }
-  if (!ready) return;
   const { today, version } = ready;
   const notes = host.currentFields ? briefIndex(index, today).notes : ready.notes;
+  const filter = briefLinks(host, index, notes, checked);
   const [sources, yesterday, counts] = await Promise.all([
-    review(host, grants, index), journal(host, index, notes, grants, today), host.counts?.(notes)
+    review(host, grants, index, filter), journal(host, index, notes, grants, today, filter), host.counts?.(notes)
   ]);
   if (sources.loading || today !== sources.today) return;
   const tasks = sources.tasks.filter(task => task.indexed).map((task, i) => ({ id: 't' + (i + 1), task }));
   const projects = sources.projects.map((project, i) => ({ id: 'p' + (i + 1), project }));
   const writing = (grants as Authorization).writing;
   const priorities = await loadFocus(host, grants as Authorization, tasks.map(t => t.task));
-  const focus = priorities?.text;
+  const focus = priorities?.text && await filter('', priorities.text);
   const reviewDay = writing?.memory && writing.log && grants.memory && grants.log && sources.logPath
     && !(await host.read(sources.logPath))?.fields?.tangrow_bot_log_reviewed ? sources.logDate : undefined;
   const data = {
     ...(focus ? { focus } : {}),
     today, tasks: tasks.map(({ id, task }) => ({ id, line: task.raw })),
-    projects: projects.map(({ id, project: { name, open, modified } }) => ({ id, name, open, modified })),
+    projects: await Promise.all(projects.map(async ({ id, project }) => ({
+      id, name: await filter(project.notePath ?? project.path, project.name), open: project.open, modified: project.modified
+    }))),
     ...(sources.memory.length ? { memory: sources.memory } : {}),
     ...(sources.log.length ? { log: { date: sources.logDate, facts: sources.log } } : {}),
     ...(yesterday.length ? { yesterday } : {})

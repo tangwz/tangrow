@@ -66,7 +66,9 @@ export class MemoryView {
       if (!memory.settings) this.action(parent, t('Review writing access'), this.consent);
       if (!day && state.size > 2000) this.limit(parent, state.size);
       let history: HTMLElement | undefined;
+      const reviewActions: HTMLButtonElement[] = [];
       const refresh = () => {
+        for (const control of reviewActions) control.disabled = !!parent.querySelectorAll('textarea').length;
         if (!history || !history.isConnected) return;
         history.empty();
         this.history(history, state, parent);
@@ -93,8 +95,7 @@ export class MemoryView {
       }
       const links = parent.createDiv({ cls: 'tangrow-bot-actions' });
       if (day) {
-        this.action(links, t('Open memory'), this.open);
-        this.action(links, t('Looks good'), this.main, true);
+        reviewActions.push(this.action(links, t('Open memory'), this.open), this.action(links, t('Looks good'), this.main, true));
       } else {
         this.action(links, t('Open Bot memory note'), () => this.host.revealSource(state.path)).disabled = !state.exists;
         this.action(links, t('Open log folder'), () => memory.folder()).disabled = !memory.hasFolder();
@@ -109,6 +110,8 @@ export class MemoryView {
     if (!items.length) return;
     const group = parent.createEl('details', { cls: 'tangrow-bot-memory-project tangrow-bot-memory-history' });
     group.createEl('summary', { text: t('Memory changes · {count}', { count: items.length }) });
+    const editing = !!page.querySelectorAll('textarea').length;
+    if (editing) note(group, t('Save or cancel your edits before undoing or retrying changes.'));
     for (const { record, undoable, retryable } of items) {
       const change = record.changes[0];
       if (change?.kind !== 'update-bot-memory' || change.edit.type === 'log') continue;
@@ -132,8 +135,8 @@ export class MemoryView {
         if (!this.bot.grants?.memory || !await (undo ? memory.undo(record.id) : memory.retry(record.id))) throw Error();
         if (box.isConnected) this.open();
       };
-      if (undoable) this.action(actions, t('Undo'), () => apply(true), false, page);
-      if (retryable) this.action(actions, t('Retry failed changes'), () => apply(false), false, page);
+      if (undoable) this.action(actions, t('Undo'), () => apply(true), false, page).disabled = editing;
+      if (retryable) this.action(actions, t('Retry failed changes'), () => apply(false), false, page).disabled = editing;
     }
   }
 
@@ -144,8 +147,8 @@ export class MemoryView {
     let deleted: string | undefined;
     let expanded = review;
     const draw = (focus = true) => {
-      if (focus) refresh();
       box.empty();
+      if (focus) refresh();
       box.toggleClass('is-deleted', !!deleted);
       const info = heading === state.names.rules ? undefined : attribution(row.raw);
       const text = info?.text ?? memoryText(row.raw);
@@ -173,6 +176,7 @@ export class MemoryView {
           box.empty();
           const input = box.createEl('textarea', { attr: { 'aria-label': t('Edit entry'), rows: '3' } });
           input.value = text;
+          refresh();
           const actions = box.createDiv({ cls: 'tangrow-bot-actions' });
           this.action(actions, t('Cancel'), () => draw());
           this.action(actions, t('Save edit'), async () => {

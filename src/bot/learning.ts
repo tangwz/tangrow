@@ -64,7 +64,8 @@ export class Learning {
 
   private async verified(path: string, heading: string, rows: { raw: string }[]) {
     const known = new Set<string>();
-    let previous: string | undefined = heading;
+    let previous = heading;
+    let renamedAt: number | undefined;
     for (const { record } of this.memory.receipts) {
       const change = record.changes[0];
       if (change?.kind !== 'update-bot-memory' || change.target !== path) continue;
@@ -72,13 +73,15 @@ export class Learning {
       if (item?.status !== 'done' || item.undo) continue;
       const { edit } = change;
       if (edit.type === 'rename') {
-        if (edit.from === previous) { previous = undefined; break; }
-        if (edit.to === previous) previous = edit.from;
+        if (edit.from === previous) return known;
+        if (edit.to === previous) {
+          renamedAt ??= Date.parse(record.appliedAt);
+          previous = edit.from;
+        }
       } else if (edit.type === 'learn' && edit.heading === previous) {
         for (const row of edit.rows) if (row.after) known.add(row.after);
       }
     }
-    if (previous !== heading) return known;
     const days = new Map<string, string[]>();
     for (const { raw } of rows) {
       const info = attribution(raw);
@@ -89,12 +92,20 @@ export class Learning {
       if (!recorded) {
         const log = await this.host.read(path);
         const entries = log && memorySections(log.body.split(/\r?\n/u))?.get(memoryNames(zh).changes)?.rows;
-        recorded = (entries ?? []).map(row => eventText(row.raw) ?? '');
+        recorded = (entries ?? []).flatMap(row => {
+          const event = eventText(row.raw);
+          if (!event) return [];
+          if (renamedAt !== undefined) {
+            const time = row.raw.split(' ')[1];
+            if (!(Date.parse(info.day + 'T' + time) > renamedAt)) return [];
+          }
+          return [event];
+        });
         days.set(path, recorded);
       }
       const value = heading + (zh ? '：' : ': ') + raw.slice(2);
-      if (recorded.some(line => /^(?:新记|顶掉|合并|Added|Replaced|Merged) · /u.test(line)
-        && line.split(/ 原来是：| Previously: /u)[0]!.endsWith(' · ' + value))) known.add(raw);
+      if (recorded.some(line => /^(?:新记|顶掉|合并|Added|Replaced|Merged) · (.+)$/u.exec(line)?.[1]
+        ?.split(/ 原来是：| Previously: /u)[0] === value)) known.add(raw);
     }
     return known;
   }

@@ -347,5 +347,6 @@
   "Review or skip your suggestions in the main thread before preparing your first brief.": "先回主线校对或跳过建议，再准备第一份简报。",
   "Review in main thread": "回主线校对",
   "Use /remember followed by exactly what you want me to remember.": "请用「/记住 具体内容」直接写明要我记住的事。",
-  "{name} · 1 entry": "{name} · 1 条"
+  "{name} · 1 entry": "{name} · 1 条",
+  "Save or cancel your edits before undoing or retrying changes.": "请先保存或取消正在编辑的条目，再撤销或重试。"
 }

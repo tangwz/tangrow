@@ -1768,3 +1768,43 @@ test('real section headings with inline annotations end the preceding public sec
   assert.doesNotMatch(f.sent[0]!.data, /Private|Nightjar/u);
   bot.stop();
 });
+
+test('live target exclusions mask links across all brief sources and are rechecked immediately before sending', async () => {
+  for (const late of [false, true]) {
+    const f = fixture();
+    const target = 'Secret/Private.md';
+    const spare = 'Unrelated.md';
+    f.files.set(target, 'Do not read');
+    f.files.set('Copy/' + target, 'Do not retarget');
+    f.files.set(spare, 'Never referenced');
+    f.files.set('Support/Bot memory.md', '## About you\n- [[Secret/Private|Private187]]\n- Safe memory\n## Project · Away\n- [[Unrelated]]');
+    f.files.set('Support/Bot log/2026-12-25.md', '## What happened today\n- [Private188](../../Secret/Private.md)\n- Safe log\n## Recorded\n- [[Unrelated]]');
+    f.files.set('Journal/2026-12-26.md', '## Three things for tomorrow\n- ![[Secret/Private|Private189]]\n- Safe journal\n- [[Project/Atlas|Allowed]]\n- [[Unrelated]]');
+    const access = { ...grants, memory: true, log: true, folders: ['Journal'] };
+    const checked: string[] = [];
+    let hidden = !late;
+    f.host.currentFields = async path => {
+      checked.push(path);
+      return { fields: { tangrow_ai: path !== target || !hidden } };
+    };
+    const assembled = JSON.stringify((await briefSources(f.host, access))!.data);
+    assert.equal(checked.filter(path => path === target).length, 1);
+    if (late) assert.match(assembled, /Private187.*Private188.*Private189/su);
+    else assert.doesNotMatch(assembled, /Private18|Secret/u);
+    const request = f.host.request!;
+    f.host.request = async (...args) => { hidden = true; return request(...args); };
+    save(f.host, f.route, access, undefined, schedule('linked'));
+    f.host.clock!.desktop = false;
+    const bot = f.start();
+    await bot.briefs.refresh();
+    if (late) {
+      assert.equal(f.sent.length, 0);
+      await bot.briefs.refresh();
+    }
+    assert.equal(f.sent.length, 1);
+    assert.doesNotMatch(f.sent[0]!.data, /Secret|Private18|Unrelated/u);
+    assert.match(f.sent[0]!.data, /Safe memory.*Safe log.*Safe journal.*Allowed/su);
+    assert.ok(!checked.includes(spare) && !f.reads.includes(spare) && !f.reads.includes(target));
+    bot.stop();
+  }
+});
