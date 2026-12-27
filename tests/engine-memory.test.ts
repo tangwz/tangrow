@@ -161,3 +161,28 @@ test('memory persistence recovers an interrupted success once and never replays 
     }
   }
 });
+
+test('interrupted undo recognizes only its saved result, even with new sections or unrelated hand edits', async () => {
+  for (const mode of ['new', 'existing', 'learn', 'changed']) {
+    const f = memoryVault();
+    if (mode === 'existing') f.app.vault.seedFile(memoryPath, '## Your rules\n- Original\n');
+    if (mode === 'learn') await f.submit(log);
+    const id = (await f.submit(mode === 'learn' ? learn : rules))!;
+    const file = f.app.vault.getMarkdownFiles().find(note => note.path === memoryPath)!;
+    if (mode === 'existing') file.content += '- Unrelated\n';
+    f.flags.persist = data => {
+      if (Object.values(data.changeSets[0]!.record.items)[0]!.undo === 'done') throw Error('Interrupted');
+    };
+    await assert.rejects(f.engine.undo(id), /Interrupted/u);
+    f.flags.persist = () => {};
+    if (mode === 'changed') file.content += '- A different edit\n';
+    const expected = file.content;
+    const mtime = file.stat.mtime;
+    if (mode === 'existing') assert.equal(expected, '## Your rules\n- Original\n- Unrelated\n');
+    assert.doesNotMatch(expected, /Ask before writing|December example/u);
+    await f.restart().recover();
+    assert.equal(file.content, expected);
+    assert.equal(file.stat.mtime, mtime);
+    assert.equal(Object.values(f.engine.changeSets()[0]!.record.items)[0]!.undo, mode === 'changed' ? 'skipped' : 'done');
+  }
+});

@@ -396,8 +396,12 @@ export class EngineRuntime {
   async saveRecord(record: ChangeSetRecord): Promise<void> {
     const entry = this.runs.changeSets.find((item) => item.record.id === record.id);
     if (!entry) throw new Error('Tangrow could not complete this action.');
+    const previous = entry.record;
     entry.record = compactRecord(clone(record));
     await this.deps.persist();
+    if (entry.source === 'bot' && previous.state !== record.state && (record.state === 'applied' || record.state === 'undone')) {
+      this.deps.host.botRecorded?.(entry.record);
+    }
   }
 
   /**

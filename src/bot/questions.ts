@@ -7,6 +7,7 @@ import { connections, distinctFolders, folderOptions, ordinaryNotes } from './se
 import { load, type Authorization } from './store';
 import { restoreDraft, Threads, type PersistedAccess, type Turn } from './threads';
 import { SearchCache } from './tools';
+import type { Memory } from './memory';
 
 export interface Question {
   thread: string;
@@ -33,7 +34,7 @@ export class Questions {
 
   constructor(private host: BotHost, private grants: () => Authorization | null,
     private update: (connection: Connection, folders: string[], change?: string) => Authorization,
-    private persisted: PersistedAccess) {
+    private persisted: PersistedAccess, private memory?: Memory) {
     this.threads = new Threads(host, persisted, () => this.notify());
   }
 
@@ -240,6 +241,11 @@ export class Questions {
       else if (chat !== undefined) this.host.chats?.answered(chat);
       this.threads.save(plan.thread);
       this.notify();
+      if (outcome.requests && this.current(grants)) {
+        const n = new Set(outcome.read.map(part => part.path)).size;
+        await this.memory?.journal.fact('查找读了 ' + n + ' 篇笔记，用了 ' + outcome.requests + ' 步。',
+          'Lookup read ' + n + ' notes in ' + outcome.requests + ' steps.');
+      }
     }
     return turn;
   }

@@ -24,7 +24,8 @@ function readItem(value: unknown): ItemState | null {
   if (value.added !== undefined && !Array.isArray(value.added)) return null;
   if (value.seq !== undefined && !(typeof value.seq === 'number' && Number.isInteger(value.seq) && value.seq >= 0)) return null;
   if (!optionalString(value.predicted) || !optionalString(value.after) || !optionalString(value.fragment) || !optionalString(value.inserted)) return null;
-  if (!optionalString(value.previousBlock)) return null;
+  if (!optionalString(value.previousBlock) || !optionalString(value.undoExpected) || !optionalString(value.undoSource)
+    || (value.undoExpected === undefined) !== (value.undoSource === undefined)) return null;
   if (value.managedRevision !== undefined && (typeof value.managedRevision !== 'string' || !/^[a-f0-9]{64}$/u.test(value.managedRevision))) return null;
   let previous: ItemState['previous'];
   if (value.previous !== undefined) {
@@ -47,6 +48,7 @@ function readItem(value: unknown): ItemState | null {
     ...(value.inserted !== undefined ? { inserted: value.inserted } : {}),
     ...(value.previousBlock !== undefined ? { previousBlock: value.previousBlock } : {}),
     ...(value.managedRevision !== undefined ? { managedRevision: value.managedRevision } : {}),
+    ...(value.undoExpected !== undefined ? { undoExpected: value.undoExpected, undoSource: value.undoSource } : {}),
     ...(value.undo !== undefined ? { undo: value.undo as UndoStatus } : {})
   };
 }

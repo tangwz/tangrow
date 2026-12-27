@@ -14,9 +14,22 @@ export interface Authorization extends Grants {
   version: 1;
   questions?: true;
   briefing?: Schedule;
+  writing?: Writing;
   scopeChange?: string;
   recipient: string;
   model: string;
+}
+
+export interface Writing {
+  id: string;
+  log: boolean;
+  memory: boolean;
+  first?: true;
+}
+
+export function validWriting(value?: Writing): value is Writing {
+  return !!value && typeof value.id === 'string' && /^[\w-]{1,64}$/u.test(value.id)
+    && typeof value.memory === 'boolean' && typeof value.log === 'boolean' && (value.first === undefined || value.first === true);
 }
 
 export function validFolder(path: unknown): path is string {
@@ -31,6 +44,7 @@ export function load(host: BotHost, strict = false): Authorization | 'removing' 
       || typeof value.recipient !== 'string' || !value.recipient || typeof value.model !== 'string'
       || !Array.isArray(value.folders) || !value.folders.every(validFolder)
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
+    if (value.writing !== undefined && !validWriting(value.writing)) return null;
     return value as Authorization;
   } catch (error) {
     if (strict) throw error;
@@ -38,14 +52,22 @@ export function load(host: BotHost, strict = false): Authorization | 'removing' 
   }
 }
 
-export function save(host: BotHost, connection: Connection, choice: Grants, scopeChange?: string, briefing?: Schedule): Authorization {
+export function save(host: BotHost, connection: Connection, choice: Grants, scopeChange?: string, briefing?: Schedule, writing?: Writing): Authorization {
   const data: Authorization = {
     version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,
     folders: [...new Set(choice.folders)], memory: choice.memory, log: choice.log,
-    ...(validSchedule(briefing) ? { briefing } : {})
+    ...(validSchedule(briefing) ? { briefing } : {}), ...(validWriting(writing) ? { writing } : {})
   };
   host.saveLocal(KEY, data);
   return data;
+}
+
+export function setWriting(host: BotHost, access: Authorization, update: Partial<Omit<Writing, 'id'>>) {
+  if (!validWriting(access.writing) || JSON.stringify(load(host)) !== JSON.stringify(access)) throw Error('Access changed');
+  const writing = { ...access.writing, ...update };
+  if (!validWriting(writing)) throw Error('Invalid setting');
+  host.saveLocal(KEY, { ...access, writing });
+  access.writing = writing;
 }
 
 export function configure(host: BotHost, access: Authorization, patch: Preference, now: number) {

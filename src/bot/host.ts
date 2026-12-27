@@ -4,7 +4,7 @@ import type { AiPanel, ConversationActions } from '../ai-panel';
 import type { DraftComposition } from '../draft-composition';
 import type { ContextExclusions } from '../engine/context';
 import type { Locale, TaskSummary } from '../types';
-import type { ChangeSetRecord, EditTaskChange, Proposal, TaskRequest } from '../engine/types';
+import type { ChangeSetRecord, EditTaskChange, MemoryRequest, Proposal, TaskRequest } from '../engine/types';
 import type { TaskAction } from '../task-edit';
 import type { BriefClock } from './scheduler';
 import type { PlatformClock } from './clock';
@@ -81,6 +81,13 @@ export interface ViewHost {
 }
 
 export interface BotHost {
+  memory?: {
+    submit(request: MemoryRequest): Promise<string | null>;
+    receipts(): ReturnType<TaskOperations['receipts']>;
+    undo(id: string): Promise<boolean>;
+    retry(id: string): Promise<boolean>;
+    folder(path: string): Promise<void>;
+  };
   platform?: PlatformClock;
   changed?(): void;
   clock?: BriefClock;

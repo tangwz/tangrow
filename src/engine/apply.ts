@@ -562,12 +562,16 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       continue;
     } else if (change.kind === 'update-bot-memory') {
       const { edit } = change;
-      if (resuming && revisionOf(host, current) === item.before) { await finish(); continue; }
+      const source = revisionOf(host, current);
+      if (resuming && source === (item.undoExpected ?? item.before)) { await finish(); continue; }
+      if (resuming && item.undoSource !== undefined && item.undoSource !== source) { await skip(); continue; }
       const restoresDeletion = edit.type === 'manual' && edit.row.after === null
         || edit.type === 'learn' && edit.rows.some(row => row.after === null);
       if (restoresDeletion && revisionOf(host, current) !== item.after) { await skip(); continue; }
       const next = memoryResult(host, change, current, true);
       if (next === null) { await skip(); continue; }
+      item.undoExpected = revisionOf(host, next)!;
+      item.undoSource = source!;
       run = async () => {
         if (!await host.writeMemory?.(change.target, current, next, () => !!host.memoryAllowed?.(change, true))) throw new WriteConflict();
         return next;

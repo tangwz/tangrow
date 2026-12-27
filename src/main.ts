@@ -80,6 +80,7 @@ import { checkWikiFolder, WikiWorkbench } from './engine/wiki-workbench';
 import { QuickAddModal } from './quick-add';
 import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine, TASK_LINE } from './task-tools';
 import { taskOperations } from './engine/task-operations';
+import { memoryOperations } from './engine/memory-operations';
 import { parseTaskDisplay } from './task-display';
 import { findSubmittedNote, readDraftSubmissions, readRecoveryDrafts, type DraftSubmission, type DraftSubmissions, type RecoveryLabel, type StoredRecoveryDraft, type SubmissionKind } from './draft-submissions';
 import { JOURNAL_PERIODS, JOURNAL_LABELS, defaultJournal, journalFormat, journalInterval, journalPath, journalTemplate, previewJournalPath, type JournalPeriod, type PeriodicSettingsPatch } from './periodic-notes';
@@ -495,6 +496,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return this.externalLinksReady || cache.resolved === true;
       };
       botHost = {
+        memory: memoryOperations(this.engineHost, this.engine, {
+          exclusions: () => this.alive && this.access.canUse() && hasValidSupportFolder(this.settings) ? this.engineExclusions() : undefined,
+          enabled: (request, undo) => !!this.bot?.memory.allowed(request, undo),
+          record: record => this.bot?.memory.recorded(record),
+          folder: async path => {
+            const folder = this.app.vault.getAbstractFileByPath(path);
+            if (!(folder instanceof TFolder) || !await revealInFileList(this.app, folder)) throw Error('Folder not available');
+          }
+        }),
         platform: {
           app: this.app, desktop: Platform.isDesktopApp,
           quiet: () => !!this.focus?.endsAt || !!this.immersiveCapture || !!this.noteImmersion
@@ -751,6 +761,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (!this.alive) return;
       ownerBot: {
         this.bot?.tab?.refreshStatus();
+        this.bot?.memory.start();
         this.bot?.briefs.start();
       }
       // Interrupted change sets finish from their fixed content once the vault is indexed, whatever the access state.

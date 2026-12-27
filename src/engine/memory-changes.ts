@@ -102,7 +102,8 @@ function updateLog(host: EngineHost, edit: LogEdit, names: Names, current: strin
       section = memorySections(lines)?.get(heading);
     }
     if (!section) return null;
-    const fresh = [...new Set(rows)].filter(line => !section.rows.some(r => r.raw === line));
+    const fresh = rows.filter((line, i) => rows.slice(0, i).filter(previous => previous === line).length
+      >= section.rows.filter(r => r.raw === line).length);
     if (edit.review && heading === names.changes && !section.rows.length && !fresh.length) fresh.push('- ' + names.empty);
     append(lines, section, fresh);
   }

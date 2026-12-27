@@ -2,6 +2,7 @@ import { dayKey } from '../model';
 import { Budget, localRecord, type DailyUsage } from './budget';
 import { briefRequest, briefSources, currentSources, hasWork, rank, visibleItems, type Brief } from './brief';
 import type { BotHost } from './host';
+import type { Memory } from './memory';
 import { DailyScheduler, due, validSchedule, type Preference } from './scheduler';
 import { connections } from './setup';
 import { configure, load, type Authorization } from './store';
@@ -27,7 +28,7 @@ export class Briefing {
   private state: Status = 'idle';
   usage?: DailyUsage;
 
-  constructor(private host: BotHost, private access: () => Authorization | null) {
+  constructor(private host: BotHost, private access: () => Authorization | null, private memory?: Memory) {
     this.budget = new Budget(host);
     if (host.clock) this.scheduler = new DailyScheduler(host.clock, () => this.settings,
       day => this.run(false, day), () => this.tick());
@@ -279,7 +280,10 @@ export class Briefing {
       if (!current() || !connection()) return charged;
       await localRecord<Brief>(this.host, 'brief', () => current() ? items.length ? brief : null : undefined);
       if (!current() || !connection()) return charged;
-      if (items.length) this.publish(brief);
+      if (items.length) {
+        this.publish(brief);
+        if (sent) await this.memory?.journal.fact('准备了今日简报，共 ' + items.length + ' 件。', 'Prepared a daily brief with ' + items.length + ' items.');
+      }
       else { this.result = undefined; this.state = 'empty'; }
       return true;
     } catch {

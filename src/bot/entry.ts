@@ -1,4 +1,5 @@
 import { Questions } from './questions';
+import { Memory } from './memory';
 import { briefClock } from './clock';
 import { Briefing } from './briefing';
 import { schedule, validSchedule } from './scheduler';
@@ -37,7 +38,8 @@ function controller(host: BotHost) {
     catch { return undefined; }
   };
   const active = () => stopped ? null : persisted() ?? null;
-  const briefs = new Briefing(host, active);
+  const memory = new Memory(host, active);
+  const briefs = new Briefing(host, active, memory);
   function renew(enable: boolean, prior: Authorization['briefing']) {
     if (validSchedule(prior)) return { ...prior, id: crypto.randomUUID() };
     return enable ? schedule(crypto.randomUUID()) : undefined;
@@ -45,11 +47,11 @@ function controller(host: BotHost) {
 
   const questions = new Questions(host, active, (connection, folders, change) => {
     if (!saved || !currentAccess()) throw new Error('Access changed');
-    saved = save(host, connection, { ...saved, folders }, change, renew(false, saved.briefing));
+    saved = save(host, connection, { ...saved, folders }, change, renew(false, saved.briefing), saved.writing);
     briefs.reset();
     cancel();
     return saved;
-  }, persisted);
+  }, persisted, memory);
 
   function cancel() {
     generation++;
@@ -72,6 +74,7 @@ function controller(host: BotHost) {
   }
 
   return {
+    memory,
     briefs,
     get waitingForDecision() { return 0; },
     get vaultId() { return host.vaultId(); },
@@ -117,10 +120,11 @@ function controller(host: BotHost) {
     reviewed(seen: Review) {
       if (pending?.seen !== seen || pending.vault !== host.vaultId()) return;
       const config = pending.access?.briefing;
-      return { grants: grantsFor(pending.access), schedule: validSchedule(config) ? { ...config } : undefined };
+      return { grants: grantsFor(pending.access), schedule: validSchedule(config) ? { ...config } : undefined,
+        writing: pending.access?.writing && { ...pending.access.writing } };
     },
     cancel,
-    async confirm(seen: Review, choice: Grants, enableBriefs = false) {
+    async confirm(seen: Review, choice: Grants, enableBriefs = false, enableWriting = false) {
       if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
       const { access, version, vault } = pending;
       const unchanged = () => host.vaultId() === vault && JSON.stringify(load(host, true)) === version;
@@ -132,7 +136,7 @@ function controller(host: BotHost) {
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
       if (!unchanged()) { cancel(); return false; }
-      if (access?.questions && (!enableBriefs || validSchedule(access.briefing))
+      if (access?.questions && (!enableBriefs || validSchedule(access.briefing)) && (!enableWriting || access.writing)
         && access.connection === connection.id && access.model === connection.model && access.recipient === connection.recipient
         && access.memory === grants.memory && access.log === grants.log
         && JSON.stringify(distinctFolders(access.folders).sort()) === JSON.stringify(distinctFolders(grants.folders).sort())) {
@@ -142,10 +146,16 @@ function controller(host: BotHost) {
           return true;
         }
         saved = access;
-      } else saved = save(host, connection, grants, undefined, renew(enableBriefs, access?.briefing));
+      } else {
+        const writing = access?.writing ?? (enableWriting && host.memory ? {
+          id: crypto.randomUUID(), memory: true, log: true, ...(!access ? { first: true as const } : {})
+        } : undefined);
+        saved = save(host, connection, grants, undefined, renew(enableBriefs, access?.briefing), writing);
+      }
       const switched = savedVault !== vault;
       if (switched) { untrack?.(); untrack = undefined; }
       savedVault = vault;
+      memory.reset();
       untrack ??= host.tasks?.track();
       questions.reset(switched ? 'all' : 'plan');
       briefs.reset();
@@ -157,6 +167,7 @@ function controller(host: BotHost) {
       cancel();
       saved = null;
       removal = 'pending';
+      memory.reset();
       briefs.reset();
       untrack?.();
       untrack = undefined;
@@ -169,7 +180,7 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { stopped = true; briefs.stop(); untrack?.(); questions.stop(); cancel(); }
+    stop() { stopped = true; memory.reset(); briefs.stop(); untrack?.(); questions.stop(); cancel(); }
   };
 }
 
