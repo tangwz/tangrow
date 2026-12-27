@@ -491,6 +491,7 @@ export class TangrowTasks extends ItemView {
     this.ui.button(actions, later ? 'Bring back from Later' : 'Move to Later', () => this.write(item, { kind: 'tag', tag: laterTag, present: !later }),
       { icon: later ? 'sun' : 'moon', disabled: !writable || !laterTag });
     this.ui.button(actions, 'Open in note', () => this.host.openNote(item.path, item.line), { icon: 'file-text', level: 'text' });
+    if (writable) this.host.taskActions?.(detail, item.path, { line: item.line, status: item.status, label: item.label }, later);
     const tags = field('Tags');
     const laterKey = laterTag.normalize('NFC').toLowerCase();
     for (const tag of item.display.tags) {

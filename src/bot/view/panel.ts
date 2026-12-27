@@ -1,7 +1,7 @@
 import type { ItemView } from 'obsidian';
 import type { ChatSource } from '../../engine/chat';
 import type { Bot } from '../entry';
-import type { ViewHost } from '../host';
+import type { TaskStart, ViewHost } from '../host';
 import { QuestionView, type Conversation } from './question';
 import { consent } from './consent';
 import { button, note, type Action } from './controls';
@@ -68,6 +68,7 @@ export class BotPanel {
       } else if (this.page === 'ordinary') this.chat.refresh();
       else if ((this.page === 'main' || this.page === 'lookup' || this.page === 'settings') && this.connected !== this.bot.authorized()) this.show(this.page);
       else if (this.waiting && !this.bot.preview().loading) this.show(this.page);
+      else if (this.page === 'main') this.question?.refreshTasks();
     });
   }
 
@@ -83,6 +84,12 @@ export class BotPanel {
     this.chat.destroy();
     this.root.empty();
     this.root.removeClass('tangrow-bot-view');
+  }
+
+  editTask(start: TaskStart) {
+    if (!this.bot.tasks) return;
+    if (this.page !== 'main') this.show('main');
+    this.question?.editTask(start);
   }
 
   ask(source: ChatSource) {
@@ -210,12 +217,13 @@ export class BotPanel {
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
         button(body, t('Manage read access'), () => this.show('consent'));
+        note(body, t('Undo task changes before switching back to an older 1.0.x release. It may discard the undo history.'));
         button(body, t('Connection settings'), () => this.host.openSettings());
         button(body, t('Remove Bot'), () => this.show('remove')).addClass('is-danger');
         break;
       case 'remove': {
         body.createEl('h3', { text: t('Remove Bot?') });
-        note(body, t('Bot will stop. Its access and local state in this vault will be cleared. Your notes, tasks, memory, logs and ordinary conversations will stay.'));
+        note(body, t('Removing Bot clears its access and local conversation state for this vault. Notes, tasks, memory, logs, ordinary chats and organizing history stay. Undo any task changes you want to reverse before removing Bot.'));
         const actions = body.createDiv({ cls: 'tangrow-bot-actions' });
         button(actions, t('Cancel'), () => this.show('settings'));
         button(actions, t('Remove Bot'), () => this.remove(), true);
@@ -225,7 +233,7 @@ export class BotPanel {
       case 'main':
         this.connected = this.bot.authorized();
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
-          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined);
+          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, page === 'main' ? this.bot.tasks : undefined);
         break;
       case 'assigned':
       case 'results':

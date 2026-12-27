@@ -1,4 +1,5 @@
-import type { ViewHost } from '../host';
+import { TaskCards } from './task-cards';
+import type { TaskOperations, TaskStart, ViewHost } from '../host';
 import { renderSafeReply } from '../../ai-chat-view';
 import type { DraftComposition } from '../../draft-composition';
 import type { Questions, Plan } from '../questions';
@@ -19,6 +20,7 @@ export interface Conversation {
 export class QuestionView {
   private thread?: Thread;
   private feed: HTMLElement;
+  private cards?: TaskCards;
   private compose: HTMLElement;
   private status: HTMLElement;
   private input: HTMLTextAreaElement;
@@ -37,11 +39,12 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, tasks?: TaskOperations) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
     this.feed = body.createDiv({ cls: 'tangrow-bot-feed', attr: { tabindex: '0', 'aria-label': t('Chats') } });
+    if (tasks) this.cards = new TaskCards(this.feed.createDiv({ cls: 'tangrow-bot-task-cards' }), tasks, host, t);
     this.compose = body.createDiv({ cls: 'tangrow-bot-compose' });
     this.choices = this.compose.createDiv({ cls: 'tangrow-bot-picker' });
     this.chips = this.compose.createDiv({ cls: 'tangrow-bot-chips' });
@@ -72,7 +75,12 @@ export class QuestionView {
     }).catch(() => { if (!this.disposed) this.error(); });
   }
 
+  editTask(start: TaskStart) { this.cards?.begin(start); }
+
+  refreshTasks() { this.cards?.refresh(); }
+
   destroy() {
+    this.cards?.destroy();
     this.composition?.flush();
     this.composition?.dispose();
     this.disposed = true;
@@ -167,6 +175,7 @@ export class QuestionView {
     this.chosen();
     this.icon(this.send, running ? 'square' : 'arrow-up', running ? t('Stop answering') : t('Send question'));
     this.sync();
+    this.cards?.attach(this.feed);
     this.scroll();
   }
 

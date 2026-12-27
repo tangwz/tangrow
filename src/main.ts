@@ -77,7 +77,8 @@ import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
 import { SendPreviewModal, type PreviewAnswer } from './engine/send-preview';
 import { checkWikiFolder, WikiWorkbench } from './engine/wiki-workbench';
 import { QuickAddModal } from './quick-add';
-import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
+import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine, TASK_LINE } from './task-tools';
+import { taskOperations } from './engine/task-operations';
 import { parseTaskDisplay } from './task-display';
 import { findSubmittedNote, readDraftSubmissions, readRecoveryDrafts, type DraftSubmission, type DraftSubmissions, type RecoveryLabel, type StoredRecoveryDraft, type SubmissionKind } from './draft-submissions';
 import { JOURNAL_PERIODS, JOURNAL_LABELS, defaultJournal, journalFormat, journalInterval, journalPath, journalTemplate, previewJournalPath, type JournalPeriod, type PeriodicSettingsPatch } from './periodic-notes';
@@ -492,6 +493,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return this.externalLinksReady || cache.resolved === true;
       };
       botHost = {
+        tasks: taskOperations({
+          app: this.app, MarkdownView, TFile, host: this.engineHost, engine: this.engine,
+          enabled: () => this.alive && this.access.canUse() && !!this.bot?.tasks,
+          rules: () => this.engineExclusions(), laterTag: () => this.settings.laterTag,
+          tasks: () => this.snapshot().tasks, original: (path, line) => this.taskLabels.get(path)?.lines.get(line),
+          refresh: () => this.notify(), review: id => this.openEngineReview(id)
+        }),
         chats: {
           has: id => !!this.chatSessions.get(id),
           dispatched: (id, question) => {
@@ -3190,6 +3198,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const date = parse(relative, this.settings.journalFormat, true);
     return date.isValid() ? date.format('YYYY-MM-DD') : null;
   }
+  taskActions(parent: HTMLElement, path: string, ref: TaskLineRef, later: boolean) {
+    ownerBot: if (this.bot?.tasks && this.access.canUse()) {
+      const task = this.bot.tasks.target(path, ref.line);
+      const match = task && TASK_LINE.exec(task.before);
+      if (task && match && match[2] === ref.status && match[4] === ref.label) this.bot.tab?.taskActions(parent, task, later);
+    }
+  }
+
   async editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<TaskEditResult> {
     if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
     try {

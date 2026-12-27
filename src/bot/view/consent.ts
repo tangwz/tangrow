@@ -74,7 +74,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   }
   summarize();
   note(scope, t('Archived and excluded notes and notes that opt out of AI stay excluded.'));
-  note(parent, t('Only questions you send use the connection. Bot can search allowed folders and the conversation’s project, send titles, text and task lines, and read approved memory and log facts. No background work or writing.'));
+  note(parent, t('Only questions you send use the connection. Lookups are read-only. Bot can search allowed folders and the conversation’s project, send titles, text and task lines, and read approved memory and log facts. Task changes stay local and require your confirmation each time. No background work or automatic writes.'));
   const buttons = parent.createDiv({ cls: 'tangrow-bot-actions' });
   button(buttons, t('Back'), actions.cancel);
   const confirm = button(buttons, saved ? t('Save access') : t('Agree and set up'), async () => {

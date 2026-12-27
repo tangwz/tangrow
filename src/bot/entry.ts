@@ -17,6 +17,7 @@ function controller(host: BotHost) {
   let pending: { seen: Review; snapshot: string } | null = null;
   let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
   let stopped = false;
+  let untrack = saved?.questions ? host.tasks?.track() : undefined;
 
   const questions = new Questions(host, () => stopped || removal ? null : saved, (connection, folders, change) => {
     if (!saved || stopped || removal) throw new Error('Access changed');
@@ -37,6 +38,7 @@ function controller(host: BotHost) {
 
   return {
     questions,
+    get tasks() { return !stopped && !removal && saved?.questions ? host.tasks : undefined; },
     get established() { return saved !== null; },
     get removal() { return removal; },
     get grants(): Grants | null {
@@ -68,6 +70,7 @@ function controller(host: BotHost) {
       const current = await review(host);
       if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current)) return false;
       saved = save(host, connection, grants);
+      untrack ??= host.tasks?.track();
       questions.reset();
       cancel();
       return true;
@@ -77,6 +80,8 @@ function controller(host: BotHost) {
       cancel();
       saved = null;
       removal = 'pending';
+      untrack?.();
+      untrack = undefined;
       questions.reset(true);
       try {
         await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
@@ -86,7 +91,7 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { questions.stop(); stopped = true; cancel(); saved = null; }
+    stop() { untrack?.(); questions.stop(); stopped = true; cancel(); saved = null; }
   };
 }
 

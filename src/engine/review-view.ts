@@ -3,6 +3,9 @@
 
 import { ItemView, Notice, type App, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import { describeError } from '../i18n';
+import { dayKey } from '../model';
+import { taskSummary } from '../task-summary';
+import { taskChange } from './validate';
 import type { Locale } from '../types';
 import { SidebarUI, icon } from '../ui';
 import type { ApplySummary, UndoSummary } from './apply';
@@ -19,7 +22,7 @@ export const ENGINE_REVIEW_VIEW_TYPE = 'tangrow-engine-review';
 
 export interface EngineReviewHost {
   app: App;
-  settings: { language: Locale };
+  settings: { language: Locale; laterTag?: string };
   engine: EngineRuntime;
   engineHost: Pick<EngineHost, 'read' | 'split'>;
   access: { canUse(): boolean };
@@ -42,6 +45,7 @@ export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
 };
 
 export const TASK_LABELS: Record<string, string> = {
+  'bot-task-edit': 'Task changes',
   'daily-review': 'Daily review',
   'distill-cards': 'Distill cards',
   'para-file': 'PARA filing',
@@ -85,7 +89,7 @@ const RISK_LABELS = { low: 'Low risk', medium: 'Medium risk', high: 'High risk' 
 const CONFIDENCE_LABELS = { high: 'High confidence', medium: 'Medium confidence', low: 'Low confidence' } as const;
 
 function editable(change: Change): boolean {
-  return (change.kind === 'create-note' && change.fields.tangrow_kind !== 'wiki') || change.kind === 'append-section' || change.kind === 'add-task';
+  return (change.kind === 'create-note' && change.fields.tangrow_kind !== 'wiki') || change.kind === 'append-section' || change.kind === 'add-task' || change.kind === 'edit-task';
 }
 /**
  * The lines under a change saying what checking or unchecking it also does (docs/AI-ENGINE.md 6.3): a receipt or a
@@ -402,11 +406,11 @@ export class TangrowEngineReview extends ItemView {
     const t = this.ui.t.bind(this.ui);
     const number = this.ui.number.bind(this.ui);
     // External proposals never call a model, so there is no run usage to report (not even "unknown").
-    if (stored.proposal.source !== 'external') meta.createSpan({ cls: 'tangrow-engine-usage', text: runUsageLabel(stored.usage, t, number) });
+    if (!stored.proposal.source) meta.createSpan({ cls: 'tangrow-engine-usage', text: runUsageLabel(stored.usage, t, number) });
     if (stored.usage?.costUsd !== undefined) {
       meta.createSpan({ cls: 'tangrow-engine-usage', text: reportedCostLabel(stored.usage.costUsd, this.host.settings.language) });
     }
-    meta.createSpan({ cls: 'tangrow-engine-usage', text: monthlyUsageLabel(this.host.engine.usage(), t, number) });
+    if (stored.proposal.source !== 'bot') meta.createSpan({ cls: 'tangrow-engine-usage', text: monthlyUsageLabel(this.host.engine.usage(), t, number) });
 
     if (expired && !readOnly) this.notice(root, 'clock', 'This proposal is more than 7 days old and has expired. Run the task again for a fresh one.');
     if (expired && readOnly) this.notice(root, 'clock', 'This result is more than 7 days old. Run the task again for a current one.');
@@ -445,9 +449,11 @@ export class TangrowEngineReview extends ItemView {
     if (suggested.length) this.renderGroup(list, 'Suggested', suggested, items, selected, stored, expired);
     if (judge.length) this.renderGroup(list, 'Needs your call', judge, items, selected, stored, expired);
 
+    const tasks = stored.proposal.source === 'bot';
+    if (tasks) this.ui.paragraph(root, 'Only checked task lines will change. Other text stays as it is. Undo on this device for 7 days, up to 200 groups.', 'tangrow-muted');
     const footer = root.createDiv({ cls: 'tangrow-engine-footer' });
     const apply = this.ui.button(footer, 'Apply checked', () => this.apply(stored), {
-      icon: 'check', level: 'primary', disabled: expired || selected.size === 0
+      icon: 'check', level: 'primary', disabled: expired || selected.size === 0 || tasks && !!this.editing
     });
     apply.dataset.tangrowAction = 'engine-apply';
     // Linked items are counted here, so the number matches what applying writes.
@@ -558,6 +564,7 @@ export class TangrowEngineReview extends ItemView {
       const diff = row.createEl('pre', { cls: 'tangrow-engine-diff' });
       diff.createSpan({ cls: 'tangrow-engine-diff-removed', text: '- ' + change.before + '\n' });
       diff.createSpan({ cls: 'tangrow-engine-diff-added', text: '+ ' + change.after });
+      row.createDiv({ text: taskSummary(change, dayKey(), this.host.settings.language) });
       return;
     }
     if (change.kind === 'create-note') {
@@ -594,6 +601,44 @@ export class TangrowEngineReview extends ItemView {
 
   private renderEditor(row: HTMLElement, stored: StoredProposal, change: Change): void {
     const form = row.createDiv({ cls: 'tangrow-engine-editor' });
+    if (change.kind === 'edit-task') {
+      const kind = form.createEl('select', { attr: { 'aria-label': this.ui.t('Edit task') } });
+      const tag = this.host.settings.laterTag;
+      for (const [value, label] of [['plan', 'Plan date'], ['due', 'Due date'], ['later', 'Move to Later'], ['complete', 'Mark complete']] as const) {
+        if (value !== 'later' || tag) kind.createEl('option', { text: this.ui.t(label), value });
+      }
+      kind.value = change.action.kind;
+      const date = form.createEl('input', { attr: { type: 'date', min: '0001-01-01', max: '9999-12-31' } });
+      date.value = 'date' in change.action ? change.action.date : dayKey();
+      const preview = form.createDiv();
+      const draft = () => taskChange({ ...change, action: { kind: kind.value, tag, date: date.value } }, change.id);
+      const done = this.ui.button(form, 'Done', async () => {
+        const next = draft();
+        if (!next || this.shown?.view !== this.currentView(stored.proposal.id)) {
+          new Notice(this.ui.t('This proposal changed elsewhere. Check the items again, then apply.'));
+          this.finishEdit(change.id);
+          return;
+        }
+        try {
+          await this.host.engine.edit(stored.proposal.id, change.id, { action: next.action });
+          this.finishEdit(change.id, true);
+        } catch (error) { this.showEditError(error); }
+      }, { icon: 'check', level: 'text' });
+      const refresh = () => {
+        date.hidden = kind.value !== 'plan' && kind.value !== 'due';
+        date.setAttribute('aria-label', this.ui.t(kind.value === 'plan' ? 'Plan date' : 'Due date'));
+        preview.empty();
+        const next = draft();
+        done.disabled = !next;
+        if (next) this.renderPreview(preview, next);
+        else this.ui.paragraph(preview, 'Choose a different action or date.', 'tangrow-muted');
+      };
+      kind.addEventListener('change', refresh);
+      date.addEventListener('input', refresh);
+      refresh();
+      setTimeout(() => kind.focus(), 0);
+      return;
+    }
     const fields: Array<() => void> = [];
     this.flushEdit = () => fields.forEach((flush) => flush());
     let bodyField: HTMLTextAreaElement | undefined;
@@ -697,6 +742,7 @@ export class TangrowEngineReview extends ItemView {
   }
 
   private async apply(drawn: StoredProposal): Promise<void> {
+    if (drawn.proposal.source === 'bot' && this.editing) return;
     if (!this.host.requireAccess()) return;
     (this.contentEl.ownerDocument?.activeElement as HTMLElement | null)?.blur?.();
     // What the user confirmed is what the page showed at the click: it may be redrawn while a save is awaited (#151).

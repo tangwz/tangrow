@@ -4,6 +4,28 @@ import type { AiPanel, ConversationActions } from '../ai-panel';
 import type { DraftComposition } from '../draft-composition';
 import type { ContextExclusions } from '../engine/context';
 import type { Locale, TaskSummary } from '../types';
+import type { ChangeSetRecord, EditTaskChange, Proposal, TaskRequest } from '../engine/types';
+import type { TaskAction } from '../task-edit';
+
+export type TaskTarget = Pick<TaskRequest, 'target' | 'line' | 'before'>;
+export type TaskStart = { task: TaskTarget; kind: TaskAction['kind'] };
+export interface TaskOperations {
+  track(): () => void;
+  today(): string;
+  laterTag(): string;
+  target(path: string, line: number): TaskTarget | undefined;
+  targets(): TaskTarget[];
+  preview(request: TaskRequest): EditTaskChange | null;
+  submit(requests: TaskRequest[]): Promise<Proposal>;
+  apply(proposal: Proposal, ids: string[]): Promise<void>;
+  dismiss(id: string): Promise<void>;
+  review(id: string): Promise<void>;
+  undo(id: string): Promise<void>;
+  pending(): { proposal: Proposal; ids: string[] }[];
+  receipts(): { record: ChangeSetRecord; undoable: boolean; retryable: boolean }[];
+  retry(id: string): Promise<void>;
+  revision(): number;
+}
 
 export interface Connection {
   id: string;
@@ -50,6 +72,7 @@ export interface ViewHost {
 }
 
 export interface BotHost {
+  tasks?: TaskOperations;
   ui?: ViewHost;
   chats?: {
     has(id: string): boolean;

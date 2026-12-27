@@ -1,6 +1,7 @@
 import type { ChatSource } from '../../engine/chat';
 import type { Bot } from '../entry';
-import type { ViewHost } from '../host';
+import { button } from './controls';
+import type { TaskStart, TaskTarget, ViewHost } from '../host';
 import { registerLabels, translator } from './labels';
 import { BotPanel } from './panel';
 import { singleTab } from './tab';
@@ -27,6 +28,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       this.panel = new BotPanel(this, host, bot, removal);
       this.panel.mount();
     }
+    editTask(start: TaskStart) { this.panel?.editTask(start); }
     ask(source: ChatSource) { this.panel?.ask(source); }
     async onClose() {
       this.panel?.destroy();
@@ -48,6 +50,20 @@ export function registerTab(host: ViewHost, bot: Bot) {
     get label() { return t('Bot'); },
     get detail() { return t('Open alongside'); },
     get command() { return t('Open Bot'); },
+    taskActions(parent: HTMLElement, task: TaskTarget, later: boolean) {
+      const row = parent.createDiv({ cls: 'tangrow-tasks-field tangrow-bot-task-actions' });
+      row.createSpan({ cls: 'tangrow-tasks-field-label', text: t('Bot') });
+      const actions = row.createDiv({ cls: 'tangrow-chips' });
+      const add = (kind: TaskStart['kind'], label: string) => button(actions, label, async () => {
+        if (disposed || !bot.tasks) return;
+        const leaf = await reveal();
+        if (!disposed && bot.tasks && leaf.view instanceof BotView) leaf.view.editTask({ task, kind });
+      });
+      add('plan', t('⏳ Plan…'));
+      add('due', t('📅 Due…'));
+      if (!later && bot.tasks?.laterTag()) add('later', t('Move to Later…'));
+      add('complete', t('Mark complete…'));
+    },
     async open(source?: ChatSource) {
       if (disposed) return;
       const leaf = await reveal();
