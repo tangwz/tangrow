@@ -1,6 +1,6 @@
 import { taskSummary, unchangedDateSummary } from '../../task-summary';
 import { duplicateTaskResults, TASK_DUPLICATE } from '../../engine/task-changes';
-import { changeExpiry, PROPOSAL_TTL_MS, refreshAtExpiry, RETRY_EXPIRED, retryExpired } from '../../engine/expiry';
+import { changeExpiry, PROPOSAL_TTL_MS, refreshAtExpiry, RETRY_EXPIRED, retryExpired, TASK_EXPIRED } from '../../engine/expiry';
 import { parseTaskDisplay } from '../../task-display';
 import { indexedTaskLabel } from '../../task-tools';
 import type { TaskRequest, EditTaskChange, Proposal } from '../../engine/types';
@@ -48,7 +48,7 @@ export class TaskCards {
       await action();
       this.status.textContent = '';
     } catch (error) {
-      this.status.textContent = this.t(error instanceof Error && error.message === RETRY_EXPIRED ? RETRY_EXPIRED
+      this.status.textContent = this.t(error instanceof Error && (error.message === RETRY_EXPIRED || error.message === TASK_EXPIRED) ? error.message
         : 'Could not finish. Check the original lines, permissions and open editors before trying again.');
     } finally {
       this.busy = false;

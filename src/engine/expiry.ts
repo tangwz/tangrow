@@ -1,11 +1,13 @@
+import { TASK_EDIT_ID } from './task-changes';
 import type { ChangeSetRecord } from './types';
 
 export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 export const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const RETRY_EXPIRED = 'The retry period has expired. Review and confirm a new proposal.';
+export const TASK_EXPIRED = 'Task confirmation expired. Review and confirm a new proposal.';
 
 export function changeExpiry(record: ChangeSetRecord): number {
-  if (record.state !== 'applied' && !(record.state === 'applying' && record.retrying)) return Infinity;
+  if (record.state !== 'applied' && !(record.state === 'applying' && (record.taskId === TASK_EDIT_ID || record.retrying))) return Infinity;
   const applied = Date.parse(record.appliedAt);
   return Number.isFinite(applied) ? applied + UNDO_WINDOW_MS + 1 : 0;
 }

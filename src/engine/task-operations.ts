@@ -16,6 +16,7 @@ interface Options {
   engine: EngineRuntime;
   enabled(): boolean;
   indexReady(): boolean;
+  onTaskExpired?(): void;
   rules(): ContextExclusions;
   laterTag(): string;
   tasks(): readonly TaskSummary[];
@@ -24,7 +25,7 @@ interface Options {
   review(id: string): Promise<void>;
 }
 
-function trackEditors({ app, host, MarkdownView, engine, enabled }: Options) {
+function trackEditors({ app, host, MarkdownView, engine, enabled, onTaskExpired }: Options) {
   let retry: number | undefined;
   let running = false;
   let trailing = false;
@@ -36,7 +37,7 @@ function trackEditors({ app, host, MarkdownView, engine, enabled }: Options) {
       retry = undefined;
       if (stopped || !enabled() || !engine.waitingForTasks) return;
       running = true;
-      try { await engine.recover(true); }
+      try { await engine.recover(true, onTaskExpired); }
       catch (error) { console.error('Tangrow could not resume task changes', error); }
       finally {
         running = false;

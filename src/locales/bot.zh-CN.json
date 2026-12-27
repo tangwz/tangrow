@@ -1,4 +1,5 @@
 {
+  "Task confirmation expired. Review and confirm a new proposal.": "任务确认已过期。请重新核对并主动确认新提案。",
   "The retry period has expired. Review and confirm a new proposal.": "重试期限已过。请重新预览并确认新提案。",
   "Checked tasks would produce identical lines in one note. Edit them or select just one of each duplicate.": "同一篇笔记里，勾选的任务改完后会有完全相同的行。请修改内容，或每组重复项只勾选一条。",
   "{name} · Not tried yet": "{name} · 还没试过",

@@ -8,7 +8,7 @@ import { CONNECTION_HEADINGS } from '../knowledge-index';
 import { carriedIndex, onlyRenamedLinksDiffer, renamedInsertion } from './renamed-links';
 import { revisionOf, revisionOfParts } from './revision';
 import { replaceTaskLine, taskWrite } from './task-changes';
-import { UNDO_WINDOW_MS } from './expiry';
+import { changeExpiry, UNDO_WINDOW_MS } from './expiry';
 import { closeSelection } from './risk';
 import { isSafeId } from './validate';
 import type { Change, ChangeKind, ChangeSetRecord, EngineHost, IndexedLinks, ItemState, PauseReason, Proposal } from './types';
@@ -129,7 +129,7 @@ function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown
   return list;
 }
 
-function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null, fromEditor: boolean, retryAllowed?: () => boolean): WritePlan {
+function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null, fromEditor: boolean, writeAllowed?: () => boolean): WritePlan {
   if (change.kind === 'create-note') {
     if (current !== null) throw new WriteConflict();
     const content = host.serialize(change.fields, change.body);
@@ -137,7 +137,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   }
   if (current === null) throw new WriteConflict();
   if (change.kind === 'edit-task') {
-    const plan = taskWrite(host, change, current, false, retryAllowed);
+    const plan = taskWrite(host, change, current, false, writeAllowed);
     if (!plan) throw new WriteConflict();
     return { predicted: revisionOf(host, plan.next), run: async () => { if (!await plan.write()) throw new WriteConflict(); } };
   }
@@ -219,6 +219,7 @@ function alreadyApplied(host: EngineHost, record: ChangeSetRecord, change: Chang
 export interface ApplySummary {
   done: string[];
   paused: Array<{ id: string; reason: PauseReason }>;
+  expired?: true;
 }
 
 function summary(record: ChangeSetRecord): ApplySummary {
@@ -238,9 +239,15 @@ function nextSeq(record: ChangeSetRecord): number {
 }
 
 /** Executes or resumes a change set (steps 2–4). Safe to call again after any interruption. */
-export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, options: { recovering?: boolean; retryAllowed?: () => boolean } = {}): Promise<ApplySummary> {
+export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, options: { recovering?: boolean; now?: () => number } = {}): Promise<ApplySummary> {
   if (record.state !== 'applying') return summary(record);
-  const { recovering } = options;
+  const { recovering, now = Date.now } = options;
+  const expiry = changeExpiry(record);
+  let expired = false;
+  const writeAllowed = () => {
+    expired ||= expiry !== Infinity && now() >= expiry;
+    return !expired;
+  };
   const deferred = new Set<string>();
   for (const change of record.changes) {
     const item = record.items[change.id]!;
@@ -276,7 +283,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       }
       return false;
     };
-    if (item.status === 'pending' && options.retryAllowed && !options.retryAllowed()) { await pause('error'); continue; }
+    if (item.status === 'pending' && !writeAllowed()) { await pause('error'); continue; }
     if (item.status === 'pending' && await sourcesStale()) { await pause('source-changed'); continue; }
 
     if (recovering && change.kind === 'edit-task' && (deferred.has(change.target) || host.taskIndexPending?.(change))) {
@@ -331,9 +338,9 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       continue;
     }
 
-    if (options.retryAllowed && !options.retryAllowed()) { await pause('error'); continue; }
+    if (!writeAllowed()) { await pause('error'); continue; }
     let plan: WritePlan;
-    try { plan = planWrite(host, record, change, item, current, fromEditor, options.retryAllowed); }
+    try { plan = planWrite(host, record, change, item, current, fromEditor, writeAllowed); }
     catch (error) {
       await pause(error instanceof WriteConflict ? 'conflict' : error instanceof ManagedBlockChanged ? 'managed-block-changed' : 'error');
       continue;
@@ -350,7 +357,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
     if (plan.previousBlock !== undefined) item.previousBlock = plan.previousBlock;
     if (change.kind === 'update-managed-block') item.managedRevision = managedContentRevision(change.content);
     await host.saveRecord(record);
-    if (options.retryAllowed && !options.retryAllowed()) { await pause('error'); continue; }
+    if (!writeAllowed()) { await pause('error'); continue; }
     try { await plan.run(); }
     catch (error) {
       // A conflict is raised only when nothing was written. Any other failure may come after the write landed:
@@ -388,11 +395,14 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
     if (change.kind !== 'edit-task' && !matched && !record.broken.includes(change.target)) record.broken.push(change.target);
     await host.saveRecord(record);
   }
-  if (deferred.size) return summary(record);
-  delete record.retrying;
-  record.state = 'applied';
-  await host.saveRecord(record);
-  return summary(record);
+  if (!deferred.size) {
+    delete record.retrying;
+    record.state = 'applied';
+    await host.saveRecord(record);
+  }
+  const result = summary(record);
+  if (expired) result.expired = true;
+  return result;
 }
 
 /**
@@ -418,8 +428,7 @@ export function retryFailedItems(record: ChangeSetRecord): boolean {
 export function canUndo(record: ChangeSetRecord, now: number): boolean {
   if (record.state === 'undoing') return true;
   if (record.state !== 'applied') return false;
-  const applied = Date.parse(record.appliedAt);
-  return Number.isFinite(applied) && now - applied <= UNDO_WINDOW_MS
+  return now < changeExpiry(record)
     && record.changes.some((change) => record.items[change.id]?.status === 'done');
 }
 

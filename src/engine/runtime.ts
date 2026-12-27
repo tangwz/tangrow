@@ -3,7 +3,7 @@
 
 import { applyChangeSet, canUndo, prepareChangeSet, retryFailedItems, undoChangeSet, type ApplySummary, type UndoSummary } from './apply';
 import { buildProposal, pruneNeeds, scopeNotes, withNeeds, type EnginePrompt, type FollowUp, type ProposalNotes, type TaskSpec } from './registry';
-import { changeExpiry, RETRY_EXPIRED, retryExpired } from './expiry';
+import { changeExpiry, RETRY_EXPIRED, retryExpired, TASK_EXPIRED } from './expiry';
 import { leavesBlockOpen } from './markdown-edit';
 import { scopeReport, type RunReport } from './run-report';
 import { revisionOf } from './revision';
@@ -593,7 +593,7 @@ export class EngineRuntime {
           || checked && (checked.size !== selected.size || [...selected].some(id => !checked.has(id)))) throw new Error(TASK_CHANGED);
         if (duplicateTaskResults(stored.proposal.changes, selected).size) throw new Error(TASK_DUPLICATE);
       }
-      if (this.expired(stored)) throw new Error('This proposal has expired. Run the task again.');
+      if (this.expired(stored)) throw new Error(stored.proposal.taskId === TASK_EDIT_ID ? TASK_EXPIRED : 'This proposal has expired. Run the task again.');
       const refused = this.refusedEdits(proposalId, selected);
       if (refused.length) {
         throw new Error(refused.every((id) => this.editUnsaved(proposalId, id))
@@ -630,8 +630,9 @@ export class EngineRuntime {
       }
       // What stays of the proposal starts again from the risk defaults, wherever it is shown.
       this.checked.delete(proposalId);
-      const summary = await applyChangeSet(record, this.deps.host);
+      const summary = await applyChangeSet(record, this.deps.host, { now: () => this.deps.now() });
       await this.settle(proposalId, record);
+      if (summary.expired) throw new Error(TASK_EXPIRED);
       return { changeSetId: record.id, summary };
     });
   }
@@ -673,19 +674,12 @@ export class EngineRuntime {
       if (!entry || !this.visible(entry.record.taskId) || !this.ownDevice(entry)
         || entry.record.taskId === TASK_EDIT_ID && !this.retryable(entry)) throw new Error('This change set is no longer available.');
       const record = clone(entry.record);
-      const expiry = changeExpiry(record);
       if (!retryFailedItems(record)) throw new Error('Nothing here can be retried.');
       record.retrying = true;
       await this.saveRecord(record);
-      let expired = false;
-      const summary = await applyChangeSet(record, this.deps.host, {
-        retryAllowed: () => {
-          expired ||= this.deps.now() >= expiry;
-          return !expired;
-        }
-      });
+      const summary = await applyChangeSet(record, this.deps.host, { now: () => this.deps.now() });
       await this.settle(entry.proposalId, record);
-      if (expired) throw new Error(RETRY_EXPIRED);
+      if (summary.expired) throw new Error(RETRY_EXPIRED);
       return summary;
     });
   }
@@ -694,7 +688,7 @@ export class EngineRuntime {
    * Finishes change sets interrupted while applying or undoing, from their fixed content only:
    * no model call, no access check. Returns the ids that were resumed.
    */
-  recover(deferredOnly = false): Promise<string[]> {
+  recover(deferredOnly = false, onTaskExpired?: () => void): Promise<string[]> {
     return this.exclusive(async () => {
       const resumed: string[] = [];
       for (const entry of [...this.runs.changeSets]) {
@@ -705,11 +699,9 @@ export class EngineRuntime {
         if (task && (record.state === 'applying' || record.state === 'undoing')) this.deferredTasks.add(record.id);
         try {
           if (record.state === 'applying') {
-            const expiry = changeExpiry(record);
-            await applyChangeSet(record, this.deps.host, {
-              recovering: true, retryAllowed: record.retrying ? () => this.deps.now() < expiry : undefined
-            });
+            const result = await applyChangeSet(record, this.deps.host, { recovering: true, now: () => this.deps.now() });
             if (task && record.state === 'applying') continue;
+            if (task && (result.expired || retryExpired(record, this.deps.now()))) onTaskExpired?.();
             resumed.push(record.id);
           }
           if (record.state === 'applied') await this.settle(entry.proposalId, record);

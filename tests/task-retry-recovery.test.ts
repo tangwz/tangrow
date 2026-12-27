@@ -81,14 +81,60 @@ test('a retry awaiting metadata cannot outlive the original deadline', async () 
   assert.equal(f.files.get(second.target), second.before);
 });
 
-test('an unmarked original application still resumes after seven days without replaying a completed write', async () => {
-  const f = taskHost(original);
-  f.state.interrupt = record => Object.values(record.items).some(item => item.status === 'done');
-  await assert.rejects(f.apply([first, second]), /interrupted/);
-  f.state.interrupt = () => false;
-  f.state.now += UNDO_WINDOW_MS + 1;
-  const runtime = f.restart();
-  assert.equal(runtime.changeSets()[0]!.record.retrying, undefined);
-  assert.equal((await runtime.recover()).length, 1);
-  assert.deepEqual(f.writes, [first.target, second.target]);
-});
+const plans = [first, second].map(row => ({ ...row, action: { kind: 'plan', date: '2026-12-30' } as const }));
+
+for (const stage of ['pending', 'writing', 'landed'] as const) {
+  for (const expired of [false, true]) {
+    test('first task application interrupted at ' + stage + (expired ? ' past expiry' : ' at the inclusive deadline'), async () => {
+      for (const wait of [false, true]) {
+        const f = taskHost(original);
+        const started = f.state.now;
+        const save = f.host.saveRecord;
+        f.host.saveRecord = async record => {
+          const status = record.items[record.changes[0]!.id]!.status;
+          if (stage === 'pending' && status === 'writing' || stage === 'landed' && status === 'done') throw Error('interrupted');
+          await save(record);
+          if (stage === 'writing' && status === 'writing') throw Error('interrupted');
+        };
+        await assert.rejects(f.apply(plans), /interrupted/);
+        const runtime = f.restart();
+        const { record } = runtime.changeSets()[0]!;
+        assert.equal(record.retrying, undefined);
+        assert.equal(record.items[record.changes[0]!.id]!.status, stage === 'pending' ? 'pending' : 'writing');
+        assert.equal(record.items[record.changes[1]!.id]!.status, 'pending');
+        const saved: ChangeSetRecord[] = [];
+        f.host.saveRecord = async record => { saved.push(structuredClone(record)); await save(record); };
+        if (wait) {
+          f.state.indexing = true;
+          assert.deepEqual(await runtime.recover(), []);
+          assert.equal(runtime.waitingForTasks, true);
+          f.state.indexing = false;
+        }
+        if (stage === 'landed') f.files.set(first.target, f.files.get(first.target) + '\nMy addition');
+        f.state.now = started + UNDO_WINDOW_MS + Number(expired);
+        const live = wait ? runtime : f.restart();
+        let notices = 0;
+        assert.deepEqual(await live.recover(wait, () => { notices++; }), [record.id]);
+        assert.equal(notices, Number(expired));
+        assert.equal(live.waitingForTasks, false);
+        const finished = saved.at(-1)!;
+        assert.equal(finished.appliedAt, new Date(started).toISOString());
+        assert.equal(finished.state, 'applied');
+        assert.deepEqual(finished.changes.map(change => finished.items[change.id]!.status),
+          expired ? [stage === 'landed' ? 'done' : 'paused', 'paused'] : ['done', 'done']);
+        const again = f.restart();
+        assert.deepEqual(await again.recover(), []);
+        assert.deepEqual(f.writes, expired ? stage === 'landed' ? [first.target] : [] : [first.target, second.target]);
+        const suffix = stage === 'landed' ? '\nMy addition' : '';
+        if (expired) {
+          assert.equal(again.changeSet(record.id), undefined);
+          assert.equal(f.files.get(first.target), (stage === 'landed' ? first.before + ' ⏳ 2026-12-30' : first.before) + suffix);
+          assert.equal(f.files.get(second.target), second.before);
+        } else {
+          assert.equal((await again.undo(record.id)).undone.length, 2);
+          assert.deepEqual(Object.fromEntries(f.files), { ...original, [first.target]: first.before + suffix });
+        }
+      }
+    });
+  }
+}

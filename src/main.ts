@@ -45,6 +45,7 @@ import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecr
 import type { Provider } from './engine/providers/types';
 import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
 import { EngineRuntime, type TaskEditSave } from './engine/runtime';
+import { TASK_EXPIRED } from './engine/expiry';
 import { PROPOSAL_TTL_MS, proposalOpen, type EngineRuns } from './engine/runs';
 import { CHANGE_KIND_LABELS, ENGINE_REVIEW_VIEW_TYPE, TASK_LABELS, TangrowEngineReview } from './engine/review-view';
 import { REPORT_SECTION_LABELS } from './engine/run-report';
@@ -497,6 +498,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         tasks: taskOperations({
           app: this.app, MarkdownView, TFile, host: this.engineHost, engine: this.engine,
           indexReady: botIndexReady,
+          onTaskExpired: () => { if (this.alive) new Notice(this.t(TASK_EXPIRED)); },
           enabled: () => this.alive && this.access.canUse() && !!this.bot?.tasks,
           rules: () => this.engineExclusions(), laterTag: () => this.settings.laterTag,
           tasks: () => this.snapshot().tasks, original: (path, line) => this.taskLabels.get(path)?.lines.get(line),
@@ -1238,8 +1240,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   private async recoverEngine(): Promise<void> {
     try {
-      const resumed = await this.engine.recover();
-      if (resumed.length && this.alive) new Notice(this.t('Finished {count} interrupted organizing changes.', { count: resumed.length }));
+      let expired = 0;
+      const resumed = await this.engine.recover(false, () => { expired++; });
+      if (expired && this.alive) new Notice(this.t(TASK_EXPIRED));
+      if (resumed.length > expired && this.alive) new Notice(this.t('Finished {count} interrupted organizing changes.', { count: resumed.length - expired }));
     } catch (error) { if (this.alive) new Notice(this.error(error)); }
   }
   async openEngineReview(proposalId?: string): Promise<void> {
