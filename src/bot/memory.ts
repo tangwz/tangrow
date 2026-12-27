@@ -1,7 +1,7 @@
 import { attribution, memoryFile, memoryText, memoryNames, memorySections, memorySize, plainMemoryText } from '../memory-format';
 import { localRecord } from './budget';
 import { confirmedDetail, isSetting, preference } from './intent';
-import { Learning } from './learning';
+import { Learning, renameEvent } from './learning';
 import { specialPaths } from './setup';
 import { calibration, saveFocus } from './focus';
 import { exclusionReason } from '../engine/context';
@@ -304,7 +304,7 @@ export class Memory {
         : (undo ? 'Undid addition to Your rules: ' : 'Added to Your rules: ') + text] };
     }
     if (edit.type === 'learn') return { changes: changes(edit, zh).map(line => prefix + line) };
-    if (edit.type === 'rename') return { changes: [prefix + (zh ? '项目记忆小节已改名' : 'Renamed project memory section')] };
+    if (edit.type === 'rename') return { changes: [prefix + renameEvent(zh)] };
     if (edit.type !== 'manual') return {};
     return { facts: [prefix + (zh ? edit.row.after ? '修改记忆' : '删除记忆' : edit.row.after ? 'Edited memory' : 'Deleted memory')] };
   }

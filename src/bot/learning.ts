@@ -1,4 +1,5 @@
 import { attribution, decisionFact, eventText, learnedText, memoryFile, memoryNames, memorySections, memorySize, observedActions, revisedDecision } from '../memory-format';
+import { dayKey } from '../model';
 import type { MemoryRow } from '../engine/types';
 import type { Memory } from './memory';
 import { decision } from './intent';
@@ -59,6 +60,17 @@ function plan(rows: { at: number; raw: string }[], entry: Entry, day: string, ve
   if (size() <= 1000) return { rows: edits, ...merged.length ? { merged } : {} };
 }
 
+export const renameEvent = (zh: boolean) => zh ? '项目记忆小节已改名' : 'Renamed project memory section';
+
+function possibleRemoteTime(day: string, time: string, renamed: number, now: number) {
+  const local = Date.parse(day + 'T' + time + 'Z');
+  for (let offset = -12 * 60; offset <= 14 * 60; offset += 15) {
+    const at = local - offset * 60000;
+    if (at > renamed && at <= now) return true;
+  }
+  return false;
+}
+
 export class Learning {
   constructor(private host: BotHost, private memory: Memory) {}
 
@@ -92,12 +104,16 @@ export class Learning {
       if (!recorded) {
         const log = await this.host.read(path);
         const entries = log && memorySections(log.body.split(/\r?\n/u))?.get(memoryNames(zh).changes)?.rows;
-        recorded = (entries ?? []).flatMap(row => {
+        const time = (raw: string) => raw.split(' ')[1]!;
+        const local = (raw: string) => Date.parse(info.day + 'T' + time(raw));
+        const marker = renamedAt !== undefined && dayKey(renamedAt) === info.day
+          ? entries?.findIndex(row => eventText(row.raw) === renameEvent(zh) && local(row.raw) >= renamedAt) ?? -1 : -1;
+        recorded = (entries ?? []).flatMap((row, index) => {
           const event = eventText(row.raw);
-          if (!event) return [];
-          if (renamedAt !== undefined) {
-            const time = row.raw.split(' ')[1];
-            if (!(Date.parse(info.day + 'T' + time) > renamedAt)) return [];
+          if (!event || index <= marker) return [];
+          if (renamedAt !== undefined && !(local(row.raw) > renamedAt)) {
+            if (marker < 0 || local(row.raw) === renamedAt) return [];
+            if (!possibleRemoteTime(info.day, time(row.raw), renamedAt, this.host.clock?.now() ?? Date.now())) return [];
           }
           return [event];
         });

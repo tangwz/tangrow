@@ -1277,3 +1277,120 @@ test('a failed local remember command keeps its composer draft, reports a memory
   assert.match(editor.file!.content, /Unsaved/u);
   assert.equal(sent.length, 0);
 });
+
+test('the main send handler blocks page-changing commands during a review edit and leaves stop and both drafts usable', async t => {
+  const { f, sent, memory } = await fixture(t);
+  await f.memory.first();
+  await f.memory.learning.answer('我决定写作排在上午。');
+  const day = f.host.today();
+  f.flags.now += 86400000;
+  const { page, root, body, fields, button, opened } = formBinding(f);
+  const q = f.bot.questions;
+  let briefs = 0;
+  const view = new QuestionView(body, page.host, q, key => key, () => {}, () => {},
+    undefined, undefined, undefined, () => { briefs++; }, page);
+  t.after(() => view.destroy());
+  view.reviewMemory(day, 'Yesterday');
+  const thread = await q.load('main');
+  for (let n = 0; n < 300 && !root.text.includes('Edit memory'); n++) await new Promise(resolve => setImmediate(resolve));
+  button('Edit memory').click();
+  const field = (label: string) => fields().find(el => el.attributes['aria-label'] === label)!;
+  const editor = field('Edit entry');
+  editor.value = 'My unsaved edit';
+  editor.dispatchEvent(new Event('input'));
+  const input = field('Message Bot…');
+  const send = root.all().find(el => el.attributes['aria-label'] === 'Send question')!;
+  for (const command of ['/记住 下次简短', '/remember Summarize', '记住', 'Remember', '/简报', '/brief']) {
+    input.value = command;
+    input.dispatchEvent(new Event('input'));
+    send.click();
+    for (let n = 0; n < 300 && send.disabled; n++) await new Promise(resolve => setImmediate(resolve));
+    assert.match(root.text, /Save or cancel the memory edit/u, command);
+    assert.equal(input.value, command);
+    assert.equal(thread.draft, command);
+    assert.ok(field('Edit entry') === editor);
+    assert.equal(editor.value, 'My unsaved edit');
+    assert.equal(briefs + opened() + sent.length, 0);
+  }
+  assert.doesNotMatch(await memory(), /下次简短|Summarize/u);
+  const reached = Promise.withResolvers<void>();
+  f.host.request = async (_, request, dispatch) => {
+    await dispatch();
+    reached.resolve();
+    await new Promise<void>(resolve => request.signal.addEventListener('abort', () => resolve(), { once: true }));
+    throw Error('Stopped');
+  };
+  input.value = 'Ask about today';
+  input.dispatchEvent(new Event('input'));
+  send.click();
+  for (let n = 0; n < 300 && !root.text.includes('Use only allowed memory and logs'); n++) await new Promise(resolve => setImmediate(resolve));
+  button('Use only allowed memory and logs').click();
+  await reached.promise;
+  assert.equal(send.attributes['aria-label'], 'Stop answering');
+  assert.ok(!send.disabled);
+  send.click();
+  for (let n = 0; n < 300 && q.busy; n++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(thread.turns.at(-1)?.outcome?.state, 'stopped');
+  assert.ok(field('Edit entry') === editor);
+  assert.equal(editor.value, 'My unsaved edit');
+  button('Cancel').click();
+  input.value = '/brief';
+  input.dispatchEvent(new Event('input'));
+  for (let n = 0; n < 300 && send.disabled; n++) await new Promise(resolve => setImmediate(resolve));
+  send.click();
+  assert.equal(briefs, 1);
+});
+
+test('same-day remote decisions follow the verified rename in the log even when the other device writes an earlier wall time', async t => {
+  const previous = process.env.TZ;
+  try {
+    for (const mode of ['UTC', 'Asia/Kathmandu', 'before marker', 'missing marker']) {
+      process.env.TZ = 'Asia/Shanghai';
+      const { f, memory, log, ask } = await fixture(t);
+      await f.memory.first();
+      const path = 'Projects/Bird.md';
+      f.vault.app.vault.seedFile(path, '');
+      f.projects.push({ name: 'Bird', path, notePath: path, status: 'open', tasks: [], notes: [{ path }] });
+      await ask('我决定第二章的例子用 Bird 初稿。');
+      await f.memory.rename('Bird', 'Atlas');
+      await f.journal.flush();
+      f.projects[0]!.name = 'Atlas';
+      process.env.TZ = mode === 'Asia/Kathmandu' ? mode : 'UTC';
+      const remote = notebook(f.vault.app, 'remote');
+      t.after(() => remote.bot.stop());
+      remote.projects.push(...f.projects);
+      remote.flags.now = f.flags.now + 600000;
+      assert.ok(await remote.confirm());
+      await remote.memory.first();
+      await remote.memory.learning.answer('我决定第三章的例子用 Atlas 方案甲。');
+      await remote.journal.flush();
+      process.env.TZ = 'Asia/Shanghai';
+      f.flags.now += 1200000;
+      f.restart();
+      const file = f.files().find(file => file.path === f.memory.paths().log)!;
+      const rows = file.content.split('\n');
+      const marker = rows.findIndex(row => row.includes('项目记忆小节已改名'));
+      const entry = rows.findIndex(row => row.includes('新记 · 项目 · Atlas'));
+      assert.ok(marker >= 0 && entry > marker);
+      assert.match(rows[marker]!, /11:22:33.123/u);
+      assert.match(rows[entry]!, mode === 'Asia/Kathmandu' ? /09:17:33.123/u : /03:32:33.123/u);
+      if (mode === 'before marker') rows.splice(marker, 0, ...rows.splice(entry, 1));
+      if (mode === 'missing marker') rows.splice(marker, 1);
+      file.content = rows.join('\n');
+      await ask('我决定第三章的例子改用 Atlas 终稿。');
+      const body = await memory();
+      assert.ok(body.includes('第二章的例子用 Bird 初稿'));
+      assert.ok(body.includes('第三章的例子用 Atlas 终稿'));
+      if (mode === 'UTC' || mode === 'Asia/Kathmandu') {
+        assert.equal(body.match(/第三章/gu)?.length, 1);
+        assert.match(await log(), /顶掉.*Atlas 终稿.*原来是.*Atlas 方案甲/u);
+      } else assert.match(body, /Atlas 方案甲/u);
+      for (const row of rows.filter(row => row.startsWith('- '))) assert.ok(file.content.split('\n').includes(row));
+      remote.bot.stop();
+      f.bot.stop();
+    }
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});

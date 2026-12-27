@@ -1808,3 +1808,45 @@ test('live target exclusions mask links across all brief sources and are recheck
     bot.stop();
   }
 });
+
+test('without currentFields, outbound links are checked once per actual target and fail closed on missing or unreadable notes', async () => {
+  for (const mode of ['excluded', 'missing', 'failed', 'late']) {
+    const f = fixture();
+    assert.equal(f.host.currentFields, undefined);
+    const target = 'Secret/Private.md';
+    f.files.set(target, 'Local only');
+    f.files.set('Spare.md', 'Never touched');
+    f.files.set('Support/Bot memory.md', '## About you\n- [[Secret/Private|Private187]]\n- Safe memory\n## Project · Away\n- [[Spare]]');
+    f.files.set('Support/Bot log/2026-12-25.md', '## What happened today\n- ![[Secret/Private|Private188]]\n- Safe log');
+    f.files.set('Journal/2026-12-26.md', '## Three things for tomorrow\n- [Private189](../Secret/Private.md)\n- Safe journal');
+    const read = f.host.read;
+    let allowed = mode === 'late';
+    f.host.read = async path => {
+      const note = await read(path);
+      if (path !== target || allowed) return note;
+      if (mode === 'failed') throw Error('Unavailable');
+      if (mode === 'missing') return null;
+      return { fields: { tangrow_ai: false }, body: 'Never include this' };
+    };
+    const access = { ...grants, memory: true, log: true, folders: ['Journal'] };
+    const prepared = JSON.stringify((await briefSources(f.host, access))!.data);
+    assert.equal(f.reads.filter(p => p === target).length, 1);
+    if (allowed) assert.match(prepared, /Private187.*Private188.*Private189/su);
+    else assert.doesNotMatch(prepared, /Private18|Secret/u);
+    const original = f.host.request!;
+    f.host.request = async (...args) => { allowed = false; return original(...args); };
+    f.host.clock!.desktop = false;
+    save(f.host, f.route, access, undefined, schedule('fallback'));
+    const bot = f.start();
+    await bot.briefs.refresh();
+    if (mode === 'late') {
+      assert.equal(f.sent.length, 0);
+      await bot.briefs.refresh();
+    }
+    assert.equal(f.sent.length, 1);
+    assert.match(f.sent[0]!.data, /Safe memory.*Safe log.*Safe journal/su);
+    assert.doesNotMatch(f.sent[0]!.data, /Secret|Private18|Never include|Local only/u);
+    assert.ok(!f.reads.includes('Spare.md'));
+    bot.stop();
+  }
+});

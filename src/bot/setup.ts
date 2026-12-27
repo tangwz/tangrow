@@ -168,14 +168,15 @@ export async function filterLog(links: VaultLinks, path: string, body: string, a
   return { ...await links.filter(path, body, allowed, rows, parsed), rows };
 }
 
-export function briefLinks(host: BotHost, index: BotIndex, notes: ReadonlyMap<string, number>, checked?: Set<string>) {
+export function briefLinks(host: BotHost, index: BotIndex, notes: ReadonlyMap<string, number>, checked: ReadonlySet<string> | 'preview') {
   const targets = new Map<string, Promise<boolean>>();
   const allowed = async (path: string) => {
     if (!notes.has(path)) return false;
-    if (!host.currentFields || checked?.has(path)) return true;
+    if (checked === 'preview' ? !host.currentFields : checked.has(path)) return true;
     let pending = targets.get(path);
     if (!pending) {
-      pending = host.currentFields(path).then(note => !!note && !exclusionReason(path, note.fields, index.exclusions), () => false);
+      pending = Promise.resolve().then(() => host.currentFields?.(path) ?? host.read(path))
+        .then(note => !!note && !exclusionReason(path, note.fields, index.exclusions), () => false);
       targets.set(path, pending);
     }
     return pending;
@@ -236,7 +237,8 @@ export function briefIndex(index: BotIndex, today: string) {
 
 export async function review(host: BotHost, grants?: Grants, index = host.index(), filter?: ReturnType<typeof briefLinks>) {
   const { today, notes, tasks, projects, loading, relevant } = briefIndex(index, host.today());
-  const special = await specialSources(host, index, today, relevant, filter ?? briefLinks(host, index, notes), new Set(projects.map(item => item.name)), grants);
+  const links = filter ?? briefLinks(host, index, notes, 'preview');
+  const special = await specialSources(host, index, today, relevant, links, new Set(projects.map(item => item.name)), grants);
   return { today, loading, tasks, projects, folders: folderOptions(notes), connections: connections(host), ...special };
 }
 

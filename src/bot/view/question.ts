@@ -428,13 +428,23 @@ export class QuestionView {
   private async submit() {
     if (this.q.busy === this.key) { this.q.stop(); return; }
     if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
-    if (!this.review?.card?.querySelectorAll('textarea').length) {
+    const revision = this.revision;
+    const draft = this.thread.draft;
+    const brief = /^\/(?:简报|brief)$/iu.test(draft.trim());
+    const card = this.review?.card;
+    const editor = card?.querySelectorAll('textarea')[0];
+    if (card && editor && (brief || memoryCommand.test(draft.trim()))) {
+      this.preview?.remove();
+      this.preview = note(editor.parentElement ?? card, this.t('Save or cancel the memory edit before running this command.'));
+      this.preview.setAttribute('role', 'alert');
+      this.preview.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (!editor) {
       this.review?.card?.remove();
       this.review = undefined;
     }
-    const revision = this.revision;
-    const draft = this.thread.draft;
-    if (this.refreshBrief && /^\/(?:简报|brief)$/iu.test(draft.trim())) {
+    if (this.refreshBrief && brief) {
       if (this.thread.selected.length) {
         this.preview?.remove();
         this.preview = note(this.feed, this.t('Briefs use the full approved scope. Remove the selected sources before running this command.'));
