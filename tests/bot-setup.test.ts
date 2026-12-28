@@ -501,8 +501,7 @@ test('a delayed consent preview cannot display excluded or opted-out notes', asy
 const neither = { ...choice, log: false };
 const nextFrame = () => new Promise<void>(resolve => setImmediate(resolve));
 
-async function consentPanel() {
-  const f = fixture();
+async function consentPanel(f = fixture()) {
   const { bot, host, reads, effects } = f;
   host.request = async () => { effects.push('model'); return assert.fail('preview must stay local'); };
   assert.ok(await bot.confirm(await bot.review(), neither));
@@ -761,11 +760,15 @@ test('a local unlink in another pane expires the open consent preview without a 
   panel.destroy();
 });
 
-test('replacing a project note expires an open memory preview even when the folder and cached metadata match', async () => {
-  const { bot, host, files, reads } = fixture();
+function projectFolderFixture(id?: string) {
+  const f = fixture();
+  const { host, files } = f;
   const folder = 'Projects/Atlas';
   const note = folder + '/Atlas.md';
   files.set(note, '# Atlas');
+  const fields = id ? { tangrow_id: id } : {};
+  const inspect = host.note;
+  host.note = path => path === note ? { ...inspect(path)!, fields } : inspect(path);
   const directory = {};
   let file = {};
   const index = host.index;
@@ -773,15 +776,69 @@ test('replacing a project note expires an open memory preview even when the fold
   host.index = () => {
     const next = index();
     return { ...next, projectObject: path => path === folder ? directory : path === note ? file : null,
+      notes: next.notes.map(item => item.path === note ? { ...item, fields } : item),
       projects: [{ ...next.projects[0]!, path: folder, notePath: note }] };
   };
+  return { ...f, replace() { file = {}; } };
+}
+
+test('replacing a project note expires an open memory preview even when the folder and cached metadata match', async () => {
+  const { bot, host, reads, replace } = projectFolderFixture();
   assert.ok(projectMarker(host, 'Atlas')?.release());
   const seen = await bot.review({ memory: true, log: false });
   assert.ok(seen.memory.some(line => line.includes('A detail')));
   assert.ok(bot.previewCurrent(seen));
-  file = {};
+  replace();
   assert.equal(bot.previewCurrent(seen), false);
   assert.deepEqual(reads, [memory.path]);
+});
+
+test('saving access rejects a project note replaced during the final memory read until reviewed again', async () => {
+  const f = projectFolderFixture(crypto.randomUUID());
+  const { bot, host, root, button, field, check, panel, effects } = await consentPanel(f);
+  assert.ok(projectMarker(host, 'Atlas')?.release());
+  effects.length = 0;
+  const select = async () => {
+    check(field('Allow existing Bot memory'), true);
+    await nextFrame();
+    assert.match(root.text, /A detail/);
+  };
+  await select();
+  const read = host.read;
+  host.read = async path => {
+    const result = await read(path);
+    if (path === memory.path) f.replace();
+    return result;
+  };
+  button('Save access').click();
+  await nextFrame();
+  assert.deepEqual(bot.grants, neither);
+  assert.deepEqual(createBot(host)!.grants, neither);
+  assert.equal(effects.length, 0);
+  assert.doesNotMatch(root.text, /A detail/);
+  host.read = read;
+  button('Review again').click();
+  await nextFrame();
+  await select();
+  button('Save access').click();
+  await nextFrame();
+  assert.equal(bot.grants?.memory, true);
+  assert.ok(!effects.includes('model'));
+  panel.destroy();
+});
+
+test('turning memory off does not require the old project preview to stay current', async () => {
+  const { bot, host, reads, replace } = projectFolderFixture(crypto.randomUUID());
+  assert.ok(await bot.confirm(await bot.review(), { ...neither, memory: true }));
+  assert.ok(projectMarker(host, 'Atlas')?.release());
+  const seen = await bot.review();
+  assert.ok(seen.memory.some(line => line.includes('A detail')));
+  replace();
+  assert.equal(bot.previewCurrent(seen), false);
+  reads.length = 0;
+  assert.ok(await bot.confirm(seen, neither));
+  assert.deepEqual(bot.grants, neither);
+  assert.deepEqual(reads, []);
 });
 
 test('only changes affecting a visible project or link expire consent, with no polling or body rereads', async () => {

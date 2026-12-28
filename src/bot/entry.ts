@@ -224,6 +224,8 @@ function controller(host: BotHost) {
       const checked = await consentReview(host, grants);
       if (confirming || pending?.seen !== seen || snapshot !== JSON.stringify(checked.seen) || !unchanged()
         || version !== previewVersion(host, checked.seen) || !checked.current()) return false;
+      // A replacement can have identical metadata and text. Check the file objects the user actually reviewed.
+      if (grants.memory && !previews.get(seen)?.()) return false;
       splits.cancel();
       delegate.cancel();
       const previousAccess = saved;
