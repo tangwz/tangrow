@@ -140,6 +140,20 @@ test('only a new project section can carry a fact reference and undo restores th
   assert.equal(readMemoryEdit({ ...fact, fact: { ...fact.fact!, reference: null } }), null);
 });
 
+test('journal ownership on an existing fact must match the exact current heading', () => {
+  const content = before + atlas + mark(reference) + '\r\n';
+  const existing = { ...fact, fact: { ...fact.fact!, heading: false, reference: undefined, logReference: reference } };
+  const restored = readMemoryEdit(JSON.parse(JSON.stringify(existing)))!;
+  assert.equal(restored.fact?.logReference, reference);
+  assert.equal(memoryContent(content, restored), content + fact.replacement + fact.ending);
+  for (const changed of [content.replace(reference, other), content.replace(reference, updated), content.replace(mark(reference), '')]) {
+    assert.equal(memoryContent(changed, restored), null);
+  }
+  assert.equal(readMemoryEdit({ ...existing, section: 'About you' }), null);
+  assert.equal(readMemoryEdit({ ...fact, fact: { ...fact.fact!, logReference: reference } }), null);
+  assert.equal(readMemoryEdit({ ...existing, fact: { ...existing.fact, logReference: 'personal' } }), null);
+});
+
 test('only the matching live host grant can apply a reference and no heading edit can be undone', async () => {
   const target = 'Support/Bot memory.md';
   const now = '2026-12-28T14:00:00.000Z';

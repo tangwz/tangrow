@@ -293,17 +293,19 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     const positions = proof?.positions ?? [];
     const content = current ?? template(path);
     const reference = marker?.fingerprint;
+    let logReference: string | undefined;
     if (project) {
       const owners = projectReferences(content);
-      const existing = owners.refs.get(project);
+      logReference = owners.refs.get(project);
       const key = project.normalize().toLowerCase();
-      if (owners.ambiguous.has(key) || existing && existing.slice(0, 64) !== reference
-        || !existing && marker?.pending && [...memoryProjects(owners.body)].some(name => name.normalize().toLowerCase() === key)) return;
+      if (owners.ambiguous.has(key) || logReference && logReference.slice(0, 64) !== reference
+        || !logReference && marker?.pending && [...memoryProjects(owners.body)].some(name => name.normalize().toLowerCase() === key)) return;
     }
     const owned = verifiedRows(content, proof, device, port.owned(token));
     const edit = plan(content, owned, candidate, source, project);
     if (!edit) return;
     if (edit.fact?.heading && reference) edit.fact.reference = projectReference(host, reference);
+    else if (edit.fact && logReference) edit.fact.logReference = logReference;
     const row: JournalEvent = { ...source, grant: log.token, path: port.path(source.day) };
     const expected = '- ' + row.time + ' ' + events[row.event][row.path.includes('/Bot log/') ? 0 : 1] + ' · ' + row.id;
     const note = await port.source?.(row);
@@ -484,6 +486,6 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
       && edit.replacement === expected.replacement && edit.ending === expected.ending && edit.prefix === expected.prefix
       && !!edit.fact && edit.fact.id === expected.fact?.id && edit.fact.day === expected.fact.day
       && edit.fact.action === expected.fact.action && edit.fact.heading === expected.fact.heading
-      && edit.fact.reference === expected.fact.reference;
+      && edit.fact.reference === expected.fact.reference && edit.fact.logReference === expected.fact.logReference;
   } };
 }

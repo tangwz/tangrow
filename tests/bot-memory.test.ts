@@ -11,6 +11,7 @@ import { withStore } from '../src/bot/threads';
 import { save as saveAccess } from '../src/bot/store';
 import type { BotHost } from '../src/bot/host';
 import { EngineRuntime } from '../src/engine/runtime';
+import { events, journalTag, type JournalEvent } from '../src/engine/journal';
 import type { EngineHost } from '../src/engine/types';
 import { readChange, type ValidationHost } from '../src/engine/validate';
 import { defaultSelected } from '../src/engine/risk';
@@ -1359,14 +1360,130 @@ test('the old name cannot authorize a new project when paused, deleted, copied o
   }
 });
 
-test('a synced reference excludes older project log records even without local history on the reader', async () => {
+test('project logs require the exact binding, date and line even when sync or device clocks run late', async () => {
   const f = await syncedProject();
   assert.ok(await (await f.confirm()).confirm());
-  for (const date of ['2026-12-25', '2026-12-27']) {
-    const file = log(date);
-    f.files.set(file, "## Today's events\n- Delivered\n## Recorded\n- 12:00:00.000 Project · Atlas: detail");
-    assert.equal((await f.read(file)).includes('detail'), date === '2026-12-27');
+  const reference = projectReferences(f.files.get(path)!).refs.get('Atlas')!;
+  const date = '2026-12-27';
+  const file = log(date);
+  const header = "## Today's events\n- Delivered\n## Recorded\n";
+  const line = '- 23:59:59.999 Project · Atlas: detail';
+  const bound = line + journalTag(reference, date, line);
+  const other = (reference[0] === 'a' ? 'b' : 'a') + reference.slice(1);
+  for (const stale of [line, line + journalTag(other, date, line), line + journalTag(reference, day, line),
+    bound.replace('detail', 'detail changed'), bound.replace(':v1:', ':v2:'), bound.slice(0, -1), bound + journalTag(reference, date, line)]) {
+    f.files.set(file, header + stale);
+    const visible = await f.read(file);
+    assert.match(visible, /Delivered/);
+    assert.doesNotMatch(visible, /detail|tangrow_bot_log/);
+    assert.equal(f.files.get(file), header + stale);
   }
+  f.files.set(file, header + bound);
+  assert.equal(await f.read(file), header + line);
+  const access = new LookupAccess(f.host, () => ({ folders: [], channel: 'main', memory: true, log: true,
+    historyFolder: 'Support' }), new AbortController().signal);
+  assert.match((await access.require(file)).body, /detail/);
+  f.ids.set(f.projects[0]!.path, crypto.randomUUID());
+  assert.throws(() => access.verifyNow());
+  assert.doesNotMatch(await f.read(file), /detail/);
+});
+
+test('bound Chinese details allow an unspaced full-width colon and reject mixed project labels and arrows', async () => {
+  const f = await syncedProject();
+  assert.ok(await (await f.confirm()).confirm());
+  const reference = projectReferences(f.files.get(path)!).refs.get('Atlas')!;
+  const prefix = '- 00:00:00.000 ' + events.learned[1] + ' · \u9879\u76ee · Atlas';
+  for (const detail of ['\uff1aPrivate', '\uff1a Private', ': Private', ':Private', '\uff1aPrivate: other',
+    '\uff1aPrivate \u2192 Harbor', '\uff1aPrivate -> Harbor', '\uff1aPrivate \u9879\u76ee · Other', '\uff1aPrivate Project · Other']) {
+    const line = prefix + detail;
+    f.files.set(log(day), '## Recorded\r\n' + line + journalTag(reference, day, line));
+    const visible = await f.read(log(day));
+    assert.equal(visible.includes('Private'), ['\uff1aPrivate', '\uff1a Private', ': Private'].includes(detail), detail);
+    assert.doesNotMatch(visible, /tangrow_bot_log/);
+  }
+});
+
+test('legacy log queues preserve global habits with a unique source but never infer ownership of an example', async () => {
+  const f = await syncedProject();
+  const send = (id: string, event: JournalEvent['event'], time: string, value?: string) => f.runtime.appendJournal({
+    grant: f.bot.access(true)!, day, path: log(day), id: id.repeat(32), event, time, value
+  });
+  await send('a', 'statement', '10:00:00.000');
+  await send('a', 'learned', '10:00:01.000', 'read · in the morning');
+  await send('b', 'decision', '10:00:02.000');
+  await send('b', 'learned', '10:00:03.000', 'code · in the evening');
+  await send('c', 'learned', '10:00:04.000', 'example · January');
+  const visible = await f.read(log(day));
+  assert.match(visible, /read · in the morning/);
+  assert.doesNotMatch(visible, /code · in the evening|January|tangrow_bot_log/);
+  assert.match(f.files.get(log(day))!, /code · in the evening[\s\S]*January/);
+  await send('a', 'decision', '10:00:05.000');
+  assert.doesNotMatch(await f.read(log(day)), /read · in the morning/);
+});
+
+test('actual project values carry their original binding through retry, correction and undo without adding project names', async () => {
+  for (const create of [false, true]) {
+    const f = await syncedProject();
+    if (create) f.files.set(path, f.before);
+    else assert.ok(await (await f.confirm()).confirm());
+    const index = f.host.index;
+    f.host.index = () => {
+      const current = index();
+      return { ...current, projects: current.projects.map(p => ({ ...p, tasks: current.tasks })) };
+    };
+    const write = f.host.memory!.log;
+    const delayed: JournalEvent[] = [];
+    f.host.memory!.log = async row => {
+      if (row.event !== 'learned') return write(row);
+      delayed.push(row);
+      throw Error('offline');
+    };
+    assert.ok(await f.bot.facts.capture()!('Use the May example', f.row));
+    const reference = projectReferences(f.files.get(path)!).refs.get('Atlas')!;
+    assert.equal(delayed[0]?.scope, reference);
+    f.host.memory!.log = write;
+    const bot = f.restart();
+    await bot.memory.logs.flush();
+    await write(delayed[0]!);
+    await write({ ...delayed[0]!, scope: undefined });
+    assert.equal(f.files.get(log(day))!.split('May').length, 2);
+    assert.match(f.files.get(log(day))!, /example · May · tangrow_bot_log:v1:[a-f0-9]{64} · [a-f0-9]{32}$/mu);
+    const visible = await f.read(log(day));
+    assert.match(visible, /example · May/);
+    assert.doesNotMatch(visible, /tangrow_bot_log|[a-f0-9]{64}/);
+    const change = await bot.facts.capture()!('Use the June example', f.row);
+    assert.ok(change);
+    assert.match(await f.read(log(day)), /June · Previously: example · May/);
+    const restarted = f.restart();
+    assert.ok(await (await restarted.memory.page())!.undo(change.id));
+    assert.match(await f.read(log(day)), /Undid recorded memory · example · June/);
+    assert.ok(await restarted.facts.capture()!('I always code in the evening', f.row));
+    assert.ok(await restarted.facts.capture()!('I always read in the morning'));
+    assert.match(await f.read(log(day)), /code · in the evening/);
+    const raw = f.files.get(log(day))!;
+    const journalOnly = new LookupAccess(f.host, () => ({ folders: [], channel: 'main', memory: false, log: true,
+      historyFolder: 'Support' }), new AbortController().signal);
+    assert.doesNotMatch((await journalOnly.require(log(day))).body, /example ·|morning|evening|tangrow_bot_log/);
+    assert.doesNotMatch(logFacts(raw).join('\n'), /example ·|morning|evening|tangrow_bot_log/);
+    assert.doesNotMatch(raw, /Atlas|<!--|%%/);
+    assert.ok(!raw.includes(reference));
+    f.ids.set(f.projects[0]!.path, crypto.randomUUID());
+    const other = await f.read(log(day));
+    assert.match(other, /read · in the morning/);
+    assert.doesNotMatch(other, /example ·|code · in the evening|tangrow_bot_log/);
+    assert.equal(f.files.get(log(day)), raw);
+  }
+});
+
+test('project values stay in the vault when only a local confirmation exists', async () => {
+  const f = await automatic();
+  assert.ok(await f.bot.facts.capture()!('Use the April example', f.row));
+  assert.match(f.files.get(log(day))!, /example · April/);
+  const lookup = new LookupAccess(f.host, () => ({ folders: [], channel: 'main', memory: true, log: true,
+    historyFolder: 'Support' }), new AbortController().signal);
+  const text = (await lookup.require(log(day))).body;
+  assert.match(text, /Answered an assignment question/);
+  assert.doesNotMatch(text, /April|tangrow_bot_log/);
 });
 
 test('an edited project or memory note invalidates outstanding confirmation before assigning an id', async () => {
@@ -1797,28 +1914,27 @@ test('a new canonical note cannot supersede a surviving old project identity dur
   }
 });
 
-test('round trips isolate earlier logs but preserve later events for a reused project name', async () => {
-  const f = await renamedFixture();
+test('round trips isolate a delayed earlier binding despite the same project id and a later clock', async () => {
+  const f = await syncedProject();
+  assert.ok(await (await f.confirm()).confirm());
+  const first = projectReferences(f.files.get(path)!).refs.get('Atlas')!;
   f.host.automatic = { now: () => new Date(day + 'T11:00:00.000'), desktop: () => true, quiet: () => false, watch: () => () => {} };
-  await f.rename();
-  assert.equal(f.files.get(path), f.body.replace('Atlas', 'Harbor'));
-  f.active.name = 'Atlas';
-  f.active.path = 'Work/Atlas';
-  await f.bot.projectRenamed('Work', 'Work/Harbor', 'Work/Atlas', true, () => true);
-  assert.equal(f.files.get(path), f.body);
+  f.state.day = '2026-12-27';
+  await f.move('Harbor');
+  await f.move('Atlas');
+  const current = projectReferences(f.files.get(path)!).refs.get('Atlas')!;
+  assert.notEqual(current, first);
+  assert.equal(current.slice(0, 64), first.slice(0, 64));
   f.restart();
-  f.files.set(log(day), ['## Recorded',
-    '- 10:59:59.999 Added memory · Project · Atlas: Old context · 00000001',
-    '- 11:00:00.000 Added memory · Project · Atlas: Same millisecond · 00000002',
-    '- Added memory · Project · Atlas: Undated entry',
-    '- 11:00:00.001 Added memory · Project · Atlas: New context · 00000003'].join('\n'));
-  const access = new LookupAccess(f.host, () => ({ folders: [], channel: 'main', memory: true, log: true,
-    historyFolder: 'Support' }), new AbortController().signal);
-  const entry = await access.require(log(day));
-  await access.verify();
-  assert.doesNotMatch(entry.body, /Old context|Same millisecond|Undated entry/);
-  assert.match(entry.body, /New context/);
-  assert.match(await f.visible('Atlas'), /Review the outline/);
+  const old = '- 23:59:59.999 Added memory · Project · Atlas: Old context';
+  const fresh = '- 00:00:00.000 Added memory · Project · Atlas: New context';
+  const undated = '- Added memory · Project · Atlas: Undated entry';
+  f.files.set(log(f.state.day), ['## Recorded', old + journalTag(first, f.state.day, old),
+    fresh + journalTag(current, f.state.day, fresh), undated + journalTag(current, f.state.day, undated)].join('\n'));
+  const visible = await f.read(log(f.state.day));
+  assert.doesNotMatch(visible, /Old context|Undated entry|tangrow_bot_log/);
+  assert.match(visible, /New context/);
+  assert.match(await f.read(), /Review the outline/);
 });
 
 test('a fresh project decision after resuming can start an empty section but never reuse a quarantined one', async () => {

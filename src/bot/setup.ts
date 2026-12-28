@@ -1,5 +1,6 @@
 import { archivedProjectNames, historyBoundary, openProjectFields, sameProjectId } from './project-history';
 import { projectReferences } from '../engine/memory-patch';
+import { habitSources, journalLine, journalTag } from '../engine/journal';
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
 import { parseTaskDisplay } from '../task-display';
 import { indexedTaskLabel } from '../task-tools';
@@ -172,6 +173,7 @@ export function logFactLines(body: string, includeMemory = false, parsed = markd
       continue;
     }
     if (!include) continue;
+    if (!includeMemory && /tangrow_bot_(?:log|project)/iu.test(text)) continue;
     if (!includeMemory && /你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|(?:项目|Project)\s*·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) continue;
     lines.push({ row, text });
   }
@@ -202,18 +204,27 @@ async function readAllowed(host: BotHost, rules: ContextExclusions, path?: strin
 }
 
 export async function filterLog(links: VaultLinks, path: string, body: string, allowed: (target: string) => Promise<boolean>, includeMemory = false,
-  project?: (name: string, text: string) => Promise<boolean>) {
+  project?: (name: string | undefined, text: string, tag: string) => Promise<boolean>) {
   const parsed = markdownBlocks(body, true);
   const rows: number[] = [];
+  const lines = body.split(/\r?\n/u);
+  const day = /(\d{4}-\d\d-\d\d)\.md$/u.exec(path)?.[1];
+  const personal = includeMemory && habitSources(logFactLines(body, false, parsed));
   for (const { text, row } of logFactLines(body, includeMemory, parsed)) {
-    const parts = text.split(/(?:项目|Project)\s*·\s*/iu);
-    if (parts.length === 1) rows.push(row);
-    else if (parts.length === 2 && project) {
-      const name = /^([^:\uFF1A\u2192]+)[:\uFF1A]\s+[^:\uFF1A\u2192]+$/u.exec(parts[1]!)?.[1]?.trim();
-      if (name && await project(name, text)) rows.push(row);
+    const entry = journalLine(text);
+    if (!entry) continue;
+    const { line, tag, id, habit } = entry;
+    if (tag) {
+      if (!includeMemory || !day) continue;
+      if (!(habit && tag === journalTag('personal', day, line)) && !await project?.(entry.project, line, tag)) continue;
+      lines[row] = line;
+    } else if (id && !(habit && personal && personal.get(id))) {
+      continue;
     }
+    rows.push(row);
   }
-  return { ...await links.filter(path, body, allowed, rows, parsed), rows };
+  const clean = lines.join('\n');
+  return { ...await links.filter(path, clean, allowed, rows, clean === body ? parsed : undefined), rows };
 }
 
 export async function briefFields(host: BotHost, path: string) {

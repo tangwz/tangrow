@@ -7,7 +7,10 @@ export interface MemoryEdit {
   replacement: string | null;
   ending: '' | '\n' | '\r\n';
   prefix: boolean;
-  fact?: { id: string; day: string; action: 'learned' | 'corrected' | 'retired'; heading: boolean; reference?: string };
+  fact?: {
+    id: string; day: string; action: 'learned' | 'corrected' | 'retired'; heading: boolean;
+    reference?: string; logReference?: string;
+  };
 }
 
 export function plainEntry(value: unknown): value is string {
@@ -112,6 +115,8 @@ export function readMemoryEdit(value: Record<string, unknown>): MemoryEdit | nul
     || typeof section !== 'string' || rules(section) || (fact.heading && (!/^(项目|Project) · /u.test(section) || original !== null))
     || (fact.reference !== undefined && (!fact.heading || !ending || !validReference(fact.reference)
       || projectHeading('## ' + section)?.suffix !== ''))
+    || (fact.logReference !== undefined && (fact.heading || !validReference(fact.logReference)
+      || projectHeading('## ' + section)?.suffix !== ''))
     || !(original === null ? fact.action === 'learned' : fact.action === 'corrected' || fact.action === 'retired')
     || typeof replacement !== 'string' || !replacement.startsWith('- ')
     || !(replacement.endsWith('（你说的 · ' + fact.day + '）') || replacement.endsWith(' (You said · ' + fact.day + ')')))) return null;
@@ -128,7 +133,8 @@ export function readMemoryEdit(value: Record<string, unknown>): MemoryEdit | nul
     || (prefix && (original !== null || ending !== ''))) return null;
   return { section, line, original, replacement, ending, prefix, ...(fact ? {
     fact: { day: fact.day, action: fact.action, id: fact.id, heading: fact.heading,
-      ...(fact.reference !== undefined ? { reference: fact.reference } : {}) }
+      ...(fact.reference !== undefined ? { reference: fact.reference } : {}),
+      ...(fact.logReference !== undefined ? { logReference: fact.logReference } : {}) }
   } : {}) };
 }
 
@@ -203,6 +209,7 @@ export function memoryContent(content: string, edit: MemoryEdit, undo = false): 
   const group = sections(content).find(s => s.title === edit.section);
   if (!group) return null;
   const { rows, start, end } = group;
+  if (!undo && edit.fact?.logReference && projectHeading(rows[start - 1]?.trimEnd())?.reference !== edit.fact.logReference) return null;
   const { line, ending, prefix } = edit;
   const before = undo ? edit.replacement : edit.original;
   const after = undo ? edit.original : edit.replacement;

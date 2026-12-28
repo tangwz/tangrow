@@ -1,5 +1,6 @@
 import { canonicalEntityNames, normalizeReportStatus } from '../report-metrics';
 import { digest } from '../engine/chat';
+import { journalTag } from '../engine/journal';
 import { normalizePath } from '../engine/validate';
 import type { BotHost, BotIndex } from './host';
 import { localMemoryGrant } from './store';
@@ -98,10 +99,8 @@ export function historyBoundary(host: Storage, index: BotIndex, name: string, re
   if (marker?.scope && marker.scope === identity(host, index, name)) return marker.boundary;
 }
 
-export function allowsProjectLog(host: Storage, index: BotIndex, name: string, day: string, line: string, reference?: string) {
-  const boundary = historyBoundary(host, index, name, reference);
-  const time = /^- ((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}) /u.exec(line)?.[1];
-  return !!boundary && !!time && day + 'T' + time > boundary;
+export function allowsProjectLog(day: string, line: string, tag: string, reference: string) {
+  return journalTag(reference, day, line) === tag;
 }
 
 function mark(host: BotHost, name: string, state: string) {

@@ -21,10 +21,14 @@ export function fromEntry(line: string) {
   return statement(line.slice(2).split(/（你说的 · | \(You said · /u)[0]!);
 }
 
-export function journalValue(value: unknown) {
+export function journalEntry(value: unknown) {
   if (typeof value !== 'string') return;
   const [what, when] = value.split(' · ');
   const options = ['我习惯' + when + what, 'I always ' + what + ' ' + when,
     '例子用' + when + '那次', 'Use the ' + when + ' example'];
-  return options.map(statement).find(c => c?.value === value)?.value;
+  return options.map(statement).find(c => c?.value === value);
+}
+
+export function journalValue(value: unknown) {
+  return journalEntry(value)?.value;
 }

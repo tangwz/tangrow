@@ -250,8 +250,12 @@ export class LookupAccess {
     const tags = special ? '' : String(text.fields?.tags ?? '');
     const allowed = async (target: string) => target === path || !!await this.raw(target);
     const visible = isLog ? await filterLog(this.links, path, text.body, allowed, !!includeMemory,
-      async (name, line) => !!owners && !!sections && sections.has(name)
-        && allowsProjectLog(this.vault, this.index, name, special.date, line, owners.refs.get(name)) && await this.includeProject(name, owners))
+      async (name, line, tag) => {
+        if (!owners || !sections) return false;
+        const matches = [...owners.refs].filter(([, reference]) => allowsProjectLog(special.date, line, tag, reference));
+        const owner = matches[0]?.[0];
+        return matches.length === 1 && !!owner && (!name || name === owner) && sections.has(owner) && await this.includeProject(owner, owners);
+      })
       : special?.kind === 'memory' ? await this.memoryRows(path, text.body, allowed)
         : await this.links.filter(path, text.body, allowed);
     this.check();

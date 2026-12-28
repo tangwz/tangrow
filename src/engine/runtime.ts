@@ -461,6 +461,8 @@ export class EngineRuntime {
           if (row && change?.kind === 'update-bot-memory' && change.fact && change.replacement) {
             row.value = fromEntry(change.replacement)?.value;
             if (change.original) row.previous = fromEntry(change.original)?.value;
+            if (row.value || row.previous) row.scope = change.section === 'About you' || change.section === '\u5173\u4e8e\u4f60'
+              ? 'personal' : change.fact.reference ?? change.fact.logReference ?? 'private';
           }
           if (row) (this.runs.pendingLog ??= []).push({ device: entry.device, id: record.id, row });
         }
