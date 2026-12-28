@@ -4,7 +4,7 @@ import { AccessChanged, accessibleProject, allowedSource, LookupAccess, type Loo
 import type { BotHost, Connection } from './host';
 import { runLoop } from './loop';
 import { connections, distinctFolders, folderOptions, ordinaryNotes } from './setup';
-import { load, type Authorization } from './store';
+import { load, lookupFolders, type Authorization } from './store';
 import { restoreDraft, Threads, type PersistedAccess, type Turn } from './threads';
 import { SearchCache } from './tools';
 
@@ -23,7 +23,7 @@ export interface Plan extends Question {
   history?: { memory: boolean; log: boolean; supportFolder: string };
 }
 
-export type Decision = { folders: string[]; remember: boolean } | 'history';
+export type Decision = { folders: string[]; remember: boolean; background?: boolean } | 'history';
 
 export class Questions {
   private threads: Threads;
@@ -33,7 +33,7 @@ export class Questions {
   private prepared?: { plan: Plan; snapshot: string; authorization: Authorization; content: string[] };
 
   constructor(private host: BotHost, private grants: () => Authorization | null,
-    private update: (connection: Connection, folders: string[], change?: string) => Authorization,
+    private update: (connection: Connection, folders: string[], change?: string, background?: boolean) => Authorization,
     private persisted: PersistedAccess) {
     this.threads = new Threads(host, persisted, () => this.notify());
   }
@@ -135,7 +135,7 @@ export class Questions {
       .sort((a, b) => b.modified - a.modified || a.path.localeCompare(b.path)).slice(0, 12).map(n => n.path);
   }
 
-  private scope(plan: Plan, grants: Authorization, folders = grants.folders): LookupScope {
+  private scope(plan: Plan, grants: Authorization, folders = lookupFolders(grants)): LookupScope {
     return { channel: plan.thread === 'main' ? 'main' : 'chat', folders,
       memory: grants.memory, log: grants.log, anchor: plan.anchor, selected: plan.selected.length ? plan.selected : undefined };
   }
@@ -159,7 +159,7 @@ export class Questions {
     const project = !selected.length && question.anchor && index.projects.find(p => p.path === question.anchor
       || p.notePath === question.anchor || p.notes.some(n => n.path === question.anchor));
     const anchor = project && accessibleProject(index, project.path)?.path || undefined;
-    const kind = selected.length ? 'selected' : grants.folders.length || anchor ? 'direct' : 'folders';
+    const kind = selected.length ? 'selected' : lookupFolders(grants).length || anchor ? 'direct' : 'folders';
     const plan: Plan = { thread: question.thread, goal: question.goal.trim(), anchor, selected, kind, connection: connection.label,
       folders: kind === 'folders' ? folderOptions(ordinaryNotes(index)) : [], suspicious: [] };
     if (kind === 'folders' && question.thread === 'main' && (grants.memory || grants.log)
@@ -172,11 +172,18 @@ export class Questions {
     return plan;
   }
 
-  canUndo(turn: Turn) {
+  get folderChange() {
+    const grants = this.grants();
+    if (!grants?.scopeBefore || !grants.scopeChange || !this.connection(grants)) return;
+    return { change: grants.scopeChange, previous: lookupFolders(grants.scopeBefore).slice(),
+      background: grants.scopeBefore.folders.slice(), organizing: grants.scopeBefore.pileFolders?.slice() };
+  }
+
+  canUndo(turn: Pick<Turn, 'change'>) {
     return !!turn.change && this.grants()?.scopeChange === turn.change;
   }
 
-  undo(turn: Turn) {
+  undo(turn: Pick<Turn, 'change'>) {
     const grants = this.grants();
     const connection = this.connection(grants);
     if (!grants || !connection || !this.current(grants) || !this.canUndo(turn)) return false;
@@ -203,7 +210,7 @@ export class Questions {
     if (this.active || !present() || !this.current(grants) || prepared.snapshot !== JSON.stringify(plan)) throw new AccessChanged();
     const turn: Turn = { question: plan.goal, at: Date.now(), selected: [...plan.selected], connection: plan.connection };
     if (decision === 'history') {
-      if (!plan.history || plan.kind !== 'folders' || plan.thread !== 'main' || grants.folders.length) throw new AccessChanged();
+      if (!plan.history || plan.kind !== 'folders' || plan.thread !== 'main' || lookupFolders(grants).length) throw new AccessChanged();
     } else if (plan.kind === 'folders') {
       if (!decision?.folders.length) throw new AccessChanged();
       const index = this.host.index();
@@ -213,10 +220,10 @@ export class Questions {
       turn.folders = distinctFolders(decision.folders);
       if (decision.remember) {
         turn.change = crypto.randomUUID();
-        grants = this.update(connection, turn.folders, turn.change);
+        grants = this.update(connection, turn.folders, turn.change, decision.background === true);
       }
     } else if (decision) throw new AccessChanged();
-    const scope = this.scope(plan, grants, turn.folders ?? grants.folders);
+    const scope = this.scope(plan, grants, turn.folders ?? lookupFolders(grants));
     if (decision === 'history') scope.historyFolder = plan.history!.supportFolder;
     const active = this.active = { key: plan.thread, controller: new AbortController() };
     const signal = active.controller.signal;

@@ -1552,18 +1552,20 @@ test('a brief interrupted by a restart is not sent again, and the page explains 
   bot.stop();
 });
 
-test('always allowing a folder says that it closes the brief and turns off automatic briefs', async () => {
+test('the scope card offers a separate opt-in before changing the brief', async () => {
   const { bot, authorize } = await isolated();
-  const show = () => {
-    const root = new ViewElement();
-    accessEffects(root as unknown as HTMLElement, bot, english);
-    return root.text;
-  };
-  assert.equal(show(), '');
   await authorize();
-  assert.match(show(), /^Automatic briefs and follow-ups will turn off/);
   assert.equal(await bot.briefs.refresh(true), 'prepared');
-  assert.match(show(), /Today’s brief will close/);
+  const root = new ViewElement();
+  const input = accessEffects(root as unknown as HTMLElement, bot, english);
+  assert.match(root.text, /Background settings stay/);
+  assert.doesNotMatch(root.text, /will turn off/);
+  assert.equal(input.checked, false);
+  const warning = root.all().find(el => el.textContent.startsWith('Today’s brief will close')) as unknown as HTMLElement;
+  assert.ok(warning.hidden);
+  input.checked = true;
+  input.dispatchEvent(new Event('change'));
+  assert.equal(warning.hidden, false);
 });
 
 test('resuming either switch after a missed brief skips only that local day across restart', async () => {
@@ -1849,4 +1851,40 @@ test('paused settings roll over local usage at midnight and on resume without re
     bot.stop();
   }
   assert.equal(wake, undefined);
+});
+
+test('permanent question access preserves owner switches and the brief only sees separately approved directories', async () => {
+  for (const background of [false, true]) {
+    const { host, bot, sent } = await isolated();
+    host.ownerTrial = true;
+    host.pile = {} as NonNullable<BotHost['pile']>;
+    host.assignment = {} as NonNullable<BotHost['assignment']>;
+    assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, folders: [] }, true, true, { autoTag: true }));
+    const q = bot.questions;
+    const prompt = { thread: 'main', goal: 'Read yesterday', selected: [] };
+    const request = host.request;
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      return { json: { action: 'finish', complete: true, blocks: [{ text: 'ok' }] }, usage: { input: 1, output: 1 } };
+    };
+    const turn = await q.send(await q.prepare(prompt), { folders: ['Journal'], remember: true, background });
+    host.request = request;
+    const current = () => host.loadLocal('tangrow-bot-v1') as import('../src/bot/store').Authorization;
+    for (const key of ['automaticBrief', 'followUps', 'autoTag'] as const) assert.equal(current()[key], true, key);
+    assert.equal(current().automaticPile, undefined);
+    assert.equal(current().proactive, undefined);
+    assert.deepEqual(bot.grants!.folders, ['Journal']);
+    assert.deepEqual(current().folders, background ? ['Journal'] : []);
+    assert.equal((await q.prepare(prompt)).kind, 'direct');
+    assert.equal(await bot.briefs.refresh(true), 'prepared');
+    assert.equal(sent.at(-1)!.includes('write'), background);
+    assert.ok(q.undo(turn));
+    assert.equal(q.undo(turn), false);
+    assert.deepEqual(bot.grants!.folders, []);
+    assert.deepEqual(current().folders, []);
+    assert.equal(current().autoTag, true);
+    assert.equal(current().followUps, true);
+    assert.equal(current().automaticBrief, true);
+    bot.stop();
+  }
 });
