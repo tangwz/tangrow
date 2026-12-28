@@ -74,6 +74,13 @@ export function usageAmounts(usage: ProviderUsage | null): UsageAmounts {
   };
 }
 
+export function completeUsage(first: ProviderUsage | null, next: ProviderUsage | null) {
+  if (!first || !next) return first ?? next;
+  const before = usageAmounts(first);
+  const after = usageAmounts(next);
+  return providerUsage(before.input ?? after.input, before.output ?? after.output, before.costUsd ?? after.costUsd);
+}
+
 function readUsageRecord(value: unknown): UsageRecord | null {
   if (!isRecord(value) || typeof value.at !== 'number' || !Number.isFinite(new Date(value.at).getTime())) return null;
   const { at, provider, tier, taskId } = value;

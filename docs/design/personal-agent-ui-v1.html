@@ -67,7 +67,7 @@ header{gap:2px}
 </head>
 <body>
 <header>
-<div class="brand"><svg viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M24 39V23M15 40.5q9-4 18 0" stroke="#232623" stroke-width="3" stroke-linecap="round"/><path d="M24 29C14 29 10 23 10 15c9 0 14 5 14 14z" fill="#159649"/><path d="M24 24c0-9 5-14 14-14 0 9-5 14-14 14z" fill="#39ad65"/></svg>Tangrow Bot <small>v1</small></div>
+<div class="brand"><svg id="candy-mark" viewBox="0 0 100 100" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" transform="rotate(-34 50 50)"><path d="M27 43 9 32Q5 30 6 35L10 50 6 65Q5 70 9 68L27 57M73 43 91 32Q95 30 94 35L90 50 94 65Q95 70 91 68L73 57"/><circle cx="50" cy="50" r="24"/><path d="M37 30C60 39 40 61 63 70"/></g></svg>Tangrow Bot <small>v1</small></div>
 <nav aria-label="预览模式"><button id="showLive">交互原型</button><button id="showWindow">整窗</button><button id="showAll">全部画板</button></nav>
 <button id="help" aria-label="原型说明"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.3 9a2.7 2.7 0 1 1 4.5 2C12.4 12 12 12 12 14m0 3h.01"/></svg><span>原型说明</span></button>
 </header>
@@ -144,7 +144,11 @@ const decode = async key => {
     const source = boards[key];
     const bytes = Uint8Array.from(atob(source.html), c => c.charCodeAt(0));
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-    const text = await new Response(stream).text();
+    let text = await new Response(stream).text();
+    if (key === 'Avatars') {
+      text = text.replace('两片芽（已选定）', '糖果（已选定）')
+        .replace('叶子的姿态就是状态：摆动是在想，一片抬起是有事找你，两片垂下是暂停。16 像素仍认得出。', '圆糖两端收起糖纸，中间一条弧线。状态用文字表达。');
+    }
     cache.set(key, source.is_interactive ? JSON.parse(text) : text);
     if(cache.size>12)cache.delete(cache.keys().next().value);
   }
@@ -4711,6 +4715,27 @@ const briefStyles = `
 .brief-times input {accent-color:var(--text-normal);margin:0;width:16px;height:16px;cursor:pointer}
 .brief-times label:has(:checked) {font-weight:600}
 `;
+function applyBotIdentity(root) {
+  const mark = byId('candy-mark');
+  const paths = 'path[d="M24 39V23"],path[d="M24 39V27"],path[d="M12 16.500V12.500"]';
+  for (const path of root.querySelectorAll(paths)) {
+    const icon = path.closest('svg');
+    if (icon.getAttribute('width') === '39') {
+      icon.setAttribute('width', '24');
+      icon.setAttribute('height', '24');
+    }
+    icon.setAttribute('viewBox', mark.getAttribute('viewBox'));
+    icon.replaceChildren(mark.firstElementChild.cloneNode(true));
+  }
+  for (const tab of root.querySelectorAll('nav[aria-label="Bot 页签"] > button')) {
+    const label = tab.lastElementChild;
+    if (!label?.matches('span') || !label.previousElementSibling?.querySelector('svg')) continue;
+    const count = label.previousElementSibling.textContent.trim();
+    tab.title = label.textContent.trim();
+    tab.setAttribute('aria-label', count ? tab.title + ' ' + count : tab.title);
+    label.hidden = true;
+  }
+}
 function frame(w,h,live) {
   const box=document.createElement('div'), host=document.createElement('div');
   box.className='slot';
@@ -4959,6 +4984,7 @@ function mount(key,views,initial) {
       if(!views[id])throw new Error(key+' / '+id);
       current=id;
       view.innerHTML=views[id];
+      applyBotIdentity(view);
       applyState(id);
       syncBrief=bindBrief();
       bindings=[...view.querySelectorAll('[data-styles]')];
@@ -5040,6 +5066,7 @@ async function render(){
       const p=frame(board.w,board.h,false);
       const wrapper=document.createElement('div');
       wrapper.innerHTML=content;
+      applyBotIdentity(wrapper);
       wrapper.inert=true;
       p.root.append(wrapper);
     }

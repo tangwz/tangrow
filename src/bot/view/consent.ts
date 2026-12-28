@@ -1,5 +1,5 @@
 import { untested } from '../connections';
-import { distinctFolders, type Review } from '../setup';
+import { distinctFolders, type Review, type ReviewScope } from '../setup';
 import type { Grants } from '../store';
 import { button, check, disclosure, note, type Action } from './controls';
 import type { Translate } from './labels';
@@ -9,6 +9,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   pile?: boolean;
   work?: { proactive: boolean; autoTag: boolean };
   follow?: boolean;
+  recheck(scope: ReviewScope, show: (review: Review) => void): Promise<void>;
   submit(grants: Grants, automatic: boolean, follow: boolean, pile: boolean, work?: { proactive: boolean; autoTag: boolean }): Promise<void>;
   cancel: Action;
   refresh: Action;
@@ -43,14 +44,38 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
     t('{name} · {count} open · {date}', { name: p.name, count: p.open, date: p.modified ?? t('No recent edits') })), t('No active projects.'));
   const previous = parent.createDiv({ cls: 'tangrow-bot-card' });
   previous.createEl('h4', { text: t('Memory and daily logs') });
-  check(previous, t('Allow existing Bot memory'), choice.memory, value => { choice.memory = value; syncWriting(); });
-  disclosure(previous, t('Preview memory'), review.memory, t('No existing memory.'));
-  check(previous, t('Allow facts from Bot logs'), choice.log, value => { choice.log = value; syncWriting(); });
+  let checking = false;
+  let saving = false;
+  check(previous, t('Allow existing Bot memory'), choice.memory, value => { choice.memory = value; recheck(); });
+  const memory = previous.createDiv();
+  check(previous, t('Allow facts from Bot logs'), choice.log, value => { choice.log = value; recheck(); });
   note(previous, t('Bot reads facts under “What happened today”. If you also allow memory and it is available, Bot can read memory entries here and under “Recorded”. Other sections stay private.'));
-  disclosure(previous, t('Preview log facts'), review.logDate && review.log.length ? [review.logDate, ...review.log] : [], t('No recent log facts.'));
+  const log = previous.createDiv();
+  const status = previous.createDiv({ attr: { role: 'status' } });
+  function show(seen: Review) {
+    if (choice.memory && seen.memoryPath && !memory.children.length) disclosure(memory, t('Preview memory'), seen.memory, t('No existing memory.'));
+    if (choice.log && seen.logPath && !log.children.length) disclosure(log, t('Preview log facts'), seen.logDate && seen.log.length ? [seen.logDate, ...seen.log] : [], t('No recent log facts.'));
+  }
+  show(review);
+  function recheck() {
+    syncWriting();
+    checking = true;
+    changed();
+    if (!choice.memory) memory.empty();
+    if (!choice.log) log.empty();
+    status.textContent = t('Checking local sources…');
+    void actions.recheck({ memory: choice.memory, log: choice.log }, seen => {
+      checking = false;
+      status.empty();
+      const added = [memory, log].filter(slot => !slot.children.length);
+      show(seen);
+      for (const slot of added) slot.querySelectorAll('details').forEach(details => { details.open = true; });
+      changed();
+    });
+  }
   note(previous, t('A brief can include relevant memory and up to 60 facts from the latest log before today. Questions and assignments can use older logs.'));
   note(previous, t('Main thread questions include approved memory and can search older log facts. Ordinary conversations skip both. With @ only the confirmed sources are sent.'));
-  note(previous, t('Unchecking a source excludes it until you allow it again. The files stay in your vault.'));
+  note(previous, t('Uncheck a source to exclude it. Select it again for a local preview before saving access. The files stay in your vault.'));
   choice.journal = saved?.journal ?? false;
   check(previous, t('Log confirmed changes and prepared briefs locally. Logs have no undo and never include conversation text.'), choice.journal, value => { choice.journal = value; syncWriting(); });
   note(previous, t('Automatic memory also checks explicit work decisions in your main thread. The log keeps lookup counts, not your questions. Reconfirm to use this scope.'));
@@ -112,15 +137,17 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   const buttons = parent.createDiv({ cls: 'tangrow-bot-actions' });
   button(buttons, t('Back'), actions.cancel);
   const confirm = button(buttons, saved ? t('Save access') : t('Agree and set up'), async () => {
+    if (confirm.disabled) return;
+    saving = true;
     confirm.disabled = true;
-    try { await actions.submit({ ...choice, folders: [...choice.folders] }, automatic, follow, pile, work); }
-    finally { if (confirm.isConnected) changed(); }
+    try { await actions.submit({ ...choice, folders: [...choice.folders] }, automatic, follow, pile, work && { ...work }); }
+    finally { saving = false; changed(); }
   }, true);
   function changed() {
     const connection = review.connections.find(item => item.id === select.value);
     selected.textContent = connection ? t('Selected connection: {name}', { name: connection.label }) : t('Choose an available connection to continue.');
     choice.connection = connection?.id ?? '';
-    confirm.disabled = !connection || review.loading;
+    confirm.disabled = checking || saving || !connection || review.loading;
   }
   select.addEventListener('change', changed);
   changed();

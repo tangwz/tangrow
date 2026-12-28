@@ -2,16 +2,18 @@ import { exclusionReason } from '../engine/context';
 import { revisionOfParts } from '../engine/revision';
 import { statement, fromEntry, decisionText } from '../engine/memory-fact';
 import { events, type JournalEvent } from '../engine/journal';
-import { memoryContent, sections, template, type MemoryEdit } from '../engine/memory-patch';
+import type { MemoryChange } from '../engine/types';
+import { memoryContent, projectReferences, sections, template, type MemoryEdit } from '../engine/memory-patch';
 import { decisionSpans, revisedDecision } from '../engine/decision';
 import { decision } from './intent';
 import { accessibleProject } from './access';
+import { archivedProjectNames, openProjectFields, projectFingerprint, projectMarker, projectReference, sameProjectId } from './project-history';
 import type { Brief } from './brief';
 import type { BotHost } from './host';
 import type { JournalCapture } from './journal-log';
 import { schedule } from './scheduler';
 import { suspiciousTask } from './task-safety';
-import { logFactLines, ordinaryNotes } from './setup';
+import { logFactLines, memoryProjects, ordinaryNotes } from './setup';
 import { withStore } from './threads';
 
 type Answer = { path: string; line: number; original: string };
@@ -166,18 +168,102 @@ function plan(content: string, owned: Owned[], candidate: Candidate, source: Sou
     ending: old ? old.endsWith('\r\n') ? '\r\n' : old.endsWith('\n') ? '\n' : ''
       : prefix ? '' : content.includes('\r\n') ? '\r\n' : '\n',
     fact: { day: source.day, action, id: source.id, heading } };
-  if (memoryContent(content, edit) !== null) return edit;
+  return edit;
 }
 
 const key = ['memory', 'facts-v1'];
 const queues = new WeakMap<IDBFactory, Promise<unknown>>();
-function serialize<T>(host: BotHost, run: () => Promise<T>) {
+export function serializeFacts<T>(host: BotHost, run: () => Promise<T>) {
   const name = 'tangrow:facts:' + host.vaultId();
   if (globalThis.navigator?.locks) return navigator.locks.request(name, run);
-  const db = host.databases()!;
+  const db = host.databases();
+  if (!db) return Promise.reject(new Error('Storage unavailable'));
   const next = (queues.get(db) ?? Promise.resolve()).then(run, run);
   queues.set(db, next.catch(() => {}));
   return next;
+}
+
+function continuousProof(proof: Ledger['proof'], path: string, content: string | null, version?: string, device?: string) {
+  if (content && version && proof?.path === path && proof.version === version
+    && (!proof.device || proof.device === device)
+    && proof.revision === revisionOfParts(null, content, content)) return proof;
+}
+
+function verifiedUndoSection(proof: NonNullable<Ledger['proof']>, content: string, edit: MemoryChange) {
+  const { fact, line, original, replacement, ending } = edit;
+  if (!fact || !replacement || edit.target !== proof.path || fact.id !== proof.undo?.[0] || !Array.isArray(proof.positions)
+    || proof.revision !== revisionOfParts(null, content, content)) return;
+  const matches = proof.positions.filter(p => !p || p.id === fact.id || p.line === line);
+  const position = matches[0];
+  if (matches.length !== 1 || !position || position.id !== fact.id || position.line !== line
+    || position.day !== fact.day || position.inserted !== (original === null)) return;
+  const group = sections(content).find(g => g.start <= line && line < g.end);
+  if (!group || group.rows[line] !== replacement + ending || position.digest !== identity(group.title, replacement, fact.day)) return;
+  const prior = proof.predecessors?.[fact.id];
+  if (original !== null && (!prior?.day || prior.line !== line || prior.digest !== identity(edit.section, original, prior.day))) return;
+  return group.title;
+}
+
+function verifiedRows(content: string, proof: Ledger['proof'], device: string | undefined, receipts: Owned[]) {
+  const groups = sections(content);
+  const entries = new Map(receipts.map(o => [o.id, o]));
+  const owned: (Owned & { position: Position })[] = [];
+  for (const position of proof?.positions ?? []) {
+    const { id, line, day, digest } = position;
+    const group = groups.find(g => g.start <= line && line < g.end);
+    const raw = group?.rows[line]?.trimEnd();
+    if (!raw || !group) continue;
+    const section = group.title;
+    if (digest && day && proof?.device && proof.device === device && device !== 'local') {
+      if (digest === identity(section, raw, day)) owned.push({ id, section, raw, line, day, position });
+    } else {
+      const entry = entries.get(id);
+      if (entry?.section !== section || entry.raw !== raw) continue;
+      owned.push({ ...entry, line, position });
+      position.day = entry.day;
+      position.digest = identity(section, raw, entry.day);
+    }
+  }
+  return owned;
+}
+
+export function headingGuard(host: BotHost, grant: string, valid: () => boolean) {
+  const port = host.memory!;
+  const path = port.path();
+  const device = port.device?.();
+  const version = port.fileVersion?.(path);
+  const current = (expected: string | undefined) => valid() && device === port.device?.()
+    && path === port.path() && expected === port.fileVersion?.(path);
+  return {
+    valid: () => current(version),
+    async committed(body: string, edit: MemoryEdit, after?: string) {
+      if (!version || !after || !device || !port.owned) return;
+      const next = memoryContent(body, edit);
+      if (!next) return;
+      await port.settle?.();
+      if (!current(after) || await port.read(path, grant) !== next || !current(after)) return;
+      const receipts = port.owned(grant);
+      const groups = sections(next);
+      await withStore(host, 'readwrite', store => {
+        const request = store.get(key);
+        request.onsuccess = () => {
+          const data: Ledger | undefined = request.result;
+          const proof = continuousProof(data?.proof, path, body, version, device);
+          if (!proof || !current(after)) return;
+          const owned = verifiedRows(body, proof, device, receipts);
+          proof.positions = owned.flatMap(({ position, line, raw, day }) => {
+            const group = groups.find(g => g.start <= line && line < g.end);
+            if (!group || group.rows[line]?.trimEnd() !== raw) return [];
+            return [{ ...position, digest: identity(group.title, raw, day) }];
+          });
+          proof.device = device;
+          proof.version = after;
+          proof.revision = revisionOfParts(null, next, next);
+          store.put(data, key);
+        };
+      }, 'strict', () => current(after));
+    }
+  };
 }
 
 export function facts(host: BotHost, consent: () => string | undefined, read: () => string | undefined,
@@ -192,7 +278,8 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
   async function save(data: Ledger) {
     await withStore(host, 'readwrite', store => { store.put(data, key); }, 'strict');
   }
-  async function commit(data: Ledger, candidate: Candidate, source: Source, valid: () => boolean, project?: string) {
+  async function commit(data: Ledger, candidate: Candidate, source: Source, valid: () => boolean, project?: string,
+    marker?: ReturnType<typeof projectMarker>) {
     const token = read();
     const log = journal();
     if (!port?.owned || !token || !log || !valid()) return;
@@ -201,36 +288,27 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     const version = port.fileVersion?.(path);
     const current = await port.read(path, token);
     if (!valid() || path !== port.path()) return;
-    const proof = data.proof;
     const device = port.device?.();
-    const continuous = current && version && proof?.path === path && proof.version === version
-      && (!proof.device || proof.device === device)
-      && proof.revision === revisionOfParts(null, current, current);
-    const positions = continuous ? proof.positions : [];
+    const proof = continuousProof(data.proof, path, current, version, device);
+    const positions = proof?.positions ?? [];
     const content = current ?? template(path);
-    const groups = sections(content);
-    const receipts = new Map(port.owned(token).map(o => [o.id, o]));
-    const owned: Owned[] = [];
-    for (const position of positions) {
-      const { id, line, day, digest } = position;
-      const group = groups.find(g => g.start <= line && line < g.end);
-      const raw = group?.rows[line]?.trimEnd();
-      if (!raw || !group) continue;
-      const section = group.title;
-      if (digest && day && proof?.device && proof.device === device && device !== 'local') {
-        if (digest === identity(section, raw, day)) owned.push({ id, section, raw, line, day });
-      } else {
-        const entry = receipts.get(id);
-        if (entry?.section !== section || entry.raw !== raw) continue;
-        owned.push({ ...entry, line });
-        position.day = entry.day;
-        position.digest = identity(section, raw, entry.day);
-      }
+    const reference = marker?.fingerprint;
+    let logReference: string | undefined;
+    if (project) {
+      const owners = projectReferences(content);
+      logReference = owners.refs.get(project);
+      const key = project.normalize().toLowerCase();
+      if (owners.ambiguous.has(key) || logReference && logReference.slice(0, 64) !== reference
+        || !logReference && marker?.pending && [...memoryProjects(owners.body)].some(name => name.normalize().toLowerCase() === key)) return;
     }
+    const owned = verifiedRows(content, proof, device, port.owned(token));
     const edit = plan(content, owned, candidate, source, project);
     if (!edit) return;
+    if (edit.fact?.heading && reference) edit.fact.reference = projectReference(host, reference);
+    else if (edit.fact && logReference) edit.fact.logReference = logReference;
     const row: JournalEvent = { ...source, grant: log.token, path: port.path(source.day) };
     const expected = '- ' + row.time + ' ' + events[row.event][row.path.includes('/Bot log/') ? 0 : 1] + ' · ' + row.id;
+    if (memoryContent(content, edit) === null) return;
     const note = await port.source?.(row);
     if (!note || !logFactLines(note).some(l => l.text === expected) || !valid()) return;
     const permitted = () => valid() && log.token === journal()?.token && row.path === port.path(source.day);
@@ -264,8 +342,8 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
       if (edit.original === null) {
         for (const p of remaining) if (p.line >= edit.line) p.line++;
       }
-      const undo = [source.id, ...(continuous ? proof.undo ?? [] : [])].slice(0, 200);
-      const predecessors = continuous ? { ...proof.predecessors } : {};
+      const undo = [source.id, ...(proof?.undo ?? [])].slice(0, 200);
+      const predecessors = { ...proof?.predecessors };
       for (const id of Object.keys(predecessors)) if (!undo.includes(id)) delete predecessors[id];
       const prior = edit.original !== null && positions.find(p => p.line === edit.line);
       if (prior && prior.digest) predecessors[source.id] = prior;
@@ -273,7 +351,7 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
         positions: [{ id: source.id, line: edit.line, day: source.day, inserted: edit.original === null,
           digest: identity(edit.section, edit.replacement!, source.day) }, ...remaining] };
       await save(data);
-      if (valid() && read() === token) return { id, text: candidate.quote, previous: edit.original };
+      if (valid() && read() === token && (reference || !marker?.pending || marker.release())) return { id, text: candidate.quote, previous: edit.original };
     } finally { permit = undefined; }
   }
   function capture() {
@@ -282,7 +360,7 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     const epoch = schedule(host).epoch;
     if (!proof || !port || !schedule(host).active) return;
     const valid = () => proof === consent() && day === host.today() && schedule(host).active && epoch === schedule(host).epoch;
-    const learn = (text: string, answer?: Answer, hint?: string) => serialize(host, async () => {
+    const learn = (text: string, answer?: Answer, hint?: string) => serializeFacts(host, async () => {
       const legacy = statement(text);
       const quote = !legacy && !answer && !suspiciousTask(text) ? decision(text, hint) : undefined;
       const candidate = legacy ?? (quote ? { quote, value: quote, topic: 'work-decision', defer: false } : undefined);
@@ -290,15 +368,21 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
       if (!candidate || !valid() || !host.index().ready) return;
       const scope = quote ? decisionScope(host, text, quote) : undefined;
       if (quote && !scope) return;
-      if (scope?.note) {
-        const current = await (host.currentFields?.(scope.note) ?? host.read(scope.note)).catch(() => null);
-        if (!valid() || !current || exclusionReason(scope.note, current.fields, host.index().exclusions)
-          || current.fields?.tangrow_status && current.fields.tangrow_status !== 'open') return;
-      }
       const project = answer ? projectFor(host, answer) : scope ? scope.name : undefined;
       if (answer && !project || candidate.topic === 'example' && !project) return;
+      const marker = project ? projectMarker(host, project) : undefined;
+      if (project && !marker) return;
+      const note = scope?.note ?? (project && host.index().projects.find(p => p.name === project)?.notePath);
+      const revision = note && host.note(note)?.revision;
+      if (note) {
+        const current = await (host.currentFields?.(note) ?? host.read(note)).catch(() => null);
+        if (!valid() || !current || exclusionReason(note, current.fields, host.index().exclusions)
+          || !sameProjectId(current.fields, host.index().notes.find(n => n.path === note)?.fields)
+          || !openProjectFields(current.fields)) return;
+      }
       const check = () => {
-        if (!valid()) return false;
+        if (!valid() || project && (!marker?.current() || !marker.fingerprint && archivedProjectNames(host.index())(project))
+          || note && (!revision || host.note(note)?.revision !== revision || projectFingerprint(host.index(), note) !== marker?.fingerprint)) return false;
         if (!quote || !scope) return !answer || projectFor(host, answer) === project;
         const current = decisionScope(host, text, quote);
         return !!current && current.name === scope.name && current.path === scope.path
@@ -323,7 +407,7 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
         data.pending = data.pending.filter(p => statement(p.quote)?.topic !== candidate.topic);
         await save(data);
       }
-      return commit(data, candidate, source, check, project);
+      return commit(data, candidate, source, check, project, marker);
     });
     return Object.assign(learn, { valid });
   }
@@ -333,7 +417,7 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     if (!batch || !proof || !port) return;
     const valid = () => proof === consent() && host.today() === brief.day && schedule(host).active
       && schedule(host).epoch === batch.epoch && brief.consent === proof;
-    return serialize(host, async () => {
+    return serializeFacts(host, async () => {
       if (!valid()) return;
       const data = await ledger();
       for (const item of [...data.pending]) {
@@ -352,27 +436,39 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     if (!batch || !token || !consent()) return 0;
     return port?.owned?.(token).filter(o => o.day === batch.day && batch.ids.includes(o.id)).length ?? 0;
   }
-  async function undoGuard(path: string, id: string, revision: string) {
-    const matches = (proof: Ledger['proof']) => proof?.path === path && proof.revision === revision
-      && proof.undo?.[0] === id && proof.version === version && (!proof.device || proof.device === port?.device?.());
+  async function undoGuard(path: string, id: string, revision: string, changed?: { content: string; edit: MemoryChange }) {
+    const device = port?.device?.();
     const version = port?.fileVersion?.(path);
-    if (!version || !port || !matches((await ledger()).proof)) return;
+    const matches = (proof: Ledger['proof']) => proof?.path === path && proof.revision === revision
+      && proof.undo?.[0] === id && proof.version === version
+      && (changed ? !!device && device !== 'local' && proof.device === device : !proof.device || proof.device === device);
+    if (!version || !port) return;
+    const current = (stamp: string) => path === port.path() && device === port.device?.() && stamp === port.fileVersion?.(path);
+    const proof = (await ledger()).proof;
+    if (!proof || !matches(proof) || !current(version)) return;
+    const section = changed && verifiedUndoSection(proof, changed.content, changed.edit);
+    if (changed && !section) return;
     return {
-      valid: () => version === port.fileVersion?.(path),
+      section,
+      valid: () => current(version),
       committed: async (next: string, after: string) => {
-        if (!after || after !== port.fileVersion?.(path)) return;
+        if (!after || !current(after)) return;
         // Only a successful exact inverse may restore the predecessor's
         // identity. Never infer it from text or create an undo receipt.
         await withStore(host, 'readwrite', store => {
           const request = store.get(key);
           request.onsuccess = () => {
             const data: Ledger | undefined = request.result;
-            if (!data?.proof || !matches(data.proof) || after !== port.fileVersion?.(path)) return;
+            if (!data?.proof || !matches(data.proof) || !current(after)) return;
+            if (changed && verifiedUndoSection(data.proof, changed.content, changed.edit) !== section) return;
             const removed = data.proof.positions.find(p => p.id === id);
             const positions = removed?.inserted === undefined ? [] : data.proof.positions.filter(p => p.id !== id);
             if (removed?.inserted) for (const p of positions) if (p.line > removed.line) p.line--;
             const prior = data.proof.predecessors?.[id];
-            if (prior && removed?.inserted === false && prior.line === removed.line) positions.push(prior);
+            if (prior && removed?.inserted === false && prior.line === removed.line) {
+              if (section && changed?.edit.original && prior.day) prior.digest = identity(section, changed.edit.original, prior.day);
+              positions.push(prior);
+            }
             if (data.proof.predecessors) delete data.proof.predecessors[id];
             data.proof = { ...data.proof, revision: next, version: after, positions, undo: data.proof.undo?.slice(1) };
             store.put(data, key);
@@ -390,6 +486,7 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     return edit.section === expected.section && edit.line === expected.line && edit.original === expected.original
       && edit.replacement === expected.replacement && edit.ending === expected.ending && edit.prefix === expected.prefix
       && !!edit.fact && edit.fact.id === expected.fact?.id && edit.fact.day === expected.fact.day
-      && edit.fact.action === expected.fact.action && edit.fact.heading === expected.fact.heading;
+      && edit.fact.action === expected.fact.action && edit.fact.heading === expected.fact.heading
+      && edit.fact.reference === expected.fact.reference && edit.fact.logReference === expected.fact.logReference;
   } };
 }

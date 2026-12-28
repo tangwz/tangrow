@@ -84,6 +84,7 @@ test('one brief picks two preparations before 15 and holds a slot for tomorrow a
   assert.ok(saved.every(d => d.state === 'returned' && d.patch.original === d.patch.after));
   assert.equal(calls.length, 4);
   assert.equal((await budget(host, host.today())).used, 3);
+  assert.deepEqual(await bot.briefs.usage(), { used: 3, tokens: 6, reported: 3 });
   assert.deepEqual([...new Set(actions)], ['verify']);
   bot.stop(); other.stop();
   state.now.setDate(26);
@@ -146,6 +147,7 @@ test('six steps use shared budget and interruption never auto-replays a partial 
   await tick(2);
   assert.equal(calls.length, 6);
   assert.equal((await budget(host, host.today())).used, 6);
+  assert.deepEqual(await bot.briefs.usage(), { used: 6, tokens: 12, reported: 6 });
   assert.equal(bot.delegate.count, 1);
   bot.stop();
   const restart = createBot(host)!;

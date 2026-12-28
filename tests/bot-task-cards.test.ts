@@ -1,0 +1,284 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { TaskCards, TaskEditRequest } from '../src/bot/host';
+import { translator } from '../src/bot/view/labels';
+import { renderTaskCards, taskActions, TaskCardState } from '../src/bot/view/tasks';
+import type { TaskCard } from '../src/engine/task-review';
+import { ViewElement } from './fixtures/bot-view';
+
+const t = translator(() => 'en');
+const taskHost = (port: Partial<TaskCards>) => port as TaskCards;
+const asElement = (root: ViewElement) => root as unknown as HTMLElement;
+const button = (root: ViewElement, name: string) => root.all().find(el => el.tag === 'button' && el.textContent === name)!;
+const boxes = (root: ViewElement) => root.all().filter(el => el.attributes.type === 'checkbox') as Array<ViewElement & { checked: boolean }>;
+const change = (input: ViewElement, checked: boolean) => {
+  Object.assign(input, { checked });
+  input.dispatchEvent(new Event('change'));
+};
+const open = (el: ViewElement, on = true) => {
+  Object.assign(el, { open: on });
+  el.dispatchEvent(new Event('toggle'));
+};
+const next = () => new Promise<void>(resolve => setImmediate(resolve));
+
+function taskRows() {
+  return Array.from({ length: 80 }, (_, line) => {
+    const path = line === 74 ? 'Work/Special.md' : 'Work/Tasks.md';
+    const label = (line === 62 ? 'Send #project report' : 'Task ' + line) + '   ⏳  2026-12-24 📅 2026-12-25';
+    return { path, line, label, status: ' ', original: '- [ ] ' + label };
+  });
+}
+
+function picker(rows = taskRows()) {
+  const batches: Array<readonly TaskEditRequest[]> = [];
+  const tasks = taskHost({ manualRows: () => rows, manualBatch: async requests => { batches.push(requests); } });
+  const root = new ViewElement();
+  taskActions(asElement(root), t, tasks, rows[0]!, 'later');
+  open(root.children[0]!);
+  open(root.all().filter(el => el.tag === 'details')[1]!);
+  const select = root.all().find(el => el.tag === 'select')!;
+  const date = root.all().find(el => el.attributes.type === 'date')!;
+  const search = root.all().find(el => el.attributes.type === 'search')!;
+  const filter = (query: string) => { search.value = query; search.dispatchEvent(new Event('input')); };
+  const choose = (value: string) => { select.value = value; select.dispatchEvent(new Event('change')); };
+  return { root, date, filter, choose, batches };
+}
+
+test('the picker searches all paths and titles, retains hidden selections and previews the precise diff before review', async () => {
+  const { root, date, filter, choose, batches } = picker();
+  assert.equal(boxes(root).length, 50);
+  assert.match(root.text, /Showing 1–50 of 79 matches/);
+  filter('sEND reP');
+  assert.equal(boxes(root).length, 1);
+  assert.match(root.text, /Matching tasks · 1/);
+  change(boxes(root)[0]!, true);
+  filter('special.md');
+  change(boxes(root)[0]!, true);
+  filter('missing');
+  assert.match(root.text, /No matching tasks/);
+  filter('send');
+  assert.ok(boxes(root)[0]?.checked);
+  date.value = '2026-12-29';
+  date.dispatchEvent(new Event('input'));
+  const diffs = () => root.all().filter(el => el.tag === 'pre');
+  assert.equal(diffs().length, 3);
+  assert.match(diffs()[1]!.text, /\+ - \[ \] Send #project report   ⏳  2026-12-29 📅 2026-12-25/);
+  assert.match(root.text, /The plan is after the deadline/);
+  assert.doesNotMatch(root.text, / · Still overdue/);
+  assert.equal(batches.length, 0);
+  choose('due');
+  assert.match(diffs()[0]!.text, /⏳  2026-12-24 📅 2026-12-29/);
+  choose('clear-plan');
+  assert.doesNotMatch(diffs()[0]!.text.split('\n')[1]!, /⏳/);
+  choose('clear-due');
+  assert.doesNotMatch(diffs()[0]!.text.split('\n')[1]!, /📅/);
+  button(root, 'Review task changes · 3').click();
+  await next();
+  assert.deepEqual(batches[0]?.map(r => r.line), [0, 62, 74]);
+  assert.ok(batches[0]?.every(r => r.edit.kind === 'date' && r.edit.marker === '📅' && r.edit.date === null));
+});
+
+test('paging reaches a shorter title behind 100 matches and retains selections when the search resets', context => {
+  let focused: ViewElement | undefined;
+  context.mock.method(ViewElement.prototype, 'focus', function (this: ViewElement) { focused = this; });
+  const rows = Array.from({ length: 102 }, (_, line) => {
+    const label = line === 0 ? 'Primary' : line === 101 ? 'Review' : 'Review draft ' + line;
+    return { path: 'Work/Review.md', line, label, status: ' ', original: '- [ ] ' + label };
+  });
+  const { root, filter, choose, batches } = picker(rows);
+  const status = root.all().find(el => el.attributes.role === 'status')!;
+  const back = button(root, 'Previous page');
+  const forward = button(root, 'Next page');
+  const pages = back.parent as ViewElement & { hidden: boolean };
+  filter('review');
+  assert.equal(status.text, 'Showing 1–50 of 101 matches');
+  assert.ok(back.disabled);
+  change(boxes(root)[0]!, true);
+  forward.click();
+  assert.equal(status.text, 'Showing 51–100 of 101 matches');
+  assert.equal(focused, boxes(root)[0]);
+  assert.equal(boxes(root).length, 50);
+  forward.click();
+  assert.equal(boxes(root).length, 1);
+  assert.equal(boxes(root)[0]!.parent!.text, 'Review · Work/Review.md · 102');
+  assert.ok(forward.disabled);
+  change(boxes(root)[0]!, true);
+  back.click();
+  assert.equal(status.text, 'Showing 51–100 of 101 matches');
+  const search = root.all().find(el => el.attributes.type === 'search')!;
+  search.focus();
+  filter('Review draft');
+  assert.equal(focused, search);
+  assert.equal(status.text, 'Showing 1–50 of 100 matches');
+  assert.ok(boxes(root)[0]!.checked);
+  forward.click();
+  assert.equal(status.text, 'Showing 51–100 of 100 matches');
+  assert.ok(forward.disabled);
+  filter('absent');
+  assert.equal(boxes(root).length, 0);
+  assert.match(status.text, /No matching tasks/);
+  assert.ok(pages.hidden);
+  filter('');
+  assert.equal(pages.hidden, false);
+  assert.ok(back.disabled);
+  forward.click();
+  forward.click();
+  assert.ok(boxes(root)[0]!.checked);
+  choose('done');
+  button(root, 'Review task changes · 3').click();
+  assert.deepEqual(batches[0]?.map(request => request.line), [0, 1, 101]);
+});
+
+test('the primary task counts against the limit even when the search changes, and no-op and invalid dates block submission', () => {
+  const { root, date, filter, batches } = picker();
+  date.value = '2026-12-24';
+  date.dispatchEvent(new Event('input'));
+  assert.ok(button(root, 'Review task changes · 1').disabled);
+  date.value = '2026-02-30';
+  date.dispatchEvent(new Event('input'));
+  assert.ok(button(root, 'Review task changes · 1').disabled);
+  date.value = '2026-12-28';
+  date.dispatchEvent(new Event('input'));
+  for (const box of boxes(root).slice(0, 49)) change(box, true);
+  button(root, 'Next page').click();
+  change(boxes(root)[0]!, true);
+  assert.equal(boxes(root)[0]!.checked, false);
+  filter('special.md');
+  change(boxes(root)[0]!, true);
+  assert.equal(boxes(root)[0]!.checked, false);
+  assert.match(root.text, /Select up to 50 tasks/);
+  filter('');
+  assert.equal(boxes(root).filter(box => box.checked).length, 49);
+  button(root, 'Review task changes · 50').click();
+  assert.equal(batches[0]?.length, 50);
+});
+
+function receipt(id: string, state: TaskCard['state'] = 'applied'): TaskCard {
+  const original = '- [ ] Task ' + id;
+  return { id, state, undoable: state === 'applied', edits: [{ paused: false, skipped: false, change: {
+    id, target: 'Tasks.md', line: 1, kind: 'edit-task', original, replacement: original + ' ⏳ 2026-12-28',
+    reason: '', sources: [], confidence: 'high', edit: { kind: 'date', marker: '⏳', date: '2026-12-28' }
+  } }] };
+}
+
+test('pending checkboxes preserve review selections, detect identical results and only apply the shown subset', async () => {
+  const root = new ViewElement();
+  const card = receipt('first', 'pending');
+  card.edits.push(...receipt('second').edits);
+  card.edits[1]!.change.replacement = card.edits[0]!.change.replacement;
+  card.selected = new Set();
+  const selected: string[][] = [];
+  const applied: string[][] = [];
+  const tasks = taskHost({
+    check: (_id, before, after) => {
+      assert.deepEqual([...before], selected.at(-1) ?? []);
+      selected.push([...after]);
+      return true;
+    },
+    apply: async (_id, checked) => { applied.push([...checked]); }
+  });
+  renderTaskCards(asElement(root), t, tasks, [card]);
+  const allow = button(root, 'Allow once');
+  assert.ok(allow.disabled);
+  assert.ok(button(root, 'Expand review'));
+  change(boxes(root)[0]!, true);
+  assert.equal(allow.disabled, false);
+  change(boxes(root)[1]!, true);
+  assert.ok(allow.disabled);
+  assert.match(root.text, /identical lines/);
+  change(boxes(root)[0]!, false);
+  allow.click();
+  await next();
+  assert.deepEqual(applied, [['second']]);
+});
+
+test('only clean results fold, while pending, failed and conflicting rows stay visible with distinct actions', async () => {
+  const cards = ['old', 'prior', 'a', 'b', 'c'].map(id => receipt(id));
+  const failure = receipt('failure');
+  Object.assign(failure.edits[0]!, { paused: true, reason: 'error' });
+  failure.retryable = true;
+  const conflict = receipt('conflict');
+  Object.assign(conflict.edits[0]!, { paused: true, reason: 'conflict' });
+  cards.unshift(receipt('pending', 'pending'), failure, conflict, receipt('expired', 'expired'), receipt('undo', 'undoing'));
+  const root = new ViewElement();
+  const events: string[] = [];
+  const tasks = taskHost({
+    conflict: async () => ({ current: '- [ ] Task conflict with Ana', preview: async () => { events.push('preview'); } }),
+    retry: async id => { events.push('retry ' + id); },
+    apply: async () => { events.push('apply'); }
+  });
+  const state = new TaskCardState();
+  renderTaskCards(asElement(root), t, tasks, cards, state);
+  await next();
+  assert.match(root.text, /Earlier task results · 2/);
+  assert.doesNotMatch(root.text, /Task old|Task prior/);
+  assert.match(root.text, /Task pending/);
+  assert.match(root.text, /Task expired/);
+  assert.match(root.text, /Undo in progress/);
+  assert.match(root.text, /Write failed/);
+  assert.match(root.text, /When approved.*Task conflict.*Current line.*Task conflict with Ana/s);
+  const older = root.children[0]!;
+  open(older);
+  assert.match(older.text, /Task old/);
+  assert.ok(button(older, 'Undo'));
+  open(older, false);
+  assert.doesNotMatch(root.text, /Task old/);
+  button(root, 'Retry failed changes').click();
+  button(root, 'Review current version').click();
+  await next();
+  assert.deepEqual(events, ['retry failure', 'preview']);
+  const other = new ViewElement();
+  renderTaskCards(asElement(other), t, tasks, [conflict]);
+  await next();
+  button(other, 'Skip this task').click();
+  assert.doesNotMatch(other.text, /Review current version/);
+  const revisit = new ViewElement();
+  renderTaskCards(asElement(revisit), t, tasks, [conflict]);
+  await next();
+  assert.match(revisit.text, /Skipped. Check the current task/);
+  assert.doesNotMatch(revisit.text, /Review current version/);
+  assert.deepEqual(events, ['retry failure', 'preview']);
+});
+
+test('a new task view remembers the superseded plan only for its own Bot session', async () => {
+  const conflict = receipt('changed');
+  Object.assign(conflict.edits[0]!, { paused: true, reason: 'conflict' });
+  const port = () => taskHost({ conflict: async () => ({ current: '- [ ] Task changed now', preview: async () => {} }) });
+  const tasks = port();
+  async function view(host: TaskCards) {
+    const root = new ViewElement();
+    renderTaskCards(asElement(root), t, host, [conflict]);
+    await next();
+    return root;
+  }
+  button(await view(tasks), 'Review current version').click();
+  await next();
+  const fresh = await view(tasks);
+  assert.match(fresh.text, /A new preview used the current task line/);
+  assert.doesNotMatch(fresh.text, /Review current version/);
+  assert.ok(button(await view(port()), 'Review current version'));
+});
+
+for (const state of ['undoing', 'undone'] as const) test('paused task text stays hidden during ' + state, async () => {
+  const card = receipt('written');
+  const paused = receipt('unreadable').edits[0]!;
+  paused.change.target = 'Other.md';
+  paused.paused = true;
+  paused.reason = 'conflict';
+  card.edits.push(paused);
+  const tasks = taskHost({
+    conflictReader: () => async () => ({ rows: new Map(), unavailable: new Set(['Other.md']) })
+  });
+  const before = new ViewElement();
+  renderTaskCards(asElement(before), t, tasks, [card]);
+  await next();
+  assert.ok(button(before, 'Undo'));
+  assert.doesNotMatch(before.text, /Other\.md|Task unreadable/);
+  const root = new ViewElement();
+  renderTaskCards(asElement(root), t, tasks, [{ ...card, state, undoable: state === 'undoing' }]);
+  await next();
+  assert.match(root.text, /Task written/);
+  assert.match(root.text, /Skipped/);
+  assert.doesNotMatch(root.text, /Other\.md|Task unreadable|Review current version/);
+  assert.equal(!!button(root, 'Undo'), state === 'undoing');
+});

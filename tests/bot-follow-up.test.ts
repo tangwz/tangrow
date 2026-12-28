@@ -28,7 +28,11 @@ async function fixture(count = 8, optIn = true) {
     today: () => dayKey(state.time.getTime()), databases: () => db, vaultId: () => 'synthetic',
     loadLocal: k => structuredClone(store.get(k)), saveLocal: (k, v) => store.set(k, structuredClone(v)),
     connections: () => [{ id: 'custom', recipient: 'sample', model: 'fake', label: 'fake', isDefault: true }],
-    note: () => null, read: async () => assert.fail(), request: async () => assert.fail('must stay local'),
+    note: path => {
+      const index = host.index();
+      return index.ready && index.notes.some(note => note.path === path) ? { exclusions: index.exclusions } : null;
+    },
+    read: async () => assert.fail(), request: async () => assert.fail('must stay local'),
     index: () => ({ ready: state.ready, projects: [], notes: [{ path: tasks[0]?.path ?? 'Inbox/Test.md', modified: 1 }],
       tasks, laterTag: 'later', exclusions: { aiExcludedFolders: state.excluded ? ['Inbox'] : [] }, original: t => '- [ ] ' + t.text }),
     taskItems: () => tasks.filter(task => !task.done).map(task => ({

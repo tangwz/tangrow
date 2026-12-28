@@ -10,6 +10,8 @@ import type { ApplySummary } from '../src/engine/apply';
 import type { UsageTotals } from '../src/engine/usage';
 import { formatManagedBlock } from '../src/engine/managed-block';
 import { reviewItems, toggleSelection } from '../src/engine/review-model';
+import { taskReview } from '../src/engine/task-review';
+import type { EngineHost } from '../src/engine/types';
 
 interface Options { cls?: string; text?: string; attr?: Record<string, string> }
 
@@ -384,6 +386,37 @@ test('review distinguishes unknown and zero token counts and refreshes when usag
   assert.match(root.text, /This month · No runs/u);
   assert.doesNotMatch(root.text, /Reported cost/u);
   assert.ok(root.querySelectorAll('input.tangrow-engine-check').length, 'the proposal remains in the review');
+});
+
+test('renewing brief consent hides paused history without removing undo for completed edits', async () => {
+  const { engine, root, view, notify } = setup();
+  const runtime = engine as unknown as EngineReviewHost['engine'];
+  let grant = 'first';
+  runtime.taskScope = taskReview(runtime, {} as EngineHost, (_, consent) => !consent || consent === grant);
+  await engine.apply('p', new Set(['journal', 'echo']));
+  const { record } = engine.changeSet()!;
+  record.taskId = 'edit-task';
+  record.changes = ['journal', 'echo'].map((id, line) => ({
+    id, line, target: JOURNAL, kind: 'edit-task', reason: 'Schedule', sources: [], confidence: 'high',
+    briefConsent: 'first', original: '- [ ] Plan', replacement: '- [ ] Plan ⏳ 2026-12-09',
+    edit: { kind: 'date', marker: '⏳', date: '2026-12-09' }
+  }));
+  await view.onOpen();
+  await settle();
+  const row = () => root.querySelector('.tangrow-engine-history-row');
+  assert.match(row()!.text, /Paused · 1/u);
+  grant = 'other';
+  notify();
+  assert.match(row()!.text, /Written · 1/u);
+  assert.doesNotMatch(row()!.text, /Paused/u);
+  assert.ok(row()!.querySelector('[aria-label="Undo these changes"]'));
+  record.items.journal = { status: 'paused', pause: 'conflict' };
+  notify();
+  assert.ok(!row());
+  grant = 'first';
+  notify();
+  assert.match(row()!.text, /Paused · 2/u);
+  await view.onClose();
 });
 
 test('applying shows done and paused items with "Undo these changes"', async () => {

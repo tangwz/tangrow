@@ -140,11 +140,16 @@ function changeSetState(entry: StoredChangeSet): string {
 
 function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: EngineReviewHost, ui: SidebarUI, onResult?: (outcome: Outcome) => void): void {
   const record = entry.record;
+  let items = Object.values(record.items);
+  ownerBot: if (host.engine.taskScope && record.changes.some(change => change.kind === 'edit-task')) {
+    const visible = host.engine.taskScope.history(record);
+    if (!visible.length) return;
+    items = visible.flatMap(change => record.items[change.id] ?? []);
+  }
   const row = list.createDiv({ cls: 'tangrow-engine-history-row', attr: { role: 'listitem' } });
   const heading = row.createDiv({ cls: 'tangrow-engine-history-heading' });
   heading.createEl('strong', { text: ui.t(TASK_LABELS[record.taskId] ?? record.taskId) });
   heading.createSpan({ cls: 'tangrow-muted', text: new Date(record.appliedAt).toLocaleString(host.settings.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) });
-  const items = Object.values(record.items);
   const done = items.filter((item) => item.status === 'done').length;
   const paused = items.filter((item) => item.status === 'paused').length;
   const undone = items.filter((item) => item.undo === 'done').length;
@@ -160,12 +165,14 @@ function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: Engine
   }
   if (host.engine.retryable(entry)) {
     ui.button(row, 'Retry failed writes', async () => {
+      ownerBot: if (record.taskId === 'edit-task' && row.isConnected === false) return;
       const summary = await host.engine.retry(record.id);
       onResult?.({ kind: 'retried', changeSetId: record.id, summary });
     }, { icon: 'rotate-ccw', level: 'text', cls: 'tangrow-engine-undo' });
   }
   if (host.engine.undoable(entry)) {
     ui.button(row, record.state === 'undoing' ? 'Finish undo' : 'Undo these changes', async () => {
+      ownerBot: if (record.taskId === 'edit-task' && row.isConnected === false) return;
       const summary = await host.engine.undo(record.id);
       new Notice(ui.t('Undone · {count}', { count: ui.number(summary.undone.length) }));
       onResult?.({ kind: 'undone', changeSetId: record.id, summary });
@@ -195,6 +202,8 @@ export class TangrowEngineReview extends ItemView {
   /** Edit saves still settling; applying waits for them. They never reject. */
   private readonly pendingSaves = new Set<Promise<void>>();
   private editNotice?: Notice;
+  declare private taskRevision?: number;
+  declare private taskApproval?: StoredProposal;
   /**
    * What the drawn proposal showed: its items and which were checked. Applying compares it with the shared state, so a
    * page left undrawn while a change is edited never writes what it does not show (#147).
@@ -323,6 +332,7 @@ export class TangrowEngineReview extends ItemView {
    * click that caused it would remove the clicked Done or Apply button. Done, Esc and Apply render explicitly.
    */
   private refresh(): void {
+    ownerBot: if (this.taskRevision !== this.host.engine.taskScope?.revision()) this.deferred = true;
     if (this.editing) { this.deferred = true; return; }
     if (this.deferred || this.signature() !== this.rendered) this.render();
   }
@@ -342,6 +352,10 @@ export class TangrowEngineReview extends ItemView {
     // Never rebuild an edit field under the user's cursor or an IME composition; render once they leave it.
     if (this.editingFocused()) { this.deferred = true; return; }
     this.deferred = false;
+    ownerBot: {
+      this.taskRevision = this.host.engine.taskScope?.revision();
+      this.taskApproval = undefined;
+    }
     this.rendered = this.signature();
     const active = this.contentEl.ownerDocument?.activeElement as HTMLElement | null | undefined;
     const focusedChange = active && this.contentEl.contains(active) ? active.dataset?.changeId : undefined;
@@ -354,6 +368,15 @@ export class TangrowEngineReview extends ItemView {
 
   private build(root: HTMLElement): void {
     const stored = this.current();
+    ownerBot: if (stored && this.host.engine.taskScope && !this.host.engine.taskScope.visible(stored.proposal.changes, true)) {
+      this.shown = undefined;
+      this.loaded = null;
+      this.loadGeneration++;
+      this.previews.clear();
+      this.renderPicker(root);
+      this.notice(root, 'shield-alert', 'This proposal changed elsewhere. Check the items again, then apply.');
+      return;
+    }
     const fingerprint = stored ? this.fingerprint(stored) : null;
     if (stored && this.loaded !== fingerprint) {
       this.loaded = fingerprint;
@@ -398,6 +421,7 @@ export class TangrowEngineReview extends ItemView {
   private renderProposal(root: HTMLElement, stored: StoredProposal): void {
     const items = reviewItems(stored);
     const selected = this.selection(stored, items);
+    ownerBot: if (stored.proposal.taskId === 'edit-task') this.taskApproval = stored;
     this.shown = { proposal: stored.proposal.id, view: this.shownView(stored, selected) };
     const expired = this.host.engine.expired(stored);
     const locked = !this.host.access.canUse();
@@ -718,6 +742,7 @@ export class TangrowEngineReview extends ItemView {
     // What is applied is the proposal as it is now. The conversation or another window may have applied part of it or
     // changed its checks while this page was not redrawn (it waits while a change is edited): then nothing is written,
     // the page shows the current state and the user checks it again (#147).
+    ownerBot: if (drawn.proposal.taskId === 'edit-task' && drawn !== this.taskApproval) return;
     const stored = this.host.engine.proposal(drawn.proposal.id);
     if (stored?.proposal.taskId === 'wiki-compile') await this.loadTargets(stored);
     const items = stored ? reviewItems(stored) : [];
@@ -761,6 +786,8 @@ export class TangrowEngineReview extends ItemView {
 
   private renderOutcome(root: HTMLElement, outcome: Outcome): void {
     const entry = this.host.engine.changeSet(outcome.changeSetId);
+    ownerBot: if (entry && this.host.engine.taskScope
+      && this.host.engine.taskScope.history(entry.record).length !== entry.record.changes.length) return;
     const box = root.createDiv({ cls: 'tangrow-engine-outcome', attr: { role: 'status' } });
     const targets = new Map(entry?.record.changes.map((change) => [change.id, change]) ?? []);
     const describe = (id: string): string => {
@@ -781,6 +808,7 @@ export class TangrowEngineReview extends ItemView {
       }
       if (entry && this.host.engine.retryable(entry)) {
         this.ui.button(box, 'Retry failed writes', async () => {
+          ownerBot: if (entry.record.taskId === 'edit-task' && box.isConnected === false) return;
           const summary = await this.host.engine.retry(outcome.changeSetId);
           this.setOutcome({ kind: 'retried', changeSetId: outcome.changeSetId, summary });
           this.render();
@@ -788,6 +816,7 @@ export class TangrowEngineReview extends ItemView {
       }
       if (entry && this.host.engine.undoable(entry)) {
         this.ui.button(box, 'Undo these changes', async () => {
+          ownerBot: if (entry.record.taskId === 'edit-task' && box.isConnected === false) return;
           const summary = await this.host.engine.undo(outcome.changeSetId);
           this.setOutcome({ kind: 'undone', changeSetId: outcome.changeSetId, summary });
           this.render();

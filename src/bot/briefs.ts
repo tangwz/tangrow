@@ -1,10 +1,10 @@
 import { TASK_LINE } from '../task-tools';
-import { taskKey } from './setup';
+import { preview, taskKey } from './setup';
 import { localSettings } from './brief-settings';
-import { budget } from './budget';
+import { dailyUsage } from './budget';
 import { FirstSteps } from './first';
 import type { BotHost } from './host';
-import { briefPage, prepareBrief, type Brief } from './brief';
+import { briefPage, localBrief, prepareBrief, type Brief } from './brief';
 import { schedule, changeSchedule, Scheduler, type Schedule } from './scheduler';
 import { load } from './store';
 import { firstFocusKey } from './focus';
@@ -68,7 +68,7 @@ export class Briefs extends EventTarget {
   get latestSetting() { return this.local().latest(); }
   undoSetting(expected?: Schedule['setting']) { return this.local().undo(expected); }
   propose(message: string) { return this.local().propose(message); }
-  usage() { return budget(this.host, this.host.today()); }
+  usage() { return dailyUsage(this.host, this.host.today()); }
 
   setActive(active: boolean) { this.configure({ active }); }
 
@@ -292,8 +292,12 @@ export class Briefs extends EventTarget {
     return this.current && this.approved ? briefPage(this.current, this.host, expanded) : undefined;
   }
 
-  async refresh(explicit = false) {
-    if (!this.approved || (!explicit && !this.active) || this.busy || !this.host.index().ready) return;
+  localSignals() {
+    return this.approved ? localBrief(this.host) : undefined;
+  }
+
+  async refresh(explicit = false): Promise<'prepared' | 'empty' | undefined> {
+    if (!this.approved || (!explicit && !this.active) || this.busy || preview(this.host).loading) return;
     const revision = ++this.revision;
     const controller = this.request = new AbortController();
     const day = this.host.today();
@@ -304,7 +308,7 @@ export class Briefs extends EventTarget {
       this.changed();
       const log = this.capture?.();
       const result = await prepareBrief(this.host, { day, signal: controller.signal, explicit, sent: this.onSend });
-      if (!valid() || !this.host.index().ready) return;
+      if (!valid() || preview(this.host).loading) return;
       if (result) result.preparedAt = this.host.automatic?.now().getTime() ?? Date.now();
       await withStore(this.host, 'readwrite', store => {
         if (!valid()) return;
@@ -321,6 +325,7 @@ export class Briefs extends EventTarget {
       this.loaded = day;
       if (result) await log?.flush().catch(() => {});
       if (result?.factBatch && valid()) await this.settle?.(result).catch(() => {});
+      if (valid()) return result ? 'prepared' : 'empty';
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {

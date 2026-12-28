@@ -11,6 +11,7 @@ export class ViewElement extends EventTarget {
   textContent: string;
   value = '';
   disabled = false;
+  scrolled?: ScrollIntoViewOptions;
 
   constructor(readonly tag = 'div', options: Options = {}) {
     super();
@@ -32,6 +33,7 @@ export class ViewElement extends EventTarget {
   empty() { this.children = []; this.textContent = ''; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(item => item !== this); }
   focus() {}
+  scrollIntoView(options?: ScrollIntoViewOptions) { this.scrolled = options; }
   click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
   all(): ViewElement[] { return [this, ...this.children.flatMap(child => child.all())]; }
   get tagName() { return this.tag.toUpperCase(); }

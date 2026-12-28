@@ -45,7 +45,9 @@ import { validateEndpoint } from './engine/providers/openai-compatible';
 import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ModelTier, type ProviderPresetId } from './engine/providers/presets';
 import type { Provider } from './engine/providers/types';
 import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
+import { projectIdUndo, projectNoteWithId } from './engine/project-note';
 import { EngineRuntime } from './engine/runtime';
+import { taskReview } from './engine/task-review';
 import { PROPOSAL_TTL_MS, proposalOpen, type StoredRuns } from './engine/runs';
 import { CHANGE_KIND_LABELS, ENGINE_REVIEW_VIEW_TYPE, TASK_LABELS, TangrowEngineReview } from './engine/review-view';
 import { REPORT_SECTION_LABELS } from './engine/run-report';
@@ -358,6 +360,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   });
   declare editTaskDialog?: (id: string, change: import('./engine/types').EditTaskChange) => void;
   declare memoryEdited?: (path: string) => void;
+  declare private botIndexRevision?: number;
   /** Organizing engine host over the vault and open editors; also answers validation lookups. */
   readonly engineHost = new ObsidianEngineHost(this.app, (record) => {
     ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applied' || record.state === 'undone')) {
@@ -440,6 +443,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.engineHost.factWritten = (id, version) => this.bot?.facts.written(id, version);
       this.engineHost.factUndo = async (...args) => this.bot?.facts.undoGuard(...args);
       this.engineHost.allowFact = change => !!this.bot?.facts.allows(change);
+      this.engineHost.allowProjectRename = change => !!this.bot?.renames.allows(change);
+      this.engineHost.projectRenameWritten = (change, version) => this.bot?.renames.written(change, version);
       this.engineHost.memoryUndoGrant = () => this.bot?.access(false);
       this.engineHost.journal = () => this.bot?.memory.logs.capture();
       this.engineHost.allowMemory = (path, content, grant, journal) => {
@@ -559,6 +564,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         if (cache.inProgressTaskCount !== undefined) return cache.inProgressTaskCount === 0;
         return this.externalLinksReady || cache.resolved === true;
       };
+      const inspectNote = (path: string) => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (!file) return { file: null, note: null };
+        if (!(file instanceof TFile) || file.path !== path || file.extension !== 'md') return;
+        const cached = this.app.metadataCache.getFileCache(file);
+        if (!cached) return;
+        const revision = file.stat.mtime + '/' + file.stat.size + '/' + this.bot?.questions.revision(path);
+        return { file, note: { exclusions: this.engineExclusions(), revision, fields: cached.frontmatter } };
+      };
       let lastInput = 0;
       const settle = async () => {
         for (let i = 0; i < 60 && this.alive && !botHost?.index().ready; i++) {
@@ -570,6 +584,17 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return entry?.source === 'bot' && this.engine.ownDevice(entry)
           && ['para-file', 'distill-cards'].includes(entry.record.taskId) ? entry : undefined;
       };
+      const canReadTask = (path: string, consent?: string) => {
+        if (!this.alive || !this.bot?.taskAccess(consent)) return false;
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (!(file instanceof TFile) || file.path !== path) return false;
+        const cached = this.app.metadataCache.getFileCache(file);
+        if (!cached || exclusionReason(path, cached.frontmatter, this.engineExclusions())) return false;
+        return this.app.workspace.getLeavesOfType('markdown').every(({ view }) => !(view instanceof MarkdownView)
+          || view.file !== file || !!this.engineHost.allowTaskEdit?.(path, view.getViewData()));
+      };
+      const review = taskReview(this.engine, this.engineHost, canReadTask);
+      this.engine.taskScope = review;
       botHost = {
         ownerTrial: true,
         pile: Platform.isDesktopApp && globalThis.navigator?.locks ? {
@@ -665,6 +690,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           }
         } : undefined,
         memory: {
+          inspect: inspectNote,
           path: day => {
             const root = this.settings.supportFolder + '/';
             const names = day ? ['Bot 日志/' + day + '.md', 'Bot log/' + day + '.md'] : ['Bot 记忆.md', 'Bot memory.md'];
@@ -678,6 +704,31 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             return content;
           },
           log: row => this.engine.appendJournal(row),
+          identify: async (path, id, valid, remember) => {
+            const file = this.app.vault.getAbstractFileByPath(path);
+            if (!(file instanceof TFile) || !valid()) return false;
+            const state = await this.engineHost.readForWrite(path);
+            if (state.fromEditor || state.content === null || !valid()) return false;
+            const content = state.content;
+            const { fields, body } = this.engineHost.split(content);
+            if (exclusionReason(path, fields, this.engineExclusions()) || !fields && getFrontMatterInfo(content).exists) return false;
+            const next = projectNoteWithId(content, id, fields);
+            if (!next) return false;
+            const checked = this.engineHost.split(next);
+            if (checked.fields?.tangrow_id !== id || checked.body !== body) return false;
+            if (!await this.engineHost.replace(path, content, next, () => valid() && this.app.vault.getAbstractFileByPath(path) === file)) return false;
+            if (await this.app.vault.read(file) !== next) return 'check';
+            const { ctime, mtime, size } = file.stat;
+            remember(projectIdUndo(this.engineHost, path, id, content, next, () =>
+              this.alive && file.path === path && this.app.vault.getAbstractFileByPath(path) === file
+              && file.stat.ctime === ctime && file.stat.mtime === mtime && file.stat.size === size));
+            for (let i = 0; i < 60 && this.alive; i++) {
+              if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) return 'check';
+              if (this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_id === id) return true;
+              await new Promise(resolve => window.setTimeout(resolve, 50));
+            }
+            return 'check';
+          },
           settle,
           fileVersion: this.engineHost.factVersion,
           device: () => this.engineDevice(),
@@ -721,10 +772,19 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             if (!result.summary.done.length) throw new Error('Memory changed');
             return result.changeSetId;
           },
-          receiptTime: id => this.engine.changeSets().find(entry => entry.record.id === id)?.record.appliedAt,
-          receipts: grant => this.engine.changeSets().filter(entry => entry.source === 'bot' && this.engine.ownDevice(entry)
-            && this.engine.undoable(entry) && entry.record.changes.some(c => c.kind === 'update-bot-memory' && this.bot?.access(false) === grant && c.target === this.bot?.memory.path()))
-            .map(entry => entry.record.id),
+          receipts: grant => {
+            if (this.bot?.access(false) !== grant) return [];
+            const target = this.bot.memory.path();
+            return this.engine.changeSets().flatMap(entry => {
+              const { record } = entry;
+              const change = record.changes[0];
+              if (entry.source !== 'bot' || !this.engine.ownDevice(entry) || record.changes.length !== 1 || change?.kind !== 'update-bot-memory'
+                || change.target !== target || !this.engine.undoable(entry) || record.items[change.id]?.status !== 'done') return [];
+              const { section, line, original, replacement } = change;
+              const edit = record.state === 'applied' && change.grant === grant ? { section, line, original, replacement } : undefined;
+              return [{ id: record.id, time: record.appliedAt, edit }];
+            });
+          },
           undo: async id => !!(await this.engine.undo(id)).undone.length,
           folder: async path => {
             const folder = this.app.vault.getAbstractFileByPath(path);
@@ -778,7 +838,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           language: () => this.settings.language,
           subscribe: listener => this.subscribe(listener),
           tasks: {
-            revision: () => this.engine.revision,
+            ...review,
             discardPending: () => this.engine.discardBotProposals(),
             completeProject: async (target, consent) => {
               await this.engine.submitProjectCompletion(target, consent);
@@ -786,7 +846,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             },
             manualRows: () => {
               const index = botHost?.index();
-              if (!index?.ready) return [];
+              if (!index?.ready || !this.bot?.taskAccess()) return [];
               const allowed = new Set(index.notes.filter(n => !exclusionReason(n.path, n.fields, index.exclusions)).map(n => n.path));
               return index.tasks.flatMap(task => {
                 if (task.done || task.labelPending || !allowed.has(task.path)) return [];
@@ -812,26 +872,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             review: id => this.openEngineReview(id),
             apply: (id, selected) => this.engine.apply(id, selected),
             undo: id => this.engine.undo(id),
-            dismiss: id => this.engine.dismiss(id),
-            list: () => [
-              ...this.engine.changeSets().reverse().flatMap(entry => {
-                const { record } = entry;
-                if (entry.source !== 'bot' || !['edit-task', 'complete-project'].includes(record.taskId) || !this.engine.ownDevice(entry)
-                  || (record.state !== 'applied' && record.state !== 'undone' && !(record.state === 'undoing' && record.taskId === 'edit-task'))) return [];
-                const edits = record.changes.flatMap(change => change.kind === 'edit-task'
-                  ? [{ change, restored: record.items[change.id]?.undo === 'done', paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' }] : []);
-                const change = record.changes[0];
-                const project = change?.kind === 'set-property' ? { target: change.target, changeId: change.id,
-                  paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' } : undefined;
-                return [{ id: record.id, deadline: record.state === 'undoing' ? undefined : Date.parse(record.appliedAt) + 604800001, appliedAt: Date.parse(record.appliedAt), state: record.state, edits, project, undoable: this.engine.undoable(entry) }];
-              }),
-              ...this.engine.proposals().flatMap(entry => entry.proposal.source === 'bot' && ['edit-task', 'complete-project'].includes(entry.proposal.taskId)
-                ? [{ id: entry.proposal.id, deadline: Date.parse(entry.proposal.createdAt) + 604800001, reviewing: this.engine.taskDraft === entry.proposal.id || this.engine.checkedItems(entry.proposal.id) !== undefined,
-                  state: this.engine.expired(entry) ? 'expired' as const : 'pending' as const, undoable: false,
-                  project: entry.proposal.taskId === 'complete-project' ? { target: entry.proposal.changes[0]!.target,
-                    changeId: entry.proposal.changes[0]!.id, paused: false, skipped: false } : undefined,
-                  edits: entry.proposal.changes.flatMap(change => change.kind === 'edit-task' ? [{ change, paused: false, skipped: false }] : []) }] : [])
-            ]
+            dismiss: id => this.engine.dismiss(id)
           },
           openSettings: () => this.action('settings'),
           back: () => this.openSidebar({ reveal: true }),
@@ -845,6 +886,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         vaultId: () => this.vaultFingerprint(),
         databases: () => globalThis.indexedDB,
         today: () => dayKey(),
+        briefCounts: allowed => ({
+          captures: this.snapshot().captures.filter(c => allowed.has(c.path) && !c.processing && !c.processed).length,
+          proposals: this.engine.pendingCount(),
+          cards: this.knowledge.ready().unconnected({ kind: 'card' }).filter(path => allowed.has(path)).length,
+          materials: this.wiki.knownPendingCount()
+        }),
         yesterdayJournal: day => journalPath(this.settings, 'daily', previousDayKey(day),
           (value, pattern) => dateTime(value).format(pattern)),
         connections: () => !this.access.canUse() || !this.settings.aiEnabled ? [] : this.connectionList().flatMap(({ id, state, isDefault }) => {
@@ -874,27 +921,29 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           }, request.signal, { provider: id, tier: 'strong' }, 'bot', background);
           return { json: reply.json, usage: reply.usage ?? { input: 0, output: 0, inputReported: false, outputReported: false } };
         },
+        indexRevision: () => JSON.stringify([this.botIndexRevision, this.settings.projectFolder, this.engineExclusions()]),
         index: () => {
           let ready = botIndexReady();
           const notes = this.app.vault.getMarkdownFiles().map(file => {
             const cached = this.app.metadataCache.getFileCache(file);
-            if (!cached) ready = false;
-            return { path: file.path, modified: file.stat.mtime, fields: cached?.frontmatter, referenceLinks: cached?.referenceLinks };
+            if (!cached || file.parent && inFolder(file.parent.path, this.settings.projectFolder)
+              && !inFolder(file.path, file.parent.path)) ready = false;
+            return { path: file.path, modified: file.stat.mtime, created: file.stat.ctime, fields: cached?.frontmatter, referenceLinks: cached?.referenceLinks };
           });
+          const tasks = this.snapshot().tasks;
+          const hidden = new Set<string>();
+          if (this.bot?.established) for (const { view } of this.app.workspace.getLeavesOfType('markdown')) {
+            if (view instanceof MarkdownView && view.file && this.taskLabels.has(view.file.path)
+              && !canReadTask(view.file.path)) hidden.add(view.file.path);
+          }
           return {
-            ready, laterTag: this.settings.laterTag,
-            tasks: this.snapshot().tasks, projects: this.workbenchProjects(), exclusions: this.engineExclusions(), notes,
+            ready, laterTag: this.settings.laterTag, projectFolder: this.settings.projectFolder,
+            projectObject: path => this.app.vault.getAbstractFileByPath(path),
+            tasks: hidden.size ? tasks.filter(task => !hidden.has(task.path)) : tasks, projects: this.workbenchProjects(), exclusions: this.engineExclusions(), notes,
             original: task => this.taskLabels.get(task.path)?.lines.get(task.line)
           };
         },
-        note: path => {
-          const file = this.app.vault.getAbstractFileByPath(path);
-          if (!botIndexReady() || !(file instanceof TFile) || file.path !== path || file.extension !== 'md') return null;
-          const cached = this.app.metadataCache.getFileCache(file);
-          if (!cached) return null;
-          return { exclusions: this.engineExclusions(), revision: file.stat.mtime + '/' + file.stat.size + '/' + this.bot?.questions.revision(path),
-            fields: cached.frontmatter };
-        },
+        note: path => botIndexReady() ? inspectNote(path)?.note ?? null : null,
         currentFields: async path => {
           const text = await this.engineHost.read(path);
           if (text === null) return null;
@@ -943,6 +992,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       ownerBot: {
         if (info?.file) this.memoryEdited?.(info.file.path);
         this.bot?.questions.invalidate(info?.file?.path);
+        if (info?.file && this.engine.taskScope?.changed(info.file.path)) this.notify();
       }
       this.lastEditorChange = Date.now(); this.recordEditingActivity(info);
     }));
@@ -986,7 +1036,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     this.registerEvent(this.app.workspace.on('window-open', (_workspaceWindow, win) => this.watchWindow(win)));
     if (typeof window !== 'undefined' && window.document) this.watchWindow(window);
-    this.registerEvent(this.app.metadataCache.on('changed', (file) => { this.knowledge.invalidate(); this.invalidateNoteData(file.path); this.reportSource.markLinksDirty(); refresh(); }));
+    this.registerEvent(this.app.metadataCache.on('changed', (file) => {
+      this.knowledge.invalidate(); this.invalidateNoteData(file.path); this.reportSource.markLinksDirty();
+      ownerBot: if (this.engine.taskScope?.changed(file.path)) { this.notify(); return; }
+      refresh();
+    }));
     this.registerEvent(this.app.metadataCache.on('resolved', () => {
       this.knowledge.invalidate(); this.wiki.indexChanged(); this.reportSource.markLinksResolved(); refresh();
       this.externalLinksReady = true;
@@ -1006,6 +1060,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       refresh();
     }));
     this.registerEvent(this.app.vault.on('delete', (file) => {
+      ownerBot: this.bot?.projectDeleted(this.settings.projectFolder, file.path, file instanceof TFolder);
       this.invalidateNoteData(file instanceof TFolder ? undefined : file.path);
       if (file instanceof TFile && file.extension === 'md') this.reportSource.markLinksDirty();
       this.updateRecentOpened(removeRecentOpened(this.recentOpened, file.path));
@@ -1022,6 +1077,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.chatSessions.renamed(oldPath, file.path);
       ownerBot: {
         this.bot?.followUps?.renamed(oldPath, file.path);
+        const path = file.path;
+        void this.bot?.projectRenamed(this.settings.projectFolder, oldPath, path, file instanceof TFolder,
+          () => this.alive && file.path === path && this.app.vault.getAbstractFileByPath(path) === file)
+          .catch((error: unknown) => { if (this.alive) new Notice(this.error(error)); });
         void this.bot?.piles?.renamed(oldPath, file.path).catch((error: unknown) => { if (this.alive) new Notice(this.error(error)); });
       }
       void this.engine.renamed(oldPath, file.path).catch((error: unknown) => { if (this.alive) new Notice(this.error(error)); });
@@ -2862,6 +2921,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   private invalidateNoteData(path?: string): void {
     ownerBot: {
+      this.botIndexRevision = (this.botIndexRevision ?? 0) + 1;
       this.bot?.questions.invalidate(path);
       this.bot?.followUps?.invalidate();
     }
@@ -3247,6 +3307,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const type = readProjectType(projectType);
     const content = newNoteContent(title, body, {
       tangrow_kind: 'project', tangrow_status: 'open', created: dateTime().format('YYYY-MM-DDTHH:mm:ssZ'),
+      ...(OWNER_BUILD ? { tangrow_id: uid() } : {}),
       ...(type ? { tangrow_project_type: type } : {})
     });
     try { return await this.app.vault.create(path, content); }

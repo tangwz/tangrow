@@ -3,6 +3,10 @@ import type { BotHost, Connection } from './host';
 
 export const SCHEDULE_KEY = 'tangrow-bot-schedule-v1';
 const KEY = 'tangrow-bot-v1';
+export function localMemoryGrant(host: Partial<Pick<BotHost, 'loadLocal'>>) {
+  const grant = (host.loadLocal?.(KEY) as Partial<Authorization> | null)?.memoryGrant;
+  return typeof grant === 'string' ? grant : undefined;
+}
 // A brief-only approval from an earlier trial cannot authorize later workers.
 const trialProof = (consent: string) => 'owner-v2:' + consent;
 

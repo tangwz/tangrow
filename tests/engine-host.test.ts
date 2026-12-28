@@ -11,6 +11,7 @@ import type { EngineRuntime as RuntimeClass, EngineRuntimeDeps } from '../src/en
 import type { createEchoTask as CreateEchoTask, selectEchoContext as SelectEchoContext } from '../src/engine/tasks/dev-echo';
 import type { applyChangeSet as ApplyChangeSet, prepareChangeSet as PrepareChangeSet, undoChangeSet as UndoChangeSet } from '../src/engine/apply';
 import { revisionOf } from '../src/engine/revision';
+import { projectIdUndo, projectNoteWithId } from '../src/engine/project-note';
 import { formatManagedBlock, readManagedBlock } from '../src/engine/managed-block';
 import { PROPOSAL_TTL_MS } from '../src/engine/runs';
 import type { Provider } from '../src/engine/providers/types';
@@ -209,6 +210,69 @@ test('a guarded property write runs only while the whole note is still what was 
   assert.deepEqual(host.split(open.content).fields, { tangrow_kind: 'capture', tangrow_processed_at: 'now' });
 });
 
+test('adding a project id preserves plain Markdown, existing fields, comments and the original line endings', () => {
+  const id = '12345678-1234-4123-8123-123456789012';
+  for (const body of ['', '# Atlas', '# Atlas\n- Outline\n', 'Heading\n---\n\nText  ']) {
+    const next = projectNoteWithId(body, id, harness.splitNote(body).fields)!;
+    assert.equal(next, '---\ntangrow_id: ' + id + '\n---\n' + body);
+    assert.deepEqual(harness.splitNote(next), { fields: { tangrow_id: id }, body });
+  }
+  const markdown = '# Atlas\r\n- Outline  \n- Keep';
+  assert.equal(projectNoteWithId(markdown, id, null), '---\r\ntangrow_id: ' + id + '\r\n---\r\n' + markdown);
+  const yaml = '# Note\nstatus: open\n---\n# Atlas\n';
+  const original = '---\n' + yaml;
+  const next = projectNoteWithId(original, id, harness.splitNote(original).fields)!;
+  assert.equal(next, '---\ntangrow_id: ' + id + '\n' + yaml);
+  assert.deepEqual(harness.splitNote(next), { fields: { tangrow_id: id, status: 'open' }, body: '# Atlas\n' });
+  const crlf = '--- \t\r\nstatus: open\r\n---\r\n' + markdown;
+  assert.equal(projectNoteWithId(crlf, id, { status: 'open' }), crlf.replace('status:', 'tangrow_id: ' + id + '\r\nstatus:'));
+});
+
+test('a guarded project ID reversal restores only the exact original bytes and refuses a changed editor or grant', async () => {
+  for (const original of ['', '# Project\r\n- Item  \r\n', '---\n# Keep this line\nstatus: open\n---\n# Project',
+    '--- \t\r\nstatus: open\r\n---\r\n# Project']) {
+    const id = crypto.randomUUID();
+    const after = projectNoteWithId(original, id, harness.splitNote(original).fields)!;
+    let content = after;
+    let fromEditor = true;
+    let valid = true;
+    const undo = projectIdUndo({
+      split: harness.splitNote,
+      readForWrite: async () => ({ content, fromEditor }),
+      replace: async (_path, before, next, check) => {
+        if (before !== content || !check?.()) return false;
+        content = next;
+        return true;
+      }
+    }, 'Atlas.md', id, original, after, () => valid);
+    assert.equal(await undo.restore(() => true), false);
+    fromEditor = false;
+    content += '!';
+    assert.equal(await undo.restore(() => true), false);
+    content = after;
+    assert.equal(await undo.restore(() => false), false);
+    valid = false;
+    assert.equal(await undo.restore(() => true), false);
+    valid = true;
+    assert.equal(await undo.restore(() => true), true);
+    assert.equal(content, original);
+    assert.equal(await undo.restore(() => true), false);
+  }
+});
+
+test('id insertion refuses existing identities, ambiguous headers and unreadable properties', () => {
+  const id = '12345678-1234-4123-8123-123456789012';
+  for (const value of [id, null, '', 'legacy']) {
+    assert.equal(projectNoteWithId('---\ntangrow_id: ' + value + '\n---\n', id, { tangrow_id: value }), undefined);
+  }
+  for (const content of ['---', '---\nstatus: open', '---\ninvalid: [\n---\nText', ' \n---\nstatus: open\n---\n',
+    '\uFEFF---\nstatus: open\n---\n', '+++\nstatus = "open"\n+++\n', '%YAML 1.2\n---\n', 'a\rb', 'a\0b']) {
+    assert.equal(projectNoteWithId(content, id, null), undefined);
+  }
+  assert.equal(projectNoteWithId('Body', id, {}), undefined);
+  assert.equal(projectNoteWithId('Body', id + '\nstatus: open', null), undefined);
+});
+
 test('the host splits and serializes notes, trashes into the vault trash and creates missing folders', async () => {
   const { app, host } = setup();
   assert.deepEqual(host.split('No properties\n'), { fields: null, body: 'No properties\n' });
@@ -345,6 +409,21 @@ test('usage records only accounting fields and groups completed runs across loca
   ]);
   assert.deepEqual(summary.byTask.map(({ key, runs }) => [key, runs]), [['dev-echo', 1], ['para-file', 2]]);
   assert.deepEqual(summary.byDay.map(({ key, runs }) => [key, runs]), [['2027-01-01', 2], ['2026-12-31', 1]]);
+});
+
+test('a background chat fills missing usage from the final reply without counting the callback twice', async () => {
+  const { host } = setup();
+  const { runtime } = runtimeFor(host);
+  const prompt = { system: 'Rank', messages: [], schema: {}, maxTokens: 32 };
+  const reply = await runtime.chat(prompt, {
+    id: 'openai-compatible', generate: async ({ onUsage }) => {
+      onUsage?.({ input: 12, output: 0, outputReported: false });
+      return { json: {}, usage: { input: 12, output: 8 } };
+    }
+  }, new AbortController().signal, undefined, 'bot', true);
+  await runtime.whenIdle();
+  assert.deepEqual(reply.usage, { input: 12, output: 8 });
+  assert.deepEqual(runtime.usage(), { runs: 1, input: 12, output: 8, costUsd: null, unknownRuns: 0 });
 });
 
 test('usage loads old aggregates without inventing run metadata and tolerates missing ledger fields', async () => {

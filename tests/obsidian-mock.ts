@@ -67,7 +67,7 @@ export function parseYaml(content: string): Record<string, unknown> {
 
 function parseFlatYaml(content: string): Record<string, unknown> {
   const parsed: Record<string, unknown> = {};
-  for (const line of content.split('\n')) {
+  for (const line of content.split(/\r?\n/)) {
     const match = /^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$/.exec(line);
     if (!match?.[1]) continue;
     const raw = match[2] ?? '';
@@ -468,7 +468,7 @@ export function setTooltip(element: { setAttribute(key: string, value: string): 
   tooltipBehavior.set(element, text);
 }
 export function getFrontMatterInfo(content: string): { exists: boolean; frontmatter: string; from: number; to: number; contentStart: number } {
-  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(content);
+  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
   return { exists: !!match, frontmatter: match?.[1] ?? '', from: 0, to: match?.[0].length ?? 0, contentStart: match?.[0].length ?? 0 };
 }
 

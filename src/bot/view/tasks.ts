@@ -1,104 +1,223 @@
-import { dayKey } from '../../model';
-import { parseTaskDisplay } from '../../task-display';
-import { taskDescription, type TaskEdit, type TaskLineRef } from '../../task-edit';
-import { DATE_INPUT_MAX, DATE_INPUT_MIN, dateInputValue } from '../../task-lists';
+import type { ConflictReader, PlanConflict, TaskCard } from '../../engine/task-review';
 import type { TaskCards } from '../host';
 import { button, check, note } from './controls';
 import type { Translate } from './labels';
+import { identicalResults, taskDiff, taskPosition } from './task-diff';
+export { taskActions } from './task-picker';
 
-export function taskActions(parent: HTMLElement, t: Translate, tasks: TaskCards, item: TaskLineRef & { path: string }, later: string) {
-  const menu = parent.createEl('details', { cls: 'tangrow-bot-details' });
-  menu.createEl('summary', { text: t('Review with Bot') });
-  const error = menu.createDiv({ attr: { role: 'alert' } });
-  const actions = menu.createDiv({ cls: 'tangrow-tasks-field' });
-  const selected = new Set<ReturnType<NonNullable<TaskCards['manualRows']>>[number]>();
-  if (tasks.manualRows && tasks.manualBatch) {
-    const more = menu.createEl('details');
-    more.createEl('summary', { text: t('Include other tasks (up to 50)') });
-    more.addEventListener('toggle', () => {
-      if (!more.open || more.childElementCount > 1) return;
-      const list = more.createDiv();
-      for (const row of tasks.manualRows!()) {
-        if (row.path === item.path && row.line === item.line) continue;
-        const box = check(list, row.path + ' · ' + (row.line + 1) + ' · ' + row.label, false, on => {
-          if (!on) selected.delete(row);
-          else if (selected.size < 49) selected.add(row);
-          else { box.checked = false; error.textContent = t('Select up to 50 tasks.'); }
-        });
-      }
-    });
-  }
-  let busy = false;
-  function offer(text: string, edit: () => TaskEdit | undefined) {
-    const action = button(actions, text, async () => {
-      if (busy) return;
-      const next = edit();
-      if (!next) { error.textContent = t('Choose a valid date.'); return; }
-      action.disabled = busy = true;
-      try {
-        if (tasks.manualRows && tasks.manualBatch) {
-          const first = tasks.manualRows().find(row => row.path === item.path && row.line === item.line
-            && row.label === item.label && row.status === item.status);
-          if (!first) throw new Error();
-          await tasks.manualBatch([first, ...selected].map(row => ({ ...row, edit: next })));
-        } else await tasks.submit({ ...item, edit: next });
-      }
-      catch { error.textContent = t('No change prepared. Check the task, date and access.'); }
-      finally { action.disabled = busy = false; }
-    });
-  }
-  for (const marker of ['⏳', '📅'] as const) {
-    const label = t(marker === '⏳' ? 'Change plan' : 'Change deadline');
-    const input = actions.createEl('input', { type: 'date', cls: 'tangrow-tasks-date', attr: { 'aria-label': label } });
-    input.min = DATE_INPUT_MIN;
-    input.max = DATE_INPUT_MAX;
-    offer(label, () => {
-      const date = dateInputValue(input.value);
-      return date ? { kind: 'date', marker, date } : undefined;
-    });
-    offer(t(marker === '⏳' ? 'Clear plan' : 'Clear deadline'), () => ({ kind: 'date', marker, date: null }));
-  }
-  if (later) offer(t('Move to Later'), () => ({ kind: 'tag', tag: later, present: true }));
-  offer(t('Mark complete'), () => ({ kind: 'status', done: true }));
+export class TaskCardState {
+  earlier = false;
+  readonly handled = new Map<string, 'skipped' | 'reviewed'>();
 }
 
-export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCards, cards = tasks.list()) {
-  for (const { id, state, edits, undoable, reviewing, project } of cards) {
-    const card = parent.createDiv({ cls: 'tangrow-bot-card' });
-    const pending = state === 'pending';
-    if (project) {
-      card.createEl('strong', { text: t(pending ? 'Review project completion' : state === 'expired' ? 'Expired'
-        : state === 'undone' ? 'Undo result' : 'Project status result') });
-      note(card, project.target);
-      if (project.paused || project.skipped) note(card, t('Skipped. Check the project note.'));
-      else note(card, t(state === 'undone' ? 'Restored the previous status.' : 'Set tangrow_status to done. No files move.'));
-    } else card.createEl('strong', { text: pending ? t('Task edits to review · {count}', { count: edits.length })
-      : t(state === 'expired' ? 'Expired' : state === 'undoing' ? 'Undo in progress' : state === 'undone' ? 'Undo result' : 'Task edit result') });
-    for (const { change, paused, skipped, restored: alreadyRestored } of edits) {
-      const info = paused || skipped || alreadyRestored || state === 'undone' ? change.target + ' · ' + (change.line + 1) : taskDescription(change, t);
-      const due = change.edit.kind === 'date' && !paused && !skipped && !alreadyRestored && state !== 'undone'
-        ? parseTaskDisplay(change.replacement).due?.toISOString().slice(0, 10) : undefined;
-      note(card, info + (due && due < dayKey(Date.now()) ? ' · ' + t('Still overdue') : ''));
-      const restored = alreadyRestored || (state === 'undone' && !paused && !skipped);
-      const [before, after] = restored ? [change.replacement, change.original] : [change.original, change.replacement];
-      card.createEl('pre', { cls: 'tangrow-engine-diff', text: '− ' + before + '\n+ ' + after });
-      if (paused || skipped) note(card, t('Skipped. Check the current task in its note.'));
+const sessions = new WeakMap<TaskCards, TaskCardState>();
+
+function taskSession(tasks: TaskCards) {
+  let state = sessions.get(tasks);
+  if (!state) sessions.set(tasks, state = new TaskCardState());
+  return state;
+}
+
+function planConflict({ change, reason }: TaskCard['edits'][number]) {
+  return reason === 'conflict' && !change.relaySchedule
+    && change.edit.kind === 'date' && change.edit.marker === '⏳' && !!change.edit.date;
+}
+
+function renderConflict(parent: HTMLElement, t: Translate, id: string, { change }: TaskCard['edits'][number],
+  state: TaskCardState, live: PlanConflict | undefined, retry: () => void) {
+  const key = JSON.stringify([id, change.id]);
+  note(parent, taskPosition(change) + ' · ' + t('When approved'));
+  parent.createEl('pre', { cls: 'tangrow-engine-diff', text: change.original });
+  const row = parent.createDiv();
+  function handled() {
+    row.empty();
+    note(row, state.handled.get(key) === 'reviewed'
+      ? t('Original plan skipped. A new preview used the current task line.')
+      : t('Skipped. Check the current task in its note.'));
+  }
+  if (state.handled.has(key)) { handled(); return; }
+  note(row, t('Task changed. The plan was not applied.'));
+  const current = row.createDiv();
+  const actions = row.createDiv({ cls: 'tangrow-bot-actions' });
+  button(actions, t('Skip this task'), () => {
+    if (row.inert) return;
+    state.handled.set(key, 'skipped');
+    handled();
+  });
+  if (!live) {
+    note(current, t('Cannot verify this task. Check the note and access.'));
+    button(current, t('Check again'), retry);
+    return;
+  }
+  note(current, t('Current line'));
+  current.createEl('pre', { cls: 'tangrow-engine-diff', text: live.current });
+  const preview = live.preview;
+  if (!preview) { note(current, t('Check the task and dates in the note before scheduling again.')); return; }
+  note(current, t('Preview only the plan date. Your edits and deadline stay as written.'));
+  const use = button(actions, t('Review current version'), async () => {
+    if (row.inert || row.isConnected === false) return;
+    row.inert = true;
+    state.handled.set(key, 'reviewed');
+    try {
+      await preview();
+      handled();
+    } catch {
+      state.handled.delete(key);
+      use.remove();
+      note(current, t('No change prepared. Check the task, date and access.')).setAttribute('role', 'alert');
+      button(current, t('Check again'), retry);
+    } finally { row.inert = false; }
+  });
+}
+
+function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, state: TaskCardState, read?: ConflictReader) {
+  const card = parent.createDiv({ cls: 'tangrow-bot-card' });
+  let generation = 0;
+  function hide() {
+    generation++;
+    card.empty();
+    note(card, t('Cannot verify this task. Check the note and access.')).setAttribute('role', 'alert');
+    button(card, t('Check again'), () => retry(true));
+  }
+  function retry(requireAll = false) {
+    if (card.isConnected === false) return;
+    const current = tasks.list().find(item => item.id === entry.id);
+    if (!current) return hide();
+    void load(current, tasks.conflictReader?.(), requireAll);
+  }
+  async function load(current: TaskCard, reader?: ConflictReader, requireAll = false) {
+    const turn = ++generation;
+    const requested = new Set(current.state === 'applied' ? current.edits.filter(planConflict).map(e => e.change.id) : []);
+    card.empty();
+    if (!requested.size) return fillCard(parent, card, t, tasks, current, state, retry);
+    note(card, t('Checking the task line…')).setAttribute('role', 'status');
+    const denied = () => { if (turn === generation) hide(); };
+    let group: Awaited<ReturnType<ConflictReader>>;
+    try {
+      if (reader) group = await reader(current.id, requested, denied);
+      else {
+        const rows = new Map<string, PlanConflict>();
+        for (const changeId of requested) {
+          const row = await tasks.conflict(current.id, changeId);
+          if (row) rows.set(changeId, row);
+        }
+        group = { rows, unavailable: new Set() };
+      }
+    } catch { return denied(); }
+    if (turn !== generation || card.isConnected === false) return;
+    if (!group || requireAll && group.unavailable.size) return hide();
+    card.empty();
+    fillCard(parent, card, t, tasks, current, state, retry, group);
+  }
+  void load(entry, read);
+}
+
+function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard,
+  state: TaskCardState, retry: () => void, group?: Awaited<ReturnType<ConflictReader>>) {
+  const { id, edits, undoable, reviewing, project } = entry;
+  const pending = entry.state === 'pending';
+  let selected = new Set(entry.selected ?? (project ? [project.changeId] : edits.map(e => e.change.id)));
+  if (project) {
+    card.createEl('strong', { text: t(pending ? 'Review project completion' : entry.state === 'expired' ? 'Expired'
+      : entry.state === 'undone' ? 'Undo result' : 'Project status result') });
+    note(card, project.target);
+    if (project.paused || project.skipped) note(card, t('Skipped. Check the project note.'));
+    else note(card, t(entry.state === 'undone' ? 'Restored the previous status.' : 'Set tangrow_status to done. No files move.'));
+  } else card.createEl('strong', { text: pending ? t('Task edits to review · {count}', { count: edits.length })
+    : t(entry.state === 'expired' ? 'Expired' : entry.state === 'undoing' ? 'Undo in progress' : entry.state === 'undone' ? 'Undo result' : 'Task edit result') });
+  const error = () => note(card.isConnected === false ? parent : card, t('Action failed. Check the task and try again.')).setAttribute('role', 'alert');
+  for (const item of edits) {
+    const { change, paused, skipped, reason } = item;
+    const row = card.createDiv({ cls: 'tangrow-bot-task-row' });
+    if (group?.unavailable.has(change.target) || change.edit.kind === 'link' && group?.unavailable.has(change.edit.path)) {
+      note(row, t('Cannot verify this task. Check the note and access.'));
+      button(row, t('Check again'), retry);
+      continue;
     }
-    const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
-    const run = async (action: () => Promise<unknown>) => {
-      try { await action(); }
-      catch { note(parent, t('Action failed. Check the task and try again.')).setAttribute('role', 'alert'); }
-    };
     if (pending) {
-      note(card, t('Nothing is written until you approve. Undo within 7 days, up to 200 groups.'));
-      button(actions, t('Expand review'), () => run(() => tasks.review(id)));
-      if (!reviewing) button(actions, t(edits.some(({ change }) => change.edit.kind === 'status' && change.edit.done)
-        ? 'Confirm completion' : 'Allow once'), () => run(() => tasks.apply(id, new Set(project ? [project.changeId] : edits.map(e => e.change.id)))), true);
+      const box = check(row, t('Include this task'), selected.has(change.id), on => {
+        const next = new Set(selected);
+        if (on) next.add(change.id);
+        else next.delete(change.id);
+        if (card.inert || card.isConnected === false || !tasks.check(id, selected, next)) {
+          box.checked = !on;
+          error();
+          return;
+        }
+        selected = next;
+        sync();
+      });
+      box.setAttribute('data-tangrow-task-change', change.id);
+      box.setAttribute('aria-label', t('Include this task') + ' · ' + taskPosition(change) + ' · ' + change.original);
+      box.disabled = !!reviewing;
     }
-    if (pending || state === 'expired') button(actions, t('Cancel'), () => run(() => tasks.dismiss(id)));
-    if (undoable) {
-      button(actions, t('Undo'), () => run(() => tasks.undo(id)));
-      note(card, t('Undo before switching to a release build. It may discard this undo record.'));
+    if (entry.state === 'applied' && planConflict(item)) {
+      renderConflict(row, t, id, item, state, group?.rows.get(change.id), retry);
+      continue;
+    }
+    const restored = item.restored || (entry.state === 'undone' && !paused && !skipped);
+    // Paused rows have no write receipt and cannot be rechecked once undo starts.
+    const unverified = paused && (entry.state === 'undoing' || entry.state === 'undone');
+    if (!unverified) taskDiff(row, t, change, restored ? 'restored' : paused || skipped ? 'paused' : 'planned');
+    if (reason === 'error') note(row, t('Write failed. This task was not updated.')).setAttribute('role', 'alert');
+    else if (paused || skipped) note(row, t('Skipped. Check the current task in its note.'));
+  }
+  const run = async (action: () => Promise<unknown>) => {
+    if (card.inert || card.isConnected === false) return;
+    card.inert = true;
+    try { await action(); }
+    catch { error(); }
+    finally { card.inert = false; }
+  };
+  if (pending) note(card, t('Nothing is written until you approve. Undo within 7 days, up to 200 groups.'));
+  if (entry.retryable) note(card, t('Only failed writes will be retried. Other tasks stay unchanged.'));
+  const summary = pending && !project ? note(card, '') : undefined;
+  summary?.setAttribute('role', 'status');
+  const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
+  let apply: HTMLButtonElement | undefined;
+  function sync() {
+    if (!apply) return;
+    const changes = edits.filter(e => selected.has(e.change.id)).map(e => e.change);
+    const duplicate = identicalResults(changes);
+    if (summary) summary.textContent = duplicate ? t('Checked tasks would produce identical lines in one note.')
+      : selected.size ? t('Only checked tasks will change · {count}', { count: selected.size }) : t('Select at least one task.');
+    apply.disabled = !selected.size || duplicate;
+    apply.textContent = t(changes.some(change => change.edit.kind === 'status' && change.edit.done) ? 'Confirm completion' : 'Allow once');
+  }
+  if (pending) {
+    button(actions, t('Expand review'), () => run(() => tasks.review(id)));
+    if (!reviewing) {
+      apply = button(actions, t('Allow once'), () => run(() => tasks.apply(id, new Set(selected))), true);
+      sync();
     }
   }
+  if (pending || entry.state === 'expired') button(actions, t('Cancel'), () => run(() => tasks.dismiss(id)));
+  if (entry.retryable) button(actions, t('Retry failed changes'), () => run(() => tasks.retry(id)));
+  if (undoable) {
+    button(actions, t('Undo'), () => run(() => tasks.undo(id)));
+    note(card, t('Undo before switching to a release build. It may discard this undo record.'));
+  }
+}
+
+export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCards,
+  cards = tasks.list(), state = taskSession(tasks)) {
+  const read = tasks.conflictReader?.();
+  const earlier = new Set(cards.filter(card => !card.project && !card.retryable
+    && (card.state === 'applied' || card.state === 'undone')
+    && card.edits.every(item => !item.paused && !item.skipped
+      || item.reason === 'conflict' && state.handled.has(JSON.stringify([card.id, item.change.id])))).slice(0, -3));
+  if (earlier.size) {
+    const details = parent.createEl('details', { cls: 'tangrow-bot-details' });
+    details.createEl('summary', { text: t('Earlier task results · {count}', { count: earlier.size }) });
+    const list = details.createDiv();
+    const toggle = () => {
+      state.earlier = details.open;
+      if (!details.open) list.empty();
+      else if (!list.childElementCount) for (const card of earlier) renderCard(list, t, tasks, card, state, read);
+    };
+    details.open = state.earlier;
+    if (details.open) toggle();
+    details.addEventListener('toggle', toggle);
+  }
+  for (const card of cards) if (!earlier.has(card)) renderCard(parent, t, tasks, card, state, read);
 }

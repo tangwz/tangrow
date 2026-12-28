@@ -5,6 +5,7 @@ import { allowedSource, LookupAccess } from './access';
 import type { BotHost, PilePort } from './host';
 import { withStore } from './threads';
 import type { Permit } from './scheduler';
+import { requestWithUsage } from './budget';
 import type { Authorization } from './store';
 import { cardDraftStatus } from './pile';
 
@@ -67,8 +68,9 @@ export async function prepare(host: BotHost, port: PilePort, auth: Authorization
     },
     verify: () => access.verify(), verifyNow: () => access.verifyNow(),
     async request(_, prompt, signal, check) {
-      if (!host.request) throw new Error('Connection unavailable.');
-      const reply = await host.request(connection, { ...prompt, signal }, async () => {
+      const request = requestWithUsage(host);
+      if (!request) throw new Error('Connection unavailable.');
+      const reply = await request(connection, { ...prompt, signal }, async () => {
         check();
         await reserve(versions, sources, async () => {
           await access.verify();

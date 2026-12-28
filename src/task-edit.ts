@@ -18,7 +18,7 @@ export interface TaskEditResult { content: string; status: string; label: string
 const CHANGED = 'This task changed in its note. Open the note to review it.';
 // Fields keep the order users already write them in: description, then priority, recurrence and dates.
 const FIELD_RANK: Record<string, number> = { priority: 0, '🔁': 1, '➕': 2, '🛫': 3, '⏳': 4, '📅': 5, '❌': 6, '✅': 7 };
-const BLOCK_ID = /\s+\^[A-Za-z0-9-]+\s*$/;
+export const BLOCK_ID = /\s+\^[A-Za-z0-9-]+\s*$/;
 const TAG_NAME = /^[\p{L}\p{M}\p{N}_-]+(?:\/[\p{L}\p{M}\p{N}_-]+)*$/u;
 
 interface Token { start: number; end: number; rank?: number; marker?: string; tag?: string }

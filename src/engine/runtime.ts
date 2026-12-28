@@ -18,7 +18,7 @@ import {
 import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
-import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
+import { CHAT_USAGE_ID, completeUsage, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
 import { reviewedChanges, type PileApproval } from './pile-approval';
 import { checkedMemory, type MemoryEdit } from './memory-patch';
 import { taskPatch, patchedContent } from './task-patch';
@@ -282,6 +282,7 @@ export class EngineRuntime {
    */
   pendingCount(): number { return this.runs.proposals.filter((entry) => !this.expired(entry) && proposalActionable(entry)).length; }
   expired(entry: StoredProposal): boolean {
+    ownerBot: if (entry.proposal.taskId === 'edit-task' && this.taskScope && !this.taskScope.visible(entry.proposal.changes, true)) return true;
     ownerBot: if (entry.proposal.changes.some(change => change.kind === 'edit-task' && change.relaySchedule
       && !this.deps.host.allowRelaySchedule?.(change.original))) return true;
     ownerBot: if (entry.proposal.changes.some(change => change.kind === 'edit-task' && change.briefConsent
@@ -461,6 +462,8 @@ export class EngineRuntime {
           if (row && change?.kind === 'update-bot-memory' && change.fact && change.replacement) {
             row.value = fromEntry(change.replacement)?.value;
             if (change.original) row.previous = fromEntry(change.original)?.value;
+            if (row.value || row.previous) row.scope = change.section === 'About you' || change.section === '\u5173\u4e8e\u4f60'
+              ? 'personal' : change.fact.reference ?? change.fact.logReference ?? 'private';
           }
           if (row) (this.runs.pendingLog ??= []).push({ device: entry.device, id: record.id, row });
         }
@@ -569,7 +572,10 @@ export class EngineRuntime {
       await this.deps.persist();
     }).catch((error: unknown) => { console.error('Tangrow could not save AI usage', error); });
     const onUsage = (usage: ProviderUsage): void => {
-      if (report) return;
+      if (report) {
+        if (background && !rejected) report.usage = completeUsage(report.usage, readProposalUsage(usage));
+        return;
+      }
       report = { at: this.deps.now(), usage: readProposalUsage(usage) };
       if (rejected) void saveRejectedUsage(report.at, report.usage);
     };
@@ -595,7 +601,9 @@ export class EngineRuntime {
       if (background) this.background = false;
       else { this.running--; this.changed(); }
     }
-    const { at, usage } = report ?? { at: this.deps.now(), usage: readProposalUsage(result.usage) };
+    const at = report?.at ?? this.deps.now();
+    const usage = !report ? readProposalUsage(result.usage)
+      : background ? completeUsage(report.usage, readProposalUsage(result.usage)) : report.usage;
     return { json: result.json, at, usage };
   }
 
@@ -636,6 +644,7 @@ export class EngineRuntime {
   declare wakeTasks?: () => void;
   declare deferTask?: (id: string) => void;
   declare taskDraft?: string;
+  declare taskScope?: Pick<ReturnType<typeof import('./task-review').taskReview>, 'visible' | 'history' | 'changed' | 'revision'>;
   declare beginTaskEdit?: (id: string, changeId: string) => { save(edit: TaskEdit): Promise<void>; close(): void } | undefined;
 
   /** Local task requests only. The engine reads and fixes the two lines before approval. */
@@ -943,6 +952,8 @@ export class EngineRuntime {
       if (!this.ownDevice(entry)) throw new Error('Only the device that applied these changes can undo them.');
       if (!canUndo(entry.record, this.deps.now())) throw new Error('These changes can no longer be undone.');
       const undo = clone(entry.record);
+      ownerBot: if (undo.taskId === 'edit-task' && undo.state !== 'undoing' && this.taskScope && !this.taskScope.visible(undo.changes))
+        throw new Error(ACCESS_REQUIRED);
       ownerBot: if (undo.taskId === 'update-bot-memory') {
         const change = undo.changes[0];
         const grant = this.deps.host.memoryUndoGrant?.();
@@ -960,7 +971,10 @@ export class EngineRuntime {
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
   retryable(entry: StoredChangeSet): boolean {
-    ownerBot: if (entry.record.taskId === 'edit-task' && !taskWindowOpen(entry.record, this.deps.now())) return false;
+    ownerBot: if (entry.record.taskId === 'edit-task' && (!taskWindowOpen(entry.record, this.deps.now())
+      || this.taskScope && !this.taskScope.visible(entry.record.changes)
+      || entry.record.changes.some(c => c.kind === 'edit-task' && entry.record.items[c.id]?.pause === 'error'
+        && c.briefConsent && !this.deps.host.allowBriefPlan?.(c.briefConsent, c.edit)))) return false;
     ownerBot: if (entry.source === 'bot' && ['para-file', 'distill-cards'].includes(entry.record.taskId)) return false;
     return this.ownDevice(entry) && entry.record.state === 'applied'
       && Object.values(entry.record.items).some((item) => item.status === 'paused' && item.pause === 'error');

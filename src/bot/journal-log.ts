@@ -3,10 +3,40 @@ import { withStore } from './threads';
 import type { JournalEvent } from '../engine/journal';
 
 const prefix = 'journal/';
+const keyOf = (row: JournalEvent) => prefix + row.day + '/' + row.time + '/' + row.id;
+
 export function journal(host: BotHost, authorization: () => string | undefined) {
   const vault = host.vaultId();
   const grant = () => host.vaultId() === vault ? authorization() : undefined;
+  const changes = new EventTarget();
+  const unsaved = new Map<string, JournalEvent>();
+  let failure: { token: string; reason: 'storage' | 'write' } | undefined;
   let tail = Promise.resolve();
+
+  function currentFailure() {
+    return failure && grant() === failure.token ? failure.reason : undefined;
+  }
+
+  function report(token: string, reason?: 'storage' | 'write') {
+    if (grant() !== token || reason === currentFailure()) return;
+    failure = reason ? { token, reason } : undefined;
+    changes.dispatchEvent(new Event('change'));
+  }
+
+  function accessChanged() {
+    const token = grant();
+    for (const [key, row] of unsaved) if (row.grant !== token) unsaved.delete(key);
+    if (failure && token !== failure.token) {
+      failure = undefined;
+      changes.dispatchEvent(new Event('change'));
+    }
+  }
+
+  function subscribe(listener: () => void) {
+    changes.addEventListener('change', listener);
+    return () => changes.removeEventListener('change', listener);
+  }
+
   // Resolve the companion root at delivery, even for pre-migration engine receipts.
   // Keep the original localized filename so an existing receipt stays idempotent.
   function relocate(row: JournalEvent) {
@@ -15,24 +45,39 @@ export function journal(host: BotHost, authorization: () => string | undefined) 
     const name = row.path.match(suffix)?.[0];
     return name && current && suffix.test(current) ? { ...row, path: current.replace(suffix, name) } : row;
   }
-  function flush() {
+  function flush(token: string | undefined) {
+    const current = () => !!token && grant() === token;
     const write = async () => {
-      const token = grant();
-      if (!token || !host.memory) return;
-      let keys!: IDBRequest<IDBValidKey[]>;
-      await withStore(host, 'readonly', store => {
-        keys = store.getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff'));
-      });
-      for (const key of keys.result) {
-        if (grant() !== token) return;
-        let get!: IDBRequest<JournalEvent | undefined>;
-        await withStore(host, 'readonly', store => { get = store.get(key); });
-        const row = get.result;
-        if (!row || row.grant !== token || grant() !== token) continue;
-        try { await host.memory.log(relocate(row)); }
-        catch { continue; }
-        if (grant() !== token) return;
-        await withStore(host, 'readwrite', store => { store.delete(key); }, 'strict', () => grant() === token);
+      if (!token || !current() || !host.memory) return;
+      try {
+        const pending = [...unsaved.values()].filter(row => row.grant === token);
+        if (pending.length) {
+          await withStore(host, 'readwrite', store => {
+            for (const row of pending) store.put(relocate(row), keyOf(row));
+          }, 'strict', current);
+          for (const row of pending) unsaved.delete(keyOf(row));
+        }
+        let keys!: IDBRequest<IDBValidKey[]>;
+        await withStore(host, 'readonly', store => {
+          keys = store.getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+        }, undefined, current);
+        let failed = false;
+        for (const key of keys.result) {
+          if (!current()) return;
+          let get!: IDBRequest<JournalEvent | undefined>;
+          await withStore(host, 'readonly', store => { get = store.get(key); }, undefined, current);
+          const row = get.result;
+          if (!row || row.grant !== token || !current()) continue;
+          try { await host.memory.log(relocate(row)); }
+          catch { failed = true; continue; }
+          if (!current()) return;
+          await withStore(host, 'readwrite', store => { store.delete(key); }, 'strict', current);
+        }
+        report(token, [...unsaved.values()].some(row => row.grant === token) ? 'storage' : failed ? 'write' : undefined);
+      } catch (error) {
+        if (!current()) return;
+        report(token, 'storage');
+        throw error;
       }
     };
     tail = tail.then(write, write);
@@ -50,10 +95,20 @@ export function journal(host: BotHost, authorization: () => string | undefined) 
     return row;
   }
   async function send(row: JournalEvent) {
-    await withStore(host, 'readwrite', store => {
-      store.put(relocate(row), prefix + row.day + '/' + row.time + '/' + row.id);
-    }, 'strict', () => !!row.grant && grant() === row.grant);
-    await flush();
+    const current = () => !!row.grant && grant() === row.grant;
+    try {
+      await withStore(host, 'readwrite', store => {
+        store.put(relocate(row), keyOf(row));
+      }, 'strict', current);
+      unsaved.delete(keyOf(row));
+    } catch (error) {
+      if (current()) {
+        unsaved.set(keyOf(row), row);
+        report(row.grant, 'storage');
+      }
+      throw error;
+    }
+    await flush(row.grant);
   }
   async function record(event: JournalEvent['event']) {
     const row = make(event);
@@ -64,7 +119,7 @@ export function journal(host: BotHost, authorization: () => string | undefined) 
     if (!token) return;
     return Object.assign(async (event: JournalEvent['event']) => {
       if (token === grant()) await record(event);
-    }, { token, flush,
+    }, { token, flush: () => flush(token),
       make(event: JournalEvent['event'], source?: { day: string; id: string }) {
         return grant() === token ? make(event, source) : undefined;
       },
@@ -72,19 +127,22 @@ export function journal(host: BotHost, authorization: () => string | undefined) 
         // A deferred write must never borrow a newer consent. Rejecting here
         // also keeps the engine's recovery copy until a durable queue commit.
         if (row.grant !== token || grant() !== token) throw new Error('Log access changed');
-        await send(row);
+        await send(structuredClone(row));
       },
       retry(store: IDBObjectStore, row: JournalEvent) {
-        if (token === grant() && row.grant === token) store.put(row, prefix + row.day + '/' + row.time + '/' + row.id);
+        if (token === grant() && row.grant === token) store.put(row, keyOf(row));
       },
       stage(store: IDBObjectStore, event: JournalEvent['event']) {
         if (grant() !== token) return;
         const row = make(event);
-        if (row?.grant === token) store.put(relocate(row), prefix + row.day + '/' + row.time + '/' + row.id);
+        if (row?.grant === token) store.put(relocate(row), keyOf(row));
       }
     });
   }
-  return { record, flush, capture };
+  return {
+    record, flush: () => flush(grant()), capture, subscribe, accessChanged,
+    get failure() { return currentFailure(); }
+  };
 }
 
 export type JournalCapture = ReturnType<ReturnType<typeof journal>['capture']>;

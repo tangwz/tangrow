@@ -1,5 +1,6 @@
 import { decisionSpans } from './decision';
-import { decisionText, journalValue } from './memory-fact';
+import { digest } from './chat';
+import { decisionText, journalEntry, journalValue } from './memory-fact';
 import type { ChangeSetRecord, EngineHost } from './types';
 import { WriteConflict } from './apply';
 
@@ -41,7 +42,50 @@ export interface JournalEvent {
   event: keyof typeof events;
   value?: string;
   previous?: string;
+  scope?: string;
   lookup?: { notes: number; steps: number };
+}
+
+const recorded: JournalEvent['event'][] = ['learned', 'merged', 'corrected', 'retired', 'reverted'];
+const receipt = / · ([a-f0-9]{8}|[a-f0-9]{32})$/u;
+const timestamp = /^- (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3} /u;
+
+export function journalTag(scope: string, day: string, line: string) {
+  return ' · tangrow_bot_log:v1:' + digest(JSON.stringify([scope, day, line]));
+}
+
+export function journalLine(text: string): { line: string; tag?: string; project?: string; id?: string; habit?: boolean } | undefined {
+  const tag = / · tangrow_bot_log:v1:[a-f0-9]{64}(?=(?: · (?:[a-f0-9]{8}|[a-f0-9]{32}))?$)/u.exec(text)?.[0];
+  const line = tag ? text.replace(tag, '') : text;
+  if (/tangrow_bot_(?:log|project)/iu.test(line)) return;
+  const id = receipt.exec(line)?.[1];
+  const body = line.replace(timestamp, '').replace(receipt, '');
+  const labels = recorded.flatMap(key => events[key]);
+  const label = labels.find(name => body.startsWith(name + ' · '));
+  const detail = label ? body.slice(label.length + 3) : body;
+  const parts = detail.split(/(?:\u9879\u76ee|Project)\s*·\s*/iu);
+  if (parts.length > 1) {
+    if (!tag || !timestamp.test(line) || parts.length !== 2 || parts[0] || detail.includes('->')) return;
+    const named = /^([^:\uFF1A\u2192]+)(?::[ \t]+|\uFF1A[ \t]*)([^:\uFF1A\u2192]+)$/u.exec(parts[1]!);
+    if (!named?.[1]?.trim() || !named[2]?.trim()) return;
+    return { line, tag, project: named[1].trim() };
+  }
+  if (!label) return tag || labels.some(name => body.includes(name + ' · ')) ? undefined : { line };
+  if (!id || !timestamp.test(line)) return;
+  const values = detail.split(/(?:^| · )(?:Previously: |\u539f\u6765\u662f\uff1a)/u).filter(Boolean).map(journalEntry);
+  if (!values.length || values.length > 2 || values.some(value => !value)) return;
+  return { line, id, tag, habit: values.every(value => value!.topic !== 'example') };
+}
+
+export function habitSources(lines: { text: string }[]) {
+  const sources = new Map<string, boolean>();
+  for (const { text } of lines) {
+    const id = receipt.exec(text)?.[1];
+    if (id?.length !== 32 || !timestamp.test(text)) continue;
+    const body = text.replace(timestamp, '').replace(receipt, '');
+    sources.set(id, !sources.has(id) && events.statement.some(label => label === body));
+  }
+  return sources;
 }
 
 /** No model output, conversation, note title, tag or arbitrary Markdown can enter a fact. */
@@ -51,7 +95,7 @@ export async function writeJournal(host: EngineHost, input: JournalEvent) {
     || !path.endsWith('/' + day + '.md') || !/\/Bot (?:日志|log)\/[^/]+$/u.test(path)
     || !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}$/u.test(time) || !Object.hasOwn(events, event)) throw new WriteConflict();
   const en = path.includes('/Bot log/');
-  const recordedEvent = ['learned', 'merged', 'corrected', 'retired', 'reverted'].includes(event);
+  const recordedEvent = recorded.includes(event);
   const value = recordedEvent && journalValue(input.value);
   const previous = recordedEvent && journalValue(input.previous);
   const detail = (value ? ' · ' + value : '') + (previous ? (en ? ' · Previously: ' : ' · 原来是：') + previous : '');
@@ -63,7 +107,10 @@ export async function writeJournal(host: EngineHost, input: JournalEvent) {
     counts = en ? ' · ' + notes + (notes === 1 ? ' note' : ' notes') + ' · ' + steps + (steps === 1 ? ' step' : ' steps')
       : ' · ' + notes + ' 篇笔记 · ' + steps + ' 步';
   }
-  const fact = '- ' + time + ' ' + events[event][en ? 0 : 1] + counts + detail + ' · ' + input.id;
+  const line = '- ' + time + ' ' + events[event][en ? 0 : 1] + counts + detail;
+  const suffix = ' · ' + input.id;
+  const tag = detail && typeof input.scope === 'string' ? journalTag(input.scope, day, line + suffix) : '';
+  const fact = line + tag + suffix;
   if (!host.allowMemory?.(path, null, grant, true)) throw new WriteConflict();
   const current = await host.read(path);
   const allowed = () => !!host.allowMemory?.(path, current, grant, true);

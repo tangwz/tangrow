@@ -1,20 +1,23 @@
 import { focusCard } from './focus';
-import { memoryPage } from './memory';
+import { journalNotice, memoryPage } from './memory';
 import type { ItemView } from 'obsidian';
 import type { ChatSource } from '../../engine/chat';
 import type { Bot } from '../entry';
+import { visibleReview } from '../setup';
 import type { ViewHost } from '../host';
 import { QuestionView, type Conversation } from './question';
 import { assignments } from './assignments';
 import type { Row } from '../../engine/assignment';
 import { evidence } from './evidence';
-import { results } from './brief';
+import type { BriefStart } from '../brief';
+import { results, startBriefTask } from './brief';
 import { consent } from './consent';
 import { trialSettings } from './trial';
 import { button, note, type Action } from './controls';
 import { translator } from './labels';
+import { botIcon } from './icon';
 
-type Page = 'memory' | 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove';
+type Page = 'memory' | 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove' | 'start';
 
 export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStatusBar']) {
   let observer = observe(root);
@@ -46,18 +49,21 @@ export class BotPanel {
   private unwatchStatusBar?: () => void;
   private revision = 0;
   private waiting = false;
+  private checkPreview?: () => boolean;
   private mounted = false;
   private connected = false;
-  private summary?: HTMLElement;
+  private selected?: BriefStart;
+  private refreshStart?: () => void;
   private badge?: HTMLElement;
   private settingsKey = '';
   private releasePiles?: () => void;
   private releaseAssignments?: ReturnType<typeof assignments>;
   private decisions?: HTMLElement;
-  delegateTask(row: Row, kind?: 'relay' | 'proactive', goal = '') { this.show('assigned', false, goal, undefined, row, kind); }
+  delegateTask(row: Row, kind?: 'relay' | 'proactive', goal = '') { this.show('assigned', undefined, goal, undefined, row, kind); }
   private results?: ReturnType<typeof results>;
   private question?: QuestionView;
-  private memoryEditing?: () => boolean;
+  private releaseJournal?: () => void;
+  private memoryEditing?: ReturnType<typeof memoryPage>;
   private delayedLanguage = false;
   private conversation?: Conversation;
 
@@ -93,6 +99,7 @@ export class BotPanel {
     this.show(this.page);
     let locale = this.host.language();
     this.unsubscribe = this.host.subscribe(() => {
+      this.memoryEditing?.checkAccess();
       this.updateBrief();
       this.releaseAssignments?.refresh();
       if (locale !== this.host.language()) {
@@ -118,7 +125,11 @@ export class BotPanel {
     this.releasePiles = undefined;
     this.results?.destroy();
     this.results = undefined;
+    this.refreshStart = this.selected = undefined;
     this.question?.destroy();
+    this.releaseJournal?.();
+    this.checkPreview = undefined;
+    this.memoryEditing = undefined;
     this.revision++;
     this.unsubscribe?.();
     this.unwatchStatusBar?.();
@@ -137,6 +148,7 @@ export class BotPanel {
 
   openSettings() { this.show(this.bot.established ? 'settings' : 'preview'); }
   openResults() { if (this.bot.established) this.show('results'); }
+  openDecisions() { if (this.bot.established) this.show('assigned'); }
 
   private readonly updateFollow = () => {
     if (this.page === 'main') this.question?.refreshFollow();
@@ -144,7 +156,12 @@ export class BotPanel {
   };
 
   private readonly updateBrief = () => {
-    if (!this.mounted || !this.bot.established) return;
+    if (!this.mounted) return;
+    this.checkPreview?.();
+    if (!this.bot.established) {
+      this.refreshStart?.();
+      return;
+    }
     if (this.bot.authorized()) {
       void this.bot.delegate?.restore().catch(() => {});
       this.bot.splits?.ensure();
@@ -163,13 +180,8 @@ export class BotPanel {
       return;
     }
     if (this.page === 'main' || this.page === 'lookup') this.question?.refreshRelay();
+    this.refreshStart?.();
     updateTabBadge(this.decisions, this.bot.delegate?.count ?? 0);
-    const page = this.summary && briefs.page(false);
-    if (this.summary) {
-      const title = this.bot.piles?.screens.some(s => s.pile.available) ? this.t('Go through yesterday’s notes') : page ? this.t('Today’s brief · {count} important', { count: page.urgent }) : '';
-      if (this.summary.textContent !== title) this.summary.textContent = title;
-      this.summary.hidden = !title;
-    }
     updateTabBadge(this.badge, Number(!!briefs.unread) + (this.bot.delegate?.unread ?? 0));
   };
   showTasks() { if (this.bot.established) this.show('main'); }
@@ -255,14 +267,14 @@ export class BotPanel {
 
   private header() {
     const bar = this.root.createDiv({ cls: 'tangrow-bot-header' });
-    const nested = ['memory', 'preview', 'consent', 'settings', 'remove'].includes(this.page);
+    const nested = ['memory', 'preview', 'consent', 'settings', 'remove', 'start'].includes(this.page);
     if (nested) this.icon(bar, 'chevron-left', this.t('Back'), () => this.back());
     else this.icon(bar, 'menu', this.t('Conversations'), () => {
       if (this.page !== 'ordinary') this.show('ordinary');
       this.chat.showConversations();
     });
-    const sprout = bar.createDiv({ cls: 'tangrow-bot-avatar', attr: { 'aria-hidden': 'true' } });
-    this.host.setIcon(sprout, 'sprout');
+    const avatar = bar.createDiv({ cls: 'tangrow-bot-avatar', attr: { 'aria-hidden': 'true' } });
+    this.host.setIcon(avatar, botIcon);
     if (nested) this.icon(bar, 'x', this.t('Close'), () => this.show(this.bot.established ? 'main' : 'ordinary'));
     else if (this.bot.established) this.icon(bar, 'settings', this.t('Bot settings'), () => this.show('settings'));
     else this.icon(bar, 'settings', this.t('Connection settings'), () => this.host.openSettings());
@@ -281,7 +293,7 @@ export class BotPanel {
     for (const [page, label, icon] of [
       ['main', 'Chats', 'messages-square'], ['assigned', 'Tasks', 'list-checks'], ['results', 'Results', 'files']
     ] as const) {
-      const active = page === this.page || (page === 'main' && (this.page === 'ordinary' || this.page === 'lookup'));
+      const active = page === this.page || (page === 'main' && ['ordinary', 'lookup', 'start'].includes(this.page));
       const item = this.icon(nav, icon, this.t(label), () => this.show(page));
       item.setAttribute('aria-pressed', String(active));
       if (page === 'assigned') this.decisions = item.createSpan();
@@ -289,8 +301,9 @@ export class BotPanel {
     }
   }
 
-  private show(page: Page, prepare = false, seed = '', draft?: string, row?: Row | Row[], kind?: 'relay' | 'proactive', reviewDay?: string) {
-    if (!this.mounted || this.bot.established && this.bot.access(false) && this.memoryEditing?.()) return;
+  private show(page: Page, action?: 'prepare' | 'pile', seed = '', draft?: string, row?: Row | Row[], kind?: 'relay' | 'proactive', reviewDay?: string) {
+    if (!this.mounted || this.bot.established && this.memoryEditing?.()) return;
+    this.checkPreview = undefined;
     this.memoryEditing = undefined;
     this.delayedLanguage = false;
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
@@ -304,12 +317,17 @@ export class BotPanel {
     this.results = undefined;
     this.question?.destroy();
     this.question = undefined;
-    this.summary = this.badge = this.decisions = undefined;
+    this.releaseJournal?.();
+    this.releaseJournal = undefined;
+    this.badge = this.decisions = undefined;
+    this.refreshStart = undefined;
+    if (page !== 'start') this.selected = undefined;
     this.page = page;
     this.waiting = false;
     const revision = ++this.revision;
     this.root.empty();
     this.header();
+    this.root.createEl('style', { text: panelStyles });
     const body = this.root.createDiv({ cls: 'tangrow-bot-body', attr: { tabindex: '-1' } });
     const t = this.t;
     switch (page) {
@@ -329,14 +347,15 @@ export class BotPanel {
               if (thread.draft === draft && this.bot.established) this.bot.questions.draft('main', '', []);
             }).catch(() => {});
           }, reviewDay, () => this.show('memory'), () => {
-            if (this.delayedLanguage && this.revision === revision) this.show('memory', false, '', undefined, undefined, undefined, reviewDay);
-          });
+            if (this.delayedLanguage && this.revision === revision) this.show('memory', undefined, '', undefined, undefined, undefined, reviewDay);
+          }, () => this.show('results'));
         break;
       case 'settings':
         body.createEl('h3', { text: t('Bot settings') });
         this.legacyHistory(body);
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
+        this.releaseJournal = journalNotice(body, this.bot.memory.logs, t);
         this.settingsKey = JSON.stringify(this.bot.briefs.settings);
         trialSettings(body, this.bot, t, {
           consent: () => this.show('consent'), memory: () => this.show('memory'),
@@ -358,17 +377,25 @@ export class BotPanel {
         this.bot.splits?.ensure();
         void this.bot.delegate?.restore().catch(() => {});
         this.connected = this.bot.authorized();
-        if (page === 'main') this.summary = button(body, '', () => this.show('results'));
+        if (page === 'main') this.releaseJournal = journalNotice(body, this.bot.memory.logs, t);
         if (page === 'main') focusCard(body, this.bot, t);
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
-          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft),
-          this.bot.delegate?.enabled ? (goal, original, target) => this.show('assigned', false, goal, original, target) : undefined, this.bot.followUps, this.bot.relays, parent => {
+          () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', 'prepare'), (seed, draft) => this.show('memory', undefined, seed, draft),
+          this.bot.delegate?.enabled ? (goal, original, target) => this.show('assigned', undefined, goal, original, target) : undefined, this.bot.followUps, this.bot.relays, parent => {
             if (!this.bot.briefs.active || this.bot.briefs.settings.questions === false) return;
             const task = this.bot.briefs.page(true)?.visible.find(item => item.completed);
             if (task) evidence(parent, this.bot.briefs, task, t, true);
-          }, this.bot.briefs, this.bot);
+          }, this.bot.briefs, this.bot, {
+            see: () => this.openResults(),
+            start: selected => { this.selected = selected; this.show('start'); },
+            pile: () => this.show('results', 'pile')
+          });
+        break;
+      case 'start':
+        if (this.selected) this.refreshStart = startBriefTask(body, this.bot, t, this.selected, () => this.openResults());
         break;
       case 'results': {
+        const brief = action === 'pile' ? undefined : body.createDiv();
         const slot = body.createDiv();
         if (this.bot.piles?.choice !== undefined) {
           let disposed = false;
@@ -376,14 +403,14 @@ export class BotPanel {
           void import('./pile').then(({ mountReviews }) => {
             if (!disposed) release = mountReviews(slot, this.bot.piles, this.host, t, () => this.show('consent'), id => {
               if (!this.bot.delegate?.list.some(d => d.id === id)) return false;
-              this.show('assigned', false, '', id);
+              this.show('assigned', undefined, '', id);
               return true;
             });
           });
           this.releasePiles = () => { disposed = true; release?.(); };
         }
-        this.results = results(body.createDiv(), this.bot, t, () => this.show('consent'), prepare, day => this.show('memory', false, '', undefined, undefined, undefined, day),
-          this.bot.delegate?.enabled ? (target, goal) => this.show('assigned', false, goal, undefined, target) : undefined);
+        this.results = results(brief ?? body.createDiv(), this.bot, t, () => this.show('consent'), action === 'prepare', day => this.show('memory', undefined, '', undefined, undefined, undefined, day),
+          this.bot.delegate?.enabled ? (target, goal) => this.show('assigned', undefined, goal, undefined, target) : undefined);
         if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true);
         break;
       }
@@ -395,7 +422,7 @@ export class BotPanel {
         }
         break;
     }
-    if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results'].includes(page)) this.tabs();
+    if (this.bot.established && ['ordinary', 'lookup', 'main', 'start', 'assigned', 'results'].includes(page)) this.tabs();
     this.updateBrief();
     if (moveFocus) body.focus({ preventScroll: true });
   }
@@ -437,7 +464,7 @@ export class BotPanel {
     const status = note(body, this.t('Checking local sources…'));
     status.setAttribute('role', 'status');
     try {
-      const review = await this.bot.review();
+      let review = await this.bot.review();
       if (revision !== this.revision) return;
       status.remove();
       if (review.loading) {
@@ -446,8 +473,22 @@ export class BotPanel {
         button(body, this.t('Check again'), () => this.show('consent'));
         return;
       }
+      let turn = 0;
+      const expire = () => {
+        this.bot.cancel(review);
+        this.checkPreview = undefined;
+        body.empty();
+        note(body, this.t('Sources or connection changed. Review them before confirming.')).setAttribute('role', 'alert');
+        button(body, this.t('Review again'), () => this.show('consent'));
+        return false;
+      };
+      this.checkPreview = () => this.bot.previewCurrent(review) || expire();
+      if (!this.checkPreview()) return;
+      body.addEventListener('toggle', () => { if (revision === this.revision) this.checkPreview?.(); }, true);
       note(body, this.t('Read access does not approve task edits. Only your separate approval can change a task line.'));
-      consent(body, this.t, review, this.bot.grants, {
+      const saved = this.bot.grants;
+      let scope = { memory: saved?.memory ?? true, log: saved?.log ?? true };
+      consent(body, this.t, review, saved, {
         settings: () => this.host.openSettings(),
         cancel: () => this.back(),
         refresh: () => this.show('consent'),
@@ -455,17 +496,32 @@ export class BotPanel {
         pile: this.bot.piles?.choice,
         work: this.bot.proactive?.choices,
         follow: this.bot.followUps.choice,
+        recheck: async (selected, show) => {
+          if (revision !== this.revision || !this.checkPreview?.()) return;
+          const request = ++turn;
+          const shared = { memory: scope.memory && selected.memory, log: scope.log && selected.log };
+          try {
+            const next = await this.bot.review(selected);
+            if (revision !== this.revision || request !== turn || !this.checkPreview) return;
+            if (!this.bot.previewCurrent(next) || JSON.stringify(visibleReview(next, shared)) !== JSON.stringify(visibleReview(review, shared))) {
+              expire();
+              return;
+            }
+            scope = selected;
+            review = next;
+            show(next);
+          } catch { if (revision === this.revision && request === turn) expire(); }
+        },
         submit: async (choice, automatic, follow, pile, work) => {
+          if (revision !== this.revision || !this.checkPreview?.()) return;
+          const request = ++turn;
           try {
             const first = !this.bot.established;
             const saved = await this.bot.confirm(review, choice, automatic, follow, { pile, ...work, calibrate: first });
-            if (revision !== this.revision) return;
+            if (revision !== this.revision || request !== turn) return;
             if (saved) this.show('main');
-            else {
-              note(body, this.t('Sources or connection changed. Review them before confirming.')).setAttribute('role', 'alert');
-              button(body, this.t('Review again'), () => this.show('consent'));
-            }
-          } catch { if (revision === this.revision) this.error(body); }
+            else expire();
+          } catch { if (revision === this.revision && request === turn) this.error(body); }
         }
       });
     } catch {
@@ -475,3 +531,49 @@ export class BotPanel {
     }
   }
 }
+
+const panelStyles = `
+.tangrow-bot-view .tangrow-bot-suggestion > :first-child {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.tangrow-bot-view .tangrow-bot-suggestion strong { min-width: 0; }
+@container (min-width: 235px) {
+  .tangrow-bot-view .tangrow-bot-suggestion .tangrow-bot-actions { flex-direction: row; }
+  .tangrow-bot-view .tangrow-bot-suggestion .tangrow-bot-action { flex: 1 1 5em; }
+}
+.tangrow-bot-view button.tangrow-brief-original {
+  display: block;
+  padding-inline: 0;
+  border: none;
+  border-radius: var(--radius-s);
+  text-align: start;
+}
+.tangrow-bot-view .tangrow-bot-card input[type="text"] { max-width: 100%; }
+.tangrow-bot-view .tangrow-bot-log-retry:empty { display: none; }
+.tangrow-bot-view .tangrow-bot-log-retry {
+  max-height: 30%;
+  overflow-y: auto;
+  padding: 3px;
+}
+.tangrow-bot-view .tangrow-bot-memory-change {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 8px;
+  margin-block: 8px;
+  border-inline-start: 2px solid var(--interactive-accent);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.tangrow-bot-view .tangrow-bot-memory-change :is(del, ins) { white-space: pre-wrap; }
+.tangrow-bot-view .tangrow-bot-memory-change del { color: var(--text-muted); }
+.tangrow-bot-view .tangrow-bot-memory-change ins { color: var(--text-normal); text-decoration: none; }
+.tangrow-bot-view .tangrow-bot-start pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--size-4-2);
+  background: var(--background-secondary);
+}
+`;

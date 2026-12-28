@@ -1,22 +1,53 @@
 import { isSetting } from '../intent';
 import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
-import type { MemoryPage } from '../memory';
+import type { MemoryPage, MemoryReceipt } from '../memory';
 import { oversizedRules, rules } from '../../engine/memory-patch';
-import { button, note } from './controls';
+import { button, check, note } from './controls';
 import type { Translate } from './labels';
 
+export function journalNotice(body: HTMLElement, logs: Bot['memory']['logs'], t: Translate) {
+  const notice = body.createDiv({ cls: 'tangrow-bot-log-retry' });
+  let stopped = false;
+  const render = () => {
+    if (stopped) return;
+    notice.empty();
+    const failure = logs.failure;
+    const queue = failure && logs.capture();
+    if (!queue) return;
+    const message = note(notice, failure === 'write'
+      ? t('Some daily log entries are pending on this device. Check the log for conflicts or unsaved edits.')
+      : t('Cannot access the log queue. Keep this vault open and check local storage.'));
+    message.setAttribute('role', 'alert');
+    const retry = button(notice, t('Retry log'), async () => {
+      if (stopped || retry.disabled || !body.isConnected || !logs.failure || logs.capture()?.token !== queue.token) return;
+      retry.disabled = true;
+      retry.textContent = t('Retrying…');
+      try { await queue.flush(); }
+      catch { render(); }
+      finally {
+        retry.disabled = false;
+        retry.textContent = t('Retry log');
+      }
+    });
+  };
+  const off = logs.subscribe(render);
+  render();
+  return () => { stopped = true; off(); };
+}
+
 export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Translate, manage: () => void,
-  seed = '', done?: () => void, dayFilter?: string, showAll?: () => void, settled?: () => void) {
+  seed = '', done?: () => void, dayFilter?: string, showAll?: () => void, settled?: () => void, closeReview?: () => void) {
   body.addClass('tangrow-bot-memory');
   body.createEl('h3', { text: t('Memory') });
-  if (dayFilter && showAll) button(body, t('Open memory'), showAll);
   const tools = body.createDiv({ cls: 'tangrow-bot-actions' });
   button(tools, t('Manage read access'), manage);
-  const warn = () => { status.textContent = t('Check access and the current note. Nothing else was changed.'); };
-  async function openLog(day?: string) {
+  const warn = () => { if (checkAccess()) status.textContent = t('Check access and the current note. Nothing else was changed.'); };
+  async function openLog(day?: string, page?: MemoryPage) {
+    if (!body.isConnected || page && !current(page)) return;
     try {
       const path = await bot.memory.logPath(day);
+      if (!body.isConnected || page && !current(page)) return;
       if (path) await host.revealSource(path);
       else status.textContent = t('No accessible log for that day.');
     } catch { warn(); }
@@ -30,38 +61,227 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     content.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button').forEach(field => { field.disabled = disabled; });
   }
   const edits = new Map<string, string>();
+  const recent = new Set<string>();
+  const scope = bot.memory.scope();
   let pending = seed;
   let busy = false;
-  let mounted = false;
-  const undoButtons: HTMLButtonElement[] = [];
-  function changed() {
-    const dirty = !!pending || !!edits.size;
-    for (const control of undoButtons) control.disabled = busy || dirty;
-    if (!dirty && !busy) settled?.();
+  let mounted: MemoryPage | 'hidden' | undefined;
+  type ProjectReview = { opener: HTMLButtonElement; sameProject?(): boolean };
+  let approval: { card: HTMLElement; project?: ProjectReview } | undefined;
+  let loadedFile: object | null | undefined;
+  let loadedRevision: string | undefined;
+  let reading = false;
+  let generation = 0;
+  const cleanOnly: HTMLButtonElement[] = [];
+  const dirty = () => !!pending || !!edits.size;
+  function hide() {
+    const ticket = ++generation;
+    mounted = 'hidden';
+    loadedFile = undefined;
+    approval = undefined;
+    reading = false;
+    content.empty();
+    status.empty();
+    cleanOnly.length = 0;
+    recent.clear();
+    seed = '';
+    if (!dirty()) {
+      note(content, dayFilter ? t('Allow memory and log access to review that day.') : t('Allow memory in read access before using it.'));
+      return;
+    }
+    note(content, t('Unsaved edits are hidden until the original memory note is accessible again with the same permission.'));
+    button(content, t('Discard all unsaved edits'), () => {
+      if (busy || ticket !== generation || !body.isConnected) return;
+      edits.clear();
+      pending = '';
+      hide();
+      changed();
+    }).disabled = busy;
   }
-  const refresh = async () => {
-
+  function access() {
+    if (!body.isConnected) return;
+    const state = scope?.inspect();
+    if (state && (!dayFilter || bot.grants?.log)) {
+      if (mounted && mounted !== 'hidden' && state.file !== loadedFile && (!busy || mounted.exists)) hide();
+      return state;
+    }
+    if (mounted !== 'hidden' || reading) hide();
+  }
+  function idle() {
+    const field = body.ownerDocument?.activeElement;
+    return !busy && !dirty() && !approval && !(field?.tagName === 'INPUT' && body.contains(field));
+  }
+  function checkAccess() {
+    const state = access();
+    if (!state) return false;
+    const revised = state.revision !== loadedRevision;
+    const moved = !busy && approval?.project?.sameProject?.() === false;
+    if (!busy && approval?.project && (revised || moved)) {
+      approval.card.remove();
+      approval = undefined;
+      syncActions();
+      status.textContent = t('Project or access changed.');
+    }
+    if (!reading && !busy) {
+      if (mounted === 'hidden') void refresh();
+      else if ((revised || moved) && idle()) void refresh(undefined, true);
+    }
+    return true;
+  }
+  function current(page: MemoryPage) {
+    return !!access() && mounted === page;
+  }
+  function syncActions() {
+    for (const control of cleanOnly) control.disabled = busy || dirty() || !!approval;
+  }
+  function changed() {
+    syncActions();
+    if (!dirty() && !busy) {
+      settled?.();
+      if (mounted && mounted !== 'hidden' && !reading) checkAccess();
+    }
+  }
+  async function refresh(focus?: string, passive = false) {
+    const before = access();
+    if (!before) return;
+    const ticket = ++generation;
+    reading = true;
     try {
       const page = await bot.memory.page();
-      if (!body.isConnected) return;
-      mounted = false;
+      if (ticket !== generation) return;
+      const after = access();
+      if (!after) return;
+      if (before.file !== after.file) return refresh(focus);
+      if (passive && !idle()) return;
+      if (before.revision !== after.revision) return refresh(focus, passive);
+      if (!page || page.path !== scope?.path) { hide(); return; }
+      if (mounted === 'hidden') status.empty();
+      mounted = page;
+      loadedFile = after.file;
+      loadedRevision = after.revision;
+      approval = undefined;
       content.empty();
-      undoButtons.length = 0;
-      if (!page || dayFilter && !bot.grants?.log) { note(content, t('Allow memory in read access before using it.')); return; }
-      render(page);
-      mounted = true;
+      cleanOnly.length = 0;
+      render(page, focus);
       changed();
-    } catch { warn(); }
-  };
-  function render(page: MemoryPage) {
+    } catch {
+      if (ticket !== generation || !body.isConnected) return;
+      const after = access();
+      if (!after) return;
+      if (before.file !== after.file) return refresh(focus);
+      hide();
+      status.textContent = t('Check access and the current note. Nothing else was changed.');
+    } finally {
+      if (ticket === generation) reading = false;
+    }
+  }
+  function render(page: MemoryPage, focus?: string) {
+    const history = page.history();
+    const inline = history.filter(item => recent.has(item.id) && item.edit);
+    function receipt(parent: HTMLElement, { id, edit, time }: MemoryReceipt, index?: number) {
+      const date = time && new Date(time).toLocaleString(host.language?.());
+      const title = [edit?.section, date].filter(Boolean).join(' · ');
+      const card = parent.createDiv({ cls: 'tangrow-bot-memory-change', attr: { role: 'group', 'aria-label': title, tabindex: '-1' } });
+      card.createEl('strong', { text: title });
+      if (edit?.original) card.createEl('del', { text: '− ' + edit.original });
+      if (edit?.replacement) card.createEl('ins', { text: '+ ' + edit.replacement });
+      const label = index === undefined ? edit?.replacement ? t('Undo edit') : t('Put back')
+        : index === 0 ? t('Undo latest memory change') : t('Undo earlier memory change · {number}', { number: index + 1 });
+      cleanOnly.push(button(card, label, async () => {
+        if (busy || dirty() || !current(page)) return;
+        lock(true);
+        try {
+          const undone = await page.undo(id);
+          if (!current(page)) return;
+          if (!undone) warn();
+          else status.textContent = t('Memory change undone.');
+          await refresh();
+        } catch { warn(); }
+        finally { lock(false); if (checkAccess()) changed(); }
+      }));
+      if (focus === id) card.focus();
+    }
     if (!page.groups.length) note(content, t('Check the headings in the memory note.'));
     if (page.exists) button(content, t('Open memory note'), async () => {
-      try { if ((await bot.memory.page())?.path === page.path) await host.revealSource(page.path); } catch { warn(); }
+      if (!current(page)) return;
+      try { if ((await bot.memory.page())?.path === page.path && current(page)) await host.revealSource(page.path); } catch { warn(); }
     });
     const preview = content.createDiv();
-    function review(text: string | null, row?: { line: number; title: string; key: string }) {
-      status.empty();
+    function cancel() {
+      if (approval) {
+        approval = undefined;
+        syncActions();
+      }
       preview.empty();
+    }
+    function confirmAction(card: HTMLElement, label: string, apply: () => Promise<void>, project?: ProjectReview) {
+      approval = { card, project };
+      syncActions();
+      const bar = card.createDiv({ cls: 'tangrow-bot-actions' });
+      button(bar, t('Cancel'), () => {
+        if (busy || approval?.card !== card || !current(page)) return;
+        cancel();
+        changed();
+        project?.opener.focus();
+      });
+      button(bar, label, async () => {
+        if (busy || approval?.card !== card || !current(page)) return;
+        if (project && (!checkAccess() || approval?.card !== card)) return;
+        lock(true);
+        try { await apply(); }
+        catch { warn(); }
+        finally { lock(false); if (checkAccess()) changed(); }
+      }, true);
+      card.focus();
+    }
+    function projectLink(parent: HTMLElement, title: string) {
+      const link = page.disconnects?.get(title);
+      if (!link || !link.linked && !link.restore) return;
+      const open = button(parent, link.linked ? t('Unlink') : t('Undo adding the project ID'), () => {
+        if (busy || dirty() || approval || !current(page)) return;
+        status.empty();
+        cancel();
+        const card = preview.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
+        card.createEl('strong', { text: title });
+        let restore = !link.linked;
+        if (link.linked) {
+          note(card, t('Bot will stop using this section and its matching log entries. The heading and memory entries stay in the note.'));
+          note(card, link.synced ? t('This change syncs with the memory note.') : t('This affects only the current session.'));
+          if (link.restore) check(card, t('Also remove the project ID added to {path}', { path: link.restore }),
+            false, checked => { restore = checked; });
+        } else if (link.restore) {
+          note(card, t('Remove the added project ID and restore {path} without linking any memory.', { path: link.restore }));
+        }
+        confirmAction(card, link.linked ? t('Confirm unlink') : t('Confirm ID removal'), async () => {
+          if (dirty()) return;
+          const result = await link.disconnect(restore).catch(() => 'check');
+          if (!current(page)) return;
+          if (result === 'check') status.textContent = t('Check the project note and Bot memory to see what changed.');
+          else if (result === 'retained') status.textContent = t('Project memory unlinked. The project ID was kept.');
+          else if (!result) warn();
+          else if (!link.linked) status.textContent = t('Project note restored.');
+          else status.textContent = restore ? t('Project memory unlinked and project note restored.') : t('Project memory unlinked.');
+          await refresh();
+        }, { opener: open, sameProject: link.sameProject });
+        checkAccess();
+      });
+      cleanOnly.push(open);
+    }
+    function editField(field: HTMLInputElement, initial: string, update: (value: string) => void) {
+      function change(discard: boolean) {
+        if (busy || !current(page)) return;
+        if (discard) field.value = initial;
+        update(field.value);
+        cancel();
+        changed();
+      }
+      field.addEventListener('input', () => change(false));
+      return () => change(true);
+    }
+    function review(text: string | null, row?: { line: number; title: string; key: string }) {
+      if (busy || !current(page)) return;
+      status.empty();
+      cancel();
       if (text && isSetting(text)) { note(preview, t('Change this in Bot settings.')); return; }
       const plan = page.preview(text, row);
       if (!plan) {
@@ -74,82 +294,98 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       note(card, plan.path + ' · ' + plan.section);
       card.createEl('pre', { cls: 'tangrow-engine-diff', text: [plan.original && '− ' + plan.original,
         plan.replacement && '+ ' + plan.replacement].filter(Boolean).join('\n') });
-      const bar = card.createDiv({ cls: 'tangrow-bot-actions' });
-      button(bar, t('Cancel'), () => preview.empty());
-      button(bar, t(row ? text === null ? 'Confirm deletion' : 'Confirm edit' : 'Remember'), async () => {
-        if (busy || !body.isConnected || dayFilter && !bot.grants?.log) return;
-        lock(true);
-        try {
-          await plan.confirm();
-          if (row) edits.delete(row.key);
-          else { pending = ''; done?.(); }
-          seed = '';
-          status.textContent = t('Memory updated.');
-          await refresh();
-        } catch { warn(); }
-        finally { lock(false); changed(); }
-      }, true);
-      card.focus();
+      confirmAction(card, t(row ? text === null ? 'Confirm deletion' : 'Confirm edit' : 'Remember'), async () => {
+        const id = await plan.confirm();
+        if (!body.isConnected || !scope?.active()) return;
+        if (row) edits.delete(row.key);
+        else { pending = ''; done?.(); }
+        seed = '';
+        if (!current(page)) { hide(); return; }
+        if (row) recent.add(id);
+        status.textContent = t('Memory updated.');
+        await refresh(id);
+      });
     }
     if (!dayFilter) {
       const field = content.createEl('input', { attr: { type: 'text', 'aria-label': t('New preference') } });
       field.value = pending;
-      field.addEventListener('input', () => { pending = field.value; seed = ''; preview.empty(); changed(); });
+      const discard = editField(field, '', value => { pending = value; seed = ''; });
       button(content, t('Preview preference'), () => review(field.value));
-      button(content, t('Discard draft'), () => { field.value = pending = seed = ''; preview.empty(); changed(); });
+      button(content, t('Discard draft'), discard);
       if (seed) review(seed);
-      const history = page.receipts.length > 1 ? content.createEl('details') : undefined;
-      history?.createEl('summary', { text: t('Earlier memory changes') });
-      page.receipts.forEach((id, index) => {
-        const when = page.time(id);
-        const label = !index ? t('Undo latest memory change') : t('Undo earlier memory change · {number}', { number: index + 1 })
-          + (when ? ' · ' + new Date(when).toLocaleString(host.language()) : '');
-        undoButtons.push(button(index ? history! : content, label, async () => {
-          if (busy || edits.size || pending || !body.isConnected) return;
-          lock(true);
-          try {
-            if (!await page.undo(id)) warn();
-            else status.textContent = t('Memory change undone.');
-            await refresh();
-          } catch { warn(); }
-          finally { lock(false); changed(); }
-        }));
-      });
+      let earlier: HTMLDetailsElement | undefined;
+      for (const [index, item] of history.entries()) {
+        if (recent.has(item.id) && item.edit) continue;
+        if (index && !earlier) {
+          earlier = content.createEl('details', { cls: 'tangrow-bot-details' });
+          earlier.createEl('summary', { text: t('Earlier memory changes') });
+        }
+        receipt(earlier ?? content, item, index);
+      }
       if (page.receipts.length) note(content, t('Undo before switching to a release build. It may discard this undo record.'));
     }
-    if (dayFilter) note(content, t('Review memory from {date}', { date: dayFilter }));
-    note(content, t('Open a line to see its source, edit or delete it.'));
+    if (dayFilter) {
+      note(content, t('Review memory from {date}', { date: dayFilter }));
+      note(content, t('Editing or deleting an entry changes only that line in Bot memory.'));
+    }
+    else note(content, t('Open a line to see its source, edit or delete it.'));
     const unmatched = new Set(edits.keys());
     for (const { title, start, end, rows } of page.groups) {
       const inReview = (raw: string) => !dayFilter || !rules(title) && /(?:你说的|我看到的|You said|I noticed).*?(\d{4}-\d\d-\d\d)[）)]\s*$/u.exec(raw)?.[1] === dayFilter;
-      if (dayFilter && !rows.slice(start, end).some(inReview)) continue;
+      const updates = inline.filter(item => item.edit?.section === title);
+      if (dayFilter && !updates.length && !rows.slice(start, end).some(inReview)) continue;
       const project = /^(项目|Project) · /u.test(title);
-      const list = project ? content.createEl('details', { cls: 'tangrow-bot-details' }) : content.createDiv();
+      const list = project && !dayFilter ? content.createEl('details', { cls: 'tangrow-bot-details' }) : content.createDiv();
       const lines = rows.slice(start, end).filter(r => r.trim() && inReview(r));
-      list.createEl(project ? 'summary' : 'h4', { text: title + (project ? ' · ' + lines.length : '') });
+      const pendingProject = !dayFilter && page.unconfirmed?.get(title);
+      list.createEl(project && !dayFilter ? 'summary' : 'h4', { text: title + (project ? ' · ' + lines.length : '')
+        + (pendingProject ? ' · ' + t('Review needed') : '') });
+      if (pendingProject) {
+        note(list, t('Check the entries below before using this section for {path}. Earlier project logs stay private.', { path: pendingProject.path }));
+        if (pendingProject.identify) note(list, t('This adds a tangrow_id to {path} and saves the link in Bot memory.', { path: pendingProject.identify }));
+        else note(list, pendingProject.synced ? t('The link syncs with the memory note.') : t('Only for this session. Recheck after reopening the vault.'));
+        cleanOnly.push(button(list, t('Use this memory for this project'), async () => {
+          if (busy || dirty() || approval || !current(page)) return;
+          lock(true);
+          try {
+            const result = await pendingProject.confirm();
+            if (!current(page)) return;
+            if (result === true) status.textContent = t('Project memory confirmed.');
+            else if (result === 'check') status.textContent = t('Check the project note and memory. If the ID was saved, retrying will reuse it.');
+            else warn();
+            await refresh();
+          } catch { warn(); }
+          finally { lock(false); if (checkAccess()) changed(); }
+        }));
+      }
+      if (project && !dayFilter) projectLink(list, title);
+      if (updates.length && 'open' in list) list.open = true;
       if (rules(title)) note(list, t('Your rules · {count} / 2000 characters. Approved requests keep the full text.',
         { count: lines.reduce((n, r) => n + [...r.trim()].length, 0) }));
-      for (let line = start; line < end; line++) {
+      for (let line = start; line <= end; line++) {
+        for (const item of updates) {
+          if (Math.min(end, Math.max(start, item.edit!.line)) === line) receipt(list, item);
+        }
+        if (line === end) break;
         const raw = rows[line]!.trimEnd();
         if (!raw.trim() || !inReview(raw)) continue;
         const detail = list.createEl('details', { cls: 'tangrow-bot-details' });
         detail.createEl('summary', { text: raw.replace(/^- /u, '').replace(/[（(](?:你说的|我看到的|You said|I noticed).*$/u, '') });
         note(detail, raw);
         const day = /(?:你说的|我看到的|You said|I noticed).*?((?:\d{4}-)?\d\d-\d\d)[）)]\s*$/u.exec(raw)?.[1];
-        if (day && !rules(title) && bot.grants?.log) button(detail, t('Open that day’s log'), () => openLog(day));
+        if (day && !rules(title) && bot.grants?.log) button(detail, t('Open that day’s log'), () => openLog(day, page));
         const field = detail.createEl('input', { attr: { type: 'text', 'aria-label': t('Edit memory line') } });
         const key = JSON.stringify([title, raw, rows.slice(start, line).filter(r => r.trimEnd() === raw).length]);
         unmatched.delete(key);
         field.value = edits.get(key) ?? raw;
-        detail.open = edits.has(key);
-        field.addEventListener('input', () => {
-          if (field.value === raw) edits.delete(key);
-          else edits.set(key, field.value);
-          preview.empty();
-          changed();
+        detail.open = !!dayFilter || edits.has(key);
+        if (edits.has(key) && 'open' in list) list.open = true;
+        const discard = editField(field, raw, value => {
+          if (value === raw) edits.delete(key);
+          else edits.set(key, value);
         });
         const actions = detail.createDiv({ cls: 'tangrow-bot-actions' });
-        button(actions, t('Discard edit'), () => { field.value = raw; edits.delete(key); preview.empty(); changed(); });
+        button(actions, t('Discard edit'), discard);
         button(actions, t('Preview edit'), () => review(field.value, { title, line, key }));
         button(actions, t('Delete entry'), () => review(null, { title, line, key }));
       }
@@ -161,16 +397,22 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       note(draft, t('The original line changed. Copy your draft before discarding it.'));
       draft.createEl('pre', { text: edits.get(key)! });
       button(draft, t('Discard edit'), () => {
+        if (busy || !current(page)) return;
         edits.delete(key);
         draft.empty();
         changed();
       });
     }
+    if (dayFilter) {
+      const actions = content.createDiv({ cls: 'tangrow-bot-actions' });
+      if (showAll) cleanOnly.push(button(actions, t('Open memory'), () => { if (current(page)) showAll(); }));
+      if (closeReview) cleanOnly.push(button(actions, t('Looks good'), () => { if (current(page)) closeReview(); }, true));
+    }
   }
   void refresh();
-  return () => {
-    if (!busy && (!mounted || !pending && !edits.size)) return false;
+  return Object.assign(() => {
+    if (!busy && !dirty()) return false;
     status.textContent = t('Finish or discard your edits before leaving.');
     return true;
-  };
+  }, { checkAccess });
 }
