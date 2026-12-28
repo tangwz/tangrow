@@ -204,6 +204,14 @@ export class BotPanel {
     }, true).hidden = !!this.bot.removal;
   }
 
+  private legacyHistory(parent: HTMLElement) {
+    const history = this.host.legacyHistory?.();
+    if (!history) return;
+    const details = parent.createEl('details', { cls: 'tangrow-bot-details' });
+    details.createEl('summary', { text: this.t('Earlier version · {pending} pending, {changes} change records (read-only)', history) });
+    note(details, this.t('Back up the vault including {file}. To review or undo old changes, use the earlier version on a backup on the original device. Do not downgrade this vault.', history));
+  }
+
   private readonly refreshIntro = () => {
     const intro = this.root.querySelector<HTMLElement>('.tangrow-bot-intro');
     if (!intro) return;
@@ -224,6 +232,7 @@ export class BotPanel {
         break;
       default:
         note(intro, t('Use ordinary conversations now, or preview your tasks before setting up Bot.'));
+        this.legacyHistory(intro);
         this.entryButton(intro);
     }
   };
@@ -318,6 +327,7 @@ export class BotPanel {
         break;
       case 'settings':
         body.createEl('h3', { text: t('Bot settings') });
+        this.legacyHistory(body);
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
         this.settingsKey = JSON.stringify(this.bot.briefs.settings);

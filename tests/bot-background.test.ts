@@ -4,7 +4,8 @@ import { IDBFactory } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
 import type { BotHost } from '../src/bot/host';
 import { Scheduler } from '../src/bot/scheduler';
-import { budget } from '../src/bot/budget';
+import { budget, releaseUnsent } from '../src/bot/budget';
+import { withStore } from '../src/bot/threads';
 import { briefPage, prepareBrief, suggestions } from '../src/bot/brief';
 import { dayKey } from '../src/model';
 import { AccessChanged } from '../src/bot/access';
@@ -54,6 +55,48 @@ async function fixture(allow = false) {
   const tick = (s = scheduler) => s.tick('brief', permit => prepareBrief(host, permit));
   return { host, files, state, reads, sent, tasks, restart, scheduler, tick, confirm, bot, exclusions };
 }
+
+test('an earlier automatic brief stays charged across windows, refunds and restarts without rewriting the old ledger', async () => {
+  const { host, tick, restart, sent } = await fixture();
+  const day = host.today();
+  const legacy = { count: 1, tokens: 0, reported: 0, brief: true, reservation: 'old' };
+  await withStore(host, 'readwrite', store => {
+    store.put(legacy, 'usage/' + day);
+    store.put({ used: 18, knowledge: 11, brief: false }, ['budget', day]);
+  });
+  await Promise.all([tick(), tick(restart())]);
+  assert.deepEqual(sent, []);
+  await releaseUnsent(host, day, 'old', host.vaultId());
+  const reserve = () => budget(host, day, { job: 'knowledge', limit: () => 20, active: () => true });
+  const both = await Promise.all([reserve(), reserve()]);
+  assert.equal(both.filter(result => result.granted).length, 1);
+  const full = { used: 20, knowledge: 12, brief: true, granted: false };
+  assert.deepEqual(await budget(host, day), full);
+  assert.deepEqual(await budget(host, day, { job: 'other', limit: () => 20, active: () => true }), full);
+  assert.equal((await budget(host, '2026-12-26')).used, 0);
+  let old!: IDBRequest;
+  let current!: IDBRequest;
+  await withStore(host, 'readonly', store => {
+    old = store.get('usage/' + day);
+    current = store.get(['budget', day]);
+  });
+  assert.deepEqual(old.result, legacy);
+  assert.deepEqual(current.result, { used: 19, knowledge: 12, brief: false });
+});
+
+test('corrupt old usage fails closed for that day and valid old totals do not block a new brief', async () => {
+  const { host, tick, sent } = await fixture();
+  const day = host.today();
+  const set = (count: number) => withStore(host, 'readwrite', store => {
+    store.put({ count, reported: 1, tokens: 10 }, 'usage/' + day);
+  });
+  await set(-1);
+  await assert.rejects(budget(host, day, { job: 'brief', limit: () => 40, active: () => true }));
+  await set(2);
+  assert.ok(await tick());
+  assert.equal(sent.length, 1);
+  assert.deepEqual(await budget(host, day), { used: 3, knowledge: 0, brief: true, granted: false });
+});
 
 test('two windows and a restart dispatch only once, no ordinary bodies, live overdue counts and local originals', async () => {
   const { host, tick, restart, sent, tasks, reads } = await fixture();

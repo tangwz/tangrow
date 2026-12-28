@@ -14,7 +14,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 function optionalString(value: unknown): value is string | undefined { return value === undefined || typeof value === 'string'; }
 
-function readItem(value: unknown): ItemState | null {
+export function readItem(value: unknown): ItemState | null {
   if (!isRecord(value) || !STATUSES.includes(value.status as ItemStatus)) return null;
   if (value.pause !== undefined && !PAUSES.includes(value.pause as PauseReason)) return null;
   if (value.undo !== undefined && !UNDO.includes(value.undo as UndoStatus)) return null;

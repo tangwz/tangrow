@@ -10,9 +10,10 @@ import { scopeReport, type RunReport } from './run-report';
 import { history } from './assignment-history';
 import { applyAssignment, type AssignmentAction, type Destination } from './assignment';
 import { revisionOf } from './revision';
+import { pruneLegacyBotRuns, separateLegacyBotRuns, type LegacyBotRuns } from './legacy-bot-runs';
 import {
   compactRecord, emptyRuns, proposalActionable, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
-  type EngineRuns, type ExternalBatch, type ExternalSubmission, type StoredChangeSet, type StoredProposal
+  type EngineRuns, type ExternalBatch, type ExternalSubmission, type StoredChangeSet, type StoredProposal, type StoredRuns
 } from './runs';
 import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
@@ -83,6 +84,7 @@ function retitled(body: string, old: string, next: string, generated: boolean): 
 
 export class EngineRuntime {
   private runs: EngineRuns = emptyRuns();
+  declare private legacy?: LegacyBotRuns;
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
   private background = false;
@@ -200,6 +202,14 @@ export class EngineRuntime {
   }
 
   load(value: unknown): void {
+    ownerBot: {
+      this.legacy = undefined;
+      if (this.deps.host.allowTaskEdit) {
+        const { active, retained } = separateLegacyBotRuns(value);
+        this.legacy = pruneLegacyBotRuns(retained, this.deps.now());
+        value = active;
+      }
+    }
     this.runs = readEngineRuns(value, this.deps.now());
     // A release build has no owner task host. Never present or resume these records there.
     if (!this.deps.host.allowTaskEdit) {
@@ -208,6 +218,25 @@ export class EngineRuntime {
     }
   }
   toJSON(): EngineRuns { return clone(pruneRuns(this.runs, this.deps.now())); }
+
+  forStorage(): StoredRuns {
+    const runs = this.toJSON();
+    ownerBot: if (this.legacy) {
+      const legacy = pruneLegacyBotRuns(this.legacy, this.deps.now());
+      if (!legacy) return runs;
+      const { proposals, changeSets } = structuredClone(legacy);
+      if (legacy.recoveryOnly) return { ...runs, legacyBotRecoveryOnly: true, changeSets: [...runs.changeSets, ...changeSets] };
+      return { ...runs, proposals: [...runs.proposals, ...proposals], changeSets: [...runs.changeSets, ...changeSets] };
+    }
+    return runs;
+  }
+
+  legacyCounts() {
+    ownerBot: if (this.legacy) {
+      const legacy = pruneLegacyBotRuns(this.legacy, this.deps.now());
+      if (legacy) return { pending: legacy.proposals.length, changes: legacy.changeSets.length };
+    }
+  }
 
   /** True while a foreground model request (an organizing run or a conversation turn) is waiting for its reply. */
   get generating(): boolean { return this.running > 0; }
@@ -1061,7 +1090,11 @@ export class EngineRuntime {
         const retained = receipts?.filter(r => r.device !== this.deps.device());
         const pending = this.runs.pendingLog;
         const remaining = pending?.filter(p => p.device !== this.deps.device());
-        if (!removed.length && kept.length === history.length && remaining?.length === pending?.length && retained?.length === receipts?.length) return;
+        const legacy = this.legacy;
+        const recovery = pruneLegacyBotRuns(legacy, this.deps.now(), true);
+        if (!removed.length && kept.length === history.length && remaining?.length === pending?.length && retained?.length === receipts?.length
+          && recovery === legacy) return;
+        this.legacy = recovery;
         if (retained?.length) this.runs.assignmentReceipts = retained;
         else delete this.runs.assignmentReceipts;
         if (remaining?.length) this.runs.pendingLog = remaining;
@@ -1069,7 +1102,16 @@ export class EngineRuntime {
         this.runs.changeSets = kept;
         this.runs.proposals = previous.filter(entry => entry.proposal.source !== 'bot');
         try { await this.deps.persist(); }
-        catch (error) { this.runs.assignmentReceipts = receipts; this.runs.pendingLog = pending; this.runs.proposals = previous; this.runs.changeSets = history; throw error; }
+        catch (error) {
+          this.legacy = legacy;
+          if (receipts) this.runs.assignmentReceipts = receipts;
+          else delete this.runs.assignmentReceipts;
+          if (pending) this.runs.pendingLog = pending;
+          else delete this.runs.pendingLog;
+          this.runs.proposals = previous;
+          this.runs.changeSets = history;
+          throw error;
+        }
         for (const { proposal } of removed) {
           this.checked.delete(proposal.id);
           for (const change of proposal.changes) this.rejectedEdits.delete(editKey(proposal.id, change.id));

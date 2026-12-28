@@ -6,6 +6,16 @@ export type Limit = 20 | 40 | 60;
 export type Job = 'brief' | 'knowledge' | 'other';
 interface Usage { used: number; knowledge: number; brief: boolean; reservation?: string }
 
+function legacyUsage(value: unknown) {
+  if (value === undefined) return { count: 0, brief: false };
+  if (!value || typeof value !== 'object') return null;
+  const { count, tokens, reported, brief } = value as Record<string, unknown>;
+  if (typeof count !== 'number' || typeof tokens !== 'number' || typeof reported !== 'number'
+    || ![count, tokens, reported].every(n => Number.isSafeInteger(n) && n >= 0)
+    || count > 60 || reported > count || brief !== undefined && brief !== true) return null;
+  return { count, brief: brief === true };
+}
+
 // An interrupted release may be retried only by this live controller.
 const unsent = new WeakMap<BotHost, { day: string; reservation: string; vault: string }>();
 
@@ -19,14 +29,19 @@ export async function budget(host: BotHost, day: string, reserve?: {
     await releaseUnsent(host, day, pending.reservation, pending.vault);
   }
   let granted = false;
+  let previous = { count: 0, brief: false };
   let usage: Usage = { used: 0, knowledge: 0, brief: false };
   await withStore(host, reserve ? 'readwrite' : 'readonly', store => {
     const key = ['budget', day];
+    const legacy = store.get('usage/' + day);
     const read = store.get(key);
     read.onsuccess = () => {
+      const prior = legacyUsage(legacy.result);
+      if (!prior) { store.transaction.abort(); return; }
+      previous = prior;
       if (read.result !== undefined) usage = read.result;
-      if (!reserve || !reserve.active() || !(usage.used < reserve.limit())) return;
-      if (reserve.job === 'brief' && usage.brief) return;
+      if (!reserve || !reserve.active() || !(usage.used + previous.count < reserve.limit())) return;
+      if (reserve.job === 'brief' && (usage.brief || previous.brief)) return;
       if (reserve.job === 'knowledge' && !(usage.knowledge < 12)) return;
       usage.used++;
       if (reserve.job === 'brief') {
@@ -39,8 +54,7 @@ export async function budget(host: BotHost, day: string, reserve?: {
       granted = true;
     };
   }, reserve ? 'strict' : 'default');
-  const { reservation: _, ...visible } = usage;
-  return { ...visible, granted };
+  return { used: usage.used + previous.count, knowledge: usage.knowledge, brief: usage.brief || previous.brief, granted };
 }
 
 // Only the caller that observed a refusal before the provider handoff may

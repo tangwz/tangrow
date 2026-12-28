@@ -62,6 +62,7 @@ export interface TaskCards {
 }
 
 export interface ViewHost {
+  legacyHistory?(): { pending: number; changes: number; file: string } | undefined;
   tasks?: TaskCards;
   ItemView: typeof ItemView;
   composition?(input: HTMLTextAreaElement): DraftComposition;

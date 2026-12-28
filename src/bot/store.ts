@@ -15,8 +15,21 @@ export interface Grants {
   autoMemory?: boolean;
 }
 
+interface LegacySettings {
+  writing?: unknown;
+  briefing?: unknown;
+}
+
+function validLegacyWriting(value: unknown) {
+  if (!value || typeof value !== 'object') return false;
+  const { id, memory, log, first } = value as Record<string, unknown>;
+  return typeof id === 'string' && /^[\w-]{1,64}$/u.test(id) && typeof memory === 'boolean'
+    && typeof log === 'boolean' && (first === undefined || first === true);
+}
+
 export interface Authorization extends Grants {
   version: 1;
+  legacySettings?: LegacySettings;
   questions?: true;
   briefConsent?: string;
   automaticBrief?: true;
@@ -42,7 +55,7 @@ export function validFolder(path: unknown): path is string {
 
 export function load(host: BotHost, strict = false): Authorization | 'removing' | null {
   try {
-    const value = host.loadLocal(KEY) as (Partial<Authorization> & { removing?: boolean }) | null;
+    const value = host.loadLocal(KEY) as (Partial<Authorization> & LegacySettings & { removing?: boolean }) | null;
     if (value?.version === 1 && value.removing === true) return 'removing';
     if (value?.version !== 1 || typeof value.connection !== 'string' || !value.connection
       || typeof value.recipient !== 'string' || !value.recipient || typeof value.model !== 'string'
@@ -54,6 +67,15 @@ export function load(host: BotHost, strict = false): Authorization | 'removing' 
       || (value.journal !== undefined && typeof value.journal !== 'boolean')
       || [value.memoryGrant, value.journalGrant].some(id => id !== undefined && (typeof id !== 'string' || !/^[a-z0-9-]{36}$/iu.test(id)))
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
+    if (value.writing !== undefined || value.briefing !== undefined) {
+      const { connection, recipient, model, folders, memory, log, questions, scopeChange, writing, briefing } = value;
+      if (writing !== undefined && !validLegacyWriting(writing)) return null;
+      return {
+        version: 1, connection, recipient, model, folders, memory, log, legacySettings: { writing, briefing },
+        ...(questions === true ? { questions } : {}),
+        ...(typeof scopeChange === 'string' ? { scopeChange } : {})
+      };
+    }
     // v1 covered habits and assignment answers only. A main-thread work
     // decision or lookup count requires a fresh, explicit confirmation.
     if (value.autoMemory !== undefined && (value.autoMemory !== true || !host.ownerTrial || !value.memory || !value.journal || !value.log
@@ -91,6 +113,7 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
     && original?.length && original.every(folder => choice.folders.includes(folder));
   const data: Authorization = {
     briefConsent,
+    ...(previous && previous !== 'removing' && previous.legacySettings ? { legacySettings: previous.legacySettings } : {}),
     ...(host.ownerTrial && briefConsent && (reviewed || prior?.trialConsent) ? { trialConsent: trialProof(briefConsent) } : {}),
     ...(host.automatic && host.pile && host.assignment ? {
       ...(choice.folders.length && (reviewed ? work.proactive === true : !host.ownerTrial && prior?.proactive === true) ? { proactive: true as const } : {}),
@@ -107,8 +130,9 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
     ...(host.ownerTrial && host.memory && briefConsent && choice.memory && choice.log && choice.journal === true
       && (reviewed ? choice.autoMemory === true : prior?.autoMemory === true)
       ? { autoMemory: true, factConsent: 'facts-v2:' + briefConsent } : {}),
-    ...(host.memory && choice.memory ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),
-    ...(host.memory && choice.journal === true ? { journal: true, journalGrant: prior?.journalGrant ?? crypto.randomUUID() } : {}),
+    ...(host.memory && choice.memory && (reviewed || prior?.memoryGrant) ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),
+    ...(host.memory && choice.journal === true && (reviewed || prior?.journalGrant)
+      ? { journal: true, journalGrant: prior?.journalGrant ?? crypto.randomUUID() } : {}),
     version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,
     folders: [...new Set(choice.folders)], memory: choice.memory, log: choice.log
   };

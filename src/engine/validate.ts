@@ -53,7 +53,7 @@ function insideFolder(path: string, folder: string): boolean {
   return base !== '' && path.startsWith(`${base}/`);
 }
 
-function safeNotePath(path: string): boolean {
+export function safeNotePath(path: string): boolean {
   return path.endsWith('.md') && !path.split('/').some((part) => part === '' || part === '.' || part === '..' || part.startsWith('.'));
 }
 

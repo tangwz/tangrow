@@ -159,6 +159,8 @@
   "Set up Bot": "建立糖果",
   "Agree and set up": "同意并建立",
   "Bot settings": "糖果设置",
+  "Earlier version · {pending} pending, {changes} change records (read-only)": "旧版记录（只读）· 待确认 {pending} 项，变更 {changes} 条",
+  "Back up the vault including {file}. To review or undo old changes, use the earlier version on a backup on the original device. Do not downgrade this vault.": "请备份整个库，包含 {file}。如需核对或撤销旧变更，请在原设备上用旧版打开备份副本。请勿直接降级当前库。",
   "Chats": "会话",
   "Assignments": "交办",
   "Results": "成果",
