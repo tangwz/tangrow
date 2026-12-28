@@ -230,7 +230,7 @@ export class QuestionView {
           }
           this.refreshSplits();
         });
-        note(card, this.t('Undo before switching to a release build. It may discard this undo record.'));
+        note(card, this.t('Undo records stay on this device for up to 7 days. Return to this build to undo.'));
       });
     }
     reconcileCards(this.splitSlot, this.splitCards, cards);

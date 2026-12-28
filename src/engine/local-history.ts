@@ -1,0 +1,230 @@
+// An old reader reconstructs engine records without their source. Even an
+// in-flight card can then run on startup. Never give it a second copy.
+import { revisionOfParts } from './revision';
+import { emptyRuns, ENGINE_RUNS_VERSION, type StoredRuns } from './runs';
+
+type PrivateRuns = Pick<StoredRuns, 'proposals' | 'changeSets' | 'assignmentReceipts' | 'pendingLog' | 'legacyBotRecoveryOnly'>;
+interface Snapshot { engine?: StoredRuns; isolatedHistory?: string }
+interface Checkpoint {
+  version: 1;
+  revision: string;
+  device: string;
+  history: PrivateRuns;
+  // Only present between the durable copy and verified removal from plugin data.
+  migrating?: string;
+}
+const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const proposal = (v: unknown) => record(v) && record(v.proposal) && v.proposal.source === 'bot';
+const change = (v: unknown) => record(v) && v.source === 'bot';
+const nonempty = (r: PrivateRuns) => !!(r.proposals.length || r.changeSets.length || r.assignmentReceipts?.length || r.pendingLog?.length);
+
+function split(runs: StoredRuns) {
+  const { assignmentReceipts, pendingLog, legacyBotRecoveryOnly, ...shared } = runs;
+  const history: PrivateRuns = {
+    proposals: shared.proposals.filter(proposal), changeSets: shared.changeSets.filter(change),
+    ...(assignmentReceipts?.length ? { assignmentReceipts } : {}),
+    ...(pendingLog?.length ? { pendingLog } : {}),
+    ...(legacyBotRecoveryOnly ? { legacyBotRecoveryOnly } : {})
+  };
+  shared.proposals = shared.proposals.filter(p => !proposal(p));
+  shared.changeSets = shared.changeSets.filter(c => !change(c));
+  return { shared, history };
+}
+
+function check(ok: unknown): asserts ok {
+  if (!ok) throw Error('Organizing history changed or could not be verified. Reload Tangrow.');
+}
+
+function checkHistory(r: PrivateRuns) {
+  check(record(r) && Array.isArray(r.proposals) && Array.isArray(r.changeSets)
+    && (r.pendingLog === undefined || Array.isArray(r.pendingLog))
+    && (r.assignmentReceipts === undefined || Array.isArray(r.assignmentReceipts)));
+}
+
+function join(shared: StoredRuns, history: PrivateRuns): StoredRuns {
+  // Don't let engine deduplication silently choose a source, or let a local
+  // receipt settle an unrelated ordinary proposal with the same id.
+  const ids = (runs: PrivateRuns) => [
+    ...runs.proposals.map(e => record(e) && record(e.proposal) ? e.proposal.id : undefined),
+    ...runs.changeSets.flatMap(e => record(e) && record(e.record) ? [e.record.id, e.proposalId] : [])
+  ].filter(x => typeof x === 'string');
+  const ordinary = new Set(ids(shared));
+  check(!ids(history).some(id => ordinary.has(id)));
+  // Both lists are oldest first. Preserve the order of each list, even
+  // across equal timestamps or a clock adjustment on one device.
+  function merge(left: unknown[], right: unknown[], field: 'record' | 'proposal') {
+    const at = (item: unknown) => {
+      const value = record(item) && item[field];
+      return record(value) ? Date.parse(String(field === 'record' ? value.appliedAt : value.createdAt)) : NaN;
+    };
+    const result: unknown[] = [];
+    let i = 0;
+    for (const entry of right) {
+      while (i < left.length && at(left[i]) <= at(entry)) result.push(left[i++]);
+      result.push(entry);
+    }
+    return result.concat(left.slice(i));
+  }
+  return { ...shared, ...history, proposals: merge(shared.proposals, history.proposals, 'proposal'),
+    changeSets: merge(shared.changeSets, history.changeSets, 'record') };
+}
+
+function digest(value: unknown) { return revisionOfParts(null, '', JSON.stringify(value)); }
+
+export class LocalHistory {
+  private current?: Checkpoint;
+  private readonly name: string;
+  private readonly verifyOnly = new Set<string>();
+  constructor(private readonly factory: IDBFactory | undefined, vault: string, private readonly active: () => boolean, private readonly device: () => string) {
+    this.name = 'tangrow:history:v1:' + vault;
+  }
+
+  // Use the commit event, not request success. An accepted put can still
+  // abort (e.g. quota). Check the revision in the very same transaction.
+  private async transaction(next?: Checkpoint): Promise<Checkpoint | undefined> {
+    const factory = this.factory;
+    check(factory);
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open(this.name, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('local');
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => { request.onsuccess = () => request.result.close(); reject(Error('Storage blocked')); };
+      request.onsuccess = () => resolve(request.result);
+    });
+    try {
+      return await new Promise<Checkpoint | undefined>((resolve, reject) => {
+        const tx = db.transaction('local', next ? 'readwrite' : 'readonly', { durability: 'strict' });
+        const store = tx.objectStore('local');
+        const get = store.get('current');
+        tx.onabort = () => reject(tx.error ?? Error('Organizing history changed or could not be verified. Reload Tangrow.'));
+        tx.oncomplete = () => resolve(next ?? get.result);
+        get.onsuccess = () => {
+          if (!next) return;
+          if (!this.active() || (get.result === undefined) !== (this.current === undefined)
+            || get.result?.revision !== this.current?.revision) { tx.abort(); return; }
+          try { store.put(next, 'current'); }
+          catch { tx.abort(); }
+        };
+      });
+    } finally { db.close(); }
+  }
+
+  private async commit(history: PrivateRuns, migrating?: string) {
+    const device = this.device();
+    check(device && device !== 'local' && (!this.current || this.current.device === device));
+    this.current = await this.transaction({ version: 1, revision: crypto.randomUUID(), device, history, ...(migrating ? { migrating } : {}) });
+  }
+
+  /** Called before the engine, autosaves, recovery or any unload flush can run. */
+  async restore<T extends Snapshot>(saved: T | null, read: () => Promise<unknown>, write: (s: T) => Promise<void>,
+    removing: () => boolean): Promise<StoredRuns | undefined> {
+    const raw = saved?.engine;
+    // Do not create a database on first run in an unconfigured vault.
+    const exists = this.factory && (!this.factory.databases
+      || (await this.factory.databases()).some(db => db.name === this.name));
+    if (!exists && !raw) return;
+    if (raw) { check(raw.version === ENGINE_RUNS_VERSION); checkHistory(raw); }
+    const { shared, history } = split(raw ?? emptyRuns());
+    const migrating = nonempty(history);
+    if (!exists && !migrating) return raw;
+    if (migrating) {
+      // A synced data.json may be the only copy on a different device.
+      // Never strand those credentials in this device's private storage.
+      const device = this.device();
+      check(device !== 'local' && [...history.changeSets, ...history.assignmentReceipts ?? [], ...history.pendingLog ?? []]
+        .every(e => record(e) && e.device === device));
+      join(shared, history); // Refuse ambiguous IDs before changing either store.
+    }
+    this.current = await this.transaction();
+    if (this.current !== undefined) {
+      check(this.current?.version === 1 && typeof this.current.revision === 'string'
+        && this.current.device === this.device() && this.current.device !== 'local');
+      const local = this.current.history;
+      checkHistory(local);
+      check(local.proposals.every(proposal) && local.changeSets.every(change));
+      check(Object.keys(local).every(key => ['proposals', 'changeSets', 'assignmentReceipts', 'pendingLog', 'legacyBotRecoveryOnly'].includes(key)));
+    }
+    if (migrating) {
+      check(saved);
+      const clean = { ...saved, engine: shared };
+      // Stage once. A restored old snapshot must never replace newer local
+      // history, including the empty generation left after explicit removal.
+      if (!this.current) await this.commit(history, digest(clean));
+      check(this.current?.migrating === digest(clean) && digest(this.current.history) === digest(history));
+      check(digest(await read()) === digest(saved) && this.active());
+      await write(clean);
+      check(digest(await read()) === digest(clean));
+    }
+    if (!this.current) return raw;
+    const local = this.current.history;
+    const result = join(shared, local);
+    const interrupted = !!this.current.migrating;
+    if (interrupted) {
+      // An older client may have saved new ordinary work after cleanup and
+      // before the completion checkpoint. Don't overwrite it with our copy.
+      check(saved?.engine && digest(await read()) === digest(migrating ? { ...saved, engine: shared } : saved));
+      await this.commit(local);
+    }
+    // The durable removal marker precedes the cleanup transaction. Do not
+    // expose, undo, deliver logs from, or resume the records while retrying it.
+    if (nonempty(local) && removing()) return shared;
+    // A previous release drops the non-executable flag on save. Reconcile
+    // existing material only. Keep the hold through another early unload.
+    if (interrupted || saved?.isolatedHistory !== this.current.revision) for (const entry of local.changeSets) {
+      if (record(entry) && record(entry.record) && typeof entry.record.id === 'string'
+        && ['applying', 'undoing'].includes(String(entry.record.state))) this.verifyOnly.add(entry.record.id);
+    }
+    return result;
+  }
+
+  held(id: string) { return this.verifyOnly.has(id); }
+
+  /** Executable intent has exactly one commit point. In particular an
+   * ordinary approval must never report failure because a second, unrelated
+   * database rejected it after data.json already contained the intent. */
+  async save<T extends Snapshot>(snapshot: T, target: 'bot' | 'both' | undefined, write: (s: T) => Promise<void>) {
+    check(snapshot.engine && !this.current?.migrating);
+    const { history, shared } = split(snapshot.engine);
+    if (target === 'bot') return this.commit(history);
+    // Only metadata updates (file renames and usage resets) can span both.
+    if (target === 'both' && (this.current ? digest(this.current.history) !== digest(history) : nonempty(history))) {
+      await this.commit(history);
+    }
+    const held = this.current?.history.changeSets.some(e => record(e) && record(e.record)
+      && this.held(String(e.record.id)) && ['applying', 'undoing'].includes(String(e.record.state)));
+    const clean = { ...snapshot, engine: shared };
+    if (!held && this.current) clean.isolatedHistory = this.current.revision;
+    else delete clean.isolatedHistory;
+    await write(clean);
+  }
+}
+
+interface HistoryOwner<T> {
+  storage: IDBFactory | undefined;
+  instance: symbol;
+  alive(): boolean;
+  vault(): string;
+  device(): string;
+  read(): Promise<unknown>;
+  write(clean: T): Promise<void>;
+  removing(): boolean;
+  failed(): void;
+}
+
+/** Fence startup against both a prior instance's flush and the next owner's
+ * load. A failed migration rejects this load but must not poison the queue. */
+export async function restoreOwnerHistory<T extends Snapshot>(saved: T | null,
+  queue: { owner?: symbol; tail: Promise<void> }, owner: HistoryOwner<T>) {
+  const vault = owner.vault();
+  const active = () => owner.alive() && queue.owner === owner.instance && vault === owner.vault();
+  const history = new LocalHistory(owner.storage, vault, active, owner.device);
+  const restoring = history.restore(saved, owner.read, owner.write, owner.removing);
+  queue.tail = restoring.then(() => undefined, () => undefined);
+  try {
+    const engine = await restoring;
+    return { engine, history, active };
+  } catch (error) {
+    if (active()) owner.failed();
+    throw error;
+  }
+}
