@@ -408,7 +408,7 @@ test('a failed clear restores usage and a later clear can retry', async () => {
   const { app, host } = setup();
   const { runtime } = runtimeFor(host, { failAt: 2 });
   await echoProposal(app, host, runtime);
-  const before = runtime.toJSON();
+  const before = runtime.activeRuns();
   await assert.rejects(runtime.clearUsage(), /Simulated settings write failure/u);
   assert.deepEqual(runtime.toJSON(), before);
   await runtime.clearUsage();
@@ -743,7 +743,7 @@ test('a proposal edit is kept in memory at once, so a failed or later save never
   const stored = await echoProposal(app, host, runtime);
   (d as unknown as { persist: () => Promise<void> }).persist = async () => { throw new Error('Simulated settings write failure'); };
   const saving = runtime.edit(stored.proposal.id, 'echo', { text: 'Typed before unload.' });
-  const echo = runtime.toJSON().proposals[0]!.proposal.changes.find((change) => change.id === 'echo');
+  const echo = runtime.activeRuns().proposals[0]!.proposal.changes.find((change) => change.id === 'echo');
   assert.ok(echo?.kind === 'append-section');
   assert.equal(echo.text, 'Typed before unload.', 'the next snapshot already carries the edit');
   await assert.rejects(saving, /Simulated/u);

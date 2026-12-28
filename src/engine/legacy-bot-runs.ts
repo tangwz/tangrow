@@ -1,6 +1,6 @@
 import { TASK_LINE } from '../task-tools';
 import { UNDO_WINDOW_MS } from './apply';
-import { isMemoryTarget, known, rules } from './memory-patch';
+import { isMemoryTarget, knownMemorySection, rules } from './memory-patch';
 import { readItem } from './record';
 import { ENGINE_RUNS_VERSION } from './runs';
 import { taskPatch } from './task-patch';
@@ -70,7 +70,7 @@ function memoryRow(row: unknown): row is Record<string, unknown> {
 function hasMemoryEdit(change: Record<string, unknown>) {
   const { kind, authority, edit } = change;
   if (kind !== 'update-bot-memory' || !isSafeId(authority) || !isRecord(edit)) return false;
-  const section = (value: unknown): value is string => oneLine(value) && known(value);
+  const section = (value: unknown): value is string => oneLine(value) && knownMemorySection(value);
   const project = (value: unknown) => section(value) && value.includes(' · ');
   switch (edit.type) {
     case 'rules':

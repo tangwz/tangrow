@@ -85,6 +85,8 @@ function retitled(body: string, old: string, next: string, generated: boolean): 
 export class EngineRuntime {
   private runs: EngineRuns = emptyRuns();
   declare private legacy?: LegacyBotRuns;
+  declare readonly activeRuns: () => EngineRuns;
+  declare readonly legacyCounts: () => { pending: number; changes: number } | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
   private background = false;
@@ -95,6 +97,14 @@ export class EngineRuntime {
   declare readonly submitProjectCompletion: (path: string, consent: string) => Promise<StoredProposal>;
 
   constructor(private readonly deps: EngineRuntimeDeps) {
+    ownerBot: {
+      const retained = () => pruneLegacyBotRuns(this.legacy, this.deps.now());
+      this.activeRuns = () => clone(pruneRuns(this.runs, this.deps.now()));
+      this.legacyCounts = () => {
+        const legacy = retained();
+        if (legacy) return { pending: legacy.proposals.length, changes: legacy.changeSets.length };
+      };
+    }
     ownerBot: this.deps.host.taskNow = () => this.deps.now();
     ownerBot: {
       // Only operations already interrupted at load are resumed on metadata/editor events.
@@ -217,26 +227,19 @@ export class EngineRuntime {
       this.runs.changeSets = this.runs.changeSets.filter(entry => entry.source !== 'bot');
     }
   }
-  toJSON(): EngineRuns { return clone(pruneRuns(this.runs, this.deps.now())); }
-
-  forStorage(): StoredRuns {
-    const runs = this.toJSON();
+  toJSON(): StoredRuns {
     ownerBot: if (this.legacy) {
       const legacy = pruneLegacyBotRuns(this.legacy, this.deps.now());
-      if (!legacy) return runs;
-      const { proposals, changeSets } = structuredClone(legacy);
-      if (legacy.recoveryOnly) return { ...runs, legacyBotRecoveryOnly: true, changeSets: [...runs.changeSets, ...changeSets] };
-      return { ...runs, proposals: [...runs.proposals, ...proposals], changeSets: [...runs.changeSets, ...changeSets] };
+      if (legacy) {
+        const runs = this.activeRuns();
+        const { proposals, changeSets } = structuredClone(legacy);
+        if (legacy.recoveryOnly) return { ...runs, legacyBotRecoveryOnly: true, changeSets: [...runs.changeSets, ...changeSets] };
+        return { ...runs, proposals: [...runs.proposals, ...proposals], changeSets: [...runs.changeSets, ...changeSets] };
+      }
     }
-    return runs;
+    return clone(pruneRuns(this.runs, this.deps.now()));
   }
 
-  legacyCounts() {
-    ownerBot: if (this.legacy) {
-      const legacy = pruneLegacyBotRuns(this.legacy, this.deps.now());
-      if (legacy) return { pending: legacy.proposals.length, changes: legacy.changeSets.length };
-    }
-  }
 
   /** True while a foreground model request (an organizing run or a conversation turn) is waiting for its reply. */
   get generating(): boolean { return this.running > 0; }

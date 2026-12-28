@@ -270,6 +270,14 @@ export class BotPanel {
 
   private tabs() {
     const nav = this.root.createEl('nav', { cls: 'tangrow-bot-tabs', attr: { 'aria-label': this.t('Bot') } });
+    nav.createEl('style', { text: `
+      .tangrow-bot-view .tangrow-bot-tabs { flex-wrap: nowrap; }
+      .tangrow-bot-view .tangrow-bot-tabs button.tangrow-bot-action.tangrow-bot-icon {
+        flex: 1 1 0; min-height: 36px; padding: 6px 2px; flex-direction: row;
+      }
+      .tangrow-bot-view .tangrow-bot-tabs svg { flex: none; width: 18px; height: 18px; }
+      .tangrow-bot-tabs span:empty { display: none; }
+    ` });
     for (const [page, label, icon] of [
       ['main', 'Chats', 'messages-square'], ['assigned', 'Tasks', 'list-checks'], ['results', 'Results', 'files']
     ] as const) {

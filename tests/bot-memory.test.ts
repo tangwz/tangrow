@@ -255,7 +255,7 @@ test('external proposal, forged credentials and release recovery cannot apply me
   const intake = await prepareExternalProposal({ ...proposal, source: 'external' }, f.engine, DEFAULT_SETTINGS,
     { id: 'external', now: proposal.createdAt, newObjectId: () => 'new' });
   assert.equal(intake.proposal.dropped[0]?.reason, 'kind-not-allowed');
-  const saved = f.runtime.toJSON();
+  const saved = f.runtime.activeRuns();
   f.runtime.load({ ...saved, proposals: [{ ...saved.proposals[0], proposal: { ...proposal, source: 'external' } }] });
   assert.equal(f.runtime.proposals().length, 0);
   delete f.engine.allowTaskEdit;
@@ -530,7 +530,7 @@ test('a pending journal fact survives seven-day undo pruning without retaining t
   assert.equal(f.files.has(log(day)), false);
   f.host.databases = db;
   const { pruneRuns } = await import('../src/engine/runs');
-  const pruned = pruneRuns(f.runtime.toJSON(), Date.parse(day) + 8 * 86400000);
+  const pruned = pruneRuns(f.runtime.activeRuns(), Date.parse(day) + 8 * 86400000);
   assert.equal(pruned.changeSets.length, 0);
   f.runtime.load(pruned);
   await f.runtime.recover();

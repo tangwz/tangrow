@@ -15,7 +15,7 @@ export function plainEntry(value: unknown): value is string {
 }
 
 export function rules(section: string) { return section === '你定的' || section === 'Your rules'; }
-export function known(section: string) {
+export function knownMemorySection(section: string) {
   return rules(section) || /^(?:关于你|About you|(?:项目|Project) · .+)$/u.test(section);
 }
 
@@ -28,7 +28,7 @@ export function readMemoryEdit(value: Record<string, unknown>): MemoryEdit | nul
     || !(original === null ? fact.action === 'learned' : fact.action === 'corrected' || fact.action === 'retired')
     || typeof replacement !== 'string' || !replacement.startsWith('- ')
     || !(replacement.endsWith('（你说的 · ' + fact.day + '）') || replacement.endsWith(' (You said · ' + fact.day + ')')))) return null;
-  if (!plainEntry(section) || !known(section) || typeof line !== 'number' || !Number.isSafeInteger(line) || line < 1
+  if (!plainEntry(section) || !knownMemorySection(section) || typeof line !== 'number' || !Number.isSafeInteger(line) || line < 1
     || (original !== null && !plainEntry(original)) || (replacement !== null && !plainEntry(replacement))
     || original === replacement || typeof prefix !== 'boolean' || (ending !== '' && ending !== '\n' && ending !== '\r\n')
     || (original === null && ((!rules(section) && !fact) || !replacement?.startsWith('- ') || (!ending && !prefix)))
@@ -54,7 +54,7 @@ export function sections(content: string) {
     const title = /^## (.+)$/u.exec(row.trimEnd())?.[1] ?? '';
     groups.push({ title, start: i + 1, end: rows.length, rows });
   }
-  return groups.filter(g => known(g.title) && groups.filter(other => other.title === g.title).length === 1);
+  return groups.filter(g => knownMemorySection(g.title) && groups.filter(other => other.title === g.title).length === 1);
 }
 
 const ruleLimit = 2000;

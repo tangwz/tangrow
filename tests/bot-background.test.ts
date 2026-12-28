@@ -916,3 +916,48 @@ test('a failed unsent refund can recover on the next tick without clearing a dis
   assert.equal(sent.length, 1);
   assert.equal((await budget(host, host.today())).used, 1);
 });
+
+test('both generations see one automatic brief, with matching refunds only', async () => {
+  const { host } = await fixture();
+  const day = host.today();
+  const key = 'usage/' + day;
+  const earlier = async () => {
+    let granted = false;
+    await withStore(host, 'readwrite', store => {
+      const read = store.get(key);
+      read.onsuccess = () => {
+        const current = read.result ?? { count: 0, reported: 0, tokens: 0 };
+        if (current.brief || current.count >= 20) return;
+        granted = true;
+        store.put({ ...current, brief: true, count: current.count + 1 }, key);
+      };
+    });
+    return granted;
+  };
+  const reserve = () => budget(host, day, { job: 'brief', reservation: 'current', limit: () => 20, active: () => true });
+  assert.ok((await reserve()).granted);
+  assert.equal(await earlier(), false);
+  await releaseUnsent(host, day, 'other', host.vaultId());
+  assert.equal(await earlier(), false);
+  assert.equal((await budget({ ...host }, day)).used, 1);
+  await releaseUnsent(host, day, 'current', host.vaultId());
+  assert.equal((await budget(host, day)).used, 0);
+  assert.ok(await earlier());
+  await releaseUnsent(host, day, 'current', host.vaultId());
+  assert.equal((await reserve()).granted, false);
+  assert.equal((await budget(host, day)).used, 1);
+});
+
+test('an existing current-day charge becomes visible to older windows without charging twice', async () => {
+  const { host } = await fixture();
+  const day = host.today();
+  await withStore(host, 'readwrite', store => {
+    store.put({ used: 4, knowledge: 0, brief: true }, ['budget', day]);
+    store.put({ count: 2, tokens: 90, reported: 1 }, 'usage/' + day);
+  });
+  for (const result of await Promise.all([budget(host, day), budget({ ...host }, day)])) assert.equal(result.used, 6);
+  let read!: IDBRequest;
+  await withStore(host, 'readonly', store => { read = store.get('usage/' + day); });
+  assert.deepEqual(read.result, { count: 6, tokens: 90, reported: 1, brief: true, ownerBrief: true, mirrored: 4 });
+  assert.equal((await budget(host, '2026-12-26')).used, 0);
+});
