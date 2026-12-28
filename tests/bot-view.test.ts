@@ -206,7 +206,7 @@ async function projectMemoryView(options: {
     const { title, project } = state;
     return {
       path, exists: true, groups: sections('## ' + title + '\n- Outline (You said · 2026-12-26)\n'),
-      recordedOn: (section, raw) => !!day && sourceDate(section, raw) === day,
+      dateUnavailable: false, recordedOn: (section, raw) => !!day && sourceDate(section, raw) === day,
       receipts: [], history: () => [], preview: () => undefined, undo: async () => assert.fail(), authorized: active,
       batchLimit: 1, failures: () => [], retry: async () => assert.fail(), previewMany: () => undefined,
       unconfirmed: new Map(state.linked ? [] : [[title, { path: 'Work/Atlas.md', synced: true,

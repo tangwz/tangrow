@@ -459,6 +459,7 @@
   "Recorded yesterday · {count} · View memory": "昨天记下 {count} 条 · 看看记忆",
   "Memory changes in this batch · {count}": "本批记忆变更 {count} 次",
   "Recorded on {day} · {count} · View memory": "{day} 记下 {count} 条 · 看看记忆",
+  "Recheck dates without a year": "\u91cd\u65b0\u6838\u5bf9\u7f3a\u5c11\u5e74\u4efd\u7684\u65e5\u671f",
   "What I know about you": "我对你的了解",
   "I work on {projects}.": "我在推进{projects}。",
   "Recent focus · {count} current tasks. Only the preference above can be saved.": "你最近的重点 · 当前有 {count} 条任务。只有上方偏好可以记进记忆。",

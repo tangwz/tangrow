@@ -46,6 +46,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   let approval: { card: HTMLElement; project?: ProjectReview } | undefined;
   let loadedFile: object | null | undefined;
   let loadedRevision: string | undefined;
+  let retryDate = false;
   let reading = false;
   let generation = 0;
   const cleanOnly: HTMLButtonElement[] = [];
@@ -109,7 +110,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     }
     if (!reading && !busy) {
       if (mounted === 'hidden') void refresh();
-      else if ((revised || moved) && idle()) void refresh(undefined, true);
+      else if ((revised || moved || retryDate) && idle()) void refresh(undefined, true);
     }
     return true;
   }
@@ -141,6 +142,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       if (before.revision !== after.revision) return refresh(focus, passive);
       if (!page || page.path !== scope?.path) { hide(); return; }
       if (mounted === 'hidden') status.empty();
+      retryDate = page.dateUnavailable && (loadedFile !== after.file || loadedRevision !== after.revision);
       mounted = page;
       loadedFile = after.file;
       loadedRevision = after.revision;
@@ -434,6 +436,9 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     }
     if (dayFilter) {
       note(content, t('Review memory from {date}', { date: dayFilter }));
+      if (page.dateUnavailable) cleanOnly.push(button(content, t('Recheck dates without a year'), () => {
+        if (!reading && current(page) && idle()) void refresh(undefined, true);
+      }));
       note(content, t('Editing or deleting an entry changes only that line in Bot memory.'));
     }
     else note(content, t('Open a line to see its source, edit or delete it.'));

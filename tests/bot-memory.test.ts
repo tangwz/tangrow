@@ -3522,6 +3522,101 @@ test('the brief and daily review resolve short source dates only through one vis
   }
 });
 
+for (const failure of ['first null', 'first throw', 'second null', 'second throw', 'persistent', 'none', 'ambiguous']) {
+  test('short date verification with unchanged metadata: ' + failure, async () => {
+    const { bot, files, host } = await automatic();
+    const date = '2026-12-23';
+    files.set(log(date), '## What happened today\n- A fact\n');
+    if (failure === 'ambiguous') files.set(log('2025-12-23'), 'Another year');
+    files.set(path, '## About you\n- Legacy line (You said · 12-23)\n- Full line (I noticed · 2026-12-23)\n');
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      return { usage: { input: 1, output: 1 }, json: { order: [1], planToday: [] } };
+    };
+    assert.equal(await bot.briefs.refresh(true), 'prepared');
+    host.request = async () => assert.fail('a local date check cannot prepare another brief');
+    const original = new Map(files);
+    const read = host.read;
+    host.indexRevision = () => 'fixed';
+    let reads = 0;
+    let unavailable = failure === 'persistent';
+    host.read = async file => {
+      if (file === log(date)) {
+        reads++;
+        if (unavailable || failure.startsWith('first') && reads === 1 || failure.startsWith('second') && reads === 2) {
+          if (failure.endsWith('throw')) throw Error('temporarily unavailable');
+          return null;
+        }
+      }
+      return read(file);
+    };
+    const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+    const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+      defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } }
+    }) });
+    const t = translator(() => 'en');
+    const days: string[] = [];
+    const view = results(root as unknown as HTMLElement, bot, t, assert.fail, false, d => days.push(d));
+    const list = Object.assign(new ViewElement(), { isConnected: true });
+    const retry = (el: ViewElement) => el.querySelectorAll('button').find(b => b.text === 'Recheck dates without a year');
+    const link = () => root.querySelectorAll('button').find(b => b.text.includes('View memory'));
+    const rows = () => list.querySelectorAll('summary').map(item => item.text.trim());
+    const count = (n: number) => {
+      assert.equal(link()?.text, 'Recorded on 2026-12-23 · ' + n + ' · View memory');
+      assert.match(root.text, /Previous log · 12-23 · Open/);
+    };
+    const partial = unavailable || failure === 'ambiguous';
+    const full = ['Legacy line', 'Full line'];
+    try {
+      await settle();
+      count(partial || failure.startsWith('first') ? 1 : 2);
+      view.render();
+      await settle();
+      count(partial ? 1 : 2);
+      link()!.click();
+      assert.deepEqual(days, [date]);
+      const daily = memoryPage(list as unknown as HTMLElement, bot, {} as ViewHost, t, assert.fail, '', undefined, days[0]);
+      await settle();
+      assert.deepEqual(rows(), partial || failure.startsWith('second') ? ['Full line'] : full);
+      daily.checkAccess();
+      await settle();
+      assert.deepEqual(rows(), partial ? ['Full line'] : full);
+      const expectedReads = failure === 'ambiguous' ? 0 : unavailable ? 4 : failure === 'none' ? 2 : 3;
+      for (let i = 0; i < 4; i++) {
+        view.render();
+        daily.checkAccess();
+        await settle();
+        count(partial ? 1 : 2);
+        assert.deepEqual(rows(), partial ? ['Full line'] : full);
+      }
+      assert.equal(reads, expectedReads);
+      if (unavailable) {
+        unavailable = false;
+        const input = list.querySelectorAll('input')[0]!;
+        input.value = 'Draft';
+        input.dispatchEvent(new Event('input'));
+        assert.equal(retry(list)?.disabled, true);
+        daily.checkAccess();
+        await settle();
+        assert.equal(list.querySelectorAll('input')[0]?.value, 'Draft');
+        assert.equal(reads, expectedReads);
+        list.querySelectorAll('button').find(b => b.text === 'Discard edit')!.click();
+        retry(root)!.click();
+        retry(list)!.click();
+        await settle();
+        count(2);
+        assert.deepEqual(rows(), full);
+        assert.equal(reads, expectedReads + 2);
+      }
+      assert.ok(!retry(root) && !retry(list));
+      assert.deepEqual(files, original);
+    } finally {
+      view.destroy();
+      bot.stop();
+    }
+  });
+}
+
 test('an unreadable or newly ambiguous log cannot supply the year of a short date', async () => {
   const { bot, files, host } = await fixture();
   files.set(log(day), 'Log');
