@@ -5,6 +5,7 @@ import { openTaskLabel } from '../../task-tools';
 import { currentSuggestion, type BriefPage, type BriefStart, type LocalProject } from '../brief';
 import type { ViewHost } from '../host';
 import { taskKey } from '../setup';
+import { localNotes, readyAt, unfinishedBrief } from './brief-status';
 import { recordedOn } from './memory';
 import { evidence } from './evidence';
 import { firstCard } from './first';
@@ -31,12 +32,6 @@ function dates(task: Task, t: Translate) {
     task.due ? t('Due {date}', { date: task.due }) : t('No deadline'),
     task.overdue && t('Overdue')
   ].filter(Boolean).join(' · ');
-}
-
-function readyAt(page: BriefPage, t: Translate) {
-  if (!page.preparedAt) return page.day;
-  const time = new Date(page.preparedAt).toTimeString().slice(0, 5);
-  return page.day + ' · ' + t('Ready at {time}', { time });
 }
 
 function sourceLink(parent: HTMLElement, bot: Bot, task: Task, t: Translate) {
@@ -112,19 +107,6 @@ export function startBriefTask(parent: HTMLElement, bot: Bot, t: Translate, sele
     button(parent, t('See brief'), see);
     if (first) firstCard(parent, bot.relays, first, t, true);
   };
-}
-
-function localNotes(local: ReturnType<Bot['briefs']['localSignals']>, t: Translate) {
-  const lines: string[] = [];
-  if (!local) return lines;
-  for (const [key, label] of [
-    ['captures', 'Captures to process · {count}'], ['proposals', 'Proposals to review · {count}'],
-    ['materials', 'Materials to compile · {count}'], ['cards', 'Cards to connect · {count}']
-  ] as const) {
-    const count = local.counts?.[key];
-    if (count && count > 0) lines.push(t(label, { count }));
-  }
-  return lines;
 }
 
 function preparedDrafts(bot: Bot, page: BriefPage) {
@@ -237,6 +219,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const unfinished = !page && briefs.unfinished;
     const followed = new Set(projects.map(project => project.path));
     const priorities = local?.projects.filter(project => !followed.has(project.path)) ?? [];
+    const reminder = (project: LocalProject) => project.name + ' · ' + t(project.open ? 'No changes for 14 days' : 'No next task');
     const notes = localNotes(local, t);
     const prior = approved && connected && page && bot.grants?.log ? bot.memory.previousLog() : undefined;
     const drafts = page && preparedDrafts(bot, page);
@@ -266,6 +249,8 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       });
       parent.createEl('h4', { text: t('Today’s brief · {count} overdue', { count: page.overdue }) });
       note(parent, readyAt(page, t));
+      const priority = priorities.shift();
+      if (priority) projectLink(parent, priority, t('Project · {detail}', { detail: reminder(priority) }));
       if (drafts.separate.length) {
         parent.createEl('strong', { text: t('Prepared for you') });
         for (const goal of drafts.separate) {
@@ -313,18 +298,14 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       }
     } else if (feedback === 'empty') {
       note(parent, t('No eligible tasks planned by tomorrow or due within three days. Nothing was sent.')).setAttribute('role', 'status');
-    } else if (briefs.retryPending && !feedback) {
-      note(parent, t('The local tool could not start preparing the brief. Nothing was sent. One automatic retry is possible after a minute. Each attempt counts toward the daily limit.')).setAttribute('role', 'status');
     } else if (unfinished && !feedback) {
-      note(parent, t('Today’s automatic brief has no result yet. It won’t run again today, but you can prepare one now.')).setAttribute('role', 'status');
+      note(parent, unfinishedBrief(briefs.retryPending, t)).setAttribute('role', 'status');
     } else if (!feedback && !busy && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
     if (priorities.length || notes.length) {
       const list = parent.createEl('details', { cls: 'tangrow-bot-details' });
       list.open = !page || priorities.length > 0;
       list.createEl('summary', { text: t('Local updates · {count}', { count: notes.length + priorities.length }) });
-      for (const project of priorities) {
-        projectLink(list, project, project.name + ' · ' + t(project.open ? 'No changes for 14 days' : 'No next task'));
-      }
+      for (const project of priorities) projectLink(list, project, reminder(project));
       for (const line of notes) note(list, line);
     }
     if (extra.length) {
