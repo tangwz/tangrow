@@ -28,6 +28,15 @@ export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStat
   };
 }
 
+function updateTabBadge(badge: HTMLElement | undefined, count: number) {
+  const tab = badge?.parentElement;
+  if (!badge || !tab) return;
+  const text = count ? String(count) : '';
+  if (badge.textContent === text) return;
+  badge.textContent = text;
+  tab.setAttribute('aria-label', text ? `${tab.title} ${text}` : tab.title);
+}
+
 export class BotPanel {
   private readonly root: HTMLElement;
   private readonly chat: ReturnType<ViewHost['chat']>;
@@ -154,15 +163,14 @@ export class BotPanel {
       return;
     }
     if (this.page === 'main' || this.page === 'lookup') this.question?.refreshRelay();
-    if (this.decisions) this.decisions.textContent = this.bot.delegate?.count ? String(this.bot.delegate.count) : '';
+    updateTabBadge(this.decisions, this.bot.delegate?.count ?? 0);
     const page = this.summary && briefs.page(false);
     if (this.summary) {
       const title = this.bot.piles?.screens.some(s => s.pile.available) ? this.t('Go through yesterday’s notes') : page ? this.t('Today’s brief · {count} important', { count: page.urgent }) : '';
       if (this.summary.textContent !== title) this.summary.textContent = title;
       this.summary.hidden = !title;
     }
-    const count = Number(!!briefs.unread) + (this.bot.delegate?.unread ?? 0);
-    if (this.badge) this.badge.textContent = count ? String(count) : '';
+    updateTabBadge(this.badge, Number(!!briefs.unread) + (this.bot.delegate?.unread ?? 0));
   };
   showTasks() { if (this.bot.established) this.show('main'); }
 
@@ -195,6 +203,14 @@ export class BotPanel {
     }, true).hidden = !!this.bot.removal;
   }
 
+  private legacyHistory(parent: HTMLElement) {
+    const history = this.host.legacyHistory?.();
+    if (!history) return;
+    const details = parent.createEl('details', { cls: 'tangrow-bot-details' });
+    details.createEl('summary', { text: this.t('Earlier version · {pending} pending, {changes} change records (read-only)', history) });
+    note(details, this.t('Back up the vault including {file}. To review or undo old changes, use the earlier version on a backup on the original device. Do not downgrade this vault.', history));
+  }
+
   private readonly refreshIntro = () => {
     const intro = this.root.querySelector<HTMLElement>('.tangrow-bot-intro');
     if (!intro) return;
@@ -215,6 +231,7 @@ export class BotPanel {
         break;
       default:
         note(intro, t('Use ordinary conversations now, or preview your tasks before setting up Bot.'));
+        this.legacyHistory(intro);
         this.entryButton(intro);
     }
   };
@@ -257,10 +274,7 @@ export class BotPanel {
       ['main', 'Chats', 'messages-square'], ['assigned', 'Tasks', 'list-checks'], ['results', 'Results', 'files']
     ] as const) {
       const active = page === this.page || (page === 'main' && (this.page === 'ordinary' || this.page === 'lookup'));
-      const item = button(nav, '', () => this.show(page));
-      const symbol = item.createSpan({ attr: { 'aria-hidden': 'true' } });
-      this.host.setIcon(symbol, icon);
-      item.createSpan({ text: this.t(label) });
+      const item = this.icon(nav, icon, this.t(label), () => this.show(page));
       item.setAttribute('aria-pressed', String(active));
       if (page === 'assigned') this.decisions = item.createSpan();
       if (page === 'results') this.badge = item.createSpan();
@@ -282,7 +296,7 @@ export class BotPanel {
     this.results = undefined;
     this.question?.destroy();
     this.question = undefined;
-    this.summary = this.badge = undefined;
+    this.summary = this.badge = this.decisions = undefined;
     this.page = page;
     this.waiting = false;
     const revision = ++this.revision;
@@ -312,6 +326,7 @@ export class BotPanel {
         break;
       case 'settings':
         body.createEl('h3', { text: t('Bot settings') });
+        this.legacyHistory(body);
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
         this.settingsKey = JSON.stringify(this.bot.briefs.settings);
@@ -366,7 +381,10 @@ export class BotPanel {
       }
       case 'assigned':
         if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body, this.bot, this.host, t, seed, row, false, kind, draft);
-        else note(body, t('No assignments yet.'));
+        else {
+          body.createEl('h3', { text: t('Tasks') });
+          note(body, t('No tasks for Bot yet.'));
+        }
         break;
     }
     if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results'].includes(page)) this.tabs();

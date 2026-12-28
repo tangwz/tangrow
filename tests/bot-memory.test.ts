@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
+import { save as saveAccess } from '../src/bot/store';
 import type { BotHost } from '../src/bot/host';
 import { EngineRuntime } from '../src/engine/runtime';
 import type { EngineHost } from '../src/engine/types';
@@ -92,6 +93,65 @@ async function fixture() {
   assert.ok(await bot.confirm(await bot.review(), choice));
   return { bot, host, engine, files, runtime, state, restart() { bot.stop(); runtime.load(runtime.toJSON()); return bot = createBot(host)!; } };
 }
+
+test('legacy settings are inert through folder changes until review, with time, pause and quota preserved', async () => {
+  const { bot, host, files } = await fixture();
+  bot.stop();
+  const key = 'tangrow-bot-v1';
+  const local = new Map<string, unknown>();
+  host.ownerTrial = true;
+  host.loadLocal = name => structuredClone(local.get(name));
+  host.saveLocal = (name, value) => local.set(name, structuredClone(value));
+  const writing = { id: 'prior', memory: true, log: true };
+  const briefing = { id: 'schedule', proactive: false, daily: false, limit: 20, time: '07:25' };
+  const old = { version: 1, connection: 'local', recipient: 'fixture', model: 'fixture', questions: true,
+    memory: true, log: true, folders: [], writing, briefing };
+  host.saveLocal(key, { ...old, writing: { ...writing, id: '' } });
+  const malformed = createBot(host)!;
+  assert.equal(malformed.established, false);
+  assert.equal(malformed.questions.ready(), false);
+  malformed.stop();
+  host.saveLocal(key, old);
+  const first = createBot(host)!;
+  assert.equal(first.questions.ready(), true);
+  assert.equal(first.briefs.approved, false);
+  assert.equal(first.access(false), undefined);
+  assert.equal(first.access(true), undefined);
+  assert.deepEqual(host.loadLocal(key), old);
+  first.stop();
+  const saved = saveAccess(host, host.connections()[0]!, { ...choice, folders: ['Work'] }, false);
+  assert.equal(saved.memoryGrant, undefined);
+  assert.equal(saved.journalGrant, undefined);
+  assert.equal(saved.briefConsent, undefined);
+  assert.deepEqual(saved.legacySettings, { writing, briefing });
+  const next = createBot(host)!;
+  assert.equal(next.briefs.approved, false);
+  assert.equal(await next.memory.page(), undefined);
+  assert.deepEqual(next.briefs.settings, { time: '07:25', active: false, brief: false, weekends: true, limit: 20 });
+  assert.ok(await next.confirm(await next.review(), choice));
+  assert.ok(next.access(false) && next.access(false) !== writing.id);
+  assert.ok(next.access(true) && next.access(true) !== writing.id);
+  assert.equal(next.grants?.autoMemory, undefined);
+  assert.equal(next.briefs.settings.active, false);
+  const memoryGrant = next.access(false);
+  const journalGrant = next.access(true);
+  const replacement = saveAccess(host, { ...host.connections()[0]!, model: 'new-model' }, choice, true);
+  assert.ok(replacement.memoryGrant && replacement.memoryGrant !== memoryGrant);
+  assert.ok(replacement.journalGrant && replacement.journalGrant !== journalGrant);
+  assert.deepEqual(replacement.legacySettings, { writing, briefing });
+  assert.deepEqual(next.briefs.settings, { time: '07:25', active: false, brief: false, weekends: true, limit: 20 });
+  assert.equal(next.access(false), undefined);
+  next.stop();
+  host.connections = () => [{ id: 'local', model: 'new-model', recipient: 'fixture', label: 'replacement', isDefault: true }];
+  const changed = createBot(host)!;
+  changed.briefs.setActive(true);
+  assert.equal(changed.briefs.settings.active, true);
+  assert.equal(changed.briefs.settings.limit, 20);
+  assert.equal(changed.briefs.settings.brief, false);
+  await changed.remove();
+  assert.equal(host.loadLocal(key), null);
+  assert.equal(files.get(path), initial);
+});
 
 test('preference confirmation and restart undo preserve mixed line endings, log never consumes undo', async () => {
   const f = await fixture();

@@ -2533,24 +2533,24 @@ button.tangrow-tag-tree-label {
   padding: 8px 8px max(12px, var(--safe-area-inset-bottom, 0px));
 }
 .tangrow-bot-view .tangrow-bot-tabs button.tangrow-bot-action {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-height: 36px;
   border: none;
   display: flex;
   gap: 4px;
-  padding: 7px 5px;
+  padding: 6px 2px;
   align-items: center;
   justify-content: center;
   font-size: max(12px, var(--font-ui-smaller));
 }
-.tangrow-bot-tabs svg { display: block; width: 15px; height: 15px; }
+.tangrow-bot-tabs svg { display: block; flex: none; width: 18px; height: 18px; }
+.tangrow-bot-tabs span:empty { display: none; }
 @container (max-width: 320px) {
   .tangrow-bot-body { padding-inline: 10px; }
-  .tangrow-bot-view .tangrow-bot-tabs button.tangrow-bot-action { flex-direction: column; }
   .tangrow-bot-view .tangrow-bot-actions { flex-direction: column; }
   .tangrow-bot-actions .tangrow-bot-action { flex: auto; }
 }
 @container (max-width: 220px) {
-  .tangrow-bot-view .tangrow-bot-tabs { flex-wrap: wrap; }
   .tangrow-bot-body { padding-inline: 6px; }
   .tangrow-bot-view .tangrow-bot-card { padding: 8px; }
 }

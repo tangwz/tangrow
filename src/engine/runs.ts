@@ -98,6 +98,13 @@ const DROP_REASONS: readonly DropReason[] = [
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
+
+export type StoredRuns = Omit<EngineRuns, 'proposals' | 'changeSets'> & {
+  proposals: unknown[];
+  changeSets: unknown[];
+  legacyBotRecoveryOnly?: true;
+};
+
 function readDropped(value: unknown): DroppedChange[] | null {
   if (!Array.isArray(value)) return null;
   const result: DroppedChange[] = [];

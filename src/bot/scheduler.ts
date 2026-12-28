@@ -28,7 +28,15 @@ export interface Permit {
 }
 
 export function schedule(host: BotHost) {
-  try { return validate((host.loadLocal(SCHEDULE_KEY) ?? { ...defaults }) as Schedule); }
+  try {
+    const current = host.loadLocal(SCHEDULE_KEY);
+    if (current != null) return validate(current as Schedule);
+    const access = host.ownerTrial && load(host, true);
+    const previous = access && access !== 'removing' && access.legacySettings?.briefing;
+    if (!previous || typeof previous !== 'object') return { ...defaults };
+    const { proactive, daily, time, limit } = previous as Record<string, unknown>;
+    return validate({ ...defaults, active: proactive, brief: daily, time, limit } as Schedule);
+  }
   catch {
     // Corrupt preferences must not start work or hide the removal controls.
     return { ...defaults, active: false, brief: false };
