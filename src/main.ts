@@ -196,6 +196,15 @@ class PromptModal extends Modal {
 }
 
 function uid(): string { return crypto.randomUUID(); }
+/** A short pause while another foreground AI request runs; stopping the waiting one ends it at once. */
+function waitForTurn(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const stop = (): void => { globalThis.clearTimeout(timer); reject(signal.reason as Error); };
+    const timer = globalThis.setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, 200);
+    signal.addEventListener('abort', stop, { once: true });
+  });
+}
 /** Whether a frontmatter block marks a processed capture; a block that cannot be read counts as processed. */
 function processedOrUnreadable(head: string): boolean {
   if (!head) return false;
@@ -839,6 +848,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
                 return [{ path: task.path, line: task.line, label: match[4] ?? '', status: match[2]!, original }];
               });
             },
+            taskLines: () => {
+              const index = botHost?.index();
+              if (!index?.ready || !this.bot?.taskAccess()) return [];
+              const allowed = new Set(index.notes.filter(n => !exclusionReason(n.path, n.fields, index.exclusions)).map(n => n.path));
+              return index.tasks.flatMap(({ path, line, ...task }) => {
+                const original = allowed.has(path) ? index.original({ ...task, path, line }) : undefined;
+                return original ? [{ path, line, original }] : [];
+              });
+            },
             manualBatch: async requests => {
               await this.engine.submitBot(requests);
               await this.bot?.tab?.openTasks();
@@ -889,6 +907,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         }),
         request: async (connection, request, dispatch, background = false) => {
           const { id } = connection;
+          // A lookup takes several requests. An answer or organizing run that starts between them delays the next
+          // one instead of failing the lookup; background work still gives way.
+          while (!background && this.alive && (this.chatInFlight || this.engine.generating)) await waitForTurn(request.signal);
           if (!this.alive || !this.access.canUse() || !this.settings.aiEnabled || id === 'doubao-cli'
             || !(isAgentId(id) || isProviderPresetId(id))) throw new Error('Connection unavailable');
           if (this.chatInFlight || this.engine.generating) throw new Error('AI busy');

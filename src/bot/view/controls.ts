@@ -29,3 +29,9 @@ export function disclosure(parent: HTMLElement, title: string, lines: string[], 
 export function note(parent: HTMLElement, text: string) {
   return parent.createEl('p', { cls: 'tangrow-bot-note', text });
 }
+
+/** A brief belongs to the access it was prepared with, so wider access ends it. Say so before the choice. */
+export function accessEffects(parent: HTMLElement, bot: Pick<import('../entry').Bot, 'briefs'>, t: import('./labels').Translate) {
+  if (bot.briefs.page(false)) note(parent, t('Today’s brief will close. You can prepare a new one.'));
+  if (bot.briefs.consentChoice) note(parent, t('Automatic briefs and follow-ups will turn off until you review read access again.'));
+}

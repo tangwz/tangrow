@@ -59,6 +59,7 @@
   "yesterday": "昨天",
   "Saved conversations could not be read on this device. New conversations may not be kept after Obsidian closes.": "无法读取本设备上保存的对话。新的对话在关闭 Obsidian 后可能不会保留。",
   "This conversation could not be saved on this device. It is kept until Obsidian closes.": "这个对话无法保存在本设备上，关闭 Obsidian 前仍然可用。",
+  "This includes saved conversations that this version cannot read and does not list: {count}.": "其中 {count} 个对话已保存，但当前版本读不出来，因此没有列在下面。",
   "Delete all {count} conversations on this device? This cannot be undone. Notes, proposals and change records are not affected.": "删除本设备上的全部 {count} 个对话？此操作无法撤销。笔记、提案和变更记录不受影响。",
   "Delete all": "全部删除",
   "The conversation list changed. Review the updated list before deleting.": "对话列表有变化，请核对最新列表后再确认删除。",

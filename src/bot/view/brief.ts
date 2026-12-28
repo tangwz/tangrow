@@ -233,6 +233,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const extra = highlights.filter(row => !inBrief.has(taskKey(row)));
     const projects = bot.followUps.projects;
     const local = approved && connected && !loading && !pending && (page || feedback === 'empty') ? briefs.localSignals() : undefined;
+    const unfinished = !page && briefs.unfinished;
     const followed = new Set(projects.map(project => project.path));
     const priorities = local?.projects.filter(project => !followed.has(project.path)) ?? [];
     const notes = localNotes(local, t);
@@ -243,7 +244,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const daily = daySummary(prior, changes);
     const recorded = daily?.count ?? 0;
     const state = JSON.stringify([recorded, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
-      approved, connected, active, busy, pending, loading, feedback, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+      approved, connected, active, busy, pending, loading, feedback, unfinished, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -311,6 +312,8 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       }
     } else if (feedback === 'empty') {
       note(parent, t('No eligible tasks planned by tomorrow or due within three days. Nothing was sent.')).setAttribute('role', 'status');
+    } else if (unfinished && !feedback) {
+      note(parent, t('Today’s automatic brief has no result yet. It won’t run again today, but you can prepare one now.')).setAttribute('role', 'status');
     } else if (!feedback && !busy && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
     if (priorities.length || notes.length) {
       const list = parent.createEl('details', { cls: 'tangrow-bot-details' });

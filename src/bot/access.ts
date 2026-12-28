@@ -117,6 +117,9 @@ export class LookupAccess {
   private readonly projects = new Map<string, string>();
   private readonly memoryDependencies = new Map<string, string | undefined>();
   private readonly memoryProjects = new Map<string, { key: string; reference?: string }>();
+  // One check per project between two verifications. Every log line that names
+  // a project asks again, and each check rebuilds the vault index.
+  private readonly included = new Map<string, Promise<boolean>>();
   private isArchived?: (name: string) => boolean;
   private readonly tracked = new Map<string, SourceText>();
 
@@ -199,9 +202,19 @@ export class LookupAccess {
     return JSON.stringify([project.path, project.notePath, file.revision, boundary]);
   }
 
-  private async includeProject(name: string, owners: ReturnType<typeof projectReferences>) {
-    if (owners.ambiguous.has(name.normalize().toLowerCase())) return false;
+  private includeProject(name: string, owners: ReturnType<typeof projectReferences>) {
+    if (owners.ambiguous.has(name.normalize().toLowerCase())) return Promise.resolve(false);
     const reference = owners.refs.get(name);
+    const id = JSON.stringify([name, reference]);
+    let checked = this.included.get(id);
+    if (!checked) {
+      checked = this.checkProject(name, reference);
+      this.included.set(id, checked);
+    }
+    return checked;
+  }
+
+  private async checkProject(name: string, reference?: string) {
     const key = this.activeProject(name, this.index, reference, this.isArchived ??= archivedProjectNames(this.index));
     if (!key) return false;
     const project = this.index.projects.find(p => p.name === name);
@@ -280,6 +293,7 @@ export class LookupAccess {
 
   async verify() {
     this.check();
+    this.included.clear();
     await Promise.all([...this.tracked.keys()].map(path => this.require(path)));
     this.verifyNow();
   }

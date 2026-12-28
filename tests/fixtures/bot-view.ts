@@ -30,12 +30,17 @@ export class ViewElement extends EventTarget {
   createSpan(options?: Options) { return this.createEl('span', options); }
   setAttribute(key: string, value: string) { this.attributes[key] = value; }
   addClass(name: string) { this.attributes.class += ' ' + name; }
+  toggleClass(name: string, on: boolean) {
+    const rest = this.attributes.class!.split(' ').filter(item => item && item !== name);
+    this.attributes.class = (on ? [...rest, name] : rest).join(' ');
+  }
   empty() { this.children = []; this.textContent = ''; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(item => item !== this); }
   focus() {}
   scrollIntoView(options?: ScrollIntoViewOptions) { this.scrolled = options; }
   click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
   all(): ViewElement[] { return [this, ...this.children.flatMap(child => child.all())]; }
+  get childElementCount() { return this.children.length; }
   get tagName() { return this.tag.toUpperCase(); }
   querySelectorAll(selector: string) {
     const match = selector.split(', ');

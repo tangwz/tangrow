@@ -16,6 +16,7 @@ import { mainBrief, results, startBriefTask } from '../src/bot/view/brief';
 import { QuestionView } from '../src/bot/view/question';
 import { dayKey } from '../src/model';
 import { AccessChanged } from '../src/bot/access';
+import { accessEffects } from '../src/bot/view/controls';
 
 async function fixture(allow = false) {
   const local = new Map<string, unknown>();
@@ -1465,6 +1466,42 @@ test('a refund from an existing array-only window repairs its mirror even at zer
     assert.equal(read.result.count, other);
     assert.equal(read.result.brief, undefined);
   }
+});
+
+test('a brief interrupted by a restart is not sent again, and the page explains why and offers a manual one', async () => {
+  const { bot, host, authorize, sent, pulse, state } = await isolated();
+  await authorize();
+  await budget(host, host.today(), { job: 'brief', reservation: crypto.randomUUID(), limit: () => 40, active: () => true });
+  bot.start();
+  await until(() => bot.briefs.unfinished);
+  pulse();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual([bot.briefs.unfinished, sent.length], [true, 0]);
+  const { root, el } = resultView();
+  const view = results(el, bot, english, assert.fail, false);
+  await until(() => /has no result yet/u.test(root.text));
+  assert.doesNotMatch(root.text, /No results yet/);
+  assert.equal(await bot.briefs.refresh(true), 'prepared');
+  assert.equal(bot.briefs.unfinished, false);
+  assert.doesNotMatch(root.text, /has no result yet/);
+  view.destroy();
+  state.date.setDate(26);
+  assert.equal(bot.briefs.unfinished, false);
+  bot.stop();
+});
+
+test('always allowing a folder says that it closes the brief and turns off automatic briefs', async () => {
+  const { bot, authorize } = await isolated();
+  const show = () => {
+    const root = new ViewElement();
+    accessEffects(root as unknown as HTMLElement, bot, english);
+    return root.text;
+  };
+  assert.equal(show(), '');
+  await authorize();
+  assert.match(show(), /^Automatic briefs and follow-ups will turn off/);
+  assert.equal(await bot.briefs.refresh(true), 'prepared');
+  assert.match(show(), /Today’s brief will close/);
 });
 
 test('resuming either switch after a missed brief skips only that local day across restart', async () => {

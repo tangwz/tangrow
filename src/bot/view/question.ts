@@ -16,7 +16,7 @@ import type { DraftComposition } from '../../draft-composition';
 import type { Decision, Questions, Plan } from '../questions';
 import type { Thread, Turn } from '../threads';
 import { distinctFolders, taskKey } from '../setup';
-import { button, check, note } from './controls';
+import { button, check, note, accessEffects } from './controls';
 import type { Translate } from './labels';
 
 export interface Conversation {
@@ -465,7 +465,7 @@ export class QuestionView {
   private sync() {
     const running = this.q.busy === this.key;
     this.add.disabled = this.input.disabled || !!this.composition;
-    this.send.disabled = !running && (this.waiting || !!this.composition || !this.q.ready() || !!this.q.busy || !this.input.value.trim() || /(?:^|\s)@/u.test(this.input.value));
+    this.send.disabled = !running && (this.waiting || !!this.composition || !this.q.ready() || !!this.q.busy || !this.input.value.trim() || this.choices.querySelectorAll('button').length > 0);
     this.input.rows = Math.min(4, Math.max(1, this.input.value.split('\n').length));
   }
 
@@ -502,8 +502,12 @@ export class QuestionView {
     this.preview?.remove();
     this.preview = undefined;
     this.q.draft(this.key, this.input.value, this.thread.selected);
-    this.sync();
     this.choices.empty();
+    this.mentions();
+    this.sync();
+  }
+
+  private mentions() {
     const match = this.mentionMatch();
     if (!match) return;
     const end = this.input.selectionStart;
@@ -534,6 +538,7 @@ export class QuestionView {
       this.choices.empty();
       this.preview?.remove();
       this.preview = undefined;
+      this.sync();
     } else if (options.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       e.preventDefault();
       this.highlighted = (this.highlighted + (e.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length;
@@ -550,6 +555,22 @@ export class QuestionView {
   private settingLabel(value: string | boolean) {
     return typeof value === 'string' ? this.t('Prepare the daily brief at {time}', { time: value })
       : this.t(value ? 'Include weekend briefs' : 'Skip weekend briefs');
+  }
+
+  // Wording alone cannot tell a rule from a question about "always" or
+  // "every time", so the user decides and the draft stays until then.
+  private offerRule(rule: string, draft: string) {
+    this.preview?.remove();
+    const card = this.preview = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
+    note(card, this.t('Save this as a preference, or send it as a question?'));
+    const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
+    this.cancel(actions);
+    button(actions, this.t('Send as a question'), () => { if (this.preview === card) return this.submit(true); });
+    button(actions, this.t('Preview preference'), () => {
+      if (!this.disposed && this.preview === card && this.thread?.draft === draft) this.remember?.(rule, draft);
+    }, true);
+    this.scroll();
+    card.focus({ preventScroll: true });
   }
 
   private async submit(continueAsQuestion = false) {
@@ -597,8 +618,12 @@ export class QuestionView {
       this.remember(quote || '', draft);
       return;
     }
-    if (local || (!this.conversation && !this.thread.selected.length && preference(draft.trim()))) {
-      if (!this.conversation && !this.thread.selected.length && this.remember) this.remember(draft.trim().slice(local?.[0].length ?? 0), draft);
+    if (!continueAsQuestion && !local && this.remember && !this.conversation && !this.thread.selected.length && preference(draft.trim())) {
+      this.offerRule(draft.trim(), draft);
+      return;
+    }
+    if (local) {
+      if (!this.conversation && !this.thread.selected.length && this.remember) this.remember(draft.trim().slice(local[0].length), draft);
       else note(this.feed, this.t('Use /remember in the main thread without selected sources.'));
       return;
     }
@@ -736,6 +761,7 @@ export class QuestionView {
     const once = button(actions, t('Just this once'), () => this.run(plan, { folders, remember: false }), true);
     const always = button(actions, t('Always allow'), () => this.run(plan, { folders, remember: true }));
     note(card, t('Always allow changes read access for future questions, briefs and organizing. You can change it back.'));
+    if (this.bot) accessEffects(card, this.bot, t);
     this.cancel(card);
     function refresh() {
       for (const [path, input] of inputs) {
@@ -758,5 +784,5 @@ function suggestedRule(text: string) {
 
 export function preference(text: string) {
   return !!ruleIntent(text)?.explicit
-    && !/[?？]|哪些|什么|怎么|为什么|是否|哪天|几[个条件]|吗|呢/u.test(text);
+    && !/[?？]|哪(?!怕)|谁|多少|什么|怎么|为什么|是否|几[个条件]|吗|呢/u.test(text);
 }

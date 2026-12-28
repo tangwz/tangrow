@@ -294,3 +294,34 @@ for (const state of ['undoing', 'undone'] as const) test('paused task text stays
   assert.doesNotMatch(root.text, /Other\.md|Task unreadable|Review current version/);
   assert.equal(!!button(root, 'Undo'), state === 'undoing');
 });
+
+test('a task whose line, before or after the change, appears elsewhere in the note is named and never submitted', async () => {
+  const original = '- [ ] Water plants';
+  const rows = [0, 1].map(line => ({ path: 'Work/Tasks.md', line, label: ['Water plants', 'Call Ann'][line]!, status: ' ',
+    original: [original, '- [ ] Call Ann'][line]! }));
+  const reason = /The same line appears elsewhere in this note/;
+  const show = (extra: Array<{ path: string; line: number; original: string }>) => {
+    const root = new ViewElement();
+    const batches: Array<readonly TaskEditRequest[]> = [];
+    taskActions(asElement(root), t, taskHost({ manualRows: () => rows, taskLines: () => [...rows, ...extra],
+      manualBatch: async requests => { batches.push(requests); } }), rows[0]!, 'later');
+    open(root.children[0]!);
+    const select = root.all().find(el => el.tag === 'select')!;
+    select.value = 'done';
+    select.dispatchEvent(new Event('change'));
+    return { root, batches, submit: button(root, 'Review task changes · 1') };
+  };
+  for (const copy of [original, '- [x] Water plants']) {
+    const { root, submit, batches } = show([{ path: 'Work/Tasks.md', line: 9, original: copy }]);
+    assert.match(root.text, reason);
+    assert.equal(submit.disabled, true);
+    submit.click();
+    await next();
+    assert.deepEqual(batches, []);
+  }
+  const { root, submit, batches } = show([{ path: 'Work/Other.md', line: 0, original }]);
+  assert.doesNotMatch(root.text, reason);
+  submit.click();
+  await next();
+  assert.equal(batches.length, 1);
+});
