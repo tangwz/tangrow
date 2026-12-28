@@ -1,0 +1,71 @@
+
+for (const cause of ['age', 'capacity']) test('audit date chain after skipped inverse and ' + cause, async t => {
+  const { EngineRuntime } = await import('../src/engine/runtime');
+  const { pruneRuns } = await import('../src/engine/runs');
+  const { UNDO_WINDOW_MS } = await import('../src/engine/apply');
+  const { bot, files, host, engine, row } = await splitFixture();
+  const { group } = await (await bot.splits.preview(row)).approve();
+  const child = group.children[0]!;
+  let now = group.at + 100, serial = 0;
+  const rt = new EngineRuntime({ host: engine, canUse: () => true, device: () => 'audit', notify() {},
+    now: () => now, id: () => 'a' + ++serial, locale: () => 'en', persist: async () => {} });
+  engine.saveRecord = record => rt.saveRecord(record);
+  // Same receipt order and per-item flags as the owner adapter in main.ts.
+  host.ui = { tasks: { list: () => rt.changeSets().reverse().filter(e => rt.ownDevice(e) && e.source === 'bot'
+    && e.record.taskId === 'edit-task' && ['applied','undone'].includes(e.record.state))
+    .map(e => ({ id: e.record.id, appliedAt: Date.parse(e.record.appliedAt), state: e.record.state,
+      undoable: rt.undoable(e), edits: e.record.changes.map(change => ({ change,
+        paused: e.record.items[change.id]?.status !== 'done', skipped: e.record.items[change.id]?.undo === 'skipped' })) })) } } as unknown as BotHost['ui'];
+  const raw = () => files.get(child.path)!.split(/\r?\n/)[child.line]!;
+  for (const date of ['2026-12-27','2026-12-28']) {
+    now++;
+    const { proposal } = await rt.submitBot([{ path: child.path, line: child.line, original: raw(),
+      status: ' ', label: raw().slice(6), edit: { kind: 'date', marker: '⏳', date } }]);
+    await rt.apply(proposal.id, new Set([proposal.changes[0]!.id]));
+    assert.ok(raw().includes(date));
+  }
+  const [second, first] = rt.changeSets();
+  assert.equal((await rt.undo(first!.record.id)).skipped.length, 1);
+  assert.equal(rt.changeSets()[1]!.record.state, 'undone');
+  assert.equal(bot.splits.handoffRow(group)?.original, raw());
+  await bot.splits.restore();
+  const runs = rt.toJSON();
+  if (cause === 'age') {
+    now = Date.parse(second!.record.appliedAt) + UNDO_WINDOW_MS;
+    assert.ok(rt.undoable(second!));
+    now++;
+    assert.ok(!rt.undoable(second!));
+    await assert.rejects(rt.undo(second!.record.id), /no longer/);
+  } else {
+    for (let i = 0; i < 200; i++) {
+      const extra = structuredClone(second!);
+      extra.record.id = 'padding-' + i;
+      extra.record.appliedAt = new Date(++now).toISOString();
+      for (const c of extra.record.changes) c.target = 'Other.md';
+      runs.changeSets.push(extra);
+    }
+  }
+  const kept = pruneRuns(runs, now);
+  assert.equal(kept.changeSets.length, cause === 'age' ? 0 : 200);
+  rt.load(kept);
+  const clock = Date.now;
+  t.after(() => { Date.now = clock; });
+  Date.now = () => now;
+  const ui = host.ui; host.ui = undefined;
+  const fresh = createBot(host)!;
+  host.ui = ui;
+  await fresh.splits.restore();
+  const restored = fresh.splits.group(row)!;
+  const before = files.get(overview)!;
+  assert.equal(fresh.splits.handoffRow(restored)?.original, raw());
+  for (const entry of [first!, second!]) await assert.rejects(rt.undo(entry.record.id), /no longer available/);
+  if (cause === 'age') {
+    assert.equal(fresh.splits.canUndo(restored), false);
+    await assert.rejects(fresh.splits.undo(restored));
+  }
+  assert.equal(files.get(overview), before);
+  files.set(overview, before.replace(raw(), raw().replace('[ ]','[x]')));
+  assert.equal(fresh.splits.progress(restored), 1);
+  files.set(overview, before.replace('2026-12-28','2026-12-29'));
+  assert.equal(fresh.splits.progress(restored), undefined);
+});

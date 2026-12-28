@@ -1,0 +1,142 @@
+e2c0b10057c750eb968e457c5026c2c1915c3a2e
+6ccb45e5bbd0e400b0252efc51ddf3768ebdb9b6bf3f2877d4563923638fea23  release.cjs
+2298ebed07d613e5ef16ab7d6f39ad49d2ae55629adba9e96443045bbcb99be0  main.js
+F1 e2c0b10057c750eb968e457c5026c2c1915c3a2e
+{ retained: [] }
+PASS
+F2 e2c0b10057c750eb968e457c5026c2c1915c3a2e
+control { sent: 1, included: true, used: 1 }
+flagged { sent: 0, included: false, used: 0 }
+PASS
+F3 e2c0b10057c750eb968e457c5026c2c1915c3a2e
+control { sent: 1, included: true, used: 1 }
+flagged { sent: 0, included: false, used: 0 }
+PASS
+ℹ tests 2110
+ℹ pass 2110
+ℹ fail 0
+✔ matrix 47/48/50/73: retry short D events and source+recorded pair together, preserve user edits (70.132799ms)
+✔ matrix 50: after revoking logging, deferred evidence and immediate writes stop, existing files survive removal (26.845871ms)
+✔ matrix 51/56: separate device ledger cannot claim another device’s memory even when file metadata match (17.896314ms)
+✔ matrix 17/57: old owner settings cannot turn on memory or reuse partial proofs (9.401101ms)
+ℹ tests 4
+ℹ pass 4
+ℹ fail 0
+
+c PASS
+PASS main thread memory, undo and next-day brief
+PASS assignment correction
+PASS same-position handwritten copy survived undo
+PASS handwritten copy survived correction
+PASS editor copy blocked undo before disk save
+PASS repeated mention and explicit confirmation
+
+choice FAIL
+observed buttons ["对话","Bot 设置","交办","就用现有的","重新确认范围，继续修改","撤销","会话","交办\n1","成果"]
+AssertionError [ERR_ASSERTION]: 09/58 no assisted choice
+
+d-badges PASS
+busy → open [ '会话', '交办1', '成果1' ] [ '会话', '交办1', '成果' ] 1 0
+PASS badges A
+
+d-breakdown-strict PASS
+split boundary [ true, true, false ]
+one main receipt, double click restored once, parent unchanged
+PASS breakdown A strict
+
+d-brief PASS
+PASS brief A
+
+d-day PASS
+follow-up logged true
+- 11:41:02.439 准备简报 · 6ea61dcd
+- 11:41:02.644 交回交办草稿 · 44c2ed25
+- 11:41:02.886 交回交办草稿 · 7092e315
+- 11:41:03.377 停止跟进一件任务 · 76c41783
+- 11:41:05.955 在你定的里加了一行 · 94da0b0d
+- 11:41:06.437 撤销记忆修改 · 794721b7
+- 11:41:07.307 交回交办草稿 · b0640549
+- 11:41:10.489 交回交办草稿 · d858c4bb
+- 11:41:12.032 收进成果草稿 · bb235186
+- 11:41:12.875 撤销交办 · 4fdc018b
+- 11:41:13.722 撤销交办 · dc8bb04c
+PASS day A
+
+d-follow PASS
+PASS follow A
+
+d-journal PASS
+follow-up logged true
+- 11:39:56.221 准备简报 · 8a9324a3
+- 11:39:56.442 交回交办草稿 · ef10cd5d
+- 11:39:56.677 交回交办草稿 · a666a10b
+- 11:39:57.580 停止跟进一件任务 · 4f9a6f1d
+- 11:40:00.423 在你定的里加了一行 · ca3b6202
+- 11:40:00.832 撤销记忆修改 · 714a9165
+- 11:40:01.740 交回交办草稿 · 3030ba41
+- 11:40:05.218 交回交办草稿 · c186f797
+- 11:40:07.030 收进成果草稿 · 98ff3def
+- 11:40:07.853 撤销交办 · e72fbb27
+- 11:40:08.663 撤销交办 · 009d2736
+PASS journal A
+
+d-logs PASS
+manual fact kept, log off, removal kept all Markdown
+PASS logs A
+
+d-none PASS
+PASS none A
+
+d-peer PASS
+PASS peer A
+PASS peer B
+
+d-pile PASS
+PASS pile A
+
+d-prepare PASS
+PASS prepare A
+
+d-project PASS
+PASS project A
+
+d-project-conflict PASS
+PASS project A conflict
+
+d-reopen PASS
+PASS reopen A
+PASS reopen reopened
+
+d-switch PASS
+warning [ '切回旧正式版前请先撤销需要还原的 Bot 改动。旧版保存时可能丢失撤销记录。' ]
+PASS switch A
+switch owner true [] manual 50 bot before/after 2 2
+switch release false [] manual 50 bot before/after 0 0
+switch owner true [] manual 50 bot before/after 0 0
+PASS switch round trip
+
+d-tag PASS
+PASS tag A
+
+d-week PASS
+A after week [ 7, 1 ]
+PASS week A
+B new [ [ 1 ], true, 1 ]
+Friday facts shared, Saturday separate
+PASS week B
+opened 2027-01-02 unchanged
+PASS week reopened
+
+privacy PASS
+PASS zero folders, memory and recent 60 facts, no recorded or ordinary body
+PASS revoke memory then logs, three real brief payloads and unchanged historical files
+
+protect PASS
+PASS explicitly sent clipping cannot write memory
+PASS retire old owned entry with user rules, user edits and journal intact
+PASS explicit remember required approval, zero extra requests
+PASS disabling logs stopped auto-memory, removal retained memory and log bytes
+
+quota PASS
+PASS 7 to 5 via composer, private and delegated messages excluded
+PASS opt out across midnight retained reads and logging

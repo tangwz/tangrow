@@ -1,0 +1,299 @@
+1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65
+6ccb45e5bbd0e400b0252efc51ddf3768ebdb9b6bf3f2877d4563923638fea23  release.cjs
+140e6155887c91395dfe37f98dfd3a0840e9a0d9e585b0aa3f654f7f1829b407  main.js
+F1 1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65
+{ retained: [] }
+PASS
+F2 1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65
+control { sent: 1, included: true, used: 1 }
+flagged { sent: 0, included: false, used: 0 }
+PASS
+F3 1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65
+control { sent: 1, included: true, used: 1 }
+flagged { sent: 0, included: false, used: 0 }
+PASS
+ℹ tests 2107
+ℹ pass 2107
+ℹ fail 0
+✔ matrix 47/48/50/73: retry short D events and source+recorded pair together, preserve user edits (70.942146ms)
+✔ matrix 50: after revoking logging, deferred evidence and immediate writes stop, existing files survive removal (13.042953ms)
+✔ matrix 51/56: separate device ledger cannot claim another device’s memory even when file metadata match (15.203741ms)
+✔ matrix 17/57: old owner settings cannot turn on memory or reuse partial proofs (4.808902ms)
+ℹ tests 4
+ℹ pass 4
+ℹ fail 0
+
+c PASS
+PASS main thread memory, undo and next-day brief
+PASS assignment correction
+PASS same-position handwritten copy survived undo
+PASS handwritten copy survived correction
+PASS editor copy blocked undo before disk save
+PASS repeated mention and explicit confirmation
+
+choice FAIL
+observed buttons ["对话","Bot 设置","交办","就用现有的","重新确认范围，继续修改","撤销","会话","交办\n1","成果"]
+AssertionError [ERR_ASSERTION]: 09/58 no assisted choice
+
+d-append PASS
+PASS append A
+
+d-append-conflict PASS
+PASS append A conflict
+
+d-apply PASS
+PASS apply A
+
+d-badges PASS
+busy → open [ '会话', '交办1', '成果1' ] [ '会话', '交办1', '成果' ] 1 0
+PASS badges A
+
+d-batch PASS
+PASS batch A
+
+d-batch-conflict PASS
+PASS batch A conflict
+
+d-breakdown PASS
+split boundary [ true, true, false ]
+PASS breakdown A
+
+d-breakdown-conflict PASS
+split boundary [ true, true, false ]
+PASS breakdown A conflict
+
+d-breakdown-strict FAIL
+split boundary [ true, true, false ]
+AssertionError [ERR_ASSERTION]: missing main thread undo after split
+
+d-brief PASS
+PASS brief A
+
+d-cardConflict PASS
+PASS cardConflict A
+
+d-clearDue PASS
+PASS clearDue A
+
+d-clearDue-conflict PASS
+PASS clearDue A conflict
+
+d-clearPlan PASS
+PASS clearPlan A
+
+d-clearPlan-conflict PASS
+PASS clearPlan A conflict
+
+d-complete PASS
+PASS complete A
+
+d-complete-conflict PASS
+PASS complete A conflict
+
+d-day PASS
+follow-up logged true
+- 11:32:34.459 准备简报 · 4d1498be
+- 11:32:34.610 交回交办草稿 · fa0358f3
+- 11:32:34.790 交回交办草稿 · 6855fbac
+- 11:32:35.215 停止跟进一件任务 · 6047bbed
+- 11:32:37.763 在你定的里加了一行 · 319fe107
+- 11:32:38.170 撤销记忆修改 · bf5237cf
+- 11:32:39.102 交回交办草稿 · f100202e
+- 11:32:42.266 交回交办草稿 · 0726aef5
+- 11:32:43.822 收进成果草稿 · 96f77c2d
+- 11:32:44.632 撤销交办 · 0e09da7c
+- 11:32:45.442 撤销交办 · 91051129
+PASS day A
+
+d-due PASS
+PASS due A
+
+d-due-conflict PASS
+PASS due A conflict
+
+d-edit PASS
+PASS edit A
+
+d-edit-conflict PASS
+PASS edit A conflict
+
+d-edit-deleteConflict PASS
+PASS edit A deleteConflict
+
+d-failure PASS
+PASS failure A
+
+d-fileNote PASS
+PASS fileNote A
+
+d-fileNote-conflict PASS
+PASS fileNote A conflict
+
+d-fileNote-reject PASS
+PASS fileNote A reject
+
+d-fileTask PASS
+PASS fileTask A
+
+d-fileTask-conflict PASS
+PASS fileTask A conflict
+
+d-fileTask-reject PASS
+PASS fileTask A reject
+
+d-finish PASS
+PASS finish A
+
+d-finish-conflict PASS
+PASS finish A conflict
+
+d-first PASS
+PASS first A
+
+d-follow PASS
+PASS follow A
+
+d-journal PASS
+follow-up logged true
+- 11:30:34.981 准备简报 · 7e3e33e6
+- 11:30:35.445 交回交办草稿 · 1c806a28
+- 11:30:35.742 交回交办草稿 · 19f1da33
+- 11:30:36.140 停止跟进一件任务 · aaaf0223
+- 11:30:38.761 在你定的里加了一行 · 9f95af77
+- 11:30:39.194 撤销记忆修改 · e8a23158
+- 11:30:40.233 交回交办草稿 · 0c823241
+- 11:30:43.511 交回交办草稿 · dbbb6a31
+- 11:30:45.037 收进成果草稿 · 22c84683
+- 11:30:45.855 撤销交办 · fae6beaa
+- 11:30:46.679 撤销交办 · e4b565bc
+PASS journal A
+
+d-later PASS
+PASS later A
+
+d-later-conflict PASS
+PASS later A conflict
+
+d-link PASS
+PASS link A
+
+d-link-conflict PASS
+PASS link A conflict
+
+d-link-reject PASS
+PASS link A reject
+
+d-logs PASS
+manual fact kept, log off, removal kept all Markdown
+PASS logs A
+
+d-none PASS
+PASS none A
+
+d-peer PASS
+PASS peer A
+PASS peer B
+
+d-pile PASS
+PASS pile A
+
+d-plan PASS
+PASS plan A
+
+d-plan-conflict PASS
+PASS plan A conflict
+
+d-prepare PASS
+PASS prepare A
+
+d-project PASS
+PASS project A
+
+d-project-conflict PASS
+PASS project A conflict
+
+d-reject PASS
+PASS reject A
+
+d-relay PASS
+PASS relay A
+
+d-relay-conflict PASS
+PASS relay A conflict
+
+d-reopen PASS
+PASS reopen A
+PASS reopen reopened
+
+d-single PASS
+PASS single A
+
+d-snooze PASS
+PASS snooze A
+
+d-split PASS
+split boundary [ true, true, false ]
+PASS split A
+
+d-split-conflict PASS
+split boundary [ true, true, false ]
+PASS split A conflict
+
+d-switch PASS
+warning [ '切回旧正式版前请先撤销需要还原的 Bot 改动。旧版保存时可能丢失撤销记录。' ]
+PASS switch A
+switch owner true [] manual 50 bot before/after 2 2
+switch release false [] manual 50 bot before/after 0 0
+switch owner true [] manual 50 bot before/after 0 0
+PASS switch round trip
+
+d-tag PASS
+PASS tag A
+
+d-tagWrite PASS
+PASS tagWrite A
+
+d-tagWrite-conflict PASS
+PASS tagWrite A conflict
+
+d-taskDone PASS
+PASS taskDone A
+
+d-taskDone-conflict PASS
+PASS taskDone A conflict
+
+d-taskDue PASS
+PASS taskDue A
+
+d-taskDue-conflict PASS
+PASS taskDue A conflict
+
+d-taskPlan PASS
+PASS taskPlan A
+
+d-taskPlan-conflict PASS
+PASS taskPlan A conflict
+
+d-today PASS
+PASS today A
+
+d-today-conflict PASS
+PASS today A conflict
+
+d-week FAIL
+A after week [ 7, 1 ]
+PASS week A
+B new [ [ 1 ], true, 1 ]
+Friday facts shared, Saturday separate
+PASS week B
+AssertionError [ERR_ASSERTION]: missing latest prior log date
+
+protect PASS
+PASS explicitly sent clipping cannot write memory
+PASS retire old owned entry with user rules, user edits and journal intact
+PASS explicit remember required approval, zero extra requests
+PASS disabling logs stopped auto-memory, removal retained memory and log bytes
+
+quota PASS
+PASS 7 to 5 via composer, private and delegated messages excluded
+PASS opt out across midnight retained reads and logging
