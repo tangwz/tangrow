@@ -59,7 +59,7 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       const { note } = state;
       if (note && (specialSource(path, note.exclusions)?.kind !== 'memory' ||
         exclusionReason(path, note.fields, { ...note.exclusions, supportFolder: undefined }))) return;
-      const revision = day ? JSON.stringify([note?.revision, shortLogVersion(day)]) : note?.revision;
+      const revision = day ? JSON.stringify([note?.revision, dayLogVersion(day)]) : note?.revision;
       return { file: note ? state.file : null, revision };
     };
     return { path, grant, active, inspect };
@@ -94,7 +94,8 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
     });
     const receipts = history.map(item => item.id);
     const { unconfirmed, disconnects } = renames.review(grant, content, groups, authorized);
-    const failures = service.failures?.(path, grant, current) ?? [];
+    const failures = (service.failures?.(path, grant, current) ?? []).filter(({ edit }) =>
+      !day || edit?.original && recordedOn(edit.section, edit.original));
     async function retry(id: string) {
       if (!service.retry || !failures.some(item => item.id === id) || !authorized()
         || await service.read(path, grant) !== current || !authorized()) return false;
@@ -210,12 +211,14 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
     if (!path) return;
     return { path, date, yesterday: date === previousDayKey(today) };
   }
-  function shortLogVersion(day: string) {
+  function dayLogVersion(day: string) {
     const index = logIndex();
-    const path = index?.paths.get(day.slice(5));
-    if (!path || index?.paths.get(day) !== path) return;
+    const path = index?.paths.get(day);
+    if (!index || !path) return;
     const note = host.note(path);
-    if (note && !exclusionReason(path, note.fields, { ...note.exclusions, supportFolder: undefined })) return [path, note.revision];
+    if (note && !exclusionReason(path, note.fields, { ...note.exclusions, supportFolder: undefined })) {
+      return [path, note.revision, index.paths.get(day.slice(5)) === path];
+    }
   }
   // Only a failed read of a unique candidate is retryable. An ambiguous or excluded date stays unresolved.
   async function resolveLog(date: string, expectedDay?: string) {

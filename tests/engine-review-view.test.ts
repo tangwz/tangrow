@@ -1038,8 +1038,9 @@ test('opening another proposal while a field has focus keeps what was typed', as
   assert.deepEqual(edits, [['journal', { body: '# Typed\n' }]]);
 });
 
-test('shared review updates memory access during another edit and retires stale undo buttons', async () => {
-  const { engine, root, view, notify, arrive } = setup();
+async function memoryReview() {
+  const review = setup();
+  const { engine } = review;
   await engine.apply('p', new Set(['journal']));
   const entry = engine.changeSet()!;
   entry.source = 'bot';
@@ -1048,6 +1049,52 @@ test('shared review updates memory access during another edit and retires stale 
   entry.record.changes = [{ id: 'journal', kind: 'update-bot-memory', target, sources: [], confidence: 'high',
     reason: 'Local', grant: 'initial', section: 'Your rules', line: 1, original: '- Private', replacement: '- Edited',
     ending: '\n', prefix: false }];
+  return { ...review, entry, target };
+}
+
+for (const state of ['undone', 'expired', 'pruned']) {
+  test('shared memory undo during proposal editing follows a receipt that is ' + state, async () => {
+    const { engine, root, view, notify, arrive, entry, target } = await memoryReview();
+    let undoCalls = 0;
+    Object.assign(engine, { memoryUndoTarget: () => target });
+    engine.undo = async () => { undoCalls++; return { undone: [], skipped: [] }; };
+    await view.onOpen();
+    arrive(proposal());
+    await settle();
+    key(root.querySelector('input.tangrow-engine-check')!, 'e');
+    const editor = root.querySelector('textarea')!;
+    editor.value = '# Pending draft';
+    editor.focus();
+    const undo = () => root.querySelector('.tangrow-engine-undo');
+    const stale = undo()!;
+    assert.ok(stale);
+    notify();
+    assert.equal(undo(), stale);
+    if (state === 'undone') entry.record.state = 'undone';
+    if (state === 'expired') engine.undoable = () => false;
+    if (state === 'pruned') {
+      engine.changeSet = () => undefined;
+      engine.changeSets = () => [];
+    }
+    stale.click();
+    await settle();
+    assert.equal(undoCalls, 0);
+    notify();
+    assert.ok(!undo());
+    assert.equal(root.querySelector('textarea'), editor);
+    assert.equal(editor.ownerDocument.activeElement, editor);
+    assert.equal(editor.value, '# Pending draft');
+    if (state === 'undone') assert.match(root.text, /Undone/);
+    if (state === 'pruned') assert.ok(!root.querySelector('.tangrow-engine-history-row'));
+    stale.click();
+    await settle();
+    assert.equal(undoCalls, 0);
+    await view.onClose();
+  });
+}
+
+test('shared review updates memory access during another edit and retires stale undo buttons', async () => {
+  const { engine, root, view, notify, arrive, entry, target } = await memoryReview();
   let grant: string | undefined = 'initial';
   let excluded = false;
   Object.assign(engine, { memoryUndoTarget: () => grant && !excluded ? target : undefined });

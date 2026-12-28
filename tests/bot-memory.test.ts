@@ -633,8 +633,9 @@ test('excluding the memory note hides receipts and stops old previews and undo b
   assert.match(f.files.get(path)!, /- New/);
 });
 
-async function memoryEditor() {
+async function memoryEditor(filter?: string) {
   const f = await fixture();
+  if (filter) f.files.set(log(filter), 'Source');
   const view = Object.assign(new ViewElement(), { isConnected: true,
     ownerDocument: { activeElement: null as ViewElement | null }, contains: (field: ViewElement) => view.all().includes(field) });
   const scope = { excluded: false, path, vault: f.host.vaultId(), reads: 0, revision: 'original', file: {}, cached: true };
@@ -645,16 +646,43 @@ async function memoryEditor() {
   f.host.vaultId = () => scope.vault;
   f.host.memory!.path = date => date ? log(date) : scope.path;
   f.host.memory!.read = async file => { scope.reads++; return f.engine.read(file); };
-  const editing = memoryPage(view as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {});
+  const opened: string[] = [];
+  const ui = { revealSource: async (file: string) => { opened.push(file); } } as unknown as ViewHost;
+  const editing = memoryPage(view as unknown as HTMLElement, f.bot, ui, key => key, () => {}, '', undefined, filter);
   const inputs = () => view.querySelectorAll('input');
   const get = (label: string) => view.all().find(el => el.tag === 'button' && el.text === label);
   const type = (field: ViewElement, value: string) => {
     field.value = value;
     field.dispatchEvent(new Event('input'));
   };
-  await waitForView(() => inputs().length === 4);
-  return { ...f, view, scope, editing, inputs, get, type };
+  await waitForView(() => inputs().length === (filter ? 1 : 4));
+  return { ...f, view, scope, editing, inputs, get, type, opened };
 }
+
+test('a day review keeps a draft but cannot follow its short date to a different log', async () => {
+  const date = '2026-12-20';
+  for (const changed of ['year', 'alias', 'during read']) {
+    const { files, get, type, inputs, editing, opened, host } = await memoryEditor(date);
+    const source = log(date);
+    const link = get('Open that day’s log')!;
+    link.click();
+    await waitForView(() => opened.length === 1);
+    type(inputs()[0]!, 'Draft in the original review');
+    const swap = () => {
+      files.delete(source);
+      files.set(changed === 'year' ? log('2025-12-20') : 'Support/Bot \u65e5\u5fd7/' + date + '.md', 'Other source');
+    };
+    const read = host.read;
+    if (changed === 'during read') host.read = async file => { const value = await read(file); swap(); return value; };
+    else swap();
+    editing.checkAccess();
+    link.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(opened, [source], changed);
+    assert.equal(inputs()[0]!.value, 'Draft in the original review');
+    assert.equal(files.get(path), initial);
+  }
+});
 
 test('memory drafts survive exclusion without retaining visible content or stale approvals', async () => {
   const { scope, inputs, view, files, editing, get, type, state } = await memoryEditor();
@@ -3151,6 +3179,50 @@ test('retry accepts only the failed line on the same memory page and preserves o
   get('Undo edit')!.click();
   await waitForView(() => f.files.get(path) === initial);
 });
+
+for (const mode of ['same file', 'replacement', 'edited', 'day review']) {
+  test('a failed memory draft survives an index gap before retry: ' + mode, async () => {
+    const daily = mode === 'day review';
+    const { scope, engine, inputs, type, get, editing, files, runtime, view } = await memoryEditor(daily ? '2026-12-20' : undefined);
+    const replace = engine.replace;
+    const field = () => inputs()[daily ? 0 : 1]!;
+    const text = daily ? '- Updated (You said · 12-20)' : '- Updated';
+    engine.replace = async () => { throw Error('temporarily unavailable'); };
+    type(field(), text);
+    get('Preview edit')!.click();
+    get('Confirm edit')!.click();
+    await waitForView(() => !!get('Retry memory change'));
+    const stale = get('Retry memory change')!;
+    const id = runtime.changeSets()[0]!.record.id;
+    engine.replace = replace;
+    scope.cached = false;
+    assert.equal(editing.checkAccess(), false);
+    assert.equal(inputs().length, 0);
+    assert.doesNotMatch(view.text, /Updated|Existing/);
+    if (mode === 'replacement') scope.file = {};
+    scope.cached = true;
+    editing.checkAccess();
+    await waitForView(() => !!get('Retry memory change'));
+    assert.equal(field().value, text);
+    stale.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(files.get(path), initial);
+    if (mode === 'edited') type(field(), '- Changed');
+    get('Retry memory change')!.click();
+    if (mode === 'replacement' || mode === 'edited') {
+      assert.match(view.text, /Finish or discard/);
+      assert.equal(files.get(path), initial);
+      assert.equal(field().value, mode === 'edited' ? '- Changed' : text);
+      return;
+    }
+    await waitForView(() => !!get('Undo edit'));
+    assert.equal(editing(), false);
+    assert.equal(files.get(path), initial.replace(daily ? 'Fact' : 'Existing  ', 'Updated'));
+    assert.deepEqual(runtime.changeSets().map(item => item.record.id), [id]);
+    get('Undo edit')!.click();
+    await waitForView(() => files.get(path) === initial);
+  });
+}
 
 test('a saved retry clears the matching draft even when the host is still indexing the write', async () => {
   const { host, scope, engine, inputs, type, get, editing, view, files } = await memoryEditor();

@@ -122,11 +122,12 @@ type Outcome =
   | { kind: 'undone'; changeSetId: string; summary: UndoSummary };
 
 /** Recent change sets with their result and "Undo"; shared with the AI page. */
-export function renderChangeSets(parent: HTMLElement, host: EngineReviewHost, ui: SidebarUI, limit: number, onResult?: (outcome: Outcome) => void): void {
+export function renderChangeSets(parent: HTMLElement, host: EngineReviewHost, ui: SidebarUI, limit: number, onResult?: (outcome: Outcome) => void) {
   const entries = host.engine.changeSets().slice(0, limit);
-  if (!entries.length) return;
+  if (!entries.length) return entries;
   const list = parent.createDiv({ cls: 'tangrow-engine-history', attr: { role: 'list' } });
   for (const entry of entries) renderChangeSet(list, entry, host, ui, onResult);
+  return entries;
 }
 
 function changeSetState(entry: StoredChangeSet): string {
@@ -185,8 +186,13 @@ function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: Engine
     ownerBot: if (record.taskId === 'update-bot-memory' && host.engine.memoryUndoTarget?.() !== record.changes[0]?.target) return;
     ui.button(row, record.state === 'undoing' ? 'Finish undo' : 'Undo these changes', async () => {
       ownerBot: if (record.taskId === 'edit-task' && row.isConnected === false) return;
-      ownerBot: if (record.taskId === 'update-bot-memory' && (row.isConnected === false
-        || host.engine.memoryUndoTarget?.() !== record.changes[0]?.target)) return;
+      ownerBot: if (record.taskId === 'update-bot-memory') {
+        const current = host.engine.changeSet(record.id);
+        if (row.isConnected === false || !current || current.record.taskId !== record.taskId
+          || current.record.state !== record.state || !host.engine.undoable(current)
+          || current.record.changes[0]?.target !== record.changes[0]?.target
+          || host.engine.memoryUndoTarget?.() !== record.changes[0]?.target) return;
+      }
       const summary = await host.engine.undo(record.id);
       new Notice(ui.t('Undone · {count}', { count: ui.number(summary.undone.length) }));
       onResult?.({ kind: 'undone', changeSetId: record.id, summary });
@@ -218,6 +224,7 @@ export class TangrowEngineReview extends ItemView {
   private readonly pendingSaves = new Set<Promise<void>>();
   private editNotice?: Notice;
   declare private memoryUndoTarget?: string;
+  declare private memoryHistoryChanged?: () => boolean;
   declare private history?: HTMLElement;
   declare private taskRevision?: number;
   declare private taskApproval?: StoredProposal;
@@ -279,6 +286,7 @@ export class TangrowEngineReview extends ItemView {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     ownerBot: this.history = undefined;
+    ownerBot: this.memoryHistoryChanged = undefined;
     this.root = undefined;
     this.loaded = null;
     this.loadGeneration++;
@@ -346,13 +354,13 @@ export class TangrowEngineReview extends ItemView {
   }
 
   /**
-   * Background refresh. While a change is being edited nothing is rebuilt: a rebuild between a field's blur and the
-   * click that caused it would remove the clicked Done or Apply button. Done, Esc and Apply render explicitly.
+   * Keep the editor mounted through blur and the click on Done or Apply.
+   * The history section can refresh independently while editing.
    */
   private refresh(): void {
     ownerBot: {
       const target = this.host.engine.memoryUndoTarget?.();
-      if (this.memoryUndoTarget !== target) {
+      if (this.memoryUndoTarget !== target || this.memoryHistoryChanged?.()) {
         this.deferred = true;
         if (this.editing && this.history) {
           this.memoryUndoTarget = target;
@@ -383,6 +391,7 @@ export class TangrowEngineReview extends ItemView {
     this.deferred = false;
     ownerBot: {
       this.memoryUndoTarget = this.host.engine.memoryUndoTarget?.();
+      this.memoryHistoryChanged = undefined;
       this.history = undefined;
       this.taskRevision = this.host.engine.taskScope?.revision();
       this.taskApproval = undefined;
@@ -436,7 +445,19 @@ export class TangrowEngineReview extends ItemView {
 
   private renderHistory(history: HTMLElement): void {
     this.ui.sectionHeading(history, 'Recent changes', 'Undo is available for 7 days on the device that applied them, for changes nobody edited since.');
-    renderChangeSets(history, this.host, this.ui, 5, (outcome) => { this.setOutcome(outcome); this.render(); });
+    const entries = renderChangeSets(history, this.host, this.ui, 5, (outcome) => { this.setOutcome(outcome); this.render(); });
+    ownerBot: {
+      if (!entries.length) history.empty();
+      const engine = this.host.engine;
+      const ids = entries.filter(e => e.record.taskId === 'update-bot-memory').map(e => e.record.id);
+      // Check just the displayed receipts. Never serialize the proposal draft or the entire history on input.
+      const snapshot = () => JSON.stringify(ids.map(id => {
+        const entry = engine.changeSet(id);
+        return entry && [entry.record.state, engine.undoable(entry), !!engine.reviewMemoryRetry?.(entry)];
+      }));
+      const drawn = snapshot();
+      this.memoryHistoryChanged = ids.length ? () => snapshot() !== drawn : undefined;
+    }
   }
 
   private renderPicker(header: HTMLElement): void {

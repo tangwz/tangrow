@@ -18,11 +18,12 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   const warn = () => { if (checkAccess()) status.textContent = t('Check access and the current note. Nothing else was changed.'); };
   async function openLog(day?: string, page?: MemoryPage) {
     if (!body.isConnected || page && !current(page)) return;
+    const sameSource = () => !page || !dayFilter || scope?.inspect()?.revision === loadedRevision;
     try {
-      const path = await bot.memory.logPath(day);
+      const path = sameSource() && await bot.memory.logPath(day, page && dayFilter);
       if (!body.isConnected || page && !current(page)) return;
-      if (path) await host.revealSource(path);
-      else status.textContent = t('No accessible log for that day.');
+      if (path && sameSource()) await host.revealSource(path);
+      else if (checkAccess()) status.textContent = t('No accessible log for that day.');
     } catch { warn(); }
   }
   if (bot.grants?.log) button(tools, t('Open today’s log'), () => openLog());
@@ -39,12 +40,12 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   // The source question remains a draft until its entries are saved.
   let pending = scope ? seed : '';
   let partial: { saved: number; total: number } | undefined;
-  let failedDraft: { id: string; key?: string; value: string } | undefined;
   let busy = false;
   let mounted: MemoryPage | 'hidden' | undefined;
   type ProjectReview = { opener: HTMLButtonElement; sameProject?(): boolean };
   let approval: { card: HTMLElement; project?: ProjectReview } | undefined;
   let loadedFile: object | null | undefined;
+  let failedDraft: { id: string; key?: string; value: string; file: typeof loadedFile } | undefined;
   let loadedRevision: string | undefined;
   let retryDate = false;
   let reading = false;
@@ -67,10 +68,10 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     status.empty();
     cleanOnly.length = 0;
     recent.clear();
-    failedDraft = undefined;
     seed = '';
     if (needsReview) note(content, t('Pending reconfirmation. Review access before editing memory.'));
     if (!dirty()) {
+      failedDraft = undefined;
       if (!needsReview) note(content, dayFilter ? t('Allow memory and log access to review that day.') : t('Allow memory in read access before using it.'));
       return;
     }
@@ -79,6 +80,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       if (busy || ticket !== generation || !body.isConnected) return;
       edits.clear();
       pending = '';
+      failedDraft = undefined;
       partial = undefined;
       hide();
       changed();
@@ -176,7 +178,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         note(card, t('This memory change was not saved. Check the original line before retrying.'));
         button(card, t('Retry memory change'), async () => {
           if (busy || !current(page)) return;
-          const draft = failedDraft?.id === id ? failedDraft : undefined;
+          const draft = failedDraft?.id === id && failedDraft.file === loadedFile ? failedDraft : undefined;
           const same = draft && (draft.key ? !pending && edits.size === 1 && edits.get(draft.key) === draft.value
             : !edits.size && pending === draft.value);
           if (approval || dirty() && !same) {
@@ -320,7 +322,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
             const failed = mounted.failures().find(({ id, edit }) => edit?.section === plan.section
               && edit.original === plan.original && edit.replacement === plan.replacement
               && (!row || edit.line === row.line) && !page.failures().some(item => item.id === id));
-            if (failed) failedDraft = { id: failed.id, key: row?.key, value: row ? text : pending };
+            if (failed && page.authorized()) failedDraft = { id: failed.id, key: row?.key, value: row ? text : pending, file: loadedFile };
           }
           return;
         }
@@ -331,6 +333,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         await refresh(id);
       });
     }
+    for (const item of page.failures()) receipt(content, item, undefined, true);
     if (!dayFilter) {
       const form = content.createDiv();
       const split = (text: string) => text.split(/\r\n?|[\n\u2028\u2029]/u).filter(line => line.trim());
@@ -422,7 +425,6 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       }
       draftFields();
       if (seed) reviewDraft(split(seed));
-      for (const item of page.failures()) receipt(content, item, undefined, true);
       let earlier: HTMLDetailsElement | undefined;
       for (const [index, item] of history.entries()) {
         if (recent.has(item.id) && item.edit) continue;
