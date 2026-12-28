@@ -10,6 +10,7 @@ import { memoryContent, plainEntry, rules, sections, template, type MemoryEdit }
 export interface MemoryReceipt {
   id: string;
   time: string;
+  saved?(): boolean;
   laterRule?: boolean;
   edit?: Pick<MemoryEdit, 'section' | 'line' | 'original' | 'replacement'>;
 }
@@ -95,9 +96,7 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
     const receipts = history.map(item => item.id);
     const { unconfirmed, disconnects } = renames.review(grant, content, groups, authorized);
     const failures = (service.failures?.(path, grant, current) ?? []).filter(({ edit }) =>
-      !day || edit?.original && recordedOn(edit.section, edit.original)).map(item => ({
-        ...item, saved: () => authorized() && service.receipts(grant).some(receipt => receipt.id === item.id && !!receipt.edit)
-      }));
+      !day || edit?.original && recordedOn(edit.section, edit.original));
     function editAccess(edit?: MemoryReceipt['edit']) {
       const source = edit?.original && sourceDate(edit.section, edit.original);
       function valid() {
@@ -244,7 +243,6 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       return { path, revision: note.revision, unique: index.paths.get(day.slice(5)) === path };
     }
   }
-  // Only a failed read of a unique candidate is retryable. An ambiguous or excluded date stays unresolved.
   async function resolveLog(date: string, expectedDay?: string) {
     const index = logIndex();
     const path = index?.paths.get(date);

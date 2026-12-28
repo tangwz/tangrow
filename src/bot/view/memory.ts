@@ -46,7 +46,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   type ProjectReview = { opener: HTMLButtonElement; sameProject?(): boolean };
   let approval: { card: HTMLElement; project?: ProjectReview } | undefined;
   let loadedFile: object | null | undefined;
-  let failedDraft: { id: string; key?: string; value: string; file: typeof loadedFile; saved(): boolean } | undefined;
+  let failedDraft: { id: string; key?: string; value: string; file: typeof loadedFile; saved?(): boolean } | undefined;
   const retryCards = new Map<string, HTMLElement>();
   let loadedRevision: string | null | undefined;
   let retryDate = false;
@@ -105,7 +105,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     const state = access();
     if (!state) return false;
     const draft = failedDraft;
-    if (!busy && !reading && draft && state.file === draft.file && draft.saved()) {
+    if (!busy && !reading && draft && state.file === draft.file && draft.saved?.()) {
       retryCards.get(draft.id)?.remove();
       retryCards.delete(draft.id);
       failedDraft = undefined;

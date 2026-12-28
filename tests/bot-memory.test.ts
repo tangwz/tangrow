@@ -41,7 +41,7 @@ async function fixture() {
   const db = new IDBFactory();
   const files = new Map([[path, initial]]);
   let serial = 0;
-  const state = { grant: null as unknown, day, fail: false, race: false, logFail: false, saves: 0 };
+  const state = { grant: null as unknown, day, fail: false, race: false, logFail: false, saves: 0, saving: undefined as (() => void) | undefined };
   let bot: NonNullable<ReturnType<typeof createBot>>;
   const engine: EngineHost & ValidationHost = {
     factUndo: (...args) => bot.facts.undoGuard(...args),
@@ -85,7 +85,7 @@ async function fixture() {
   };
   const runtime = new EngineRuntime({ host: engine, canUse: () => true, device: () => 'test', notify() {},
     now: () => Date.parse(day), id: () => 'm' + ++serial, locale: () => 'en',
-    persist: async () => { state.saves++; if (state.fail) throw Error('disk'); } });
+    persist: async () => { state.saves++; state.saving?.(); if (state.fail) throw Error('disk'); } });
   const host: BotHost = {
     vaultId: () => 'test', databases: () => db, loadLocal: () => structuredClone(state.grant),
     saveLocal: (_, input) => { state.grant = structuredClone(input); },
@@ -3338,6 +3338,30 @@ for (const scenario of ['unchanged', 'index gap', 'other edit', 'new draft', 're
     assert.equal(runtime.changeSets().length, 1);
   });
 }
+
+test('shared review cannot settle a failed draft while the retry receipt is still being saved', async () => {
+  const { engine, state, inputs, get, type, editing, runtime } = await memoryEditor();
+  const replace = engine.replace;
+  engine.replace = async () => { throw Error('temporary'); };
+  type(inputs()[1]!, '- Retry pending');
+  get('Preview edit')!.click();
+  get('Confirm edit')!.click();
+  await waitForView(() => !!get('Retry memory change'));
+  engine.replace = replace;
+  const entry = runtime.changeSets()[0]!;
+  const pending: boolean[] = [];
+  state.saving = () => {
+    if (runtime.changeSet(entry.record.id)?.record.state === 'applied' && runtime.working) {
+      editing.checkAccess();
+      pending.push(editing());
+    }
+  };
+  assert.equal((await runtime.reviewMemoryRetry!(entry)!()).done.length, 1);
+  assert.ok(pending.length && pending.every(Boolean));
+  editing.checkAccess();
+  await waitForView(() => !!get('Undo edit'));
+  assert.equal(editing(), false);
+});
 
 test('a saved retry clears the matching draft even when the host is still indexing the write', async () => {
   const { host, scope, engine, inputs, type, get, editing, view, files } = await memoryEditor();

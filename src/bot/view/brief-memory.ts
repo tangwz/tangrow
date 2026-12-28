@@ -21,7 +21,6 @@ export function briefMemory(bot: Bot, repaint: () => void) {
     }
     const key = JSON.stringify([prior.path, scope.path, scope.grant, state.revision, changes]);
     const cached = summary?.key === key && summary.file === state.file ? summary : undefined;
-    // Keep full dates visible. Only the next independent render retries without a click.
     const shouldRetry = cached?.retry && (retry === 'manual' || retry === cached.retry);
     if (cached && !shouldRetry) return cached;
     const current: Summary = cached ?? { key, file: state.file, count: 0 };
@@ -33,7 +32,6 @@ export function briefMemory(bot: Bot, repaint: () => void) {
         clear();
         return;
       }
-      // Two corrections of one decision still leave a single visible entry.
       current.count = page.groups.reduce((count, { title, rows, start, end }) =>
         count + rows.slice(start, end).filter(raw => page.recordedOn(title, raw)).length, 0);
       if (page.dateUnavailable) current.retry = cached ? 'manual' : 'auto';

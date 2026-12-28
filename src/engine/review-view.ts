@@ -353,10 +353,6 @@ export class TangrowEngineReview extends ItemView {
     return !!this.editing && isTextField(active) && this.contentEl.contains(active);
   }
 
-  /**
-   * Keep the editor mounted through blur and the click on Done or Apply.
-   * The history section can refresh independently while editing.
-   */
   private refresh(): void {
     ownerBot: {
       const target = this.host.engine.memoryUndoTarget?.();
@@ -450,7 +446,6 @@ export class TangrowEngineReview extends ItemView {
       if (!entries.length) history.empty();
       const engine = this.host.engine;
       const ids = entries.filter(e => e.record.taskId === 'update-bot-memory').map(e => e.record.id);
-      // Check just the displayed receipts. Never serialize the proposal draft or the entire history on input.
       const snapshot = () => JSON.stringify(ids.map(id => {
         const entry = engine.changeSet(id);
         return entry && [entry.record.state, engine.undoable(entry), !!engine.reviewMemoryRetry?.(entry)];
