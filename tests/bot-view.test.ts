@@ -192,3 +192,25 @@ test('another suggestion changing progress keeps the active replacement field an
   reconcileCards(root, mounted, new Map());
   assert.equal(children.length, 0);
 });
+
+test('assignment detail explains a capped round without sending or discarding partial work', async () => {
+  const { assignments } = await import('../src/bot/view/assignments');
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const row = { path: 'Work/Plan.md', line: 1, original: '- [ ] Research #bot' };
+  for (const steps of [6, 12]) {
+    const root = new ViewElement();
+    const outcome = {
+      state: 'step-limit', requests: steps, steps: [], listed: [], read: [{ path: 'A.md' }, { path: 'A.md' }],
+      blocks: steps === 6 ? [{ text: 'An outline', evidence: [] }] : [], missing: steps === 6 ? 'Missing dates' : ''
+    };
+    const item = { id: 'draft', patch: { ...row, after: row.original, tag: 'bot' }, changes: [], state: 'decision', outcome };
+    const service = Object.assign(new EventTarget(), { tag: 'bot', busy: false, needsReview: () => false, list: [item] });
+    const release = assignments(root as unknown as HTMLElement, { delegate: service, relays: { completed: () => false } } as unknown as Bot,
+      {} as ViewHost, (k, values) => translate('en', k, values), '', row);
+    assert.ok(root.text.includes('Stopped after ' + steps + ' steps. Notes read: 1.'));
+    assert.ok(root.text.includes('Review access for another round'));
+    assert.ok(root.text.includes(steps === 6 ? 'Missing dates' : 'No draft was returned.'));
+    if (steps === 6) assert.ok(root.text.includes('An outline'));
+    release();
+  }
+});

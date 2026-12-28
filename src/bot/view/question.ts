@@ -1,3 +1,4 @@
+import type { Row } from '../../engine/assignment';
 import { factNotice } from './fact';
 import { confirmedDetail, preference as ruleIntent } from '../intent';
 import { suggestRule } from '../facts';
@@ -62,6 +63,7 @@ export class QuestionView {
   private key: string;
   private waiting = false;
   private preview?: HTMLElement;
+  private releaseReceipt?: () => void;
   private disposed = false;
   private composition?: DraftComposition;
   private cancelled?: DraftComposition;
@@ -69,7 +71,7 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string) => void, private follow?: FollowUps, private relays?: Relays, private extra?: (parent: HTMLElement) => void, private settings?: import('../briefs').Briefs, private bot?: Bot) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string | undefined, target?: Row | Row[]) => void, private follow?: FollowUps, private relays?: Relays, private extra?: (parent: HTMLElement) => void, private settings?: import('../briefs').Briefs, private bot?: Bot) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -108,6 +110,7 @@ export class QuestionView {
     this.composition?.flush();
     this.composition?.dispose();
     this.clearTaskExpiry?.();
+    this.releaseReceipt?.();
     this.disposed = true;
     this.unsubscribe();
   }
@@ -184,7 +187,8 @@ export class QuestionView {
     this.followSlot.empty();
     this.extra?.(this.followSlot);
     const row = this.follow.question;
-    if (row) followCard(this.followSlot, this.follow, row, this.t);
+    if (row) followCard(this.followSlot, this.follow, row, this.t, false,
+      this.delegate ? (target, goal) => this.delegate!(goal, undefined, target) : undefined);
     const project = this.follow.projectQuestion;
     if (project) projectCard(this.followSlot, this.follow, project, this.t);
     this.refreshSplits();
@@ -258,6 +262,8 @@ export class QuestionView {
     const t = this.t;
     const conversation = this.conversation;
     const running = this.q.busy === this.key;
+    this.releaseReceipt?.();
+    this.releaseReceipt = undefined;
     this.feed.empty();
     const title = this.feed.createDiv({ cls: 'tangrow-bot-thread-title' });
     title.createEl('strong', { text: conversation?.title || t('Main thread') });
@@ -306,6 +312,16 @@ export class QuestionView {
       this.taskList = this.feed.createDiv();
       this.taskRevision = undefined;
       this.refreshTasks();
+    }
+    const piles = this.bot?.piles;
+    if (!conversation && piles?.choice) {
+      const slot = this.feed.createDiv();
+      let released = false;
+      let off: (() => void) | undefined;
+      void import('./pile').then(({ mountMainReceipt }) => {
+        if (!released) off = mountMainReceipt(slot, piles, this.host.language);
+      });
+      this.releaseReceipt = () => { released = true; off?.(); };
     }
     if (this.q.busy && !running) note(this.feed, t('Bot is answering in another conversation.'));
     if (!this.composition) this.input.value = this.thread.draft;
@@ -533,6 +549,13 @@ export class QuestionView {
       this.scroll();
       card.focus({ preventScroll: true });
       return;
+    }
+    if (this.delegate && !this.conversation && !this.thread.selected.length) {
+      const matches = this.bot?.delegate?.outlineMatches(draft);
+      if (matches?.length) {
+        this.delegate(draft.trim(), draft, matches);
+        return;
+      }
     }
     const assign = /^(?:\/(?:交办|delegate)(?:\s+|$)|交给\s*(?:糖果|Bot)[：:,，\s]*|请帮我准备)(.*)$/isu.exec(draft.trim());
     if (assign) {

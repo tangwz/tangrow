@@ -365,11 +365,14 @@ export class FollowUps extends EventTarget {
   }
   private laterTag = '';
   get later() { return this.laterTag; }
-  async review(row: Follow, edit: TaskEdit) {
+  current(row: Follow) {
     const clock = this.host.automatic;
+    return !!clock && this.lookup(row)?.raw === row.raw
+      && !!scan(this.host, clock.now())?.rows.some(r => taskKey(r) === taskKey(row) && r.raw === row.raw && r.list === row.list);
+  }
+  async review(row: Follow, edit: TaskEdit) {
     const tasks = this.host.ui?.tasks;
-    if (!this.visible || !clock || !tasks || this.records.get(taskKey(row))?.id !== row.id
-      || !scan(this.host, clock.now())?.rows.some(r => taskKey(r) === taskKey(row) && r.raw === row.raw)) return false;
+    if (!tasks || !this.current(row)) return false;
     const { path, line, raw: original } = row;
     const match = TASK_LINE.exec(original)!;
     const request = { path, line, original, status: match[2]!, label: match[4]!, edit };

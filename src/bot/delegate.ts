@@ -1,3 +1,5 @@
+import { openTaskLabel } from '../task-tools';
+import { parseTaskDisplay } from '../task-display';
 import type { Reply } from './clarification';
 import { scheduledDraft, available, filedRelay, sameRow, type Relay } from './relay';
 import type { JournalCapture } from './journal-log';
@@ -208,13 +210,27 @@ export class Delegate extends EventTarget {
       }
     }
   }
-  candidates(goal: string) {
+  // Infer only a direct request for a concrete deliverable. Never search
+  // outside the current grants or use a model to decide what was meant.
+  outlineMatches(goal: string): Row[] {
+    const request = /^(?:请)?(?:帮我)?(?:给|为)([\p{Script=Han}a-zA-Z0-9]{2,40}?)(?:列|拟|写)(?:一?[个份])?(提纲|大纲)[。！!]?$/u.exec(goal.trim());
+    if (!request || /怎么|如何|什么|为何|是否|能否|可以|别|不|无需|谁|哪|吗|呢|请问/u.test(request[1]!)) return [];
+    const grants = this.grants();
+    if (!grants?.questions || !same(grants, load(this.host))) return [];
+    const subject = request[1]!;
+    return this.candidates('', grants.folders).filter(row => {
+      const title = parseTaskDisplay(openTaskLabel(row.original) ?? '').title;
+      return title.includes(subject) && title.includes(request[2]!);
+    });
+  }
+  candidates(goal: string, scope?: string[]) {
     const index = this.host.index();
     const notes = ordinaryNotes(index);
     const links = new VaultLinks(index.notes);
     const terms = goal.toLowerCase().match(/[a-z0-9]+|[\p{Script=Han}]/gu) ?? [];
     if (!index.ready) return [];
     return index.tasks.flatMap(task => {
+      if (scope && !scope.some(folder => task.path.startsWith(folder + '/'))) return [];
       const original = index.original(task);
       if (task.done || task.labelPending || original && /<!--|%%/u.test(original) || !notes.has(task.path) || !original || !sendableTask(links, notes, task.path, original)) return [];
       const score = terms.filter(term => task.text.toLowerCase().includes(term)).length;
@@ -227,7 +243,8 @@ export class Delegate extends EventTarget {
     const port = this.host.assignment ?? fail();
     const connection = connections(this.host).find(c => c.id === grants.connection && c.model === grants.model && c.recipient === grants.recipient) ?? fail();
     if (!index.ready || !grants.questions || !same(grants, load(this.host)) || this.tag.toLowerCase() === index.laterTag.toLowerCase()) fail();
-    return { port, grants, connection, destination: port.destination(this.tag), folders: folderOptions(ordinaryNotes(index)) };
+    const notes = ordinaryNotes(index);
+    return { port, grants, connection, destination: port.destination(this.tag), folders: folderOptions(notes), notes };
   }
   async updateRelay(item: Draft, relay: Relay) {
     return this.exclusive(async () => {
@@ -316,8 +333,19 @@ export class Delegate extends EventTarget {
       } catch { return false; }
     };
     const allowed = folders.filter(f => grants.folders.some(p => f.path === p || f.path.startsWith(p + '/')));
-    const fresh = () => (!parent || available(this.list, parent)) && valid() && Date.now() >= started && Date.now() - started < 300000
-      && same(this.context().folders, folders);
+    const fresh = (creating = false) => {
+      if ((parent && !available(this.list, parent)) || !valid() || Date.now() < started || Date.now() - started >= 300000) return false;
+      const current = this.context();
+      if (snapshot !== null) return same(current.folders, folders);
+      // Obsidian can index our new overview before saveTask verifies the
+      // approved contents. No other path may enter or leave this preview.
+      if (ctx.notes.has(overview)) return false;
+      if (current.notes.has(overview)) {
+        if (!creating) return false;
+        current.notes.delete(overview);
+      }
+      return current.notes.size === ctx.notes.size && [...ctx.notes.keys()].every(path => current.notes.has(path));
+    };
     const decide = (mode: 'lookup' | 'once' | 'always', selection: string[], includeDraft = false) => this.exclusive(async signal => {
       if (auto) signal = auto.signal = AbortSignal.any([signal, auto.signal]);
       const log = this.capture();
@@ -383,7 +411,7 @@ export class Delegate extends EventTarget {
         try {
           if (!resume && !auto) {
             if (snapshot !== undefined && await port.overview(overview) !== snapshot) fail();
-            await port.apply({ kind: 'start', patch, snapshot, receipt: item.id }, destination, parent ? valid : fresh);
+            await port.apply({ kind: 'start', patch, snapshot, receipt: item.id }, destination, parent ? valid : () => fresh(true));
           }
         } catch (error) {
           // A host may report failure after the edit landed. Drop the

@@ -47,6 +47,13 @@ export class Piles extends EventTarget {
   }
   private started = false;
   screens: Screen[] = [];
+  private screenDay?: string;
+  get todayReview() {
+    const day = this.host.today();
+    const port = this.host.pile;
+    if (!port) return;
+    return this.screens.find(s => s.day === day && s.batch.complete && !s.batch.archived && this.valid(s.batch, port))?.pile;
+  }
   rewrite: Reminder;
   backlog: ReturnType<typeof pressure>;
   private override?: { day: string; scope: string };
@@ -261,6 +268,13 @@ export class Piles extends EventTarget {
     const scheduler = this.scheduler;
     if (!port || !clock || !scheduler || this.running) return;
     this.running = true;
+    // Retire yesterday's main-thread receipt even during a quiet tick when
+    // preparation and presentation of new proposals are both deferred.
+    const screenDay = this.host.today();
+    if (this.screenDay !== screenDay) {
+      this.screenDay = screenDay;
+      if (this.screens.length) this.dispatchEvent(new Event('change'));
+    }
     const renames = this.renames;
     try {
       // Serialize producers independently. A slow model must never hold the
