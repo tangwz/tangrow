@@ -1036,3 +1036,35 @@ test('opening another proposal while a field has focus keeps what was typed', as
   await view.setState({ proposal: 'other' }, {} as never);
   assert.deepEqual(edits, [['journal', { body: '# Typed\n' }]]);
 });
+
+test('shared review hides memory undo when permission ends and keeps the underlying receipt', async () => {
+  const { engine, root, view, notify } = setup();
+  await engine.apply('p', new Set(['journal']));
+  const entry = engine.changeSet()!;
+  entry.source = 'bot';
+  entry.record.taskId = 'update-bot-memory';
+  const target = 'Support/Bot memory.md';
+  entry.record.changes = [{ id: 'journal', kind: 'update-bot-memory', target, sources: [], confidence: 'high',
+    reason: 'Local', grant: 'initial', section: 'Your rules', line: 1, original: '- Private', replacement: '- Edited',
+    ending: '\n', prefix: false }];
+  let grant: string | undefined = 'initial';
+  let excluded = false;
+  Object.assign(engine, { memoryUndoTarget: () => grant && !excluded ? target : undefined });
+  await view.onOpen();
+  await settle();
+  const row = () => root.querySelector('.tangrow-engine-history-row')!;
+  const undo = () => row().querySelector('[aria-label="Undo these changes"]');
+  assert.ok(undo());
+  grant = undefined;
+  notify();
+  assert.ok(!undo());
+  assert.doesNotMatch(row().text, /Support|Private|Edited|Activate/);
+  grant = 'renewed';
+  excluded = true;
+  notify();
+  assert.ok(!undo());
+  excluded = false;
+  notify();
+  assert.ok(undo());
+  await view.onClose();
+});

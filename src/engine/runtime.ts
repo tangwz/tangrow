@@ -966,11 +966,11 @@ export class EngineRuntime {
       ownerBot: if (undo.taskId === 'edit-task' && undo.state !== 'undoing' && this.taskScope && !this.taskScope.visible(undo.changes))
         throw new Error(ACCESS_REQUIRED);
       ownerBot: if (undo.taskId === 'update-bot-memory') {
-        if (newerRule(entry, this.runs.changeSets.slice().reverse())) throw new Error('Undo newer rules first.');
         const change = undo.changes[0];
         const grant = this.deps.host.memoryUndoGrant?.();
         if (entry.source !== 'bot' || change?.kind !== 'update-bot-memory' || !grant
-          || !this.deps.host.allowMemory?.(change.target, null, grant, false)) throw new Error(ACCESS_REQUIRED);
+          || this.memoryUndoTarget?.() !== change.target) throw new Error('Allow memory in read access before using it.');
+        if (newerRule(entry, this.runs.changeSets.slice().reverse())) throw new Error('Undo newer rules first.');
         change.grant = grant;
       }
       ownerBot: if (entry.source === 'bot') entry.logging = this.deps.host.journal?.()?.token;
@@ -981,6 +981,7 @@ export class EngineRuntime {
     return this.withReceipt(operation, changeSetId);
   }
 
+  declare memoryUndoTarget?: () => string | undefined;
   declare reviewMemoryRetry?: (entry: StoredChangeSet) => (() => Promise<ApplySummary>) | undefined;
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */

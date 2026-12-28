@@ -182,6 +182,7 @@ function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: Engine
     }, { icon: 'rotate-ccw', level: 'text', cls: 'tangrow-engine-undo' });
   }
   if (host.engine.undoable(entry)) {
+    ownerBot: if (record.taskId === 'update-bot-memory' && host.engine.memoryUndoTarget?.() !== record.changes[0]?.target) return;
     ui.button(row, record.state === 'undoing' ? 'Finish undo' : 'Undo these changes', async () => {
       ownerBot: if (record.taskId === 'edit-task' && row.isConnected === false) return;
       const summary = await host.engine.undo(record.id);
@@ -214,6 +215,7 @@ export class TangrowEngineReview extends ItemView {
   /** Edit saves still settling; applying waits for them. They never reject. */
   private readonly pendingSaves = new Set<Promise<void>>();
   private editNotice?: Notice;
+  declare private memoryUndoTarget?: string;
   declare private taskRevision?: number;
   declare private taskApproval?: StoredProposal;
   /**
@@ -344,6 +346,7 @@ export class TangrowEngineReview extends ItemView {
    * click that caused it would remove the clicked Done or Apply button. Done, Esc and Apply render explicitly.
    */
   private refresh(): void {
+    ownerBot: if (this.memoryUndoTarget !== this.host.engine.memoryUndoTarget?.()) this.deferred = true;
     ownerBot: if (this.taskRevision !== this.host.engine.taskScope?.revision()) this.deferred = true;
     if (this.editing) { this.deferred = true; return; }
     if (this.deferred || this.signature() !== this.rendered) this.render();
@@ -365,6 +368,7 @@ export class TangrowEngineReview extends ItemView {
     if (this.editingFocused()) { this.deferred = true; return; }
     this.deferred = false;
     ownerBot: {
+      this.memoryUndoTarget = this.host.engine.memoryUndoTarget?.();
       this.taskRevision = this.host.engine.taskScope?.revision();
       this.taskApproval = undefined;
     }

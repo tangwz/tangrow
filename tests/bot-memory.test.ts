@@ -67,6 +67,7 @@ async function fixture() {
     serialize: (_, body) => body,
     saveRecord: record => runtime.saveRecord(record),
     read: async file => files.get(file) ?? null,
+    readForWrite: async file => ({ content: files.get(file) ?? null, fromEditor: false }),
     create: async (file, next, guard) => {
       assert.ok(guard?.() && !files.has(file));
       files.set(file, next);
@@ -3485,4 +3486,148 @@ test('recovery does not replay an interrupted manual retry without the reviewed 
     }
     assert.equal(f.files.get(path), initial, mode);
   }
+});
+
+test('an interrupted manual retry needs the exact persisted result, not just matching editor text', async () => {
+  for (const mode of ['buffer', 'other draft', 'not written', 'disk only', 'disk and editor',
+    'disk with other draft', 'stale disk read', 'no verifier', 'revoked']) {
+    const f = await memoryEditor();
+    const replace = f.engine.replace;
+    f.engine.replace = async () => { throw Error('temporary'); };
+    await assert.rejects((await f.bot.memory.page())!.preview('Check this line')!.confirm());
+    f.engine.replace = replace;
+    const entry = f.runtime.changeSets()[0]!;
+    const change = entry.record.changes[0]!;
+    assert.ok(change.kind === 'update-bot-memory');
+    const next = memoryContent(initial, change)!;
+    assert.ok(next.includes('Check this line'));
+    const save = f.engine.saveRecord;
+    f.engine.saveRecord = async record => {
+      await save(record);
+      if (record.items[change.id]?.status === 'writing') throw Error('before write');
+    };
+    await assert.rejects(f.runtime.reviewMemoryRetry!(entry)!(), /before write/);
+    f.engine.saveRecord = save;
+    const landed = mode.startsWith('disk');
+    if (landed) f.files.set(path, next);
+    const disk = f.files.get(path)!;
+    const buffer = mode.includes('draft') ? 'user draft' :
+      ['buffer', 'disk and editor', 'no verifier', 'revoked'].includes(mode) ? next : undefined;
+    const read = f.engine.read;
+    f.engine.read = async file => file === path ? (mode === 'stale disk read' ? next : buffer ?? disk) : read(file);
+    if (mode === 'no verifier') delete f.engine.readForWrite;
+    else f.engine.readForWrite = async file => file === path
+      ? { content: buffer ?? disk, fromEditor: buffer !== undefined && buffer !== disk }
+      : { content: await read(file), fromEditor: false };
+    if (mode === 'revoked') await f.bot.confirm(await f.bot.review(), { ...choice, memory: false });
+    f.restart();
+    await f.runtime.recover();
+    assert.equal(f.files.get(path), disk, mode);
+    const accepted = mode === 'disk only' || mode === 'disk and editor';
+    const recovered = f.runtime.changeSet(entry.record.id)!;
+    assert.equal(recovered.record.items[change.id]?.status, accepted ? 'done' : 'paused', mode);
+    assert.equal(f.runtime.undoable(recovered), accepted, mode);
+    f.engine.read = read;
+    const bot = f.restart();
+    assert.deepEqual(await f.runtime.recover(), [], mode);
+    assert.equal(f.runtime.changeSet(entry.record.id)?.record.items[change.id]?.status, accepted ? 'done' : 'paused', mode);
+    assert.equal(f.files.get(log(day))?.split('Added a line').length ?? 1, accepted ? 2 : 1, mode);
+    if (accepted) assert.ok(await (await bot.memory.page())!.undo(entry.record.id), mode);
+    assert.equal(f.files.get(path), accepted ? initial : disk, mode);
+  }
+});
+
+test('a stale undo action explains memory consent without losing the receipt or requiring activation', async () => {
+  const f = await memoryEditor();
+  const id = await (await f.bot.memory.page())!.preview('Local preference')!.confirm();
+  const saved = f.files.get(path);
+  assert.equal(f.runtime.memoryUndoTarget?.(), path);
+  f.scope.excluded = true;
+  assert.equal(f.runtime.memoryUndoTarget?.(), undefined);
+  await assert.rejects(f.runtime.undo(id), /Allow memory in read access/);
+  assert.equal(f.runtime.changeSet(id)?.record.state, 'applied');
+  f.scope.excluded = false;
+  assert.ok(await f.bot.confirm(await f.bot.review(), { ...choice, memory: false }));
+  assert.equal(f.runtime.memoryUndoTarget?.(), undefined);
+  await assert.rejects(f.runtime.undo(id), /Allow memory in read access/);
+  assert.equal(f.files.get(path), saved);
+  assert.ok(await f.bot.confirm(await f.bot.review(choice), choice));
+  assert.ok(await (await f.bot.memory.page())!.undo(id));
+  assert.equal(f.files.get(path), initial);
+});
+
+test('a host error after a memory edit needs the same disk evidence as recovery', async () => {
+  for (const persisted of [false, true]) {
+    const f = await fixture();
+    const read = f.engine.read;
+    const replace = f.engine.replace;
+    f.engine.replace = async (file, before, next, guard) => {
+      if (file !== path) return replace(file, before, next, guard);
+      if (persisted) await replace(file, before, next, guard);
+      f.engine.read = async target => target === path ? next : read(target);
+      f.engine.readForWrite = async target => ({ content: await f.engine.read(target), fromEditor: target === path && !persisted });
+      throw Error('write interrupted');
+    };
+    const saving = (await f.bot.memory.page())!.preview('Check the disk')!.confirm();
+    if (persisted) await saving;
+    else await assert.rejects(saving);
+    const entry = f.runtime.changeSets()[0]!;
+    assert.equal(Object.values(entry.record.items)[0]?.status, persisted ? 'done' : 'paused');
+    assert.equal(f.runtime.undoable(entry), persisted);
+    assert.equal(f.files.get(path)!.includes('Check the disk'), persisted);
+  }
+});
+
+test('a draft cannot finish an interrupted manual memory undo or consume its recovery record', async () => {
+  const f = await fixture();
+  const id = await (await f.bot.memory.page())!.preview('Keep this until undo')!.confirm();
+  const saved = f.files.get(path)!;
+  const persist = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    await persist(record);
+    if (Object.values(record.items).some(item => item.undo === 'writing')) throw Error('undo interrupted');
+  };
+  await assert.rejects(f.runtime.undo(id), /undo interrupted/);
+  f.engine.saveRecord = persist;
+  const read = f.engine.read;
+  const verify = f.engine.readForWrite!;
+  f.engine.read = async file => file === path ? initial : read(file);
+  f.engine.readForWrite = async file => file === path ? { content: initial, fromEditor: true } : verify(file);
+  f.restart();
+  await f.runtime.recover();
+  const pending = f.runtime.changeSet(id)!;
+  assert.equal(pending.record.state, 'undoing');
+  assert.equal(Object.values(pending.record.items)[0]?.undo, 'writing');
+  assert.equal(f.files.get(path), saved);
+  assert.ok(f.runtime.undoable(pending));
+  f.engine.read = read;
+  f.engine.readForWrite = verify;
+  assert.equal((await f.runtime.undo(id)).undone.length, 1);
+  assert.equal(f.files.get(path), initial);
+  f.restart();
+  assert.deepEqual(await f.runtime.recover(), []);
+});
+
+test('losing permission after saving the undo intent keeps the pending manual undo', async () => {
+  const f = await memoryEditor();
+  const id = await (await f.bot.memory.page())!.preview('Hold the credential')!.confirm();
+  const before = f.files.get(path);
+  const persist = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    await persist(record);
+    if (Object.values(record.items).some(item => item.undo === 'writing')) {
+      f.engine.saveRecord = persist;
+      assert.ok(await f.bot.confirm(await f.bot.review(), { ...choice, memory: false }));
+    }
+  };
+  await assert.rejects(f.runtime.undo(id), /Allow memory in read access/);
+  const bot = f.restart();
+  await f.runtime.recover();
+  const pending = f.runtime.changeSet(id)!;
+  assert.equal(pending.record.state, 'undoing');
+  assert.equal(Object.values(pending.record.items)[0]?.undo, 'writing');
+  assert.equal(f.files.get(path), before);
+  assert.ok(await bot.confirm(await bot.review(choice), choice));
+  assert.equal((await f.runtime.undo(id)).undone.length, 1);
+  assert.equal(f.files.get(path), initial);
 });

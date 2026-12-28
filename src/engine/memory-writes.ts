@@ -43,6 +43,14 @@ export function memoryWrites(engine: EngineRuntime, host: EngineHost, scope: () 
     if (!result.summary.done.length) throw new Error('Memory changed');
     return result.changeSetId;
   }
+  // Use the same current file and exclusions for shared review as for the
+  // memory page. Losing access must not consume the undo receipt.
+  engine.memoryUndoTarget = () => {
+    const selection = scope();
+    const state = selection?.inspect();
+    if (selection && state && state.file !== null && host.memoryUndoGrant?.() === selection.grant
+      && host.allowMemory?.(selection.path, null, selection.grant, false)) return selection.path;
+  };
   function receipts(grant: string) {
     if (host.memoryUndoGrant?.() !== grant) return [];
     const path = scope()?.path;

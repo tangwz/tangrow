@@ -247,6 +247,13 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   };
 }
 
+// read() prefers the editor. A matching draft alone cannot prove a write
+// survived an interruption. Verify without saving or replacing any buffer.
+async function persistedMemory(host: EngineHost, path: string, predicted: string | undefined) {
+  const state = await host.readForWrite?.(path);
+  return !!state && !state.fromEditor && revisionOf(host, state.content) === predicted;
+}
+
 /** Recognizes a write that already happened, for recovery after an interruption (step 3). */
 function alreadyApplied(host: EngineHost, record: ChangeSetRecord, change: Change, current: string | null): boolean {
   if (current === null) return false;
@@ -352,8 +359,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
         await confirmTask(host, change.target, current, true);
       }
       if (item.predicted !== undefined && revision === item.predicted) {
-        ownerBot: if (change.kind === 'update-bot-memory' && (change.fact || projectMove(change))
-          && (await host.readForWrite?.(change.target))?.fromEditor) {
+        ownerBot: if (change.kind === 'update-bot-memory' && !await persistedMemory(host, change.target, item.predicted)) {
           await pause('conflict');
           continue;
         }
@@ -414,6 +420,10 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       // so it keeps its undo information instead of being paused as an error.
       if (error instanceof WriteConflict || !alreadyApplied(host, record, change, await host.read(change.target))) {
         await pause(error instanceof WriteConflict ? 'conflict' : 'error');
+        continue;
+      }
+      ownerBot: if (change.kind === 'update-bot-memory' && !await persistedMemory(host, change.target, item.predicted)) {
+        await pause('conflict');
         continue;
       }
     }
@@ -567,6 +577,9 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     } else if (change.kind === 'update-bot-memory') {
       ownerBot: {
         const from = revisionOf(host, current)!;
+        // Keep an interrupted manual undo pending if the buffer disagrees
+        // with disk. Neither finishing nor replaying it is safe yet.
+        if (resuming && !change.fact && !await persistedMemory(host, change.target, from)) throw new WriteConflict();
         if (resuming) {
           if ((item.undoMemory?.to ?? item.before) === from) {
             if (change.fact && (await host.readForWrite?.(change.target))?.fromEditor) await skip();
@@ -581,6 +594,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         const proof = change.fact ? await host.factUndo?.(change.target, change.fact.id, from, changed) : undefined;
         const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false)
           && (!change.fact || !!proof?.valid());
+        if (!change.fact && !allowed()) throw new WriteConflict('Allow memory in read access before using it.');
         // Even a byte-identical handwritten copy can have a different file version.
         const edit = (!change.fact && change.original === null) || item.after === from ? change
           : changed && proof?.section ? factInSection(change, proof.section, current) : undefined;
@@ -708,6 +722,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     let written: string | null;
     try { written = await run(); }
     catch {
+      ownerBot: if (change.kind === 'update-bot-memory' && !change.fact
+        && !host.allowMemory?.(change.target, current, change.grant, false)) {
+        // Consent can disappear while the undo intent is being saved.
+        throw new WriteConflict('Allow memory in read access before using it.');
+      }
       ownerBot: if (change.kind === 'edit-task' && host.taskReady?.(change) === 'busy') throw new WriteConflict();
       await skip(); continue;
     }
