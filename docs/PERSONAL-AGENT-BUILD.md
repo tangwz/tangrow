@@ -118,7 +118,7 @@ Bot 模块放在 `src/bot/`，中文文案见 `src/locales/bot.zh-CN.json` 和 `
 
 **不许碰：** `src/bot/` 不得引用 `engine/runtime.ts`、`apply.ts`、`runs.ts`、`record.ts`、`markdown-edit.ts`、`obsidian-host.ts`，不得出现 `vault.create`、`vault.modify`、`vault.process`、`vault.append`、`vault.trash`、`processFrontMatter`、`fileManager.renameFile` 和 `vault.adapter` 的调用。反过来，`src/bot/` 之外只有 `main.ts` 可以引用 `src/bot/entry.ts`。
 
-新增 `tests/bot-boundary.test.ts`，扫描引用和调用来守住这两条（验收 38 的后半句）。
+新增 `tests/bot-boundary.test.ts`，扫描引用和调用来守住这两条（验收 38 的后半句）。同一文件还记录了糖果代码的架构上限，例如循环引用、直接操作数据库、自行核对授权和单文件行数。新代码不能超过现有数字，清理后要一起调低。
 
 ### 3.3 提交提案的入口
 

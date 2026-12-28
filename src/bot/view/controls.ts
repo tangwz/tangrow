@@ -41,6 +41,29 @@ export function accessEffects(parent: HTMLElement, bot: Pick<import('../entry').
   return input;
 }
 
+export function assignmentAccess(term: HTMLElement, bot: Pick<import('../entry').Bot, 'briefs'>, t: import('./labels').Translate) {
+  const group = crypto.randomUUID();
+  let always = false;
+  for (const [text, save] of [[t('Just this once'), false], [t('Always allow'), true]] as const) {
+    const label = term.createEl('label', { cls: 'tangrow-bot-check' });
+    const radio = label.createEl('input', { attr: { type: 'radio', name: group } });
+    radio.checked = !save;
+    radio.addEventListener('change', () => {
+      if (!radio.checked) return;
+      always = save;
+      if (!save && background.checked) background.click();
+      background.disabled = !save;
+    });
+    label.createSpan({ text });
+  }
+  const background = accessEffects(term, bot, t);
+  background.disabled = true;
+  return {
+    get mode(): 'always' | 'once' { return always ? 'always' : 'once'; },
+    get background() { return always && background.checked; }
+  };
+}
+
 export function folderReceipt(parent: HTMLElement, bot: import('../entry').Bot, t: import('./labels').Translate, refresh: Action) {
   const receipt = bot.questions?.folderChange;
   if (!receipt) return;

@@ -7,7 +7,7 @@ import { collected, type Row } from '../../engine/assignment';
 import type { Draft } from '../drafts';
 import type { Bot } from '../entry';
 import type { LoopOutcome } from '../loop';
-import { button, check, disclosure, note, accessEffects, folderReceipt } from './controls';
+import { button, check, disclosure, note, assignmentAccess, folderReceipt } from './controls';
 import type { Translate } from './labels';
 import type { ViewHost } from '../host';
 
@@ -113,22 +113,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       }
       const hint = note(parent, t('Select a folder first.'));
       const term = parent.createDiv();
-      const group = crypto.randomUUID();
-      let always = false;
-      for (const [text, save] of [[t('Just this once'), false], [t('Always allow'), true]] as const) {
-        const label = term.createEl('label', { cls: 'tangrow-bot-check' });
-        const radio = label.createEl('input', { attr: { type: 'radio', name: group } });
-        radio.checked = !save;
-        radio.addEventListener('change', () => {
-          if (!radio.checked) return;
-          always = save;
-          if (!save && background.checked) background.click();
-          background.disabled = !save;
-        });
-        label.createSpan({ text });
-      }
-      const background = accessEffects(term, bot, t);
-      background.disabled = true;
+      const access = assignmentAccess(term, bot, t);
       let includeDraft = false;
       if (plan.priorText) {
         disclosure(parent, t('Previous draft and sources'), [plan.priorText, ...plan.priorPaths], '');
@@ -150,7 +135,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         try {
           const typedAnswer = reply?.source === 'typed' ? reply.text : undefined;
           const capture = !lookup && typedAnswer && resume ? bot.facts?.capture() : undefined;
-          const result = await plan.decide(lookup ? 'lookup' : always ? 'always' : 'once', [...extra], includeDraft, always && background.checked);
+          const result = await plan.decide(lookup ? 'lookup' : access.mode, [...extra], includeDraft, access.background);
           if (draft && (result.draft || result.answer?.blocks.length) && bot.established) {
             const original = draft;
             draft = undefined;
