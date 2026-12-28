@@ -1,3 +1,4 @@
+import { MODEL_TIMEOUT_MESSAGE } from '../../engine/providers/types';
 import { typedReply, type Reply } from '../clarification';
 import { openTaskLabel } from '../../task-tools';
 import { factNotice } from './fact';
@@ -28,6 +29,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       for (const { path, quote, line } of block.evidence)
         button(parent, path, () => host.revealSource(path, quote, line));
     }
+    if (result.error === 'timeout') note(parent, t(MODEL_TIMEOUT_MESSAGE)).setAttribute('role', 'status');
     if (result.state === 'step-limit') {
       note(parent, t('Stopped after {steps} steps. Notes read: {count}.', {
         steps: result.requests, count: new Set(result.read.map(part => part.path)).size

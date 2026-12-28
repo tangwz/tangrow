@@ -1,7 +1,7 @@
 // OpenAI-compatible adapter: one non-streaming POST to `<base>/chat/completions` through the host's request function.
 import { parseJsonReply } from './json';
 import type { EffortLevel } from './models';
-import { ProviderError, type GenerateRequest, type GenerateResult, type JsonSchema, type Provider } from './types';
+import { MODEL_TIMEOUT_MESSAGE, ProviderError, type GenerateRequest, type GenerateResult, type JsonSchema, type Provider } from './types';
 import { providerUsage } from './usage';
 
 export interface HttpRequest {
@@ -109,25 +109,45 @@ export function rejectsJsonSchema(status: number, message: string): boolean {
     && /not supported|unsupported|does not support|doesn't support|not available|invalid|unknown|unrecognized|must be|only supports|not allowed/i.test(message);
 }
 
+function timedOut() {
+  return new ProviderError('timeout', MODEL_TIMEOUT_MESSAGE, true);
+}
+
 function statusError(status: number, message: string): ProviderError {
+  if (status === 408 || status === 504) return timedOut();
   if (status >= 300 && status < 400) return new ProviderError('invalid-endpoint', 'The service redirected the request. Tangrow does not follow redirects; check the address in Tangrow settings.');
   if (status === 401 || status === 403) return new ProviderError('auth', 'The API key was rejected. Check it in Tangrow settings.');
   if (status === 402) return new ProviderError('auth', 'The service refused this account. Check your balance and API key.');
   if (status === 404) return new ProviderError('unsupported-model', 'The model or address was not found. Check the model name and address in Tangrow settings.');
   if (status === 429) return new ProviderError('rate-limit', 'The API rate limit was reached. Wait a moment and try again.', true);
   const detail = message.replace(/\s+/g, ' ').trim().slice(0, 300);
-  return new ProviderError('network', `Model service error ${status}${detail ? `: ${detail}` : ''}`, status >= 500 || status === 408);
+  return new ProviderError('network', `Model service error ${status}${detail ? `: ${detail}` : ''}`, status >= 500);
 }
 
-/** Resolves with the transport's result, or rejects as soon as the signal aborts. The request itself keeps running. */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  // `requestUrl` keeps running. The completion can still report usage after the caller stops waiting.
-  promise.catch(() => undefined);
-  if (signal.aborted) return Promise.reject(new ProviderError('aborted', 'Request stopped.'));
+// Match the five-minute generation limit for local agents. A schema fallback
+// uses the same deadline. Obsidian's requestUrl has no cancellation signal.
+const REQUEST_TIMEOUT_MS = 5 * 60_000;
+
+function waitForReply<T>(signal: AbortSignal, run: (check: () => void) => Promise<T>): Promise<T> {
+  const deadline = Date.now() + REQUEST_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout>;
+  let onAbort: () => void;
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new ProviderError('aborted', 'Request stopped.'));
+    let expired = false;
+    onAbort = () => reject(new ProviderError('aborted', 'Request stopped.'));
     signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    timer = setTimeout(() => {
+      expired = true;
+      reject(timedOut());
+    }, REQUEST_TIMEOUT_MS);
+    run(() => {
+      if (signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
+      // When waking from sleep the response may run before the timer.
+      if (expired || Date.now() >= deadline) throw timedOut();
+    }).then(resolve, reject);
+  }).finally(() => {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
   });
 }
 
@@ -145,16 +165,16 @@ export class OpenAiCompatibleProvider implements Provider {
     const baseUrl = validateEndpoint(this.baseUrl);
     if (!this.options.model.trim()) throw new ProviderError('unsupported-model', 'Choose a model in Tangrow settings first.');
     if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
-    return untilAborted(this.complete(baseUrl, req), req.signal);
+    return waitForReply(req.signal, check => this.complete(baseUrl, req, check));
   }
 
-  private async complete(baseUrl: string, req: GenerateRequest): Promise<GenerateResult> {
+  private async complete(baseUrl: string, req: GenerateRequest, check: () => void): Promise<GenerateResult> {
     const cacheKey = `${baseUrl}\n${this.options.model}`;
     const preferredMode = this.options.structuredOutput ?? 'json_schema';
     const mode = preferredMode === 'json_schema' && jsonSchemaUnsupported.has(cacheKey) ? 'json_object' : preferredMode;
     let response = await this.send(baseUrl, req, mode);
     if (mode === 'json_schema' && rejectsJsonSchema(response.status, errorMessage(response.text))) {
-      if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
+      check();
       jsonSchemaUnsupported.add(cacheKey);
       response = await this.send(baseUrl, req, 'json_object');
     }
@@ -165,8 +185,9 @@ export class OpenAiCompatibleProvider implements Provider {
     const choice = completion?.choices?.[0];
     const counts = completion?.usage;
     const usage = providerUsage(counts?.prompt_tokens, counts?.completion_tokens);
+    // A late reply may still report a charge, but never progress or an answer.
     if (choice || counts) req.onUsage?.(usage);
-    if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
+    check();
     if (typeof choice?.message?.refusal === 'string' && choice.message.refusal) throw new ProviderError('invalid-output', 'The assistant declined this request.');
     // Reasoning (`reasoning_content`) is never part of the answer; only `content` is parsed.
     const content = typeof choice?.message?.content === 'string' ? choice.message.content : '';
@@ -196,6 +217,7 @@ export class OpenAiCompatibleProvider implements Provider {
       response = await this.options.transport({ url, method: 'POST', headers, body: JSON.stringify(body) });
     } catch (error) {
       if (error instanceof ProviderError) throw error;
+      if (error instanceof Error && (error.name === 'TimeoutError' || /\bERR_(?:CONNECTION_)?TIMED_OUT\b/u.test(error.message))) throw timedOut();
       throw new ProviderError('network', 'Could not reach the model service. Check the address and your connection, then try again.', true);
     }
     if (response.url && response.url !== url) {

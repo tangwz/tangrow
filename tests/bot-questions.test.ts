@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { ProviderError } from '../src/engine/providers/types';
 import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
@@ -419,6 +420,27 @@ test('an interrupt checkpoint or a stop cannot replace a more recent draft, even
       assert.deepEqual(thread.selected, selected);
     }
   }
+});
+
+test('online timeout keeps the lookup draft and source for an explicit retry and explains the charge', async () => {
+  const { bot, host } = await setup();
+  const send = host.request!;
+  let calls = 0;
+  host.request = async (_, _req, dispatch) => { await dispatch(); calls++; throw new ProviderError('timeout', 'timed out', true); };
+  const q = bot.questions;
+  const result = await q.send(await q.prepare({ ...prompt, selected: [path] }));
+  assert.equal(result.outcome?.error, 'timeout');
+  assert.equal(calls, 1);
+  await q.flush();
+  const next = createBot(host)!.questions;
+  const { root, view, thread, input } = await mount(next);
+  assert.match(root.text, /timed out.*charge/i);
+  assert.equal(input.value, prompt.goal);
+  assert.deepEqual(thread.selected, [path]);
+  view.destroy();
+  host.request = send;
+  const retry = await next.send(await next.prepare({ ...prompt, selected: [path] }));
+  assert.equal(retry.outcome?.state, 'done');
 });
 
 test('a failed explicit question saves the retry text and sources together', async () => {
