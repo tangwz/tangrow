@@ -7,7 +7,7 @@ import { collected, type Row } from '../../engine/assignment';
 import type { Draft } from '../drafts';
 import type { Bot } from '../entry';
 import type { LoopOutcome } from '../loop';
-import { button, check, disclosure, note, accessEffects } from './controls';
+import { button, check, disclosure, note, accessEffects, folderReceipt } from './controls';
 import type { Translate } from './labels';
 import type { ViewHost } from '../host';
 
@@ -119,11 +119,16 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         const label = term.createEl('label', { cls: 'tangrow-bot-check' });
         const radio = label.createEl('input', { attr: { type: 'radio', name: group } });
         radio.checked = !save;
-        radio.addEventListener('change', () => { if (radio.checked) always = save; });
+        radio.addEventListener('change', () => {
+          if (!radio.checked) return;
+          always = save;
+          if (!save && background.checked) background.click();
+          background.disabled = !save;
+        });
         label.createSpan({ text });
       }
-      note(term, t('Always allow changes read access for future questions, briefs and organizing. You can change it back.'));
-      accessEffects(term, bot, t);
+      const background = accessEffects(term, bot, t);
+      background.disabled = true;
       let includeDraft = false;
       if (plan.priorText) {
         disclosure(parent, t('Previous draft and sources'), [plan.priorText, ...plan.priorPaths], '');
@@ -145,7 +150,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         try {
           const typedAnswer = reply?.source === 'typed' ? reply.text : undefined;
           const capture = !lookup && typedAnswer && resume ? bot.facts?.capture() : undefined;
-          const result = await plan.decide(lookup ? 'lookup' : always ? 'always' : 'once', [...extra], includeDraft);
+          const result = await plan.decide(lookup ? 'lookup' : always ? 'always' : 'once', [...extra], includeDraft, always && background.checked);
           if (draft && (result.draft || result.answer?.blocks.length) && bot.established) {
             const original = draft;
             draft = undefined;
@@ -241,6 +246,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   function detail(item: Draft) {
     reset();
     button(parent, listTitle, list);
+    folderReceipt(parent, bot, t, () => detail(item));
     const heading = parent.createEl('h4', { text: status(item) });
     indicator(heading, item);
     if (item.preparation?.missing) note(parent, t('Choose folders before starting. No request has been sent.'));

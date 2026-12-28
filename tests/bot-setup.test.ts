@@ -564,7 +564,7 @@ test('selecting a previously excluded source previews it locally, preserves othe
     assert.match(root.text, /Changed/);
     button('Save access').click();
     await nextFrame();
-    assert.deepEqual(bot.grants, { ...neither, folders: ['Projects'], memory: memoryOnly, log: !memoryOnly });
+    assert.deepEqual(bot.grants, { ...neither, folders: ['Projects'], backgroundFolders: [], memory: memoryOnly, log: !memoryOnly });
     assert.deepEqual(reads, [path, path, path, path]);
     assert.deepEqual(effects.filter(effect => effect !== 'database'), ['local']);
     panel.destroy();

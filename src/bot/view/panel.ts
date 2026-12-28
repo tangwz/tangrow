@@ -487,10 +487,10 @@ export class BotPanel {
         button(body, this.t('Review again'), () => this.show('consent'));
         return false;
       };
-      this.checkPreview = () => this.bot.previewCurrent(review) || expire();
+      const limit = this.bot.briefs.settings.limit;
+      this.checkPreview = () => (this.bot.previewCurrent(review) && limit === this.bot.briefs.settings.limit) || expire();
       if (!this.checkPreview()) return;
       body.addEventListener('toggle', () => { if (revision === this.revision) this.checkPreview?.(); }, true);
-      note(body, this.t('Read access does not approve task edits. Only your separate approval can change a task line.'));
       const saved = this.bot.grants;
       let scope = { memory: saved?.memory ?? true, log: saved?.log ?? true };
       consent(body, this.t, review, saved, {
@@ -498,6 +498,7 @@ export class BotPanel {
         cancel: () => this.back(),
         refresh: () => this.show('consent'),
         automatic: this.bot.briefs.consentChoice,
+        limit,
         pile: this.bot.piles?.choice,
         work: this.bot.proactive?.choices,
         follow: this.bot.followUps.choice,
@@ -522,7 +523,7 @@ export class BotPanel {
           const request = ++turn;
           try {
             const first = !this.bot.established;
-            const saved = await this.bot.confirm(review, choice, automatic, follow, { pile, ...work, calibrate: first });
+            const saved = await this.bot.confirm(review, choice, automatic, follow, { pile, ...work, calibrate: first, limit });
             if (revision !== this.revision || request !== turn) return;
             if (saved) this.show('main');
             else expire();
@@ -538,6 +539,19 @@ export class BotPanel {
 }
 
 const panelStyles = `
+.tangrow-bot-view .tangrow-bot-consent { font-size: var(--font-ui-small); }
+.tangrow-bot-consent [hidden] { display: none !important; }
+.tangrow-bot-consent .tangrow-bot-field { margin-top: 6px; min-width: 0; }
+.tangrow-bot-view .tangrow-bot-consent .tangrow-bot-details { padding: 5px 8px; border-radius: var(--radius-s); }
+.tangrow-bot-view .tangrow-bot-preview-sources .tangrow-bot-details { margin: 3px 0; padding-block: 2px; }
+.tangrow-bot-consent summary { min-height: 24px; line-height: 1.6; }
+.tangrow-bot-consent summary:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.tangrow-bot-consent .tangrow-bot-actions { margin-top: 8px; }
+.tangrow-bot-view .tangrow-bot-consent > .tangrow-bot-note { margin-block: 4px; }
+@container (min-width: 250px) {
+  .tangrow-bot-view .tangrow-bot-consent .tangrow-bot-actions { flex-direction: row; }
+  .tangrow-bot-view .tangrow-bot-consent .tangrow-bot-action { flex: 1 1 90px; }
+}
 .tangrow-bot-view .tangrow-bot-suggestion > :first-child {
   display: flex;
   align-items: flex-start;
