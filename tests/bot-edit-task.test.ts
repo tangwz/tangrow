@@ -359,7 +359,7 @@ test('a single legacy undo survivor expires without another removal, while untou
   assert.deepEqual(restarted.runtime.toJSON(), raw);
 });
 
-test('release re-save discards owner undo credentials without changing ordinary runs or vault text', async () => {
+test('legacy mixed snapshots lose owner credentials through the release decoder alone', async () => {
   const { runtime, host, state } = fixture();
   const { proposal } = await runtime.submitBot([request()]);
   await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
@@ -1297,4 +1297,135 @@ test('retry on this device reuses only failed writes, never completed tasks or s
   await assert.rejects(cards.retry(changeSetId));
   await runtime.undo(changeSetId);
   assert.equal(state.text, edited);
+});
+
+test('after an older build, recognize the one landed edit but never replay the remaining approved line', async () => {
+  const { runtime, state, host } = fixture();
+  const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }]);
+  const save = host.saveRecord;
+  host.saveRecord = async record => {
+    if (Object.values(record.items).some(item => item.status === 'done')) state.fail = true;
+    await save(record);
+  };
+  await assert.rejects(runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id))), /disk/);
+  const checkpoint = runtime.activeRuns();
+  const first = checkpoint.changeSets[0]!.record;
+  assert.equal(first.items[proposal.changes[0]!.id]?.status, 'writing');
+  assert.equal(state.text.split('⏳').length, 2);
+  const landed = state.text;
+  state.fail = false;
+  host.saveRecord = save;
+  runtime.load(checkpoint);
+  runtime.verifyOnly = id => id === first.id;
+  host.taskReady = () => 'busy';
+  assert.deepEqual(await runtime.recover(), []);
+  host.taskReady = () => 'ready';
+  runtime.wakeTasks?.();
+  await runtime.whenIdle();
+  assert.equal(state.text, landed);
+  const items = runtime.changeSet(first.id)!.record.items;
+  assert.equal(items[proposal.changes[0]!.id]?.status, 'done');
+  assert.equal(items[proposal.changes[1]!.id]?.pause, 'conflict');
+  assert.deepEqual(await runtime.recover(), []);
+  await runtime.undo(first.id);
+  assert.equal(state.text, original);
+});
+
+for (const elapsed of [0, week + 1]) test('held undo waits for an explicit, unexpired action · ' + elapsed, async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  await runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
+  const data = runtime.activeRuns();
+  const entry = data.changeSets[0]!;
+  entry.record.state = 'undoing';
+  const before = state.text;
+  state.clock += elapsed;
+  runtime.verifyOnly = () => true;
+  runtime.load(data);
+  assert.deepEqual(await runtime.recover(), []);
+  assert.equal(state.text, before);
+  assert.equal(runtime.undoable(entry), !elapsed);
+  if (elapsed) await assert.rejects(runtime.undo(entry.record.id));
+  else await runtime.undo(entry.record.id);
+  assert.equal(state.text, elapsed ? before : original);
+});
+
+test('explicit removal clears live and interrupted local work only after successful persistence', async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  await runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
+  const saved = runtime.activeRuns();
+  const live = saved.changeSets[0]!;
+  const interrupted = structuredClone(live);
+  interrupted.record.id = 'in-flight';
+  interrupted.record.state = 'applying';
+  saved.changeSets.push(interrupted);
+  const manual = { device: 'test', proposalId: 'manual', record: {
+    ...live.record, id: 'manual', taskId: 'distill-cards',
+    changes: [{ id: 'm', target: path, kind: 'add-task' as const, text: 'Manual', reason: '', sources: [], confidence: 'high' as const }],
+    items: { m: { status: 'done' as const } }
+  } };
+  saved.changeSets.push(manual);
+  const before = state.text;
+  runtime.load(saved);
+  const previous = runtime.toJSON();
+  assert.equal(previous.changeSets.length, 3);
+  state.fail = true;
+  await assert.rejects(runtime.discardBotProposals({ removeLocalHistory: true }), /disk/);
+  assert.deepEqual(runtime.toJSON(), previous);
+  state.fail = false;
+  await runtime.discardBotProposals({ removeLocalHistory: true });
+  assert.deepEqual(runtime.toJSON().changeSets, [manual]);
+  assert.equal(runtime.undoable(live), false);
+  await assert.rejects(runtime.undo(live.record.id));
+  assert.equal(state.text, before);
+});
+
+test('a second interruption during verification cannot turn a matching manual edit into Bot work', async t => {
+  const { runtime, state, host } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  const id = proposal.changes[0]!.id;
+  const save = host.saveRecord;
+  host.saveRecord = async () => { throw Error('before writing'); };
+  await assert.rejects(runtime.apply(proposal.id, new Set([id])), /before writing/);
+  const checkpoint = runtime.activeRuns();
+  const record = checkpoint.changeSets[0]!.record;
+  assert.equal(record.items[id]?.status, 'pending');
+  runtime.load(checkpoint);
+  runtime.verifyOnly = () => true;
+  const persisted: string[] = [];
+  host.saveRecord = async current => {
+    if (current.items[id]?.status === 'paused') throw Error('cut');
+    await save(current);
+    persisted.push(current.items[id]!.status);
+  };
+  const log = t.mock.method(console, 'error', () => {});
+  assert.deepEqual(await runtime.recover(), []);
+  log.mock.restore();
+  assert.deepEqual(persisted, []);
+  assert.equal(state.text, original);
+  const manual = state.text = original.replace('Demo', 'Demo ⏳ 2026-12-23');
+  host.saveRecord = save;
+  runtime.load(runtime.toJSON());
+  await runtime.recover();
+  assert.equal(runtime.changeSet(record.id)?.record.items[id]?.status, 'paused');
+  await assert.rejects(runtime.undo(record.id));
+  assert.equal(state.text, manual);
+});
+
+for (const failed of ['bot', 'ordinary']) test('editing another store cannot clear an unsaved ' + failed + ' edit', async () => {
+  const { runtime, state } = fixture();
+  const proposal = (id: string) => ({ proposal: { id, taskId: 'distill-cards', taskVersion: 1,
+    ...(id === 'bot' ? { source: 'bot' } : {}), createdAt: new Date(state.clock).toISOString(), revisions: {}, dropped: [],
+    changes: [{ kind: 'add-task', target: path, text: 'Before', id: 'x', sources: [], reason: '', confidence: 'high' }]
+  }, sources: [], usage: null });
+  runtime.load({ ...runtime.activeRuns(), proposals: [proposal('bot'), proposal('ordinary')] });
+  const other = failed === 'bot' ? 'ordinary' : 'bot';
+  state.fail = true;
+  await assert.rejects(runtime.edit(failed, 'x', { text: 'After' }), /disk/);
+  state.fail = false;
+  await runtime.edit(other, 'x', { text: 'Unrelated' });
+  assert.equal(runtime.editUnsaved(failed, 'x'), true);
+  await runtime.edit(failed, 'x', { text: 'After' });
+  assert.equal(runtime.editUnsaved(failed, 'x'), false);
 });

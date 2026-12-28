@@ -14,7 +14,7 @@ import type { BotHost, Connection } from './host';
 import { runLoop } from './loop';
 import { requestWithUsage } from './budget';
 import { connections, folderOptions, ordinaryNotes } from './setup';
-import { load, validFolder, type Authorization } from './store';
+import { covers, load, lookupFolders, validFolder, type Authorization } from './store';
 
 export interface AssignmentPort {
   retained?(id: string): boolean;
@@ -43,7 +43,7 @@ export class Delegate extends EventTarget {
   private epoch = 0;
   private loading?: Promise<void>;
   constructor(private host: BotHost, private grants: () => Authorization | null,
-    private extend: (connection: Connection, folders: string[]) => Authorization,
+    private extend: (connection: Connection, folders: string[], background: boolean) => Authorization,
     private capture: () => JournalCapture, private hasChildren: (row: Row) => boolean) { super(); }
 
   get enabled() { return !!this.host.assignment; }
@@ -219,7 +219,7 @@ export class Delegate extends EventTarget {
     const grants = this.grants();
     if (!grants?.questions || !same(grants, load(this.host))) return [];
     const subject = request[1]!;
-    return this.candidates('', grants.folders).filter(row => {
+    return this.candidates('', lookupFolders(grants)).filter(row => {
       const title = parseTaskDisplay(openTaskLabel(row.original) ?? '').title;
       return title.includes(subject) && title.includes(request[2]!);
     });
@@ -333,7 +333,8 @@ export class Delegate extends EventTarget {
         return (patch.append || notes.has(patch.path)) && sendableTask(new VaultLinks(index.notes), notes, patch.path, patch.after);
       } catch { return false; }
     };
-    const allowed = folders.filter(f => grants.folders.some(p => f.path === p || f.path.startsWith(p + '/')));
+    const readable = auto ? grants.folders : lookupFolders(grants);
+    const allowed = folders.filter(f => covers(readable, f.path));
     const fresh = (creating = false) => {
       if ((parent && !available(this.list, parent)) || !valid() || Date.now() < started || Date.now() - started >= 300000) return false;
       const current = this.context();
@@ -347,18 +348,17 @@ export class Delegate extends EventTarget {
       }
       return current.notes.size === ctx.notes.size && [...ctx.notes.keys()].every(path => current.notes.has(path));
     };
-    const decide = (mode: 'lookup' | 'once' | 'always', selection: string[], includeDraft = false) => this.exclusive(async signal => {
+    const decide = (mode: 'lookup' | 'once' | 'always', selection: string[], includeDraft = false, background = false) => this.exclusive(async signal => {
       if (auto) signal = auto.signal = AbortSignal.any([signal, auto.signal]);
       const log = this.capture();
       const chosen = [...new Set(selection)];
-      if (used || (question && resume && this.question(resume) !== question) || (resume && !this.list.includes(resume)) || !fresh() || !['lookup', 'once', 'always'].includes(mode)
+      if (used || (auto && (chosen.length || mode !== 'once')) || (question && resume && this.question(resume) !== question) || (resume && !this.list.includes(resume)) || !fresh() || !['lookup', 'once', 'always'].includes(mode)
         || (!auto && !chosen.length && !allowed.length) || chosen.some(path => !folders.some(f => f.path === path))) fail();
       used = true;
       const request = requestWithUsage(host) ?? fail();
-      const selectedFolders = [...new Set([...grants.folders, ...chosen])];
+      const selectedFolders = [...new Set([...readable, ...chosen])];
       const scope = { channel: 'main' as const, memory: grants.memory, log: grants.log, folders: selectedFolders,
-        memoryProject: grants.memory && project && selectedFolders.some(f => project.path === f || project.path.startsWith(f + '/'))
-          ? project.path : undefined };
+        memoryProject: grants.memory && project && covers(selectedFolders, project.path) ? project.path : undefined };
       const withDraft = includeDraft && priorText && mode !== 'lookup';
       const sources = [...new Set([generated, withDraft ? revision : undefined, question ? resume : undefined])]
         .filter((d): d is NonNullable<Draft['previous']> => !!d);
@@ -435,7 +435,7 @@ export class Delegate extends EventTarget {
         item.starting = false;
         if (!auto) await update();
         if (!valid()) fail();
-        if (mode === 'always' && chosen.length) grants = this.extend(connection, scope.folders);
+        if (mode === 'always' && chosen.length) grants = this.extend(connection, chosen, background === true);
       }
       const verify = async () => {
         if (!valid()) fail();

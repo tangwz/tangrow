@@ -1,6 +1,6 @@
 import type { Bot } from '../entry';
 import type { Translate } from './labels';
-import { button, check, note } from './controls';
+import { button, check, note, folderReceipt } from './controls';
 
 export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions: {
   consent(): void; memory(): void; reload(): void; failure(): void;
@@ -22,11 +22,15 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
     else change({ active });
   }).disabled = briefs.consentChoice === undefined;
   note(master, enabled ? t('Pause background work on this device.') : t('Briefs run only when you ask. Automatic work is off.'));
-  note(master, t('Undo Bot changes before switching to an older release. Saving there can discard undo records.'));
+  note(master, t('Back up your vault and load this build before switching to an older release. Bot undo history stays on this device.'));
 
   const scope = row();
   scope.createEl('h4', { text: t('Allowed folders') });
   note(scope, grants?.folders.join(' · ') || t('0 folders. Ordinary note text stays private.'));
+  if (grants?.backgroundFolders) note(scope, t('Briefs and background work · {folders}', {
+    folders: grants.backgroundFolders.join(' · ') || t('0 folders. Ordinary note text stays private.')
+  }));
+  folderReceipt(scope, bot, t, actions.reload);
   if (bot.piles.choice) note(scope, t('Preparing yesterday’s notes'));
   if (work?.autoTag) note(scope, t('Automatic start for tagged tasks'));
   if (work?.proactive) note(scope, t('Preparing drafts from the brief'));

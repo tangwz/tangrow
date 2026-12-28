@@ -157,12 +157,15 @@ const HOST_UI: Record<string, number> = { 'bot/briefs.ts': 5, 'bot/delegate.ts':
   'bot/follow-up.ts': 3, 'bot/project-rename.ts': 1, 'bot/questions.ts': 2, 'bot/relay.ts': 3, 'bot/split.ts': 8,
   'bot/store.ts': 1, 'bot/task-approval.ts': 1 };
 // R7. Hand-written comparisons with the stored authorization.
-const ACCESS_CHECKS: Record<string, number> = { 'bot/brief.ts': 1, 'bot/completion-evidence.ts': 1, 'bot/entry.ts': 15,
+const ACCESS_CHECKS: Record<string, number> = { 'bot/brief.ts': 1, 'bot/completion-evidence.ts': 1, 'bot/entry.ts': 13,
   'bot/proactive.ts': 1, 'bot/questions.ts': 1, 'bot/scheduler.ts': 2 };
 // R8. Engine modules the core may run. All are read-only helpers. Explain an addition in the review.
 const ENGINE_MODULES = ['assignment', 'chat', 'context', 'context-rules', 'decision', 'injection', 'journal', 'knowledge-query',
   'memory-fact', 'memory-patch', 'providers/types', 'providers/usage', 'revision', 'risk', 'validate'].map(name => 'engine/' + name);
 // R9. What removing Bot does with each device-local key.
+// The engine's IndexedDB tangrow:history:v1:<vault> is outside loadLocal/saveLocal.
+// Removal replaces local/current with an empty generation. Its database name,
+// sole key and removal contract are checked in bot-local-history.test.ts.
 const LOCAL_KEYS: Record<string, string> = {
   'bot/store.ts KEY': 'cleared last by clear()',
   'bot/store.ts SCHEDULE_KEY': 'cleared by clear()',
@@ -173,9 +176,9 @@ const LOCAL_KEYS: Record<string, string> = {
   'bot/project-history.ts key(name)': 'left behind today, to be settled in the cleanup step'
 };
 // R10. Files already over MAX_LINES may shrink but not grow.
-const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 631, 'bot/facts.ts': 492, 'bot/setup.ts': 454, 'bot/split.ts': 401,
-  'bot/threads.ts': 412, 'bot/view/assignments.ts': 406, 'bot/view/memory.ts': 545, 'bot/view/panel.ts': 584,
-  'bot/view/question.ts': 791 };
+const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 631, 'bot/facts.ts': 492, 'bot/setup.ts': 452, 'bot/split.ts': 401,
+  'bot/threads.ts': 412, 'bot/view/memory.ts': 545, 'bot/view/panel.ts': 540,
+  'bot/view/question.ts': 790 };
 // R11. Bot wiring in main.ts, to be moved into an adapter.
 const MAIN_WIRING = 521;
 

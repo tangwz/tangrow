@@ -32,7 +32,7 @@ export const ACCESS_REQUIRED = 'Activate Tangrow to use this feature.';
 export interface EngineRuntimeDeps {
   host: EngineHost & ValidationHost;
   /** Writes plugin data through the shared persistence queue; rejects when nothing was saved. */
-  persist(): Promise<void>;
+  persist(target?: 'bot' | 'both'): Promise<void>;
   canUse(): boolean;
   device(): string;
   now(): number;
@@ -66,7 +66,7 @@ const UNSAFE_TITLE = /[\\/:*?"<>|#^[\]]/u;
 function editKey(proposal: string, change: string): string { return `${proposal}\u0000${change}`; }
 
 /** A field whose last edit failed: turned down (no `unsaved`), or taken but not saved by the numbered save. */
-interface RejectedField { error: unknown; unsaved?: number }
+interface RejectedField { error: unknown; unsaved?: number; local?: boolean }
 
 function noteTitle(path: string): string { return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, ''); }
 
@@ -128,7 +128,7 @@ export class EngineRuntime {
               c.kind === 'edit-task' && this.deps.host.taskReady?.(c) === 'busy')) continue;
             if (record.state === 'undoing') await undoChangeSet(record, this.deps.host, this.deps.now());
             else {
-              await applyChangeSet(record, this.deps.host);
+              await applyChangeSet(record, this.deps.host, this.verifyOnly?.(id) ? 'verify' : undefined);
               await this.settle(entry.proposalId, record);
             }
             waiting.delete(id);
@@ -178,7 +178,7 @@ export class EngineRuntime {
         if (this.deps.host.saveTaskEdit) await this.deps.host.saveTaskEdit(stage, rollback);
         else {
           stage();
-          try { await this.deps.persist(); } catch (error) { rollback(); throw error; }
+          try { await this.deps.persist('bot'); } catch (error) { rollback(); throw error; }
         }
         const selected = this.checked.get(id);
         if (selected?.delete(changeId)) selected.add(updated.id);
@@ -202,15 +202,18 @@ export class EngineRuntime {
       const stored: StoredProposal = { sources: [], usage: null, proposal: { ...result, id: this.deps.id(), source: 'bot',
         createdAt: new Date(this.deps.now()).toISOString(), taskId: plan.taskId, taskVersion: 1, revisions: { [path]: revision } } };
       this.runs.proposals.push(stored);
-      try { await this.deps.persist(); }
+      try { await this.deps.persist('bot'); }
       catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
       return clone(stored);
     });
     ownerBot: this.hasAssignment = id => {
-      const saved = history(this.runs, this.deps.device(), this.deps.now, this.deps.persist).find(id);
+      const saved = history(this.runs, this.deps.device(), this.deps.now, () => this.deps.persist('bot')).find(id);
       return !!saved && !saved.reverted;
     };
   }
+
+  /** On returning from an older build, never replay its missing local writes. */
+  declare verifyOnly?: (id: string) => boolean;
 
   load(value: unknown): void {
     ownerBot: {
@@ -272,7 +275,7 @@ export class EngineRuntime {
   private readonly rejectedEdits = new Map<string, { fields: Map<string, RejectedField>; refused: boolean }>();
   /** Edit saves queued so far, and the latest one that succeeded: a later successful save also writes an earlier failed edit (#148). */
   private editSaves = 0;
-  private savedEdits = 0;
+  private readonly savedEdits = { local: 0, shared: 0 };
   checkedItems(proposalId: string): ReadonlySet<string> | undefined { return this.checked.get(proposalId); }
   check(proposalId: string, selected: ReadonlySet<string>): void {
     ownerBot: if (this.taskDraft === proposalId) return;
@@ -316,7 +319,10 @@ export class EngineRuntime {
   undoable(entry: StoredChangeSet): boolean {
     ownerBot: if (entry.source === 'bot') {
       const current = this.runs.changeSets.find(e => e.record.id === entry.record.id && e.source === 'bot');
-      return !!current && this.ownDevice(current) && canUndo(current.record, this.deps.now());
+      if (!current || !this.ownDevice(current)) return false;
+      const now = this.deps.now();
+      return canUndo(current.record, now) && (current.record.state === 'undoing' && !this.verifyOnly?.(current.record.id)
+        || taskWindowOpen(current.record, now));
     }
     return this.ownDevice(entry) && canUndo(entry.record, this.deps.now());
   }
@@ -404,7 +410,7 @@ export class EngineRuntime {
       this.runs.usageLedger = [];
       if (this.runs.wiki) this.runs.wiki.usage = { input: 0, output: 0 };
       for (const { entry } of proposals) entry.usage = null;
-      try { await this.deps.persist(); }
+      try { await this.deps.persist('both'); }
       catch (error) {
         this.runs.usage = usage;
         this.runs.usageLedger = usageLedger;
@@ -456,7 +462,7 @@ export class EngineRuntime {
         record.sources = moveKeys(record.sources);
         record.broken = record.broken.map(move);
       }
-      if (changed) await this.deps.persist();
+      if (changed) await this.deps.persist('both');
     });
   }
 
@@ -464,6 +470,8 @@ export class EngineRuntime {
   async saveRecord(record: ChangeSetRecord): Promise<void> {
     const entry = this.runs.changeSets.find((item) => item.record.id === record.id);
     if (!entry) throw new Error('Tangrow could not complete this action.');
+    const previous = entry.record;
+    const pending = this.runs.pendingLog?.length ?? 0;
     ownerBot: if (entry.source === 'bot' && entry.logging) {
       const queue = this.deps.host.journal?.();
       if (queue?.token === entry.logging) {
@@ -481,7 +489,17 @@ export class EngineRuntime {
       }
     }
     entry.record = compactRecord(clone(record));
-    await this.deps.persist();
+    try { await this.deps.persist(entry.source); }
+    catch (error) {
+      ownerBot: if (entry.source === 'bot') {
+        // Keep the last committed checkpoint, including 'writing' if the
+        // vault write landed but its receipt failed. Don't publish a log twice.
+        entry.record = previous;
+        if (pending) this.runs.pendingLog?.splice(pending);
+        else delete this.runs.pendingLog;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -697,7 +715,7 @@ export class EngineRuntime {
         const stored: StoredProposal = { sources: [], usage: null, proposal: { ...result, id: this.deps.id(), source: 'bot',
           createdAt: new Date(this.deps.now()).toISOString(), taskId: plan.taskId, taskVersion: 1, revisions: Object.fromEntries(targets) } };
         this.runs.proposals.push(stored);
-        try { await this.deps.persist(); }
+        try { await this.deps.persist('bot'); }
         catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
         return clone(stored);
       });
@@ -709,7 +727,7 @@ export class EngineRuntime {
     ownerBot: {
       const request = clone(action);
       return this.gated(async () => {
-        const receipts = history(this.runs, this.deps.device(), this.deps.now, this.deps.persist);
+        const receipts = history(this.runs, this.deps.device(), this.deps.now, () => this.deps.persist('bot'));
         await applyAssignment(this.deps.host, request, dest, () => this.deps.canUse() && allowed(), settle, receipts.authorize);
         await receipts.finish(request);
       });
@@ -743,7 +761,7 @@ export class EngineRuntime {
         const stored: StoredProposal = { sources: [], usage: null, proposal: { ...result, id: this.deps.id(), source: 'bot',
           createdAt: new Date(this.deps.now()).toISOString(), taskId: kind, taskVersion: 1, revisions: { [path]: revision } } };
         this.runs.proposals.push(stored);
-        try { await this.deps.persist(); }
+        try { await this.deps.persist('bot'); }
         catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
         return clone(stored);
       });
@@ -838,7 +856,7 @@ export class EngineRuntime {
         const entry: StoredChangeSet = { source: 'bot', device: this.deps.device(), proposalId: proposal.id,
           record: clone(record), edited: input.edits.map(edit => edit.id) };
         this.runs.changeSets.push(entry);
-        try { await this.deps.persist(); }
+        try { await this.deps.persist('bot'); }
         catch (error) { this.runs.changeSets.splice(this.runs.changeSets.indexOf(entry), 1); throw error; }
         const summary = await applyChangeSet(record, this.deps.host, valid);
         return { changeSetId: record.id, summary };
@@ -905,7 +923,7 @@ export class EngineRuntime {
       this.runs.changeSets.push(entry);
       if (rest) this.runs.proposals[index] = rest;
       else this.runs.proposals.splice(index, 1);
-      try { await this.deps.persist(); }
+      try { await this.deps.persist(entry.source); }
       catch (error) {
         this.runs.changeSets.splice(this.runs.changeSets.indexOf(entry), 1);
         if (rest) this.runs.proposals[index] = stored;
@@ -940,7 +958,7 @@ export class EngineRuntime {
           await this.exclusive(async () => {
             this.runs.pendingLog = this.runs.pendingLog?.filter(p => p !== pending);
             if (!this.runs.pendingLog?.length) delete this.runs.pendingLog;
-            await this.deps.persist();
+            await this.deps.persist('bot');
           });
         } catch { /* The same event ID can be replayed after interruption. */ }
       }
@@ -961,7 +979,7 @@ export class EngineRuntime {
       const entry = this.runs.changeSets.find((item) => item.record.id === changeSetId);
       if (!entry) throw new Error('This change set is no longer available.');
       if (!this.ownDevice(entry)) throw new Error('Only the device that applied these changes can undo them.');
-      if (!canUndo(entry.record, this.deps.now())) throw new Error('These changes can no longer be undone.');
+      if (!this.undoable(entry)) throw new Error('These changes can no longer be undone.');
       const undo = clone(entry.record);
       ownerBot: if (undo.taskId === 'edit-task' && undo.state !== 'undoing' && this.taskScope && !this.taskScope.visible(undo.changes))
         throw new Error(ACCESS_REQUIRED);
@@ -1030,6 +1048,7 @@ export class EngineRuntime {
         if (!this.ownDevice(entry)) continue;
         const record = clone(entry.record);
         try {
+          ownerBot: if (entry.source === 'bot' && record.state === 'undoing' && this.verifyOnly?.(record.id)) continue;
           ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applying' || record.state === 'undoing')
             && (record.state === 'undoing' || taskWindowOpen(record, this.deps.now())) && record.changes.some(c => c.kind === 'edit-task'
               && this.deps.host.taskReady?.(c) === 'busy')) {
@@ -1039,13 +1058,13 @@ export class EngineRuntime {
           if (record.state === 'applying') {
             // A restarted pile may have lost consent. Recognize completed writes
             // for undo, but never replay an interrupted write without fresh approval.
-            let guard: (() => boolean) | undefined;
+            let guard: 'verify' | undefined;
             ownerBot: if (entry.source === 'bot') {
               // A manual memory preview is tied to a live file object. A
               // restart can recognize its persisted result, not reapply it.
               const edit = record.changes[0];
-              if (['para-file', 'distill-cards'].includes(record.taskId)
-                || edit?.kind === 'update-bot-memory' && !edit.fact && !projectMove(edit)) guard = () => false;
+              if (this.verifyOnly?.(record.id) || ['para-file', 'distill-cards'].includes(record.taskId)
+                || edit?.kind === 'update-bot-memory' && !edit.fact && !projectMove(edit)) guard = 'verify';
             }
             await applyChangeSet(record, this.deps.host, guard);
             resumed.push(record.id);
@@ -1089,7 +1108,7 @@ export class EngineRuntime {
     if (changed && next) this.runs.proposals[index] = next;
     else if (changed) this.runs.proposals.splice(index, 1);
     if (external && updated) this.runs.external = { ...external, submissions: external.submissions.map((entry) => entry === intake ? updated! : entry) };
-    try { await this.deps.persist(); }
+    try { await this.deps.persist(stored?.proposal.source === 'bot' ? 'bot' : undefined); }
     catch (error) {
       if (changed && stored) this.runs.proposals.splice(index, next ? 1 : 0, stored);
       this.restoreExternal(external);
@@ -1113,28 +1132,33 @@ export class EngineRuntime {
       const next: StoredProposal = { ...rest, ...(followUps.length ? { followUps } : {}) };
       if (proposalOpen(next)) this.runs.proposals[index] = next;
       else this.runs.proposals.splice(index, 1);
-      try { await this.deps.persist(); }
+      try { await this.deps.persist(stored.proposal.source === 'bot' ? 'bot' : undefined); }
       catch (error) { this.runs.proposals.splice(index, proposalOpen(next) ? 1 : 0, stored); throw error; }
       return clone(followUp);
     });
   }
 
-  /** Keep in-flight recovery records and usable undo credentials, not old receipts. */
-  discardBotProposals(): Promise<void> {
+  /** Discarding proposals keeps usable undo. Explicit device removal also
+   * retires local credentials without touching notes or another device. */
+  discardBotProposals(options?: { removeLocalHistory: true }): Promise<void> {
     ownerBot: {
       return this.exclusive(async () => {
         const previous = this.runs.proposals;
         const removed = previous.filter(entry => entry.proposal.source === 'bot');
         const history = this.runs.changeSets;
         const kept = history.filter(entry => entry.source !== 'bot' || !this.ownDevice(entry)
-          || (entry.record.state !== 'undone' && (entry.record.state !== 'applied' || this.undoable(entry))));
+          || (!options?.removeLocalHistory && entry.record.state !== 'undone' && (entry.record.state !== 'applied' || this.undoable(entry))));
         const receipts = this.runs.assignmentReceipts;
         const retained = receipts?.filter(r => r.device !== this.deps.device());
         const pending = this.runs.pendingLog;
         const remaining = pending?.filter(p => p.device !== this.deps.device());
         const legacy = this.legacy;
-        const recovery = pruneLegacyBotRuns(legacy, this.deps.now(), true);
-        if (!removed.length && kept.length === history.length && remaining?.length === pending?.length && retained?.length === receipts?.length
+        let recovery = pruneLegacyBotRuns(legacy, this.deps.now(), true);
+        if (options?.removeLocalHistory && recovery) {
+          const foreign = recovery.changeSets.filter(entry => entry.device !== this.deps.device());
+          recovery = foreign.length ? { ...recovery, changeSets: foreign } : undefined;
+        }
+        if (!options?.removeLocalHistory && !removed.length && kept.length === history.length && remaining?.length === pending?.length && retained?.length === receipts?.length
           && recovery === legacy) return;
         this.legacy = recovery;
         if (retained?.length) this.runs.assignmentReceipts = retained;
@@ -1143,7 +1167,7 @@ export class EngineRuntime {
         else delete this.runs.pendingLog;
         this.runs.changeSets = kept;
         this.runs.proposals = previous.filter(entry => entry.proposal.source !== 'bot');
-        try { await this.deps.persist(); }
+        try { await this.deps.persist('bot'); }
         catch (error) {
           this.legacy = legacy;
           if (receipts) this.runs.assignmentReceipts = receipts;
@@ -1172,7 +1196,7 @@ export class EngineRuntime {
       const external = this.runs.external;
       const intake = external?.submissions.find((entry) => entry.proposalId === proposalId && !entry.decision);
       if (external && intake) this.runs.external = { ...external, submissions: external.submissions.map((entry) => entry === intake ? { ...entry, decision: 'dismissed' } : entry) };
-      try { await this.deps.persist(); }
+      try { await this.deps.persist(removed?.proposal.source === 'bot' ? 'bot' : undefined); }
       catch (error) { this.runs.proposals.splice(index, 0, removed!); this.restoreExternal(external); throw error; }
       this.checked.delete(proposalId);
       if (intake) this.deps.externalChanged?.();
@@ -1217,15 +1241,17 @@ export class EngineRuntime {
     if (fields?.size === 0) this.rejectedEdits.delete(key);
     this.changed();
     // An edit that could not be saved was reported as failed: applying waits for it like for a rejected one. Saves run
-    // in order and each writes everything in memory, so one that succeeds settles every earlier failed edit (#148).
+    // in order. A successful save settles earlier failed edits only in that same store (#148).
     const save = ++this.editSaves;
-    return this.exclusive(() => this.deps.persist()).then(() => {
-      this.savedEdits = Math.max(this.savedEdits, save);
+    const local = this.runs.proposals.some(p => p.proposal.id === proposalId && p.proposal.source === 'bot');
+    const store = local ? 'local' : 'shared';
+    return this.exclusive(() => this.deps.persist(local ? 'bot' : undefined)).then(() => {
+      this.savedEdits[store] = Math.max(this.savedEdits[store], save);
       this.settleUnsaved();
     }, (error: unknown) => {
       // A newer edit turned down on this field stays the reason: the older save failing does not replace it.
       const current = this.rejectedEdits.get(key)?.fields.get(field);
-      if (save > this.savedEdits && !(current && current.unsaved === undefined)) this.rejectEdit(key, field, { error, unsaved: save });
+      if (save > this.savedEdits[store] && !(current && current.unsaved === undefined)) this.rejectEdit(key, field, { error, unsaved: save, local });
       throw error;
     });
   }
@@ -1241,7 +1267,7 @@ export class EngineRuntime {
     let cleared = false;
     for (const [key, entry] of this.rejectedEdits) {
       for (const [field, rejected] of entry.fields) {
-        if (rejected.unsaved !== undefined && rejected.unsaved <= this.savedEdits) { entry.fields.delete(field); cleared = true; }
+        if (rejected.unsaved !== undefined && rejected.unsaved <= this.savedEdits[rejected.local ? 'local' : 'shared']) { entry.fields.delete(field); cleared = true; }
       }
       if (!entry.fields.size) this.rejectedEdits.delete(key);
     }
