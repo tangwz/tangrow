@@ -222,7 +222,7 @@ export class ReadTools {
 
   private heading(path: string) {
     const part = this.fragment(path, 'title');
-    const date = dayKey(this.access.entries.get(path)!.modified);
+    const date = part.date ?? dayKey(this.access.entries.get(path)!.modified);
     return { part, line: [part.id, titleOf(path), folderOf(path), date].join(' | ') };
   }
 
@@ -240,7 +240,7 @@ export class ReadTools {
       return wanted.reduce((n, term) => n + (title.includes(term) ? 4 : 0)
         + (data.text.includes(term) || data.tags.some(t => t.includes(term)) ? 1 : 0), 0);
     };
-    const hits: { path: string; score: number; modified: number }[] = [];
+    const hits: { path: string; score: number; modified: number; date?: string }[] = [];
     const entries = [...this.access.entries.values()].filter(entry => !this.access.scope.historyFolder
       || specialSource(entry.path, this.access.index.exclusions)?.kind === 'log');
     for (let i = 0; i < entries.length; i += 12) {
@@ -249,14 +249,18 @@ export class ReadTools {
         if (path === near) return;
         const data = await this.cache.get(this.access, path);
         const value = data && score(path, data);
-        if (value) hits.push({ path, score: value, modified });
+        const source = specialSource(path, this.access.index.exclusions);
+        if (value) hits.push({ path, score: value, modified, date: source?.kind === 'log' ? source.date : undefined });
       }));
       if (i && i % 600 === 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
     hits.sort((a, b) => b.score - a.score || b.modified - a.modified || a.path.localeCompare(b.path));
     const lines: string[] = [];
     const parts: Fragment[] = [];
-    for (const { path } of hits) {
+    const logs = hits.filter(item => item.date).sort((a, b) => b.score - a.score || b.date!.localeCompare(a.date!));
+    let nextLog = 0;
+    for (const hit of hits) {
+      const { path } = hit.date ? logs[nextLog++]! : hit;
       const source = await this.access.open(path);
       if (!source || !score(path, searchable(source))) { this.cache.invalidate(path); continue; }
       this.access.track(source);

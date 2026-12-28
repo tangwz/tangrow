@@ -12,6 +12,8 @@ import { Questions } from './questions';
 import { registerTab } from './view';
 import type { BotHost } from './host';
 import { connections, permitted, preview, review, type Review, type Source } from './setup';
+import { calibration, saveFocus } from './focus';
+import { rules } from '../engine/memory-patch';
 import { clear, load, save, type Authorization, type Grants } from './store';
 import { planToday, type BriefTaskRow } from './task-approval';
 
@@ -37,11 +39,12 @@ function controller(host: BotHost) {
   };
   const active = () => stopped ? null : persisted() ?? null;
   const briefs = new Briefs(host, () => active()?.briefConsent, () => notes.logs.capture(),
-    async brief => { await learned.settle(brief); });
+    async brief => { await learned.settle(brief); }, () => { initialFocus = undefined; });
   const piles = new Piles(host, () => authorized() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
   briefs.addEventListener('active-change', () => { piles.invalidate(); proactive.invalidate(); });
   const questions = new Questions(host, active, (connection, folders, change) => {
     if (!saved || stopped || removal || JSON.stringify(load(host)) !== JSON.stringify(saved)) throw new Error('Access changed');
+    initialFocus = undefined;
     saved = save(host, connection, { ...saved, folders }, false, change);
     briefs.invalidate(); piles.invalidate(); proactive.invalidate();
     cancel();
@@ -64,6 +67,7 @@ function controller(host: BotHost) {
   }
   const delegate = new Delegate(host, () => authorized() && questions.ready() ? saved : null, (connection, folders) => {
     if (!saved || !authorized() || JSON.stringify(load(host)) !== JSON.stringify(saved)) throw new Error('Access changed');
+    initialFocus = undefined;
     saved = save(host, connection, { ...saved, folders }, false);
     briefs.invalidate(); piles.invalidate(); proactive.invalidate();
     questions.reset();
@@ -76,13 +80,48 @@ function controller(host: BotHost) {
   const notes = memory(host, access, () => !!saved?.log && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved));
   const learned = facts(host, () => saved?.autoMemory && access(false) && access(true) ? saved.briefConsent : undefined,
     () => access(false), () => notes.logs.capture());
+  let initialFocus: ReturnType<typeof calibration> | undefined;
+  let confirming = false;
+  const focus = {
+    get pending() { return !!active() && !!initialFocus; },
+    get saving() { return confirming; },
+    initial() {
+      const auth = active();
+      if (!auth || !authorized()) return;
+      return initialFocus;
+    },
+    async finish(initial: ReturnType<typeof calibration>, about?: string, priorities?: string) {
+      const auth = active();
+      const current = () => !!auth && !briefs.busy && active() === auth && authorized() && initialFocus === initial;
+      if (confirming || !auth || !current()) throw Error('Access changed');
+      confirming = true;
+      try {
+        if (about?.trim()) {
+          const page = await notes.page();
+          if (!page || !await initial.projectsCurrent() || !current()) throw Error('Access changed');
+          const text = about.trim();
+          const existing = page.groups.some(g => rules(g.title) &&
+            g.rows.slice(g.start, g.end).some(line => line.trim() === '- ' + text));
+          if (!existing) {
+            const proposal = page.preview(text);
+            if (!proposal) throw Error('Invalid preference');
+            await proposal.confirm();
+          }
+        }
+        await saveFocus(host, auth, initial, priorities, current);
+        if (!current()) throw Error('Access changed');
+        initialFocus = undefined;
+        briefs.invalidate();
+      } finally { confirming = false; }
+    }
+  };
   if (saved?.journalGrant && host.memory) void notes.logs.flush().catch(() => {});
 
   return {
     questions, briefs, proactive, piles, followUps, delegate, splits,
     relays: new Relays(host, delegate, splits, briefs.first, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved)),
     start() { if (!stopped) { briefs.start(); piles.start(); proactive.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
-    memory: notes, facts: learned,
+    memory: notes, facts: learned, focus,
     async openLog(previous?: { date: string; path: string }) {
       if (previous && notes.previousLog()?.path !== previous.path) return false;
       const path = await notes.logPath(previous?.date);
@@ -136,8 +175,8 @@ function controller(host: BotHost) {
       return result;
     },
     cancel,
-    async confirm(seen: Review, choice: Grants, automatic = false, follow = false, options: { pile?: boolean; proactive?: boolean; autoTag?: boolean } = {}) {
-      if (pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
+    async confirm(seen: Review, choice: Grants, automatic = false, follow = false, options: { pile?: boolean; proactive?: boolean; autoTag?: boolean; calibrate?: boolean } = {}) {
+      if (confirming || pending?.seen !== seen || stopped || removal || seen.loading || pending.snapshot !== JSON.stringify(seen)) return false;
       const unchanged = () => vault === host.vaultId() && pending?.version === JSON.stringify(load(host, true));
       if (!unchanged()) return false;
       const grants = { ...choice, folders: [...choice.folders] };
@@ -145,10 +184,13 @@ function controller(host: BotHost) {
       if (!selected || grants.folders.some(folder => !seen.folders.some(f => f.path === folder))) return false;
       const connection = { ...selected };
       const current = await review(host);
-      if (pending?.seen !== seen || pending.snapshot !== JSON.stringify(current) || !unchanged()) return false;
+      if (confirming || pending?.seen !== seen || pending.snapshot !== JSON.stringify(current) || !unchanged()) return false;
       splits.cancel();
       delegate.cancel();
+      const previousAccess = saved;
+      initialFocus = undefined;
       saved = save(host, connection, grants, true, undefined, automatic, follow, options.pile === true, options);
+      if (options.calibrate && !previousAccess && saved.memoryGrant) initialFocus = calibration(host, saved);
       splits.ensure(); briefs.invalidate(); piles.invalidate(); proactive.invalidate();
       questions.reset('reload');
       cancel();

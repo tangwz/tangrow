@@ -1,4 +1,5 @@
 import { factNotice } from './fact';
+import { confirmedDetail, preference as ruleIntent } from '../intent';
 import { suggestRule } from '../facts';
 import type { Bot } from '../entry';
 import { firstCard } from './first';
@@ -533,13 +534,20 @@ export class QuestionView {
       card.focus({ preventScroll: true });
       return;
     }
-    const assign = /^(?:\/(?:交办|delegate)(?:\s+|$)|交给\s*Bot[：:,，\s]*|请帮我准备)(.*)$/isu.exec(draft.trim());
+    const assign = /^(?:\/(?:交办|delegate)(?:\s+|$)|交给\s*(?:糖果|Bot)[：:,，\s]*|请帮我准备)(.*)$/isu.exec(draft.trim());
     if (assign) {
       if (this.delegate && !this.conversation && !this.thread.selected.length) this.delegate(assign[1]!.trim(), draft);
       else note(this.feed, this.t('Use /delegate in the main thread without selected sources.'));
       return;
     }
     const local = /^\/(?:记住|remember)(?:\s+|$)/iu.exec(draft.trim());
+    const previous = this.thread.turns.at(-1);
+    if (/^(?:记住|remember)$/iu.test(draft.trim()) && !this.conversation && !this.thread.selected.length && this.remember) {
+      const quote = previous?.outcome?.state === 'done' && !previous.selected.length &&
+        !previous.outcome.steps.some(step => step.suspicious) ? confirmedDetail(previous.question) : undefined;
+      this.remember(quote || '', draft);
+      return;
+    }
     if (local || (!this.conversation && !this.thread.selected.length && preference(draft.trim()))) {
       if (!this.conversation && !this.thread.selected.length && this.remember) this.remember(draft.trim().slice(local?.[0].length ?? 0), draft);
       else note(this.feed, this.t('Use /remember in the main thread without selected sources.'));
@@ -583,13 +591,21 @@ export class QuestionView {
     try {
       const main = decision !== 'history' && !this.conversation && !plan.selected.length && plan.thread === 'main';
       const capture = main ? this.bot?.facts?.capture() : undefined;
-      const turn = await this.q.send(plan, decision);
-      if (main && turn.outcome?.state === 'done' && turn.outcome.requests && turn.outcome.blocks.length) {
-        const result = await capture?.(turn.question).catch(() => undefined);
+      const log = capture && this.bot?.memory.logs.capture();
+      const lookup = log?.make('lookup');
+      let hint: string | undefined;
+      const turn = await this.q.send(plan, decision, capture ? clause => { hint = clause; } : undefined);
+      if (main && turn.outcome?.state === 'done' && turn.outcome.requests && turn.outcome.blocks.length && !turn.outcome.steps.some(step => step.suspicious)) {
+        if (lookup && log && capture?.valid() && this.bot?.access(true) === log.token) {
+          lookup.lookup = { notes: new Set(turn.outcome.read.map(part => part.path)).size, steps: turn.outcome.requests };
+          await log.send(lookup).catch(() => { if (!this.disposed) this.error(); });
+        }
+        const result = await capture?.(turn.question, undefined, hint).catch(() => undefined);
         if (result && !this.disposed && this.bot) factNotice(this.feed, this.bot, this.t, result);
         const quote = turn.question.trim();
-        if (!this.disposed && this.remember && suggestRule(quote) && this.thread?.turns.filter(t =>
-          !t.selected.length && t.question.trim() === quote && t.outcome?.state === 'done' && t.outcome.requests).length === 2) {
+        if (!this.disposed && this.remember && (suggestRule(quote) || ruleIntent(quote)) && this.thread?.turns.filter(t =>
+          t.at <= turn.at && t.at > turn.at - 7 * 86400000 && !t.selected.length && t.question.trim() === quote
+          && t.outcome?.state === 'done' && t.outcome.requests && !t.outcome.steps.some(step => step.suspicious)).length === 2) {
           const offer = this.feed.createDiv({ cls: 'tangrow-bot-card' });
           note(offer, this.t('You mentioned this twice. Preview it for Your rules?'));
           button(offer, this.t('Preview preference'), () => this.remember?.(quote, ''));
@@ -668,6 +684,6 @@ export class QuestionView {
 }
 
 export function preference(text: string) {
-  return /^以后.{0,60}?(?:别|不要|都(?:用|按|给我|请|写|改成|跳过)).+/u.test(text)
+  return !!ruleIntent(text)?.explicit
     && !/[?？]|哪些|什么|怎么|为什么|是否|哪天|几[个条件]|吗|呢/u.test(text);
 }

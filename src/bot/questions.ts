@@ -27,7 +27,7 @@ export type Decision = { folders: string[]; remember: boolean } | 'history';
 
 // A local hint can offer a narrower choice. It never grants access or sends a request.
 function asksAboutHistory(goal: string) {
-  return /交给你|交办过|交办记录|我(?:曾经|之前|上次)?(?:交办|委托你|让你|请你|的偏好|的习惯|的名字|的生日|的个人信息|住在哪|叫什么|喜欢|偏好)|你(?:还)?记得|关于我|Bot\s*(?:记忆|日志)|what (?:did i (?:ask|assign|delegate)|do you (?:remember|know) about me)|my (?:preferences|name|habits)|bot (?:memory|logs?)/iu.test(goal);
+  return /交给你|交办过|交办记录|我(?:曾经|之前|上次)?(?:交办|委托你|让你|请你|的偏好|的习惯|的名字|的生日|的个人信息|住在哪|叫什么|喜欢|偏好)|你(?:还)?记得|关于我|(?:糖果|Bot)\s*(?:记忆|日志)|what (?:did i (?:ask|assign|delegate)|do you (?:remember|know) about me)|my (?:preferences|name|habits)|bot (?:memory|logs?)/iu.test(goal);
 }
 
 export class Questions {
@@ -191,7 +191,7 @@ export class Questions {
     return true;
   }
 
-  async send(plan: Plan, decision?: Decision) {
+  async send(plan: Plan, decision?: Decision, onDecision?: (clause: string) => void) {
     const prepared = this.prepared;
     this.prepared = undefined;
     const chat = plan.thread.startsWith('chat/') ? plan.thread.slice(5) : undefined;
@@ -233,6 +233,7 @@ export class Questions {
     this.notify();
     await this.threads.flush();
     const outcome = await runLoop({
+      onDecision: grants.autoMemory && plan.thread === 'main' && !plan.selected.length && decision !== 'history' ? onDecision : undefined,
       vault: this.host, confirmed: prepared.content, cache: this.cache, today: this.host.today(), goal: plan.goal, signal, locale: this.host.ui?.language() ?? 'zh-CN',
       scope: () => this.active === active && this.grants() === grants && this.connection(grants) ? scope : null,
       authorized: () => present() && this.current(grants) && this.host.index().ready,

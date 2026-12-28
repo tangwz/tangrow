@@ -133,6 +133,7 @@ export interface BotHost {
   databases(): IDBFactory | undefined;
   today(): string;
   yesterdayJournal?(day: string): string;
+  currentFields?(path: string): Promise<{ fields: Record<string, unknown> | null } | null>;
   index(): BotIndex;
   note(path: string): { revision?: string; exclusions: ContextExclusions; fields?: Record<string, unknown> | null } | null;
   connections(): Connection[];

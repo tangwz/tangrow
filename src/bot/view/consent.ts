@@ -53,6 +53,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   note(previous, t('Unchecking a source excludes it until you allow it again. The files stay in your vault.'));
   choice.journal = saved?.journal ?? false;
   check(previous, t('Log confirmed changes and prepared briefs locally. Logs have no undo and never include conversation text.'), choice.journal, value => { choice.journal = value; syncWriting(); });
+  note(previous, t('Automatic memory also checks explicit work decisions in your main thread. The log keeps lookup counts, not your questions. Reconfirm to use this scope.'));
   const writing = check(previous, t('Automatically remember explicit work habits and assignment decisions. Up to five a day.'),
     saved?.autoMemory === true, value => { choice.autoMemory = value; });
   function syncWriting() {

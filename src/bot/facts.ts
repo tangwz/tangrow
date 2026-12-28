@@ -1,7 +1,10 @@
+import { exclusionReason } from '../engine/context';
 import { revisionOfParts } from '../engine/revision';
 import { statement, fromEntry } from '../engine/memory-fact';
 import { events, type JournalEvent } from '../engine/journal';
 import { memoryContent, sections, template, type MemoryEdit } from '../engine/memory-patch';
+import { decisionSpans, revisedDecision } from './decision';
+import { decision } from './intent';
 import { accessibleProject } from './access';
 import type { Brief } from './brief';
 import type { BotHost } from './host';
@@ -13,7 +16,7 @@ import { withStore } from './threads';
 
 type Answer = { path: string; line: number; original: string };
 type Candidate = NonNullable<ReturnType<typeof statement>>;
-type Source = { day: string; time: string; id: string; event: 'statement' | 'decision' };
+type Source = { day: string; time: string; id: string; event: 'statement' | 'decision' | 'decided' };
 interface Pending { consent: string; quote: string; source: Source }
 interface Position {
   id: string;
@@ -56,6 +59,35 @@ function projectFor(host: BotHost, row: Answer) {
   return project.name;
 }
 
+// The model can point to a clause, but only the user's own text is parsed.
+// Re-resolve both scope and task provenance after every asynchronous boundary.
+function decisionScope(host: BotHost, input: string, quote: string) {
+  const index = host.index();
+  if (!index.ready || index.tasks.some(task => task.text.includes(quote)
+    || task.text.includes(input.trim().replace(/[。.!！]+$/u, '')))) return;
+  const mentions = (name: string, text: string) => {
+    const words = name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    const start = /^[a-zA-Z0-9]/u.test(name) ? '(?:^|[^A-Za-z0-9])' : '';
+    const end = /[a-zA-Z0-9]$/u.test(name) ? '(?:$|[^A-Za-z0-9])' : '';
+    return new RegExp(start + words + end, name.length > 1 ? 'iu' : 'u').test(text);
+  };
+  const projects = index.projects.filter(p => p.name && mentions(p.name, input));
+  if (!projects.length) return { name: undefined, path: undefined, note: null, revision: undefined };
+  const project = projects[0]!;
+  if (projects.length !== 1 || !mentions(project.name, quote) || !accessibleProject(index, project.path)
+    || !/^[\p{L}0-9 _-]{1,48}$/u.test(project.name) || suspiciousTask(project.name)) return;
+  const note = project.notePath;
+  const file = note && host.note(note);
+  if (note && (!file || exclusionReason(note, file.fields, file.exclusions))) return;
+  return { name: project.name, path: project.path, note, revision: file ? file.revision : undefined };
+}
+
+// Ownership is checked by commit() against the local device proof before a
+// previous line may be a target. A Markdown attribution alone never suffices.
+function decisionText(raw: string) {
+  return /^- (.+?)(?:（你说的 · \d{4}-\d\d-\d\d）| \(You said · \d{4}-\d\d-\d\d\))$/u.exec(raw)?.[1];
+}
+
 function identity(section: string, raw: string, day: string) {
   const data = JSON.stringify([section, raw, day]);
   return revisionOfParts(null, data, data);
@@ -69,25 +101,68 @@ function plan(content: string, owned: Owned[], candidate: Candidate, source: Sou
   const section = project ? (en ? 'Project · ' : '项目 · ') + project : about[0]!.title;
   const group = groups.find(g => g.title === section);
   const heading = !group && !!project;
-  const raw = '- ' + candidate.quote + (en ? ' (You said · ' + source.day + ')' : '（你说的 · ' + source.day + '）');
+  const render = (text: string) => '- ' + text + (en ? ' (You said · ' + source.day + ')' : '（你说的 · ' + source.day + '）');
   const rows = group?.rows.slice(group.start, group.end) ?? [];
-  if (rows.some(line => line.includes(candidate.quote) || fromEntry(line.trimEnd())?.value === candidate.value)) return;
+  if (rows.some(line => line.trim() === '- ' + candidate.quote || decisionText(line.trimEnd()) === candidate.quote
+    || fromEntry(line.trimEnd())?.value === candidate.value)) return;
   // Never relocate a receipt by text. Only our own verified insertions
   // can move an existing position in the local ledger.
-  const eligible = owned.filter(o => group && fromEntry(o.raw) && o.section === section && o.day <= source.day
+  const eligible = owned.filter(o => group && o.section === section && o.day <= source.day
     && o.line >= group.start && o.line < group.end && group.rows[o.line]?.trimEnd() === o.raw
     && rows.filter(r => r.trimEnd() === o.raw).length === 1);
   const topic = (row: string) => fromEntry(row)?.topic;
-  const related = rows.filter(r => r.startsWith('- ') && topic(r) === candidate.topic);
-  let victim = eligible.find(o => topic(o.raw) === candidate.topic);
-  if (related.length && (!victim || related.length !== 1)) return;
-  const size = rows.reduce((n, r) => n + [...r.trim()].length, [...raw].length);
-  let action: NonNullable<MemoryEdit['fact']>['action'] = victim ? 'corrected' : 'learned';
-  if (!victim && size > 1000) {
-    victim = eligible.sort((a, b) => a.day.localeCompare(b.day) || a.line - b.line)[0];
-    if (!victim) return;
-    action = 'retired';
+  let raw = render(candidate.quote);
+  let victim: Owned | undefined;
+  const used = rows.reduce((n, r) => n + [...r.trim()].length, 0);
+  const size = () => used + [...raw].length - (victim ? [...victim.raw].length : 0);
+  const isDecision = source.event === 'decided';
+  if (isDecision) {
+    // Replace a unique exact subject, never an arbitrary comma-delimited
+    // substring. A same-subject manual row or ambiguous duplicate blocks it.
+    const matches = rows.flatMap((r, i) => {
+      const before = decisionText(r.trimEnd()) ?? r.trim().replace(/^- /u, '');
+      const text = revisedDecision(before, candidate.quote);
+      return text ? [{ line: group!.start + i, before, text }] : [];
+    });
+    if (matches.length) {
+      const match = matches[0]!;
+      victim = eligible.find(o => o.line === match.line);
+      if (!victim || matches.length !== 1 || match.before === match.text) return;
+      raw = render(match.text);
+    }
+  } else {
+    if (rows.some(line => line.includes(candidate.quote))) return;
+    const related = rows.filter(r => r.startsWith('- ') && topic(r) === candidate.topic);
+    victim = eligible.find(o => topic(o.raw) === candidate.topic);
+    if (related.length && (!victim || related.length !== 1)) return;
   }
+  let action: NonNullable<MemoryEdit['fact']>['action'] = victim ? 'corrected' : 'learned';
+  if (!victim && size() > 1000) {
+    const spans = isDecision ? decisionSpans(candidate.quote) : undefined;
+    if (isDecision && !spans) return;
+    const oldest = eligible.filter(o => {
+      const text = decisionText(o.raw);
+      return text && (fromEntry(o.raw) || decisionSpans(text)?.length);
+    }).sort((a, b) => a.day.localeCompare(b.day) || a.line - b.line);
+    // Preserve a related entry in the same exact, reversible row if doing
+    // so fits. Never split a title or drop the tail of an earlier choice.
+    if (spans?.length) for (const entry of oldest) {
+      const text = decisionText(entry.raw)!;
+      const previous = decisionSpans(text);
+      if (!previous?.length || !previous.some(p => spans.some(s => p.schedule === s.schedule))) continue;
+      const joined = text + (en ? ', ' : '，') + candidate.quote;
+      if (decisionSpans(joined)?.length !== previous.length + spans.length) continue;
+      victim = entry;
+      raw = render(joined);
+      if (size() <= 1000) break;
+      victim = undefined;
+      raw = render(candidate.quote);
+    }
+    action = victim ? 'corrected' : 'retired';
+    victim ??= oldest[0];
+    if (!victim) return;
+  }
+  if (size() > 1000) return;
   const line = victim?.line ?? group?.end ?? about[0]!.rows.length + 1;
   const old = victim && group?.rows[line];
   const prefix = !victim && !heading && line === group?.rows.length && !content.endsWith('\n');
@@ -211,14 +286,29 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     const epoch = schedule(host).epoch;
     if (!proof || !port || !schedule(host).active) return;
     const valid = () => proof === consent() && day === host.today() && schedule(host).active && epoch === schedule(host).epoch;
-    return (text: string, answer?: Answer) => serialize(host, async () => {
-      const candidate = statement(text);
+    const learn = (text: string, answer?: Answer, hint?: string) => serialize(host, async () => {
+      const legacy = statement(text);
+      const quote = !legacy && !answer && !suspiciousTask(text) ? decision(text, hint) : undefined;
+      const candidate = legacy ?? (quote ? { quote, value: quote, topic: 'work-decision', defer: false } : undefined);
       if (candidate && valid()) await port.settle?.();
       if (!candidate || !valid() || !host.index().ready) return;
-      const project = answer && projectFor(host, answer);
+      const scope = quote ? decisionScope(host, text, quote) : undefined;
+      if (quote && !scope) return;
+      if (scope?.note) {
+        const current = await (host.currentFields?.(scope.note) ?? host.read(scope.note)).catch(() => null);
+        if (!valid() || !current || exclusionReason(scope.note, current.fields, host.index().exclusions)
+          || current.fields?.tangrow_status && current.fields.tangrow_status !== 'open') return;
+      }
+      const project = answer ? projectFor(host, answer) : scope ? scope.name : undefined;
       if (answer && !project || candidate.topic === 'example' && !project) return;
-      const check = () => valid() && (!answer || projectFor(host, answer) === project);
-      const event = answer ? 'decision' : 'statement';
+      const check = () => {
+        if (!valid()) return false;
+        if (!quote || !scope) return !answer || projectFor(host, answer) === project;
+        const current = decisionScope(host, text, quote);
+        return !!current && current.name === scope.name && current.path === scope.path
+          && current.note === scope.note && current.revision === scope.revision;
+      };
+      const event = answer ? 'decision' : quote ? 'decided' : 'statement';
       const row = journal()?.make(event, { id: crypto.randomUUID().replaceAll('-', ''), day });
       if (!row || !check()) return;
       const source: Source = { id: row.id, time: row.time, day, event };
@@ -233,12 +323,13 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
         await save(data);
         return;
       }
-      if (!answer) {
+      if (!answer && !quote) {
         data.pending = data.pending.filter(p => statement(p.quote)?.topic !== candidate.topic);
         await save(data);
       }
       return commit(data, candidate, source, check, project);
     });
+    return Object.assign(learn, { valid });
   }
   async function settle(brief: Brief) {
     const batch = brief.factBatch;

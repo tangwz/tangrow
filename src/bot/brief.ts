@@ -9,6 +9,9 @@ import { VaultLinks } from './links';
 import { schedule, type Permit } from './scheduler';
 import { connections, logFactLines, memoryPreview, reviewSignals, specialPaths, taskKey } from './setup';
 import { load } from './store';
+import { loadFocus } from './focus';
+import { exclusionReason } from '../engine/context';
+import { briefFields, briefLinks } from './setup';
 
 type Signals = ReturnType<typeof reviewSignals>;
 type Task = Signals['tasks'][number];
@@ -43,8 +46,8 @@ export function safeTaskLinks(links: VaultLinks, notes: Map<string, number>, pat
 
 // Preserve original rows verbatim. Omit rows with unresolved or excluded
 // links instead of sending their targets or rewriting the task text.
-function briefSignals(host: BotHost) {
-  const signals = reviewSignals(host);
+function briefSignals(host: BotHost, source = host.index()) {
+  const signals = reviewSignals(host, source);
   const { index } = signals;
   const originals = new Map(index.tasks.map(task => [taskKey(task), task]));
   signals.tasks = signals.tasks.filter(task => {
@@ -217,17 +220,48 @@ export function briefPage(brief: Brief, host: BotHost, expanded = false) {
   };
 }
 
-export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | 'signal'> & Partial<Pick<Permit, 'dispatch' | 'beforeDelivery'>> & { explicit?: boolean }): Promise<Brief | undefined> {
+async function liveBrief(host: BotHost, source: Signals) {
+  const { index, dependencies } = source;
+  const projects = new Set(source.projects.flatMap(p => p.notePath ? [p.notePath] : []));
+  const checked = new Set(dependencies);
+  if (host.currentFields) {
+    for (const path of projects) checked.add(path);
+    for (const task of source.tasks) checked.add(JSON.parse(task.key)[0]);
+  }
+  const hidden = new Set<string>();
+  for (const path of checked) {
+    const note = host.currentFields ? await briefFields(host, path) : host.note(path);
+    if (!note || exclusionReason(path, note.fields, index.exclusions)
+      || projects.has(path) && note.fields?.tangrow_status && note.fields.tangrow_status !== 'open') hidden.add(path);
+  }
+  const signals = hidden.size ? briefSignals(host, { ...index, notes: index.notes.map(n => hidden.has(n.path)
+    ? { ...n, fields: { ...n.fields, tangrow_ai: false } } : n) }) : source;
+  const filter = briefLinks(host, signals.index, signals.notes, checked);
+  const priorities = await loadFocus(host, authorized(host).grants, signals.tasks);
+  const focus = priorities && await filter('', priorities);
+  const projectsForBrief = await Promise.all(signals.projects.filter(p => !suspiciousTask(p.name))
+    .map(async p => ({ name: await filter(p.notePath ?? p.path, p.name), open: p.open, modified: p.modified })));
+  return { signals, focus: focus && !suspiciousTask(focus) ? focus : undefined, projectsForBrief };
+}
+
+export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | 'signal'> & Partial<Pick<Permit, 'dispatch' | 'beforeDelivery'>> & { explicit?: boolean; sent?: () => void }): Promise<Brief | undefined> {
   const { day, signal, dispatch } = permit;
   signal.throwIfAborted();
   const { grants, connection } = authorized(host);
   const initialSchedule = schedule(host);
   if (!initialSchedule.active && (dispatch || !permit.explicit)) throw new AccessChanged();
   const yesterdayJournal = host.yesterdayJournal?.(day);
-  const signals = briefSignals(host);
-  const { tasks, projects, relevant, index } = signals;
-  if (signals.today !== day || signals.loading || !tasks.length) return;
-  const initial = snapshot(host, signals);
+  const source = briefSignals(host);
+  if (source.today !== day || source.loading || !source.tasks.length) return;
+  const initial = snapshot(host, source);
+  const { signals, focus, projectsForBrief } = await liveBrief(host, source);
+  const { tasks, relevant, index } = signals;
+  if (signals.loading || !tasks.length) return;
+  const verifySources = async () => {
+    const next = await liveBrief(host, briefSignals(host));
+    if (snapshot(host, next.signals) !== snapshot(host, signals) || next.focus !== focus
+      || JSON.stringify(next.projectsForBrief) !== JSON.stringify(projectsForBrief)) throw new AccessChanged();
+  };
   const { memoryPath, logPath, logDate } = specialPaths(index, day);
   const scope = { ...grants, channel: 'main' as const };
   const notes = index.notes.filter(n => n.path === yesterdayJournal && signals.notes.has(n.path)
@@ -252,7 +286,8 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
   const safe = (line: string) => !suspiciousTask(line);
   const input = {
     ...(evidence ? { statements: evidence.rows.map(({ quote }, i) => ({ source: i + 1, quote })) } : {}),
-    day, tasks: tasks.map(({ raw }, i) => ({ id: i + 1, raw })), projects: projects.filter(project => safe(project.name)),
+    day, tasks: tasks.map(({ raw }, i) => ({ id: i + 1, raw })), projects: projectsForBrief,
+    ...(focus ? { focus } : {}),
     memory: memory && access ? memoryPreview((await access.require(memory)).body, relevant, false).filter(safe) : [],
     facts: log && access ? briefFacts(await access.require(log)).filter(safe) : [],
     suggestions: journal && access ? suggestions((await access.require(journal)).body).filter(safe) : []
@@ -266,6 +301,8 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
     schema: proactive ? { ...schema, properties: { ...schema.properties, prepare: ids, possibleDone }, required: [...schema.required, 'prepare', 'possibleDone'] } : schema,
     maxTokens: 4096, signal
   }, async () => {
+    check();
+    await verifySources();
     await evidence?.access.verify();
     await access?.verify();
     check();
@@ -276,8 +313,11 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
     };
     if (dispatch) await dispatch(finalCheck);
     else finalCheck();
+    permit.sent?.();
   }, !!dispatch);
   const verify = async () => {
+    check();
+    await verifySources();
     await evidence?.access.verify();
     await access?.verify();
     check();
