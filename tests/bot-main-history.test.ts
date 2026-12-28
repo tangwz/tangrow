@@ -138,10 +138,12 @@ test('failed initial read with a newer draft and appended turn keeps both and do
 test('a missing latest row or conflicting legacy write cannot be overwritten by a blank or new draft', async () => {
   for (const both of [false, true]) {
     const { open, put, rows } = await fixture(history(21));
-    await open().load('main');
+    const q = open();
+    // An older record next to the split one is joined on opening. One that
+    // appears after that is not, and must not be overwritten either.
+    await (both ? q : open()).load('main');
     if (both) await put('main', history(5));
     else await put(at(12), null);
-    const q = open();
     const prior = (await rows()).get(header);
     await q.load('main');
     q.draft('main', 'local');
@@ -240,24 +242,39 @@ test('removing Bot drops the entire per-vault threads store, including legacy an
   assert.deepEqual(await db.databases(), []);
 });
 
-test('a cold start with two valid generations fails closed but a fresh explicit clear can remove both', async () => {
-  for (const edit of [false, true]) {
-    const { open, rows, put } = await fixture(history(33));
+test('two valid generations are joined on a cold start, and a fresh explicit clear can remove both either way', async () => {
+  for (const unread of [false, true]) {
+    const { open, rows, put, host } = await fixture(history(33));
     await open().load('main');
     await put('main', history(2));
+    const normal = host.databases;
+    if (unread) host.databases = () => undefined;
     const q = open();
     await q.load('main');
-    assert.equal(q.failed, true);
-    if (edit) {
-      q.draft('main', 'must not silently discard this');
-      await q.flush();
-    }
+    assert.equal(q.failed, unread);
+    host.databases = normal;
+    assert.equal((await rows()).size, unread ? 35 : 34);
     const clear = q.reviewClear(() => true);
-    assert.equal(await clear(false), !edit);
-    assert.equal(await clear(true), !edit);
-    assert.equal((await rows()).size, edit ? 35 : 0);
-    assert.equal(q.failed, edit);
+    assert.equal(await clear(false), true);
+    assert.equal(await clear(true), true);
+    assert.equal((await rows()).size, 0);
+    assert.equal(q.failed, false);
   }
+});
+
+test('text typed into a thread that could not be opened is not silently discarded by a clear', async () => {
+  const { open, rows, put } = await fixture(history(33));
+  await open().load('main');
+  await put(at(20), null);
+  const q = open();
+  await q.load('main');
+  q.draft('main', 'must not silently discard this');
+  await q.flush();
+  const clear = q.reviewClear(() => true);
+  assert.equal(await clear(false), false);
+  assert.equal(await clear(true), false);
+  assert.equal((await rows()).size, 34);
+  assert.equal(q.failed, true);
 });
 
 test('a failed clear commit preserves the disk record, mounted draft and retry option', async t => {

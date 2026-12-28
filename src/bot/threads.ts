@@ -1,5 +1,6 @@
 import type { BotHost } from './host';
 import { AccessChanged } from './access';
+import { joinThreads } from './thread-merge';
 import { PAGE_SIZE, ThreadSession, type Entry, type Snapshot, type Thread, type Turn } from './thread-session';
 
 export { restoreDraft, type PersistedAccess, type Thread, type Turn } from './thread-session';
@@ -79,13 +80,15 @@ function validHeader(meta: Header | undefined) {
     && typeof meta.revision === 'string' && meta.revision.length > 0;
 }
 
-function withMain(store: IDBObjectStore, current: () => boolean, next: (meta?: Header, legacy?: Thread) => void) {
+// Both formats exist after an older build ran on migrated data. Only opening
+// the thread joins them. Anything else stops and leaves both as they are.
+function withMain(store: IDBObjectStore, current: () => boolean, next: (meta?: Header, legacy?: Thread) => void, join = false) {
   const old = store.get('main');
   const read = store.get(head);
   read.onsuccess = () => {
     const meta = read.result as Header | undefined;
     const legacy = old.result as Thread | undefined;
-    if (!current() || (meta !== undefined && (legacy !== undefined || !validHeader(meta)))
+    if (!current() || (meta !== undefined && (legacy !== undefined && !join || !validHeader(meta)))
       || (legacy !== undefined && (!validDraft(legacy) || !Array.isArray(legacy.turns)))) {
       store.transaction.abort();
       return;
@@ -94,9 +97,9 @@ function withMain(store: IDBObjectStore, current: () => boolean, next: (meta?: H
   };
 }
 
-function readPage(store: IDBObjectStore, before: number): Turn[] {
+function readPage(store: IDBObjectStore, before: number, from = Math.max(0, before - PAGE_SIZE)): Turn[] {
   const turns: Turn[] = [];
-  for (let index = Math.max(0, before - PAGE_SIZE); index < before; index++) {
+  for (let index = from; index < before; index++) {
     const read = store.get(keyAt(index));
     read.onsuccess = () => {
       if (!read.result) store.transaction.abort();
@@ -199,17 +202,28 @@ export class Threads extends ThreadSession {
     }
     let snapshot: Snapshot = { first: 0 };
     await this.store('readwrite', store => withMain(store, current, (meta, legacy) => {
-      if (legacy) {
-        meta = header(legacy, legacy.turns.length);
-        store.add(meta, head);
-        legacy.turns.forEach((turn, index) => store.add(turn, keyAt(index)));
-        store.delete('main');
+      const show = ({ revision, count, ...draft }: Header, turns: Turn[]) => {
+        snapshot = { first: Math.max(0, count - PAGE_SIZE), baseline: revision, stored: { ...draft, turns } };
+      };
+      if (!legacy) {
+        if (meta) show(meta, readPage(store, meta.count));
+        return;
       }
-      if (!meta) return;
-      const { revision, count, ...draft } = meta;
-      const turns = legacy ? legacy.turns.slice(-PAGE_SIZE) : readPage(store, count);
-      snapshot = { first: Math.max(0, count - PAGE_SIZE), baseline: revision, stored: { ...draft, turns } };
-    }), current);
+      const saved = meta ? readPage(store, meta.count, 0) : [];
+      // Runs after the reads above, in the transaction that also removes the old record.
+      store.get(head).onsuccess = () => {
+        if (!current()) { store.transaction.abort(); return; }
+        const thread = meta ? joinThreads({ ...meta, turns: saved }, legacy) : legacy;
+        const next = header(thread, thread.turns.length);
+        store.put(next, head);
+        thread.turns.forEach((turn, index) => {
+          if (index >= saved.length) store.add(turn, keyAt(index));
+          else if (turn !== saved[index]) store.put(turn, keyAt(index));
+        });
+        store.delete('main');
+        show(next, thread.turns.slice(-PAGE_SIZE));
+      };
+    }, true), current);
     return snapshot;
   }
 
@@ -289,9 +303,9 @@ export class Threads extends ThreadSession {
           const entry = this.data.get('main');
           if (!current() || this.dirty.has('main') || this.loading.has('main')) return;
           if (entry?.unread) {
-            // The two formats can coexist after a downgrade. Neither may
-            // overwrite the other. Explicit deletion is possible if we can now
-            // identify both records and have no unsaved local edits.
+            // The thread could not be opened, so the two formats were not
+            // joined. Explicit deletion is possible if we can now identify
+            // both records and have no unsaved local edits.
             if (!validHeader(draft.result) || !validDraft(legacy.result) || !Array.isArray(legacy.result.turns)
               || entry.thread.edited || entry.thread.turns.length) return;
           } else if (entry && entry.baseline !== draft.result?.revision) return;
