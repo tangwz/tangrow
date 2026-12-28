@@ -5,7 +5,7 @@ import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
 import { AiPanel } from './ai-panel';
 import { DraftComposition, tracksComposition } from './draft-composition';
 import { prepareBackgroundProposal } from './engine/background-organize';
-import { restoreOwnerHistory, type LocalHistory } from './engine/local-history';
+import { openOwnerHistory, type LocalHistory } from './engine/local-history';
 import { pileHistory } from './engine/pile-approval';
 import { createBot, removalPending } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
@@ -449,17 +449,21 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.editingActivity = normalizeActivityState(stored?.activity);
     let engineData = stored?.engine;
     ownerBot: if (OWNER_BUILD) {
-      const restored = await restoreOwnerHistory(stored, coordinator, {
+      const restored = await openOwnerHistory(stored, coordinator, {
         storage: globalThis.indexedDB, instance: this.persistenceOwner, alive: () => this.alive,
         vault: () => this.vaultFingerprint(), device: () => this.engineDevice(),
         read: () => this.loadData(), write: clean => this.saveData(clean),
         removing: () => removalPending(key => this.app.loadLocalStorage(key)),
-        failed: () => new Notice(this.t('Could not verify local undo history. Back up your vault and reload Tangrow before switching versions.'), 0)
+        failed: loaded => new Notice(this.t(loaded
+          ? 'Bot is paused because its undo history could not be verified on this device. Everything else works, and the records are kept. Back up your vault and reload Tangrow. If you used Bot on another device, open the latest Tangrow there first.'
+          : 'Could not verify local undo history. Back up your vault and reload Tangrow before switching versions.'), 0)
       });
       if (!restored.active()) return;
       this.localHistory = restored.history;
-      this.engine.verifyOnly = restored.history.held.bind(restored.history);
       engineData = restored.engine;
+      // Without these hooks the engine never presents, resumes or undoes a Bot record, as in the release build.
+      if (!restored.history.verified) break ownerBot;
+      this.engine.verifyOnly = restored.history.held.bind(restored.history);
       this.engineHost.allowProjectCompletion = (path, consent, fields) => this.alive && this.access.canUse()
         && !!this.bot?.allowsCompletion(path, consent, fields);
       this.engineHost.allowRelaySchedule = original => !!this.bot?.relays.canScheduleLine(original);
@@ -565,7 +569,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     });
     this.registerDomEvent(window, 'online', () => this.access.onResume('online'));
     let botHost: Parameters<typeof createBot>[0] = null;
-    ownerBot: if (OWNER_BUILD) {
+    ownerBot: if (OWNER_BUILD && this.localHistory?.verified) {
       // The editor can return to the exact same bytes before autosave.
       // Keep only a vault-local generation, never the edit or note path.
       const memoryGeneration = 'tangrow-bot-memory-generation-v1';
