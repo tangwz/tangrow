@@ -1,0 +1,52 @@
+name: 报告使用故障
+description: 说明如何复现一个普通功能问题。安全问题请先查看安全报告指南。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **这份表单会公开。** 如涉及未授权访问、发送或密钥泄露，请停止填写并阅读[安全报告指南](https://github.com/tangwz/tangrow/security/policy)。
+        请用虚构内容举例，不要粘贴笔记内容、密钥、兑换码、授权令牌或完整日志。截图请先遮住个人信息。
+  - type: input
+    id: tangrow-version
+    attributes:
+      label: Tangrow 插件版本
+      description: 在 Obsidian 的「设置 → 第三方插件」中查看。自行构建请附提交号。
+    validations:
+      required: true
+  - type: input
+    id: obsidian-version
+    attributes:
+      label: Obsidian 版本
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 操作系统和版本
+      placeholder: 例如 macOS 15 或 Android 15
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从打开哪个页面开始，按顺序写出操作和复现频率。尽量使用临时笔记库。
+      placeholder: |
+        1. 打开……
+        2. 点击……
+        3. ……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: 实际结果
+      description: 如有错误提示，只摘录去除个人信息后的必要片段。
+    validations:
+      required: true

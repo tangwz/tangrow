@@ -17,6 +17,12 @@ Tangrow 是开箱即用的 AI-Native Obsidian 个人工作台：用卡片笔记�
 
 界面默认使用简体中文；已有配置中没有语言字段时，也使用中文。可在插件设置的「界面语言」中切换 English，侧栏、设置、命令与提示即时切换，速记输入和写作草稿保持不变。语言切换不重命名笔记或目录。
 
+## 反馈与贡献
+
+- [报告普通故障或提出建议](https://github.com/tangwz/tangrow/issues/new/choose)。表单会公开，请勿贴出笔记内容、密钥或兑换码。
+- [私下报告安全问题](SECURITY.md)。请先确认私密渠道可用，切勿在公开 issue 或 PR 中披露细节。
+- [参与开发](CONTRIBUTING.md)。查看构建、测试、提交和许可要求。
+
 ## 使用方式
 
 | 工作区 | 日常用途 | 数据位置 |
@@ -193,7 +199,7 @@ Bases 是查询视图，不是另一份笔记存储。笔记、近期修改、�
 
 **移动端（iOS、Android，实验性）**
 
-移动端是实验性功能：可以安装和激活，但 1.0.0 只在 Mac 桌面端完成验收，手机端只做过一轮基本测试，可能遇到问题。遇到问题请在 [GitHub Issues](https://github.com/tangwz/tangrow/issues) 反馈。
+移动端是实验性功能：可以安装和激活，但 1.0.0 只在 Mac 桌面端完成验收，手机端只做过一轮基本测试，可能遇到问题。遇到问题请按[反馈与贡献](#反馈与贡献)选择合适的渠道。
 
 移动端的文件管理器通常不显示 `.obsidian` 隐藏目录，建议先在桌面端安装，再让插件文件同步到手机：
 
@@ -301,15 +307,9 @@ npm run install:vault -- --vault /absolute/path/to/vault
 
 ## 开发与验证
 
-```sh
-npm run dev
-npm run typecheck
-npm test
-npm run build
-npm run package
-```
+提交前请按[贡献指南](CONTRIBUTING.md)安装依赖并运行 `npm run build && npm test`。需要监听源码变化时可单独运行 `npm run dev`。
 
-`npm run package` 生成 `dist/tangrow-1.0.0.zip`，包含运行文件、GPL 全文、项目附加声明和第三方声明。发布时还须提供与运行文件实际对应的完整源码；获取方式见 [LICENSING.md](docs/LICENSING.md)。`main.js`、依赖与发布包不提交到源码仓库。
+维护者用 `npm run package` 生成 `dist/tangrow-<版本>.zip`，包含运行文件、GPL 全文、项目附加声明和第三方声明。发布时还须提供与运行文件实际对应的完整源码；获取方式见 [LICENSING.md](docs/LICENSING.md)。`main.js`、依赖与发布包不提交到源码仓库。
 
 正式打包前，在 [客户端授权配置](src/license/client.json) 填入生产 HTTPS 源站和按 `kid` 索引的 Ed25519 公钥（32 字节，无填充 base64url），并把这一改动单独提交到发布提交上，再执行 `npm run build` 和 `npm run package`。不要用未提交的配置打包：发布标签必须打在实际用于打包的那个提交上，否则标签缺少 ZIP 对应的源码。完整步骤见 [发布流程](.agents/skills/tangrow-release/SKILL.md)。打包会检查开发占位值、包版本、GPL 元数据、六文件清单，并重新编译比对待分发的 `main.js`。日常开发和临时库验收可直接使用 `npm run build`，这种构建会检查使用权限，需要先开始试用或激活。
 
