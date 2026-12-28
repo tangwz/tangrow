@@ -1,4 +1,6 @@
 {
+  "Could not verify local undo history. Back up your vault and reload Tangrow before switching versions.": "无法核实本机撤销记录。请先备份笔记库并重新加载 Tangrow，成功后再切换版本。",
+  "Organizing history changed or could not be verified. Reload Tangrow.": "整理记录已变化或无法核实，请重新加载 Tangrow。",
   "Update memory": "更新记忆",
   "Edit task": "修改任务",
   "Unchanged": "未改动",

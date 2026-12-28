@@ -19,6 +19,8 @@ import { clear, load, save, type Authorization, type Grants } from './store';
 import { planToday, type BriefTaskRow } from './task-approval';
 import { currentSuggestion, type BriefStart } from './brief';
 
+export { removalPending } from './store';
+
 export function createBot(input: BotHost | null) {
   if (!input) return null;
   const bot = controller(input);
