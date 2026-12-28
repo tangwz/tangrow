@@ -1,3 +1,4 @@
+import { containsFenceMarker } from '../markdown-blocks';
 import type { MemoryChange } from './types';
 
 export interface MemoryEdit {
@@ -23,7 +24,7 @@ export function knownMemorySection(section: string) {
 }
 
 const fold = (name: string) => name.normalize().toLowerCase();
-const unsafeMarkdown = /^---|\r(?!\n)|\x00|<!--|%%|^\s*(?:```|~~~)|^ {0,3}(?:=+|-+)[ \t]*\r?$/mu;
+const unsafeMarkdown = /^---|\r(?!\n)|\x00|<!--|%%|^ {0,3}(?:=+|-+)[ \t]*\r?$/mu;
 
 function validReference(value: unknown): value is string {
   if (typeof value !== 'string') return false;
@@ -68,7 +69,7 @@ function projectIndex(content: string) {
     refs.set(name, heading.reference);
     return '## ' + heading.prefix + name + heading.suffix + row.slice(raw.length);
   }).join('\n');
-  const unsafe = unsafeMarkdown.test(body);
+  const unsafe = unsafeMarkdown.test(body) || containsFenceMarker(body);
   for (const name of refs.keys()) {
     const key = fold(name);
     if (unsafe) ambiguous.add(key);

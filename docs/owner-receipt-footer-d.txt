@@ -1,0 +1,251 @@
+910398ff96911143031e39cba91d0a79299b9e36
+Owner 3ebfd10c4c32b866e3247ab7381869b1610f68cf7e9b40940c941748ca6579c0
+
+$ append
+PASS append A
+
+$ append conflict
+PASS append A conflict
+
+$ apply
+engine boundary apply [ true, false ]
+PASS apply A
+
+$ badges
+busy → open [ '会话', '交办1', '成果1' ] [ '会话', '交办1', '成果' ] 1 0
+PASS badges A
+
+$ batch
+engine boundary batch [ true, false ]
+PASS batch A
+
+$ breakdown (rerun)
+move 2 [ [ 1, '- [ ] 制定报告 ⏳ 2027-01-02' ] ]
+move 3 [ [ 2, '- [ ] 制定报告 ⏳ 2027-01-03' ] ]
+move 4 [ [ 3, '- [ ] 制定报告 ⏳ 2027-01-04' ] ]
+split boundary [ true, true, false ]
+PASS breakdown A
+
+$ breakdown strict (rerun)
+move 2 [ [ 1, '- [ ] 制定报告 ⏳ 2027-01-02' ] ]
+move 3 [ [ 2, '- [ ] 制定报告 ⏳ 2027-01-03' ] ]
+move 4 [ [ 3, '- [ ] 制定报告 ⏳ 2027-01-04' ] ]
+split boundary [ true, true, false ]
+PASS breakdown A strict
+main after returning Synthetic · https://synthetic.invalid
+主线
+普通会话
+
+想查什么，直接问我。用 @ 指定来源，我就只读你选的。
+
+这周我答应了谁什么？
+管理读取范围
+
+已将 2 条子任务加到 10-Life(Meta)/12-Tasks.md
+
+Work/Launch.md · 1
+
+撤销
+
+切换正式版前，请先撤销需要恢复的改动。正式版可能丢弃此撤销记录。
+
+Bot 可能出错，写入前请过目。
+
+会话
+交办
+成果
+one main receipt, double click restored once, parent unchanged
+
+$ cardConflict
+engine boundary cardConflict [ true, false ]
+PASS cardConflict A
+
+$ clearDue
+engine boundary clearDue [ true, false ]
+PASS clearDue A
+
+$ clearPlan
+engine boundary clearPlan [ true, false ]
+PASS clearPlan A
+
+$ complete
+engine boundary complete [ true, false ]
+PASS complete A
+
+$ due
+engine boundary due [ true, false ]
+PASS due A
+
+$ edit (rerun)
+engine boundary edit [ true, false ]
+engine boundary edit [ true, false ]
+PASS edit A
+
+$ edit conflict (rerun)
+engine boundary edit [ true, false ]
+PASS edit A conflict
+
+$ edit deleteConflict (rerun)
+engine boundary edit [ true, false ]
+engine boundary edit [ true, false ]
+PASS edit A deleteConflict
+
+$ failure
+7 days, 7 days + 1 ms, edited receipt protected [ true, false ]
+PASS failure A
+
+$ fileNote
+engine boundary fileNote [ true, false ]
+PASS fileNote A
+
+$ fileNote conflict
+engine boundary fileNote [ true, false ]
+PASS fileNote A conflict
+
+$ fileNote reject
+PASS fileNote A reject
+
+$ fileTask
+engine boundary fileTask [ true, false ]
+PASS fileTask A
+
+$ fileTask conflict
+engine boundary fileTask [ true, false ]
+PASS fileTask A conflict
+
+$ fileTask reject
+PASS fileTask A reject
+
+$ finish
+engine boundary finish [ true, false ]
+PASS finish A
+
+$ first
+PASS first A
+
+$ journal (rerun)
+follow-up logged true
+PASS journal A
+
+$ later
+engine boundary later [ true, false ]
+PASS later A
+
+$ link
+engine boundary link [ true, false ]
+PASS link A
+
+$ link conflict
+engine boundary link [ true, false ]
+PASS link A conflict
+
+$ link reject
+PASS link A reject
+
+$ logs
+manual fact kept, log off, removal kept all Markdown
+PASS logs A
+
+$ plan
+engine boundary plan [ true, false ]
+PASS plan A
+
+$ project
+engine boundary project [ true, false ]
+PASS project A
+
+$ relay
+engine boundary relay [ true, false ]
+PASS relay A
+
+$ single
+engine boundary single [ true, false ]
+PASS single A
+
+$ snooze
+PASS snooze A
+
+$ split
+split boundary [ true, true, false ]
+PASS split A
+
+$ switch
+engine boundary switch [ true, false ]
+warning [ '切回旧正式版前请先撤销需要还原的 Bot 改动。旧版保存时可能丢失撤销记录。' ]
+PASS switch A
+seed 50 [ 'distill-cards', 'update-bot-memory' ]
+counters false 52 52
+switch owner true [] manual 50 bot before/after 2 2
+release sha256 be68f2e75afd0f8d23628c5ca84d41e9623f8ea6a0c9f4bf75fe7b358d01901f
+counters true 50 50
+switch release false [] manual 50 bot before/after 0 0
+counters false 50 50
+switch owner true [] manual 50 bot before/after 0 0
+PASS switch round trip
+
+$ tagWrite
+PASS tagWrite A
+
+$ tagWrite conflict
+PASS tagWrite A conflict
+
+$ taskDone
+engine boundary taskDone [ true, false ]
+PASS taskDone A
+
+$ taskDone conflict
+engine boundary taskDone [ true, false ]
+protected taskDone
+PASS taskDone A conflict
+
+$ taskDue
+engine boundary taskDue [ true, false ]
+PASS taskDue A
+
+$ taskDue conflict
+engine boundary taskDue [ true, false ]
+protected taskDue
+PASS taskDue A conflict
+
+$ taskPlan
+engine boundary taskPlan [ true, false ]
+PASS taskPlan A
+
+$ taskPlan conflict
+engine boundary taskPlan [ true, false ]
+protected taskPlan
+PASS taskPlan A conflict
+
+$ today
+engine boundary today [ true, false ]
+PASS today A
+
+$ today conflict
+engine boundary today [ true, false ]
+protected today
+PASS today A conflict
+
+$ week (rerun)
+A after week [ 7, 1 ]
+PASS week A
+B new [ [ 1 ], true, 1 ]
+Friday facts shared, Saturday separate
+PASS week B
+PASS week reopened
+Monday brief 成果
+打开今天的日志
+今日简报 · 共 1 件逾期
+要紧
+
+- [ ] 提交票据 📅 2026-12-24
+
+逾期
+
+向所选连接发送一次任务原行、项目摘要及获准的内容。开启日志后，准备简报会记一行本地日志。
+
+刷新简报上次的日志 · 01-02 · 打开
+成果草稿
+会话
+交办
+成果
+opened 2027-01-02 unchanged
