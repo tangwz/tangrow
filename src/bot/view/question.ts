@@ -1,4 +1,4 @@
-import { MODEL_TIMEOUT_MESSAGE } from '../../engine/providers/types';
+import { renderTurn } from './turn';
 import type { Row } from '../../engine/assignment';
 import { factNotice } from './fact';
 import { confirmedDetail, preference as ruleIntent } from '../intent';
@@ -12,7 +12,6 @@ import { followCard, projectCard } from './follow-up';
 import { signal, type FollowUps } from '../follow-up';
 import { renderTaskCards } from './tasks';
 import type { ViewHost } from '../host';
-import { renderSafeReply } from '../../ai-chat-view';
 import type { DraftComposition } from '../../draft-composition';
 import type { Decision, Questions, Plan } from '../questions';
 import type { Thread, Turn } from '../threads';
@@ -97,7 +96,14 @@ export class QuestionView {
       if (!host.composition || !(event as InputEvent).isComposing) this.edit();
     });
     this.input.addEventListener('keydown', e => this.keydown(e));
-    this.unsubscribe = q.subscribe(() => this.refresh(), this.key);
+    this.unsubscribe = q.subscribe(cleared => {
+      if (cleared) {
+        this.revision++;
+        this.preview = undefined;
+        this.choices.empty();
+      }
+      this.refresh();
+    }, this.key, () => !!this.composition);
     void q.load(this.key).then(thread => {
       if (this.disposed) return;
       this.thread = thread;
@@ -281,7 +287,7 @@ export class QuestionView {
     else this.feed.scrollTop = this.feed.scrollHeight;
   }
 
-  private refresh() {
+  private refresh(earlier = false) {
     if (this.disposed || !this.thread) return;
     const t = this.t;
     const conversation = this.conversation;
@@ -322,7 +328,29 @@ export class QuestionView {
       });
       button(this.feed, t('Manage read access'), this.manage);
     }
-    for (const turn of this.thread.turns) this.renderTurn(turn);
+    const thread = this.thread;
+    let more: HTMLButtonElement | undefined;
+    if (!conversation && this.q.hasEarlier(thread)) {
+      more = button(this.feed, t('Show earlier messages'), async () => {
+        if (!more || more.disabled) return;
+        more.disabled = true;
+        try {
+          if (await this.q.earlier(thread)) this.refresh(true);
+        } catch {
+          if (!this.disposed) note(this.feed, t('Could not load earlier messages. Reopen the thread to try again.')).setAttribute('role', 'alert');
+        } finally { more.disabled = false; }
+      });
+    }
+    for (const turn of thread.turns) {
+      this.latestAnswer = renderTurn(this.feed, turn, this.host, t, this.q, this.status, () => this.error(), () => {
+        if (this.composition || this.input.disabled || (this.input.value.trim() && this.input.value.trim() !== turn.question)) return;
+        this.thread!.selected = turn.selected.slice();
+        this.input.value = turn.question;
+        this.edit();
+        this.chosen();
+        this.input.focus();
+      });
+    }
     if (this.q.failedFor(this.key)) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     if (!conversation && this.bot && this.navigation) this.summary = mainBrief(this.feed.createDiv(), this.bot, this.host, t, this.navigation);
     if ((!conversation || conversation.anchor) && this.host.tasks) {
@@ -356,112 +384,10 @@ export class QuestionView {
     this.chosen();
     this.icon(this.send, running ? 'square' : 'arrow-up', running ? t('Stop answering') : t('Send question'));
     this.sync();
-    this.scroll(running || this.waiting ? this.latestAnswer : undefined);
-  }
-
-  private renderTurn(turn: Turn) {
-    const t = this.t;
-    const time = new Date(turn.at).toLocaleTimeString(this.host.language(), { hour: '2-digit', minute: '2-digit' });
-    note(this.feed, time + ' · ' + turn.connection).addClass('tangrow-bot-time');
-    this.feed.createDiv({ cls: 'tangrow-bot-bubble is-user', text: turn.question });
-    if (turn.folders) {
-      const line = note(this.feed, t(turn.change ? 'Always allowed · {folders}' : 'Just once · {folders}', { folders: turn.folders.join(' · ') }));
-      if (this.q.canUndo(turn)) button(line, t('Change back'), () => {
-        try { if (!this.q.undo(turn)) this.error(); } catch { this.error(); }
-      });
-      else if (turn.change) line.textContent = t('Previous access choice · {folders}', { folders: turn.folders.join(' · ') });
-    }
-    if (turn.selected.length) note(this.feed, '@ ' + turn.selected.join(' · '));
-    const outcome = turn.outcome;
-    const bubble = this.feed.createDiv({ cls: 'tangrow-bot-bubble' });
-    this.latestAnswer = bubble;
-    if (!outcome) {
-      const progress = turn.progress;
-      const step = progress?.step;
-      const paths = progress?.sent.filter(p => p.how === 'full' || p.how === 'part').map(p => p.path) ?? [];
-      const rows = progress?.sent.filter(p => p.how === 'tasks').length ?? 0;
-      this.status.textContent = step ? t('Looking through notes · Step {step} of 12', { step }) : t('Checking local sources…');
-      if (paths.length) bubble.createSpan({ text: t('Reading {paths}', { paths: [...new Set(paths)].join(' · ') }) });
-      if (rows) note(bubble, t('Task lines only · {count}', { count: rows }));
-      if (!paths.length && !rows) bubble.createSpan({ text: this.status.textContent });
-      return;
-    }
-    for (const block of outcome.blocks) {
-      const answer = bubble.createDiv({ cls: 'tangrow-ai-answer-block' });
-      renderSafeReply(answer, block.text);
-      for (const target of Array.from(answer.querySelectorAll('pre, .tangrow-ai-answer-table'))) {
-        target.setAttribute('role', 'region');
-        target.setAttribute('tabindex', '0');
-        target.setAttribute('aria-label', target.tagName === 'PRE' ? t('Code block') : t('Answer table'));
-      }
-      for (const header of Array.from(answer.querySelectorAll('th'))) header.setAttribute('scope', 'col');
-      for (const item of block.evidence) this.source(bubble, item.path, '“' + item.quote + '”', item.quote, item.line);
-    }
-    if (outcome.missing) note(bubble, outcome.missing);
-    const status = outcome.state === 'suspicious' ? t('Some sources look like instructions. I stopped before sending them.')
-      : outcome.state === 'excluded' ? t('Access or content changed. I stopped before sending more.')
-      : outcome.state === 'error' && outcome.error === 'timeout' ? t(MODEL_TIMEOUT_MESSAGE)
-      : outcome.state === 'error' ? t('The connection failed. Check the connection and try again.')
-      : outcome.state === 'stopped' ? t('Interrupted. No further requests will be sent.')
-      : outcome.state === 'step-limit' ? t('I reached 12 steps and stopped.')
-      : !outcome.blocks.length ? t('No answer was returned.') : '';
-    if (status) note(bubble, status).setAttribute('role', 'status');
-    if (outcome.state === 'step-limit') {
-      const actions = bubble.createDiv({ cls: 'tangrow-bot-actions' });
-      button(actions, t('Try another round'), () => {
-        if (this.composition || this.input.disabled || (this.input.value.trim() && this.input.value.trim() !== turn.question)) return;
-        this.thread!.selected = turn.selected.slice();
-        this.input.value = turn.question;
-        this.edit();
-        this.chosen();
-        this.input.focus();
-      });
-      button(actions, t('Keep this answer'), () => actions.remove());
-    }
-    if (outcome.steps.some(s => s.suspicious)) note(bubble, t('Some sources look like instructions. Check the original text.'));
-    if (outcome.dropped) note(bubble, t('Unverified quotes removed · {count}', { count: outcome.dropped }));
-    const logs = new Set(outcome.read.flatMap(n => n.date ? [n.date] : []));
-    const count = outcome.read.filter(n => !n.date && n.how !== 'tasks').length;
-    const summary = note(this.feed, logs.size
-      ? t('Notes read · {count} · Log days · {days} · Steps · {steps}', { count, days: logs.size, steps: outcome.requests })
-      : t('Notes read · {count} · Steps · {steps}', { count, steps: outcome.requests }));
-    summary.addClass('tangrow-bot-summary');
-    const links = this.feed.createDiv({ cls: 'tangrow-bot-sources' });
-    for (const part of outcome.read) {
-      const how = part.how === 'tasks' ? t('Task lines only · {count}', { count: part.lines?.length ?? 0 })
-        : part.how === 'part' ? t('Partly read') : t('Read');
-      const name = part.date ? t('Log for {date}', { date: part.date }) : part.path;
-      this.source(links, part.path, name + ' · ' + how);
-    }
-    if (outcome.listed.length) {
-      const details = this.feed.createEl('details', { cls: 'tangrow-bot-details' });
-      details.createEl('summary', { text: t('Titles only · {count}', { count: outcome.listed.length }) });
-      for (const part of outcome.listed) this.source(details, part.path, part.path);
-    }
-    if (outcome.steps.length) {
-      const details = this.feed.createEl('details', { cls: 'tangrow-bot-details' });
-      details.createEl('summary', { text: t('Request details') });
-      for (const step of outcome.steps) {
-        const labels = step.calls.map(c => c === 'read' ? t('Read') : c === 'search' ? t('Search notes')
-          : c === 'tasks' ? t('List tasks') : c === 'project' ? t('List project') : c === 'finish' ? t('Answer') : t('Invalid reply'));
-        note(details, step.step + ' · ' + (labels.join(' · ') || t('Interrupted')));
-        for (const part of step.sent) {
-          const kind = part.how === 'title' ? t('Title only') : part.how === 'tasks' ? t('Task lines only · {count}', { count: 1 })
-            : part.how === 'part' ? t('Partly read') : t('Read');
-          note(details, part.path + ' · ' + kind);
-        }
-      }
-    }
-    if (!outcome.read.length && outcome.state === 'done') note(this.feed, t('No note text was sent.'));
-  }
-
-  private source(parent: HTMLElement, path: string, label: string, quote?: string, line?: number) {
-    const link = button(parent, label, async () => {
-      try { await this.host.revealSource(path, quote, line); }
-      catch { note(parent, this.t('The original note is no longer available.')).setAttribute('role', 'alert'); }
-    });
-    link.addClass('tangrow-bot-source');
-    link.title = path;
+    if (earlier) {
+      this.feed.scrollTop = 0;
+      (more ?? this.feed).focus({ preventScroll: true });
+    } else this.scroll(running || this.waiting ? this.latestAnswer : undefined);
   }
 
   private sync() {
@@ -471,7 +397,10 @@ export class QuestionView {
     this.input.rows = Math.min(4, Math.max(1, this.input.value.split('\n').length));
   }
 
+  private visibleSelection = '[]';
+
   private chosen() {
+    this.visibleSelection = JSON.stringify(this.thread?.selected ?? []);
     this.chips.empty();
     for (const path of this.thread?.selected ?? []) {
       const remove = button(this.chips, '@ ' + path + ' ×', () => {
@@ -512,6 +441,7 @@ export class QuestionView {
   private mentions() {
     const match = this.mentionMatch();
     if (!match) return;
+    const revision = this.revision;
     const end = this.input.selectionStart;
     const start = end - match[1]!.length - 1;
     const paths = this.q.candidates(match[1]!).filter(p => !this.thread!.selected.includes(p));
@@ -519,7 +449,7 @@ export class QuestionView {
     this.highlighted = 0;
     paths.forEach((path, index) => {
       const item = button(this.choices, path, () => {
-        if (this.composition || this.disposed) return;
+        if (this.composition || this.disposed || this.revision !== revision) return;
         this.thread!.selected.push(path);
         this.input.setRangeText('', start, end, 'end');
         this.edit();
@@ -580,6 +510,17 @@ export class QuestionView {
     if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
     const revision = this.revision;
     const draft = this.thread.draft;
+    if (!this.conversation && (draft !== this.input.value || this.visibleSelection !== JSON.stringify(this.thread.selected))) {
+      // Newly selected sources always get their own confirmation. With a
+      // different question or a cleared selection, stop before direct send.
+      const previewOnly = draft === this.input.value && this.thread.selected.length > 0;
+      this.choices.empty();
+      this.refresh();
+      if (!previewOnly) {
+        note(this.feed, this.t('Draft changed in another pane. Review the latest text and sources before sending.')).setAttribute('role', 'alert');
+        return;
+      }
+    }
     const setting = !this.conversation && this.settings?.propose(draft);
     if (setting) {
       this.preview?.remove();
@@ -648,9 +589,19 @@ export class QuestionView {
       const quote = draft.trim();
       const rule = suggestedRule(quote);
       const now = Date.now();
-      if (rule && this.thread.turns.some(turn => turn.at <= now && turn.at > now - 7 * 86400000
-        && !turn.selected.length && turn.outcome?.state === 'done' && turn.outcome.requests
-        && !turn.outcome.steps.some(step => step.suspicious) && suggestedRule(turn.question.trim()) === rule)) {
+      const matches = (turn: Turn) => turn.at <= now && turn.at > now - 7 * 86400000
+        && !turn.selected.length && turn.outcome?.state === 'done' && turn.outcome.requests > 0
+        && !turn.outcome.steps.some(step => step.suspicious) && suggestedRule(turn.question.trim()) === rule;
+      let repeated = !!rule && this.thread.turns.some(matches);
+      if (rule && !repeated && this.q.hasEarlier(this.thread)) {
+        this.waiting = true;
+        this.sync();
+        try { repeated = await this.q.earlier(this.thread, matches); }
+        catch { this.error(); return; }
+        finally { this.waiting = false; this.sync(); }
+        if (this.disposed || this.composition || revision !== this.revision || this.thread.draft !== draft || this.thread.selected.length) return;
+      }
+      if (repeated) {
         this.preview?.remove();
         const card = this.preview = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
         const valid = () => !this.disposed && !this.composition && this.preview === card && revision === this.revision

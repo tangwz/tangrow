@@ -1,39 +1,8 @@
 import type { BotHost } from './host';
 import { AccessChanged } from './access';
-import type { DispatchHistory, LoopOutcome, StepRecord } from './loop';
-import type { Authorization } from './store';
+import { PAGE_SIZE, ThreadSession, type Entry, type Snapshot, type Thread, type Turn } from './thread-session';
 
-export type PersistedAccess = (expected?: Authorization) => Authorization | null | undefined;
-// An unread entry stands in for a record that could not be read. Its first
-// successful read adds the stored thread before anything is written.
-interface Entry { thread: Thread; baseline?: string; unread?: boolean }
-type PendingWrite = { access: Authorization; state: 'queued' | 'deferred' | 'expired' | 'conflict' | 'failed' };
-
-export interface Turn {
-  question: string;
-  at: number;
-  connection: string;
-  selected: string[];
-  folders?: string[];
-  change?: string;
-  progress?: StepRecord;
-  history?: DispatchHistory;
-  outcome?: LoopOutcome;
-}
-
-export interface Thread {
-  draft: string;
-  selected: string[];
-  edited?: boolean;
-  turns: Turn[];
-}
-
-export function restoreDraft(thread: Thread, turn: Turn) {
-  if (thread.edited || thread.draft || thread.selected.length || thread.turns.at(-1) !== turn) return;
-  thread.draft = turn.question;
-  thread.selected = turn.selected.slice();
-  thread.edited = true;
-}
+export { restoreDraft, type PersistedAccess, type Thread, type Turn } from './thread-session';
 
 export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void,
   durability: IDBTransactionDurability = 'default', current?: () => boolean) {
@@ -91,75 +60,54 @@ function writeRetry(store: IDBObjectStore, key: string, thread?: Thread) {
   return at !== undefined;
 }
 
-function recoverInterrupted(thread: Thread) {
-  for (const turn of thread.turns) {
-    if (!turn.outcome) {
-      const last = turn.progress;
-      const history = turn.history ?? {
-        steps: last ? [last] : [],
-        read: last?.sent.filter(part => part.how !== 'title') ?? [],
-        listed: last?.sent.filter(part => part.how === 'title') ?? []
-      };
-      turn.outcome = { state: 'stopped', blocks: [], missing: '', ...history,
-        requests: last?.step ?? 0, usage: { input: 0, output: 0 }, dropped: 0 };
-      delete turn.history;
-      delete turn.progress;
-      restoreDraft(thread, turn);
+// Keep the existing database/version and string keys for ordinary lookups.
+// A single transaction migrates legacy 'main' into a small header and immutable
+// positions. The header's random revision guards drafts, streaming and clears.
+const head = ['main-thread', 'draft'];
+const keyAt = (position: number) => ['main-thread', position];
+type Header = Omit<Thread, 'turns'> & { revision: string; count: number };
+function header(thread: Thread, count: number): Header {
+  return { draft: thread.draft, selected: thread.selected, edited: thread.edited, count, revision: crypto.randomUUID() };
+}
+
+function validDraft(draft: Header | Thread | undefined) {
+  return typeof draft?.draft === 'string' && Array.isArray(draft.selected);
+}
+
+function validHeader(meta: Header | undefined) {
+  return !!meta && validDraft(meta) && Number.isSafeInteger(meta.count) && meta.count >= 0
+    && typeof meta.revision === 'string' && meta.revision.length > 0;
+}
+
+function withMain(store: IDBObjectStore, current: () => boolean, next: (meta?: Header, legacy?: Thread) => void) {
+  const old = store.get('main');
+  const read = store.get(head);
+  read.onsuccess = () => {
+    const meta = read.result as Header | undefined;
+    const legacy = old.result as Thread | undefined;
+    if (!current() || (meta !== undefined && (legacy !== undefined || !validHeader(meta)))
+      || (legacy !== undefined && (!validDraft(legacy) || !Array.isArray(legacy.turns)))) {
+      store.transaction.abort();
+      return;
     }
+    next(meta, legacy);
+  };
+}
+
+function readPage(store: IDBObjectStore, before: number): Turn[] {
+  const turns: Turn[] = [];
+  for (let index = Math.max(0, before - PAGE_SIZE); index < before; index++) {
+    const read = store.get(keyAt(index));
+    read.onsuccess = () => {
+      if (!read.result) store.transaction.abort();
+      else turns.push(read.result);
+    };
   }
+  return turns;
 }
 
-function readThread(stored?: Thread) {
-  const baseline = JSON.stringify(stored);
-  const thread: Thread = stored || { draft: '', selected: [], turns: [] };
-  thread.edited ??= !!thread.draft || thread.selected.length > 0;
-  recoverInterrupted(thread);
-  return { thread, baseline };
-}
-
-function adopt(entry: Entry, stored?: Thread) {
-  const { thread: previous, baseline } = readThread(stored);
-  const { thread } = entry;
-  entry.unread = false;
-  entry.baseline = baseline;
-  // Composers hold this object. Text entered since the failed read is newer.
-  thread.turns.unshift(...previous.turns);
-  if (thread.edited || thread.draft || thread.selected.length) return;
-  thread.draft = previous.draft;
-  thread.selected = previous.selected;
-  thread.edited = previous.edited;
-}
-
-export class Threads {
-  private data = new Map<string, Entry>();
-  private questions = new Map<string, string>();
-  private loading = new Map<string, Promise<Thread>>();
-  private retrying = new Set<string>();
+export class Threads extends ThreadSession {
   private retriesLoaded = false;
-  private writes = Promise.resolve();
-  private dirty = new Map<string, PendingWrite>();
-  private announced = new Set<string>();
-  private closed = false;
-
-  constructor(private host: BotHost, private persisted: PersistedAccess, private changed?: () => void,
-    private readonly vault = host.vaultId()) {}
-
-  get failed() {
-    return [...this.data.values()].some(value => value.unread) || [...this.dirty.values()].some(write => write.state !== 'queued');
-  }
-
-  failedFor(key: string) {
-    const pending = this.dirty.get(key);
-    return !!this.data.get(key)?.unread || !!pending && pending.state !== 'queued';
-  }
-
-  private access(expected?: Authorization) {
-    if (this.closed) return null;
-    if (this.vault !== this.host.vaultId()) return undefined;
-    return this.persisted(expected);
-  }
-
-  private current() { return !!this.access(); }
 
   private async store(mode: IDBTransactionMode, run: (store: IDBObjectStore) => void, current = () => this.current()) {
     if (!current()) throw new AccessChanged();
@@ -170,7 +118,7 @@ export class Threads {
     const key = 'chat/' + id;
     await this.loading.get(key);
     await this.flush();
-    if (!this.current() || lastDispatch(await this.read(key)) === undefined) return;
+    if (!this.current() || lastDispatch((await this.read(key)).stored) === undefined) return;
     await protect();
     let marked = false;
     await this.store('readwrite', store => {
@@ -197,7 +145,8 @@ export class Threads {
   async retryChats() {
     const retries: { id: string; at: number }[] = [];
     await this.store('readonly', store => {
-      const keys = store.getAllKeys();
+      const keys = store.getAllKeys(typeof IDBKeyRange === 'undefined' ? undefined :
+        IDBKeyRange.bound(chatRetryPrefix, chatRetryPrefix + '\uffff'));
       keys.onsuccess = () => {
         for (const key of keys.result) {
           if (typeof key !== 'string' || !key.startsWith(chatRetryPrefix)) continue;
@@ -242,118 +191,147 @@ export class Threads {
     return this.current() ? this.questions : new Map<string, string>();
   }
 
-  private async read(key: string) {
-    let request: IDBRequest<Thread | undefined> | undefined;
-    await this.store('readonly', store => { request = store.get(key); });
-    return request?.result;
-  }
-
-  load(key: string) {
-    const existing = this.data.get(key);
-    if (existing) {
-      const state = this.dirty.get(key)?.state;
-      if (state === 'deferred' || state === 'failed') this.save(key);
-      if (this.dirty.has(key)) return this.writes.then(() => existing.thread);
-      if (existing.unread) return this.reread(key, existing);
-      return Promise.resolve(existing.thread);
+  protected async read(key: string, current = () => this.current()): Promise<Snapshot> {
+    if (key !== 'main') {
+      let request!: IDBRequest<Thread | undefined>;
+      await this.store('readonly', store => { request = store.get(key); }, current);
+      return { stored: request.result, baseline: JSON.stringify(request.result), first: 0 };
     }
-    const pending = this.loading.get(key);
-    if (pending) return pending;
-    const read = this.read(key).then(stored => ({ stored, unread: false }), () => ({ stored: undefined, unread: true })).then(({ stored, unread }) => {
-      const entry: Entry = { ...readThread(stored), unread };
-      if (this.current() && this.loading.get(key) === read) {
-        this.data.set(key, entry);
-        if (unread) this.announced.add(key);
+    let snapshot: Snapshot = { first: 0 };
+    await this.store('readwrite', store => withMain(store, current, (meta, legacy) => {
+      if (legacy) {
+        meta = header(legacy, legacy.turns.length);
+        store.add(meta, head);
+        legacy.turns.forEach((turn, index) => store.add(turn, keyAt(index)));
+        store.delete('main');
       }
-      return entry.thread;
-    }).finally(() => {
-      if (this.loading.get(key) === read) this.loading.delete(key);
-    });
-    this.loading.set(key, read);
-    return read;
+      if (!meta) return;
+      const { revision, count, ...draft } = meta;
+      const turns = legacy ? legacy.turns.slice(-PAGE_SIZE) : readPage(store, count);
+      snapshot = { first: Math.max(0, count - PAGE_SIZE), baseline: revision, stored: { ...draft, turns } };
+    }), current);
+    return snapshot;
   }
 
-  private async reread(key: string, entry: Entry) {
-    const stored = await this.read(key).then(value => ({ value }), () => undefined);
-    if (stored && entry.unread && this.current() && this.data.get(key) === entry) {
-      adopt(entry, stored.value);
-      this.announce(key);
-    }
-    return entry.thread;
+  protected async page(before: number, revision: string, current: () => boolean) {
+    let turns: Turn[] = [];
+    await this.store('readonly', store => withMain(store, current, meta => {
+      if (!meta || meta.revision !== revision || before > meta.count) store.transaction.abort();
+      else turns = readPage(store, before);
+    }), current);
+    return turns;
   }
 
-  // Repeated failures while typing must not redraw the feed for every key.
-  private announce(key: string, always = false) {
-    const failed = this.failedFor(key);
-    if (failed === this.announced.has(key) && !always) return;
-    if (failed) this.announced.add(key);
-    else this.announced.delete(key);
-    if (this.current()) this.changed?.();
-  }
-
-  save(key: string, needsRetry = false, renewed?: Authorization) {
-    const pending = this.dirty.get(key);
-    if (this.closed || pending?.state === 'conflict' || pending?.state === 'expired' && !renewed) return;
-    const access = renewed ?? pending?.access ?? this.access();
-    if (!access) return;
-    if (needsRetry) this.retrying.add(key);
-    const ticket: PendingWrite = { access, state: 'queued' };
-    this.dirty.set(key, ticket);
-    this.writes = this.writes.then(async () => {
-      const value = this.data.get(key);
-      if (this.closed || !value || this.dirty.get(key) !== ticket) return;
-      let written: string | undefined;
-      let committed = false;
-      const { unread } = value;
-      const current = () => {
-        const grant = this.access(access);
-        if (!grant) ticket.state = grant === undefined ? 'deferred' : 'expired';
-        return !!grant;
-      };
-      try {
-        await this.store('readwrite', store => {
-          const read = store.get(key);
-          read.onsuccess = () => {
-            if (!current()) { store.transaction.abort(); return; }
-            if (value.unread) adopt(value, read.result);
-            else if (JSON.stringify(read.result) !== value.baseline) return;
-            written = JSON.stringify(value.thread);
-            store.put(value.thread, key);
-            if (this.retrying.has(key)) writeRetry(store, key, value.thread);
-          };
-        }, current);
-        if (written === undefined) {
-          this.dirty.set(key, { access, state: 'conflict' });
-        } else {
-          committed = true;
-          value.baseline = written;
-          if (this.dirty.get(key) === ticket) this.dirty.delete(key);
+  protected async write(key: string, entry: Entry, current: () => boolean) {
+    let written: string | undefined;
+    await this.store('readwrite', store => {
+      if (key === 'main') return withMain(store, current, (meta, legacy) => {
+        if (legacy || meta?.revision !== entry.baseline) return;
+        const { thread, first, changed } = entry;
+        const count = first + thread.turns.length;
+        const old = meta?.count ?? 0;
+        if (count < old || (changed?.from ?? count) > old) return;
+        const draft = header(thread, count);
+        store.put(draft, head);
+        for (let i = changed?.from ?? count; i < count; i++) {
+          const turn = thread.turns[i - first]!;
+          if (i < old) store.put(turn, keyAt(i));
+          else store.add(turn, keyAt(i));
         }
-      } catch {
-        if (this.closed || this.dirty.get(key) !== ticket) return;
-        if (ticket.state === 'queued') ticket.state = 'failed';
-      }
-      this.announce(key, pending?.state === 'deferred' || !!renewed || unread !== value.unread);
-      // "written" is set before the commit, which can still fail. Retrying then would never end.
-      if (committed) this.retryFailed();
-    });
+        written = draft.revision;
+      });
+      const read = store.get(key);
+      read.onsuccess = () => {
+        if (!current()) { store.transaction.abort(); return; }
+        if (JSON.stringify(read.result) !== entry.baseline) return;
+        written = JSON.stringify(entry.thread);
+        store.put(entry.thread, key);
+        if (this.retrying.has(key)) writeRetry(store, key, entry.thread);
+      };
+    }, current);
+    return written;
   }
 
-  // Storage works again, so other threads need not wait for their next edit.
-  private retryFailed() {
-    for (const [key, { state }] of this.dirty) if (state === 'failed') this.save(key);
+  // Another running instance may clear the thread after the provider is
+  // selected but before the actual dispatch. Check the committed revision
+  // for every step without fetching any turn or retrying a failed write.
+  async sameMain(thread: Thread) {
+    await this.writes;
+    const current = () => this.owns('main', thread) && !this.mainConflict;
+    const entry = this.data.get('main');
+    if (!entry || !current() || entry.unread) return false;
+    let match = false;
+    await this.store('readonly', store => withMain(store, current, (meta, legacy) => {
+      match = !legacy && meta?.revision === entry.baseline;
+    }), current);
+    return match && current();
   }
 
-  draft(key: string, text: string, selected?: string[]) {
-    const thread = this.data.get(key)?.thread;
-    if (!thread) return;
-    const pending = this.dirty.get(key);
-    const renewed = pending && pending.state !== 'conflict' && (pending.state === 'expired' || this.access(pending.access) === null)
-      ? this.access() ?? undefined : undefined;
-    thread.edited = true;
-    thread.draft = text;
-    if (selected || renewed) thread.selected = selected?.slice() ?? [];
-    this.save(key, false, renewed);
+  // Only an explicit, device-local "clear all" confirmation covers the main
+  // thread. Never clear the rest of the shared store, including assignment and
+  // retry records. An older build may have left its own 'main' after migration.
+  reviewClear(idle: () => boolean) {
+    const access = this.access();
+    const edits = this.mainEdits;
+    const current = () => !!access && !!this.access(access) && edits === this.mainEdits && idle();
+    const inspect = async (expected?: string, remove = false) => {
+      let stamp: string | undefined;
+      if (!current() || this.dirty.has('main') || this.loading.has('main')) return;
+      await this.store(remove ? 'readwrite' : 'readonly', store => {
+        const legacy = store.get('main');
+        const draft = store.get(head);
+        // In Obsidian this bounded range covers only the header and its
+        // numbered positions. Some IndexedDB hosts omit the global range API.
+        const range = remove && typeof IDBKeyRange !== 'undefined'
+          ? IDBKeyRange.bound([head[0]], [head[0], []], true, true) : undefined;
+        const keys = remove && !range ? store.getAllKeys() : undefined;
+        (keys ?? draft).onsuccess = () => {
+          const entry = this.data.get('main');
+          if (!current() || this.dirty.has('main') || this.loading.has('main')) return;
+          if (entry?.unread) {
+            // The two formats can coexist after a downgrade. Neither may
+            // overwrite the other. Explicit deletion is possible if we can now
+            // identify both records and have no unsaved local edits.
+            if (!validHeader(draft.result) || !validDraft(legacy.result) || !Array.isArray(legacy.result.turns)
+              || entry.thread.edited || entry.thread.turns.length) return;
+          } else if (entry && entry.baseline !== draft.result?.revision) return;
+          const now = JSON.stringify([draft.result?.revision, legacy.result]);
+          if (expected !== undefined && now !== expected) return;
+          stamp = now;
+          if (!remove) return;
+          store.delete('main');
+          if (range) store.delete(range);
+          else for (const key of keys!.result) if (Array.isArray(key) && key[0] === head[0]) store.delete(key);
+        };
+      }, current);
+      return stamp;
+    };
+    const snapshot = (async () => {
+      await this.loading.get('main');
+      await this.flush();
+      return inspect();
+    })().catch(() => undefined);
+    return async (remove: boolean) => {
+      const expected = await snapshot;
+      if (!expected || !current()) return false;
+      if (!remove) return (await inspect(expected)) === expected && current();
+      let deleted = false;
+      this.writes = this.writes.then(async () => {
+        if (await inspect(expected, true) !== expected) return;
+        deleted = true;
+        const entry = this.data.get('main');
+        if (!entry) return;
+        // A composer can still receive a new keystroke during commit. Keep
+        // that draft and serialize its queued write after this transaction.
+        const { thread } = entry;
+        if (this.mainEdits === edits) Object.assign(thread, { draft: '', selected: [], edited: false });
+        thread.turns = [];
+        this.data.set('main', { thread, first: 0 });
+        this.announced.delete('main');
+      }).catch(() => {});
+      await this.writes;
+      return deleted;
+    };
   }
 
   async forget(id: string) {
@@ -380,33 +358,4 @@ export class Threads {
     this.questions.delete(id);
   }
 
-  flush() {
-    for (const [key, pending] of this.dirty) {
-      if ((pending.state === 'deferred' || pending.state === 'failed') && this.access(pending.access)) this.save(key);
-    }
-    return this.writes;
-  }
-
-  owns(key: string, thread: Thread) {
-    return this.current() && this.data.get(key)?.thread === thread;
-  }
-
-  refresh(mounted: ReadonlySet<string>) {
-    // Mounted composers hold the Thread itself. Keep their object and its
-    // baseline together, including a read still pending at authorization time.
-    for (const [key, { thread }] of this.data) {
-      if (!mounted.has(key) && !this.dirty.has(key)) { this.data.delete(key); continue; }
-      // Detach the cancelled request before restoring its draft. A late
-      // provider response must not mutate the mounted thread after renewal.
-      const last = thread.turns.at(-1);
-      if (last && !last.outcome) {
-        thread.turns[thread.turns.length - 1] = { ...last };
-        recoverInterrupted(thread);
-      }
-    }
-    this.questions = new Map();
-    for (const key of this.loading.keys()) if (!mounted.has(key)) this.loading.delete(key);
-  }
-
-  close() { this.closed = true; }
 }

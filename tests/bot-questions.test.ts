@@ -912,3 +912,214 @@ test('a repeated preference with a legacy grant and ordinary folders stays local
   assert.equal(bot.access(false), undefined);
   view.destroy();
 });
+
+for (const phase of ['prepare', 'send']) {
+  test('a confirmed clear invalidates a main lookup awaiting its source during ' + phase, async () => {
+    const { bot, host, sent } = await setup();
+    const q = bot.questions;
+    const selected = { ...prompt, selected: [path] };
+    const mounted = await q.load('main');
+    q.draft('main', 'retired question');
+    await q.flush();
+    const plan = phase === 'send' ? await q.prepare(selected) : undefined;
+    const read = host.read;
+    let resume!: () => void, entered!: () => void;
+    const delayed = new Promise<void>(resolve => { resume = resolve; });
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    host.read = async (...args) => { entered(); await delayed; return read(...args); };
+    const pending = plan ? q.send(plan) : q.prepare(selected);
+    await started;
+    const clear = q.reviewClear();
+    assert.equal(await clear(false), true);
+    assert.equal(await clear(true), true);
+    resume();
+    await assert.rejects(pending);
+    await q.flush();
+    assert.deepEqual([sent.length, mounted.draft, mounted.turns.length], [0, '', 0]);
+    assert.equal((await createBot(host)!.questions.load('main')).turns.length, 0);
+  });
+}
+
+test('earlier questions are shown on demand and a repeated preference on a prior page stays local', async () => {
+  const { bot, host, sent } = await setup();
+  const goal = '简报别列已完成的任务';
+  await bot.questions.send(await bot.questions.prepare({ ...prompt, goal }), { folders: ['Work'], remember: true });
+  for (let i = 0; i < 21; i++) {
+    await bot.questions.send(await bot.questions.prepare({ ...prompt, goal: 'question ' + i }));
+  }
+  await bot.questions.flush();
+  const q = createBot(host)!.questions;
+  const before = sent.length;
+  const root = new ViewElement();
+  const view = new QuestionView(root as unknown as HTMLElement, { setIcon() {}, language: () => 'en' } as unknown as ViewHost,
+    q, key => key, () => {}, () => {}, undefined, undefined, () => {});
+  const thread = await q.load('main');
+  assert.equal(thread.turns.length, 20);
+  const get = (text: string) => root.all().find(el => el.tag === 'button' && el.text === text);
+  const input = root.all().find(el => el.tag === 'textarea')!;
+  input.value = goal;
+  input.dispatchEvent(new Event('input'));
+  root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+  for (let i = 0; i < 200 && !get('Preview preference'); i++) await nextFrame();
+  assert.ok(get('Preview preference'));
+  assert.equal(thread.turns.length, 20);
+  get('Show earlier messages')!.click();
+  for (let i = 0; i < 200 && get('Show earlier messages'); i++) await nextFrame();
+  assert.equal(get('Show earlier messages'), undefined);
+  assert.equal(thread.turns[0]!.question, goal);
+  assert.deepEqual([sent.length, input.value, thread.turns.length], [before, goal, 22]);
+  view.destroy();
+});
+
+test('a confirmed lookup on a stale page is not dispatched after another instance clears its draft', async () => {
+  const { bot, host, sent } = await setup();
+  const q = bot.questions;
+  await q.load('main');
+  q.draft('main', 'old draft');
+  await q.flush();
+  const plan = await q.prepare({ ...prompt, selected: [path] });
+  const peer = createBot(host)!.questions;
+  const remove = peer.reviewClear();
+  assert.equal(await remove(false), true);
+  assert.equal(await remove(true), true);
+  const result = await q.send(plan);
+  await q.flush();
+  assert.deepEqual([result.outcome?.state, sent.length, q.failed], ['stopped', 0, true]);
+  assert.equal((await createBot(host)!.questions.load('main')).turns.length, 0);
+});
+
+test('reopening the last main view picks up a peer draft or deletion but never drops unsaved edits', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  await q.load('main');
+  q.draft('main', 'before');
+  await q.flush();
+  const first = await mount(q);
+  const second = await mount(q);
+  const peer = createBot(host)!.questions;
+  await peer.load('main');
+  peer.draft('main', 'external');
+  await peer.flush();
+  first.view.destroy();
+  assert.equal(await q.load('main'), second.thread);
+  second.view.destroy();
+  const third = await mount(q);
+  assert.equal(third.input.value, 'external');
+  assert.equal(await peer.reviewClear()(true), true);
+  third.view.destroy();
+  const fourth = await mount(q);
+  assert.equal(fourth.input.value, '');
+  const normal = host.databases;
+  host.databases = () => undefined;
+  q.draft('main', 'cannot save');
+  await q.flush();
+  fourth.view.destroy();
+  host.databases = normal;
+  const fifth = await mount(q);
+  assert.equal(fifth.input.value, 'cannot save');
+  assert.equal(q.failed, false);
+  fifth.view.destroy();
+});
+
+test('confirmed main clear also discards mention choices and detached callbacks on mounted composers', async () => {
+  const { bot, sent } = await setup();
+  const q = bot.questions;
+  const { input, root, thread, view } = await mount(q);
+  input.value = '@Atl';
+  Object.assign(input, { selectionStart: input.value.length, setRangeText() {} });
+  input.dispatchEvent(new Event('input'));
+  await q.flush();
+  const choice = root.all().find(el => el.tag === 'button' && el.text === path);
+  assert.ok(choice);
+  assert.equal(await q.reviewClear()(true), true);
+  assert.equal(input.value, '');
+  assert.equal(root.all().includes(choice), false);
+  input.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Enter' }));
+  choice.click();
+  assert.deepEqual([thread.draft, thread.selected, sent.length], ['', [], 0]);
+  view.destroy();
+});
+
+test('a composition in any live main composer blocks clearing until it settles', async () => {
+  const { bot } = await setup();
+  const q = bot.questions;
+  await q.load('main');
+  q.draft('main', 'keep');
+  await q.flush();
+  const close = q.subscribe(() => {}, 'main', () => true);
+  assert.equal(await q.reviewClear()(true), false);
+  assert.equal((await q.load('main')).draft, 'keep');
+  close();
+  assert.equal(await q.reviewClear()(true), true);
+});
+
+for (const during of [false, true]) {
+  test('a newer shared draft invalidates a selected-source preview ' + (during ? 'during reread' : 'before send'), async () => {
+    const { bot, host, sent } = await setup();
+    const q = bot.questions;
+    await q.load('main');
+    q.draft('main', 'first', [path]);
+    await q.flush();
+    const plan = await q.prepare({ ...prompt, goal: 'first', selected: [path] });
+    const read = host.read;
+    if (during) host.read = async (...args) => {
+      q.draft('main', 'new draft', []);
+      await q.flush();
+      return read(...args);
+    };
+    else q.draft('main', 'new draft', []);
+    await assert.rejects(q.send(plan));
+    await q.flush();
+    const latest = await createBot(host)!.questions.load('main');
+    assert.deepEqual([sent.length, latest.turns.length, latest.draft, latest.selected], [0, 0, 'new draft', []]);
+  });
+}
+
+for (const when of [1, 2]) {
+  test('a peer clear while waiting for dispatch stops step ' + when + ' before it is counted or sent', async () => {
+    const { bot, host } = await setup();
+    const q = bot.questions;
+    let steps = 0, cleared = false;
+    host.request = async (_connection, _request, dispatch) => {
+      if (steps + 1 === when) {
+        await q.flush();
+        const review = createBot(host)!.questions.reviewClear();
+        assert.equal(await review(false), true);
+        cleared = await review(true);
+      }
+      await dispatch();
+      steps++;
+      return { json: { action: 'look', calls: [{ tool: 'search', query: 'facts' }] }, usage: { input: 1, output: 1 } };
+    };
+    await q.load('main');
+    const result = await q.send(await q.prepare({ ...prompt, selected: [path] }));
+    await q.flush();
+    assert.ok(cleared);
+    assert.deepEqual([steps, result.outcome?.requests], [when - 1, when - 1]);
+    assert.equal((await createBot(host)!.questions.load('main')).turns.length, 0);
+  });
+}
+
+test('a main pane cannot send text or sources that only another pane shows', async () => {
+  const { bot, host, sent } = await setup();
+  const q = bot.questions;
+  assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, folders: ['Work'] }));
+  const a = await mount(q), b = await mount(q);
+  function type(input: ViewElement, text: string) {
+    input.value = text;
+    input.dispatchEvent(new Event('input'));
+  }
+  type(a.input, 'old pane');
+  type(b.input, 'new draft');
+  const send = a.root.all().find(el => el.attributes['aria-label'] === 'Send question')!;
+  send.click();
+  await q.flush();
+  assert.deepEqual([a.input.value, sent.length], ['new draft', 0]);
+  q.draft('main', 'new draft', [path]);
+  send.click();
+  await q.flush();
+  assert.ok(a.root.all().some(el => el.textContent === '@ ' + path + ' ×'));
+  assert.equal(sent.length, 0);
+  assert.deepEqual((await createBot(host)!.questions.load('main')).selected, [path]);
+  a.view.destroy(); b.view.destroy();
+});

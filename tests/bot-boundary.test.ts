@@ -174,8 +174,8 @@ const LOCAL_KEYS: Record<string, string> = {
 };
 // R10. Files already over MAX_LINES may shrink but not grow.
 const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 631, 'bot/facts.ts': 492, 'bot/setup.ts': 452, 'bot/split.ts': 401,
-  'bot/threads.ts': 412, 'bot/view/memory.ts': 545, 'bot/view/panel.ts': 540,
-  'bot/view/question.ts': 790 };
+  'bot/view/memory.ts': 545, 'bot/view/panel.ts': 529,
+  'bot/view/question.ts': 741 };
 // R11. Bot wiring in main.ts, to be moved into an adapter.
 const MAIN_WIRING = 521;
 
