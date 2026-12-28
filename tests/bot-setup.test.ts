@@ -761,6 +761,29 @@ test('a local unlink in another pane expires the open consent preview without a 
   panel.destroy();
 });
 
+test('replacing a project note expires an open memory preview even when the folder and cached metadata match', async () => {
+  const { bot, host, files, reads } = fixture();
+  const folder = 'Projects/Atlas';
+  const note = folder + '/Atlas.md';
+  files.set(note, '# Atlas');
+  const directory = {};
+  let file = {};
+  const index = host.index;
+  host.indexRevision = () => 'stable';
+  host.index = () => {
+    const next = index();
+    return { ...next, projectObject: path => path === folder ? directory : path === note ? file : null,
+      projects: [{ ...next.projects[0]!, path: folder, notePath: note }] };
+  };
+  assert.ok(projectMarker(host, 'Atlas')?.release());
+  const seen = await bot.review({ memory: true, log: false });
+  assert.ok(seen.memory.some(line => line.includes('A detail')));
+  assert.ok(bot.previewCurrent(seen));
+  file = {};
+  assert.equal(bot.previewCurrent(seen), false);
+  assert.deepEqual(reads, [memory.path]);
+});
+
 test('only changes affecting a visible project or link expire consent, with no polling or body rereads', async () => {
   for (const change of ['excluded', 'id', 'closed', 'replaced', 'duplicate', 'linked']) {
     const { root, host, files, reads, check, field, button, notify, panel, excluded } = await consentPanel();

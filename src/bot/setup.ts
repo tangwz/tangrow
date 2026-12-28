@@ -1,4 +1,4 @@
-import { archivedProjectNames, historyBoundary, openProjectFields, sameProjectId, watchProjectMarker } from './project-history';
+import { archivedProjectNames, historyBoundary, openProjectFields, sameProjectId, watchProjectFiles, watchProjectMarker } from './project-history';
 import { projectReferences } from '../engine/memory-patch';
 import { habitSources, journalLine, journalTag } from '../engine/journal';
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
@@ -270,12 +270,11 @@ function watchProject(host: BotHost, index: BotIndex, project: Signals['projects
   boundary: string, relevant: boolean) {
   const { name, path, notePath } = project;
   const marker = watchProjectMarker(host, name);
-  const lookup = index.projectObject;
-  const object = lookup?.(path);
+  const sameFiles = watchProjectFiles(index, project);
   const id = notePath && index.notes.find(note => note.path === notePath)?.fields?.tangrow_id;
   const revision = notePath && host.note(notePath)?.revision;
   return (rules: ContextExclusions, latest?: Signals, archived?: (name: string) => boolean) => {
-    if (!marker() || folderExclusion(path, rules) || object !== lookup?.(path)) return false;
+    if (!marker() || folderExclusion(path, rules) || !sameFiles()) return false;
     if (notePath) {
       const note = host.note(notePath);
       if (!note || note.revision !== revision || exclusionReason(notePath, note.fields, note.exclusions)

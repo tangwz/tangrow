@@ -156,7 +156,6 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
       continue;
     }
     const restored = item.restored || (entry.state === 'undone' && !paused && !skipped);
-    // Paused rows have no write receipt and cannot be rechecked once undo starts.
     const unverified = paused && (entry.state === 'undoing' || entry.state === 'undone');
     if (!unverified) taskDiff(row, t, change, restored ? 'restored' : paused || skipped ? 'paused' : 'planned');
     if (reason === 'error') note(row, t('Write failed. This task was not updated.')).setAttribute('role', 'alert');

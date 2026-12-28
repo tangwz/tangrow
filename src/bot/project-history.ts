@@ -35,6 +35,17 @@ function key(name: string) {
 
 type Project = Pick<BotIndex['projects'][number], 'path' | 'notePath'>;
 
+export function watchProjectFiles(index: BotIndex, { path, notePath }: Project) {
+  const lookup = index.projectObject;
+  const root = lookup?.(path);
+  const nested = notePath && notePath !== path ? notePath : null;
+  const note = nested && lookup?.(nested);
+  return (latest?: BotIndex) => {
+    const current = latest ? latest.projectObject : lookup;
+    return !lookup || !!root && current?.(path) === root && (!nested || !!note && current?.(nested) === note);
+  };
+}
+
 export function projectId(fields: Record<string, unknown> | null | undefined) {
   const value = fields?.tangrow_id;
   if (typeof value === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/iu.test(value)) return value.toLowerCase();
