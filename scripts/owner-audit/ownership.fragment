@@ -1,0 +1,143 @@
+
+// A hand edit after replace, while the real runtime persists the applied record.
+// Only the editor and its generations are simulated. Do not replace submit.
+for (const action of ['correct', 'undo', 'retire']) test('ownership hand copy before proof ' + action, async () => {
+  const f = await automatic();
+  if (action === 'retire') f.files.set(path, '## Your rules\n- KEEP\n## About you\n' + 'a'.repeat(958) + '\n');
+  const p = f.host.memory!;
+  let generation = 0;
+  p.fileVersion = () => 'disk-A:edit-' + generation;
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    await save(record);
+    if (generation || !Object.values(record.items).some(i => i.status === 'done')) return;
+    const text = f.files.get(path)!;
+    assert.match(text, /我习惯上午写作/);
+    f.files.set(path, text.replace('我习惯上午写作', '人工替换'));
+    generation++;
+    f.files.set(path, text);
+    generation++;
+  };
+  const change = await f.bot.facts.capture()!('我习惯上午写作');
+  f.engine.saveRecord = save;
+  assert.equal(generation, 2);
+  const before = f.files.get(path);
+  if (action === 'undo') {
+    if (change) await (await f.bot.memory.page())!.undo(change.id);
+  } else {
+    f.runtime.load({ changeSets: [] });
+    await f.restart().facts.capture()!(action === 'correct' ? '我习惯下午写作' : '我习惯下午开会');
+  }
+  assert.equal(f.files.get(path), before);
+});
+
+test('ownership real retention boundaries never restore expired undo', async () => {
+  const { pruneRuns } = await import('../src/engine/runs');
+  const { UNDO_WINDOW_MS } = await import('../src/engine/apply');
+  for (const cause of ['age','capacity']) {
+    const f = await automatic();
+    const saved = await f.bot.facts.capture()!('我习惯上午写作');
+    assert.ok(saved);
+    const original = f.files.get(path);
+    const runs = f.runtime.toJSON();
+    const first = runs.changeSets[0]!;
+    const t = Date.parse(first.record.appliedAt);
+    assert.equal(pruneRuns(runs, t + UNDO_WINDOW_MS).changeSets.length, 1);
+    if (cause === 'capacity') for (let i = 1; i <= 200; i++) {
+      const other = structuredClone(first);
+      other.record.id = 'extra' + i;
+      const edit=other.record.changes[0]!;
+      if(edit.kind==='update-bot-memory' && edit.fact) edit.fact.id=i.toString(16).padStart(32,'0');
+      other.record.appliedAt = new Date(t+i).toISOString();
+      runs.changeSets.push(other);
+    }
+    const kept = pruneRuns(runs, t + (cause === 'age' ? UNDO_WINDOW_MS + 1 : 201));
+    assert.equal(kept.changeSets.length,cause === 'age' ? 0 : 200);
+    assert.equal(kept.changeSets.some(e=>e.record.id === saved.id),false);
+    f.runtime.load(kept);
+    const fresh = f.restart();
+    const change = await fresh.facts.capture()!('我习惯下午写作');
+    assert.ok(change);
+    assert.ok(await (await fresh.memory.page())!.undo(change.id));
+    assert.equal(await (await fresh.memory.page())!.undo(saved.id),false);
+    await assert.rejects(f.runtime.undo(saved.id));
+    assert.equal(f.files.get(path), original);
+  }
+});
+
+test('ownership source lost, revoked, moved or failed between the checks', async () => {
+  for (const cause of ['journal','autoMemory','log','memory','denied','moved','throw','stamp']) {
+    const f=await automatic();
+    const p=f.host.memory!;
+    const original=p.persistSource!;
+    let calls=0;
+    p.persistSource=async(row,body,valid)=>{
+      assert.ok(await original(row,body,valid));
+      calls++;
+      if (cause==='denied') return false;
+      if (cause==='throw') throw Error('save failed');
+      if (cause==='moved') p.path=date=>date?'Other/'+row.path:path;
+      else if (cause==='stamp') p.sourceStamp=()=>undefined;
+      else assert.ok(await f.bot.confirm(await f.bot.review(),{...f.enable,[cause]:false}));
+      return true;
+    };
+    const work=f.bot.facts.capture()!('我习惯上午写作');
+    if(cause==='throw') await assert.rejects(work,/save failed/);
+    else assert.equal(await work,undefined);
+    assert.equal(calls,1);
+    assert.equal(f.files.get(path),initial);
+    assert.equal(f.runtime.changeSets().length,0);
+  }
+});
+
+test('ownership recovery after interruption before or after the fact write', async () => {
+  for (const stage of ['writing','done']) {
+    const f=await automatic();
+    const save=f.engine.saveRecord;
+    f.engine.saveRecord=async record=>{
+      await save(record);
+      if(Object.values(record.items).some(i=>i.status===stage)) throw Error('power loss');
+    };
+    await assert.rejects(f.bot.facts.capture()!('我习惯上午写作'),/power loss/);
+    f.engine.saveRecord=save;
+    for (let pass=0;pass<2;pass++) {
+      const fresh=f.restart();
+      await f.runtime.recover();
+      await fresh.memory.logs.flush();
+      const memory=f.files.get(path)!;
+      const body=f.files.get(log(day))!;
+      assert.equal(memory.split('我习惯上午写作').length,stage==='done'?2:1);
+      assert.equal(body.split('Confirmed a work habit').length,2);
+      assert.equal(body.split('Added memory').length,stage==='done'?2:1);
+      assert.equal(body.split('## Recorded').length,2);
+    }
+  }
+});
+test('ownership restored predecessor not claimed after editor copy during inverse', async () => {
+  const f=await automatic();
+  const p=f.host.memory!;
+  let stamp='initial';
+  p.fileVersion=()=>stamp;
+  assert.ok(await f.bot.facts.capture()!('我习惯上午写作'));
+  const first=f.files.get(path)!;
+  f.runtime.load({changeSets:[]});
+  const updated=await f.bot.facts.capture()!('我习惯下午写作');
+  assert.ok(updated);
+  const replace=f.engine.replace;
+  f.engine.replace=async(...args)=>{
+    const result=await replace(...args);
+    if(result && args[0]===path) {
+      assert.equal(f.files.get(path),first);
+      f.files.set(path,first.replace('上午写作','手工文字'));
+      stamp='handwritten';
+      f.files.set(path,first);
+      stamp='handwritten-copy';
+    }
+    return result;
+  };
+  await (await f.bot.memory.page())!.undo(updated.id);
+  assert.equal(stamp,'handwritten-copy');
+  f.engine.replace=replace;
+  await f.restart().facts.capture()!('我习惯晚上写作');
+  assert.equal(f.files.get(path),first);
+});

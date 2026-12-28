@@ -1,0 +1,117 @@
+2618832d53fb6f465cb58f359ec36bc826af4a52
+6ccb45e5bbd0e400b0252efc51ddf3768ebdb9b6bf3f2877d4563923638fea23  release.cjs
+abd7cd1c85d08ca58321cf0738a0510622f6cb8f55087e1016e83c3110bc25e5  main.js
+F1 2618832d53fb6f465cb58f359ec36bc826af4a52
+{ retained: [] }
+PASS
+F2 2618832d53fb6f465cb58f359ec36bc826af4a52
+control { sent: 1, included: true, used: 1 }
+flagged { sent: 0, included: false, used: 0 }
+PASS
+F3 2618832d53fb6f465cb58f359ec36bc826af4a52
+control { sent: 1, included: true, used: 1 }
+flagged { sent: 0, included: false, used: 0 }
+PASS
+suite
+ℹ tests 2119
+ℹ pass 2119
+ℹ fail 0
+mix
+ℹ tests 4
+ℹ pass 4
+ℹ fail 0
+focus
+ℹ tests 155
+ℹ pass 155
+ℹ fail 0
+✔ matrix 47/48/50/73: retry short D events and source+recorded pair together, preserve user edits (63.35543ms)
+✔ matrix 50: after revoking logging, deferred evidence and immediate writes stop, existing files survive removal (9.4471ms)
+✔ matrix 51/56: separate device ledger cannot claim another device’s memory even when file metadata match (14.411384ms)
+✔ matrix 17/57: old owner settings cannot turn on memory or reuse partial proofs (5.38464ms)
+✔ clarification stops after one request and carries only the approved answer as data across reload (50.282376ms)
+✔ unissued, revoked, stale, stopped or edited choices cannot dispatch (24.271744ms)
+✔ one plain question, at most two distinct model choices and no inferred user answer (0.632336ms)
+✔ question-only revision retains the previous draft locally, with separate provenance and opt-in after reload (34.47519ms)
+✔ an interrupted clarification can be answered again manually after reload until consent changes (34.815193ms)
+✔ main history choice is explicit, single-use, and limits real tool messages and receipts (112.20578ms)
+✔ history cannot substitute for general folder consent, chat, selected sources or revoked permission (50.687128ms)
+✔ history stops without dispatch for missing, excluded or suspicious sources (7.279826ms)
+✔ log-only history never sends recorded memory or hidden sections, and stops on a late revocation (16.900765ms)
+core first run
+privacy PASS
+c FAIL
+quota PASS
+choice PASS
+protect PASS
+d-badges PASS
+d-journal PASS
+d-breakdown-strict PASS
+d-logs PASS
+d-reopen PASS
+d-switch PASS
+d-week PASS
+d-peer PASS
+Error: TypeError: Cannot set properties of null (setting 'value')
+c unchanged standalone rerun
+PASS main thread memory, undo and next-day brief
+PASS assignment correction
+PASS same-position handwritten copy survived undo
+PASS handwritten copy survived correction
+PASS editor copy blocked undo before disk save
+PASS repeated mention and explicit confirmation
+d-project-conflict PASS
+d-project PASS
+d-none PASS
+d-prepare PASS
+d-day PASS
+d-tag PASS
+d-brief PASS
+d-pile PASS
+d-follow PASS
+history PASS
+ordered PASS
+scope PASS
+day-history PASS
+facts PASS
+idle-release PASS
+idle-owner PASS
+facts
+PASS main thread memory, undo and next-day brief
+PASS 09/58 single question, cancel, reload, explicit selection, double click, delegated choice, no inferred memory
+PASS assignment correction
+PASS same-position handwritten copy survived undo
+PASS handwritten copy survived correction
+PASS editor copy blocked undo before disk save
+PASS sensitive fact only after explicit manual approval
+PASS repeated mention and explicit confirmation
+ordered
+PASS ordered 09/58: health, external draft, separate ambiguous task, delegation, local manual approval
+scope
+PASS scope 35: disabled before selection, once, always, change back
+day-history
+PASS 48: restart, auto brief 1/1, paired fact and memory, 3 history requests with zero ordinary folders, source date visible
+history
+{"requests":3,"messageCounts":[1,3,5],"distinctBotReads":2,"unchangedNotes":3,"logDate":"2026-12-16","grants":[]}
+PASS history
+quota
+PASS 7 to 5 via composer, private and delegated messages excluded
+PASS opt out across midnight retained reads and logging
+privacy
+PASS zero folders, memory and recent 60 facts, no recorded or ordinary body
+PASS revoke memory then logs, three real brief payloads and unchanged historical files
+protect
+PASS explicitly sent clipping cannot write memory
+PASS retire old owned entry with user rules, user edits and journal intact
+PASS explicit remember required approval, zero extra requests
+PASS disabling logs stopped auto-memory, removal retained memory and log bytes
+d-week
+PASS week A
+PASS week B
+opened 2027-01-02 unchanged
+PASS week reopened
+d-switch
+PASS switch A
+switch owner true [] manual 50 bot before/after 2 2
+switch release false [] manual 50 bot before/after 0 0
+switch owner true [] manual 50 bot before/after 0 0
+PASS switch round trip

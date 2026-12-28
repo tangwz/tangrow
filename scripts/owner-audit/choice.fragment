@@ -1,0 +1,10 @@
+  await click('交办');
+  await click('交给 Bot');
+  await click('20-Project/Demo/Demo.md');
+  await click('加标签并开始');
+  await wait(2400);
+  const actions = await evaluate(`return [...${panel}.querySelectorAll('button')].map(b=>b.innerText || b.getAttribute('aria-label'))`);
+  const text = await evaluate(`return ${panel}.innerText`);
+  assert.match(text, /用哪次示例/);
+  console.log('observed buttons',JSON.stringify(actions));
+  assert.ok(actions.some(a => a?.includes('你来选')), '09/58 no assisted choice');
