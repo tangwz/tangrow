@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
+import { describeError } from '../src/i18n';
 import test, { type TestContext } from 'node:test';
 import { AnthropicProvider } from '../src/engine/providers/anthropic';
 import { createProvider, type ProviderConfig } from '../src/engine/providers/factory';
@@ -304,6 +306,100 @@ test('aborting discards a pending OpenAI-compatible result without waiting for t
   await rejectsWith(openAi({ transport: before.transport }).generate(request({ signal: AbortSignal.abort(), onUsage })), 'aborted');
   assert.equal(before.sent.length, 0);
   assert.equal(recorded.length, 1);
+});
+
+const deadlineMs = 5 * 60_000;
+const schemaRejected = { status: 400, text: 'response_format json_schema not supported' };
+const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test('online timeout releases the caller at five minutes, ignores late output and retains actual usage once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const held = Promise.withResolvers<HttpResponse>();
+  const { transport, sent } = stubTransport(() => held.promise, completion(JSON.stringify(answer)));
+  const provider = openAi({ transport });
+  const controller = new AbortController();
+  const seen: ProviderUsage[] = [];
+  const progress: number[] = [];
+  const pending = provider.generate(request({ signal: controller.signal, onUsage: u => seen.push(u), onProgress: n => progress.push(n) }));
+  const errors: unknown[] = [];
+  void pending.catch(reason => errors.push(reason));
+  t.mock.timers.tick(deadlineMs - 1);
+  await turn();
+  assert.equal(errors.length, 0);
+  t.mock.timers.tick(1);
+  await turn();
+  const [error] = errors;
+  assert.ok(error instanceof ProviderError);
+  assert.equal(error.code, 'timeout');
+  assert.equal(error.retryable, true);
+  assert.match(error.message, /timed out.*charge.*try/i);
+  assert.match(describeError('zh-CN', error), /超时.*计费.*重试/);
+  assert.equal(controller.signal.aborted, false);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(seen, []);
+  assert.deepEqual((await provider.generate(request())).json, answer);
+  held.resolve(completion('{"late":true}'));
+  await turn();
+  assert.deepEqual(seen, [{ input: 12, output: 7 }]);
+  assert.deepEqual(progress, []);
+  assert.equal(sent.length, 2);
+});
+
+test('online timeout leaves a late schema rejection unsent and does not change format for a manual retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  for (const suspended of [false, true]) {
+    const held = Promise.withResolvers<HttpResponse>();
+    const stub = stubTransport(() => held.promise, completion('{}'));
+    const provider = openAi(stub);
+    const failed = rejectsWith(provider.generate(request()), 'timeout', true);
+    // After sleep the network callback can run before a delayed timer.
+    if (suspended) t.mock.timers.setTime(Date.now() + deadlineMs + 1);
+    else t.mock.timers.tick(deadlineMs);
+    held.resolve(schemaRejected);
+    await failed;
+    await turn();
+    assert.equal(stub.sent.length, 1);
+    await provider.generate(request());
+    assert.equal((stub.body(1).response_format as { type: string }).type, 'json_schema');
+  }
+});
+
+test('online timeout covers both format attempts while a long answer before the deadline succeeds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  for (const inTime of [true, false]) {
+    const first = Promise.withResolvers<HttpResponse>();
+    const second = Promise.withResolvers<HttpResponse>();
+    const stub = stubTransport(() => first.promise, () => second.promise);
+    const result = openAi(stub).generate(request());
+    const check = inTime ? result.then(r => assert.deepEqual(r.json, answer)) : rejectsWith(result, 'timeout', true);
+    t.mock.timers.tick(deadlineMs - 10);
+    first.resolve(schemaRejected);
+    await turn();
+    assert.equal(stub.sent.length, 2);
+    t.mock.timers.tick(inTime ? 9 : 10);
+    second.resolve(completion(JSON.stringify(answer)));
+    await check;
+    assert.equal(stub.sent.length, 2);
+  }
+});
+
+test('online timeout distinguishes gateway and host timeouts from connection failures and user cancellation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  for (const failure of [{ status: 408, text: '' }, { status: 504, text: '' }, new Error('net::ERR_TIMED_OUT')]) {
+    await rejectsWith(openAi(stubTransport(failure)).generate(request()), 'timeout', true);
+  }
+  const controller = new AbortController();
+  const held = Promise.withResolvers<HttpResponse>();
+  const stub = stubTransport(() => held.promise);
+  const stopped = rejectsWith(openAi(stub).generate(request({ signal: controller.signal })), 'aborted', false);
+  controller.abort();
+  await stopped;
+  t.mock.timers.tick(deadlineMs);
+  held.reject(new Error('late network failure'));
+  await turn();
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  assert.equal(stub.sent.length, 1);
 });
 
 test('completed replies report usage even when the structured output is unusable', async () => {

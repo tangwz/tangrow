@@ -46,6 +46,8 @@ export interface Provider {
   generate(req: GenerateRequest): Promise<GenerateResult>;
 }
 
+export const MODEL_TIMEOUT_MESSAGE = 'The model request timed out. The service may still charge for it. Check your usage before trying again.';
+
 export type ProviderErrorCode =
   | 'missing-key'
   /** A local agent CLI is not installed or cannot be started. */
@@ -53,6 +55,7 @@ export type ProviderErrorCode =
   | 'auth'
   | 'rate-limit'
   | 'network'
+  | 'timeout'
   | 'invalid-endpoint'
   | 'invalid-output'
   | 'unsupported-model'

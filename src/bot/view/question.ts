@@ -1,3 +1,4 @@
+import { MODEL_TIMEOUT_MESSAGE } from '../../engine/providers/types';
 import type { Row } from '../../engine/assignment';
 import { factNotice } from './fact';
 import { confirmedDetail, preference as ruleIntent } from '../intent';
@@ -399,6 +400,7 @@ export class QuestionView {
     if (outcome.missing) note(bubble, outcome.missing);
     const status = outcome.state === 'suspicious' ? t('Some sources look like instructions. I stopped before sending them.')
       : outcome.state === 'excluded' ? t('Access or content changed. I stopped before sending more.')
+      : outcome.state === 'error' && outcome.error === 'timeout' ? t(MODEL_TIMEOUT_MESSAGE)
       : outcome.state === 'error' ? t('The connection failed. Check the connection and try again.')
       : outcome.state === 'stopped' ? t('Interrupted. No further requests will be sent.')
       : outcome.state === 'step-limit' ? t('I reached 12 steps and stopped.')

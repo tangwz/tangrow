@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { ProviderError } from '../src/engine/providers/types';
 import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
@@ -1465,6 +1466,67 @@ test('a refund from an existing array-only window repairs its mirror even at zer
     await withStore(host, 'readonly', store => { read = store.get('usage/' + day); });
     assert.equal(read.result.count, other);
     assert.equal(read.result.brief, undefined);
+  }
+});
+
+test('online timeout releases a scheduled brief, keeps the charge and offers manual retry without a replay', async () => {
+  const { bot, host, authorize, pulse, sent } = await isolated();
+  await authorize();
+  const send = host.request!;
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    sent.push(req.system);
+    throw new ProviderError('timeout', 'timed out', true);
+  };
+  const { root, el } = resultView();
+  const view = results(el, bot, english, assert.fail, false);
+  try {
+    bot.start();
+    await until(() => sent.length === 1 && !bot.briefs.busy);
+    assert.match(root.text, /timed out.*charge/i);
+    pulse();
+    pulse();
+    await until(() => bot.briefs.unfinished);
+    assert.equal((await bot.briefs.usage()).used, 1);
+    assert.equal(sent.length, 1);
+    assert.equal(bot.briefs.page(true), undefined);
+    root.all().find(e => e.tag === 'button' && e.text.includes('Prepare today'))!.click();
+    await until(() => sent.length === 2 && !bot.briefs.busy);
+    assert.match(root.text, /timed out.*charge/i);
+    host.request = send;
+    assert.equal(await bot.briefs.refresh(true), 'prepared');
+    assert.equal((await bot.briefs.usage()).used, 1);
+    assert.doesNotMatch(root.text, /timed out/i);
+  } finally {
+    view.destroy();
+    bot.stop();
+  }
+});
+
+test('a brief timing out in quiet mode notifies the open results page when activity resumes', async () => {
+  const { bot, host, authorize, state, pulse, sent } = await isolated();
+  await authorize();
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    sent.push(req.system);
+    state.quiet = true;
+    throw new ProviderError('timeout', 'timed out', true);
+  };
+  const { root, el } = resultView();
+  const view = results(el, bot, english, assert.fail, false);
+  try {
+    bot.start();
+    await until(() => sent.length === 1 && !bot.briefs.busy);
+    assert.doesNotMatch(root.text, /timed out/i);
+    state.quiet = false;
+    pulse();
+    await until(() => /timed out.*charge/i.test(root.text));
+    assert.match(root.text, /Prepare today/);
+    assert.equal(sent.length, 1);
+    assert.equal((await bot.briefs.usage()).used, 1);
+  } finally {
+    view.destroy();
+    bot.stop();
   }
 });
 

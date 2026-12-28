@@ -1,3 +1,4 @@
+import { MODEL_TIMEOUT_MESSAGE, ProviderError } from '../../engine/providers/types';
 import { BLOCK_ID } from '../../task-edit';
 import { parseTaskDisplay } from '../../task-display';
 import { openTaskLabel } from '../../task-tools';
@@ -143,13 +144,13 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   const briefs = bot.briefs;
   let expanded = false;
   let loading = true;
-  let feedback: 'empty' | 'failed' | undefined;
+  let feedback: 'empty' | 'failed' | 'timeout' | undefined;
   async function refresh() {
     if (disposed) return;
     feedback = undefined;
     try {
       if (await briefs.refresh(true) === 'empty') feedback = 'empty';
-    } catch { feedback = 'failed'; }
+    } catch (error) { feedback = error instanceof ProviderError && error.code === 'timeout' ? 'timeout' : 'failed'; }
     render();
   }
   let previous = '';
@@ -347,6 +348,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         if (target?.notePath && target.name === project.name) projectLink(list, target, t('Open project note'));
       }
     }
+    if (feedback === 'timeout' || (!feedback && briefs.timedOut)) note(parent, t(MODEL_TIMEOUT_MESSAGE)).setAttribute('role', 'alert');
     if (feedback === 'failed') note(parent, t('Could not prepare the brief. Check access and local storage.')).setAttribute('role', 'alert');
     if (!active) {
       note(parent, t('Automatic briefs are paused. You can still prepare one manually.'));

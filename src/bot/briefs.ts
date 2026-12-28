@@ -1,3 +1,4 @@
+import { ProviderError } from '../engine/providers/types';
 import { TASK_LINE } from '../task-tools';
 import { exclusionReason } from '../engine/context';
 import { openProjectFields } from './project-history';
@@ -30,6 +31,7 @@ export class Briefs extends EventTarget {
   private polling = false;
   private autoDispatched = false;
   private missed?: string;
+  private timeoutDay?: string;
 
   constructor(private host: BotHost, private consent: () => string | undefined,
     private capture?: () => import('./journal-log').JournalCapture,
@@ -60,6 +62,7 @@ export class Briefs extends EventTarget {
   get busy() { return !!this.request || this.autoDispatched; }
   /** Today's automatic brief was sent, but no result is stored: interrupted, failed or prepared for earlier access. */
   get unfinished() { return this.approved && !this.busy && !this.current && this.missed === this.host.today(); }
+  get timedOut() { return this.unfinished && this.timeoutDay === this.host.today(); }
   get settings() { return schedule(this.host); }
   get active() { return this.settings.active; }
   get started() { return this.ready && !this.stopped; }
@@ -209,6 +212,11 @@ export class Briefs extends EventTarget {
       this.loaded = day;
       if (result) await log?.flush().catch(() => {});
       if (this.active && result?.factBatch && valid()) await this.settle?.(result).catch(() => {});
+    } catch (error) {
+      if (!(error instanceof ProviderError && error.code === 'timeout') || !valid()) throw error;
+      this.timeoutDay = day;
+      // During quiet time leave the missed notification for the next active tick.
+      this.missed = this.host.automatic?.quiet() ? undefined : day;
     } finally {
       this.polling = false;
       if (this.autoDispatched && driver === this.driver) {
@@ -242,7 +250,7 @@ export class Briefs extends EventTarget {
     this.request?.abort();
     this.request = undefined;
     this.first.clear();
-    this.current = this.loaded = this.missed = undefined;
+    this.current = this.loaded = this.missed = this.timeoutDay = undefined;
     this.restart();
     this.changed();
   }
