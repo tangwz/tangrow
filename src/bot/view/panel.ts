@@ -54,7 +54,7 @@ export class BotPanel {
   private releasePiles?: () => void;
   private releaseAssignments?: ReturnType<typeof assignments>;
   private decisions?: HTMLElement;
-  delegateTask(row: Row, kind?: 'relay' | 'proactive') { this.show('assigned', false, '', undefined, row, kind); }
+  delegateTask(row: Row, kind?: 'relay' | 'proactive', goal = '') { this.show('assigned', false, goal, undefined, row, kind); }
   private results?: ReturnType<typeof results>;
   private question?: QuestionView;
   private memoryEditing?: () => boolean;
@@ -281,7 +281,7 @@ export class BotPanel {
     }
   }
 
-  private show(page: Page, prepare = false, seed = '', draft?: string, row?: Row, kind?: 'relay' | 'proactive', reviewDay?: string) {
+  private show(page: Page, prepare = false, seed = '', draft?: string, row?: Row | Row[], kind?: 'relay' | 'proactive', reviewDay?: string) {
     if (!this.mounted || this.bot.established && this.bot.access(false) && this.memoryEditing?.()) return;
     this.memoryEditing = undefined;
     this.delayedLanguage = false;
@@ -354,7 +354,7 @@ export class BotPanel {
         if (page === 'main') focusCard(body, this.bot, t);
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft),
-          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined, this.bot.followUps, this.bot.relays, parent => {
+          this.bot.delegate?.enabled ? (goal, original, target) => this.show('assigned', false, goal, original, target) : undefined, this.bot.followUps, this.bot.relays, parent => {
             if (!this.bot.briefs.active || this.bot.briefs.settings.questions === false) return;
             const task = this.bot.briefs.page(true)?.visible.find(item => item.completed);
             if (task) evidence(parent, this.bot.briefs, task, t, true);
@@ -374,7 +374,8 @@ export class BotPanel {
           });
           this.releasePiles = () => { disposed = true; release?.(); };
         }
-        this.results = results(body.createDiv(), this.bot, t, () => this.show('consent'), prepare, day => this.show('memory', false, '', undefined, undefined, undefined, day));
+        this.results = results(body.createDiv(), this.bot, t, () => this.show('consent'), prepare, day => this.show('memory', false, '', undefined, undefined, undefined, day),
+          this.bot.delegate?.enabled ? (target, goal) => this.show('assigned', false, goal, undefined, target) : undefined);
         if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true);
         break;
       }

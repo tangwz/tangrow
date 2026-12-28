@@ -11,8 +11,9 @@ import type { Translate } from './labels';
 import type { ViewHost } from '../host';
 
 export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Translate,
-  seed = '', selected?: Row, showResults = false, kind?: 'relay' | 'proactive', draft?: string) {
+  seed = '', target?: Row | Row[], showResults = false, kind?: 'relay' | 'proactive', draft?: string) {
   parent.addClass('tangrow-bot-assignments');
+  const selected = Array.isArray(target) ? (target.length === 1 ? target[0] : undefined) : target;
   const service = bot.delegate;
   const listTitle = t(showResults ? 'Assignment drafts' : 'Tasks');
   let revision = 0;
@@ -26,6 +27,14 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       parent.createEl('p', { text: block.text });
       for (const { path, quote, line } of block.evidence)
         button(parent, path, () => host.revealSource(path, quote, line));
+    }
+    if (result.state === 'step-limit') {
+      note(parent, t('Stopped after {steps} steps. Notes read: {count}.', {
+        steps: result.requests, count: new Set(result.read.map(part => part.path)).size
+      }));
+      if (!result.missing) note(parent, t(result.blocks.length
+        ? 'The draft is incomplete. No remaining steps were specified.'
+        : 'No draft was returned. Review the scope before another round.'));
     }
     if (result.missing) note(parent, result.missing);
     disclosure(parent, t('Steps'), result.steps.map(s => s.step + ' · ' + s.calls.join(', ')), t('No results yet.'));
@@ -46,7 +55,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     reset();
     const field = input(goal);
     button(parent, t('Find tasks'), () => choose(field.value));
-    for (const row of service.candidates(goal)) {
+    const options = Array.isArray(target) ? service.outlineMatches(goal) : service.candidates(goal);
+    for (const row of options) {
       button(parent, row.path + ' · ' + (row.line + 1) + '\n' + row.original, () => card(field.value.trim() || row.original, row));
     }
     button(parent, t('None of these · Add a new task'), () => card(field.value));
@@ -62,6 +72,11 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     button(parent, t('Cancel'), list);
     if (!resume && !kind) button(parent, t('Choose another task'), () => choose(goal === row?.original ? '' : goal));
     try {
+      if (Array.isArray(target) && row && !service.outlineMatches(goal)
+        .some(match => match.path === row.path && match.line === row.line && match.original === row.original)) {
+        fail();
+        return;
+      }
       const plan = await service.preview(goal, row, resume, !resume && selected === row ? kind : undefined, reply);
       if (ticket !== revision) return;
       const { patch, folders, allowed, connection } = plan;
@@ -117,6 +132,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       if (before !== patch.after) parent.createEl('pre', { text: '+ ' + patch.after });
       else note(parent, t('Task line unchanged'));
       if (!patch.append && before !== patch.after) note(parent, t('Only add the tag. No new task.'));
+      if (row && !resume && !kind && goal !== row.original) button(parent, t('Not this task'), () => card(goal));
       const submit = async (lookup: boolean) => {
         if (ticket !== revision || start.disabled) return;
         start.disabled = find.disabled = true;
@@ -315,7 +331,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       button(parent, t('You choose'), () => proceed({ source: 'delegate' }));
     }
     const field = input('');
-    button(parent, t('Continue with fresh access'), () => proceed(typedReply(field.value)));
+    const next = item.outcome?.state === 'step-limit' ? 'Review access for another round' : 'Continue with fresh access';
+    button(parent, t(next), () => proceed(typedReply(field.value)));
     if (item.preparation) button(parent, t('Skip this task'), async () => {
       try { await service.mark(item, true); list(); } catch { fail(); }
     });

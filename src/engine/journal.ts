@@ -12,6 +12,10 @@ export const events = {
   completed: ['Completed a task', '完成任务'],
   later: ['Moved a task to Later', '任务移到以后'],
   taskUndo: ['Undid a task change', '撤销任务修改'],
+  cardUndo: ['Undid card extraction', '撤销卡片提炼'],
+  filingUndo: ['Undid filing', '撤销笔记归位'],
+  filingPartialUndo: ['Partially undid filing', '部分撤销笔记归位'],
+  projectUndo: ['Undid project completion', '撤销项目完成'],
   ignored: ['Stopped following a task', '停止跟进一件任务'],
   returned: ['Prepared an assignment draft', '交回交办草稿'],
   collected: ['Saved a draft to the vault', '收进成果草稿'],
@@ -103,11 +107,23 @@ export interface JournalDelivery {
 
 // Stage events with the status transition itself. Delivery can happen later.
 export function* completionEvents(record: ChangeSetRecord, previous: ChangeSetRecord): Generator<JournalEvent['event']> {
+  // Each approved card or filing is one receipt, even when it writes several files.
+  // Only the final checkpoint knows which writes were kept after conflicts or a restart.
+  if (record.taskId === 'distill-cards' || record.taskId === 'para-file' || record.taskId === 'complete-project') {
+    if (record.state !== 'undone' || previous.state === 'undone') return;
+    const results = record.changes.map(change => record.items[change.id]?.undo);
+    if (!results.includes('done')) return;
+    if (record.taskId === 'distill-cards') yield 'cardUndo';
+    else if (record.taskId === 'complete-project') yield 'projectUndo';
+    else yield results.includes('skipped') ? 'filingPartialUndo' : 'filingUndo';
+    return;
+  }
   for (const change of record.changes) {
     const item = record.items[change.id];
     const before = previous.items[change.id];
     if (item?.undo === 'done' && before?.undo !== 'done') {
-      yield record.taskId === 'edit-task' ? 'taskUndo' : change.kind === 'update-bot-memory' && change.fact ? 'reverted' : 'undone';
+      if (change.kind === 'edit-task') yield 'taskUndo';
+      else if (change.kind === 'update-bot-memory') yield change.fact ? 'reverted' : 'undone';
     } else if (item?.status === 'done' && before?.status !== 'done') {
       if (change.kind === 'update-bot-memory') {
         yield change.fact?.action ?? (!change.original ? 'added' : !change.replacement ? 'removed' : 'edited');
